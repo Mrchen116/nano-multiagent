@@ -116,6 +116,7 @@ export class GlobalAgent {
       }
     });
   }
+  private clockNow(): number { return this.options.clockNow?.() ?? Date.now(); }
   /** Wire the process-wide singleton TaskContext so Dreaming pre-fetch shares its sync lock. */
   attachTaskContext(taskContext: TaskContext): void {
     this.taskContext = taskContext;
@@ -620,24 +621,33 @@ export class GlobalAgent {
     });
     if(!deadlines.length)return;
     this.backgroundTimer=setTimeout(()=>{
-      this.backgroundTimer=undefined;
-      this.backgroundDrain=(async()=>{
-        for(const config of eligible) {
-          const hasDueReview=!!config.personal && this.options.inbox.reviews.duePending(config.agentId);
-          if(this.options.inbox.wakePending(config.agentId)===undefined && !hasDueReview)continue;
-          try {
-            if(config.personal) {
-              await this.refreshPersonalSources(config);
-              if (this.options.inbox.reviews.duePending(config.agentId)) {
-                await this.flushPendingReviews(config, await this.main(config));
-              }
-            }
-            if(this.options.inbox.wakePending(config.agentId)!==undefined)await this.wake(config,await this.main(config));
-          } catch(error){this.scheduleAgentRecovery(config.agentId);this.options.onError(error);}
-        }
-      })().finally(()=>{this.backgroundDrain=undefined;this.armBackground();});
-    },Math.max(0,Math.min(...deadlines)-Date.now()));
+      void this.tickBackground();
+    },Math.max(0,Math.min(...deadlines)-this.clockNow()));
     this.backgroundTimer.unref();
+  }
+  /** Flush due background reviews and batches at the current logical clock without waiting on host timers. */
+  async tickBackground():Promise<void> {
+    clearTimeout(this.backgroundTimer); this.backgroundTimer = undefined;
+    if (this.stopped) return;
+    if (this.backgroundDrain) { await this.backgroundDrain; return; }
+    const eligible=this.options.agents.filter(agent=>agent.mode==='global' && this.options.store.lifecycle.allowed(agent.agentId)
+      && !this.agentRetry.has(agent.agentId) && !this.waking.has(agent.agentId) && (!agent.personal || this.options.relay.ready!==false));
+    this.backgroundDrain=(async()=>{
+      for(const config of eligible) {
+        const hasDueReview=!!config.personal && this.options.inbox.reviews.duePending(config.agentId);
+        if(this.options.inbox.wakePending(config.agentId)===undefined && !hasDueReview)continue;
+        try {
+          if(config.personal) {
+            await this.refreshPersonalSources(config);
+            if (this.options.inbox.reviews.duePending(config.agentId)) {
+              await this.flushPendingReviews(config, await this.main(config));
+            }
+          }
+          if(this.options.inbox.wakePending(config.agentId)!==undefined)await this.wake(config,await this.main(config));
+        } catch(error){this.scheduleAgentRecovery(config.agentId);this.options.onError(error);}
+      }
+    })().finally(()=>{this.backgroundDrain=undefined;this.armBackground();});
+    await this.backgroundDrain;
   }
   /** Revalidate the full Memory/source policy before direct Task-context preparation. */
   async prepareSystemContext(agentId:string):Promise<void> {
@@ -754,7 +764,7 @@ export class GlobalAgent {
     const background=inbox.background(config.agentId);
     const obligations=inbox.legacyReceiptWake(config.agentId)!==undefined || inbox.wakePending(config.agentId)!==undefined || inbox.unreadAttention(config.agentId)!==undefined ||
       (!!config.personal && inbox.reviews.duePending(config.agentId)) ||
-      !!background && (background.pending || background.dueAt<=Date.now()) ||
+      !!background && (background.pending || background.dueAt<=this.clockNow()) ||
       store.pendingControls(config.agentId).length>0 || store.lookupInputIds(binding.sessionId).length>0;
     if(checkpoint && !obligations) {
       const outage=this.coldRoots.get(binding.sessionId);
@@ -1716,11 +1726,11 @@ export class GlobalAgent {
     }
   }
 
-  private workEvent(binding: SessionBinding, key: string, fact: WorkFact, turn?: number | string, time = Date.now()): WorkDraft {
+  private workEvent(binding: SessionBinding, key: string, fact: WorkFact, turn?: number | string, time = this.clockNow()): WorkDraft {
     return { event_id: `${binding.sessionId}:${key}`, root_agent_id: binding.agentId,
       session_id: binding.sessionId, ...(turn === undefined ? {} : { turn_id: String(turn) }), ...fact, observed_at: new Date(time).toISOString() };
   }
-  private append(binding: SessionBinding, key: string, fact: WorkFact, turn?: number | string, time = Date.now()): void {
+  private append(binding: SessionBinding, key: string, fact: WorkFact, turn?: number | string, time = this.clockNow()): void {
     this.options.inbox.append(this.workEvent(binding,key,fact,turn,time));
     this.options.onWork?.();
   }

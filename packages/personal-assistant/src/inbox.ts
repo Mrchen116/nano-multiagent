@@ -36,7 +36,7 @@ export class InboxStore {
   private readonly childOnlyRecovery = new Set<string>();
   private readonly db: DatabaseSync;
   private toolReferences?: ToolReferences;
-  constructor(path: string) {
+  constructor(path: string, private readonly clockNow: () => number = () => Date.now()) {
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS inbox(seq INTEGER PRIMARY KEY,agent_id TEXT,target TEXT,message_id TEXT,payload TEXT,attention INTEGER,consumed INTEGER DEFAULT 0,UNIQUE(agent_id,message_id));
@@ -82,7 +82,7 @@ export class InboxStore {
       CREATE INDEX IF NOT EXISTS relay_receipts_pending ON relay_receipts(confirmed)
         WHERE confirmed>=0 AND (confirmed=0 OR read_pending=1);
     `);
-    this.reviews = new InboxReviews(this.db);
+    this.reviews = new InboxReviews(this.db, this.clockNow);
     const publicationColumns = (this.db.prepare('PRAGMA table_info(publications)').all() as {name:string}[]).map(column => column.name);
     if (!publicationColumns.includes('agent_id')) this.db.exec('ALTER TABLE publications ADD COLUMN agent_id TEXT');
     if (!publicationColumns.includes('source')) this.db.exec('ALTER TABLE publications ADD COLUMN source TEXT');
@@ -322,7 +322,7 @@ export class InboxStore {
    * Args:
    *   now: Node reception time in UTC milliseconds, independent of message time.
    */
-  receive(input: RelayInput, attention: boolean, now = Date.now(), high = attention): void {
+  receive(input: RelayInput, attention: boolean, now = this.clockNow(), high = attention): void {
     if (this.deletedAgent(input.agent_id) || this.skipped(input)) return;
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -383,7 +383,7 @@ export class InboxStore {
 
       }
       this.reviews.initialize(input);
-      if(!control)this.schedule(input,high,Date.now());
+      if(!control)this.schedule(input,high,this.clockNow());
       this.db.prepare(`INSERT OR IGNORE INTO relay_receipts(id,agent_id,message_id,input,status,read_pending) VALUES(?,?,?,?,
         coalesce((SELECT status FROM relay_receipts WHERE agent_id=? AND message_id=? LIMIT 1),'accepted'),
         coalesce((SELECT min(read_pending,1) FROM relay_receipts WHERE agent_id=? AND message_id=? LIMIT 1),0))`)
@@ -584,7 +584,7 @@ export class InboxStore {
         }
       }
       this.db.prepare('UPDATE inbox SET target=?,payload=?,attention=? WHERE agent_id=? AND message_id=?').run(inputTarget(merged),JSON.stringify(merged),Number(attention),merged.agent_id,merged.message.id);
-      this.scheduleAt(merged, high ? 0 : (dueAt ?? Date.now() + CHAT_BACKGROUND_DELAY_MS));
+      this.scheduleAt(merged, high ? 0 : (dueAt ?? this.clockNow() + CHAT_BACKGROUND_DELAY_MS));
       this.db.exec('COMMIT');
     } catch(error) { this.db.exec('ROLLBACK'); throw error; }
   }
@@ -770,7 +770,7 @@ export class InboxStore {
   admittedWake(agent:string):number {return Number(this.db.prepare('SELECT watermark FROM wakes WHERE agent_id=?').get(agent)?.watermark??0);}
   wakePending(agent:string):number|undefined {
     const batch=this.background(agent);
-    if(batch && batch.dueAt<=Date.now())return batch.watermark;
+    if(batch && batch.dueAt<=this.clockNow())return batch.watermark;
   }
   admitWake(agent:string,watermark:number,session?:string,inputId?:string):void {
     const notice=session && inputId ? this.db.prepare('SELECT seqs FROM inbox_notifications WHERE session_id=? AND input_id=?').get(session,inputId) : undefined;

@@ -15,7 +15,8 @@
     "./workflow": "./lib/workflow/engine.js",
     "./evaluation": "./lib/evaluation.js",
     "./evaluation/runtime": "./lib/evaluation/runtime.js",
-    "./evaluation/dolphinbench-runtime": "./lib/evaluation/dolphinbench-runtime.js"
+    "./evaluation/dolphinbench-runtime": "./lib/evaluation/dolphinbench-runtime.js",
+    "./evaluation/halo-runtime": "./lib/evaluation/halo-runtime.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

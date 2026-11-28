@@ -8,6 +8,7 @@
 
 ## Changelog
 
+- `2026-11-29`：Rebase 至最新 `origin/develop@61a245256`（合入 `feat-822-memory-capacity-and-gating`），对齐 Dreaming volume gating（`minSourceTokens` / `maxDeferDays`）、`lastConsolidatedCycle`、`knowledge/proactivity-policy.md`（`6000` 码元）及 `proactiveEntrySectionLimit = 2000`，并对齐 `HALO/env/app_surfaces/evaluated_agent.md` 全部 48 个应用工具。
 - `2026-11-29`：根据 Gate 2 Round 1 审查意见全面修订：修正五端对齐矩阵格式；保留 `EvaluationChatOptions` 原签名并补充网关环回 `Connection` + 全量 `pa.*` / `task_graph` relay + 观察唤醒路径；统一采用 `NanoRuntime` 原生逻辑时钟并与 `ProactiveCoordinator` / `InboxStore` 协同推进；修正冷上下文 `ROLE.md + memory Git + dreaming-state.json` 快照传递边界（废除 `.nanoassistant/rules-supplement.md`）；明确 `approval` / `collaborationScope` / `skillSelection` 基线、MCP 协议层包装职责、无偏置 `HALO-8K` 锚点检索以及 T3 人类反馈卡片载体。
 - `2026-11-28`：初稿完成，明确 HALO 三模式评测（T1/T2/T3）复用 `RuntimeClient` + `@nano/personal-assistant` + `EvaluationChat` + 隔离 HALO MCP 沙盒架构。
 
