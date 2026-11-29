@@ -52,3 +52,25 @@ it('reports a local verifier startup failure separately from invalid model crede
     vi.unstubAllEnvs();
   }
 });
+
+it('classifies an unavailable private temporary directory as a local verifier failure', async () => {
+  const missing = join(tmpdir(), 'absent-verifier-parent-' + process.pid, 'temp');
+  vi.stubEnv(process.platform === 'win32' ? 'TEMP' : 'TMPDIR', missing);
+  try {
+    await expect(probeModels({provider: 'test-service', providers: {}, models: ['one']}, new AbortController().signal))
+      .rejects.toMatchObject({code: 'verifier_unavailable'});
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it('retains the verifier error if the operating system cannot spawn Node', async () => {
+  const originalExe = process.execPath;
+  process.execPath = join(tmpdir(), 'missing-verifier-node-' + process.pid);
+  try {
+    await expect(probeModels({provider: 'test-service', providers: {}, models: ['one']}, new AbortController().signal))
+      .rejects.toMatchObject({code: 'verifier_unavailable'});
+  } finally {
+    process.execPath = originalExe;
+  }
+});

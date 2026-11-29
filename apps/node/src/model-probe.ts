@@ -6,7 +6,7 @@ import { ModelSetupError } from './model-types.js';
 
 /** Verify candidate credentials and every selected model without changing live Agent routes. */
 export async function probeModels(candidate: {provider: string; providers: Record<string, unknown>; models: string[]; api_key?: string}, signal: AbortSignal): Promise<void> {
-  const home = await mkdtemp(join(tmpdir(), 'nano-model-probe-'));
+  let home: string | undefined;
   let client: RuntimeClient | undefined;
   let timer: NodeJS.Timeout | undefined;
   let ready = false;
@@ -16,13 +16,14 @@ export async function probeModels(candidate: {provider: string; providers: Recor
   signal.addEventListener('abort', abort, {once: true});
   try {
     signal.throwIfAborted();
+    home = await mkdtemp(join(tmpdir(), 'nano-model-probe-'));
     await prepareModelProbeProfile(home);
     signal.throwIfAborted();
     client = new RuntimeClient({home, cwd: home});
     // Boot reads the installed files on this computer. It gets its own budget
     // so a slow disk cannot consume the time reserved for a real model reply.
     timer = setTimeout(timeout, process.platform === 'win32' ? 120_000 : 30_000);
-    await client.rpc.request('model.probe.ready', {});
+    await Promise.race([client.rpc.request('model.probe.ready', {}), client.exited.then(() => { throw new Error('Verifier exited before initialization'); })]);
     clearTimeout(timer);
     ready = true;
     timer = setTimeout(timeout, 30_000 + candidate.models.length * 45_000);
@@ -39,9 +40,9 @@ export async function probeModels(candidate: {provider: string; providers: Recor
     clearTimeout(timer);
     signal.removeEventListener('abort', abort);
     try {
-      if (client) { client.process.kill('SIGKILL'); await client.exited; }
+      if (client) { client.process.kill('SIGKILL'); await client.exited.catch(() => {}); }
     } finally {
-      await rm(home, {recursive: true, force: true});
+      if (home) await rm(home, {recursive: true, force: true});
     }
   }
 }

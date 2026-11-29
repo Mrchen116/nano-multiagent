@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { accountEnabled, useAuthStore } from "../features/auth/auth-store";
 import { useTranslation } from "../i18n";
@@ -44,18 +44,25 @@ export function DesktopNodeOnboardingBanner({
   const [confirmingTransfer, setConfirmingTransfer] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
 
+  const [awaitingNode, setAwaitingNode] = useState<string | null>(null);
   const inspectQuery = useQuery({
     queryKey: ["desktop", "local-node", user?.id],
     queryFn: () => inspectDesktopLocalNode(),
     enabled,
     staleTime: 4_000,
-    refetchInterval: (query) => inline && query.state.data?.ownership === "managed_online" && !query.state.data.connected ? 10_000 : false,
+    refetchInterval: (query) => (inline || awaitingNode) && query.state.data?.ownership === "managed_online" && !query.state.data.connected ? 4_000 : false,
   });
+
+  const inspect = inspectQuery.data;
+  useEffect(() => {
+    if (inspect?.connected && inspect.ready) setAwaitingNode(null);
+  }, [inspect?.connected, inspect?.ready]);
 
   const connectMutation = useMutation({
     mutationFn: (confirmTransfer: boolean) => connectDesktopLocalNode({ confirmTransfer }),
     onSuccess: async (result) => {
       setConnectError(null);
+      setAwaitingNode(result.node_id);
       setConfirmingTransfer(false);
       await Promise.all([
         client.invalidateQueries({ queryKey: ["desktop", "local-node"] }),
@@ -77,7 +84,6 @@ export function DesktopNodeOnboardingBanner({
 
   if (!enabled || !user) return null;
   if (!inline && (dismissed || location.pathname.startsWith("/settings/nodes"))) return null;
-  const inspect = inspectQuery.data;
   if (!inspect) {
     if (!inline) return null;
     return inspectQuery.isError ? (
@@ -88,11 +94,18 @@ export function DesktopNodeOnboardingBanner({
     ) : <p role="status">{text("正在检查这台电脑…", "Checking this computer…")}</p>;
   }
   if (inspect.ownership === "managed_online" || inspect.ownership === "managed_stopped") {
-    if (!inline || (inspect.ready && inspect.connected)) return null;
+    const ourAttempt = Boolean(awaitingNode && awaitingNode === inspect.node_id);
+    if ((!inline && !ourAttempt) || (inspect.ready && inspect.connected)) return null;
+    const startupFailed = ourAttempt && !inspect.running;
     return <div className="desktop-bind-card desktop-bind-card--inline">
-      <p role="status">{inspect.running
+      {startupFailed ? <div role="alert">
+        <strong>{text("本机服务在连接 IM 前已停止。", "The local service stopped before connecting to IM.")}</strong>
+        {Boolean(inspect.logs?.length) && <details open><summary>{text("最近的启动日志", "Recent startup logs")}</summary><pre>{inspect.logs!.slice(-12).join("\n")}</pre></details>}
+      </div> : <p role="status">{inspect.running
         ? (inspect.ready ? text("正在连接 IM…", "Connecting to IM…") : text("这台电脑已绑定，正在启动运行环境…", "This computer is bound. Starting its runtime…"))
-        : text("这台电脑已绑定，当前已停止。", "This computer is bound and stopped.")}</p>
+        : text("这台电脑已绑定，当前已停止。", "This computer is bound and stopped.")}</p>}
+      {connectError && <p role="alert">{connectError}</p>}
+      {!inspect.running && <button type="button" className="desktop-btn" disabled={connectMutation.isPending} onClick={() => connectMutation.mutate(false)}>{text("重试连接", "Retry connection")}</button>}
       <Link to="/settings/nodes" className="desktop-btn">{text("管理这台电脑", "Manage this computer")}</Link>
     </div>;
   }

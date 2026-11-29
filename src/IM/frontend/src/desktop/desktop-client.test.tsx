@@ -155,6 +155,26 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     expect(screen.getByRole("link", {name: "管理这台电脑"})).toHaveAttribute("href", "/settings/nodes");
   });
 
+  it("shows startup logs and retry when a newly bound Gateway exits before it is ready", async () => {
+    const user = userEvent.setup();
+    setDesktopBootContextForTest({ imOrigin: "https://im.example", contextEpoch: 1, platform: "win32-x64" });
+    let bound = false;
+    globalThis.fetch = vi.fn(async (input) => {
+      if (String(input).includes("/connect")) {
+        bound = true;
+        return Response.json({ok: true, node_id: "my-node"});
+      }
+      return Response.json(bound
+        ? {ownership: "managed_stopped", node_id: "my-node", node_name: "Windows", running: false, logs: ["Error: could not open local database"]}
+        : {ownership: "unbound", node_name: "Windows"});
+    }) as typeof fetch;
+    renderRouter({ routes: [{ path: "/onboarding", element: <DesktopNodeOnboardingBanner inline /> }], initialEntries: ["/onboarding"] });
+    await user.click(await screen.findByRole("button", {name: "绑定并启动这台电脑"}));
+    expect(await screen.findByRole("alert")).toHaveTextContent("启动");
+    expect(screen.getByText("Error: could not open local database")).toBeInTheDocument();
+    expect(screen.getByRole("button", {name: "重试连接"})).toBeEnabled();
+  });
+
   it("protects foreign-owner local nodes until explicit two-step transfer confirmation", async () => {
     const user = userEvent.setup();
     setDesktopBootContextForTest({
