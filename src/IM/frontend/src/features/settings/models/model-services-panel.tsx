@@ -118,6 +118,8 @@ export function ModelServicesPanel({ node, initialAdd = false, formId, onPrimary
       models: draft.models.map(m => ({ ...m, id: m.id.trim(), display_name: m.display_name?.trim() || undefined })) });
   }
   const errorMessage = error?.code === 'connection_failed' ? text('连接验证失败。请检查 API 地址、模型和密钥后重试，原连接保持可用。', error.message)
+    : error?.code === 'verifier_unavailable' ? text('本机模型验证器未能启动或已退出。请重试或检查这台电脑的运行环境。', error.message)
+    : error?.code === 'verification_timeout' ? text('模型验证超时。请确认这台电脑可以访问模型服务后重试。', error.message)
     : error?.code === 'in_use' ? text('此模型仍被助手或工具审批使用，请先更换对应模型，再移除。', error.message)
     : error?.code === 'busy' ? text('这台电脑正在处理另一项模型修改，请等待完成。', error.message)
     : error?.code === 'conflict' ? text('模型配置已在另一页面更新，请核对最新配置后再保存。', error.message)

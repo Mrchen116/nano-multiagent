@@ -12,16 +12,43 @@ import {load as loadYaml} from 'js-yaml';
 import {ConfigurationInspector, type ConfigurationInspection} from './configuration-inspector.js';
 export {ConfigurationInspector, InspectionError, type ConfigurationInspection} from './configuration-inspector.js';
 
+export { RpcError } from './rpc.js';
 export { findWindowsWorker } from './local-workers/worker-executable.js';
 
 const require = createRequire(import.meta.url);
 const integrationRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** Prepare a standard profile whose bundle resolution uses this locked install. */
-export async function prepareProfile(home: string, providerPatch: unknown[] = [], options: { agentDeletion?: boolean } = {}): Promise<void> {
+async function linkIntegration(home: string): Promise<string> {
   const profile = join(home, 'profiles', 'nano');
   await mkdir(join(profile, 'node_modules', '@nano'), { recursive: true });
   await link(integrationRoot, join(profile, 'node_modules', '@nano', 'dsh-integration'));
+  return profile;
+}
+
+/** Prepare an isolated official CLI profile with only the services used for API verification. */
+export async function prepareModelProbeProfile(home: string): Promise<void> {
+  const profile = await linkIntegration(home);
+  await writeFile(join(profile, 'package.json'), JSON.stringify({
+    name: 'nano-model-probe-profile', private: true, type: 'module',
+    dependencies: {'@nano/dsh-integration': '*'},
+    dsh: {profile: {bundles: []}},
+  }));
+  // The official CLI installation owns these plugins. A verifier needs no Agent
+  // services, session restoration, tool catalog, or second conversation runtime.
+  const plugins = [
+    {id: 'llm', name: '@deepseek-ai/dsh-llm'},
+    {id: 'llm-pi-ai', name: '@deepseek-ai/dsh-llm-pi-ai'},
+    {id: 'credentials', name: '@deepseek-ai/dsh-credentials-local'},
+    {id: 'config-editor', name: '@deepseek-ai/dsh-config-editor'},
+    {id: 'settings', name: '@deepseek-ai/dsh-settings'},
+    {id: 'nano-model-probe', name: '@nano/dsh-integration/model-probe'},
+  ];
+  await writeFile(join(profile, 'cordis.patch.yml'), JSON.stringify([{insert: plugins}]));
+}
+
+/** Prepare a standard profile whose bundle resolution uses this locked install. */
+export async function prepareProfile(home: string, providerPatch: unknown[] = [], options: { agentDeletion?: boolean } = {}): Promise<void> {
+  const profile = await linkIntegration(home);
   await mkdir(join(profile, 'node_modules', '@deepseek-ai'), { recursive: true });
   await link(dirname(require.resolve('@deepseek-ai/dsh-base/package.json')), join(profile, 'node_modules', '@deepseek-ai', 'dsh-base'));
   await writeFile(join(profile, 'package.json'), JSON.stringify({

@@ -1,15 +1,22 @@
 import {createServer} from 'node:http';
-import {readdir} from 'node:fs/promises';
+import {readdir, readFile} from 'node:fs/promises';
+import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {expect, it} from 'vitest';
+import {expect, it, vi} from 'vitest';
 import {probeModels} from '../src/model-probe.js';
 
 it('uses isolated real DSH for all candidate models and removes its private home after success and cancellation', async () => {
   const calls: {model: string; key?: string}[] = [];
+  let probeBundles: string[] | undefined;
   let hanging = false;
   const server = createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw); calls.push({model: body.model, key: req.headers.authorization});
+    const name = (await homes()).find(home => !before.includes(home));
+    if (name) {
+      const manifest = await readFile(join(tmpdir(), name, 'profiles', 'nano', 'package.json'), 'utf8');
+      probeBundles = JSON.parse(manifest).dsh.profile.bundles;
+    }
     if (hanging) return;
     res.writeHead(200, {'content-type': 'text/event-stream'});
     res.write(`data: ${JSON.stringify({id: 'probe', object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{index: 0, delta: {content: 'READY'}, finish_reason: null}]})}\n\n`);
@@ -22,6 +29,9 @@ it('uses isolated real DSH for all candidate models and removes its private home
   try {
     await probeModels(candidate, new AbortController().signal);
     expect(calls).toEqual([{model: 'one', key: 'Bearer probe-key'}, {model: 'two', key: 'Bearer probe-key'}]);
+    // A model-only probe must start without booting the node's full Agent bundles.
+    expect(probeBundles).not.toContain('@deepseek-ai/dsh-base');
+    expect(probeBundles).not.toContain('@nano/dsh-integration');
     expect(await homes()).toEqual(before);
     hanging = true;
     const abort = new AbortController();
@@ -32,3 +42,13 @@ it('uses isolated real DSH for all candidate models and removes its private home
     expect(await homes()).toEqual(before);
   } finally {server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));}
 }, 30_000);
+
+it('reports a local verifier startup failure separately from invalid model credentials', async () => {
+  vi.stubEnv('NODE_OPTIONS', '--require=missing-nano-model-probe-test-fixture');
+  try {
+    await expect(probeModels({provider: 'test-service', providers: {}, models: ['one'], api_key: 'test-secret'}, new AbortController().signal))
+      .rejects.toMatchObject({code: 'verifier_unavailable'});
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
