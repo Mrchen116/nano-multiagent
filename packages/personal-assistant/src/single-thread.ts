@@ -872,10 +872,21 @@ export class SingleThread {
     if (conversationId !== undefined && typeof conversationId !== 'string') throw new Error('IM returned an invalid conversation identity');
     return {payload: {message_id: messageId, conversation_id: conversationId}};
   }
-  private async receipt(input: RelayInput, status: string) {
+  private async receipt(input: RelayInput, status: 'sent' | 'completed' | 'failed') {
     const inputId = String(input.metadata.runtime_input_id ?? `${input.agent_id}:${input.message.id}`);
     if (this.options.store.receipt(inputId) === status) return;
-    if (!input.metadata.runtime_input_id) await this.options.relay.request('node.delivery_receipt', { node_id: this.options.nodeId, relay_task_id: input.relay_task_id, delivery_status: status });
+    if (!input.metadata.runtime_input_id) {
+      try {
+        await this.options.relay.request('node.delivery_receipt', {
+          node_id: this.options.nodeId, relay_task_id: input.relay_task_id, delivery_status: status,
+        });
+      } catch (error) {
+        // A terminal receipt has no remaining destination when IM confirms the task is absent.
+        // The local checkpoint retires replay without changing the original delivery.
+        if (status === 'sent' || !(error instanceof RelayDeliveryError) ||
+            error.delivery !== 'rejected' || error.code !== 'relay task not found') throw error;
+      }
+    }
     // /stop has no model input, so it has no input receipt row.
     if (controlText(input) !== '/stop') this.options.store.confirmReceipt(inputId, status);
   }
