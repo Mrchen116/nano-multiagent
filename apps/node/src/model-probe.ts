@@ -9,10 +9,15 @@ export async function probeModels(candidate: {provider: string; providers: Recor
   let home: string | undefined;
   let client: RuntimeClient | undefined;
   let timer: NodeJS.Timeout | undefined;
-  let ready = false;
-  let timedOut = false;
+  type Phase = 'startup' | 'preparation' | 'testing';
+  let phase: Phase = 'startup';
+  let expiredPhase: Phase | undefined;
   const abort = () => { client?.process.kill('SIGKILL'); };
-  const timeout = () => { timedOut = true; abort(); };
+  const armDeadline = (nextPhase: Phase, ms: number) => {
+    clearTimeout(timer);
+    phase = nextPhase;
+    timer = setTimeout(() => { expiredPhase = nextPhase; abort(); }, ms);
+  };
   signal.addEventListener('abort', abort, {once: true});
   try {
     signal.throwIfAborted();
@@ -22,17 +27,24 @@ export async function probeModels(candidate: {provider: string; providers: Recor
     client = new RuntimeClient({home, cwd: home});
     // Boot reads the installed files on this computer. It gets its own budget
     // so a slow disk cannot consume the time reserved for a real model reply.
-    timer = setTimeout(timeout, process.platform === 'win32' ? 120_000 : 30_000);
+    const localDeadlineMs = process.platform === 'win32' ? 120_000 : 30_000;
+    armDeadline('startup', localDeadlineMs);
     await Promise.race([client.rpc.request('model.probe.ready', {}), client.exited.then(() => { throw new Error('Verifier exited before initialization'); })]);
-    clearTimeout(timer);
-    ready = true;
-    timer = setTimeout(timeout, 30_000 + candidate.models.length * 45_000);
+    armDeadline('preparation', localDeadlineMs);
+    client.rpc.onNotification((method, value) => {
+      const notice = value as {id?: string; state?: string} | null;
+      if (phase !== 'preparation' || expiredPhase || method !== 'model.setup.notice' || notice?.id !== 'probe' || notice.state !== 'testing') return;
+      // NativeModelSetup has finished writing the local credential and applying
+      // the provider profile. Only its actual stream verification consumes this budget.
+      armDeadline('testing', 30_000 + candidate.models.length * 45_000);
+    });
     await client.rpc.request('model.setup.test', {id: 'probe', ...candidate});
     signal.throwIfAborted();
   } catch (error) {
     signal.throwIfAborted();
-    if (ready && timedOut) throw new ModelSetupError('verification_timeout', 'The model verification timed out. Check that the service is reachable from this computer and retry.');
-    if (!ready || !(error instanceof RpcError)) {
+    if (expiredPhase === 'preparation') throw new ModelSetupError('verifier_prepare_timeout', 'This computer timed out preparing the model service. Check the local runtime and retry.');
+    if (expiredPhase === 'testing') throw new ModelSetupError('verification_timeout', 'The model verification timed out. Check that the service is reachable from this computer and retry.');
+    if (expiredPhase === 'startup' || phase === 'startup' || !(error instanceof RpcError)) {
       throw new ModelSetupError('verifier_unavailable', 'The local model verifier stopped or could not start. Retry or check the runtime on this computer.');
     }
     throw error;

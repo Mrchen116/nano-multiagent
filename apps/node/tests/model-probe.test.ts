@@ -1,5 +1,6 @@
 import {createServer} from 'node:http';
-import {readdir, readFile} from 'node:fs/promises';
+import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {expect, it, vi} from 'vitest';
@@ -74,3 +75,64 @@ it('retains the verifier error if the operating system cannot spawn Node', async
     process.execPath = originalExe;
   }
 });
+
+it.each(['success', 'preparation timeout', 'stream timeout'])('separates credential preparation and stream deadlines: %s', async outcome => {
+  const fixture = await mkdtemp(join(tmpdir(), 'probe-phase-'));
+  const preload = join(fixture, 'pause-credential-write.cjs');
+  const preparing = join(fixture, 'preparing');
+  const release = join(fixture, 'release');
+  await writeFile(preload, `
+    const fs = require('node:fs');
+    const {basename} = require('node:path');
+    const rename = fs.promises.rename;
+    fs.promises.rename = async (from, to) => {
+      if (basename(String(to)) === '.credentials.yaml') {
+        fs.writeFileSync(${JSON.stringify(preparing)}, '');
+        while (!fs.existsSync(${JSON.stringify(release)})) await new Promise(done => setTimeout(done, 10));
+      }
+      return rename(from, to);
+    };
+    require('node:module').syncBuiltinESMExports();
+  `);
+  const headersSent = Promise.withResolvers<void>();
+  const sendBody = Promise.withResolvers<void>();
+  const server = createServer(async (_req, res) => {
+    res.writeHead(200, {'content-type': 'text/event-stream'}).flushHeaders();
+    headersSent.resolve();
+    await sendBody.promise;
+    const chunk = {id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'one'};
+    for (const choice of [{delta: {content:'READY'}, finish_reason:null}, {delta:{}, finish_reason:'stop'}]) {
+      res.write('data: ' + JSON.stringify({...chunk, choices:[{index:0, ...choice}]}) + '\n\n');
+    }
+    res.end('data: [DONE]\n\n');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const abort = new AbortController();
+  let probe: Promise<unknown> | undefined;
+  try {
+    vi.stubEnv('NODE_OPTIONS', '--require=' + JSON.stringify(preload));
+    // Advance only the parent watchdog: native DSH, credential I/O, and SSE remain real.
+    vi.useFakeTimers({toFake:['setTimeout', 'clearTimeout']});
+    probe = probeModels({provider:'probe', providers:{probe:{api:'openai-completions',
+      baseURL:`http://127.0.0.1:${(server.address() as {port:number}).port}/v1`, models:[{id:'one'}]}},
+      models:['one'], api_key:'fixture-key'}, abort.signal).catch(error => error);
+    await vi.waitFor(() => expect(existsSync(preparing)).toBe(true), {timeout:10000});
+    if (outcome === 'preparation timeout') {
+      vi.advanceTimersByTime(120_000);
+      expect(await probe).toMatchObject({code:'verifier_prepare_timeout'});
+      return;
+    }
+    vi.advanceTimersByTime(20_000);
+    await writeFile(release, '');
+    await headersSent.promise;
+    vi.advanceTimersByTime(outcome === 'stream timeout' ? 75_000 : 60_000);
+    sendBody.resolve();
+    if (outcome === 'stream timeout') expect(await probe).toMatchObject({code:'verification_timeout'});
+    else expect(await probe).toBeUndefined();
+  } finally {
+    sendBody.resolve(); abort.abort(); await probe;
+    vi.useRealTimers(); vi.unstubAllEnvs();
+    server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(fixture, {force:true, recursive:true});
+  }
+}, 20_000);
