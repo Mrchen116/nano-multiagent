@@ -342,3 +342,60 @@ it('maps pre-persistence node_offline and node_capabilities_timeout errors to di
    vi.mocked(createPersonalAgent).mock.calls[0]![0].request_key,
  );
 });
+
+it.each(['active', 'rejected'])('confirms the same pending creation after one click and handles %s', async outcome => {
+  vi.mocked(setupNode).mockResolvedValue({...modelStatus, default_model:'m', models:[{provider:'p',model:'m'}]});
+  const waiting = Object.assign(new Error('awaiting receipt'), {status:503, code:'config_apply_pending'});
+  const cache = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  vi.mocked(createPersonalAgent).mockImplementationOnce(async input => {
+    vi.mocked(getPersonalAgent).mockResolvedValue({...pa, binding:{...pa.binding,status:'pending'}, creation:{request_key:input.request_key}});
+    throw waiting;
+  }).mockRejectedValueOnce(waiting).mockImplementationOnce(async () => {
+    if (outcome === 'rejected') throw Object.assign(new Error('rejected'), {status:409, code:'invalid_agent_config'});
+    return pa;
+  });
+  const router = mount(cache);
+  await userEvent.click(await screen.findByRole('button', {name:'Create personal assistant'}));
+  await waitFor(() => expect(createPersonalAgent).toHaveBeenCalledTimes(2));
+  const original = vi.mocked(createPersonalAgent).mock.calls[0][0];
+  expect(vi.mocked(createPersonalAgent).mock.calls[1][0]).toEqual({...original, confirm_binding_id:'b'});
+  expect(screen.getByRole('button', {name:'Preparing…'})).toBeDisabled();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  await act(async () => { await cache.refetchQueries({queryKey:['personal-agent', TEST_AUTH_USER.id]}); });
+  if (outcome === 'active') {
+    await screen.findByText('Chat opened');
+    expect(router.state.location.pathname).toBe('/chat/existing');
+  } else {
+    expect(await screen.findByRole('button', {name:'Retry setup'})).toBeEnabled();
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    await act(async () => { await cache.refetchQueries({queryKey:['personal-agent', TEST_AUTH_USER.id]}); });
+  }
+  expect(createPersonalAgent).toHaveBeenCalledTimes(3);
+  expect(vi.mocked(createPersonalAgent).mock.calls[2][0]).toEqual({...original, confirm_binding_id:'b'});
+});
+
+
+it.each(['leaves', 'disconnects'])('stops confirming a saved receipt when the user %s', async interruption => {
+  vi.mocked(setupNode).mockResolvedValue({...modelStatus, default_model:'m', models:[{provider:'p',model:'m'}]});
+  const waiting = Object.assign(new Error('awaiting receipt'), {status:503, code:'config_apply_pending'});
+  const cache = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  vi.mocked(createPersonalAgent).mockImplementationOnce(async input => {
+    vi.mocked(getPersonalAgent).mockResolvedValue({...pa, binding:{...pa.binding,status:'pending'}, creation:{request_key:input.request_key}});
+    throw waiting;
+  }).mockRejectedValue(waiting);
+  const router = mount(cache);
+  await userEvent.click(await screen.findByRole('button', {name:'Create personal assistant'}));
+  await waitFor(() => expect(createPersonalAgent).toHaveBeenCalledTimes(2));
+  if (interruption === 'leaves') {
+    await act(async () => { await router.navigate('/chat/other'); });
+    await act(async () => { await router.navigate('/onboarding'); });
+  } else {
+    const key = ['onboarding', TEST_AUTH_USER.id];
+    await act(async () => { cache.setQueryData(key, {nodes:[{...computer,status:'offline'}], agents:[], install}); });
+    await screen.findByRole('heading', {name:'Connect your computer'});
+    await act(async () => { cache.setQueryData(key, {nodes:[computer], agents:[], install}); });
+  }
+  expect(await screen.findByRole('button', {name:'Retry setup'})).toBeEnabled();
+  await act(async () => { await cache.refetchQueries({queryKey:['personal-agent', TEST_AUTH_USER.id]}); });
+  expect(createPersonalAgent).toHaveBeenCalledTimes(2);
+});

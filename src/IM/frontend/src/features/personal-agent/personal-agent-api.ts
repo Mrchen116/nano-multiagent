@@ -23,6 +23,7 @@ export interface PersonalAgentState {
   creation?: {request_key: string; collaboration_scope?: 'team' | 'owner_only'} | null;
 }
 export interface CreatePersonalAgent {
+  confirm_binding_id?: string;
   avatar_variant?: number;
   collaboration_scope?: 'team' | 'owner_only';
   request_key: string;

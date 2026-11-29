@@ -80,7 +80,7 @@ it('rolls back pending PA binding and node residency on deterministic agent.crea
   }
 });
 
-it('retains pending PA binding on unconfirmed in-flight create, blocks false-200 on a new request_key, and recovers cleanly', async () => {
+it.each(['competing create', 'original confirmation'])('retains the pending PA binding and recovers its receipt with %s', async recovery => {
   const { app, ctx, db } = createPaHarness();
   await app.ready();
   try {
@@ -123,6 +123,14 @@ it('retains pending PA binding on unconfirmed in-flight create, blocks false-200
     const originalBindingId = pendingState.binding.binding_id;
     const originalConversationId = pendingState.binding.conversation_id;
 
+    for (const [key, bindingId] of [['wrong-key', originalBindingId], ['rk-inflight', 'wrong-binding']]) {
+      const mismatched = await app.inject({
+        method: 'POST', url: '/im/v1/personal-agent',
+        payload: {request_key: key, node_id: 'n', display_name: '酷狗', confirm_binding_id: bindingId},
+      });
+      expect(mismatched.statusCode).toBe(409);
+    }
+
     // A second browser/dialog submitting a different request_key while still unconfirmed must NOT get a fake 200 OK.
     const competingWhilePending = await app.inject({
       method: 'POST',
@@ -136,7 +144,9 @@ it('retains pending PA binding on unconfirmed in-flight create, blocks false-200
     const recovered = await app.inject({
       method: 'POST',
       url: '/im/v1/personal-agent',
-      payload: { request_key: 'rk-second-tab', node_id: 'n', display_name: '另一个名字' },
+      payload: recovery === 'original confirmation'
+        ? {request_key: 'rk-inflight', node_id: 'n', display_name: '酷狗', confirm_binding_id: originalBindingId}
+        : {request_key: 'rk-second-tab', node_id: 'n', display_name: '另一个名字'},
     });
     expect(recovered.statusCode, recovered.body).toBe(201);
     expect(recovered.json()).toMatchObject({
@@ -266,4 +276,22 @@ it('creates a queued PA using the current node epoch after rebind', async () => 
     await holder;
     await app.close();
   }
+});
+
+it('only confirms a saved operation and never creates an assistant from a confirmation request', async () => {
+  const {app, ctx, db} = createPaHarness();
+  const request = vi.fn();
+  ctx.gateway.request = request;
+  try {
+    const confirm = (bindingId: string) => app.inject({
+      method: 'POST', url: '/im/v1/personal-agent',
+      payload: {request_key: 'original', node_id: 'n', display_name: 'Assistant', confirm_binding_id: bindingId},
+    });
+    expect((await confirm('gone')).statusCode).toBe(409);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM personal_agent_bindings').get()).toEqual({n: 0});
+    db.prepare("INSERT INTO personal_agent_bindings VALUES('b','o1','u1','pa_test','n',1,'c_test','Assistant','original','pending',NULL,datetime('now'))").run();
+    expect((await confirm('b')).statusCode).toBe(409);
+    expect(request).not.toHaveBeenCalled();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM agent_config_operations').get()).toEqual({n: 0});
+  } finally { await app.close(); }
 });
