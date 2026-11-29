@@ -13,12 +13,14 @@ import { OnboardingWelcome } from './onboarding-welcome';
 import { ProductHeader } from '../home/product-header';
 import { getCurrentLanguage, useTranslation } from '../../i18n';
 import { useAuthStore } from '../auth/auth-store';
-import { createPersonalAgent, getPersonalAgent, type CreatePersonalAgent } from '../personal-agent/personal-agent-api';
+import { createPersonalAgent, getPersonalAgent, type CreatePersonalAgent, type PersonalAgentBinding } from '../personal-agent/personal-agent-api';
 import { ModelServicesPanel, type LiftedModelPrimaryAction } from '../settings/models/model-services-panel';
 import { getOnboarding, setupNode } from './onboarding-api';
 import { bindingTargetKey } from './binding-target';
 import { InstallPlatformPicker, suggestedPlatform, WindowsInstallPanel } from './windows-install';
 import './onboarding.css';
+
+type CreationSubmission = {userId: string; bindingId?: string; input: CreatePersonalAgent};
 
 function isPendingConfirmation(error: unknown) {
   const http = error as {status?: number; code?: string} | null;
@@ -102,49 +104,54 @@ export function OnboardingPage() {
       }
     }
     const variant = existingAgent?.avatar_variant ?? (!existingAgent || samePendingDraft ? avatar : undefined);
-    create.mutate({
-      request_key: key,
-      node_id: node.node_id,
-      display_name: displayName,
+    const input = {
+      request_key: key, node_id: node.node_id, display_name: displayName,
       ...(effectiveScope ? { collaboration_scope: effectiveScope } : {}),
       ...(variant === undefined ? {} : {avatar_variant:variant}),
-    });
+    };
+    const bindingId = existingAgent?.node_id === node.node_id && pending?.request_key === key ? existingAgent.binding_id : undefined;
+    create.mutate({userId: user.id, bindingId, input});
   }
   const create = useMutation({
-    mutationFn: (input: CreatePersonalAgent) => createPersonalAgent(input),
-    onError: (error, input) => {
+    mutationFn: ({input}: CreationSubmission) => createPersonalAgent(input),
+    onError: (error, {userId, input}) => {
       if (!input.confirm_binding_id || !isPendingConfirmation(error)) {
-        return cache.invalidateQueries({queryKey:['personal-agent', user.id]});
+        return cache.invalidateQueries({queryKey:['personal-agent', userId]});
       }
     },
     onSuccess: async () => {
       await Promise.all([cache.invalidateQueries({queryKey:['personal-agent']}),cache.invalidateQueries({queryKey:['onboarding',user.id]}),cache.invalidateQueries({queryKey:['chat']}),cache.invalidateQueries({queryKey:['contacts']})]);
     },
   });
+  const step = node?.status !== 'online' && (viewStep !== 1 || bindingTarget !== null || reconnectId) ? 0
+    : existingAgent && existingAgent.node_id === currentNodeId && viewStep === 2 ? 3 : viewStep ?? suggestedStep;
   const submitted = create.variables;
-  const sameBinding = !!submitted && existingAgent?.status === 'pending'
-    && existingAgent.node_id === submitted.node_id && personal.data?.creation?.request_key === submitted.request_key
-    && (!submitted.confirm_binding_id || submitted.confirm_binding_id === existingAgent.binding_id);
-  const confirming = sameBinding && isPendingConfirmation(create.error) && personal.isSuccess && state.isSuccess
-    && node?.status === 'online' && currentNodeId === submitted?.node_id;
+  const following = !!submitted && submitted.userId === user.id && (step === 2 || step === 3)
+    && node?.status === 'online' && currentNodeId === submitted.input.node_id && personal.isSuccess && state.isSuccess;
+  const matchesSubmission = (binding: PersonalAgentBinding, key: string | undefined) => !!submitted
+    && binding.owner_id === user.owner_id && binding.node_id === submitted.input.node_id && key === submitted.input.request_key
+    && (!submitted.bindingId || binding.binding_id === submitted.bindingId);
+  const confirming = following && existingAgent?.status === 'pending'
+    && matchesSubmission(existingAgent, personal.data?.creation?.request_key) && isPendingConfirmation(create.error);
+  const active = create.data?.binding;
+  const currentBindingMatches = !existingAgent || (existingAgent.binding_id === active?.binding_id
+    && matchesSubmission(existingAgent, personal.data?.creation?.request_key ?? existingAgent.request_key));
+  const chat = active?.status === 'active' && matchesSubmission(active, active.request_key) && currentBindingMatches
+    ? active.conversation_id : undefined;
   const lastConfirmedRead = useRef<number>(0);
   const {mutate, reset} = create;
   useEffect(() => {
     if (!submitted) return;
-    if (node?.status !== 'online' || currentNodeId !== submitted.node_id || personal.isError || state.isError) {
+    if (!following) {
       reset();
+    } else if (chat) {
+      navigate(`/chat/${chat}`);
     } else if (confirming && existingAgent && personal.dataUpdatedAt > lastConfirmedRead.current) {
       // Confirm once per fresh status poll. A pending confirmation waits for the next scheduled read.
       lastConfirmedRead.current = personal.dataUpdatedAt;
-      mutate({...submitted, confirm_binding_id: existingAgent.binding_id});
+      mutate({...submitted, bindingId: existingAgent.binding_id, input: {...submitted.input, confirm_binding_id: existingAgent.binding_id}});
     }
-  }, [submitted, node?.status, currentNodeId, personal.isError, state.isError, confirming, existingAgent, personal.dataUpdatedAt, mutate, reset]);
-  const active = create.data?.binding;
-  useEffect(() => {
-    if (active?.status === 'active') navigate(`/chat/${active.conversation_id}`);
-  }, [active, navigate]);
-  const step = node?.status !== 'online' && (viewStep !== 1 || bindingTarget !== null || reconnectId) ? 0
-    : existingAgent && existingAgent.node_id === currentNodeId && viewStep === 2 ? 3 : viewStep ?? suggestedStep;
+  }, [submitted, following, confirming, existingAgent, personal.dataUpdatedAt, chat, mutate, reset, navigate]);
   useDesktopUnsavedForm(editingModel || working || (step === 2 && !existingAgent));
   useEffect(() => { localStorage.setItem(draftKey, JSON.stringify({requestKey,nodeId:currentNodeId??'',name,started,avatar,collaborationScope:scope})); }, [draftKey,requestKey,currentNodeId,name,started,avatar,scope]);
   const install = state.data?.install;

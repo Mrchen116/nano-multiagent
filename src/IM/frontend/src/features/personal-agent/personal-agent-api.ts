@@ -5,6 +5,7 @@ export interface PersonalAgentPolicy {
   excluded_conversation_ids: string[];
 }
 export interface PersonalAgentBinding {
+  request_key?: string;
   avatar_variant?: number | null;
   collaboration_scope?: 'team' | 'owner_only';
   binding_id: string;
