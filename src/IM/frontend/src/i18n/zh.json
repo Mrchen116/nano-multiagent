@@ -2448,6 +2448,7 @@
     "macosAction": "下载 Mac 版",
     "windowsReq": "Windows 10 / 11 (x64) · EXE",
     "windowsDesc": "免装命令行环境点开即用，支持系统托盘常驻、开机自启与弹窗提醒。",
+    "windowsConnect": "安装后连接此 IM",
     "windowsAction": "下载 Windows 版",
     "desktopUnpublished": "暂未发布安装包",
     "iosReq": "iPhone · iOS 17+",

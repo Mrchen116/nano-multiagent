@@ -185,9 +185,9 @@ export function HeroDownloadActions({
 
   const mac = platform === 'macos' ? materials?.desktop_darwin_arm64 : null;
   const macDownload = mac?.download_url;
-  const winDownload = platform === 'windows' ? materials?.desktop_win32_x64?.download_url : undefined;
+  const win = platform === 'windows' ? materials?.desktop_win32_x64 : null;
   const iosDownload = platform === 'ios' ? materials?.ios?.download_url : undefined;
-  const matchedDownload = macDownload || winDownload || iosDownload;
+  const matchedDownload = macDownload || win?.download_url || iosDownload;
 
   if (matchedDownload) {
     const heroCtaLabel =
@@ -233,6 +233,7 @@ export function HeroDownloadActions({
           <span>{heroMeta}</span>
           <span className="crew-hero-platform-links">
             {mac && <MacInstallGuide materials={mac} />}
+            {win?.connect_url && <a className="crew-hero-platforms-link" href={win.connect_url}>{dl('windowsConnect')}</a>}
             <span className="crew-hero-platforms-sep" aria-hidden="true">·</span>
             <a className="crew-hero-platforms-link" href="#download">{otherPlatformsLabel}</a>
           </span>
@@ -343,6 +344,7 @@ export function PublicDownloadSection({ materials }: { materials: PublicInstallM
             <h3>Windows</h3>
             <div className="crew-plat-req">
               {win?.version ? `${dl('windowsReq')} · v${win.version}` : dl('windowsReq')}
+              {win?.connect_url && <> · <a className="crew-hero-platforms-link" href={win.connect_url}>{dl('windowsConnect')}</a></>}
             </div>
             <p className="crew-plat-desc">{dl('windowsDesc')}</p>
             {win?.download_url ? (

@@ -2467,6 +2467,7 @@
     "macosAction": "Download for Mac",
     "windowsReq": "Windows 10 / 11 (x64) · EXE",
     "windowsDesc": "Ready out of the box with system tray presence, login autostart, and desktop notifications.",
+    "windowsConnect": "Connect to this IM after installation",
     "windowsAction": "Download for Windows",
     "desktopUnpublished": "Installer not published yet",
     "iosReq": "iPhone · iOS 17+",

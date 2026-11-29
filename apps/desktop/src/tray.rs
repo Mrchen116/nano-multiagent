@@ -306,10 +306,13 @@ impl TauriUiCoordinator {
         let paths_for_new_win = paths_for_nav.clone();
         let coord_for_new_win = app.state::<Arc<TauriUiCoordinator>>().inner().clone();
 
-        let win = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(url))
+        let window = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(url))
             .title("Crewden")
             .inner_size(1280.0, 840.0)
-            .min_inner_size(380.0, 560.0)
+            .min_inner_size(380.0, 560.0);
+        #[cfg(target_os = "windows")]
+        let window = window.prevent_overflow().center();
+        let win = window
             .visible(true)
             .focused(true)
             .on_navigation(move |nav_url| {

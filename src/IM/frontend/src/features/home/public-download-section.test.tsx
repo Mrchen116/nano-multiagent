@@ -123,7 +123,13 @@ describe('PublicHomePage multi-platform client download entry', () => {
 
   it('recommends Windows Desktop in Hero when visited from Windows', async () => {
     stubNavigator('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'Win32');
-    injectPublicInstall(SAMPLE_MATERIALS);
+    const origin = 'http://192.168.24.8:8011';
+    const connectUrl = `crewden-desktop://connect?origin=${encodeURIComponent(origin)}`;
+    injectPublicInstall({
+      ...SAMPLE_MATERIALS,
+      origin,
+      desktop_win32_x64: { ...SAMPLE_MATERIALS.desktop_win32_x64, connect_url: connectUrl },
+    });
 
     render(
       <MemoryRouter initialEntries={['/about']}>
@@ -135,6 +141,9 @@ describe('PublicHomePage multi-platform client download entry', () => {
 
     const heroWinLink = await screen.findByRole('link', { name: '下载 Windows 客户端' });
     expect(heroWinLink).toHaveAttribute('href', SAMPLE_MATERIALS.desktop_win32_x64.download_url);
+    for (const entry of ['hero-smart-download', 'download-card-windows']) {
+      expect(within(screen.getByTestId(entry)).getByRole('link', { name: '安装后连接此 IM' })).toHaveAttribute('href', connectUrl);
+    }
     expect(within(screen.getByTestId('download-card-windows')).getByText('当前设备')).toBeInTheDocument();
   });
 

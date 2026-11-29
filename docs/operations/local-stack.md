@@ -8,6 +8,29 @@
 
 为本地 IM 准备持久、私有 JWT secret，并在同一启动环境设置 `IM_JWT_SECRET`。已有数据库重启不能更换此密钥。可设置 `IM_DB_PATH`、`IM_UPLOAD_DIR`、`IM_FRONTEND_DIST_DIR` 为明确的绝对路径；默认分别为 `data/im_service.sqlite3`、`data/uploads` 与仓内 `src/IM/frontend/dist`。
 
+## 内网部署与 Windows 首次连接
+
+1. 在 Linux 上检出与所选 Windows Desktop 安装包配套的发布标签，再按 [README 的构建和管理员初始化步骤](../../README.md#自行部署-im) 构建 IM 与 Web。定制候选包应配套使用同一源码。仅根据仓库默认分支部署，可能得到尚未提供 Desktop 安装接口的旧服务。
+2. 从该版本成功的 `Publish Node installer` 运行取得 `node-manifest-X.Y.Z` artifact，将其中的 `manifest.desktop-win32-x64.json` 放入 IM 的发布目录。例如，设好所选运行的 `RUN_ID` 和版本号 `VERSION` 后，在 Linux 上执行：
+
+   ```bash
+   export IM_NODE_RELEASE_DIR="$PWD/dist/node-release"
+   gh run download "$RUN_ID" --repo Mrchen116/nano-multiagent \
+     --name "node-manifest-$VERSION" --dir "$IM_NODE_RELEASE_DIR"
+   ```
+
+3. 使用 Windows 能访问的地址启动服务。以下示例将 `192.168.1.10` 替换为 Linux 的实际内网 IP；明确选择私网明文 HTTP 时才设置 `IM_ALLOW_PRIVATE_HTTP=1`。使用 HTTPS 反向代理时，将 `IM_PUBLIC_URL` 设为实际 HTTPS 地址。
+
+   ```bash
+   IM_LAN_IP=192.168.1.10
+   export IM_PUBLIC_URL="http://$IM_LAN_IP:8011"
+   export IM_ALLOW_PRIVATE_HTTP=1
+   pnpm im serve --host "$IM_LAN_IP" --port 8011
+   ```
+
+4. 从 Windows 打开 `IM_PUBLIC_URL`。首页提供 Windows 下载。若缺少下载按钮，在浏览器访问该服务器的 `/im/v1/public/install`：应返回 JSON，且 `desktop_win32_x64` 含安装包地址和指向当前 IM 的 `connect_url`。接口不存在时核对服务版本；该字段为空时核对发布清单、`IM_PUBLIC_URL` 和私网 HTTP 开关。
+5. 安装 Desktop 后返回同一下载页，点击「安装后连接此 IM」，在客户端中核对目标地址并确认。随后在客户端注册或登录，按向导绑定这台 Windows、连接模型、创建助手。若沿用通用包，Windows 需要能访问安装器的下载地址；缺少 WebView2 的电脑还需能下载微软运行环境，离线电脑可由管理员预装 WebView2。
+
 ## 发布首次安装包
 
 `pnpm build` 生成本地候选 `dist/node-release/manifest.candidate.json` 与 `nano-node.tgz`，不会发布 GitHub Release，也不会生成可部署的 `manifest.json`。不要把候选清单改名后用于正式安装入口。
