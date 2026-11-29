@@ -1,4 +1,4 @@
-import { mkdtemp, writeFile, readFile, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -74,6 +74,29 @@ it.each([false, true])("reaches device binding in a supervised foreground proces
     expect(JSON.parse(await readFile(statePath, "utf8"))).toEqual(foreign);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+it("reads login registration while a live lifecycle writer holds the lock", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "nano-login-status-")));
+  const config = join(dir, "config.yaml");
+  const owner = join(dir, ".gateway-owner", ".gateway-lifecycle.lock.json");
+  const lease = {pid: process.pid, process_start: await processBirth(process.pid), acquired_at: Date.now()};
+  try {
+    await writeFile(config, "{}");
+    await mkdir(join(dir, ".gateway-lifecycle.lock"));
+    await mkdir(join(dir, ".gateway-owner"));
+    await writeFile(owner, JSON.stringify(lease));
+    const module = pathToFileURL(resolve("apps/node/lib/lifecycle.js")).href;
+    const query = `import {manageGateway} from ${JSON.stringify(module)};
+      console.log((await manageGateway(process.argv[1], {}, "autostart-status")).text);`;
+    const {stdout} = await exec(process.execPath, ["--input-type=module", "-e", query, config], {
+      env: {...process.env, NANO_TEST_AUTOSTART_DIR: dir}, timeout: 5000,
+    });
+    expect(stdout.trim()).toBe("disabled");
+    expect(JSON.parse(await readFile(owner, "utf8"))).toEqual(lease);
+  } finally {
     await rm(dir, {recursive: true, force: true});
   }
 });

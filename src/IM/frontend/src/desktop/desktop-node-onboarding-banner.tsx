@@ -1,3 +1,4 @@
+import type { DesktopLocalInspectResponse } from "@nano/product-contracts/desktop-local";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
@@ -61,7 +62,21 @@ export function DesktopNodeOnboardingBanner({
 
   const connectMutation = useMutation({
     mutationFn: (confirmTransfer: boolean) => connectDesktopLocalNode({ confirmTransfer }),
-    onSuccess: async (result) => {
+    onMutate: () => ({ ownerId: user?.id, origin: imOrigin }),
+    onSuccess: async (result, _confirmTransfer, attempt) => {
+      if (!attempt?.ownerId || useAuthStore.getState().user?.id !== attempt.ownerId || getDesktopImOrigin() !== attempt.origin) return;
+      // A failed refresh must not restore the pre-bind snapshot or offer another transfer.
+      client.setQueryData<DesktopLocalInspectResponse>(["desktop", "local-node", attempt.ownerId], {
+        ownership: result.ownership,
+        node_id: result.node_id,
+        node_name: result.node_name,
+        owner_id: attempt.ownerId,
+        desktop_managed: true,
+        running: result.ownership === "managed_online",
+        ready: result.ready,
+        pid: result.pid,
+        autostart: result.autostart,
+      });
       setConnectError(null);
       setAwaitingNode(result.node_id);
       setConfirmingTransfer(false);
@@ -104,6 +119,11 @@ export function DesktopNodeOnboardingBanner({
     if (inspect.ready && inspect.connected) return null;
     if ((!inline || computerSettings) && !ourAttempt && !connectError) return null;
     if (computerSettings && inspect.running) return null;
+    if (inspectQuery.isError) return <div className="desktop-bind-card desktop-bind-card--inline" role="alert">
+      <p>{text("这台电脑已绑定，暂时无法刷新本机状态。", "This computer is bound. Its local status could not be refreshed.")}</p>
+      <button type="button" className="desktop-btn" onClick={() => void inspectQuery.refetch()}>{text("重新检查", "Check again")}</button>
+      {!computerSettings && <Link className="desktop-btn" to="/settings/nodes">{text("管理这台电脑", "Manage this computer")}</Link>}
+    </div>;
     const startupFailed = ourAttempt && !inspect.running;
     return <div className="desktop-bind-card desktop-bind-card--inline">
       {startupFailed ? <div role="alert">

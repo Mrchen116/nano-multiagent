@@ -565,7 +565,8 @@ export async function manageGateway(
     )
   )
     throw new Error("Gateway lifecycle timing must be positive");
-  const { release } = await acquireProcessLock(
+  // Task/marker lookup is a read-only snapshot, including while a start or stop holds the writer lock.
+  const lock = action === "autostart-status" ? undefined : await acquireProcessLock(
     path,
     join(dirname(path), ".gateway-lifecycle.lock"),
     120000,
@@ -811,6 +812,6 @@ export async function manageGateway(
       state,
     };
   } finally {
-    await release();
+    await lock?.release();
   }
 }

@@ -39,7 +39,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       const path = new URL(String(input), window.location.origin).pathname;
       if (path === "/desktop/v1/local-node/connect") {
         bound = true;
-        return Response.json({ ok: true, node_id: "win", ready: false });
+        return Response.json({ ok: true, ownership: "managed_online", node_id: "win", node_name: "Windows", ready: false });
       }
       if (path === "/desktop/v1/local-node/inspect") {
         return Response.json(bound

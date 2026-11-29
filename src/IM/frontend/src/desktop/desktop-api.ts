@@ -31,6 +31,8 @@ export interface DesktopConnectResponse {
   node_name: string;
   ready: boolean;
   ownership: DesktopLocalOwnership;
+  pid?: number;
+  autostart?: boolean;
 }
 
 export type DesktopTrajectoryPrepareResponse =

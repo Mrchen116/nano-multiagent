@@ -162,7 +162,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     globalThis.fetch = vi.fn(async (input) => {
       if (String(input).includes("/connect")) {
         bound = true;
-        return Response.json({ok: true, node_id: "my-node"});
+        return Response.json({ok: true, ownership: "managed_online", node_id: "my-node", node_name: "Windows", ready: false});
       }
       return Response.json(bound
         ? {ownership: "managed_stopped", node_id: "my-node", node_name: "Windows", running: false, logs: ["Error: could not open local database"]}
@@ -173,6 +173,33 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     expect(await screen.findByRole("alert")).toHaveTextContent("启动");
     expect(screen.getByText("Error: could not open local database")).toBeInTheDocument();
     expect(screen.getByRole("button", {name: "重试连接"})).toBeEnabled();
+  });
+
+  it("keeps a confirmed binding when the first status refresh fails", async () => {
+    const user = userEvent.setup();
+    setDesktopBootContextForTest({ imOrigin: "http://192.168.1.20", contextEpoch: 1, platform: "win32-x64" });
+    let bound = false;
+    let refreshes = 0;
+    const fetch = vi.fn(async (input) => {
+      if (String(input).endsWith("/connect")) {
+        bound = true;
+        return Response.json({ok: true, ownership: "managed_online", node_id: "my-node", node_name: "Windows", ready: false});
+      }
+      if (bound) {
+        if (++refreshes === 1) return Response.json({code: "local_inspect_failed"}, {status: 500});
+        return Response.json({ownership: "managed_online", node_id: "my-node", node_name: "Windows", running: true, ready: true, connected: false});
+      }
+      return Response.json({ownership: "unbound", node_name: "Windows"});
+    });
+    globalThis.fetch = fetch as typeof globalThis.fetch;
+    renderRouter({ routes: [{ path: "/onboarding", element: <DesktopNodeOnboardingBanner inline /> }], initialEntries: ["/onboarding"] });
+    await user.click(await screen.findByRole("button", {name: "绑定并启动这台电脑"}));
+    await waitFor(() => expect(fetch.mock.calls.filter(([input]) => String(input).includes("/inspect"))).toHaveLength(2));
+    expect(await screen.findByRole("alert")).toHaveTextContent("这台电脑已绑定");
+    expect(screen.queryByRole("button", {name: "绑定并启动这台电脑"})).toBeNull();
+    await user.click(screen.getByRole("button", {name: "重新检查"}));
+    expect(await screen.findByText("正在连接 IM…")).toBeInTheDocument();
+    expect(fetch.mock.calls.filter(([input]) => String(input).endsWith("/connect"))).toHaveLength(1);
   });
 
   it("shows the inspection status and retries without exposing a host error body", async () => {
