@@ -81,7 +81,7 @@ export class ConfigurationInspector {
    */
   inspect(input: ConfigurationInspection, signal?: AbortSignal): Promise<unknown> {
     if (this.closed || signal?.aborted) return Promise.reject(cancelled());
-    if (this.cleanupError) return Promise.reject(this.cleanupError);
+    if (this.cleanupError && this.active) return Promise.reject(this.cleanupError);
     const key = createHash('sha256').update(JSON.stringify([this.generation, input.method, input.config, input.cwd,
       input.providers, input.packageManager, input.profilePatch])).digest('hex');
     const now = Date.now();
@@ -90,6 +90,11 @@ export class ConfigurationInspector {
     if (failed) return Promise.reject(failed.error);
     let flight = this.flights.get(key);
     if (!flight) {
+      if (this.cleanupError) {
+        // No workers are active. Recheck retained leases before admitting new work.
+        this.startup = undefined;
+        this.cleanupError = undefined;
+      }
       if (this.active >= (this.options.maxWorkers ?? 2)) return Promise.reject(new InspectionError('catalog_busy', 'Capability inspections are busy; retry shortly'));
       flight = {id:randomUUID(), generation:this.generation, abort:new AbortController(), waiters:0, result:Promise.resolve()};
       const owned = flight;
@@ -103,7 +108,9 @@ export class ConfigurationInspector {
       }).finally(() => {this.active--; if (this.flights.get(key) === owned) this.flights.delete(key); this.log('inspection.released',{refresh_id:owned.id});});
     }
     const shared = flight;
-    this.log('inspection.join', {request_id:input.requestId,refresh_id:shared.id,agent_id:input.config.agentId});
+    const waitForRelease = shared.abort.signal.aborted;
+    this.log(waitForRelease ? 'inspection.await_release' : 'inspection.join',
+      {request_id:input.requestId,refresh_id:shared.id,agent_id:input.config.agentId});
     return new Promise((resolve, reject) => {
       shared.waiters++;
       let done = false;
@@ -117,7 +124,17 @@ export class ConfigurationInspector {
       };
       const abort = () => finish(cancelled());
       signal?.addEventListener('abort', abort, {once:true});
-      shared.result.then(value => finish(shared.generation === this.generation ? undefined : cancelled(), value), error => finish(error));
+      if (waitForRelease) {
+        // The cancelled worker still owns its process slot until cleanup settles.
+        const retry = () => {
+          if (done) return;
+          if (shared.generation !== this.generation) finish(cancelled());
+          else finish(undefined, this.inspect(input, signal));
+        };
+        shared.result.then(retry, retry);
+      } else {
+        shared.result.then(value => finish(shared.generation === this.generation ? undefined : cancelled(), value), error => finish(error));
+      }
       if (signal?.aborted) abort();
     });
   }
@@ -154,22 +171,26 @@ export class ConfigurationInspector {
     let home: string | undefined;
     let worker: RuntimeClient | undefined;
     let result: unknown;
-    let failure: unknown;
+    let failure: InspectionError | undefined;
+    let stage = 'recovery';
     const trace = {request_id:input.requestId,refresh_id:flight.id,agent_id:input.config.agentId};
     const abort = () => worker?.rpc.notify('configuration.cancel', {});
     signal.addEventListener('abort', abort, {once:true});
     try {
       await this.initialize(); signal.throwIfAborted();
+      stage = 'profile';
       home = await mkdtemp(join(this.options.root, `inspection-${flight.id}-`));
       await prepareProfile(home, input.profilePatch ?? []); signal.throwIfAborted();
       worker = new RuntimeClient({home, cwd:input.cwd, env:this.options.env, onLog:this.options.onLog,
         inspectionWorker:{id:flight.id, deadlineAt:deadline, requestId:input.requestId}});
       // Flush identity before sending any operation that can mount user plugins.
       writeFileSync(join(home, 'inspection.json'), JSON.stringify({id:flight.id,pid:worker.process.pid}), {mode:0o600});
-      this.log('inspection.start', trace);
+      stage = 'initialize';
+      this.log('inspection.start', {...trace,worker_pid:worker.process.pid,remaining_ms:deadline-Date.now()});
       const operation = (async () => {
         await worker!.rpc.request('initialize', {protocol:1, agents:[], bindings:[], providers:input.providers, packageManager:input.packageManager});
         signal.throwIfAborted();
+        stage = input.method;
         return worker!.rpc.request(`configuration.${input.method}`, {config:input.config,cwd:input.cwd});
       })();
       let rejectAbort: () => void;
@@ -184,6 +205,8 @@ export class ConfigurationInspector {
       if (flight.generation !== this.generation) throw cancelled();
     } catch (error) {
       failure = error instanceof InspectionError ? error : new InspectionError('catalog_failed', 'Capability inspection failed');
+      this.log('inspection.operation_failed', {...trace,stage,code:failure.code,
+        cause_code:(error as NodeJS.ErrnoException | undefined)?.code,rpc_disconnect:worker?.rpcDisconnect,elapsed_ms:Date.now()-started});
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
@@ -194,8 +217,10 @@ export class ConfigurationInspector {
         if (home) await rm(home, {recursive:true,force:true});
         this.log('cleanup.done', {...trace,elapsed_ms:Date.now()-started});
       } catch (error) {
-        failure = this.cleanupError = cleanupFailed();
-        this.log('cleanup.error', {...trace,inspection_home:home,stage:cleanupStage,code:(error as NodeJS.ErrnoException).code});
+        const cause = error as NodeJS.ErrnoException & {signal?:NodeJS.Signals;killed?:boolean};
+        this.log('cleanup.error', {...trace,inspection_home:home,worker_pid:worker?.process.pid,stage:cleanupStage,
+          code:cause.code,signal:cause.signal,killed:cause.killed,operation_result:failure?.code ?? 'current'});
+        this.cleanupError = failure = cleanupFailed();
       }
       const elapsed = Date.now()-started;
       const outcome = failure instanceof InspectionError && failure.code === 'catalog_timeout' ? 'timeout'
@@ -244,6 +269,11 @@ function killGroup(pid: number, signal: NodeJS.Signals) {
 }
 async function terminateWorker(worker: RuntimeClient): Promise<void> {
   if (!worker.process.pid) {await worker.exited;return;}
+  if (process.platform === 'win32' && (worker.process.exitCode !== null || worker.process.signalCode !== null)) {
+    // A live process at this PID would now be a different owner.
+    if (await groupAlive(worker.process.pid)) throw cleanupFailed();
+    return;
+  }
   await stopInspectionGroup(worker.process.pid);
   if (!await Promise.race([worker.exited.then(()=>true), delay(500).then(()=>false)])) throw cleanupFailed();
   await waitForGroupExit(worker.process.pid);
@@ -253,7 +283,7 @@ async function stopInspectionGroup(pid: number): Promise<void> {
   if (process.platform === 'win32') {
     // Windows has no POSIX process groups. Terminate descendants while the
     // inspection leader still identifies its tree.
-    try { await terminateRuntimeTree(pid); }
+    try { await terminateRuntimeTree(pid, 30_000); }
     catch (error) { if (await groupAlive(pid)) throw error; }
     return;
   }
@@ -283,6 +313,7 @@ async function waitForGroupExit(pid: number): Promise<void> {
 async function processInfo(pid: number): Promise<string | undefined> {
   if (process.platform === 'win32') {
     // Recovery must verify the inspection ID before acting on a reused PID.
+    if (!await groupAlive(pid)) return;
     const {stdout} = await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
       `$ErrorActionPreference='Stop'; (Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`],
       {timeout:10000, windowsHide:true});

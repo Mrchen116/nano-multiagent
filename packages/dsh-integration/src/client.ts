@@ -114,7 +114,7 @@ export class RuntimeClient {
     // Inspection RPC failures reject the request, so its owner can stop the whole group.
     this.rpc = new RpcPeer(this.process.stdout, this.process.stdin, (error, source) => {
       this.rpcDisconnect = {source, errno: (error as NodeJS.ErrnoException).code,
-        terminationRequested: !watchOwner && this.process.kill('SIGTERM')};
+        terminationRequested: !options.inspectionWorker && this.process.kill('SIGTERM')};
     });
     if (this.inspector) {
       this.rpc.handle('configuration.inspect', async value => {

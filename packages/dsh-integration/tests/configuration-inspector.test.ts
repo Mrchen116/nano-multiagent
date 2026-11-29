@@ -83,6 +83,34 @@ it('fences an in-flight generation and releases capacity after last-waiter cance
   expect(await readdir(root)).toEqual([]);
 },15000);
 
+it('waits for a cancelled same-key worker to release its slot and shares one fresh worker',async()=>{
+  const {root,input}=await fixture();
+  const started: string[]=[];
+  const failures: string[]=[];
+  const inspector=new ConfigurationInspector({root,maxWorkers:1,onLog:line=>{
+    if(!line.startsWith('{"component":"node.configuration-inspector"')) return;
+    const event=JSON.parse(line);
+    if(event.event==='inspection.start') started.push(event.refresh_id);
+    if(event.event==='inspection.operation_failed') failures.push(event.code);
+  }});
+  cleanups.push(()=>inspector.close());
+  const cancelled=new AbortController();
+  const first=expect(inspector.inspect(input,cancelled.signal)).rejects.toMatchObject({code:'catalog_cancelled'});
+  await expect.poll(()=>started.length).toBe(1);
+  cancelled.abort();
+  const queued=new AbortController();
+  const dropped=expect(inspector.inspect(input,queued.signal)).rejects.toMatchObject({code:'catalog_cancelled'});
+  const replacements=Promise.all([inspector.inspect(input),inspector.inspect(input)]);
+  queued.abort();
+  await Promise.all([first,dropped]);
+  const results=await replacements;
+  expect(results[0]).toMatchObject({tools:expect.any(Array)});
+  expect(results[1]).toBe(results[0]);
+  expect(new Set(started).size).toBe(2);
+  expect(failures).toEqual(['catalog_cancelled']);
+  expect(await readdir(root)).toEqual([]);
+},15000);
+
 it.each(['responsive', 'blocked', 'during cleanup'] as const)('reclaims the inspection group after owner SIGKILL (%s)',async mode=>{
   const {home,root,input}=await fixture();
   const plugin=join(home,'hang.mjs'),marker=join(home,'entered'),ownerFile=join(home,'owner.mjs');
@@ -155,6 +183,25 @@ it('retains an orphan with mismatched process identity and refuses new work',asy
   await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_cleanup_failed'});
   expect(await readdir(root)).toEqual([`inspection-${id}-fixture`]);
 });
+
+it('resumes inspections once a retained lease has no live owner',async()=>{
+  const {root,inspector,input}=await fixture();
+  const unrelated=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
+  const exited=new Promise(resolve=>unrelated.once('exit',resolve));
+  cleanups.push(async()=>{unrelated.kill();await exited;});
+  const id=randomUUID(),home=join(root,`inspection-${id}-fixture`);
+  await mkdir(home,{recursive:true});
+  await writeFile(join(home,'inspection.json'),JSON.stringify({id,pid:unrelated.pid}));
+  await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_cleanup_failed'});
+  expect(unrelated.exitCode).toBeNull();
+  expect(unrelated.signalCode).toBeNull();
+  expect(await readdir(root)).toEqual([`inspection-${id}-fixture`]);
+  unrelated.kill();await exited;
+  await new Promise(resolve=>setTimeout(resolve,20)); // Let the per-candidate failure cache expire.
+  await expect(inspector.inspect(input)).resolves.toMatchObject({tools:expect.any(Array)});
+  expect(inspector.metrics().preview_orphan_total).toBe(1);
+  expect(await readdir(root)).toEqual([]);
+},15000);
 
 it('reclaims a plugin child after the inspection completes',async()=>{
   const {home,root,inspector,input}=await fixture();

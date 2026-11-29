@@ -41,13 +41,13 @@ export class RuntimeHealth {
 }
 
 /** Reap the isolated runtime and its independently grouped tool descendants. */
-export async function terminateRuntimeTree(pid: number): Promise<void> {
+export async function terminateRuntimeTree(pid: number, windowsTimeoutMs = 5000): Promise<void> {
   const {execFile} = await import('node:child_process');
   const {promisify} = await import('node:util');
   const execute=promisify(execFile);
   if (process.platform === 'win32') {
     const {join} = await import('node:path');
-    await execute(join(process.env.SystemRoot!, 'System32', 'taskkill.exe'), ['/pid', String(pid), '/t', '/f'], {timeout: 5000});
+    await execute(join(process.env.SystemRoot!, 'System32', 'taskkill.exe'), ['/pid', String(pid), '/t', '/f'], {timeout: windowsTimeoutMs, windowsHide: true});
     return;
   }
   const signal=(target:number,kind:NodeJS.Signals)=>{
