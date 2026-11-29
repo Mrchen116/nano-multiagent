@@ -218,6 +218,7 @@ export function searchProviders(
           await get(url, signal, { "User-Agent": "Mozilla/5.0" })
         ).text();
         const { load } = await import("cheerio");
+        signal?.throwIfAborted();
         const $ = load(html);
         if ($('form[action*="anomaly"]').length)
           throw new WebError(

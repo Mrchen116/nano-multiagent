@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { CapabilityState } from '../src/capability-state.js';
 import { ToolSelection } from '../src/capabilities.js';
 import { isOfficialDeepSeekRoute, searchProviders } from '../src/web.js';
@@ -12,6 +12,16 @@ import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 const offFeatures = Object.fromEntries(featureDependencies.map(f => [f.key, false]));
 const legacyFeatures = Object.fromEntries(featureDependencies.filter(f => f.key !== 'plugin_management').map(f => [f.key, false]));
+
+it('honors cancellation between reading DuckDuckGo HTML and parsing it',async()=>{
+  const abort=new AbortController(), response=new Response();
+  vi.spyOn(response,'text').mockImplementation(async()=>{abort.abort();return '<form action="/anomaly"></form>';});
+  const fetch=vi.spyOn(globalThis,'fetch').mockResolvedValue(response);
+  try {
+    const provider=searchProviders({}).find(provider=>provider.id==='duckduckgo')!;
+    await expect(provider.search({query:'fixture'},abort.signal)).rejects.toMatchObject({name:'AbortError'});
+  } finally {fetch.mockRestore();}
+});
 
 it('exposes cordis_inspect_* in catalog, preserves pre-feat-791 plugin_manager continuity, supports standalone inspect selection, and locks on withdrawal', async () => {
   const home = await mkdtemp(join(tmpdir(), 'cordis-inspect-'));
