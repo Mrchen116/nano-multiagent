@@ -18,6 +18,16 @@ iOS 使用 AVAudioRecorder 录制单声道 AAC/M4A，POST /im/v1/audio/transcrip
 
 包入口 Purpose 将中心模型调用限定为成员主动提交的文件语音转写。成员共享行为归入 conversations-messages，编辑交互归入 ios-client，具体增量见 specs/im/。
 
+## 五端对齐矩阵
+
+| 端 | 策略 | 本次范围 |
+| --- | --- | --- |
+| Web | platform-exempt | 此次体验入口为 iOS 原生聊天。 |
+| Desktop (macOS) | platform-exempt | 此次体验入口为 iOS 原生聊天。 |
+| Desktop (Windows) | platform-exempt | 此次体验入口为 iOS 原生聊天。 |
+| iOS | native-sync | 主聊天与话题回复接入原生录音和 IM 草稿转写，模拟器实测。 |
+| Node (macOS / Windows / Linux) | platform-exempt | 转写由中心 IM 提供，用户节点无需运行。 |
+
 ## 运行与验证
 
 独立 worktree 从 origin/develop 建立，隔离 IM 使用独立临时 DB、上传目录、loopback 高位端口和合成账号，结束后关停。iPhone 模拟器使用专用设备和 DerivedData。真实 App 进入群聊，首次录音、文字编辑、第二次追加，录像保留在仓库外。实时 OpenAI 调用需要有额度的项目 key；缺少时用隔离的 provider fixture 演示，并标注转写来源。窄测试覆盖权限、边界、错误、出站表单与草稿组合。独立审查代码、契约与原生交互证据，用户在 PR 前查看视频。

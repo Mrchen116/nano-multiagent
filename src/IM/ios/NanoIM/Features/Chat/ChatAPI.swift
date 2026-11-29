@@ -65,3 +65,12 @@ extension IMClient {
                           headers: ["Content-Type": contentType])
     }
 }
+
+extension IMClient {
+    func transcribe(_ audio: Data) async throws -> String {
+        struct Transcript: Decodable, Sendable { let text: String }
+        let result: Transcript = try await request("/im/v1/audio/transcriptions", method: "POST",
+            body: audio, headers: ["Content-Type": "audio/mp4"])
+        return result.text
+    }
+}

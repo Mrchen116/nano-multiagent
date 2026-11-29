@@ -32,6 +32,7 @@ struct ThreadView: View {
     let root: ChatMessage
     @State private var items: [ChatMessage] = []
     @State private var following: Bool?
+    @State private var voice = VoiceDraft()
     @State private var draft = ""
     @State private var quote: ChatMessage?
     @State private var sending = false
@@ -132,12 +133,15 @@ struct ThreadView: View {
                     Button(L("取消引用", "Cancel quote")) { self.quote = nil }.font(.caption)
                 }
             }
+            VoiceDraftStatus(voice: voice)
             HStack(alignment: .bottom) {
                 TextField(L("写在话题里", "Reply in thread"), text: $draft, axis: .vertical)
                     .lineLimit(1...5).accessibilityIdentifier("thread.draft")
+                VoiceDraftButton(voice: voice, client: store.client, draft: $draft, enabled: !sending)
+                    .id(root.id)
                 Button { Task { await send() } } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.title2)
-                }.disabled(sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.disabled(voice.busy || sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityLabel(L("发送", "Send")).accessibilityIdentifier("thread.send")
             }
         }

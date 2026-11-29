@@ -9,6 +9,7 @@ struct ConversationView: View {
     let openChat: (String) -> Void
     let openInbox: () -> Void
     @Environment(\.scenePhase) private var phase
+    @State private var voice = VoiceDraft()
     @State private var photo: PhotosPickerItem?
     @State private var pickingPhoto = false
     @State private var importing = false
@@ -366,9 +367,10 @@ struct ConversationView: View {
                 }.frame(maxHeight: 140).disabled(store.pending[conversationID] != nil)
                 Button(L("仅发送文字，保留附件", "Send text only; keep attachments")) {
                     Task { await store.send(conversationID, textOnly: true) }
-                }.font(.caption).disabled(uploading || store.pending[conversationID] != nil || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.font(.caption).disabled(voice.busy || uploading || store.pending[conversationID] != nil || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             if let completion { completionPanel(completion) }
+            VoiceDraftStatus(voice: voice)
             HStack(alignment: .bottom, spacing: 8) {
                 Menu {
                     Button(L("照片", "Photos"), systemImage: "photo") { pickingPhoto = true }
@@ -381,9 +383,13 @@ struct ConversationView: View {
                     .overlay(alignment: .topLeading) {
                         if draft.wrappedValue.isEmpty { Text(conversation?.type == "group" ? L("消息，@ 提及成员", "Message, @ to mention") : L("输入消息…", "Message…")).foregroundStyle(NanoTheme.muted).padding(.leading, 13).padding(.top, 9).allowsHitTesting(false) }
                     }
+                VoiceDraftButton(voice: voice, client: store.client, draft: draft,
+                                 enabled: store.pending[conversationID] == nil && !store.sending.contains(conversationID),
+                                 composing: composing)
+                    .id(conversationID)
                 Button { Task { await store.send(conversationID) } } label: {
                     if store.sending.contains(conversationID) { ProgressView() } else { Image(systemName: "arrow.up.circle.fill").font(.largeTitle) }
-                }.disabled(store.sending.contains(conversationID) || !uploads.isEmpty || store.pending[conversationID] != nil || ((store.drafts[conversationID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (store.attachments[conversationID] ?? []).isEmpty))
+                }.disabled(voice.busy || store.sending.contains(conversationID) || !uploads.isEmpty || store.pending[conversationID] != nil || ((store.drafts[conversationID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (store.attachments[conversationID] ?? []).isEmpty))
                     .accessibilityLabel(L("发送", "Send"))
             }
         }.padding(.horizontal, 16).padding(.vertical, 10).background(NanoTheme.surface)

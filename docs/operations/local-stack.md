@@ -8,6 +8,10 @@
 
 为本地 IM 准备持久、私有 JWT secret，并在同一启动环境设置 `IM_JWT_SECRET`。已有数据库重启不能更换此密钥。可设置 `IM_DB_PATH`、`IM_UPLOAD_DIR`、`IM_FRONTEND_DIST_DIR` 为明确的绝对路径；默认分别为 `data/im_service.sqlite3`、`data/uploads` 与仓内 `src/IM/frontend/dist`。
 
+## iOS 语音输入
+
+在 IM 进程的受保护启动环境设置 `IM_OPENAI_TRANSCRIPTION_API_KEY`，重启该实例即可向已获准使用它的账号提供语音输入。使用享受 API 额度的 OpenAI organization 下的项目 key，并允许服务访问 `https://api.openai.com/v1/audio/transcriptions`。账号额度领取方式见 [OpenAI 说明](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions)。每段最多录制 60 秒，使用 `gpt-transcribe` 按音频时长计费。客户端继续使用自己的 IM 登录会话。
+
 ## 发布首次安装包
 
 `pnpm build` 生成本地候选 `dist/node-release/manifest.candidate.json` 与 `nano-node.tgz`，不会发布 GitHub Release，也不会生成可部署的 `manifest.json`。不要把候选清单改名后用于正式安装入口。
