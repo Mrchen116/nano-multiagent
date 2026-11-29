@@ -155,6 +155,7 @@ export type DesktopUpdaterMode = 'hot_bundle' | 'installer';
 
 export type DesktopUpdaterErrorCode =
   | 'network_unreachable'
+  | 'manifest_verification_failed'
   | 'verification_failed'
   | 'disk_or_unpack_failed'
   | 'switch_rolled_back';

@@ -9,6 +9,7 @@ import { setLanguage } from "../i18n";
 import { renderRouter } from "../test/render-router";
 import { setDesktopBootContextForTest } from "./desktop-context";
 import { DesktopNarrowUpdateBanner } from "./desktop-update-pill";
+import { DesktopClientUpdateCard } from "./desktop-client-update-card";
 import { resetDesktopAttentionReporterForTest } from "./use-desktop-unsaved-form";
 import { setDesktopUserMenuOpen } from "./use-desktop-updater";
 import { makeSnapshot } from "./desktop-updater-test-fixture";
@@ -31,6 +32,20 @@ describe("Desktop update entry points", () => {
     vi.unstubAllGlobals();
     globalThis.fetch = originalFetch;
     vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["manifest_verification_failed", "发布清单未通过验证。请让 IM 管理员核对发布清单和 Desktop 信任的发布源。"],
+    ["verification_failed", "下载包完整性核验未通过，当前版本不受影响，点一下重试即可。"],
+  ] as const)("shows the recovery for %s in Computers", async (errorCode, message) => {
+    setDesktopBootContextForTest({ imOrigin: "http://192.168.1.25:8080", contextEpoch: 1, platform: "win32-x64" });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/desktop/v1/updater") return Response.json(makeSnapshot({ phase: "failed", error_code: errorCode }));
+      if (String(input) === "/im/v1/nodes") return Response.json([]);
+      return Response.json({ ownership: "unbound" });
+    }));
+    renderRouter({ routes: [{ path: "/settings/nodes", element: <DesktopClientUpdateCard /> }], initialEntries: ["/settings/nodes"] });
+    expect(await screen.findByText(message)).toBeVisible();
   });
 
   it("renders narrow (<768px) banner on /chat, hides duplicate banner on /me, and supports manual check & auto-update toggle on MePage", async () => {

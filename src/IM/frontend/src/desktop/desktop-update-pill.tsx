@@ -31,6 +31,10 @@ export function localizeUpdaterError(errorCode: string | null | undefined, zh: b
       return zh
         ? "新版本启动未就绪，已自动恢复到原可用版本，你的会话与工作区完好无损。"
         : "The new build could not finish starting, so Crewden restored your working version automatically.";
+    case "manifest_verification_failed":
+      return zh
+        ? "发布清单未通过验证。请让 IM 管理员核对发布清单和 Desktop 信任的发布源。"
+        : "The release manifest could not be verified. Ask your IM administrator to check the manifest and the release source trusted by Desktop.";
     case "verification_failed":
       return zh
         ? "下载包完整性核验未通过，当前版本不受影响，点一下重试即可。"
