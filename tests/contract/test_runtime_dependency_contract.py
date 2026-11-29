@@ -62,6 +62,13 @@ ALLOWED = {
         "@nano/product-contracts/capabilities",
     },
     "apps/node": {
+        "@nano/channels/channel-credentials",
+        "@nano/personal-assistant/builtin-skills",
+        "@nano/product-contracts/approval",
+        "@nano/product-contracts/configuration",
+        "@nano/product-contracts/knowledge",
+        "@nano/product-contracts/node-update",
+        "@nano/product-contracts/worker-runtimes",
         "@nano/product-contracts/desktop-local",
         "@nano/product-contracts/node-rpc",
         "@nano/product-contracts/runtime-rpc",
