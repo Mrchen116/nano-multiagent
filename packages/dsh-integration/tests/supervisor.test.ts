@@ -128,7 +128,7 @@ it.each([0,1,2])('joins pending Windows termination on shutdown across %s failed
   try {
     const plugin=join(home,'stall.mjs');
     await writeFile(plugin,`import fs from 'node:fs';import fsp from 'node:fs/promises';import {syncBuiltinESMExports} from 'node:module';
-      const stat=fsp.stat;fsp.stat=(...args)=>fs.existsSync(${JSON.stringify(stall)})?new Promise(()=>{}):stat(...args);syncBuiltinESMExports();export function apply(){}`);
+      const stat=fsp.stat;fsp.stat=async(...args)=>{while(fs.existsSync(${JSON.stringify(stall)}))await new Promise(resolve=>setTimeout(resolve,10));return stat(...args);};syncBuiltinESMExports();export function apply(){}`);
     await prepareProfile(home,[{insert:[{id:'stall',name:plugin}]}]); await supervisor.start();
     await writeFile(stall,'');await killing.promise;
     const stopped=supervisor.shutdown();expect(supervisor.shutdown()).toBe(stopped);release.resolve();
@@ -144,7 +144,11 @@ it.each([0,1,2])('joins pending Windows termination on shutdown across %s failed
   } finally {
     release.resolve();await rm(stall,{force:true});
     const child=supervisor.process;
-    if(child && child.exitCode===null && child.signalCode===null){const stopped=supervisor.shutdown().catch(()=>{});child.kill('SIGKILL');await stopped;}
+    if(child && child.exitCode===null && child.signalCode===null) {
+      const exited=new Promise<void>(resolve=>child.once('exit',()=>resolve()));
+      const stopped=supervisor.shutdown().catch(()=>{});
+      child.kill('SIGKILL');await Promise.all([stopped,exited]);
+    }
     await rm(home,{recursive:true,force:true});
   }
 },15_000);
