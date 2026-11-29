@@ -53,7 +53,8 @@ export class WorkspaceExtensions {
   private readonly owners = new Map<string, Promise<WorkspaceOwner>>();
   private creating: Promise<unknown> = Promise.resolve();
   private readonly mounts = new Set<Mount>();
-  constructor(private readonly ctx: Context, private readonly changed: (agentId: string, catalogChanged: boolean) => void) {
+  constructor(private readonly ctx: Context, private readonly changed: (agentId: string, catalogChanged: boolean) => void,
+    private readonly beforeOwnerPlugin?: () => Promise<void>) {
     ctx.effect(() => async () => { for (const owner of [...this.owners.values()].reverse()) await (await owner).close(); });
   }
   /** Mount only the trusted configured workspace, never a model-supplied scope.
@@ -71,7 +72,7 @@ export class WorkspaceExtensions {
     let pending = this.owners.get(workspace);
     if (!pending) {
       // Native resolver wrappers must be installed and released in opposite orders.
-      pending = this.creating.then(() => WorkspaceOwner.create(this.ctx, workspace, (id, catalogChanged) => this.changed(id, catalogChanged), this.packageManager));
+      pending = this.creating.then(() => WorkspaceOwner.create(this.ctx, workspace, (id, catalogChanged) => this.changed(id, catalogChanged), this.packageManager, this.beforeOwnerPlugin));
       this.creating = pending.catch(() => {});
       this.owners.set(workspace, pending);
     }
@@ -132,8 +133,8 @@ class WorkspaceOwner {
   private readonly watches: (() => Promise<void>)[] = [];
   private diagnostics: string[] = [];
   private readonly toolOwners = new Map<string, string>();
-  private constructor(private readonly host: Context, readonly workspace: string, readonly dir: string, private readonly managerRoot: Context, private readonly resolver: Context, private resolution: RuntimeResolution, private readonly changed: (agentId: string, catalogChanged: boolean) => void) {}
-  static async create(host: Context, workspace: string, changed: (agentId: string, catalogChanged: boolean) => void, packageManager = host.profileContext.packageManager): Promise<WorkspaceOwner> {
+  private constructor(private readonly host: Context, readonly workspace: string, readonly dir: string, private readonly managerRoot: Context, private readonly resolver: Context, private resolution: RuntimeResolution, private readonly changed: (agentId: string, catalogChanged: boolean) => void, private readonly beforeOwnerPlugin?: () => Promise<void>) {}
+  static async create(host: Context, workspace: string, changed: (agentId: string, catalogChanged: boolean) => void, packageManager = host.profileContext.packageManager, beforeOwnerPlugin?: () => Promise<void>): Promise<WorkspaceOwner> {
     const dir = join(workspace, '.nanoassistant', 'dsh-plugins');
     // The profile owns only extensions; its default migration never rewrites user patches.
     await initializeContextProfile(dir);
@@ -147,7 +148,7 @@ class WorkspaceOwner {
     await resolver.plugin(PluginPackages, { resolution }).await();
     await managerRoot.plugin(Loader).await();
     await managerRoot.plugin(PluginManager, {}).await();
-    const owner = new WorkspaceOwner(host, workspace, dir, managerRoot, resolver, resolution, changed);
+    const owner = new WorkspaceOwner(host, workspace, dir, managerRoot, resolver, resolution, changed, beforeOwnerPlugin);
     await owner.loadToolOwners();
     for (const file of ['package.json', 'cordis.patch.yml']) owner.watches.push(await host.hmr.watchConfig(join(dir, file), async () => {
       // Management refreshes explicitly after the native package transaction; its intermediate writes are not activations.
@@ -170,17 +171,17 @@ class WorkspaceOwner {
       await writeFile(join(this.dir, 'nano-tool-owners.json'), JSON.stringify(Object.fromEntries(this.toolOwners)), 'utf8');
     } catch { /* Never block plugin activation on attribution metadata persistence. */ }
   }
-  private rows(): EntryOptions[] {
-    const profile = loadProfileDirectory('nano', this.dir, anchor);
-    if (profile.skippedBundles.length) throw new Error(profile.skippedBundles.map(item => `${item.packageName}: ${item.reason}`).join('\n'));
-    return composeEntries([...profile.layers.map(layer => layer.patches), profile.patches]);
-  }
   async refresh(): Promise<void> {
     let rows: EntryOptions[];
     let next: RuntimeResolution;
+    let hasOwnerPlugin: boolean;
     try {
-      rows = this.rows();
-      next = await createRuntimeResolution({ installAnchor: anchor, profile: loadProfileDirectory('nano', this.dir, anchor), home: this.dir });
+      const profile = loadProfileDirectory('nano', this.dir, anchor);
+      if (profile.skippedBundles.length) throw new Error(profile.skippedBundles.map(item => `${item.packageName}: ${item.reason}`).join('\n'));
+      next = await createRuntimeResolution({ installAnchor: anchor, profile, home: this.dir });
+      hasOwnerPlugin = !!(profile.patches.length || profile.layers.some(layer=>layer.packageName!==agentContextBundle)
+        || next.localPackageNames.length || next.linkedRoots.length);
+      rows = composeEntries([...profile.layers.map(layer => layer.patches), profile.patches]);
       const retained = { ...next,
         entries: [...next.entries, ...this.resolution.entries.filter(old => !next.entries.some(entry => entry.name === old.name))],
         localPackageNames: [...new Set([...next.localPackageNames, ...this.resolution.localPackageNames])],
@@ -190,6 +191,7 @@ class WorkspaceOwner {
       this.resolution = retained;
     }
     catch (error) { this.diagnostics = [String(error)]; return; }
+    if (hasOwnerPlugin) await this.beforeOwnerPlugin?.();
     const diagnostics: string[] = [];
     for (const mount of this.mounts) {
       // Services can contribute static tools after preset construction (for example Cron previews).

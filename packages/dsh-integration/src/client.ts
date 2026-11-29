@@ -56,10 +56,21 @@ export async function prepareProfile(home: string, providerPatch: unknown[] = []
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@nano/dsh-integration'] } },
   }, null, 2));
   // JSON is a YAML subset, so runtime configuration needs no custom serializer.
+  await writeFile(join(profile, 'cordis.patch.yml'), JSON.stringify(standardProfilePatch(providerPatch, options.agentDeletion === true), null, 2));
+}
+
+/** Compose the shipped profile settings and caller-supplied patches in launch order.
+ *
+ * Args:
+ *   providerPatch: Additional profile rows, including configured model routes.
+ *   agentDeletion: Enables the ordinary runtime's deletion handler.
+ * Returns:
+ *   The rows written to the official CLI profile.
+ */
+export function standardProfilePatch(providerPatch: unknown[], agentDeletion: boolean): unknown[] {
   const explicitSearch = process.env.DSH_WEB_SEARCH_PROVIDER ?? (process.env.SEARXNG_URL ? 'searxng' : process.env.BRAVE_API_KEY ? 'brave' : undefined);
   const webPatch = explicitSearch ? [{id: 'web', config: {searchProvider: explicitSearch}}] : [];
-  const deletionPatch = [{id: 'nano-runtime', config: {agentDeletion: options.agentDeletion === true}}];
-  await writeFile(join(profile, 'cordis.patch.yml'), JSON.stringify([{id: 'subagent', config: {maxDepth: 2}}, ...webPatch, ...providerPatch, ...deletionPatch], null, 2));
+  return [{id: 'subagent', config: {maxDepth: 2}}, ...webPatch, ...providerPatch, {id: 'nano-runtime', config: {agentDeletion}}];
 }
 
 async function link(target: string, path: string) {
@@ -98,17 +109,19 @@ export class RuntimeClient {
   private readonly inspector?: ConfigurationInspector;
   private readonly ownsInspector: boolean;
   constructor(options: { home: string; cwd: string; env?: NodeJS.ProcessEnv; onLog?: (text: string) => void;
-    inspector?: ConfigurationInspector; inspectionWorker?: {id:string;deadlineAt:number;requestId?:string} }) {
+    inspector?: ConfigurationInspector; inspectionWorker?: {id:string;deadlineAt:number;requestId?:string;startupProgress?:boolean} }) {
     this.ownsInspector = !options.inspector && !options.inspectionWorker;
     this.inspector = options.inspectionWorker ? undefined : options.inspector ?? new ConfigurationInspector({root:join(options.home,'.configuration-inspections'),env:options.env,onLog:options.onLog});
     const cli = require.resolve('@deepseek-ai/dsh/package.json');
     const watchOwner = options.inspectionWorker && process.platform !== 'win32';
     const preload = watchOwner ? ['--import', new URL('./inspection-owner-watch.js', import.meta.url).href] : [];
+    if (options.inspectionWorker?.startupProgress) preload.push('--import', new URL('./inspection-startup-progress.js', import.meta.url).href);
     this.process = spawn(process.execPath, [...preload, join(dirname(cli), 'lib/bin.js'), '--profile', 'nano', ...(options.inspectionWorker ? [`--nano-inspection-id=${options.inspectionWorker.id}`] : [])], {
       cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32',
       env: { ...process.env, ...options.env, ...cliEnvironmentRestoration(options.env), DSH_HOME: options.home, DSH_TELEMETRY_DISABLED: '1',
         ...(options.inspectionWorker ? {NANO_CONFIGURATION_INSPECTION_ID:options.inspectionWorker.id, NANO_CONFIGURATION_INSPECTION_DEADLINE:String(options.inspectionWorker.deadlineAt), NANO_CONFIGURATION_INSPECTION_REQUEST:options.inspectionWorker.requestId} : {}),
         ...(watchOwner ? {NANO_CONFIGURATION_INSPECTION_OWNER_PID:String(process.pid)} : {}),
+        ...(options.inspectionWorker?.startupProgress ? {NANO_INSPECTION_STARTUP_PROGRESS:'1'} : {}),
       },
     });
     // Inspection RPC failures reject the request, so its owner can stop the whole group.

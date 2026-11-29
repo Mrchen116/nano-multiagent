@@ -37,10 +37,12 @@ export class ConfigurationScopes extends Service {
   private readonly host: Context;
   private readonly extensions: WorkspaceExtensions;
   readonly configurations: Map<string, AgentConfiguration>;
-  constructor(ctx: Context, options: {configurations: Map<string, AgentConfiguration>; changed: (agentId: string) => void}) {
+  private readonly beforeOwnerPlugin?: () => Promise<void>;
+  constructor(ctx: Context, options: {configurations: Map<string, AgentConfiguration>; changed: (agentId: string) => void; beforeOwnerPlugin?: () => Promise<void>}) {
     super(ctx, 'nanoConfiguration'); this.host = ctx; this.configurations = options.configurations;
     trackForkCreation(ctx);
-    this.extensions = new WorkspaceExtensions(ctx, (id, catalogChanged) => {this.tools.update(id); if (catalogChanged) options.changed(id);});
+    this.beforeOwnerPlugin = options.beforeOwnerPlugin;
+    this.extensions = new WorkspaceExtensions(ctx, (id, catalogChanged) => {this.tools.update(id); if (catalogChanged) options.changed(id);}, this.beforeOwnerPlugin);
     this.tools = new ToolSelection(
       ctx,
       config => this.extensions.tools(config.agentId),
@@ -119,10 +121,10 @@ export class ConfigurationScopes extends Service {
     assertPersonalConfiguration(config);
     if (config.extensions?.global) {
       const path = config.extensions.global;
-      if (!this.sharedExtensions.has(path)) this.sharedExtensions.set(path, mountExtensions(this.host, path));
+      if (!this.sharedExtensions.has(path)) this.sharedExtensions.set(path, mountExtensions(this.host, path, this.beforeOwnerPlugin));
       await this.sharedExtensions.get(path);
     }
-    await mountExtensions(ctx, config.extensions?.workspace);
+    await mountExtensions(ctx, config.extensions?.workspace, this.beforeOwnerPlugin);
     const scope: PresetScope = { agentId, ctx, features: new Map() };
     this.presets.add(scope); ctx.effect(() => () => { this.presets.delete(scope); });
     // Product chat tools must not be inherited through the shared Global preset.

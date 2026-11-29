@@ -5,11 +5,11 @@ import {execFile} from 'node:child_process';
 import {writeFileSync} from 'node:fs';
 import {mkdir, mkdtemp, readdir, readFile, rm} from 'node:fs/promises';
 import {join} from 'node:path';
-import {promisify} from 'node:util';
+import {isDeepStrictEqual, promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {ProfilePnpmInvocation} from '@deepseek-ai/dsh-app-boot';
 import type {AgentConfiguration} from './index.js';
-import {prepareProfile, RuntimeClient} from './client.js';
+import {prepareProfile, RuntimeClient, standardProfilePatch} from './client.js';
 import {terminateRuntimeTree} from './runtime-health.js';
 
 const execute = promisify(execFile);
@@ -34,6 +34,9 @@ interface Options {
   env?: NodeJS.ProcessEnv;
   onLog?: (text: string) => void;
   timeoutMs?: number;
+  startupTimeoutMs?: number;
+  startupIdleMs?: number;
+  managedTimeoutMs?: number;
   maxWorkers?: number;
   retryMs?: number;
 }
@@ -46,6 +49,13 @@ interface Flight {
 }
 const cancelled = () => new InspectionError('catalog_cancelled', 'Capability inspection was superseded or cancelled');
 const cleanupFailed = () => new InspectionError('catalog_cleanup_failed', 'Temporary inspection cleanup could not be confirmed');
+
+function installedProfile(input: ConfigurationInspection): boolean {
+  if (!input.profilePatch?.length) return true;
+  // Reverse RPCs carry the active partition's parsed YAML, including its model settings.
+  const providerPatch = input.providers ? [{id:'llm-pi-ai',config:{providers:input.providers}}] : [];
+  return [false,true].some(agentDeletion => isDeepStrictEqual(input.profilePatch, standardProfilePatch(providerPatch, agentDeletion)));
+}
 
 /** A bounded native process owner, with one flight per generation and candidate.
  *
@@ -165,9 +175,34 @@ export class ConfigurationInspector {
 
   private async run(flight: Flight, input: ConfigurationInspection): Promise<unknown> {
     const started = Date.now();
-    const deadline = Math.min(input.deadlineAt ?? Infinity, started + (this.options.timeoutMs ?? inspectionTimeouts(process.platform === 'win32').workerMs));
-    const timer = setTimeout(() => flight.abort.abort(new InspectionError('catalog_timeout', 'Capability inspection deadline exceeded')), Math.max(0, deadline - started));
+    const budgets = inspectionTimeouts(process.platform === 'win32');
+    const workerMs = this.options.timeoutMs ?? budgets.workerMs;
+    const startupBudget = this.options.startupTimeoutMs ?? budgets.startupMs;
+    const startupMs = startupBudget && installedProfile(input) ? startupBudget : 0;
+    const executionMs = startupMs ? this.options.managedTimeoutMs ?? budgets.managedWorkerMs : workerMs;
+    const startupDeadline = started + startupMs;
+    const startupIdleMs = this.options.startupIdleMs ?? budgets.workerMs;
+    const deadline = Math.min(input.deadlineAt ?? Infinity, started + startupMs + executionMs);
+    let timeoutReason: string | undefined, armedReason: string, expiresAt: number, modules = 0;
+    const expire = () => {
+      timeoutReason = armedReason;
+      flight.abort.abort(new InspectionError('catalog_timeout', 'Capability inspection deadline exceeded'));
+    };
+    const armDeadline = (at: number, reason: string) => {
+      expiresAt = Math.min(deadline,at);
+      armedReason = at > deadline ? 'request_deadline' : reason;
+      return setTimeout(expire, Math.max(0, expiresAt-Date.now()));
+    };
+    const armStartup = () => {
+      const idleAt = Date.now()+startupIdleMs;
+      return idleAt < startupDeadline ? armDeadline(idleAt,'startup_stalled') : armDeadline(startupDeadline,'startup_limit');
+    };
+    let timer = startupMs ? armStartup() : armDeadline(started+workerMs,'worker_limit');
     const signal = flight.abort.signal;
+    const checkDeadline = () => {
+      if (!signal.aborted && Date.now() >= expiresAt) expire();
+      signal.throwIfAborted();
+    };
     let home: string | undefined;
     let worker: RuntimeClient | undefined;
     let result: unknown;
@@ -177,19 +212,50 @@ export class ConfigurationInspector {
     const abort = () => worker?.rpc.notify('configuration.cancel', {});
     signal.addEventListener('abort', abort, {once:true});
     try {
-      await this.initialize(); signal.throwIfAborted();
+      await this.initialize(); checkDeadline();
       stage = 'profile';
       home = await mkdtemp(join(this.options.root, `inspection-${flight.id}-`));
-      await prepareProfile(home, input.profilePatch ?? []); signal.throwIfAborted();
+      await prepareProfile(home, input.profilePatch ?? []); checkDeadline();
       worker = new RuntimeClient({home, cwd:input.cwd, env:this.options.env, onLog:this.options.onLog,
-        inspectionWorker:{id:flight.id, deadlineAt:deadline, requestId:input.requestId}});
+        inspectionWorker:{id:flight.id, deadlineAt:deadline, requestId:input.requestId,startupProgress:!!startupMs}});
       // Flush identity before sending any operation that can mount user plugins.
       writeFileSync(join(home, 'inspection.json'), JSON.stringify({id:flight.id,pid:worker.process.pid}), {mode:0o600});
-      stage = 'initialize';
-      this.log('inspection.start', {...trace,worker_pid:worker.process.pid,remaining_ms:deadline-Date.now()});
+      stage = startupMs ? 'startup' : 'initialize';
+      this.log('inspection.start', {...trace,worker_pid:worker.process.pid,remaining_ms:deadline-Date.now(),startup_ms:startupMs});
       const operation = (async () => {
+        if (startupMs) {
+          const unsubscribe = worker!.rpc.onNotification((method,value) => {
+            const count = (value as {modules?:number} | null)?.modules;
+            if (method !== 'configuration.startup.progress' || typeof count !== 'number' || !Number.isSafeInteger(count)
+              || count <= modules || signal.aborted || Date.now() >= expiresAt) return;
+            modules = count;
+            clearTimeout(timer);
+            timer = armStartup();
+          });
+          let health: {modules?:number};
+          try { health = await worker!.rpc.request('runtime.health', {}) as typeof health; }
+          finally { unsubscribe(); }
+          checkDeadline();
+          if (typeof health.modules === 'number' && Number.isSafeInteger(health.modules)) modules = Math.max(modules,health.modules);
+          this.log('inspection.loaded', {...trace,modules,elapsed_ms:Date.now()-started});
+          stage = 'initialize';
+          clearTimeout(timer);
+          timer = armStartup();
+        }
         await worker!.rpc.request('initialize', {protocol:1, agents:[], bindings:[], providers:input.providers, packageManager:input.packageManager});
-        signal.throwIfAborted();
+        checkDeadline();
+        if (startupMs) {
+          clearTimeout(timer);
+          timer = armDeadline(Date.now()+executionMs,'worker_limit');
+          worker!.rpc.handle('configuration.inspection.owner_plugin', () => {
+            checkDeadline();
+            clearTimeout(timer);
+            timer = armDeadline(Math.min(expiresAt,Date.now()+workerMs),'owner_plugin_limit');
+            this.log('inspection.owner_plugin', {...trace,remaining_ms:expiresAt-Date.now()});
+            return {};
+          });
+          this.log('inspection.ready', {...trace,modules,elapsed_ms:Date.now()-started});
+        }
         stage = input.method;
         return worker!.rpc.request(`configuration.${input.method}`, {config:input.config,cwd:input.cwd});
       })();
@@ -201,12 +267,13 @@ export class ConfigurationInspector {
       });
       try {result = await Promise.race([operation, aborted]);}
       finally {signal.removeEventListener('abort', rejectAbort!);}
-      signal.throwIfAborted();
+      checkDeadline();
       if (flight.generation !== this.generation) throw cancelled();
     } catch (error) {
       failure = error instanceof InspectionError ? error : new InspectionError('catalog_failed', 'Capability inspection failed');
       this.log('inspection.operation_failed', {...trace,stage,code:failure.code,
-        cause_code:(error as NodeJS.ErrnoException | undefined)?.code,rpc_disconnect:worker?.rpcDisconnect,elapsed_ms:Date.now()-started});
+        cause_code:(error as NodeJS.ErrnoException | undefined)?.code,rpc_disconnect:worker?.rpcDisconnect,
+        ...(startupMs ? {modules} : {}),timeout_reason:timeoutReason,elapsed_ms:Date.now()-started});
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
@@ -283,7 +350,7 @@ async function stopInspectionGroup(pid: number): Promise<void> {
   if (process.platform === 'win32') {
     // Windows has no POSIX process groups. Terminate descendants while the
     // inspection leader still identifies its tree.
-    try { await terminateRuntimeTree(pid, 30_000); }
+    try { await terminateRuntimeTree(pid, inspectionTimeouts(true).cleanupMs); }
     catch (error) { if (await groupAlive(pid)) throw error; }
     return;
   }
