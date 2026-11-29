@@ -17,7 +17,6 @@ import {
   saveDesktopLocalNodeConfig,
 } from "./desktop-api";
 import { getDesktopBootContext, isDesktopClient } from "./desktop-context";
-import { DesktopNodeOnboardingBanner } from "./desktop-node-onboarding-banner";
 import { useDesktopUnsavedForm } from "./use-desktop-unsaved-form";
 import "./desktop.css";
 
@@ -200,7 +199,7 @@ export function DesktopLocalComputerCard({
     inspect.ownership === "takeover_available" ||
     inspect.ownership === "foreign_owner"
   ) {
-    return <DesktopNodeOnboardingBanner inline />;
+    return null;
   }
 
   const displayName = matchedNode ? computerName(matchedNode, inspect.node_name) : inspect.node_name;

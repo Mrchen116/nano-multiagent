@@ -83,7 +83,8 @@ export function DesktopNodeOnboardingBanner({
   });
 
   if (!enabled || !user) return null;
-  if (!inline && (dismissed || location.pathname.startsWith("/settings/nodes"))) return null;
+  const computerSettings = location.pathname.startsWith("/settings/nodes");
+  if (!inline && (dismissed || computerSettings)) return null;
   if (!inspect) {
     if (!inline) return null;
     return inspectQuery.isError ? (
@@ -95,18 +96,20 @@ export function DesktopNodeOnboardingBanner({
   }
   if (inspect.ownership === "managed_online" || inspect.ownership === "managed_stopped") {
     const ourAttempt = Boolean(awaitingNode && awaitingNode === inspect.node_id);
-    if ((!inline && !ourAttempt) || (inspect.ready && inspect.connected)) return null;
+    if (inspect.ready && inspect.connected) return null;
+    if ((!inline || computerSettings) && !ourAttempt && !connectError) return null;
+    if (computerSettings && inspect.running) return null;
     const startupFailed = ourAttempt && !inspect.running;
     return <div className="desktop-bind-card desktop-bind-card--inline">
       {startupFailed ? <div role="alert">
         <strong>{text("本机服务在连接 IM 前已停止。", "The local service stopped before connecting to IM.")}</strong>
-        {Boolean(inspect.logs?.length) && <details open><summary>{text("最近的启动日志", "Recent startup logs")}</summary><pre>{inspect.logs!.slice(-12).join("\n")}</pre></details>}
+        {inspect.logs && inspect.logs.length > 0 && <details open><summary>{text("最近的启动日志", "Recent startup logs")}</summary><pre>{inspect.logs.slice(-12).join("\n")}</pre></details>}
       </div> : <p role="status">{inspect.running
         ? (inspect.ready ? text("正在连接 IM…", "Connecting to IM…") : text("这台电脑已绑定，正在启动运行环境…", "This computer is bound. Starting its runtime…"))
         : text("这台电脑已绑定，当前已停止。", "This computer is bound and stopped.")}</p>}
       {connectError && <p role="alert">{connectError}</p>}
       {!inspect.running && <button type="button" className="desktop-btn" disabled={connectMutation.isPending} onClick={() => connectMutation.mutate(false)}>{text("重试连接", "Retry connection")}</button>}
-      <Link to="/settings/nodes" className="desktop-btn">{text("管理这台电脑", "Manage this computer")}</Link>
+      {!computerSettings && <Link to="/settings/nodes" className="desktop-btn">{text("管理这台电脑", "Manage this computer")}</Link>}
     </div>;
   }
 

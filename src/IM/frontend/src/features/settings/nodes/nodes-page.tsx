@@ -4,6 +4,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { inspectDesktopLocalNode } from '../../../desktop/desktop-api';
 import { isDesktopClient } from '../../../desktop/desktop-context';
 import { DesktopClientUpdateCard } from '../../../desktop/desktop-client-update-card';
+import { DesktopNodeOnboardingBanner } from '../../../desktop/desktop-node-onboarding-banner';
 import { DesktopLocalComputerCard } from '../../../desktop/desktop-local-computer-card';
 import { useIsMobile } from '../../../hooks/use-is-mobile';
 import { useTranslation } from '../../../i18n';
@@ -114,6 +115,7 @@ export function NodesPage() {
       <button className="node-button" onClick={() => open('connect')}><NodeIcon name="plus"/>{t('computers.connect')}</button>
     </header>
     {desktopMode && <DesktopClientUpdateCard />}
+    {desktopMode && <DesktopNodeOnboardingBanner inline />}
     {desktopMode && (
       <DesktopLocalComputerCard
         nodes={nodes}

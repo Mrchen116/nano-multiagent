@@ -31,6 +31,31 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
     vi.restoreAllMocks();
   });
 
+  it("keeps a new Gateway's startup failure visible when Computers switches to the managed card", async () => {
+    const user = userEvent.setup();
+    setDesktopBootContextForTest({ imOrigin: "https://im.example", contextEpoch: 1, platform: "win32-x64" });
+    let bound = false;
+    globalThis.fetch = vi.fn(async (input) => {
+      const path = new URL(String(input), window.location.origin).pathname;
+      if (path === "/desktop/v1/local-node/connect") {
+        bound = true;
+        return Response.json({ ok: true, node_id: "win", ready: false });
+      }
+      if (path === "/desktop/v1/local-node/inspect") {
+        return Response.json(bound
+          ? { ownership: "managed_stopped", node_id: "win", node_name: "Windows", running: false, logs: ["Error: startup database unavailable"] }
+          : { ownership: "unbound", node_name: "Windows" });
+      }
+      if (path === "/im/v1/nodes") return Response.json([]);
+      return Response.json({items: [], max_event_id: 0});
+    }) as typeof fetch;
+    renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes"] });
+    await user.click(await screen.findByRole("button", {name: "绑定并启动这台电脑"}));
+    expect(await screen.findByTestId("desktop-local-computer-card")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Error: startup database unavailable");
+    expect(screen.getByRole("button", {name: "重试连接"})).toBeEnabled();
+  });
+
   it.each([
     { ready: false, connected: false, remote: "offline", label: "正在启动运行环境" },
     { ready: true, connected: true, remote: "offline", label: "尚未连接到 IM" },
