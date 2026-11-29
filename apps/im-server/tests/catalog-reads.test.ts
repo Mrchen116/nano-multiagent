@@ -1,5 +1,8 @@
 import {afterEach, expect, it, vi} from 'vitest';
-import {CatalogReads} from '../src/catalog-reads.js';
+import {inspectionTimeouts} from '@nano/product-contracts';
+import {CatalogReads, catalogReads} from '../src/catalog-reads.js';
+import {readNodeCapabilitiesRaw} from '../src/agent-creation.js';
+import {fixture, connectFixtureGateway} from './control-fixture.js';
 
 afterEach(() => vi.useRealTimers());
 const scope = {owner_id:'owner',node_id:'node',agent_id:'agent',node_epoch:1,workspace_root:'/workspace',profile_version:1,connection:{}};
@@ -72,4 +75,33 @@ it('retains a Windows catalog refresh across a cold worker start',async()=>{
   await vi.advanceTimersByTimeAsync(12_000);
   pending.resolve({tools:[]});
   expect((await read).current()).toBe(true);
+});
+
+it.each([false, true])('shares a superseding refresh while respecting the original caller deadline (expires=%s)', async expires => {
+  vi.useFakeTimers();
+  const f = fixture();
+  connectFixtureGateway(f).managedWindows = true;
+  const old = deferred<any>(), fresh = deferred<any>();
+  let freshSignal: AbortSignal | undefined;
+  const request = vi.spyOn(f.ctx.gateway, 'request')
+    .mockImplementationOnce(() => old.promise)
+    .mockImplementationOnce((_node, _command, _input, signal) => {
+      freshSignal = signal;
+      return fresh.promise;
+    });
+  const read = () => readNodeCapabilitiesRaw(f.ctx, 'n', 'o1');
+  let firstError: unknown;
+  const first = read().catch(error => { firstError = error; });
+  await vi.advanceTimersByTimeAsync(inspectionTimeouts(true).rpcMs - 10);
+  catalogReads(f.ctx).invalidateNode('n');
+  await vi.advanceTimersByTimeAsync(0);
+  const later = read();
+  expect(request).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(expires ? 10 : 9);
+  if (expires) expect(firstError).toMatchObject({statusCode:504});
+  expect(freshSignal?.aborted).toBe(false);
+  fresh.resolve({capabilities:{models:[],skills:[],tools:[]}});
+  expect(await later).toMatchObject({tools:[]});
+  if (expires) await first;
+  else expect(await first).toMatchObject({tools:[]});
 });
