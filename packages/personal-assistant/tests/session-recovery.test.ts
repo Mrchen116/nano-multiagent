@@ -1,4 +1,5 @@
 import {expect, it} from 'vitest';
+import {RelayDeliveryError} from '@nano/channels';
 import type {AgentConfiguration, RelayInput, SessionBinding} from '@nano/product-contracts';
 import {SingleThread} from '../src/single-thread.js';
 import {NodeStore} from '../src/store.js';
@@ -41,6 +42,70 @@ it('selects a terminal delivery with an unconfirmed receipt while skipping verif
     expect(receipts).toEqual([{node_id: 'node', relay_task_id: 'delivery', delivery_status: 'completed'}]);
     expect(store.delivery('delivery', 1)).toMatchObject({state: 'confirmed', messageId: 'existing-bubble'});
     expect(store.recoveryCandidates(['a'])).toEqual([]);
+  } finally { await product.stop(); store.close(); }
+});
+
+it.each([
+  new RelayDeliveryError('offline', 'not-sent'),
+  new RelayDeliveryError('timeout', 'unknown'),
+  new RelayDeliveryError('different rejection', 'rejected', 'conversation_id not found'),
+])('keeps $delivery receipts retryable and settles only missing terminal targets', async retryable => {
+  const store = new NodeStore(':memory:', 'owner');
+  const attempts: unknown[] = [];
+  let retry = false;
+  const product = new SingleThread({store, agents: [agent], nodeId: 'node', ownerId: 'owner',
+    recoveryGeneration: () => 'boot', image: async () => '', onError: error => { throw error; },
+    runtime: {onNotification: () => () => {}, async request(method) {
+      if (method === 'session.recovery.probe') return {live: true, unseen: false};
+      expect(method).toBe('session.observe');
+      return {durable: true, events: []};
+    }},
+    relay: {async request(type, {relay_task_id, delivery_status}) {
+      expect(type).toBe('node.delivery_receipt');
+      attempts.push([relay_task_id, delivery_status]);
+      if (relay_task_id === 'retry' && !retry) throw retryable;
+      if (relay_task_id === 'orphan' || relay_task_id === 'failed') throw new RelayDeliveryError('missing', 'rejected', 'relay task not found');
+      return {type: 'ack', payload: {}};
+    }},
+  });
+  try {
+    for (const id of ['orphan', 'failed', 'healthy1', 'healthy2', 'retry']) {
+      store.bind(binding(id));
+      store.confirmColdSession(id, undefined);
+      const inputId = store.receive(id, {...input(id), conversation_id: id});
+      store.inputEvidence(inputId, {accepted: true, turn: 1, terminal: {kind: 'completed'}}, true);
+      store.updateDelivery(store.prepareDelivery(id, 1).operationId, id === 'failed' ? 'failed' : 'confirmed', null, '');
+    }
+    await expect(product.recover()).rejects.toBe(retryable);
+    expect(store.recoveryCandidates(['a']).map(row => row.binding.sessionId)).toEqual(['retry']);
+    expect(store.receipt('a:retry')).toBeUndefined();
+
+    retry = true;
+    await product.recover();
+    await product.recover();
+    expect(attempts.sort()).toEqual([
+      ['failed', 'failed'], ['healthy1', 'completed'], ['healthy2', 'completed'],
+      ['orphan', 'completed'], ['retry', 'completed'], ['retry', 'completed'],
+    ]);
+    expect(store.recoveryCandidates(['a'])).toEqual([]);
+  } finally { await product.stop(); store.close(); }
+});
+
+it('propagates a missing relay task while acknowledging admission', async () => {
+  const store = new NodeStore(':memory:', 'owner');
+  const missing = new RelayDeliveryError('missing', 'rejected', 'relay task not found');
+  const product = new SingleThread({store, agents: [agent], nodeId: 'node', ownerId: 'owner',
+    image: async () => '', onError: error => { throw error; },
+    runtime: {onNotification: () => () => {}, async request() { return {accepted: true}; }},
+    relay: {async request(type, payload) {
+      expect(type).toBe('node.delivery_receipt');
+      expect(payload.delivery_status).toBe('sent');
+      throw missing;
+    }},
+  });
+  try {
+    await expect(product.receive(input('admission'))).rejects.toBe(missing);
+    expect(store.receipt('a:admission')).toBeUndefined();
   } finally { await product.stop(); store.close(); }
 });
 

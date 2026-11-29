@@ -255,3 +255,17 @@ export {
   type DolphinBenchHostOptions,
   type DolphinBenchIdentity,
 } from './evaluation/dolphinbench.js';
+export {
+  NanoHaloEvaluationController,
+  freezeHaloColdSnapshot,
+  HALO_MCP_TOOLS,
+  HALO_READ_TOOLS,
+  HALO_WRITE_TOOLS,
+  HALO_ALLOWED_SKILLS,
+  type HaloAgentHostOptions,
+  type HaloApprovalMode,
+  type HaloEvaluationIdentity,
+  type HaloEvaluationProduct,
+  type HaloStage,
+  type ActiveHaloSandbox,
+} from './evaluation/halo.js';

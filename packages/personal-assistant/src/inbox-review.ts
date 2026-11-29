@@ -18,7 +18,7 @@ const project=(r:Row):InputReview=>({message_id:r.message_id,state:r.review_stat
 
 /** Message admission state shares the Inbox transaction and never consumes another message. */
 export class InboxReviews {
- constructor(private readonly db:DatabaseSync) {
+ constructor(private readonly db:DatabaseSync, private readonly clockNow:()=>number=()=>Date.now()) {
   const columns=new Set(db.prepare('PRAGMA table_info(inbox)').all().map(row=>row.name));
   for(const [name,type] of Object.entries({review_state:'TEXT',review_generation:'INTEGER NOT NULL DEFAULT 0',review_reason:'TEXT',review_error_code:'TEXT',review_incident_id:'TEXT',review_event_id:'TEXT',review_event_delivered:'INTEGER NOT NULL DEFAULT 0',review_due_at:'INTEGER'}))
    if(!columns.has(name))db.exec(`ALTER TABLE inbox ADD COLUMN ${name} ${type}`);
@@ -93,7 +93,7 @@ export class InboxReviews {
       AND review_due_at IS NOT NULL`).get(agent) as {dueAt:number|null};
   return row.dueAt===null?undefined:Number(row.dueAt);
  }
- duePending(agent:string,now=Date.now()):boolean {
+ duePending(agent:string,now=this.clockNow()):boolean {
   const due=this.nextDueAt(agent);
   return due!==undefined && due<=now;
  }
