@@ -115,6 +115,7 @@ try {
     if ($run -ne ('"' + $exe + '" --background')) { throw 'Bound desktop did not register its login item' }
     $task = @(Get-ScheduledTask -TaskPath '\' -TaskName 'CrewdenDesktop-*' | Where-Object {$_.Actions.Arguments -like 'serve *' -and $_.Actions.Arguments.Contains($config)})
     if ($task.Count -ne 1 -or $task[0].State -ne 'Running' -or !$task[0].Triggers) { throw 'Expected a live bound gateway login task' }
+    if ($task[0].Settings.Priority -ne 4) { throw 'The interactive Desktop gateway must receive normal CPU, I/O and memory priority' }
     $taskName = $task[0].TaskName
     $updateAction = New-ScheduledTaskAction -Execute $task[0].Actions.Execute -Argument ('worker "' + $config + '" ' + [guid]::NewGuid() + ' "' + $active.version_root + '"')
     Register-ScheduledTask -TaskName "$taskName-Update" -Action $updateAction -Principal $task[0].Principal | Out-Null
