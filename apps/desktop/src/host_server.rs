@@ -2207,7 +2207,7 @@ async fn handle_im_auth_logout(
 }
 
 // Kept in sync with inspectionTimeouts(true).rpcMs by im-proxy-budget.test.ts.
-const WINDOWS_INSPECTION_RPC_SECS: u64 = 1_990;
+const WINDOWS_INSPECTION_RPC_SECS: u64 = 2_590;
 const WINDOWS_CONFIG_ACK_SECS: u64 = 60;
 const IM_RESPONSE_MARGIN_SECS: u64 = 20;
 
