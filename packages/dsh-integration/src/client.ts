@@ -5,7 +5,7 @@ import { mkdir, symlink, writeFile, readlink, unlink, readFile } from 'node:fs/p
 import { createRequire } from 'node:module';
 import { dirname, join, resolve, toNamespacedPath } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { RpcPeer } from './rpc.js';
+import { RpcPeer, type RpcFailureSource } from './rpc.js';
 import { cliEnvironmentRestoration } from './local-workers/cli-environment.js';
 import { RuntimeHealth, terminateRuntimeTree } from './runtime-health.js';
 import {load as loadYaml} from 'js-yaml';
@@ -93,6 +93,7 @@ export class RuntimeClient {
   readonly process: ChildProcessWithoutNullStreams;
   readonly rpc: RpcPeer;
   readonly exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  rpcDisconnect?: {source: RpcFailureSource; errno?: string; terminationRequested: boolean};
 
   private readonly inspector?: ConfigurationInspector;
   private readonly ownsInspector: boolean;
@@ -111,7 +112,10 @@ export class RuntimeClient {
       },
     });
     // Inspection RPC failures reject the request, so its owner can stop the whole group.
-    this.rpc = new RpcPeer(this.process.stdout, this.process.stdin, watchOwner ? undefined : () => this.process.kill('SIGTERM'));
+    this.rpc = new RpcPeer(this.process.stdout, this.process.stdin, (error, source) => {
+      this.rpcDisconnect = {source, errno: (error as NodeJS.ErrnoException).code,
+        terminationRequested: !watchOwner && this.process.kill('SIGTERM')};
+    });
     if (this.inspector) {
       this.rpc.handle('configuration.inspect', async value => {
         const input = value as ConfigurationInspection;
@@ -210,7 +214,17 @@ export class RuntimeSupervisor {
     let settleLaunch!: () => void;
     const launched = new Promise<void>(resolve => { settleLaunch = resolve; });
     let health: RuntimeHealth | undefined;
-    void client.exited.then(async () => {
+    let startupComplete = false;
+    void client.exited.then(async ({code, signal}) => {
+      if (!this.stopping && this.client === client) {
+        // EOF may reject initialize before the OS reports whether the child crashed.
+        // Log the OS result separately from any termination requested during cleanup.
+        this.options.onLog?.(JSON.stringify({
+          event: 'dsh.process_exit', phase: startupComplete ? 'running' : 'startup', pid: client.process.pid,
+          code, signal, windows_status: process.platform === 'win32' && code !== null ? '0x' + (code >>> 0).toString(16).padStart(8, '0') : undefined,
+          termination_requested: client.process.killed, rpc_disconnect: client.rpcDisconnect,
+        }) + '\n');
+      }
       health?.close();
       await launched;
       if (failed || this.stopping || this.client !== client) return;
@@ -241,6 +255,7 @@ export class RuntimeSupervisor {
           if (pid) void terminateRuntimeTree(pid).catch(this.options.onError);
         }, this.options.health);
       await this.options.onReady();
+      startupComplete = true;
     } catch (error) {
       // A health-triggered exit is handled by the single exit recovery owner.
       if (unhealthy || this.stopping || this.client !== client) return;

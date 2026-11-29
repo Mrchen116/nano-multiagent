@@ -1,5 +1,5 @@
 import {createServer} from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -105,3 +105,23 @@ it('cleans up a runtime when onReady fails', async () => {
   try {await prepareProfile(home);await expect(supervisor.start()).rejects.toThrow('recovery failed');expect(supervisor.available).toBe(false);expect(unavailable).toBe(1);expect(supervisor.process!.exitCode!==null||supervisor.process!.signalCode!==null).toBe(true);}
   finally {await supervisor.shutdown();await rm(home,{recursive:true,force:true});}
 },15000);
+
+
+it('records the child exit status when initialization loses its stdio connection', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-dsh-startup-exit-'));
+  const preload = join(home, 'exit-before-boot.cjs');
+  await writeFile(preload, 'process.exit(73);');
+  let log = '';
+  const supervisor = new RuntimeSupervisor({
+    home, cwd: home, env: {NODE_OPTIONS: '--require=' + JSON.stringify(preload)},
+    initialize: async rpc => { await rpc.request('initialize', {protocol: 1, agents: [], bindings: []}); },
+    onReady: async () => {}, onError: () => {}, onLog: text => { log += text; },
+  });
+  try {
+    await expect(supervisor.start()).rejects.toThrow(/RPC/);
+    expect(supervisor.process!.exitCode).toBe(73);
+    const event = log.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line))
+      .find(row => row.event === 'dsh.process_exit');
+    expect(event).toMatchObject({pid: supervisor.process!.pid, code: 73, signal: null});
+  } finally { await supervisor.shutdown(); await rm(home, {recursive: true, force: true}); }
+});

@@ -5,6 +5,7 @@ import type { Readable, Writable } from 'node:stream';
 type Handler = (params: unknown) => unknown | Promise<unknown>;
 interface Pending { resolve(value: unknown): void; reject(error: Error): void }
 interface Frame { value: unknown; resolve(): void; reject(error: Error): void; key?: string }
+export type RpcFailureSource = 'input_closed' | 'input_error' | 'output_closed' | 'output_error' | 'protocol';
 const queueLimit = 256;
 
 /** A protocol failure retains its stable code without prescribing a retry. */
@@ -25,13 +26,15 @@ export class RpcPeer {
   private readonly pulls = new Map<string, Promise<void>>();
   private pulling = 0;
 
-  constructor(input: Readable, private readonly output: Writable, private readonly onFailure?: (error: Error) => void) {
+  constructor(input: Readable, private readonly output: Writable, private readonly onFailure?: (error: Error, source: RpcFailureSource) => void) {
     this.lines = createInterface({ input, crlfDelay: Infinity });
     this.lines.on('line', line => { void this.receive(line); });
-    this.lines.on('close', () => this.fail(new Error('RPC input ended')));
-    input.on('error', error => this.fail(error));
-    output.on('error', error => this.fail(error));
-    output.on('close', () => this.fail(new Error('RPC output closed')));
+    this.lines.on('close', () => this.fail(new Error('RPC input ended'), 'input_closed'));
+    // readline forwards readable errors through its own error event first.
+    this.lines.on('error', error => this.fail(error, 'input_error'));
+    input.on('error', error => this.fail(error, 'input_error'));
+    output.on('error', error => this.fail(error, 'output_error'));
+    output.on('close', () => this.fail(new Error('RPC output closed'), 'output_closed'));
     output.on('drain', this.drain);
   }
 
@@ -79,10 +82,10 @@ export class RpcPeer {
     this.listeners.clear();
   }
 
-  private fail(error: Error): void {
+  private fail(error: Error, source: RpcFailureSource = 'protocol'): void {
     if (this.closed) return;
     this.close(error);
-    this.onFailure?.(error);
+    this.onFailure?.(error, source);
   }
 
   private send(value: unknown, key?: string): Promise<void> {

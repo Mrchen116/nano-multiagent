@@ -3,6 +3,7 @@ import {ComputerHost} from './computer/host.js';
 import { personalEvidenceMessages, personalReviewAction, personalReviewImages, reviewPersonal, assertPersonalConfiguration } from './personal-security.js';
 import { randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
+import { writeSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { OwnedSessions, OwnedSessionController } from './owned-sessions.js';
 import type { ProfilePnpmInvocation } from '@deepseek-ai/dsh-app-boot';
@@ -116,7 +117,11 @@ function exitInspection(status: number): never {
 /** Trusted node configuration is installed before any Session can be resumed. */
 export default class NanoRuntime {
   static inject = ['jobs', 'agents', 'sessions', 'agentPresets', 'loader', 'tools', 'skills', 'systemPrompt', 'subagents', 'sessionQuery', 'sessionPersistence', 'storageDomain', 'llm', 'settings', 'credentials', 'authorization', 'sessionToolResults', ...SessionController.inject];
-  private readonly peer = new RpcPeer(process.stdin, process.stdout, () => {
+  private readonly peer = new RpcPeer(process.stdin, process.stdout, (error, source) => {
+    // Windows self-termination can discard a pending asynchronous stderr write.
+    try {
+      writeSync(2, JSON.stringify({event: 'dsh.rpc_self_stop', pid: process.pid, source, errno: (error as NodeJS.ErrnoException).code}) + '\n');
+    } catch { /* The owner may have closed stderr along with the control pipe. */ }
     if (process.env.NANO_CONFIGURATION_INSPECTION_ID && process.platform !== 'win32') exitInspection(1);
     process.kill(process.pid, 'SIGTERM');
   });
