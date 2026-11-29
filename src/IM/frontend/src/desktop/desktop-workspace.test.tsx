@@ -56,6 +56,29 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
     expect(screen.getByRole("button", {name: "重试连接"})).toBeEnabled();
   });
 
+  it("keeps computer settings unavailable until an inspection supplies the bound configuration", async () => {
+    const user = userEvent.setup();
+    setDesktopBootContextForTest({imOrigin: "https://im.example", contextEpoch: 1, platform: "win32-x64"});
+    let bound = false;
+    globalThis.fetch = vi.fn(async (input) => {
+      const path = new URL(String(input), window.location.origin).pathname;
+      if (path === "/desktop/v1/local-node/connect") {
+        bound = true;
+        return Response.json({ok: true, ownership: "managed_online", node_id: "win", node_name: "Windows", ready: false});
+      }
+      if (path === "/desktop/v1/local-node/inspect") {
+        return bound ? Response.json({code: "local_inspect_failed"}, {status: 500}) : Response.json({ownership: "unbound", node_name: "Windows"});
+      }
+      if (path === "/im/v1/nodes") return Response.json([]);
+      return Response.json({items: [], max_event_id: 0});
+    }) as typeof fetch;
+    renderRouter({routes: appRoutes, initialEntries: ["/settings/nodes"]});
+    await user.click(await screen.findByRole("button", {name: "绑定并启动这台电脑"}));
+    expect(await screen.findByRole("button", {name: "重新检查"})).toBeEnabled();
+    expect(screen.queryByTestId("desktop-local-computer-card")).toBeNull();
+    expect(screen.queryByRole("button", {name: "绑定并启动这台电脑"})).toBeNull();
+  });
+
   it.each([
     { ready: false, connected: false, remote: "offline", label: "正在启动运行环境" },
     { ready: true, connected: true, remote: "offline", label: "尚未连接到 IM" },

@@ -46,18 +46,24 @@ export function DesktopNodeOnboardingBanner({
   const [confirmingTransfer, setConfirmingTransfer] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
 
-  const [awaitingNode, setAwaitingNode] = useState<string | null>(null);
+  const [bindingReceipt, setBindingReceipt] = useState<{ nodeId: string; ownerId: string; origin: string | null } | null>(null);
+  const awaitingNode = bindingReceipt && bindingReceipt.ownerId === user?.id && bindingReceipt.origin === imOrigin
+    ? bindingReceipt.nodeId : null;
   const inspectQuery = useQuery({
     queryKey: ["desktop", "local-node", user?.id],
     queryFn: () => inspectDesktopLocalNode(),
     enabled,
     staleTime: 4_000,
-    refetchInterval: (query) => (inline || awaitingNode) && query.state.data?.ownership === "managed_online" && !query.state.data.connected ? 4_000 : false,
+    refetchInterval: (query) => {
+      const local = query.state.data;
+      if (!local) return awaitingNode ? 4_000 : false;
+      return (inline || awaitingNode) && local.ownership === "managed_online" && !local.connected ? 4_000 : false;
+    },
   });
 
   const inspect = inspectQuery.data;
   useEffect(() => {
-    if (inspect?.connected && inspect.ready) setAwaitingNode(null);
+    if (inspect?.connected && inspect.ready) setBindingReceipt(null);
   }, [inspect?.connected, inspect?.ready]);
 
   const connectMutation = useMutation({
@@ -65,23 +71,16 @@ export function DesktopNodeOnboardingBanner({
     onMutate: () => ({ ownerId: user?.id, origin: imOrigin }),
     onSuccess: async (result, _confirmTransfer, attempt) => {
       if (!attempt?.ownerId || useAuthStore.getState().user?.id !== attempt.ownerId || getDesktopImOrigin() !== attempt.origin) return;
-      // A failed refresh must not restore the pre-bind snapshot or offer another transfer.
-      client.setQueryData<DesktopLocalInspectResponse>(["desktop", "local-node", attempt.ownerId], {
-        ownership: result.ownership,
-        node_id: result.node_id,
-        node_name: result.node_name,
-        owner_id: attempt.ownerId,
-        desktop_managed: true,
-        running: result.ownership === "managed_online",
-        ready: result.ready,
-        pid: result.pid,
-        autostart: result.autostart,
-      });
       setConnectError(null);
-      setAwaitingNode(result.node_id);
+      setBindingReceipt({nodeId: result.node_id, ownerId: attempt.ownerId, origin: attempt.origin});
       setConfirmingTransfer(false);
+      const filter = {queryKey: ["desktop", "local-node", attempt.ownerId], exact: true};
+      const previous = client.getQueryData<DesktopLocalInspectResponse>(filter.queryKey);
+      const managed = previous?.node_id === result.node_id &&
+        (previous.ownership === "managed_online" || previous.ownership === "managed_stopped");
+      // Only a full inspection can supply editable settings. Discard a pre-bind/transfer snapshot.
       await Promise.all([
-        client.invalidateQueries({ queryKey: ["desktop", "local-node"] }),
+        managed ? client.invalidateQueries(filter) : client.resetQueries(filter),
         client.invalidateQueries({ queryKey: ["onboarding"] }),
         client.invalidateQueries({ queryKey: ["settings", "nodes"] }),
         client.invalidateQueries({ queryKey: ["chat", "nodes"] }),
@@ -102,17 +101,21 @@ export function DesktopNodeOnboardingBanner({
   const computerSettings = location.pathname.startsWith("/settings/nodes");
   if (!inline && (dismissed || computerSettings)) return null;
   if (!inspect) {
-    if (!inline) return null;
+    if (!inline && !awaitingNode) return null;
     return inspectQuery.isError ? (
       <div className="desktop-bind-card desktop-bind-card--inline" role="alert">
-        <p>{text("无法检查这台电脑的状态。", "Could not check this computer’s status.")}
+        <p>{awaitingNode
+          ? text("这台电脑已绑定，暂时无法刷新本机状态。", "This computer is bound. Its local status could not be refreshed.")
+          : text("无法检查这台电脑的状态。", "Could not check this computer’s status.")}
           {inspectQuery.error instanceof DesktopApiError && ` (HTTP ${inspectQuery.error.status})`}</p>
-        {location.pathname !== "/settings/nodes" && (
-          <Link className="desktop-btn" to="/settings/nodes">{text("管理这台电脑", "Manage this computer")}</Link>
-        )}
-        <button type="button" className="desktop-btn" onClick={() => void inspectQuery.refetch()}>{text("重试", "Retry")}</button>
+        {!computerSettings && <Link className="desktop-btn" to="/settings/nodes">{text("管理这台电脑", "Manage this computer")}</Link>}
+        <button type="button" className="desktop-btn" onClick={() => void inspectQuery.refetch()}>
+          {awaitingNode ? text("重新检查", "Check again") : text("重试", "Retry")}
+        </button>
       </div>
-    ) : <p role="status">{text("正在检查这台电脑…", "Checking this computer…")}</p>;
+    ) : <p role="status">{awaitingNode
+      ? text("这台电脑已绑定，正在检查本机状态…", "This computer is bound. Checking its status…")
+      : text("正在检查这台电脑…", "Checking this computer…")}</p>;
   }
   if (inspect.ownership === "managed_online" || inspect.ownership === "managed_stopped") {
     const ourAttempt = Boolean(awaitingNode && awaitingNode === inspect.node_id);
