@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -232,24 +233,35 @@ def _call_judge_llm(
             ],
         }
     ).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {auth_key}",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-        raw = json.loads(resp.read().decode("utf-8"))
-    content = str(raw["choices"][0]["message"]["content"]).strip()
-    if content.startswith("```"):
-        lines = [
-            line for line in content.splitlines() if not line.strip().startswith("```")
-        ]
-        content = "\n".join(lines).strip()
-    return json.loads(content)
+    last_err: Exception | None = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(
+                url,
+                data=body,
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {auth_key}",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            content = str(raw["choices"][0]["message"]["content"]).strip()
+            if content.startswith("```"):
+                lines = [
+                    line
+                    for line in content.splitlines()
+                    if not line.strip().startswith("```")
+                ]
+                content = "\n".join(lines).strip()
+            return json.loads(content)
+        except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+            last_err = exc
+            if attempt < 2:
+                time.sleep(2.0 * (attempt + 1))
+    assert last_err is not None
+    raise last_err
 
 
 def judge_checkpoint(

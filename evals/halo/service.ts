@@ -881,7 +881,8 @@ async function handleRunLifecycle(payload: Record<string, unknown>) {
       timezone,
       modelConfig: {
         ...modelConfig,
-        maxModelCalls: Math.max(modelConfig.maxModelCalls ?? 25, 80),
+        maxModelCalls: Math.max(modelConfig.maxModelCalls ?? 35, (allEvents.length + 12) * 16, 400),
+        timeoutMs: Math.max(modelConfig.timeoutMs ?? 300_000, 1_800_000),
       },
       preparedWorkspace: join(snapshotDir, 'workspace'),
       imSnapshotPath: join(snapshotDir, 'im.sqlite'),

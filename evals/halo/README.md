@@ -37,13 +37,26 @@ python3 evals/halo/run.py \
   --output-dir ~/.cache/nano-evals/runs/halo-smoke
 ```
 
-### 3. 全量或断点续跑（支持 `--skip-judge` 与 `--workers`）
+### 3. 10 大领域代表集与全量断点续跑（支持 `--per-domain`、`--t3-arm`、`--workers`）
 
 ```bash
+# 10 大领域代表集（每域 1 人物：T1/T2 双组对标 + T3 Organic 演化，6 并发）
 python3 evals/halo/run.py \
   --mode all \
   --init-arm both \
-  --workers 4 \
+  --t3-arm organic \
+  --per-domain 1 \
+  --workers 6 \
+  --resume \
+  --model codexOAuth:gpt-6.2-sol \
+  --base-url http://127.0.0.1:4000 \
+  --output-dir ~/.cache/nano-evals/runs/halo-10domain-gpt-6.2-sol
+
+# 全量 50 人物断点续跑
+python3 evals/halo/run.py \
+  --mode all \
+  --init-arm both \
+  --workers 6 \
   --resume \
   --output-dir ~/.cache/nano-evals/runs/halo-full
 ```

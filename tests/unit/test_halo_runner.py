@@ -220,3 +220,41 @@ def test_plan_only_is_deterministic_and_fail_closed_on_missing_8k(
             require_halo8k=True,
             allow_network=False,
         )
+
+
+def test_per_domain_and_t3_arm_plan_filtering(tmp_path: Path) -> None:
+    halo_root, h8k_path = _create_halo_fixture(tmp_path)
+    out_dir = tmp_path / "stratified"
+    assert (
+        halo_cli_main(
+            [
+                "--plan-only",
+                "--mode",
+                "all",
+                "--init-arm",
+                "both",
+                "--t3-arm",
+                "organic",
+                "--per-domain",
+                "1",
+                "--workers",
+                "6",
+                "--halo-root",
+                str(halo_root),
+                "--halo8k-path",
+                str(h8k_path),
+                "--output-dir",
+                str(out_dir),
+            ]
+        )
+        == 0
+    )
+    manifest = json.loads((out_dir / "manifest.json").read_text())
+    assert manifest["counts"] == {
+        "instances": 1,
+        "t1_tasks": 2,
+        "t2_tasks": 6,
+        "t3_tasks": 1,
+        "total_tasks": 9,
+    }
+    assert [t["init_arm"] for t in manifest["tasks"]["t3"]] == ["organic"]

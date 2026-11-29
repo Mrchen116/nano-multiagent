@@ -358,9 +358,15 @@ def discover_instances(
     domain: str | None = None,
     instance: str | None = None,
     max_cases: int | None = None,
+    per_domain: int | None = None,
 ) -> list[dict[str, Any]]:
     """Enumerate HALO persona instance directories in canonical sorted order."""
     domains_dir = halo_root / "domains"
+    wanted_instances = (
+        {item.strip() for item in instance.split(",") if item.strip()}
+        if instance
+        else None
+    )
     results: list[dict[str, Any]] = []
     for dom_dir in sorted(p for p in domains_dir.iterdir() if p.is_dir()):
         dom_name = dom_dir.name
@@ -369,9 +375,10 @@ def discover_instances(
         inst_parent = dom_dir / "instances"
         if not inst_parent.is_dir():
             continue
+        dom_count = 0
         for inst_dir in sorted(p for p in inst_parent.iterdir() if p.is_dir()):
             inst_id = inst_dir.name
-            if instance and inst_id != instance:
+            if wanted_instances and inst_id not in wanted_instances:
                 continue
             profile_path = inst_dir / "profile.json"
             if not profile_path.is_file():
@@ -385,8 +392,11 @@ def discover_instances(
                     "profile": profile,
                 }
             )
+            dom_count += 1
             if max_cases is not None and len(results) >= max_cases:
                 return results
+            if per_domain is not None and dom_count >= per_domain:
+                break
     return results
 
 
@@ -579,12 +589,27 @@ def build_plan(
     scenario: str | None = None,
     max_cases: int | None = None,
     max_events: int | None = None,
+    per_domain: int | None = None,
+    t3_arm: str = "same",
 ) -> dict[str, Any]:
     """Generate a reproducible execution manifest across T1, T2, and T3."""
     instances = discover_instances(
-        halo_root, domain=domain, instance=instance, max_cases=max_cases
+        halo_root,
+        domain=domain,
+        instance=instance,
+        max_cases=max_cases,
+        per_domain=per_domain,
     )
     arms = ("organic", "oracle") if init_arm == "both" else (init_arm,)
+    t3_arms = (
+        arms
+        if t3_arm == "same"
+        else (("organic", "oracle") if t3_arm == "both" else (t3_arm,))
+    )
+    needed_t1 = set(arms) if mode in ("all", "t1", "t2") else set()
+    if mode in ("all", "t3"):
+        needed_t1 |= set(t3_arms)
+    t1_arms = tuple(a for a in ("organic", "oracle") if a in needed_t1)
 
     t1_tasks: list[dict[str, Any]] = []
     t2_tasks: list[dict[str, Any]] = []
@@ -593,7 +618,7 @@ def build_plan(
     for inst in instances:
         inst_id = inst["instance"]
         if mode in ("all", "t1", "t2", "t3"):
-            for arm in arms:
+            for arm in t1_arms:
                 t1_tasks.append(
                     {
                         "task_id": f"t1:{inst_id}:{arm}",
@@ -632,7 +657,7 @@ def build_plan(
                 scenario_filter=scenario,
                 max_events=max_events,
             )
-            for arm in arms:
+            for arm in t3_arms:
                 t3_tasks.append(
                     {
                         "task_id": f"t3:{inst_id}:{arm}",
