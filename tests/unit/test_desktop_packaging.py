@@ -119,7 +119,11 @@ def test_inno_setup_manifest_defines_default_checked_desktop_shortcut_and_close_
     assert 'Name: "{userdesktop}\\Crewden Desktop"' in iss_text
     assert "Tasks: desktopicon" in iss_text
     assert 'Name: "{userprograms}\\Crewden Desktop"' in iss_text
-    assert not any("postinstall" in line.lower() for line in iss_text.splitlines() if line.startswith("Filename:"))
+    assert not any(
+        "postinstall" in line.lower()
+        for line in iss_text.splitlines()
+        if line.startswith("Filename:")
+    )
     assert "安装后连接此 IM" in iss_text
 
 
