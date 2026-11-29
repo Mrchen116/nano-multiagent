@@ -294,6 +294,17 @@ export class Dreaming {
   /** Wait only for work already admitted; never start an additional maintenance cycle. */
   async whenIdle(agentId: string): Promise<unknown> { return this.active.get(agentId)?.promise; }
 
+  /** Return persisted Dreaming owner state for snapshot export without opening a duplicate domain handle.
+   *
+   * Args:
+   *   agentId: Agent identifier whose persisted owner record is requested.
+   * Returns:
+   *   Stored protocol-2 owner record, or undefined if not initialized yet.
+   */
+  async ownerState(agentId: string): Promise<DreamingOwner | undefined> {
+    return (await this.domain).table('owners').get(key(agentId));
+  }
+
   /** Report whether the current 03:00 nightly slot has completed, plus retry bounds for proactive_nightly gating. */
   async nightlyStatus(agentId: string, now = this.now()): Promise<{ completed: boolean; failures: number; retryAt?: number; nightWindowEndAt: number }> {
     const tz = this.effectiveTimeZone();

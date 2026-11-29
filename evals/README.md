@@ -7,6 +7,7 @@
 | Intelligent UI | 酒店、看板、会议确认、广告分析；每 case 独立空白上下文 | [intelligent-ui/](intelligent-ui/README.md) |
 | Memory / LongMemEval | 完整历史准备记忆、冷上下文答题和固定评分；默认计划零模型调用 | [memory/](memory/README.md) |
 | DolphinBench | 多月应用行动与交互摄取、自然日 Dreaming、冷上下文行动与模拟应用工具轨迹评分 | [dolphinbench/](dolphinbench/README.md) |
+| HALO Proactivity | PA 冷启动建档对比（Organic vs Oracle）、HALO-8K 单点榜单对齐与多天连续主动/拒访演化 | [halo/](halo/README.md) |
 | Spec/design alignment | 比较需求对齐工作流的用户对齐负担与最终产物质量；当前包含 8 个历史回归和前瞻 pilot case | [spec_design_alignment/](spec_design_alignment/README.md) |
 | Agent 内部协作 | Global Agent 的独立派工、同主题续派和授权问答 | [agent_coordination/](agent_coordination/README.md) |
 
