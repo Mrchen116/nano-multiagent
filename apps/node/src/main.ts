@@ -28,7 +28,7 @@ import { LocalNodeBridge } from './local-bridge.js';
 import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
 import { WorkSync, NodeStore, TaskExecution, TaskContext, ScheduleDeletions, SingleThread, WorkerApprovals, GlobalAgent, InboxStore, ConfigurationOperations, Heartbeat, ProactiveCoordinator, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, installBuiltinSkills, needsAttention, type HeartbeatSettings, type ProductCall } from '@nano/personal-assistant';
-import type { AgentConfiguration, AgentDeletionIntent, AgentLifecycleSnapshot, ProactiveSyncObservationsInput, RelayInput } from '@nano/product-contracts';
+import {inspectionTimeouts, type AgentConfiguration, type AgentDeletionIntent, type AgentLifecycleSnapshot, type ProactiveSyncObservationsInput, type RelayInput} from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector } from '@nano/dsh-integration/client';
 import { LogicalClockController } from './logical-clock.js';
 
@@ -185,6 +185,8 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
   create: partition => {
     const partitionHome = partition.key === 'ordinary' ? home : join(home, 'pa', Buffer.from(partition.key).toString('base64url'));
     const supervisor = new RuntimeSupervisor({ home: partitionHome, cwd: partitionHome, env, inspector,
+      // On Windows the installed native runtime can be busy loading the first real session before it can read stdio.
+      health: process.platform==='win32' && release.kind==='managed' ? {dispatchTimeoutMs:inspectionTimeouts(true).managedWorkerMs} : undefined,
       onLog: text => process.stderr.write(text),
       initialize: async rpc => {
         await writeFile(join(partitionHome, 'runtime.pid'), String(supervisor.process!.pid));

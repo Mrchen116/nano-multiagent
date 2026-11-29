@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { RpcPeer, type RpcFailureSource } from './rpc.js';
 import { cliEnvironmentRestoration } from './local-workers/cli-environment.js';
 import { RuntimeHealth, terminateRuntimeTree } from './runtime-health.js';
+import {inspectionTimeouts} from '@nano/product-contracts';
+import {setTimeout as delay} from 'node:timers/promises';
 import {load as loadYaml} from 'js-yaml';
 import {ConfigurationInspector, type ConfigurationInspection} from './configuration-inspector.js';
 export {ConfigurationInspector, InspectionError, type ConfigurationInspection} from './configuration-inspector.js';
@@ -168,7 +170,8 @@ interface SupervisorOptions {
   onError: (error: unknown) => void;
   stopTimeoutMs?: number;
   inspector?: ConfigurationInspector;
-  health?: {intervalMs?: number; timeoutMs?: number; tickMs?: number};
+  health?: {intervalMs?: number; timeoutMs?: number; tickMs?: number; dispatchTimeoutMs?:number};
+  terminateTree?: typeof terminateRuntimeTree;
 }
 
 /** Restarts the execution process while the node retains inbound and delivery facts. */
@@ -179,6 +182,7 @@ export class RuntimeSupervisor {
   private restarts = 0;
   private starting?: Promise<void>;
   private recovery?: Promise<void>;
+  private retiring?: {client:RuntimeClient; done:Promise<void>};
   private timer?: ReturnType<typeof setTimeout>;
   private wakeTimer?: () => void;
   private health?: RuntimeHealth;
@@ -211,6 +215,12 @@ export class RuntimeSupervisor {
   async start(): Promise<void> {
     if (this.stopping) throw new Error('Agent is disabled');
     if (this.ready) return;
+    if (this.retiring && this.retiring.client === this.client) throw new Error('DSH runtime is recycling');
+    if (this.recovery) {
+      await this.recovery;
+      if (!this.ready) throw new Error('DSH runtime unavailable after recovery');
+      return;
+    }
     if (!this.starting) {
       const starting = this.launch().finally(() => { if (this.starting === starting) this.starting = undefined; });
       this.starting = starting;
@@ -221,13 +231,24 @@ export class RuntimeSupervisor {
     if (this.stopping) throw new Error('Agent is disabled');
     const client = new RuntimeClient(this.options);
     this.client = client;
+    this.retiring = undefined;
     for (const [method, handler] of this.handlers) this.installHandler(client, method, handler);
-    client.rpc.onNotification((method, params) => { if (this.client !== client || this.stopping) return; for (const listener of this.listeners) listener(method, params); });
+    let dispatch: {id:string;started:()=>void} | undefined;
+    client.rpc.onNotification((method, params) => {
+      if (this.client !== client || this.stopping) return;
+      if (method === 'runtime.health.started') {
+        if (dispatch && (params as {probe_id?:unknown} | null)?.probe_id === dispatch.id) dispatch.started();
+        return;
+      }
+      for (const listener of this.listeners) listener(method, params);
+    });
     let failed = false, unhealthy = false;
     let settleLaunch!: () => void;
     const launched = new Promise<void>(resolve => { settleLaunch = resolve; });
     let health: RuntimeHealth | undefined;
     let startupComplete = false;
+    let unavailable: Promise<void> | undefined;
+    const markUnavailable = () => unavailable ??= Promise.resolve().then(()=>this.options.onUnavailable?.());
     void client.exited.then(async ({code, signal}) => {
       if (!this.stopping && this.client === client) {
         // EOF may reject initialize before the OS reports whether the child crashed.
@@ -242,31 +263,41 @@ export class RuntimeSupervisor {
       await launched;
       if (failed || this.stopping || this.client !== client) return;
       this.ready = false;
-      await this.options.onUnavailable?.();
+      await markUnavailable();
       if (this.stopping || this.client !== client) return;
       this.options.onError(new Error('DSH runtime exited; recovering persisted sessions'));
-      this.recovery = this.recover();
+      const recovery = this.recover().finally(()=>{if(this.recovery===recovery)this.recovery=undefined;});
+      this.recovery = recovery;
     }).catch(this.options.onError);
     try {
       await this.options.initialize(client.rpc);
       if (this.stopping || this.client !== client) return;
       this.ready = true;
+      const dispatchTimeoutMs = this.options.health?.dispatchTimeoutMs;
       health = this.health = new RuntimeHealth(
-        async () => {
-          const result = await client.rpc.request('runtime.health', {});
-          if (this.client === client && !this.stopping) this.restarts = 0;
-          return result;
+        async started => {
+          dispatch = dispatchTimeoutMs === undefined ? undefined : {id:randomUUID(),started};
+          try {
+            const result = await client.rpc.request('runtime.health', dispatch ? {probe_id:dispatch.id} : {});
+            if (this.client === client && !this.stopping) this.restarts = 0;
+            return result;
+          } finally { dispatch=undefined; }
         },
-        () => {
+        reason => {
           if (this.stopping || this.client !== client) return;
           unhealthy = true;
           this.ready = false;
-          this.options.onError(new Error('DSH filesystem health deadline exceeded; recycling runtime'));
-          // Graceful disposal needs FS progress. Kill this detached runtime's
-          // process group so its ordinary tool children cannot keep executing.
+          const diagnosis = reason==='dispatch_timeout' ? 'DSH health probe dispatch deadline exceeded'
+            : reason==='probe_failed' ? 'DSH filesystem health probe failed' : 'DSH filesystem health deadline exceeded';
+          this.options.onError(new Error(`${diagnosis}; recycling runtime (pid ${client.process.pid})`));
           const pid = client.process.pid;
-          if (pid) void terminateRuntimeTree(pid).catch(this.options.onError);
-        }, this.options.health);
+          if (!pid) return;
+          if (dispatchTimeoutMs === undefined) { void terminateRuntimeTree(pid).catch(this.options.onError); return; }
+          void markUnavailable().catch(this.options.onError);
+          const done=this.reapUnhealthy(client,pid);
+          this.retiring={client,done};
+          void done.catch(this.options.onError);
+        }, {...this.options.health,dispatchTimeoutMs});
       await this.options.onReady();
       startupComplete = true;
     } catch (error) {
@@ -275,11 +306,33 @@ export class RuntimeSupervisor {
       failed = true;
       health?.close();
       this.ready = false;
-      await this.options.onUnavailable?.();
+      await markUnavailable();
       client.process.kill('SIGTERM');
       await client.exited;
       throw error;
     } finally { settleLaunch(); }
+  }
+
+  private async reapUnhealthy(client:RuntimeClient,pid:number):Promise<void> {
+    const ended=new AbortController();
+    void client.exited.then(()=>ended.abort(),()=>ended.abort());
+    const owned=()=>this.client===client && client.process.exitCode===null && client.process.signalCode===null && !ended.signal.aborted;
+    let backoff=1000;
+    while(owned()) {
+      const finalAttempt = this.stopping;
+      try { await (this.options.terminateTree ?? terminateRuntimeTree)(pid,inspectionTimeouts(true).cleanupMs); }
+      catch(error) {
+        if(!owned())return;
+        if(this.stopping)throw error;
+        this.options.onError(error);
+      }
+      if(!owned())return;
+      // Only the existing exit observer can start the next instance. A timed-out
+      // taskkill does not establish that this child or its descendants exited.
+      await delay(backoff,undefined,{signal:ended.signal}).catch(error=>{if(!ended.signal.aborted)throw error;});
+      if (finalAttempt && owned()) throw new Error(`DSH runtime ${pid} did not exit after tree termination`);
+      backoff=Math.min(backoff*2,30_000);
+    }
   }
 
   private async recover(): Promise<void> {
@@ -314,9 +367,11 @@ export class RuntimeSupervisor {
     this.stopping = true;
     this.health?.close();
     this.ready = false;
-    await this.options.onUnavailable?.();
+    const retiring=this.retiring?.client===this.client ? this.retiring : undefined;
+    if (!retiring) await this.options.onUnavailable?.();
     if (this.timer) clearTimeout(this.timer);
     this.wakeTimer?.();
+    await retiring?.done;
     await this.recovery;
     if (this.client && this.client.process.exitCode === null && this.client.process.signalCode === null) await this.client.shutdown();
   }

@@ -530,7 +530,9 @@ export default class NanoRuntime {
         source: { kind: 'user-approval', form: 'notice', summary: 'The human rejected this tool call with a reason.' } }));
       return outcome;
     });
-    handle('runtime.health', async () => {
+    handle('runtime.health', async value => {
+      const probeId = (value as {probe_id?:unknown} | null)?.probe_id;
+      if (typeof probeId === 'string') this.peer.notify('runtime.health.started',{probe_id:probeId});
       await stat(process.cwd());
       if (inspection && process.env.NANO_INSPECTION_STARTUP_PROGRESS === '1') {
         const {finishStartupProgress} = await import('./inspection-startup-progress.js');

@@ -22,6 +22,25 @@ it('does not confuse long model work with FS failure and stops on close', async 
   health.close();const count=probe.mock.calls.length;await vi.advanceTimersByTimeAsync(1000);expect(probe).toHaveBeenCalledTimes(count);
 });
 
+it('gives a queued Windows probe its dispatch budget, then bounds the admitted stat independently',async()=>{
+  vi.useFakeTimers();
+  let accept!:()=>void;
+  const fail=vi.fn(),probe=vi.fn((started:()=>void)=>{accept=started;return new Promise(()=>{});});
+  const health=new RuntimeHealth(probe,fail,{tickMs:10,dispatchTimeoutMs:500,timeoutMs:100});
+  await vi.advanceTimersByTimeAsync(320);expect(fail).not.toHaveBeenCalled();
+  accept();await vi.advanceTimersByTimeAsync(60);accept();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(probe).toHaveBeenCalledTimes(1);expect(fail).toHaveBeenCalledExactlyOnceWith('filesystem_timeout');
+  health.close();
+});
+
+it('also bounds a Windows probe that never reaches its handler',async()=>{
+  vi.useFakeTimers();const fail=vi.fn(),probe=vi.fn(()=>new Promise(()=>{}));
+  const health=new RuntimeHealth(probe,fail,{tickMs:10,dispatchTimeoutMs:200,timeoutMs:50});
+  await vi.advanceTimersByTimeAsync(220);
+  expect(probe).toHaveBeenCalledTimes(1);expect(fail).toHaveBeenCalledExactlyOnceWith('dispatch_timeout');health.close();
+});
+
 it.skipIf(process.platform==='win32')('reaps tool children that use a separate process group', async()=>{
   const {spawn}=await import('node:child_process');
   const {terminateRuntimeTree}=await import('../src/runtime-health.js');
