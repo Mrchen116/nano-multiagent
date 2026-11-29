@@ -986,7 +986,9 @@ export function ChatWorkspacePage() {
         await recheckActiveMembership();
         void queryClient.invalidateQueries({ queryKey: ["chat", "thread", conversationIdRef.current] });
         await queryClient.invalidateQueries({ queryKey: ["contacts"] });
-        await queryClient.invalidateQueries({ queryKey: ["chat", "slash-candidates"] });
+        // A cold node command catalog can take minutes. It is independent of
+        // the membership check that must finish before live messages resume.
+        void queryClient.invalidateQueries({ queryKey: ["chat", "slash-candidates"] });
       },
       onEvent: (event) => {
         if (event.eventType === "conversation.execution_cleanup") {
