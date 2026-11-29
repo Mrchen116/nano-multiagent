@@ -586,8 +586,8 @@ struct ComposerFocusRequest {
 
 struct ComposerTextView: UIViewRepresentable {
     @Binding var text: String
-    @Binding var selection: NSRange = .constant(NSRange(location: 0, length: 0))
-    @Binding var editing: Bool = .constant(false)
+    @Binding var selection: NSRange
+    @Binding var editing: Bool
     @Binding var composing: Bool
     var focusRequest: ComposerFocusRequest? = nil
     let enabled: Bool

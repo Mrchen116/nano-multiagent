@@ -136,7 +136,8 @@ struct ThreadView: View {
             }
             VoiceDraftStatus(voice: voice)
             HStack(alignment: .bottom) {
-                ComposerTextView(text: $draft, composing: $composing, enabled: !sending,
+                ComposerTextView(text: $draft, selection: .constant(NSRange(location: 0, length: 0)),
+                                 editing: .constant(false), composing: $composing, enabled: !sending,
                                  accessibilityName: L("写在话题里", "Reply in thread"))
                     .fixedSize(horizontal: false, vertical: true)
                     .overlay(alignment: .topLeading) {

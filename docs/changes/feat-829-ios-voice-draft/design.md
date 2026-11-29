@@ -11,7 +11,7 @@ ConversationView 用 ChatStore.setDraft 保存普通聊天草稿，ThreadView �
 ## 服务边界
 
 iOS 使用 AVAudioRecorder 录制单声道 AAC/M4A，POST /im/v1/audio/transcriptions，Content-Type: audio/mp4，body 为文件字节。只向当前 IM 发送。Fastify 对本路由限定 1 MiB，只接受活跃人类用户。每人最多一个并发、每分钟最多六次上游调用。IM 进程从 IM_OPENAI_TRANSCRIPTION_API_KEY 读取所属 API 项目密钥；固定 OpenAI HTTPS origin 和模型 gpt-transcribe。multipart 的 file/model 发给 /v1/audio/transcriptions，读取 JSON 的 text，最长等待 45 秒。原语言自动识别，单段结束后请求，免去维护实时连接。无服务密钥时返回 503，超额/繁忙 429，无文字/无效录音 422，其他上游故障 502/504。响应不缓存。音频与文字不写入 IM 数据库、附件、应用日志或聊天消息。
- 
+
 选型与额度依据：[文件转写](https://developers.openai.com/api/docs/guides/speech-to-text)、[模型价格](https://developers.openai.com/api/docs/models/gpt-transcribe)、[领取订阅额度](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions)。订阅额度归领取时绑定的 API organization，使用该组织的项目 key。既有实例升级后按需配置，无数据迁移。
 
 ## 契约归属
