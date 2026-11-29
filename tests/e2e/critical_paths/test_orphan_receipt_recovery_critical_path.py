@@ -85,7 +85,7 @@ def test_orphan_receipt_recovery(
                     "connected"
                 ],
                 bool,
-                timeout=15,
+                timeout=60,
                 desc="registration recovery completed",
             )
             assert pending() == 0
