@@ -18,7 +18,7 @@ import { RuntimePartitions, type RuntimePartition } from './runtime-partitions.j
 import { NodeConfiguration } from './configuration.js';
 import { installedPackageManager, loadNodeRelease } from './release.js';
 import { NodeUpdater, updatePath } from './node-updater.js';
-import {claimGateway,applyGatewayEnvironment,browserPairingFile} from './lifecycle.js';
+import {applyGatewayEnvironment,browserPairingFile} from './lifecycle.js';
 import {BrowserPairingRequestError,handleNodeBrowserRequest} from './browser-pairing.js';
 import { providerProfiles } from './providers.js';
 import { ModelSetup } from './model-setup.js';
@@ -53,7 +53,7 @@ async function admitted<T>(action: () => Promise<T>): Promise<T> {
 }
 applyGatewayEnvironment(config, configPath);
 const imOverride=process.argv.indexOf('--im-service-url');if(imOverride>=0)config.im_service.url=process.argv[imOverride+1]!;
-const lifecycle=await claimGateway(configPath);
+const {lifecycle} = await import('./foreground-lease.js');
 if (!config.node.user_id || !config.im_service.token) throw new Error('Bind this node before starting its runtime');
 const home = join(dirname(configPath), '.dsh-runtime', config.node.node_id);
 await mkdir(home, { recursive: true });

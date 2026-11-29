@@ -1,17 +1,11 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { windowsHost } from "./windows-platform.js";
-import { loadNodeRelease } from "./release.js";
-import { nodeUpdateTerminal, type NodeUpdateReport } from "@nano/product-contracts";
+import type { NodeUpdateReport } from "@nano/product-contracts";
 import { parseArgs } from "node:util";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline/promises";
-import { NodeConfiguration } from "./configuration.js";
-import { manageGateway, applyGatewayEnvironment, browserPairingFile } from "./lifecycle.js";
-import { bindDevice } from "./device-binding.js";
-import { bootstrapNode } from "./bootstrap.js";
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
@@ -29,6 +23,7 @@ const { values, positionals } = parseArgs({
     help: { type: "boolean", short: "h" },
   },
 });
+let closeEarlyLease: (() => Promise<void>) | undefined;
 const command = positionals[0] ?? "start";
 const action = command === "setup" ? "start" : command;
 if (values.help) {
@@ -37,28 +32,11 @@ if (values.help) {
   );
 } else
   try {
-    if (action === "browser") {
-      const config = await NodeConfiguration.read(resolve(values.config ?? join(homedir(), ".nanoassistant/config.yaml")));
-      if (!config.value.node.user_id) throw new Error("Bind this node before pairing a browser.");
-      const {browserCommand} = await import("./browser-pairing.js");
-      const result = await browserCommand(positionals[1] ?? "status", browserPairingFile(config.path, config.value.node), values.profile ?? "Default");
-      process.stdout.write(JSON.stringify(result) + "\n");
-      process.exit(0);
-    }
     if (action === "local-admin") {
       const subcommand = positionals[1] ?? "inspect";
       const origin = values.origin ?? values["im-service-url"];
       if (!origin) throw new Error("local-admin requires --origin <IM URL>");
-      const {
-        LocalAdminHttpError,
-        connectLocalNode,
-        controlLocalNodeLifecycle,
-        inspectLocalNode,
-        manageLocalNodeBrowser,
-        probeDesktopWorkers,
-        resolveLocalWorkspaceTarget,
-        updateLocalNodeConfig,
-      } = await import("./local-admin.js");
+      const {LocalAdminHttpError, inspectLocalNode} = await import("./local-connection.js");
       const readStdinJson = async (): Promise<Record<string, unknown>> => {
         if (process.stdin.isTTY) return {};
         const chunks: Buffer[] = [];
@@ -77,6 +55,7 @@ if (values.help) {
             logQuery: values["log-query"],
           });
         } else if (subcommand === "probe-workers") {
+          const {probeDesktopWorkers} = await import("./local-admin.js");
           const input = await readStdinJson();
           const current = await inspectLocalNode({ origin, ownerId: values["owner-id"], configPath: values.config });
           if (current.ownership === "foreign_owner") {
@@ -84,6 +63,7 @@ if (values.help) {
           }
           payload = { workers: await probeDesktopWorkers(typeof input.path === "string" ? input.path : undefined) };
         } else if (subcommand === "browser") {
+          const {manageLocalNodeBrowser} = await import("./local-admin.js");
           const input = await readStdinJson();
           payload = await manageLocalNodeBrowser({
             origin,
@@ -92,6 +72,7 @@ if (values.help) {
             configPath: values.config,
           });
         } else if (subcommand === "connect") {
+          const {connectLocalNode} = await import("./local-admin.js");
           const input = await readStdinJson();
           payload = await connectLocalNode({
             origin,
@@ -102,6 +83,7 @@ if (values.help) {
             activeMetadata: input.active_metadata as Record<string, string> | undefined,
           });
         } else if (subcommand === "lifecycle") {
+          const {controlLocalNodeLifecycle} = await import("./local-admin.js");
           const input = await readStdinJson();
           const lifeAction = String(input.action ?? "");
           if (!["start", "stop", "restart", "autostart-on", "autostart-off"].includes(lifeAction)) {
@@ -115,6 +97,7 @@ if (values.help) {
             configPath: values.config,
           });
         } else if (subcommand === "config") {
+          const {updateLocalNodeConfig} = await import("./local-admin.js");
           const input = await readStdinJson();
           payload = await updateLocalNodeConfig({
             origin,
@@ -123,6 +106,7 @@ if (values.help) {
             configPath: values.config,
           });
         } else if (subcommand === "resolve-workspace") {
+          const {resolveLocalWorkspaceTarget} = await import("./local-admin.js");
           const input = await readStdinJson();
           const mode = input.mode === "open" ? "open" : "reveal";
           payload = await resolveLocalWorkspaceTarget({
@@ -161,12 +145,27 @@ if (values.help) {
       process.stdout.write(JSON.stringify({nodeId:report.nodeId,counts:report.counts,blockers:report.blockers,readyForCutover:report.readyForCutover})+'\n');
       process.exit(report.blockers.length?2:0);
     }
+    if (command === "start" && values.foreground && values.config && process.env.CREWDEN_SUPERVISED_GATEWAY === "1") {
+      // Publish the scheduled worker's PID before linking its runtime and channels. Readiness is signalled by the runtime later.
+      closeEarlyLease = (await import("./foreground-lease.js")).lifecycle.close;
+    }
+    const {windowsHost} = await import("./windows-platform.js");
+    const {NodeConfiguration} = await import("./configuration.js");
+    const {manageGateway, applyGatewayEnvironment, browserPairingFile} = await import("./lifecycle.js");
+    if (action === "browser") {
+      const config = await NodeConfiguration.read(resolve(values.config ?? join(homedir(), ".nanoassistant/config.yaml")));
+      if (!config.value.node.user_id) throw new Error("Bind this node before pairing a browser.");
+      const {browserCommand} = await import("./browser-pairing.js");
+      const result = await browserCommand(positionals[1] ?? "status", browserPairingFile(config.path, config.value.node), values.profile ?? "Default");
+      process.stdout.write(JSON.stringify(result) + "\n");
+      process.exit(0);
+    }
     if (!["start", "stop", "restart", "status", "bind", "autostart-on", "autostart-off", "autostart-status"].includes(action))
       throw new Error("Unknown personal-assistant command: " + action);
     if (command === "setup" && !values["im-service-url"])
       throw new Error("setup requires --im-service-url <your Nano IM address>");
     const config = command === "setup"
-      ? await bootstrapNode(values["im-service-url"]!, values.config)
+      ? await import("./bootstrap.js").then(({bootstrapNode}) => bootstrapNode(values["im-service-url"]!, values.config))
       : await NodeConfiguration.read(resolve(values.config ?? join(homedir(), ".nanoassistant/config.yaml")));
     const configPath = config.path;
     const reconnect = process.platform === "win32" && command === "setup" && !!config.value.node.user_id && !!config.value.im_service.token;
@@ -181,6 +180,8 @@ if (values.help) {
       let current = await manageGateway(configPath, config.value, "status");
       if (reconnect && !current.state) current = await manageGateway(configPath, config.value, "start");
       if (current.state?.ready) {
+        const {loadNodeRelease} = await import("./release.js");
+        const {nodeUpdateTerminal} = await import("@nano/product-contracts/node-update");
         const target = await loadNodeRelease();
         if (target.kind === 'source' || current.state.release?.sha256 === target.sha256) {
           await returnToSetup();
@@ -223,6 +224,7 @@ if (values.help) {
         throw new Error("Stop this node before device binding");
       const abort = new AbortController();
       process.once("SIGINT", () => abort.abort());
+      const {bindDevice} = await import("./device-binding.js");
       const result = await bindDevice(config, {
         auto:
           values["auto-bind"] || process.env.NANO_MULTIAGENT_AUTO_BIND === "1",
@@ -286,6 +288,7 @@ if (values.help) {
       if (!result.success) process.exitCode = 1;
     }
   } catch (error) {
+    await closeEarlyLease?.();
     process.stderr.write(
       (error instanceof Error ? error.message : String(error)) + "\n",
     );

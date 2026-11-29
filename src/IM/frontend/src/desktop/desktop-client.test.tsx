@@ -175,6 +175,18 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     expect(screen.getByRole("button", {name: "重试连接"})).toBeEnabled();
   });
 
+  it("shows the host's inspection error and retries the same computer", async () => {
+    const user = userEvent.setup();
+    setDesktopBootContextForTest({ imOrigin: "http://192.168.1.20", contextEpoch: 1, platform: "win32-x64" });
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ detail: "Upstream IM unavailable" }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ ownership: "unbound", node_name: "Windows" }));
+    renderRouter({ routes: [{ path: "/onboarding", element: <DesktopNodeOnboardingBanner inline /> }], initialEntries: ["/onboarding"] });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Upstream IM unavailable");
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("button", { name: "绑定并启动这台电脑" })).toBeInTheDocument();
+  });
+
   it("protects foreign-owner local nodes until explicit two-step transfer confirmation", async () => {
     const user = userEvent.setup();
     setDesktopBootContextForTest({

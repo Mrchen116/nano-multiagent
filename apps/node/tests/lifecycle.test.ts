@@ -13,6 +13,32 @@ import { manageGateway, processBirth } from "../src/lifecycle.js";
 import type { NodeConfigurationFile } from "../src/configuration.js";
 const exec = promisify(execFile);
 
+it("publishes the scheduled PID before runtime imports and releases it on failed initialization", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "nano-scheduled-start-")));
+  const config = join(dir, "config.yaml");
+  const probe = join(dir, "observe.mjs");
+  try {
+    await writeFile(config, "{}");
+    await writeFile(probe, `import {registerHooks} from 'node:module';
+import {readFileSync} from 'node:fs';
+registerHooks({load(url, context, next) {
+  if (url.endsWith('/apps/node/lib/configuration.js')) {
+    const state = JSON.parse(readFileSync(process.env.OBSERVED_STATE, 'utf8'));
+    if (state.pid === process.pid && state.ready === false) throw new Error('fixture observed starting lease');
+    throw new Error('incorrect starting lease');
+  }
+  return next(url, context);
+}});`);
+    const statePath = join(dir, ".gateway-state.json");
+    await expect(exec(process.execPath, ["--import", pathToFileURL(probe).href, "apps/node/lib/cli.js", "--foreground", "--config", config], {
+      env: {...process.env, CREWDEN_SUPERVISED_GATEWAY: "1", OBSERVED_STATE: statePath},
+    })).rejects.toMatchObject({stderr: expect.stringContaining("fixture observed starting lease")});
+    await expect(readFile(statePath)).rejects.toMatchObject({code: "ENOENT"});
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
 it("acknowledges a repeated Desktop bind while the same gateway is initializing", async () => {
   const dir = await mkdtemp(join(tmpdir(), "nano-binding-start-"));
   const configPath = join(await realpath(dir), "config.yaml");

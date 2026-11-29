@@ -1,5 +1,5 @@
 import {definitionsForRole, validateCapabilities} from '@nano/product-contracts/capabilities';
-import {builtinSkillsRoot, personalSkillsRoot} from '@nano/personal-assistant';
+import {builtinSkillsRoot, personalSkillsRoot} from '@nano/personal-assistant/builtin-skills';
 import { readFileSync } from 'node:fs';
 import { readFile, rename, mkdir, realpath, lstat, rm } from 'node:fs/promises';
 import { dirname, join, resolve, relative, isAbsolute, sep } from 'node:path';
@@ -10,7 +10,10 @@ import { homedir } from 'node:os';
 import { load, dump } from 'js-yaml';
 import { defaultReasoning } from './providers.js';
 import { readApproval } from './approval.js';
-import { normalizeKnowledge, canonicalAgentConfiguration, agentConfigurationFingerprint, workerRuntimes, type AgentConfiguration, type CanonicalAgentConfiguration, type AgentWorkspaceWitness } from '@nano/product-contracts';
+import type { AgentConfiguration, CanonicalAgentConfiguration, AgentWorkspaceWitness } from '@nano/product-contracts';
+import {canonicalAgentConfiguration, agentConfigurationFingerprint} from '@nano/product-contracts/configuration';
+import {normalizeKnowledge} from '@nano/product-contracts/knowledge';
+import {workerRuntimes} from '@nano/product-contracts/worker-runtimes';
 
 export interface LocalAgent extends Record<string, unknown> {
   agent_id: string; workspace_root: string; work_mode?: 'single_thread' | 'global';

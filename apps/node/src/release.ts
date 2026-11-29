@@ -6,7 +6,7 @@ import {
   type NodeRelease,
   type ParseReleaseManifestOptions,
   type ReleaseManifest,
-} from '@nano/product-contracts';
+} from '@nano/product-contracts/node-update';
 
 export const releaseRoot = fileURLToPath(new URL('../../../', import.meta.url));
 

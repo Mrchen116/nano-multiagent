@@ -1,7 +1,6 @@
 import { access, constants, lstat, readFile, realpath } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { homedir, hostname } from 'node:os';
+import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import {
@@ -13,8 +12,7 @@ import {
   type DesktopLocalConfigInput,
   type DesktopLocalInspectResponse,
   type DesktopWorkerProbeItem,
-} from '@nano/product-contracts';
-import { findWindowsWorker } from '@nano/dsh-integration/client';
+} from '@nano/product-contracts/desktop-local';
 import { bootstrapNode } from './bootstrap.js';
 import {
   BrowserPairingRequestError,
@@ -25,33 +23,12 @@ import {
 import { NodeConfiguration, type NodeConfigurationFile } from './configuration.js';
 import { bindDevice } from './device-binding.js';
 import { applyGatewayEnvironment, atomicPrivate, browserPairingFile, gatewayState, manageGateway, processBirth } from './lifecycle.js';
-import { localNodeBridgeEndpoint } from './local-bridge.js';
-import { isPathWithinRoot } from './platform-io.js';
+import { isPathWithinRoot, localNodeBridgeEndpoint } from './platform-io.js';
 import { windowsHost } from './windows-platform.js';
 import net from 'node:net';
 
-export class LocalAdminHttpError extends Error {
-  constructor(
-    readonly status: number,
-    readonly errorCode: string,
-    message: string,
-    readonly details?: Record<string, unknown>,
-  ) {
-    super(message);
-  }
-}
-
-/** Resolve the connection `config.yaml` path for one IM origin without creating files on disk. */
-export function connectionConfigPathForOrigin(origin: string, explicitConfigPath?: string): string {
-  if (explicitConfigPath) return resolve(explicitConfigPath);
-  const url = new URL(origin);
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
-    throw new LocalAdminHttpError(400, 'invalid_origin', 'Use the HTTP(S) address of your Nano IM service');
-  }
-  const root = resolve(process.env.NANO_INSTALL_ROOT ?? join(homedir(), '.nanoassistant'));
-  const connection = createHash('sha256').update(url.origin).digest('hex').slice(0, 16);
-  return resolve(join(root, 'connections', connection, 'config.yaml'));
-}
+import {connectionConfigPathForOrigin, LocalAdminHttpError, type LocalInspectInput} from './local-connection.js';
+export {connectionConfigPathForOrigin, inspectLocalNode, LocalAdminHttpError} from './local-connection.js';
 
 export const desktopActiveFilePath = (configPath: string) => join(dirname(configPath), '.desktop-active.json');
 
@@ -69,7 +46,10 @@ export async function probeDesktopWorkers(candidatePath?: string): Promise<Deskt
   const uniqueDirs = [...new Set(mergedSegments)];
 
   const findBinary = async (binary: string): Promise<string | null> => {
-    if (process.platform === 'win32') return findWindowsWorker(binary, candidatePath ?? process.env.PATH ?? '');
+    if (process.platform === 'win32') {
+      const {findWindowsWorker} = await import('@nano/dsh-integration/client');
+      return findWindowsWorker(binary, candidatePath ?? process.env.PATH ?? '');
+    }
     for (const dir of uniqueDirs) {
       const full = join(dir, binary);
       try {
@@ -176,18 +156,7 @@ async function disableStandaloneWindowsTaskIfPresent(configPath: string): Promis
 }
 
 /** Inspect local node status, configuration, workers, and logs with strict `owner_id` isolation. */
-export async function inspectLocalNode(input: {
-  origin: string;
-  ownerId?: string;
-  configPath?: string;
-  logQuery?: string;
-  supervisionOnly?: boolean;
-  browserDeps?: BrowserPairingDeps;
-}): Promise<DesktopLocalInspectResponse> {
-  const configPath = connectionConfigPathForOrigin(input.origin, input.configPath);
-  if (!existsSync(configPath)) {
-    return { ownership: 'unbound', node_name: hostname() };
-  }
+export async function inspectConfiguredLocalNode(input: LocalInspectInput, configPath: string): Promise<DesktopLocalInspectResponse> {
   const config = await NodeConfiguration.read(configPath);
   const value = config.value;
   const environment = value.gateway?.environment;
