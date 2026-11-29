@@ -93,6 +93,8 @@ export class LocalNodeBridge {
     };
 
     const rl = createInterface({ input: socket, crlfDelay: Infinity });
+    // readline forwards socket errors to its own emitter, including a peer closing during a write.
+    rl.on('error', () => socket.destroy());
     rl.on('line', line => {
       if (!line.trim()) return;
       void this.dispatchLine(line, activeObservers, sendFrame, sendChunked).catch(error => {

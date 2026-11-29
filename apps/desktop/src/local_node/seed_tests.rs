@@ -61,7 +61,12 @@ async fn seed_retry_repairs_cached_archives_from_bundle() {
     )
     .unwrap();
     fs::write(runtime.join("dependencies.json"), "{}").unwrap();
-    fs::create_dir(&app).unwrap();
+    fs::create_dir_all(app.join("ui/frontend")).unwrap();
+    fs::write(
+        app.join("ui/frontend/index.html"),
+        "<html><head></head><body>fresh desktop</body></html>",
+    )
+    .unwrap();
     fs::write(app.join("workspaces.json"), "{}").unwrap();
     let descriptor = json!({
         "runtime": archive(seed, "runtime", &runtime),
@@ -80,9 +85,34 @@ async fn seed_retry_repairs_cached_archives_from_bundle() {
     .unwrap();
 
     let clean = isolated_paths(&seed.join("first-install"));
-    let installed = ensure_seed_bundle_installed(&clean, Some(seed))
+    let cold = start_host_server_full(
+        clean.clone(),
+        None,
+        Some(seed.to_owned()),
+        None,
+        None,
+        Arc::new(NoopUiBridge::default()),
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !cold.state.is_seed_ready() {
+            assert!(cold.state.seed_error().is_none(), "{:?}", cold.state.seed_error());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let page = reqwest::get(format!("http://127.0.0.1:{}/chat", cold.port))
+        .await
         .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
         .unwrap();
+    assert!(page.contains("fresh desktop"), "{page}");
+    let installed = clean.desktop_home.join("versions").join(&target);
     assert!(installed.join("runtime/layout.mjs").is_file());
     assert_eq!(fs::read(installed.join("workspaces.json")).unwrap(), b"{}");
 

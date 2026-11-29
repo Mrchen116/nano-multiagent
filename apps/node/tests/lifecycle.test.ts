@@ -1,4 +1,4 @@
-import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,7 +9,31 @@ import { WebSocketServer } from "ws";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
+import { manageGateway, processBirth } from "../src/lifecycle.js";
+import type { NodeConfigurationFile } from "../src/configuration.js";
 const exec = promisify(execFile);
+
+it("acknowledges a repeated Desktop bind while the same gateway is initializing", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "nano-binding-start-"));
+  const configPath = join(await realpath(dir), "config.yaml");
+  const config: NodeConfigurationFile = {
+    node: { node_id: "bind-test", user_id: "owner" },
+    im_service: { url: "http://127.0.0.1:9", token: "test" },
+    agents: [],
+    llm: { default_model: "", providers: [] },
+  };
+  try {
+    await writeFile(configPath, JSON.stringify(config));
+    await writeFile(join(dir, ".gateway-state.json"), JSON.stringify({
+      config_path: configPath, pid: process.pid, process_start: await processBirth(process.pid), ready: false,
+    }));
+    const result = await manageGateway(configPath, config, "ensure-started");
+    expect(result.state).toMatchObject({ pid: process.pid, ready: false });
+    await expect(manageGateway(configPath, config, "start")).rejects.toThrow("already running");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 it("manages one real node, preserves its environment, and refuses a reused PID", async () => {
   const home = await mkdtemp(join(tmpdir(), "nano-lifecycle-"));
   const config = join(home, "config.yaml");

@@ -311,9 +311,11 @@ export async function connectLocalNode(input: {
     );
   }
 
-  // Stop any existing running instance under the shared lifecycle lock before takeover or re-binding.
-  await manageGateway(config.path, value, 'stop');
-  await disableStandaloneWindowsTaskIfPresent(config.path);
+  // A retry from the same owner must not restart a cold runtime that already claimed this binding.
+  if (!sameOwnerBound || !existsSync(desktopActiveFilePath(config.path))) {
+    await manageGateway(config.path, value, 'stop');
+    await disableStandaloneWindowsTaskIfPresent(config.path);
+  }
 
   if (!sameOwnerBound) {
     try {
@@ -348,7 +350,7 @@ export async function connectLocalNode(input: {
     updated_at: new Date().toISOString(),
   });
   applyGatewayEnvironment(refreshed.value, refreshed.path);
-  const started = await manageGateway(refreshed.path, refreshed.value, 'start');
+  const started = await manageGateway(refreshed.path, refreshed.value, 'ensure-started');
   return {
     ok: true,
     node_id: refreshed.value.node.node_id,

@@ -551,7 +551,7 @@ export function applyGatewayEnvironment(config: NodeConfigurationFile, configPat
 export async function manageGateway(
   configPath: string,
   config: NodeConfigurationFile,
-  action: "start" | "stop" | "restart" | "status" | "autostart-on" | "autostart-off" | "autostart-status",
+  action: "start" | "ensure-started" | "stop" | "restart" | "status" | "autostart-on" | "autostart-off" | "autostart-status",
   args: string[] = [],
 ) {
   const path = await realpath(configPath);
@@ -651,7 +651,11 @@ export async function manageGateway(
     };
     if (action === "stop" || action === "restart") await stop();
     if (action === "stop") return { text: "STOPPED", success: true };
-    if (await ownedState(path)) throw new Error("Gateway is already running");
+    const existing = await ownedState(path);
+    if (existing) {
+      if (action === "ensure-started") return { text: `Gateway running (pid=${existing.pid})`, success: true, state: existing };
+      throw new Error("Gateway is already running");
+    }
     const log = join(dirname(path), "gateway.log");
     const logStartSize = await stat(log).then(
       (s) => s.size,
@@ -675,12 +679,14 @@ export async function manageGateway(
         return undefined;
       }
     };
-    const waitReady = async (hasExited?: () => boolean) => {
+    // Desktop binding can acknowledge its verified process while IM observes the first heartbeat.
+    // CLI starts, updates and configuration restarts still require a ready runtime.
+    const waitForStartup = async (hasExited?: () => boolean) => {
       const deadline = Date.now() + startup * 1000;
       const runtimeLockPath = join(dirname(path), ".gateway-runtime.lock");
       while (Date.now() < deadline) {
         const state = await gatewayState(path);
-        if (state?.ready && await ownedState(path, state)) return state;
+        if (state && (state.ready || action === "ensure-started") && await ownedState(path, state)) return state;
         if (hasExited?.()) {
           await delay(50);
           const finalState = await gatewayState(path);
@@ -747,14 +753,14 @@ export async function manageGateway(
       } finally {
         await fd.close();
       }
-      return waitReady(() => childExited);
+      return waitForStartup(() => childExited);
     };
     let autostart = "disabled";
     let failure: string | undefined;
     let state: GatewayState;
     if (process.platform === "win32") {
       const enabled = await windowsHost("start", path, String(Math.ceil(grace * 1000)), String(config.gateway?.autostart !== false), ...args);
-      state = await waitReady();
+      state = await waitForStartup();
       const active = join(dirname(path), ".windows-active.json");
       if (state.release?.kind === "managed" && !isDesktopManagedConfig(path) && !existsSync(active) && !existsSync(join(dirname(path), ".windows-switch.json")))
         await atomicPrivate(active, {sha256: state.release.sha256});
@@ -780,7 +786,7 @@ export async function manageGateway(
           } finally {
             await rm(temporary, { force: true });
           }
-          state = await waitReady();
+          state = await waitForStartup();
         }
         autostart = "enabled (macOS login and crash recovery)";
       } catch (error) {

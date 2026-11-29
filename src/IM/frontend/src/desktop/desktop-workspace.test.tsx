@@ -31,6 +31,30 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
     vi.restoreAllMocks();
   });
 
+  it.each([
+    { ready: false, connected: false, remote: "offline", label: "正在启动运行环境" },
+    { ready: true, connected: true, remote: "offline", label: "尚未连接到 IM" },
+    { ready: true, connected: false, remote: "online", label: "尚未连接到 IM" },
+  ])("shows $label on a running local process whose computer is not online", async ({ ready, connected, remote, label }) => {
+    setDesktopBootContextForTest({ imOrigin: "https://im.example", contextEpoch: 1, platform: "win32-x64" });
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path.startsWith("/desktop/v1/local-node/inspect")) {
+        return Response.json({ ownership: "managed_online", node_id: "win", node_name: "Windows", running: true, ready, connected });
+      }
+      if (path === "/im/v1/nodes") {
+        return Response.json([{ node_id: "win", node_name: "Windows", owner_id: TEST_AUTH_USER.owner_id, status: remote }]);
+      }
+      return Response.json({ items: [], max_event_id: 0 });
+    }) as typeof fetch;
+    renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes"] });
+    const card = within(await screen.findByTestId("desktop-local-computer-card"));
+    expect(card.getByText(label)).toBeInTheDocument();
+    expect(card.queryByText("在线 · 运行正常")).toBeNull();
+    expect(card.getByRole("button", { name: "+ 新建助手" })).toBeDisabled();
+    expect(card.getByRole("button", { name: "停止" })).toBeEnabled();
+  });
+
   it("renders '这台电脑' card with rename, update banner, autostart switch, rollback draft preservation, and workspace path safety", async () => {
     const user = userEvent.setup();
     setDesktopBootContextForTest({

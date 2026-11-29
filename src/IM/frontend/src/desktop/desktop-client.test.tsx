@@ -11,6 +11,7 @@ import { bindingTargetKey } from "../features/onboarding/binding-target";
 import { setLanguage } from "../i18n";
 import { renderRouter } from "../test/render-router";
 import { classifyDesktopImOrigin, setDesktopBootContextForTest } from "./desktop-context";
+import { DesktopNodeOnboardingBanner } from "./desktop-node-onboarding-banner";
 import { DesktopDualInstallPicker } from "./desktop-install-picker";
 import { DesktopServerBar } from "./desktop-server-bar";
 import { DesktopServerSwitchModal } from "./desktop-server-switch-modal";
@@ -140,6 +141,18 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
       "href",
       "https://im.example/Crewden-Setup-x64.exe",
     );
+  });
+
+  it("explains local inspection and offers recovery for an already-bound stopped computer", async () => {
+    setDesktopBootContextForTest({ imOrigin: "https://im.example", contextEpoch: 1, platform: "win32-x64" });
+    let finish!: (response: Response) => void;
+    const inspect = new Promise<Response>(resolve => { finish = resolve; });
+    globalThis.fetch = vi.fn(() => inspect) as typeof fetch;
+    renderRouter({ routes: [{ path: "/onboarding", element: <DesktopNodeOnboardingBanner inline /> }], initialEntries: ["/onboarding"] });
+    expect(screen.getByRole("status")).toHaveTextContent("正在检查这台电脑");
+    finish(Response.json({ ownership: "managed_stopped", node_id: "my-node", node_name: "Windows", running: false }));
+    expect(await screen.findByText("这台电脑已绑定，当前已停止。")).toBeInTheDocument();
+    expect(screen.getByRole("link", {name: "管理这台电脑"})).toHaveAttribute("href", "/settings/nodes");
   });
 
   it("protects foreign-owner local nodes until explicit two-step transfer confirmation", async () => {

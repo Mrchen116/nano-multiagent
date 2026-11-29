@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { accountEnabled, useAuthStore } from "../features/auth/auth-store";
 import { useTranslation } from "../i18n";
 import {
@@ -19,7 +19,7 @@ function dismissalKey(userId: string): string {
  *
  * Args:
  *   inline: Render inline inside `/onboarding` or `/settings/nodes` instead of a modal overlay.
- *   onConnected: Optional callback invoked once the local node is bound and online.
+ *   onConnected: Optional callback with the bound node ID once its Gateway has started.
  */
 export function DesktopNodeOnboardingBanner({
   inline = false,
@@ -49,6 +49,7 @@ export function DesktopNodeOnboardingBanner({
     queryFn: () => inspectDesktopLocalNode(),
     enabled,
     staleTime: 4_000,
+    refetchInterval: (query) => inline && query.state.data?.ownership === "managed_online" && !query.state.data.connected ? 10_000 : false,
   });
 
   const connectMutation = useMutation({
@@ -77,9 +78,23 @@ export function DesktopNodeOnboardingBanner({
   if (!enabled || !user) return null;
   if (!inline && (dismissed || location.pathname.startsWith("/settings/nodes"))) return null;
   const inspect = inspectQuery.data;
-  if (!inspect) return null;
+  if (!inspect) {
+    if (!inline) return null;
+    return inspectQuery.isError ? (
+      <div className="desktop-bind-card desktop-bind-card--inline" role="alert">
+        <p>{text("无法检查这台电脑的状态。", "Could not check this computer’s status.")}</p>
+        <button type="button" className="desktop-btn" onClick={() => void inspectQuery.refetch()}>{text("重试", "Retry")}</button>
+      </div>
+    ) : <p role="status">{text("正在检查这台电脑…", "Checking this computer…")}</p>;
+  }
   if (inspect.ownership === "managed_online" || inspect.ownership === "managed_stopped") {
-    return null;
+    if (!inline || (inspect.ready && inspect.connected)) return null;
+    return <div className="desktop-bind-card desktop-bind-card--inline">
+      <p role="status">{inspect.running
+        ? (inspect.ready ? text("正在连接 IM…", "Connecting to IM…") : text("这台电脑已绑定，正在启动运行环境…", "This computer is bound. Starting its runtime…"))
+        : text("这台电脑已绑定，当前已停止。", "This computer is bound and stopped.")}</p>
+      <Link to="/settings/nodes" className="desktop-btn">{text("管理这台电脑", "Manage this computer")}</Link>
+    </div>;
   }
 
   function dismissForSession() {
