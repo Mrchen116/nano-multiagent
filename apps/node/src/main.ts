@@ -502,9 +502,11 @@ const handlers:NodeHandlers = {
 function dispatch(command:keyof NodeHandlers,payload:Record<string,unknown>):Promise<void> {
   return dispatchNodeCommand(command,payload,handlers,config.node.node_id,(type,result)=>relay.request(type,result));
 }
-function publishCatalogChange() {
+function publishCatalogChange(modelRevision?: string) {
   inspector.invalidate();
-  if (relay.ready) void relay.request('node.capabilities.changed',{node_id:config.node.node_id}).catch(reportError);
+  if (relay.ready) void relay.request('node.capabilities.changed', {
+    node_id: config.node.node_id, ...(modelRevision ? {model_revision: modelRevision} : {}),
+  }).catch(reportError);
 }
 configuration.onModelsChanged = publishCatalogChange;
 trajectory = new NodeTrajectory({ imUrl: config.im_service.url, runtime, valid: scope => {
