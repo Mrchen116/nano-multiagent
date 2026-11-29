@@ -33,6 +33,7 @@ struct ThreadView: View {
     @State private var items: [ChatMessage] = []
     @State private var following: Bool?
     @State private var voice = VoiceDraft()
+    @State private var composing = false
     @State private var draft = ""
     @State private var quote: ChatMessage?
     @State private var sending = false
@@ -135,9 +136,17 @@ struct ThreadView: View {
             }
             VoiceDraftStatus(voice: voice)
             HStack(alignment: .bottom) {
-                TextField(L("写在话题里", "Reply in thread"), text: $draft, axis: .vertical)
-                    .lineLimit(1...5).accessibilityIdentifier("thread.draft")
-                VoiceDraftButton(voice: voice, client: store.client, draft: $draft, enabled: !sending)
+                ComposerTextView(text: $draft, composing: $composing, enabled: !sending,
+                                 accessibilityName: L("写在话题里", "Reply in thread"))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .overlay(alignment: .topLeading) {
+                        if draft.isEmpty {
+                            Text(L("写在话题里", "Reply in thread")).foregroundStyle(.secondary)
+                                .padding(.top, 9).padding(.leading, 5).allowsHitTesting(false)
+                        }
+                    }
+                    .accessibilityIdentifier("thread.draft")
+                VoiceDraftButton(voice: voice, client: store.client, draft: $draft, enabled: !sending, composing: composing)
                     .id(root.id)
                 Button { Task { await send() } } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.title2)

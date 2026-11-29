@@ -51,7 +51,7 @@ it("rejects unavailable, unauthenticated, malformed and oversized requests befor
   vi.stubEnv("IM_OPENAI_TRANSCRIPTION_API_KEY", "test-key");
   expect((await post("invalid")).statusCode).toBe(401);
   expect((await post(undefined, audio, "text/plain")).statusCode).toBe(415);
-  expect((await post(undefined, Buffer.from("invalid"))).statusCode).toBe(400);
+  expect((await post(undefined, Buffer.from("invalid"))).statusCode).toBe(422);
   expect((await post(undefined, Buffer.alloc(1024 * 1024 + 1))).statusCode).toBe(413);
   expect(upstream).not.toHaveBeenCalled();
 });
@@ -73,4 +73,17 @@ it("releases the busy slot on failure and bounds each user's upstream calls", as
   for (let n = 0; n < 5; n++) expect((await post()).statusCode).toBe(422);
   expect((await post()).statusCode).toBe(429);
   expect(upstream).toHaveBeenCalledTimes(6);
+});
+
+it("keeps invalid speech distinct from an upstream failure or deadline", async () => {
+  const { post } = await fixture();
+  vi.stubEnv("IM_OPENAI_TRANSCRIPTION_API_KEY", "test-key");
+  const upstream = vi.fn().mockResolvedValueOnce(new Response(null, { status: 400 }))
+    .mockRejectedValueOnce(new TypeError("network failure"))
+    .mockResolvedValueOnce({ ok: true, json: async () => { throw new Error("body timed out"); } });
+  vi.stubGlobal("fetch", upstream);
+  expect((await post()).statusCode).toBe(422);
+  expect((await post()).statusCode).toBe(502);
+  const deadline = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
+  try { expect((await post()).statusCode).toBe(504); } finally { deadline.mockRestore(); }
 });

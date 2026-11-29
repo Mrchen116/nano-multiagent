@@ -132,6 +132,7 @@ struct VoiceDraftButton: View {
     var enabled = true
     var composing = false
     @Environment(\.scenePhase) private var scenePhase
+    @GestureState private var fingerDown = false
     @State private var touching = false
 
     var body: some View {
@@ -143,6 +144,7 @@ struct VoiceDraftButton: View {
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .updating($fingerDown) { _, down, _ in down = true }
                 .onChanged { event in
                     if !touching {
                         touching = true
@@ -167,8 +169,18 @@ struct VoiceDraftButton: View {
             .onChange(of: voice.phase) { _, _ in appendIfReady() }
             .onChange(of: composing) { _, _ in appendIfReady() }
             .onChange(of: enabled) { _, value in if !value { voice.cancel() } }
+            .onChange(of: fingerDown) { _, down in
+                // A cancelled gesture resets GestureState without delivering onEnded.
+                if !down && touching {
+                    touching = false
+                    if recording { voice.cancel() }
+                }
+            }
             .onChange(of: scenePhase) { _, value in
-                if value == .background { voice.cancel(); touching = false }
+                if value == .background || (value == .inactive && recording) {
+                    voice.cancel()
+                    touching = false
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
                 if recording, (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue {

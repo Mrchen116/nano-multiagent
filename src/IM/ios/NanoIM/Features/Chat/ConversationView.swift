@@ -586,18 +586,19 @@ struct ComposerFocusRequest {
 
 struct ComposerTextView: UIViewRepresentable {
     @Binding var text: String
-    @Binding var selection: NSRange
-    @Binding var editing: Bool
+    @Binding var selection: NSRange = .constant(NSRange(location: 0, length: 0))
+    @Binding var editing: Bool = .constant(false)
     @Binding var composing: Bool
-    let focusRequest: ComposerFocusRequest?
+    var focusRequest: ComposerFocusRequest? = nil
     let enabled: Bool
-    let pastedImage: (UIImage) -> Void
+    var accessibilityName = L("消息", "Message")
+    var pastedImage: ((UIImage) -> Void)? = nil
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> PasteTextView {
         let view = PasteTextView(); view.delegate = context.coordinator
         view.font = .preferredFont(forTextStyle: .body); view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear; view.textColor = UIColor(named: "Ink"); view.textContainerInset = UIEdgeInsets(top: 9, left: 0, bottom: 9, right: 0)
-        view.accessibilityLabel = L("消息", "Message"); view.imagePasted = pastedImage
+        view.accessibilityLabel = accessibilityName; view.imagePasted = pastedImage
         return view
     }
     func updateUIView(_ view: PasteTextView, context: Context) {
@@ -633,11 +634,11 @@ struct ComposerTextView: UIViewRepresentable {
     final class PasteTextView: UITextView {
         var imagePasted: ((UIImage) -> Void)?
         override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-            if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return isEditable }
+            if imagePasted != nil, action == #selector(paste(_:)), UIPasteboard.general.hasImages { return isEditable }
             return super.canPerformAction(action, withSender: sender)
         }
         override func paste(_ sender: Any?) {
-            if isEditable, let image = UIPasteboard.general.image { imagePasted?(image) }
+            if isEditable, let imagePasted, let image = UIPasteboard.general.image { imagePasted(image) }
             else { super.paste(sender) }
         }
     }

@@ -53,6 +53,8 @@ import XCTest
         point.press(forDuration: 0.8, thenDragTo: point.withOffset(CGVector(dx: 0, dy: -82)), withVelocity: .slow, thenHoldForDuration: 0.6)
         XCTAssertEqual(editor.value as? String, result)
         pause(1.8)
+        XCTAssertEqual(editor.value as? String, result)
+        XCTAssertTrue(send.isEnabled)
         print("VOICE_DRAFT_DEMO_END")
     }
 
