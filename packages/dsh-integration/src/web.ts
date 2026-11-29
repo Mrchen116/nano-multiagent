@@ -21,7 +21,6 @@ import {
   DEEPSEEK_WEB_API_BASE_URL,
   mapSearchResponse,
 } from "@deepseek-ai/dsh-web-deepseek-api";
-import { load } from "cheerio";
 import { fetch as proxyFetch } from "undici";
 import type {} from "./model-policy.js";
 import { withStandaloneRetry } from "./standalone-model-retry.js";
@@ -218,6 +217,7 @@ export function searchProviders(
         const html = await (
           await get(url, signal, { "User-Agent": "Mozilla/5.0" })
         ).text();
+        const { load } = await import("cheerio");
         const $ = load(html);
         if ($('form[action*="anomaly"]').length)
           throw new WebError(
