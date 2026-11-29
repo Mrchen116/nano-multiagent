@@ -145,10 +145,6 @@ if (values.help) {
       process.stdout.write(JSON.stringify({nodeId:report.nodeId,counts:report.counts,blockers:report.blockers,readyForCutover:report.readyForCutover})+'\n');
       process.exit(report.blockers.length?2:0);
     }
-    if (command === "start" && values.foreground && values.config && process.env.CREWDEN_SUPERVISED_GATEWAY === "1") {
-      // Publish the scheduled worker's PID before linking its runtime and channels. Readiness is signalled by the runtime later.
-      closeEarlyLease = (await import("./foreground-lease.js")).lifecycle.close;
-    }
     const {windowsHost} = await import("./windows-platform.js");
     const {NodeConfiguration} = await import("./configuration.js");
     const {manageGateway, applyGatewayEnvironment, browserPairingFile} = await import("./lifecycle.js");
@@ -272,6 +268,10 @@ if (values.help) {
           ? ["--im-service-url", values["im-service-url"]]
           : []),
       ];
+      if (process.env.CREWDEN_SUPERVISED_GATEWAY === "1") {
+        // Binding and recovery must finish their occupancy check before this worker claims the configuration.
+        closeEarlyLease = (await import("./foreground-lease.js")).lifecycle.close;
+      }
       await import("./main.js");
     } else {
       applyGatewayEnvironment(config.value);

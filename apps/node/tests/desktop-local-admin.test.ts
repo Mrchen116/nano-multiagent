@@ -45,6 +45,20 @@ it.each(workspaceParents)('resolves workspace file URLs against real files under
   }
 });
 
+it('withholds invalid local configuration and its credentials during inspection', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'desktop-inspect-privacy-'));
+  try {
+    const configPath = join(dir, 'config.yaml');
+    const marker = 'SYNTHETIC_INSPECT_SECRET';
+    await writeFile(configPath, `im_service:\n  token: ${marker}\n  broken: [\n`);
+    const error = await inspectLocalNode({origin: 'https://im.example', ownerId: 'other-user', configPath}).catch(e => e);
+    expect(error).toMatchObject({status: 500, errorCode: 'local_inspect_failed'});
+    expect(String(error)).not.toContain(marker);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
 it('inspects a fresh Desktop connection without loading Gateway configuration or runtime modules', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'desktop-unbound-imports-'));
   try {

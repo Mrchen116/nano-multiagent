@@ -175,14 +175,15 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     expect(screen.getByRole("button", {name: "重试连接"})).toBeEnabled();
   });
 
-  it("shows the host's inspection error and retries the same computer", async () => {
+  it("shows the inspection status and retries without exposing a host error body", async () => {
     const user = userEvent.setup();
     setDesktopBootContextForTest({ imOrigin: "http://192.168.1.20", contextEpoch: 1, platform: "win32-x64" });
     globalThis.fetch = vi.fn()
-      .mockResolvedValueOnce(Response.json({ detail: "Upstream IM unavailable" }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ detail: "invalid YAML near token: SYNTHETIC_INSPECT_SECRET" }, { status: 500 }))
       .mockResolvedValueOnce(Response.json({ ownership: "unbound", node_name: "Windows" }));
     renderRouter({ routes: [{ path: "/onboarding", element: <DesktopNodeOnboardingBanner inline /> }], initialEntries: ["/onboarding"] });
-    expect(await screen.findByRole("alert")).toHaveTextContent("Upstream IM unavailable");
+    expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 500");
+    expect(screen.queryByText(/SYNTHETIC_INSPECT_SECRET/)).toBeNull();
     await user.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByRole("button", { name: "绑定并启动这台电脑" })).toBeInTheDocument();
   });

@@ -1231,14 +1231,22 @@ async fn handle_local_inspect(
         Ok(v) => v,
         Err(err) => return err,
     };
-    invoke_local_admin(
+    let result = invoke_local_admin(
         state,
         "inspect",
         Some(caller.owner_id),
         query.log_query,
         None,
     )
-    .await
+    .await;
+    if result.status().is_success() {
+        return result;
+    }
+    // Older CLI bundles may echo configuration excerpts to stderr before verifying the owner.
+    (result.status(), Json(json!({
+        "code": "local_inspect_failed",
+        "detail": "Could not read this computer’s local status."
+    }))).into_response()
 }
 
 #[derive(Deserialize)]
@@ -2710,6 +2718,10 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let app = Router::new()
+            .route("/im/v1/auth/me", get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer acc-1");
+                Json(json!({"id": "u-1", "owner_id": "u-1"}))
+            }))
             .route(
                 "/im/v1/auth/login",
                 post(|headers: HeaderMap| async move {
@@ -2935,6 +2947,20 @@ mod tests {
         let login_body: Value = login_res.json().await.unwrap();
         assert_eq!(login_body["access_token"], "acc-1");
         assert!(login_body.get("refresh_token").is_none());
+
+        // A previously installed CLI can fail parsing another owner's YAML before it identifies the owner.
+        fs::write(fake_repo.join("apps/node/lib/cli.js"), "console.error('YAML error near token: SYNTHETIC_INSPECT_SECRET'); process.exit(1)").unwrap();
+        let inspect_error = client
+            .get(format!("http://127.0.0.1:{port}/desktop/v1/local-node/inspect"))
+            .header("Cookie", &cap_pair)
+            .bearer_auth("acc-1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(inspect_error.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+        let error_body: Value = inspect_error.json().await.unwrap();
+        assert_eq!(error_body["code"], "local_inspect_failed");
+        assert!(!error_body.to_string().contains("SYNTHETIC_INSPECT_SECRET"));
 
         // 6. Upstream 5xx / network failure returns 503 AND preserves stored refresh_token!
         *fail_503.lock().unwrap() = true;

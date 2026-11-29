@@ -41,6 +41,11 @@ export interface LocalInspectInput {
 export async function inspectLocalNode(input: LocalInspectInput): Promise<DesktopLocalInspectResponse> {
   const configPath = connectionConfigPathForOrigin(input.origin, input.configPath);
   if (!existsSync(configPath)) return {ownership: 'unbound', node_name: hostname()};
-  const {inspectConfiguredLocalNode} = await import('./local-admin.js');
-  return inspectConfiguredLocalNode(input, configPath);
+  try {
+    const {inspectConfiguredLocalNode} = await import('./local-admin.js');
+    return await inspectConfiguredLocalNode(input, configPath);
+  } catch {
+    // YAML/parser errors can quote credentials before we can establish the caller owns this configuration.
+    throw new LocalAdminHttpError(500, 'local_inspect_failed', 'Could not read this computer’s local status.');
+  }
 }

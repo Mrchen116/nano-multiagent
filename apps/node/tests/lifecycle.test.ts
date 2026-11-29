@@ -18,11 +18,14 @@ it("publishes the scheduled PID before runtime imports and releases it on failed
   const config = join(dir, "config.yaml");
   const probe = join(dir, "observe.mjs");
   try {
-    await writeFile(config, "{}");
+    await writeFile(config, JSON.stringify({
+      node: {node_id: "fixture", user_id: "owner"}, im_service: {url: "http://127.0.0.1:9", token: "bound"},
+      agents: [], llm: {default_model: "", providers: []},
+    }));
     await writeFile(probe, `import {registerHooks} from 'node:module';
 import {readFileSync} from 'node:fs';
 registerHooks({load(url, context, next) {
-  if (url.endsWith('/apps/node/lib/configuration.js')) {
+  if (url.endsWith('/apps/node/lib/main.js')) {
     const state = JSON.parse(readFileSync(process.env.OBSERVED_STATE, 'utf8'));
     if (state.pid === process.pid && state.ready === false) throw new Error('fixture observed starting lease');
     throw new Error('incorrect starting lease');
@@ -35,6 +38,42 @@ registerHooks({load(url, context, next) {
     })).rejects.toMatchObject({stderr: expect.stringContaining("fixture observed starting lease")});
     await expect(readFile(statePath)).rejects.toMatchObject({code: "ENOENT"});
   } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+it.each([false, true])("reaches device binding in a supervised foreground process and guards another PID (recover=%s)", async recover => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "nano-supervised-bind-")));
+  const requests: string[] = [];
+  const server = createHttpServer((request, response) => {
+    requests.push(request.url!);
+    response.writeHead(400).end("binding fixture reached");
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as {port: number}).port;
+  const config = join(dir, "config.yaml");
+  const args = ["apps/node/lib/cli.js", "--foreground", "--config", config, ...(recover ? ["--recover-device"] : [])];
+  const env = {...process.env, CREWDEN_SUPERVISED_GATEWAY: "1"};
+  try {
+    await writeFile(config, JSON.stringify({
+      node: {node_id: "fixture", user_id: recover ? "old-owner" : ""},
+      im_service: {url: `http://127.0.0.1:${port}`, token: recover ? "old-device" : ""},
+      agents: [], llm: {default_model: "", providers: []},
+    }));
+    await expect(exec(process.execPath, args, {env, timeout: 8000})).rejects.toMatchObject({
+      stderr: expect.stringContaining("binding fixture reached"),
+    });
+    expect(requests).toEqual(["/im/v1/device-binding/start"]);
+    const statePath = join(dir, ".gateway-state.json");
+    const foreign = {pid: process.pid, ready: false, process_start: await processBirth(process.pid), config_path: config};
+    await writeFile(statePath, JSON.stringify(foreign));
+    await expect(exec(process.execPath, args, {env, timeout: 8000})).rejects.toMatchObject({
+      stderr: expect.stringContaining("Stop this node before device binding"),
+    });
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(await readFile(statePath, "utf8"))).toEqual(foreign);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(dir, {recursive: true, force: true});
   }
 });

@@ -6,6 +6,7 @@ import { useTranslation } from "../i18n";
 import {
   connectDesktopLocalNode,
   DesktopTransferRequiredError,
+  DesktopApiError,
   inspectDesktopLocalNode,
 } from "./desktop-api";
 import { desktopScopedKey, getDesktopImOrigin, isDesktopClient } from "./desktop-context";
@@ -89,7 +90,11 @@ export function DesktopNodeOnboardingBanner({
     if (!inline) return null;
     return inspectQuery.isError ? (
       <div className="desktop-bind-card desktop-bind-card--inline" role="alert">
-        <p>{inspectQuery.error instanceof Error ? inspectQuery.error.message : text("无法检查这台电脑的状态。", "Could not check this computer’s status.")}</p>
+        <p>{text("无法检查这台电脑的状态。", "Could not check this computer’s status.")}
+          {inspectQuery.error instanceof DesktopApiError && ` (HTTP ${inspectQuery.error.status})`}</p>
+        {location.pathname !== "/settings/nodes" && (
+          <Link className="desktop-btn" to="/settings/nodes">{text("管理这台电脑", "Manage this computer")}</Link>
+        )}
         <button type="button" className="desktop-btn" onClick={() => void inspectQuery.refetch()}>{text("重试", "Retry")}</button>
       </div>
     ) : <p role="status">{text("正在检查这台电脑…", "Checking this computer…")}</p>;
