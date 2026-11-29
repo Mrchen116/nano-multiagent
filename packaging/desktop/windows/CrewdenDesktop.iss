@@ -62,8 +62,8 @@ Root: HKCU; Subkey: "Software\Classes\crewden-desktop"; ValueType: string; Value
 Root: HKCU; Subkey: "Software\Classes\crewden-desktop\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\CrewdenDesktop.exe"",0"
 Root: HKCU; Subkey: "Software\Classes\crewden-desktop\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\CrewdenDesktop.exe"" ""%1"""
 
-[Run]
-Filename: "{app}\CrewdenDesktop.exe"; Description: "{cm:LaunchProgram,Crewden Desktop}"; Flags: nowait postinstall skipifsilent
+; Start Desktop from the registered user shortcuts or the IM download page.
+; Setup children inherit RedirectionGuard and cannot traverse the per-user runtime junctions.
 
 [Code]
 
@@ -150,10 +150,10 @@ begin
 end;
 
 [Messages]
-en.FinishedLabelNoIcons=Crewden Desktop is installed. To use your own IM, return to its download page and click “Connect to this IM after installation”.
-en.FinishedLabel=Crewden Desktop is installed. To use your own IM, return to its download page and click “Connect to this IM after installation”.
-zh.FinishedLabelNoIcons=Crewden Desktop 已安装。使用自建 IM 时，请返回下载页，点击“安装后连接此 IM”。
-zh.FinishedLabel=Crewden Desktop 已安装。使用自建 IM 时，请返回下载页，点击“安装后连接此 IM”。
+en.FinishedLabelNoIcons=Crewden Desktop is installed. For a self-hosted IM, return to its download page and click “Connect to this IM after installation”. You can also open Crewden Desktop from the Start menu.
+en.FinishedLabel=Crewden Desktop is installed. For a self-hosted IM, return to its download page and click “Connect to this IM after installation”. You can also open Crewden Desktop from the Start menu.
+zh.FinishedLabelNoIcons=Crewden Desktop 已安装。使用自建 IM 时，请返回下载页，点击“安装后连接此 IM”。你也可以从开始菜单打开 Crewden Desktop。
+zh.FinishedLabel=Crewden Desktop 已安装。使用自建 IM 时，请返回下载页，点击“安装后连接此 IM”。你也可以从开始菜单打开 Crewden Desktop。
 
 [CustomMessages]
 en.DesktopDescription=Crewden Desktop workspace and local assistants
