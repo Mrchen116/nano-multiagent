@@ -182,7 +182,8 @@ export class RuntimeSupervisor {
   private restarts = 0;
   private starting?: Promise<void>;
   private recovery?: Promise<void>;
-  private retiring?: {client:RuntimeClient; done:Promise<void>};
+  private retiring?: {client:RuntimeClient; done:Promise<void>; unavailable:Promise<void>};
+  private shutdownTask?: Promise<void>;
   private timer?: ReturnType<typeof setTimeout>;
   private wakeTimer?: () => void;
   private health?: RuntimeHealth;
@@ -293,9 +294,10 @@ export class RuntimeSupervisor {
           const pid = client.process.pid;
           if (!pid) return;
           if (dispatchTimeoutMs === undefined) { void terminateRuntimeTree(pid).catch(this.options.onError); return; }
-          void markUnavailable().catch(this.options.onError);
+          const unavailable=markUnavailable();
+          void unavailable.catch(this.options.onError);
           const done=this.reapUnhealthy(client,pid);
-          this.retiring={client,done};
+          this.retiring={client,done,unavailable};
           void done.catch(this.options.onError);
         }, {...this.options.health,dispatchTimeoutMs});
       await this.options.onReady();
@@ -323,7 +325,7 @@ export class RuntimeSupervisor {
       try { await (this.options.terminateTree ?? terminateRuntimeTree)(pid,inspectionTimeouts(true).cleanupMs); }
       catch(error) {
         if(!owned())return;
-        if(this.stopping)throw error;
+        if(finalAttempt)throw error;
         this.options.onError(error);
       }
       if(!owned())return;
@@ -363,15 +365,25 @@ export class RuntimeSupervisor {
       return {confirmed: false, processInstanceId, errorDetail: `Managed cleanup failed: ${String(error instanceof Error ? error.message : error).split('\n')[0]!.slice(0,500)}`};
     } finally { if (timer) clearTimeout(timer); }
   }
-  async shutdown(): Promise<void> {
+  shutdown(): Promise<void> { return this.shutdownTask ??= this.stopOwned(); }
+  private async stopOwned(): Promise<void> {
     this.stopping = true;
     this.health?.close();
     this.ready = false;
     const retiring=this.retiring?.client===this.client ? this.retiring : undefined;
-    if (!retiring) await this.options.onUnavailable?.();
     if (this.timer) clearTimeout(this.timer);
     this.wakeTimer?.();
-    await retiring?.done;
+    if (retiring) {
+      try { await retiring.done; }
+      catch (error) {
+        if (this.client===retiring.client && retiring.client.process.exitCode===null && retiring.client.process.signalCode===null) {
+          // The final tree command failed. Ask the same child to drain normally;
+          // the Gateway retains its foreground lease until this child actually exits.
+          void retiring.client.shutdown().catch(this.options.onError);
+        }
+        throw error;
+      } finally { await retiring.unavailable; }
+    } else await this.options.onUnavailable?.();
     await this.recovery;
     if (this.client && this.client.process.exitCode === null && this.client.process.signalCode === null) await this.client.shutdown();
   }

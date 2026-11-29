@@ -113,12 +113,16 @@ it('recycles a live process with stalled asynchronous FS and retains old and new
   } finally {await supervisor.shutdown();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(home,{recursive:true,force:true});}
 },30000);
 
-it('joins an active Windows tree termination on shutdown without a duplicate termination or restart',async()=>{
+it.each([0,1,2])('joins pending Windows termination on shutdown across %s failed commands',async failures=>{
   const home=await mkdtemp(join(tmpdir(),'nano-recycle-stop-')),stall=join(home,'stall');
   const killing=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
-  let attempts=0,starts=0,unavailable=0;
+  const attempts:number[]=[];let starts=0,unavailable=0;
   const supervisor=new RuntimeSupervisor({home,cwd:home,health:{tickMs:20,intervalMs:30,timeoutMs:150,dispatchTimeoutMs:2500},
-    terminateTree:async(pid,timeout)=>{attempts++;killing.resolve();await release.promise;await terminateRuntimeTree(pid,timeout);},
+    terminateTree:async(pid,timeout)=>{
+      attempts.push(pid);killing.resolve();await release.promise;
+      if(attempts.length<=failures) throw new Error(`controlled taskkill timeout ${attempts.length}`);
+      await terminateRuntimeTree(pid,timeout);
+    },
     initialize:async rpc=>{await rpc.request('initialize',{protocol:1,agents:[],bindings:[]});},
     onReady:async()=>{starts++;},onUnavailable:async()=>{unavailable++;},onError:()=>{}});
   try {
@@ -127,8 +131,15 @@ it('joins an active Windows tree termination on shutdown without a duplicate ter
       const stat=fsp.stat;fsp.stat=(...args)=>fs.existsSync(${JSON.stringify(stall)})?new Promise(()=>{}):stat(...args);syncBuiltinESMExports();export function apply(){}`);
     await prepareProfile(home,[{insert:[{id:'stall',name:plugin}]}]); await supervisor.start();
     await writeFile(stall,'');await killing.promise;
-    const stopped=supervisor.shutdown();release.resolve();await stopped;
-    expect({attempts,starts,unavailable}).toEqual({attempts:1,starts:1,unavailable:1});
+    const stopped=supervisor.shutdown();expect(supervisor.shutdown()).toBe(stopped);release.resolve();
+    if(failures===2) {
+      await expect(stopped).rejects.toThrow('controlled taskkill timeout 2');
+      await rm(stall,{force:true});
+      await expect.poll(()=>supervisor.process!.exitCode!==null || supervisor.process!.signalCode!==null,{timeout:5000}).toBe(true);
+    } else await stopped;
+    const pid=supervisor.process!.pid!;
+    expect(attempts).toEqual(failures ? [pid,pid] : [pid]);
+    expect({starts,unavailable}).toEqual({starts:1,unavailable:1});
     expect(supervisor.process!.exitCode!==null || supervisor.process!.signalCode!==null).toBe(true);
   } finally {
     release.resolve();await rm(stall,{force:true});

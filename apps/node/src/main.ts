@@ -940,9 +940,31 @@ async function stop() {
   clearInterval(taskWatch);
   trajectory.closeAll();
   await localBridge.close().catch(reportError);
-  try { await logicalClock?.close(); capabilityRequests.cancelAll(); await deletions.close(); await inspector.close(); await workSync.stop(); await updater.close(); await wechatLogin?.stop(); await modelSetup.stop(); await managed.stop(); await proactiveCoordinator.stop(); await heartbeat.stop(); await knowledge.stop(); await workflows.stop(); await runtime.shutdown(); await workerApprovals.stop(); for (const agent of agents) agentLifecycle.recordStopped(agent.agentId); await relay.stop(); await product.stop(); await globalProduct.stop(); await Promise.allSettled(readyRecoveryTasks); await operations.close(); await external.stop(); inbox.close(); store.close(); }
-  catch (error) { reportError(error); process.exitCode = 1; }
-  finally {await lifecycle.close();}
+  const finish = async (close:()=>unknown) => {
+    try { await close(); } catch (error) { reportError(error); process.exitCode=1; }
+  };
+  for (const close of [
+    ()=>logicalClock?.close(), ()=>capabilityRequests.cancelAll(), ()=>deletions.close(), ()=>inspector.close(),
+    ()=>workSync.stop(), ()=>updater.close(), ()=>wechatLogin?.stop(), ()=>modelSetup.stop(), ()=>managed.stop(),
+    ()=>proactiveCoordinator.stop(), ()=>heartbeat.stop(), ()=>knowledge.stop(), ()=>workflows.stop(),
+    ()=>runtime.shutdown(), ()=>workerApprovals.stop(),
+  ]) await finish(close);
+  for (const agent of agents) {
+    const child=supervisors.get(RuntimePartitions.key(agent))?.process;
+    if (!child?.pid || child.exitCode!==null || child.signalCode!==null) await finish(()=>agentLifecycle.recordStopped(agent.agentId));
+  }
+  for (const close of [
+    ()=>relay.stop(), ()=>product.stop(), ()=>globalProduct.stop(), ()=>Promise.allSettled(readyRecoveryTasks),
+    ()=>operations.close(), ()=>external.stop(), ()=>inbox.close(), ()=>store.close(),
+  ]) await finish(close);
+  // A failed tree termination can leave an execution owner alive. Releasing the
+  // foreground lock before its exit would admit another Gateway for this home.
+  await Promise.all([...supervisors.values()].map(supervisor=>{
+    const child=supervisor.process;
+    if (child?.pid && child.exitCode===null && child.signalCode===null)
+      return new Promise<void>(resolve=>child.once('exit',()=>resolve()));
+  }));
+  await finish(()=>lifecycle.close());
 }
 process.once('SIGTERM', () => { void stop(); });
 process.once('SIGINT', () => { void stop(); });
