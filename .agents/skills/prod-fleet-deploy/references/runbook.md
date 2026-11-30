@@ -158,7 +158,7 @@ Mini 使用固定生产 checkout，按上文「更新 Mini 代码和前端」切
 
 1. 核对旧 Gateway 的配置、PID、启动项、节点 ID、owner、工作区绝对路径与 DSH 状态目录。用已发布的 Mac 清单校验源码、DMG 大小和 SHA-256；安装到 Applications，以原账号登录原 IM。等待已有任务结束，先在隔离 IM 和独立数据根验证同一发行包能接管已绑定身份。
 2. 从原 checkout 停止原配置，确认进程退出、旧 Gateway LaunchAgent 已卸载且登录时不会再启动。停写后备份配置、通道私钥、删除记录数据库及其 WAL、DSH 持久状态、原启动定义；保留工作区。若切换前需要用户登录或系统确认，先完成交互再停旧 Gateway。
-3. Desktop 按 IM origin 的 SHA-256 前 16 位寻找 `~/.nanoassistant/connections/<hash>/config.yaml`。在仅本用户可访问的目标目录承接原配置、设备密钥、配置删除记录与已有浏览器配对。保留 workspace 与 owner root；连接目录的 `.dsh-runtime` 指向原 DSH 状态。使用原节点 ID、owner 和凭据；目标已绑定或存在冲突时先核实归属。
+3. Desktop 按 IM origin 的 SHA-256 前 16 位寻找 `~/.nanoassistant/connections/<hash>/config.yaml`。在仅本用户可访问的目标目录承接原配置、设备密钥、配置删除记录与已有浏览器配对。保留 workspace 与 owner root；连接目录的 `.dsh-runtime` 指向原 DSH 状态。使用原节点 ID、owner 和凭据；目标已绑定或存在冲突时先核实归属。若首次登录期间已绑定同账号的另一空节点，核对其 ID、助手、工作区与在途任务，停止该节点并将整个连接目录归档到受限回退点，再迁入原身份。IM 的电脑列表可能仍显示这条离线记录。
 4. 从 Desktop 核对「检测到当前账号的本机节点」与原节点名称，再选择「接管并进入工作台」。如出现新建绑定或整机转移，返回检查 origin、登录账号与配置。核对单个 Gateway 来自激活包、DSH ready、IM online、原身份与工作区、Desktop 登录项及原启动项退役。只读验收即可。
 5. 失败时先停止 Desktop 对该节点的监督与 Gateway，保留失败现场，确认退出后按原配置、工作区、凭据及一致状态恢复旧 checkout；核对原启动项、心跳和单实例。首次验收后保留受保护的回退点。
 

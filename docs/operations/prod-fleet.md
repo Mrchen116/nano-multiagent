@@ -62,7 +62,7 @@
 
 Mini 的生产 IM 与 Gateway 使用固定 detached checkout `~/.nanoassistant/prod-main/nano-multiagent`；Gateway LaunchAgent 使用 `~/.nanoassistant/config.yaml`。部署核对精确 SHA、进程与 checkout 的对应关系。
 
-Air 的生产入口正从源码 Gateway 迁移到 Crewden Desktop。交接前节点使用 `~/.nanoassistant/config.yaml`，运行自 `~/.codex/worktrees/prod-main/nano-multiagent`。交接后，`/Applications/Crewden.app` 管理 Gateway；原 IM 对应的配置为 `~/.nanoassistant/connections/bf4c20a43cff4202/config.yaml`，Desktop 激活版本与运行时位于 `~/Library/Application Support/CrewdenDesktop/`。部署前按 live Gateway 命令、连接目录的 `.desktop-active.json` 和就绪状态判断当前阶段。原设备密钥、owner、运行凭据、DSH 状态和工作区随原节点继续使用。[首次交接与恢复](../../.agents/skills/prod-fleet-deploy/references/runbook.md#air-从源码节点迁移到-desktop)
+Air 的生产 Gateway 已由 `/Applications/Crewden.app` 接管。官网连接配置位于 `~/.nanoassistant/connections/bf4c20a43cff4202/config.yaml`，原设备密钥、owner、DSH 状态和工作区继续用于 `macbook-air`。登录项启动 Desktop，Desktop 从 `~/Library/Application Support/CrewdenDesktop/` 中的激活版本启动 Gateway 与 DSH。日常从个人菜单检查更新，在「电脑」页查看本机是否在线就绪。旧源码 checkout `~/.codex/worktrees/prod-main/nano-multiagent` 暂留作此次迁移的回退点。[首次交接与恢复](../../.agents/skills/prod-fleet-deploy/references/runbook.md#air-从源码节点迁移到-desktop)
 
 Mini 的现有 LLM Bridge 为免密代理；Node 配置显式使用非秘密占位 `api_key: nano-local-proxy`，供原生 provider 完成配置。它不是身份凭据，也不能替代其他需要认证的上游密钥；不要为了获得 loopback 默认值改写已验证的代理地址。
 
@@ -129,7 +129,7 @@ Air 的 `gateway.startup_timeout_seconds` 为 `600`，用于等待既有 DSH 会
 | 任务 | 去做 |
 |---|---|
 | 更新 Mini 的 IM、Web 或 Gateway | 按指定范围从已验证的源码 SHA 构建并部署 |
-| 更新已接管的 Air | 从 Desktop 检查更新，按该 IM 提供的 Mac 发行清单升级；在「电脑」页核对原节点在线 |
+| 更新 Air | 从 Desktop 检查更新，按该 IM 提供的 Mac 发行清单升级；在「电脑」页核对原节点在线 |
 | 只重启 IM / 某一侧 Gateway / LLM 代理 | 同一 skill 的「局部动作」表 |
 | 改 Gateway 配置 | 目标机先 `stop`，改 config，再启动；运行中直接编辑可能被 token 回写覆盖，细节见 [`gateway.md`](gateway.md) |
 | 排障 | [`troubleshooting.md`](troubleshooting.md)；结合两边 `gateway.log` 与 IM `~/.nanoassistant/public-im.log` |
@@ -144,7 +144,7 @@ mini 的 IM 签名密钥是生产持久状态：`~/.nanoassistant/im-jwt-secret`
 2. 经官网认证的 `GET /im/v1/nodes` 中两个生产节点均为 `online` 且心跳新鲜；真实浏览器实时连接正常。
 3. IM/Tunnel LaunchAgent 正常、源站只监听 Mini `127.0.0.1:8011`；MacBook Air 无 IM `:8011`。
 4. 两边 `node.user_id` 等于 `GET /im/v1/me` 的用户 id；gateway 日志无持续的 `configured node owner differs`。
-5. Mini 核对源码 Gateway LaunchAgent、checkout 与真实进程；已交接的 Air 核对 Desktop 登录项、当前激活发行包、唯一受管 Gateway 和旧自启入口退役。两者的 state 都应与进程 PID/process birth 对应，`ready=true`、`connected=true`，且 `runtime_pid` 为存活的 DSH 子进程。
+5. Mini 核对源码 Gateway LaunchAgent、checkout 与真实进程；Air 核对 Desktop 登录项、当前激活发行包、唯一受管 Gateway 和旧自启入口退役。两者的 state 都应与进程 PID/process birth 对应，`ready=true`、`connected=true`，且 `runtime_pid` 为存活的 DSH 子进程。
 
 ## 飞书
 
