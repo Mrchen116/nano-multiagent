@@ -5,6 +5,7 @@ import { useLocation } from "react-router-dom";
 
 import type { Conversation } from "../chat-types";
 import { getConversation, listConversations } from "../chat-api";
+import { isDesktopClient } from "../../../desktop/desktop-context";
 import { i18n } from "../../../i18n";
 import { useAuthStore } from "../../auth/auth-store";
 import { subscribeUserStream, type UserStreamEvent } from "../../../realtime/user-stream";
@@ -451,7 +452,10 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
             setAgentCompletionCandidate(bgCandidate);
           }
 
-          if (viewingConversation) return;
+          // The desktop host owns new-message alerts; keep inline approval prompts and sidebar updates.
+          const isMessageAlert =
+            hint.kind === "human_message" || hint.kind === "mention" || hint.kind === "message_completed";
+          if (viewingConversation || (isMessageAlert && isDesktopClient())) return;
           state.notifiedMessageKeys.add(hint.dedupe_key);
           globalNotifiedKeysRef.current.add(hint.dedupe_key);
           setToast({
@@ -511,6 +515,7 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
             ?.find((item) => item.id === conversationId);
           if (
             viewingConversation ||
+            isDesktopClient() ||
             resolvedSelfAuthored ||
             (Boolean(latestConv?.is_muted) && !mentionsSelf) ||
             state.notifiedMessageKeys.has(candidate.messageKey)
