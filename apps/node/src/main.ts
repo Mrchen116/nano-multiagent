@@ -188,12 +188,13 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
       // On Windows the installed native runtime can be busy loading the first real session before it can read stdio.
       health: process.platform==='win32' && release.kind==='managed' ? {dispatchTimeoutMs:inspectionTimeouts(true).managedWorkerMs} : undefined,
       onLog: text => process.stderr.write(text),
+      onLaunchAttempt: () => runtime.beginLaunchAttempt(partition),
       initialize: async rpc => {
         await writeFile(join(partitionHome, 'runtime.pid'), String(supervisor.process!.pid));
         await Promise.all(partition.agents.filter(agent=>agentLifecycle.allowed(agent.agentId))
           .map(agent=>agentLifecycle.launching(agent.agentId,supervisor.processInstanceId!)));
         if (partition.key !== 'ordinary') {
-          const snapshot = await runtime.partitions.get('ordinary')!.runtime.request('model.setup.snapshot', {});
+          const snapshot = await runtime.personalModelSnapshot(partition);
           await rpc.request('model.setup.sync', snapshot);
         }
         const frozen = await Promise.all(partition.agents.map(agent => relay.request('task.execution.frozen_schedules', {node_id:config.node.node_id,agent_id:agent.agentId}, {priority:'control'})));
@@ -224,7 +225,12 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
         await Promise.all(partition.agents.filter(agent=>agentLifecycle.allowed(agent.agentId))
           .map(agent=>agentLifecycle.ready(agent.agentId,supervisor.processInstanceId!)));
         await reportPersonalAvailability(partition,true);
-        if (partition.key === 'ordinary') await lifecycle.ready(supervisor.process!.pid!);
+        if (partition.key === 'ordinary') {
+          await lifecycle.ready(supervisor.process!.pid!);
+          const instance = supervisor.processInstanceId!;
+          const current = () => !stopping && supervisor.available && supervisor.processInstanceId === instance;
+          recoverAfterReady('personal-model-dependents', instance, current, () => runtime.resumeModelDependents(current));
+        }
         const generation=partition.generation,registration=registrationGeneration;
         const current=()=>!stopping && partition.generation===generation && registrationGeneration===registration && partition.runtime.available;
         schedulePartitionRecovery(partition,`${generation}:${registration}`,current);
@@ -256,6 +262,7 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
       onNotification: listener => supervisor.onNotification(listener),
       handle: (method, handler) => supervisor.handle(method, handler),
       start: async () => { await mkdir(partitionHome, {recursive:true, mode:0o700}); await prepareProfile(partitionHome, [{id:'llm-pi-ai', config:{providers:providerProfiles(config.llm).providers}}], {agentDeletion:partition.key==='ordinary'}); await supervisor.start(); },
+      resumeAfterDependency: needed => supervisor.resumeAfterDependency(needed),
       shutdown: () => supervisor.shutdown(),
     };
   },

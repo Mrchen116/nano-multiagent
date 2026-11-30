@@ -52,3 +52,12 @@ it.skipIf(process.platform==='win32')('reaps tool children that use a separate p
     await expect.poll(()=>{try{process.kill(tool,0);return false;}catch(error){return(error as NodeJS.ErrnoException).code==='ESRCH';}}).toBe(true);
   }finally{for(const pid of [tool,child.pid!])try{process.kill(pid,'SIGKILL');}catch{}}
 });
+
+it('retains the rejected health RPC error for the owning supervisor', async () => {
+  const failure = new Error('RPC input ended');
+  const report = vi.fn();
+  const health = new RuntimeHealth(async () => {throw failure;}, report, {tickMs: 5});
+  try {
+    await expect.poll(() => report.mock.calls).toEqual([['probe_failed', failure]]);
+  } finally { health.close(); }
+});
