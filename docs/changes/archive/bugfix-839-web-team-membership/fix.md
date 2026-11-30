@@ -2,7 +2,7 @@
 
 ## Relations
 
-- [公司成员资格](../../specs/im/auth-tenancy.md#requirement-公司成员资格由管理员批准和停用)
+- [公司成员资格](../../../specs/im/auth-tenancy.md#requirement-公司成员资格由管理员批准和停用)
 
 ## 原始报告
 
