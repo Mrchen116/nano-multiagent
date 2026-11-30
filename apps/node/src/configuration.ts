@@ -1,5 +1,5 @@
 import {definitionsForRole, validateCapabilities} from '@nano/product-contracts/capabilities';
-import {builtinSkillsRoot, personalSkillsRoot} from '@nano/personal-assistant';
+import {builtinSkillsRoot, personalSkillsRoot} from '@nano/personal-assistant/builtin-skills';
 import { readFileSync } from 'node:fs';
 import { readFile, rename, mkdir, realpath, lstat, rm } from 'node:fs/promises';
 import { dirname, join, resolve, relative, isAbsolute, sep } from 'node:path';
@@ -10,7 +10,10 @@ import { homedir } from 'node:os';
 import { load, dump } from 'js-yaml';
 import { defaultReasoning } from './providers.js';
 import { readApproval } from './approval.js';
-import { normalizeKnowledge, canonicalAgentConfiguration, agentConfigurationFingerprint, workerRuntimes, type AgentConfiguration, type CanonicalAgentConfiguration, type AgentWorkspaceWitness } from '@nano/product-contracts';
+import type { AgentConfiguration, CanonicalAgentConfiguration, AgentWorkspaceWitness } from '@nano/product-contracts';
+import {canonicalAgentConfiguration, agentConfigurationFingerprint} from '@nano/product-contracts/configuration';
+import {normalizeKnowledge} from '@nano/product-contracts/knowledge';
+import {workerRuntimes} from '@nano/product-contracts/worker-runtimes';
 
 export interface LocalAgent extends Record<string, unknown> {
   agent_id: string; workspace_root: string; work_mode?: 'single_thread' | 'global';
@@ -31,7 +34,7 @@ export interface NodeConfigurationFile {
 /** Owns the existing node file; IM stores operations and mirrors its non-secret projection. */
 export class NodeConfiguration {
   /** Called after model metadata is durably committed, before new reads are admitted. */
-  onModelsChanged?: () => void;
+  onModelsChanged?: (revision: string) => void;
   private readonly policies = new Map<string, AgentConfiguration['approval']>();
   get ownerRoot() { return this.value.gateway?.environment?.NANO_OWNER_CONFIG_ROOT ?? process.env.NANO_OWNER_CONFIG_ROOT ?? join(homedir(), '.nanoassistant'); }
   private persistence: Promise<unknown> = Promise.resolve();
@@ -298,7 +301,7 @@ export class NodeConfiguration {
         await effect?.apply();
         await this.writeFile({ ...this.value, llm: next });
         this.value.llm = next;
-        this.onModelsChanged?.();
+        this.onModelsChanged?.(next.revision);
       } catch (error) {
         await effect?.rollback();
         throw error;

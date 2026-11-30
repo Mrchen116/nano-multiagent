@@ -32,6 +32,17 @@ describe('runtime control transport', () => {
     }
   });
 
+  it('rejects a pending call once when the readable pipe emits an OS error', async () => {
+    const input = new PassThrough();
+    const failures: Error[] = [];
+    const peer = new RpcPeer(input, new PassThrough(), error => failures.push(error));
+    const error = Object.assign(new Error('read ECONNRESET'), {code: 'ECONNRESET'});
+    const pending = expect(peer.request('initialize', {})).rejects.toBe(error);
+    expect(() => input.emit('error', error)).not.toThrow();
+    await pending;
+    expect(failures).toEqual([error]);
+  });
+
   it('rejects unresolved calls on disconnect without resending them', async () => {
     const [node, runtime] = peers();
     runtime.handle('submit', () => new Promise(() => {}));

@@ -1,3 +1,4 @@
+import { randomUuid } from "../../random-uuid";
 import { useEffect, useId, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -76,7 +77,7 @@ function TaskGraphCanvas({
     onAct(() =>
       writeTaskGraph(`/${encodeURIComponent(graph.graph_id)}/apply`, {
         base_revision: graph.revision,
-        request_key: crypto.randomUUID(),
+        request_key: randomUuid(),
         change_note: "",
         operations,
       }),

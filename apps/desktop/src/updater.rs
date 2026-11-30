@@ -1570,7 +1570,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
         let mut map = state.updater.by_origin.lock().unwrap();
         let rt = map.entry(im_origin.clone()).or_default();
         rt.phase = "failed".to_string();
-        rt.error_code = Some("verification_failed".to_string());
+        rt.error_code = Some("manifest_verification_failed".to_string());
         rt.last_checked_at = Some(now_iso_string());
         drop(map);
         notify_ui_updater_changed(&state, &im_origin);
@@ -1582,7 +1582,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
         let mut map = state.updater.by_origin.lock().unwrap();
         let rt = map.entry(im_origin.clone()).or_default();
         rt.phase = "failed".to_string();
-        rt.error_code = Some("verification_failed".to_string());
+        rt.error_code = Some("manifest_verification_failed".to_string());
         rt.last_checked_at = Some(now_iso_string());
         drop(map);
         notify_ui_updater_changed(&state, &im_origin);
@@ -2494,7 +2494,7 @@ mod tests {
         use crate::config::sha256_hex;
         use crate::host_server::start_host_server_full;
         use crate::notifications::NoopUiBridge;
-        use axum::{routing::get, Json, Router};
+        use axum::{routing::get, Router};
         use tokio::net::TcpListener;
 
         let tmp = tempdir().unwrap();
@@ -2647,7 +2647,13 @@ mod tests {
                 &manifest_route,
                 get(move || {
                     let val = ms_clone.lock().unwrap().clone();
-                    async move { Json(val) }
+                    async move {
+                        let body = match val {
+                            Value::String(raw_body) => raw_body,
+                            manifest => manifest.to_string(),
+                        };
+                        ([(axum::http::header::CONTENT_TYPE, "application/json")], body)
+                    }
                 }),
             )
             .route(
@@ -2685,6 +2691,22 @@ mod tests {
 
         try_promote_staged_update_on_startup(&server.state, &im_origin, None);
         assert_eq!(resolve_active_ui_bundle(&paths, &im_origin, None).unwrap().version, "1.3.2");
+        let published = manifest_state.lock().unwrap().clone();
+        let mut untrusted = published.clone();
+        untrusted["version"] = json!("1.3.2");
+        untrusted["sha256"] = json!(sha_v1);
+        let mirror = format!("{im_origin}/mirror/");
+        untrusted["release_base_url"] = json!(mirror);
+        untrusted["download_url"] = json!(format!("{mirror}{pkg}"));
+        untrusted["installer"]["download_url"] = json!(format!("{mirror}{inst_name}"));
+        for rejected in [json!("{"), untrusted] {
+            *manifest_state.lock().unwrap() = rejected;
+            let failure = check_for_updates(server.state.clone(), true).await;
+            assert_eq!(failure.phase, "failed");
+            assert_eq!(failure.error_code.as_deref(), Some("manifest_verification_failed"));
+            assert_eq!(failure.current_version, "1.3.2");
+        }
+        *manifest_state.lock().unwrap() = published;
         let snap1 = check_for_updates(server.state.clone(), true).await;
         assert_eq!(snap1.phase, "ready_to_switch");
         assert_eq!(snap1.current_version, "1.3.2");

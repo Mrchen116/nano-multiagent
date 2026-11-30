@@ -1,3 +1,4 @@
+import { randomUuid } from "../../random-uuid";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Link2, MoreHorizontal, Pencil, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -198,7 +199,7 @@ function TaskDetailDrawerContent({
     onAct(() =>
       writeTaskGraph(`/${encodeURIComponent(graph.graph_id)}/apply`, {
         base_revision: graph.revision,
-        request_key: crypto.randomUUID(),
+        request_key: randomUuid(),
         change_note: "",
         operations,
       }),
@@ -354,7 +355,7 @@ function TaskDetailDrawerContent({
                       `/${encodeURIComponent(graph.graph_id)}`,
                       {
                         base_revision: graph.revision,
-                        request_key: crypto.randomUUID(),
+                        request_key: randomUuid(),
                         node_id: node.id,
                       },
                       "DELETE",
@@ -586,7 +587,7 @@ function TaskDetailDrawerContent({
                     void onAct(async () => {
                       await writeTaskGraph(`/${encodeURIComponent(graph.graph_id)}/apply`, {
                         base_revision: graph.revision,
-                        request_key: crypto.randomUUID(),
+                        request_key: randomUuid(),
                         change_note: "",
                         operations: [{ op: "update_task", node_id: node.id, patch: { mode: "dag" } }],
                       });

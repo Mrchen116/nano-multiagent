@@ -1,3 +1,4 @@
+import { randomUuid } from "../../../random-uuid";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -123,7 +124,7 @@ export function AgentDeletionControls({ deletion, name, online, active = true }:
       if (open) {
         mutation.reset();
         setDeleteWorkspace(false);
-        setRequestId(crypto.randomUUID());
+        setRequestId(randomUuid());
         setConfirmation(view);
       } else if (!mutation.isPending) {
         setConfirmation(null);

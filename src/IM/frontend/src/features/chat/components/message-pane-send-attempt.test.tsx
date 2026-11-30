@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import type { Conversation, Message } from '../chat-types';
 import { lookupMessageAttempt } from '../chat-api';
@@ -17,7 +17,10 @@ function pane(extra: Partial<ComponentProps<typeof MessagePane>>) {
 beforeEach(()=>{ vi.mocked(lookupMessageAttempt).mockReset().mockResolvedValue(null); });
 
 describe('ordinary composer send identity',()=>{
-  it('persists before POST, reuses unchanged retries, and gives an edited explicit send a new identity',async()=>{
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('persists before POST on plain HTTP, reuses unchanged retries, and gives an edited send a new identity',async()=>{
+    vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
     const user = userEvent.setup();
     const snapshots: unknown[] = [];
     const onSend = vi.fn(async (...args: unknown[])=>{

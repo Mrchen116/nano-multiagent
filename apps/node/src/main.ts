@@ -18,7 +18,7 @@ import { RuntimePartitions, type RuntimePartition } from './runtime-partitions.j
 import { NodeConfiguration } from './configuration.js';
 import { installedPackageManager, loadNodeRelease } from './release.js';
 import { NodeUpdater, updatePath } from './node-updater.js';
-import {claimGateway,applyGatewayEnvironment,browserPairingFile} from './lifecycle.js';
+import {applyGatewayEnvironment,browserPairingFile} from './lifecycle.js';
 import {BrowserPairingRequestError,handleNodeBrowserRequest} from './browser-pairing.js';
 import { providerProfiles } from './providers.js';
 import { ModelSetup } from './model-setup.js';
@@ -28,7 +28,7 @@ import { LocalNodeBridge } from './local-bridge.js';
 import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
 import { WorkSync, NodeStore, TaskExecution, TaskContext, ScheduleDeletions, SingleThread, WorkerApprovals, GlobalAgent, InboxStore, ConfigurationOperations, Heartbeat, ProactiveCoordinator, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, installBuiltinSkills, needsAttention, type HeartbeatSettings, type ProductCall } from '@nano/personal-assistant';
-import type { AgentConfiguration, AgentDeletionIntent, AgentLifecycleSnapshot, ProactiveSyncObservationsInput, RelayInput } from '@nano/product-contracts';
+import {inspectionTimeouts, type AgentConfiguration, type AgentDeletionIntent, type AgentLifecycleSnapshot, type ProactiveSyncObservationsInput, type RelayInput} from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector } from '@nano/dsh-integration/client';
 import { LogicalClockController } from './logical-clock.js';
 
@@ -53,7 +53,7 @@ async function admitted<T>(action: () => Promise<T>): Promise<T> {
 }
 applyGatewayEnvironment(config, configPath);
 const imOverride=process.argv.indexOf('--im-service-url');if(imOverride>=0)config.im_service.url=process.argv[imOverride+1]!;
-const lifecycle=await claimGateway(configPath);
+const {lifecycle} = await import('./foreground-lease.js');
 if (!config.node.user_id || !config.im_service.token) throw new Error('Bind this node before starting its runtime');
 const home = join(dirname(configPath), '.dsh-runtime', config.node.node_id);
 await mkdir(home, { recursive: true });
@@ -185,6 +185,8 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
   create: partition => {
     const partitionHome = partition.key === 'ordinary' ? home : join(home, 'pa', Buffer.from(partition.key).toString('base64url'));
     const supervisor = new RuntimeSupervisor({ home: partitionHome, cwd: partitionHome, env, inspector,
+      // On Windows the installed native runtime can be busy loading the first real session before it can read stdio.
+      health: process.platform==='win32' && release.kind==='managed' ? {dispatchTimeoutMs:inspectionTimeouts(true).managedWorkerMs} : undefined,
       onLog: text => process.stderr.write(text),
       initialize: async rpc => {
         await writeFile(join(partitionHome, 'runtime.pid'), String(supervisor.process!.pid));
@@ -502,9 +504,11 @@ const handlers:NodeHandlers = {
 function dispatch(command:keyof NodeHandlers,payload:Record<string,unknown>):Promise<void> {
   return dispatchNodeCommand(command,payload,handlers,config.node.node_id,(type,result)=>relay.request(type,result));
 }
-function publishCatalogChange() {
+function publishCatalogChange(modelRevision?: string) {
   inspector.invalidate();
-  if (relay.ready) void relay.request('node.capabilities.changed',{node_id:config.node.node_id}).catch(reportError);
+  if (relay.ready) void relay.request('node.capabilities.changed', {
+    node_id: config.node.node_id, ...(modelRevision ? {model_revision: modelRevision} : {}),
+  }).catch(reportError);
 }
 configuration.onModelsChanged = publishCatalogChange;
 trajectory = new NodeTrajectory({ imUrl: config.im_service.url, runtime, valid: scope => {
@@ -936,9 +940,31 @@ async function stop() {
   clearInterval(taskWatch);
   trajectory.closeAll();
   await localBridge.close().catch(reportError);
-  try { await logicalClock?.close(); capabilityRequests.cancelAll(); await deletions.close(); await inspector.close(); await workSync.stop(); await updater.close(); await wechatLogin?.stop(); await modelSetup.stop(); await managed.stop(); await proactiveCoordinator.stop(); await heartbeat.stop(); await knowledge.stop(); await workflows.stop(); await runtime.shutdown(); await workerApprovals.stop(); for (const agent of agents) agentLifecycle.recordStopped(agent.agentId); await relay.stop(); await product.stop(); await globalProduct.stop(); await Promise.allSettled(readyRecoveryTasks); await operations.close(); await external.stop(); inbox.close(); store.close(); }
-  catch (error) { reportError(error); process.exitCode = 1; }
-  finally {await lifecycle.close();}
+  const finish = async (close:()=>unknown) => {
+    try { await close(); } catch (error) { reportError(error); process.exitCode=1; }
+  };
+  for (const close of [
+    ()=>logicalClock?.close(), ()=>capabilityRequests.cancelAll(), ()=>deletions.close(), ()=>inspector.close(),
+    ()=>workSync.stop(), ()=>updater.close(), ()=>wechatLogin?.stop(), ()=>modelSetup.stop(), ()=>managed.stop(),
+    ()=>proactiveCoordinator.stop(), ()=>heartbeat.stop(), ()=>knowledge.stop(), ()=>workflows.stop(),
+    ()=>runtime.shutdown(), ()=>workerApprovals.stop(),
+  ]) await finish(close);
+  for (const agent of agents) {
+    const child=supervisors.get(RuntimePartitions.key(agent))?.process;
+    if (!child?.pid || child.exitCode!==null || child.signalCode!==null) await finish(()=>agentLifecycle.recordStopped(agent.agentId));
+  }
+  for (const close of [
+    ()=>relay.stop(), ()=>product.stop(), ()=>globalProduct.stop(), ()=>Promise.allSettled(readyRecoveryTasks),
+    ()=>operations.close(), ()=>external.stop(), ()=>inbox.close(), ()=>store.close(),
+  ]) await finish(close);
+  // A failed tree termination can leave an execution owner alive. Releasing the
+  // foreground lock before its exit would admit another Gateway for this home.
+  await Promise.all([...supervisors.values()].map(supervisor=>{
+    const child=supervisor.process;
+    if (child?.pid && child.exitCode===null && child.signalCode===null)
+      return new Promise<void>(resolve=>child.once('exit',()=>resolve()));
+  }));
+  await finish(()=>lifecycle.close());
 }
 process.once('SIGTERM', () => { void stop(); });
 process.once('SIGINT', () => { void stop(); });

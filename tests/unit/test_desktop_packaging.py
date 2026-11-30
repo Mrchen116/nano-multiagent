@@ -109,7 +109,7 @@ def test_inno_setup_manifest_defines_default_checked_desktop_shortcut_and_close_
     assert "AppMutex=" not in iss_text
     assert "function PrepareToInstall" in iss_text
     assert "prepare-overwrite" in iss_text
-    assert 'Name: "desktopicon"; Description: "创建桌面快捷方式(&D)"' in iss_text
+    assert 'Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"' in iss_text
     # Must be checked by default (no `unchecked` flag on desktopicon task).
     task_lines = [
         line for line in iss_text.splitlines() if 'Name: "desktopicon"' in line
@@ -118,6 +118,13 @@ def test_inno_setup_manifest_defines_default_checked_desktop_shortcut_and_close_
     assert "unchecked" not in task_lines[0].lower()
     assert 'Name: "{userdesktop}\\Crewden Desktop"' in iss_text
     assert "Tasks: desktopicon" in iss_text
+    assert 'Name: "{userprograms}\\Crewden Desktop"' in iss_text
+    assert not any(
+        "postinstall" in line.lower()
+        for line in iss_text.splitlines()
+        if line.startswith("Filename:")
+    )
+    assert "安装后连接此 IM" in iss_text
 
 
 def test_desktop_smoke_scripts_wait_for_seed_ready_flag_in_host_state() -> None:

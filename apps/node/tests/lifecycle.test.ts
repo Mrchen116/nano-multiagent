@@ -1,4 +1,4 @@
-import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,7 +9,119 @@ import { WebSocketServer } from "ws";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
+import { manageGateway, processBirth } from "../src/lifecycle.js";
+import type { NodeConfigurationFile } from "../src/configuration.js";
 const exec = promisify(execFile);
+
+it("publishes the scheduled PID before runtime imports and releases it on failed initialization", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "nano-scheduled-start-")));
+  const config = join(dir, "config.yaml");
+  const probe = join(dir, "observe.mjs");
+  try {
+    await writeFile(config, JSON.stringify({
+      node: {node_id: "fixture", user_id: "owner"}, im_service: {url: "http://127.0.0.1:9", token: "bound"},
+      agents: [], llm: {default_model: "", providers: []},
+    }));
+    await writeFile(probe, `import {registerHooks} from 'node:module';
+import {readFileSync} from 'node:fs';
+registerHooks({load(url, context, next) {
+  if (url.endsWith('/apps/node/lib/main.js')) {
+    const state = JSON.parse(readFileSync(process.env.OBSERVED_STATE, 'utf8'));
+    if (state.pid === process.pid && state.ready === false) throw new Error('fixture observed starting lease');
+    throw new Error('incorrect starting lease');
+  }
+  return next(url, context);
+}});`);
+    const statePath = join(dir, ".gateway-state.json");
+    await expect(exec(process.execPath, ["--import", pathToFileURL(probe).href, "apps/node/lib/cli.js", "--foreground", "--config", config], {
+      env: {...process.env, CREWDEN_SUPERVISED_GATEWAY: "1", OBSERVED_STATE: statePath},
+    })).rejects.toMatchObject({stderr: expect.stringContaining("fixture observed starting lease")});
+    await expect(readFile(statePath)).rejects.toMatchObject({code: "ENOENT"});
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+it.each([false, true])("reaches device binding in a supervised foreground process and guards another PID (recover=%s)", async recover => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "nano-supervised-bind-")));
+  const requests: string[] = [];
+  const server = createHttpServer((request, response) => {
+    requests.push(request.url!);
+    response.writeHead(400).end("binding fixture reached");
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as {port: number}).port;
+  const config = join(dir, "config.yaml");
+  const args = ["apps/node/lib/cli.js", "--foreground", "--config", config, ...(recover ? ["--recover-device"] : [])];
+  const env = {...process.env, CREWDEN_SUPERVISED_GATEWAY: "1"};
+  try {
+    await writeFile(config, JSON.stringify({
+      node: {node_id: "fixture", user_id: recover ? "old-owner" : ""},
+      im_service: {url: `http://127.0.0.1:${port}`, token: recover ? "old-device" : ""},
+      agents: [], llm: {default_model: "", providers: []},
+    }));
+    await expect(exec(process.execPath, args, {env, timeout: 8000})).rejects.toMatchObject({
+      stderr: expect.stringContaining("binding fixture reached"),
+    });
+    expect(requests).toEqual(["/im/v1/device-binding/start"]);
+    const statePath = join(dir, ".gateway-state.json");
+    const foreign = {pid: process.pid, ready: false, process_start: await processBirth(process.pid), config_path: config};
+    await writeFile(statePath, JSON.stringify(foreign));
+    await expect(exec(process.execPath, args, {env, timeout: 8000})).rejects.toMatchObject({
+      stderr: expect.stringContaining("Stop this node before device binding"),
+    });
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(await readFile(statePath, "utf8"))).toEqual(foreign);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+it("reads login registration while a live lifecycle writer holds the lock", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "nano-login-status-")));
+  const config = join(dir, "config.yaml");
+  const owner = join(dir, ".gateway-owner", ".gateway-lifecycle.lock.json");
+  const lease = {pid: process.pid, process_start: await processBirth(process.pid), acquired_at: Date.now()};
+  try {
+    await writeFile(config, "{}");
+    await mkdir(join(dir, ".gateway-lifecycle.lock"));
+    await mkdir(join(dir, ".gateway-owner"));
+    await writeFile(owner, JSON.stringify(lease));
+    const module = pathToFileURL(resolve("apps/node/lib/lifecycle.js")).href;
+    const query = `import {manageGateway} from ${JSON.stringify(module)};
+      console.log((await manageGateway(process.argv[1], {}, "autostart-status")).text);`;
+    const {stdout} = await exec(process.execPath, ["--input-type=module", "-e", query, config], {
+      env: {...process.env, NANO_TEST_AUTOSTART_DIR: dir}, timeout: 5000,
+    });
+    expect(stdout.trim()).toBe("disabled");
+    expect(JSON.parse(await readFile(owner, "utf8"))).toEqual(lease);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+it("acknowledges a repeated Desktop bind while the same gateway is initializing", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "nano-binding-start-"));
+  const configPath = join(await realpath(dir), "config.yaml");
+  const config: NodeConfigurationFile = {
+    node: { node_id: "bind-test", user_id: "owner" },
+    im_service: { url: "http://127.0.0.1:9", token: "test" },
+    agents: [],
+    llm: { default_model: "", providers: [] },
+  };
+  try {
+    await writeFile(configPath, JSON.stringify(config));
+    await writeFile(join(dir, ".gateway-state.json"), JSON.stringify({
+      config_path: configPath, pid: process.pid, process_start: await processBirth(process.pid), ready: false,
+    }));
+    const result = await manageGateway(configPath, config, "ensure-started");
+    expect(result.state).toMatchObject({ pid: process.pid, ready: false });
+    await expect(manageGateway(configPath, config, "start")).rejects.toThrow("already running");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 it("manages one real node, preserves its environment, and refuses a reused PID", async () => {
   const home = await mkdtemp(join(tmpdir(), "nano-lifecycle-"));
   const config = join(home, "config.yaml");

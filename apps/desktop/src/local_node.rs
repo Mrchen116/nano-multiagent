@@ -1323,6 +1323,47 @@ pub fn open_external_url(paths: &DesktopPaths, raw_url: &str) -> Result<(), Stri
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+fn start_windows_upgrade(installer: &Path, desktop: &Path) -> Result<std::process::Child, String> {
+    use std::io::{BufRead, BufReader};
+
+    // Setup closes this host during overwrite. A sibling of Setup can wait for its
+    // exit code and reopen the installed executable in the original user context.
+    let system_root = std::env::var_os("SystemRoot").ok_or("Missing Windows system directory")?;
+    let mut cmd = Command::new(
+        PathBuf::from(system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+    );
+    configure_hidden_command(&mut cmd);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        r#"
+$ErrorActionPreference = 'Stop'
+$setup = [System.Diagnostics.Process]::Start($env:CREWDEN_UPGRADE_INSTALLER)
+[Console]::Out.WriteLine('started')
+$setup.WaitForExit()
+if ($setup.ExitCode -eq 0) { Start-Process -FilePath $env:CREWDEN_UPGRADE_DESKTOP }
+exit $setup.ExitCode
+"#,
+    ])
+    .env("CREWDEN_UPGRADE_INSTALLER", installer)
+    .env("CREWDEN_UPGRADE_DESKTOP", desktop)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped());
+    let mut helper = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start upgrade: {e}"))?;
+    let mut ack = String::new();
+    BufReader::new(helper.stdout.take().expect("piped helper stdout"))
+        .read_line(&mut ack)
+        .map_err(|e| format!("Failed to confirm installer launch: {e}"))?;
+    if ack.trim_end() != "started" {
+        return Err("Windows could not open the verified installer".to_string());
+    }
+    Ok(helper)
+}
+
 /// Re-verify SHA-256 of a downloaded Desktop platform installer (`.dmg` or `.exe`) and launch/open it safely.
 pub fn launch_verified_installer(
     paths: &DesktopPaths,
@@ -1360,10 +1401,8 @@ pub fn launch_verified_installer(
 
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = Command::new(installer_path);
-        configure_hidden_command(&mut cmd);
-        cmd.spawn()
-            .map_err(|e| format!("Failed to start installer: {e}"))?;
+        let desktop = std::env::current_exe().map_err(|e| e.to_string())?;
+        start_windows_upgrade(installer_path, &desktop)?;
         return Ok(());
     }
 
@@ -1375,6 +1414,38 @@ pub fn launch_verified_installer(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_upgrade_reopens_desktop_only_after_successful_setup() {
+        use std::time::{Duration, Instant};
+
+        let dir = tempdir().unwrap();
+        let setup = dir.path().join("Test Setup.cmd");
+        let desktop = dir.path().join("Test Desktop.cmd");
+        let reopened = dir.path().join("reopened");
+        fs::write(&desktop, "@echo off\r\necho opened>\"%~dp0reopened\"\r\n").unwrap();
+
+        for exit_code in [2, 4, 0] {
+            fs::write(&setup, format!("@exit /b {exit_code}\r\n")).unwrap();
+            // A cancelled or failed setup must never try to start a desktop, even
+            // if the installed path is missing after an interrupted overwrite.
+            let missing = dir.path().join("missing desktop.exe");
+            let target = if exit_code == 0 { &desktop } else { &missing };
+            let mut helper = start_windows_upgrade(&setup, target).unwrap();
+            assert_eq!(helper.wait().unwrap().code(), Some(exit_code));
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !reopened.is_file() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            reopened.is_file(),
+            "successful update did not reopen the desktop"
+        );
+        fs::remove_file(&setup).unwrap();
+        assert!(start_windows_upgrade(&setup, &desktop).is_err());
+    }
 
     #[test]
     fn advances_active_pointers_on_new_installer_seed_while_preserving_ota_updates_and_clearing_stale_defaults() {

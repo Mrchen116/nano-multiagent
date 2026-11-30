@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+
 import type { AgentConfiguration, SessionBinding } from '@nano/product-contracts';
 import { InboxStore, KnowledgeUpdates, NodeStore } from '@nano/personal-assistant';
 import { RuntimePartitions, type PartitionRuntime, type RuntimePartition } from '../src/runtime-partitions.js';
@@ -235,4 +236,16 @@ it('rejects a malformed fork reply before recording the new session lineage',asy
   await expect(runtime.product.request('session.fork',{sessionId:'root-pa',messageId:'m',operationId:'fork'})).rejects.toThrow('idMap');
   await expect(runtime.product.request('session.observe',{sessionId:'untrusted-session'})).rejects.toThrow();
   expect(pa.calls.map(call=>call.method)).toEqual(['session.fork']);
+});
+
+it('waits for every owned partition to finish stopping before reporting a failure',async()=>{
+  const {runtime,ordinary,pa}=fixture();
+  const drain=Promise.withResolvers<void>();
+  ordinary.shutdown=async()=>{throw new Error('unconfirmed exit');};
+  pa.shutdown=async()=>{await drain.promise;};
+  let settled=false;
+  const stopped=runtime.shutdown().catch(error=>{settled=true;return error;});
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  expect(settled).toBe(false);drain.resolve();
+  await expect(stopped).resolves.toMatchObject({message:'unconfirmed exit'});
 });

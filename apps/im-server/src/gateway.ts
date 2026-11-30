@@ -577,7 +577,9 @@ export class Gateway {
       this.requireAgent(c,agentId);requireLifecycle(db,agentId,p.lifecycle_revision);
     }
     if (type === 'node.capabilities.changed') {
-      catalogReads(this.ctx).invalidateNode(c.node_id);
+      const catalogs = catalogReads(this.ctx);
+      if (typeof p.model_revision === 'string' && p.model_revision) catalogs.observeModelRevision(c, p.model_revision);
+      else catalogs.invalidateNode(c.node_id);
       setImmediate(() => {
         try {
           if (!this.ctx.db.isOpen) return;

@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, writeFile, rm, stat, symlink, realpath } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { agentConfigurationFingerprint, canonicalAgentConfiguration, workerRuntimes } from '@nano/product-contracts';
 import {builtinSkillsRoot, personalSkillsRoot} from '@nano/personal-assistant';
 import { NodeConfiguration, type NodeConfigurationFile } from '../src/configuration.js';
@@ -102,6 +102,8 @@ it('serializes Agent saves against model removal and rejects stale model edits',
     const llm = {default_model: 'base', providers: [{name: 'p', models: [{name: 'base'}, {name: 'extra'}]}]};
     await writeFile(path, JSON.stringify({node: {}, agents: [], llm}));
     const config = await NodeConfiguration.read(path);
+    const changed = vi.fn();
+    config.onModelsChanged = changed;
     const next = {...llm, providers: [{name: 'p', models: [{name: 'base'}]}]};
     const agent = canonicalAgentConfiguration({agent_id: 'new', workspace_root: home, default_model: 'extra'});
     const saved = config.persist(agent);
@@ -112,6 +114,8 @@ it('serializes Agent saves against model removal and rejects stale model edits',
     const revision = config.modelRevision;
     await config.persistModels(next, revision);
     await expect(config.persistModels(llm, revision)).rejects.toThrow(/changed/);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(changed).toHaveBeenCalledWith(config.modelRevision);
     // An Agent validated before removal must still be checked when its queued write runs.
     await expect(config.persist(agent)).rejects.toThrow(/extra/);
     expect((await NodeConfiguration.read(path)).current('new')?.default_model).toBe('base');

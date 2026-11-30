@@ -11,6 +11,7 @@ import { bindingTargetKey } from "../features/onboarding/binding-target";
 import { setLanguage } from "../i18n";
 import { renderRouter } from "../test/render-router";
 import { classifyDesktopImOrigin, setDesktopBootContextForTest } from "./desktop-context";
+import { DesktopNodeOnboardingBanner } from "./desktop-node-onboarding-banner";
 import { DesktopDualInstallPicker } from "./desktop-install-picker";
 import { DesktopServerBar } from "./desktop-server-bar";
 import { DesktopServerSwitchModal } from "./desktop-server-switch-modal";
@@ -140,6 +141,78 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
       "href",
       "https://im.example/Crewden-Setup-x64.exe",
     );
+  });
+
+  it("explains local inspection and offers recovery for an already-bound stopped computer", async () => {
+    setDesktopBootContextForTest({ imOrigin: "https://im.example", contextEpoch: 1, platform: "win32-x64" });
+    let finish!: (response: Response) => void;
+    const inspect = new Promise<Response>(resolve => { finish = resolve; });
+    globalThis.fetch = vi.fn(() => inspect) as typeof fetch;
+    renderRouter({ routes: [{ path: "/onboarding", element: <DesktopNodeOnboardingBanner inline /> }], initialEntries: ["/onboarding"] });
+    expect(screen.getByRole("status")).toHaveTextContent("正在检查这台电脑");
+    finish(Response.json({ ownership: "managed_stopped", node_id: "my-node", node_name: "Windows", running: false }));
+    expect(await screen.findByText("这台电脑已绑定，当前已停止。")).toBeInTheDocument();
+    expect(screen.getByRole("link", {name: "管理这台电脑"})).toHaveAttribute("href", "/settings/nodes");
+  });
+
+  it("shows startup logs and retry when a newly bound Gateway exits before it is ready", async () => {
+    const user = userEvent.setup();
+    setDesktopBootContextForTest({ imOrigin: "https://im.example", contextEpoch: 1, platform: "win32-x64" });
+    let bound = false;
+    globalThis.fetch = vi.fn(async (input) => {
+      if (String(input).includes("/connect")) {
+        bound = true;
+        return Response.json({ok: true, ownership: "managed_online", node_id: "my-node", node_name: "Windows", ready: false});
+      }
+      return Response.json(bound
+        ? {ownership: "managed_stopped", node_id: "my-node", node_name: "Windows", running: false, logs: ["Error: could not open local database"]}
+        : {ownership: "unbound", node_name: "Windows"});
+    }) as typeof fetch;
+    renderRouter({ routes: [{ path: "/onboarding", element: <DesktopNodeOnboardingBanner inline /> }], initialEntries: ["/onboarding"] });
+    await user.click(await screen.findByRole("button", {name: "绑定并启动这台电脑"}));
+    expect(await screen.findByRole("alert")).toHaveTextContent("启动");
+    expect(screen.getByText("Error: could not open local database")).toBeInTheDocument();
+    expect(screen.getByRole("button", {name: "重试连接"})).toBeEnabled();
+  });
+
+  it("keeps a confirmed binding when the first status refresh fails", async () => {
+    const user = userEvent.setup();
+    setDesktopBootContextForTest({ imOrigin: "http://192.168.1.20", contextEpoch: 1, platform: "win32-x64" });
+    let bound = false;
+    let refreshes = 0;
+    const fetch = vi.fn(async (input) => {
+      if (String(input).endsWith("/connect")) {
+        bound = true;
+        return Response.json({ok: true, ownership: "managed_online", node_id: "my-node", node_name: "Windows", ready: false});
+      }
+      if (bound) {
+        if (++refreshes === 1) return Response.json({code: "local_inspect_failed"}, {status: 500});
+        return Response.json({ownership: "managed_online", node_id: "my-node", node_name: "Windows", running: true, ready: true, connected: false});
+      }
+      return Response.json({ownership: "unbound", node_name: "Windows"});
+    });
+    globalThis.fetch = fetch as typeof globalThis.fetch;
+    renderRouter({ routes: [{ path: "/onboarding", element: <DesktopNodeOnboardingBanner inline /> }], initialEntries: ["/onboarding"] });
+    await user.click(await screen.findByRole("button", {name: "绑定并启动这台电脑"}));
+    await waitFor(() => expect(fetch.mock.calls.filter(([input]) => String(input).includes("/inspect"))).toHaveLength(2));
+    expect(await screen.findByRole("alert")).toHaveTextContent("这台电脑已绑定");
+    expect(screen.queryByRole("button", {name: "绑定并启动这台电脑"})).toBeNull();
+    await user.click(screen.getByRole("button", {name: "重新检查"}));
+    expect(await screen.findByText("正在连接 IM…")).toBeInTheDocument();
+    expect(fetch.mock.calls.filter(([input]) => String(input).endsWith("/connect"))).toHaveLength(1);
+  });
+
+  it("shows the inspection status and retries without exposing a host error body", async () => {
+    const user = userEvent.setup();
+    setDesktopBootContextForTest({ imOrigin: "http://192.168.1.20", contextEpoch: 1, platform: "win32-x64" });
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ detail: "invalid YAML near token: SYNTHETIC_INSPECT_SECRET" }, { status: 500 }))
+      .mockResolvedValueOnce(Response.json({ ownership: "unbound", node_name: "Windows" }));
+    renderRouter({ routes: [{ path: "/onboarding", element: <DesktopNodeOnboardingBanner inline /> }], initialEntries: ["/onboarding"] });
+    expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 500");
+    expect(screen.queryByText(/SYNTHETIC_INSPECT_SECRET/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("button", { name: "绑定并启动这台电脑" })).toBeInTheDocument();
   });
 
   it("protects foreign-owner local nodes until explicit two-step transfer confirmation", async () => {

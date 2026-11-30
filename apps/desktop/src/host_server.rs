@@ -385,7 +385,6 @@ pub async fn start_host_server_full(
     let boot_nonce = random_hex_token(24);
     let reload_token = random_hex_token(24);
 
-    // Must exceed Windows cold inspection & creation RPC budgets (130s).
     let http_client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(150))
@@ -1231,14 +1230,22 @@ async fn handle_local_inspect(
         Ok(v) => v,
         Err(err) => return err,
     };
-    invoke_local_admin(
+    let result = invoke_local_admin(
         state,
         "inspect",
         Some(caller.owner_id),
         query.log_query,
         None,
     )
-    .await
+    .await;
+    if result.status().is_success() {
+        return result;
+    }
+    // Older CLI bundles may echo configuration excerpts to stderr before verifying the owner.
+    (result.status(), Json(json!({
+        "code": "local_inspect_failed",
+        "detail": "Could not read this computer’s local status."
+    }))).into_response()
 }
 
 #[derive(Deserialize)]
@@ -2199,6 +2206,58 @@ async fn handle_im_auth_logout(
     Json(json!({ "ok": true })).into_response()
 }
 
+// Kept in sync with inspectionTimeouts(true).rpcMs by im-proxy-budget.test.ts.
+const WINDOWS_INSPECTION_RPC_SECS: u64 = 2_590;
+const WINDOWS_CONFIG_ACK_SECS: u64 = 60;
+const IM_RESPONSE_MARGIN_SECS: u64 = 20;
+
+fn im_proxy_request(
+    client: &reqwest::Client,
+    im_origin: &str,
+    method: &Method,
+    uri: &Uri,
+) -> reqwest::RequestBuilder {
+    let path = uri
+        .path_and_query()
+        .map_or(uri.path(), |value| value.as_str());
+    let request = client.request(method.clone(), format!("{im_origin}{path}"));
+    let Some(route) = uri.path().strip_prefix("/im/v1/") else {
+        return request;
+    };
+    let parts: Vec<_> = route.split('/').collect();
+    if parts.contains(&"") {
+        return request;
+    }
+
+    // The target node can be Windows regardless of which OS is running this Desktop.
+    let config_acks = match (method.as_str(), parts.as_slice()) {
+        // A refreshed catalog shares the caller's original inspection deadline.
+        // Creation may then apply, query its durable receipt, and replay once.
+        ("POST", ["personal-agent"] | ["nodes", _, "agents"]) => 3,
+        // Migration can first recover an earlier edit (status + replay), then
+        // inspect skills and apply the new selection through the same receipt path.
+        ("POST", ["agents", _, "skills", "migrate"]) => 5,
+        ("GET", ["agents", _, "settings"]) => {
+            let saved = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+                .filter(|(key, _)| key == "view")
+                .map(|(_, value)| value)
+                .eq(["saved"]);
+            if saved {
+                return request;
+            }
+            0
+        }
+        ("GET", ["agents" | "nodes", _, "capabilities"] | ["conversations", _, "commands"])
+        | ("POST", ["nodes" | "agents", _, "prompt-preview"]) => 0,
+        _ => return request,
+    };
+    request.timeout(Duration::from_secs(
+        WINDOWS_INSPECTION_RPC_SECS
+            + config_acks * WINDOWS_CONFIG_ACK_SECS
+            + IM_RESPONSE_MARGIN_SECS,
+    ))
+}
+
 async fn handle_im_http_proxy(
     State(state): State<Arc<HostSharedState>>,
     method: Method,
@@ -2213,15 +2272,7 @@ async fn handle_im_http_proxy(
         let config = state.host_config.read().unwrap();
         (config.im_origin.clone(), state.session_tx.subscribe())
     };
-    let path_and_q = uri
-        .path_and_query()
-        .map(|pq| pq.as_str())
-        .unwrap_or(uri.path());
-    let target = format!("{}{}", im_origin, path_and_q);
-
-    let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes())
-        .unwrap_or(reqwest::Method::GET);
-    let mut builder = state.http_client.request(req_method, &target);
+    let mut builder = im_proxy_request(&state.http_client, &im_origin, &method, &uri);
 
     for header_name in [
         "authorization",
@@ -2710,6 +2761,10 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let app = Router::new()
+            .route("/im/v1/auth/me", get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer acc-1");
+                Json(json!({"id": "u-1", "owner_id": "u-1"}))
+            }))
             .route(
                 "/im/v1/auth/login",
                 post(|headers: HeaderMap| async move {
@@ -2781,6 +2836,99 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         port
+    }
+
+    #[tokio::test]
+    async fn slow_personal_agent_creation_receives_its_response_while_polling_keeps_the_client_limit(
+    ) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/im/v1/personal-agent",
+            any(|| async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                "ready"
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(25))
+            .build()
+            .unwrap();
+        let uri = "/im/v1/personal-agent".parse().unwrap();
+        let poll = im_proxy_request(&client, &origin, &Method::GET, &uri)
+            .send()
+            .await
+            .unwrap_err();
+        assert!(poll.is_timeout());
+        let created = im_proxy_request(&client, &origin, &Method::POST, &uri)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created.text().await.unwrap(), "ready");
+        server.abort();
+    }
+
+    #[test]
+    fn only_im_routes_that_wait_for_inspection_override_the_proxy_timeout() {
+        let client = reqwest::Client::new();
+        let timeout = |method: Method, path: &str| {
+            let uri = path.parse::<Uri>().unwrap();
+            let request = im_proxy_request(&client, "http://10.0.0.1:8011", &method, &uri)
+                .build()
+                .unwrap();
+            request.timeout().copied()
+        };
+        let rpc = WINDOWS_INSPECTION_RPC_SECS;
+        let ack = WINDOWS_CONFIG_ACK_SECS;
+        for (method, path, upstream_secs) in [
+            (Method::POST, "/im/v1/personal-agent", rpc + 3 * ack),
+            (Method::POST, "/im/v1/nodes/pc/agents", rpc + 3 * ack),
+            (Method::GET, "/im/v1/nodes/pc/capabilities", rpc),
+            (Method::GET, "/im/v1/agents/bot/capabilities", rpc),
+            (Method::GET, "/im/v1/agents/bot/settings?view=live", rpc),
+            (
+                Method::GET,
+                "/im/v1/agents/bot/settings?section=models",
+                rpc,
+            ),
+            (
+                Method::GET,
+                "/im/v1/agents/bot/settings?view=saved&view=live",
+                rpc,
+            ),
+            (
+                Method::POST,
+                "/im/v1/agents/bot/skills/migrate",
+                rpc + 5 * ack,
+            ),
+            (Method::POST, "/im/v1/agents/bot/prompt-preview", rpc),
+            (Method::POST, "/im/v1/nodes/pc/prompt-preview", rpc),
+            (Method::GET, "/im/v1/conversations/chat%20id/commands", rpc),
+        ] {
+            assert_eq!(
+                timeout(method.clone(), path),
+                Some(Duration::from_secs(upstream_secs + IM_RESPONSE_MARGIN_SECS)),
+                "{method} {path}",
+            );
+        }
+        for (method, path) in [
+            (Method::GET, "/im/v1/personal-agent"),
+            (Method::PATCH, "/im/v1/personal-agent"),
+            (Method::POST, "/im/v1/personal-agent/policy"),
+            (Method::POST, "/im/v1/personal-agent/"),
+            (Method::GET, "/im/v1/agents/bot/settings?x=1&view=%73aved"),
+            (Method::GET, "/im/v1/agents/bot/settings/sections/skills"),
+            (Method::GET, "/im/v1/nodes//capabilities"),
+            (Method::POST, "/im/v1/nodes/pc/capabilities"),
+            (Method::GET, "/im/v1/nodes/pc/capabilities-extra"),
+            (Method::GET, "/im/v1/agents/bot/prompt-preview"),
+            (Method::GET, "/im/v1/nodes/pc/setup"),
+            (Method::POST, "/im/v1/conversations/chat/messages"),
+            (Method::GET, "/im/v1/auth/me"),
+        ] {
+            assert_eq!(timeout(method.clone(), path), None, "{method} {path}");
+        }
     }
 
     #[tokio::test]
@@ -2935,6 +3083,20 @@ mod tests {
         let login_body: Value = login_res.json().await.unwrap();
         assert_eq!(login_body["access_token"], "acc-1");
         assert!(login_body.get("refresh_token").is_none());
+
+        // A previously installed CLI can fail parsing another owner's YAML before it identifies the owner.
+        fs::write(fake_repo.join("apps/node/lib/cli.js"), "console.error('YAML error near token: SYNTHETIC_INSPECT_SECRET'); process.exit(1)").unwrap();
+        let inspect_error = client
+            .get(format!("http://127.0.0.1:{port}/desktop/v1/local-node/inspect"))
+            .header("Cookie", &cap_pair)
+            .bearer_auth("acc-1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(inspect_error.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+        let error_body: Value = inspect_error.json().await.unwrap();
+        assert_eq!(error_body["code"], "local_inspect_failed");
+        assert!(!error_body.to_string().contains("SYNTHETIC_INSPECT_SECRET"));
 
         // 6. Upstream 5xx / network failure returns 503 AND preserves stored refresh_token!
         *fail_503.lock().unwrap() = true;

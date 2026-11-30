@@ -1,3 +1,4 @@
+import { randomUuid } from "../../../random-uuid";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -47,7 +48,7 @@ export function MessageTaskCards({
     try {
       await writeTaskGraph(`/${encodeURIComponent(card.graph_id)}/apply`, {
         base_revision: card.revision,
-        request_key: crypto.randomUUID(),
+        request_key: randomUuid(),
         change_note: "",
         operations: [operation],
       });

@@ -553,6 +553,10 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
     if(typeof input.request_key!=='string'||!input.request_key||typeof input.display_name!=='string'||!input.display_name.trim()) fail(422,'name_and_request_key_required');
     return ops.serialized(`personal:${u.owner_id}`,async()=>{
       let b=pa.binding(u.owner_id);
+      const confirming = input.confirm_binding_id !== undefined;
+      if (confirming && (!b || b.binding_id !== input.confirm_binding_id || b.request_key !== input.request_key || b.node_id !== input.node_id)) {
+        fail(409, 'personal_agent_creation_changed');
+      }
       const nodeBinding=(id:string)=>one(ctx.db,'SELECT s.node_id,s.node_epoch FROM node_binding_state s JOIN nodes n ON n.node_id=s.node_id WHERE s.node_id=? AND s.owner_id=? AND n.owner_id=?',id,u.owner_id,u.owner_id);
       if(!nodeBinding(input.node_id)) {
         if(b?.status==='pending' && b.node_id===input.node_id && b.request_key===input.request_key) discardUncommittedBinding(b,u.owner_id);
@@ -588,6 +592,8 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
           b=undefined;
         }
       }
+      // A confirmation may recover the original operation, but only an explicit create can start one.
+      if (confirming && !alreadyCommitted) fail(409, 'personal_agent_creation_changed');
       if(!alreadyCommitted) {
         const targetNodeId=b?.node_id ?? input.node_id;
         let catalog: Awaited<ReturnType<typeof readNodeCapabilitiesRaw>>;

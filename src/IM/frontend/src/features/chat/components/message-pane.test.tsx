@@ -8,6 +8,7 @@ import * as desktopApi from "../../../desktop/desktop-api";
 import { setDesktopBootContextForTest } from "../../../desktop/desktop-context";
 import * as desktopAgents from "../../../desktop/use-desktop-local-agents";
 import type { Attachment, Conversation, MentionCandidate, Message, PermissionRequest } from "../chat-types";
+import { AttachmentPreviewTrigger } from "../interactive/open-intelligent-ui/attachment-images";
 import { MessagePane, type ReadingPosition } from "./message-pane";
 
 const DIRECT_CONV: Conversation = {
@@ -1037,6 +1038,7 @@ describe("MessagePane", () => {
       });
       Object.defineProperty(event, "pointerType", { value: opts.pointerType ?? "", configurable: true });
       fireEvent(element, event);
+      return event;
     }
 
     it("copies the whole message from the desktop toolbar", async () => {
@@ -1080,13 +1082,13 @@ describe("MessagePane", () => {
       expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     });
 
-    it("uses the original context menu for both mobile right-click and holding, while preserving selection", () => {
+    it.each([false, true])("opens the touch menu without interrupting scroll or text selection (mobile=%s)", isMobile => {
       vi.useFakeTimers();
       try {
-        render(<MessagePane conversation={DIRECT_CONV} messages={SAMPLE_MESSAGES} mentionCandidates={[]} isMobile onSend={() => {}} />);
+        render(<MessagePane conversation={DIRECT_CONV} messages={SAMPLE_MESSAGES} mentionCandidates={[]} isMobile={isMobile} onSend={() => {}} />);
         const bubble = screen.getByTestId("message-bubble-m2");
         const body = bubble.querySelector(".chat-message-body")!;
-        vi.spyOn(body, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100, x: 0, y: 0, toJSON() {} });
+        vi.spyOn(bubble, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100, x: 0, y: 0, toJSON() {} });
         fireEvent.touchStart(bubble, { touches: [{ clientX: 20, clientY: 20 }] });
         fireEvent.touchMove(bubble, { touches: [{ clientX: 20, clientY: 40 }] });
         act(() => { vi.advanceTimersByTime(600); });
@@ -1114,20 +1116,16 @@ describe("MessagePane", () => {
       }
     });
 
-    it("offers copy and hides reply in the read-only context menu and action sheet", () => {
+    it("offers copy and hides reply in the read-only context menu", () => {
       render(<MessagePane conversation={{...DIRECT_CONV,can_write:false}} messages={SAMPLE_MESSAGES} mentionCandidates={[]} onSend={() => {}} />);
       const bubble = screen.getByTestId("message-bubble-m2");
       fireContextMenu(bubble, { button: 2, buttons: 2, clientX: 0, clientY: 0, pointerType: "mouse" });
       expect(screen.getByRole("menuitem", { name: /^Copy$/i })).toBeInTheDocument();
       expect(screen.queryByRole("menuitem", { name: /^Reply$/i })).not.toBeInTheDocument();
       fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-      fireEvent.click(screen.getByTestId("message-more-m2"));
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: /^Copy$/i })).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: /^Reply$/i })).not.toBeInTheDocument();
     });
 
-    it("does not open a custom menu on mobile long-press", () => {
+    it("does not open a custom menu on a quick tap", () => {
       render(
         <MessagePane
           conversation={DIRECT_CONV}
@@ -1145,25 +1143,58 @@ describe("MessagePane", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
 
-    it("opens the More action sheet and copies the message", async () => {
-      const user = userEvent.setup();
-      const writeText = stubClipboard();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+    it("handles a browser's touch contextmenu before the hold timer and leaves pen and links native", () => {
+      vi.useFakeTimers();
+      try {
+        const message = {...SAMPLE_MESSAGES[1], content: "[Example](https://example.com)"};
+        render(<MessagePane conversation={DIRECT_CONV} messages={[message]} mentionCandidates={[]} onSend={() => {}} />);
+        const bubble = screen.getByTestId(`message-bubble-${message.id}`);
+        const touch = { touches: [{clientX: 0, clientY: 0}] };
+        fireEvent.touchStart(bubble, touch);
+        const nativeMenu = {button: 2, buttons: 0, clientX: 0, clientY: 0};
+        expect(fireContextMenu(bubble, {...nativeMenu, pointerType: "touch"}).defaultPrevented).toBe(true);
+        expect(screen.getByRole("menu")).toBeInTheDocument();
+        act(() => vi.advanceTimersByTime(600));
+        fireEvent.touchEnd(bubble);
+        fireEvent.keyDown(screen.getByRole("menu"), {key: "Escape"});
+        expect(fireContextMenu(bubble, {...nativeMenu, pointerType: "pen"}).defaultPrevented).toBe(false);
+        const link = bubble.querySelector("a")!;
+        fireEvent.touchStart(link, touch);
+        expect(fireContextMenu(link, {...nativeMenu, pointerType: "touch"}).defaultPrevented).toBe(false);
+        act(() => vi.advanceTimersByTime(600));
+        expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
-      await user.click(screen.getByTestId("message-more-m2"));
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: /^Cancel$/i })).not.toBeInTheDocument();
-
-      await user.click(screen.getByRole("button", { name: /^Copy$/i }));
-
-      await waitFor(() => expect(writeText).toHaveBeenCalledWith("Hi back"));
+    it("preserves the disclosure and attachment preview controls inside the message", () => {
+      vi.useFakeTimers();
+      const reply = {...SAMPLE_MESSAGES[1], interaction_reply: {
+        source_message_id: "card", source_summary: "Choices", agent_id: "a-planner", state: {}, fields: []
+      }};
+      render(<MessagePane conversation={DIRECT_CONV} messages={[reply]} mentionCandidates={[]} onSend={() => {}} />);
+      const bubble = screen.getByTestId("message-bubble-m2");
+      const summary = bubble.querySelector("summary")!;
+      const onPreview = vi.fn();
+      const preview = render(<AttachmentPreviewTrigger onActivate={onPreview}><img alt="Preview" /></AttachmentPreviewTrigger>,
+        {container: bubble.appendChild(document.createElement("div"))});
+      for (const target of [summary, preview.getByAltText("Preview")]) {
+        const secondary = {button: 2, buttons: 2, clientX: 0, clientY: 0};
+        expect(fireContextMenu(target, {...secondary, pointerType: "mouse"}).defaultPrevented).toBe(false);
+        fireEvent.touchStart(target, {touches: [{clientX: 0, clientY: 0}]});
+        expect(fireContextMenu(target, {...secondary, pointerType: "touch"}).defaultPrevented).toBe(false);
+        act(() => vi.advanceTimersByTime(550));
+        fireEvent.touchEnd(target);
+        const keyboardTarget = target.closest<HTMLElement>("summary,[role=button]")!;
+        keyboardTarget.focus();
+        fireEvent.keyDown(keyboardTarget, {key: "F10", shiftKey: true});
+        expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      }
+      fireEvent.keyDown(preview.getByRole("button"), {key: "Enter"});
+      expect(onPreview).toHaveBeenCalledOnce();
+      fireEvent.click(summary);
+      expect(summary.parentElement).not.toHaveAttribute("open");
     });
 
     it("does not expose dead Copy or More controls for an attachment-only user message", () => {
@@ -1194,7 +1225,7 @@ describe("MessagePane", () => {
       expect(screen.queryByTestId("message-more-m-attachment-only")).not.toBeInTheDocument();
     });
 
-    it("keeps Branch available without Copy for an empty forkable agent reply", async () => {
+    it("keeps Branch available from the keyboard for an empty forkable agent reply", async () => {
       const user = userEvent.setup();
       const onFork = vi.fn();
       const emptyForkableMessage: Message = {
@@ -1216,10 +1247,12 @@ describe("MessagePane", () => {
       );
 
       expect(screen.queryByTestId("message-copy-m-empty-forkable")).not.toBeInTheDocument();
-      await user.click(screen.getByTestId("message-more-m-empty-forkable"));
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: /^Copy$/i })).not.toBeInTheDocument();
-      await user.click(screen.getByRole("button", { name: /Branch from here/i }));
+      const bubble = screen.getByTestId("message-bubble-m-empty-forkable");
+      bubble.focus();
+      await user.keyboard("{Shift>}{F10}{/Shift}");
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: /^Copy$/i })).not.toBeInTheDocument();
+      await user.click(screen.getByRole("menuitem", { name: /Branch from here/i }));
       expect(onFork).toHaveBeenCalledWith("m-empty-forkable");
     });
 
@@ -1727,41 +1760,18 @@ describe("MessagePane", () => {
       expect(inlineCode.closest(".im-code-block")).toBeNull();
     });
 
-    it("hides the More button on mobile", () => {
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          isMobile
-          onSend={() => {}}
-        />
-      );
-
-      expect(screen.queryByTestId("message-more-m2")).not.toBeInTheDocument();
-    });
-
-    it("opens the More action sheet and restores focus to More on close", async () => {
+    it("keeps message actions off the status row and restores keyboard focus on Escape", async () => {
       const user = userEvent.setup();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
-
-      const more = screen.getByTestId("message-more-m2");
-      await user.click(more);
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-
-      // Dialog should trap focus: first action is focused.
-      expect(screen.getByRole("button", { name: /^Reply$/i })).toHaveFocus();
-
+      render(<MessagePane conversation={DIRECT_CONV} messages={SAMPLE_MESSAGES} mentionCandidates={[]} onSend={() => {}} />);
+      expect(screen.queryByTestId("message-more-m2")).not.toBeInTheDocument();
+      const bubble = screen.getByTestId("message-bubble-m2");
+      expect(bubble.tabIndex).toBe(0);
+      bubble.focus();
+      await user.keyboard("{ContextMenu}");
+      expect(screen.getByRole("menuitem", { name: /^Reply$/i })).toHaveFocus();
       await user.keyboard("{Escape}");
-      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-      expect(more).toHaveFocus();
+      await waitFor(() => expect(bubble).toHaveFocus());
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     });
 
     it("shows localized Chinese labels without isolated English 'fork'", () => {

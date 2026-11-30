@@ -1,3 +1,4 @@
+import { randomUuid } from "../../random-uuid";
 import { readInteractionDraft, saveInteractionDraft } from './chat-api';
 import type { DraftFailureReason } from './interaction-background';
 import type { InteractionReplyInput } from './interactive/types';
@@ -187,7 +188,7 @@ export class InteractionDraftRecord {
   /** Share the frozen request and its save lock with any replacement renderer. */
   beginSubmission(input: () => InteractionReplyInput): {input: InteractionReplyInput; key: string} {
     if (this.sending) throw new Error('A request is already pending');
-    const pending = this.pending ??= {input: input(), key: crypto.randomUUID()};
+    const pending = this.pending ??= {input: input(), key: randomUuid()};
     this.sending = true;
     this.readVersion += 1;
     this.notify();

@@ -1,3 +1,4 @@
+import { randomUuid } from "../../random-uuid";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -52,7 +53,7 @@ export function TaskEditor({
   const [pinnedAssigneeHelp, setPinnedAssigneeHelp] = useState(false);
   const showAssigneeHelp = hoveredAssigneeHelp || pinnedAssigneeHelp;
   const [revision, setRevision] = useState(graph?.revision);
-  const [requestKey, setRequestKey] = useState(() => crypto.randomUUID());
+  const [requestKey, setRequestKey] = useState(() => randomUuid());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState(false);
@@ -101,7 +102,7 @@ export function TaskEditor({
       setLatest(current);
       setRevision(fresh.revision);
       setConflict(false);
-      setRequestKey(crypto.randomUUID());
+      setRequestKey(randomUuid());
     } catch (err) {
       setError(err instanceof Error ? err.message : t("tasks.readFailed"));
     } finally {

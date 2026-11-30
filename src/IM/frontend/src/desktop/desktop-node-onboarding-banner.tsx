@@ -1,11 +1,13 @@
+import type { DesktopLocalInspectResponse } from "@nano/product-contracts/desktop-local";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-import { useLocation } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useLocation } from "react-router-dom";
 import { accountEnabled, useAuthStore } from "../features/auth/auth-store";
 import { useTranslation } from "../i18n";
 import {
   connectDesktopLocalNode,
   DesktopTransferRequiredError,
+  DesktopApiError,
   inspectDesktopLocalNode,
 } from "./desktop-api";
 import { desktopScopedKey, getDesktopImOrigin, isDesktopClient } from "./desktop-context";
@@ -19,7 +21,7 @@ function dismissalKey(userId: string): string {
  *
  * Args:
  *   inline: Render inline inside `/onboarding` or `/settings/nodes` instead of a modal overlay.
- *   onConnected: Optional callback invoked once the local node is bound and online.
+ *   onConnected: Optional callback with the bound node ID once its Gateway has started.
  */
 export function DesktopNodeOnboardingBanner({
   inline = false,
@@ -44,20 +46,41 @@ export function DesktopNodeOnboardingBanner({
   const [confirmingTransfer, setConfirmingTransfer] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
 
+  const [bindingReceipt, setBindingReceipt] = useState<{ nodeId: string; ownerId: string; origin: string | null } | null>(null);
+  const awaitingNode = bindingReceipt && bindingReceipt.ownerId === user?.id && bindingReceipt.origin === imOrigin
+    ? bindingReceipt.nodeId : null;
   const inspectQuery = useQuery({
     queryKey: ["desktop", "local-node", user?.id],
     queryFn: () => inspectDesktopLocalNode(),
     enabled,
     staleTime: 4_000,
+    refetchInterval: (query) => {
+      const local = query.state.data;
+      if (!local) return awaitingNode ? 4_000 : false;
+      return (inline || awaitingNode) && local.ownership === "managed_online" && !local.connected ? 4_000 : false;
+    },
   });
+
+  const inspect = inspectQuery.data;
+  useEffect(() => {
+    if (inspect?.connected && inspect.ready) setBindingReceipt(null);
+  }, [inspect?.connected, inspect?.ready]);
 
   const connectMutation = useMutation({
     mutationFn: (confirmTransfer: boolean) => connectDesktopLocalNode({ confirmTransfer }),
-    onSuccess: async (result) => {
+    onMutate: () => ({ ownerId: user?.id, origin: imOrigin }),
+    onSuccess: async (result, _confirmTransfer, attempt) => {
+      if (!attempt?.ownerId || useAuthStore.getState().user?.id !== attempt.ownerId || getDesktopImOrigin() !== attempt.origin) return;
       setConnectError(null);
+      setBindingReceipt({nodeId: result.node_id, ownerId: attempt.ownerId, origin: attempt.origin});
       setConfirmingTransfer(false);
+      const filter = {queryKey: ["desktop", "local-node", attempt.ownerId], exact: true};
+      const previous = client.getQueryData<DesktopLocalInspectResponse>(filter.queryKey);
+      const managed = previous?.node_id === result.node_id &&
+        (previous.ownership === "managed_online" || previous.ownership === "managed_stopped");
+      // Only a full inspection can supply editable settings. Discard a pre-bind/transfer snapshot.
       await Promise.all([
-        client.invalidateQueries({ queryKey: ["desktop", "local-node"] }),
+        managed ? client.invalidateQueries(filter) : client.resetQueries(filter),
         client.invalidateQueries({ queryKey: ["onboarding"] }),
         client.invalidateQueries({ queryKey: ["settings", "nodes"] }),
         client.invalidateQueries({ queryKey: ["chat", "nodes"] }),
@@ -75,11 +98,47 @@ export function DesktopNodeOnboardingBanner({
   });
 
   if (!enabled || !user) return null;
-  if (!inline && (dismissed || location.pathname.startsWith("/settings/nodes"))) return null;
-  const inspect = inspectQuery.data;
-  if (!inspect) return null;
+  const computerSettings = location.pathname.startsWith("/settings/nodes");
+  if (!inline && (dismissed || computerSettings)) return null;
+  if (!inspect) {
+    if (!inline && !awaitingNode) return null;
+    return inspectQuery.isError ? (
+      <div className="desktop-bind-card desktop-bind-card--inline" role="alert">
+        <p>{awaitingNode
+          ? text("这台电脑已绑定，暂时无法刷新本机状态。", "This computer is bound. Its local status could not be refreshed.")
+          : text("无法检查这台电脑的状态。", "Could not check this computer’s status.")}
+          {inspectQuery.error instanceof DesktopApiError && ` (HTTP ${inspectQuery.error.status})`}</p>
+        {!computerSettings && <Link className="desktop-btn" to="/settings/nodes">{text("管理这台电脑", "Manage this computer")}</Link>}
+        <button type="button" className="desktop-btn" onClick={() => void inspectQuery.refetch()}>
+          {awaitingNode ? text("重新检查", "Check again") : text("重试", "Retry")}
+        </button>
+      </div>
+    ) : <p role="status">{awaitingNode
+      ? text("这台电脑已绑定，正在检查本机状态…", "This computer is bound. Checking its status…")
+      : text("正在检查这台电脑…", "Checking this computer…")}</p>;
+  }
   if (inspect.ownership === "managed_online" || inspect.ownership === "managed_stopped") {
-    return null;
+    const ourAttempt = Boolean(awaitingNode && awaitingNode === inspect.node_id);
+    if (inspect.ready && inspect.connected) return null;
+    if ((!inline || computerSettings) && !ourAttempt && !connectError) return null;
+    if (computerSettings && inspect.running) return null;
+    if (inspectQuery.isError) return <div className="desktop-bind-card desktop-bind-card--inline" role="alert">
+      <p>{text("这台电脑已绑定，暂时无法刷新本机状态。", "This computer is bound. Its local status could not be refreshed.")}</p>
+      <button type="button" className="desktop-btn" onClick={() => void inspectQuery.refetch()}>{text("重新检查", "Check again")}</button>
+      {!computerSettings && <Link className="desktop-btn" to="/settings/nodes">{text("管理这台电脑", "Manage this computer")}</Link>}
+    </div>;
+    const startupFailed = ourAttempt && !inspect.running;
+    return <div className="desktop-bind-card desktop-bind-card--inline">
+      {startupFailed ? <div role="alert">
+        <strong>{text("本机服务在连接 IM 前已停止。", "The local service stopped before connecting to IM.")}</strong>
+        {inspect.logs && inspect.logs.length > 0 && <details open><summary>{text("最近的启动日志", "Recent startup logs")}</summary><pre>{inspect.logs.slice(-12).join("\n")}</pre></details>}
+      </div> : <p role="status">{inspect.running
+        ? (inspect.ready ? text("正在连接 IM…", "Connecting to IM…") : text("这台电脑已绑定，正在启动运行环境…", "This computer is bound. Starting its runtime…"))
+        : text("这台电脑已绑定，当前已停止。", "This computer is bound and stopped.")}</p>}
+      {connectError && <p role="alert">{connectError}</p>}
+      {!inspect.running && <button type="button" className="desktop-btn" disabled={connectMutation.isPending} onClick={() => connectMutation.mutate(false)}>{text("重试连接", "Retry connection")}</button>}
+      {!computerSettings && <Link to="/settings/nodes" className="desktop-btn">{text("管理这台电脑", "Manage this computer")}</Link>}
+    </div>;
   }
 
   function dismissForSession() {

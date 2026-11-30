@@ -110,3 +110,22 @@ it.each(['file', 'directory'])('preserves a non-symlink %s at a managed profile 
     expect(await readFile(retained, 'utf8')).toBe('owner content');
   } finally { await rm(home, {recursive:true, force:true}); }
 });
+
+it('records the runtime decision to stop when its control input closes', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-dsh-stdio-close-'));
+  let client: RuntimeClient | undefined;
+  let log = '';
+  try {
+    await prepareProfile(home);
+    client = new RuntimeClient({home, cwd: home, onLog: text => { log += text; }});
+    await client.rpc.request('initialize', {protocol: 1, agents: [], bindings: []});
+    client.process.stdin.end();
+    await client.exited;
+    await expect.poll(() => log).toContain('"event":"dsh.rpc_self_stop"');
+    const line = log.split('\n').find(value => value.startsWith('{"event":"dsh.rpc_self_stop"'))!;
+    expect(JSON.parse(line)).toMatchObject({pid: client.process.pid, source: 'input_closed'});
+  } finally {
+    if (client) { client.process.kill('SIGKILL'); await client.exited; }
+    await rm(home, {recursive: true, force: true});
+  }
+}, 15_000);

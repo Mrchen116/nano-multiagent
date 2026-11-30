@@ -1,3 +1,4 @@
+import { randomUuid } from "../../../random-uuid";
 import { AvatarPicker, avatarVariantFor } from "../../chat/components/avatar-picker";
 import { createConversation } from "../../chat/chat-api";
 import {
@@ -385,7 +386,7 @@ export function AgentCreatePage() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const [draft, setDraft] = useState<CreateAgentFormState>(() => ({...EMPTY_DRAFT,avatar_variant:avatarVariantFor(crypto.randomUUID())}));
+  const [draft, setDraft] = useState<CreateAgentFormState>(() => ({...EMPTY_DRAFT,avatar_variant:avatarVariantFor(randomUuid())}));
   const [selectedNodeId, setSelectedNodeId] = useState(nodeId);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("default");
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);

@@ -21,6 +21,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 internal static class DesktopGatewayHost {
+    // Task Scheduler priority 4 gives interactive work normal CPU, I/O and memory priority.
+    const int InteractiveTaskPriority = 4;
+    const int BackgroundTaskPriority = 7;
     static readonly string Exe = Assembly.GetExecutingAssembly().Location;
     static readonly string Package = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Exe), @"..\..\.."));
     static readonly SecurityIdentifier User = WindowsIdentity.GetCurrent().User;
@@ -112,7 +115,7 @@ internal static class DesktopGatewayHost {
                     bool configured = Boolean.Parse(args[3]);
                     string source = "CrewdenDesktop gateway.autostart=" + configured;
                     bool enable = start ? (task != null && task.Definition.RegistrationInfo.Description == source ? Enabled(task) : configured) : args[0] == "autostart-on";
-                    task = Register(service, folder, taskKey, enable, "serve " + Quote(config) + " " + Int32.Parse(args[2]) + " $(Arg0)", source);
+                    task = Register(service, folder, taskKey, enable, "serve " + Quote(config) + " " + Int32.Parse(args[2]) + " $(Arg0)", source, InteractiveTaskPriority);
                     if (Enabled(task) != enable) throw new Exception("Windows did not apply the requested desktop login setting");
                     if (start) {
                         string origin = args.Length == 6 && args[4] == "--im-service-url" ? Convert.ToBase64String(Utf8.GetBytes(args[5])) : "-";
@@ -254,12 +257,13 @@ internal static class DesktopGatewayHost {
     static bool Enabled(dynamic task) {
         return task != null && task.Enabled && task.Definition.Triggers.Count > 0 && task.Definition.Settings.RestartCount > 0;
     }
-    static dynamic Register(dynamic service, dynamic folder, string name, bool login, string args, string description) {
+    static dynamic Register(dynamic service, dynamic folder, string name, bool login, string args, string description, int priority) {
         dynamic def = service.NewTask(0);
         def.RegistrationInfo.Description = description;
         def.Principal.UserId = User.Value;
         def.Principal.LogonType = 3; // TASK_LOGON_INTERACTIVE_TOKEN
         def.Principal.RunLevel = 0;
+        def.Settings.Priority = priority;
         def.Settings.ExecutionTimeLimit = "PT0S";
         def.Settings.StopIfGoingOnBatteries = false;
         def.Settings.DisallowStartIfOnBatteries = false;
@@ -283,7 +287,7 @@ internal static class DesktopGatewayHost {
         string name = taskKey + "-Update";
         dynamic task = FindTask(folder, name);
         if (task != null && task.GetInstances(0).Count > 0) return;
-        task = Register(service, folder, name, false, "worker " + Quote(config) + " " + Guid.Parse(operation).ToString() + " " + Quote(package), "Crewden Desktop update coordinator");
+        task = Register(service, folder, name, false, "worker " + Quote(config) + " " + Guid.Parse(operation).ToString() + " " + Quote(package), "Crewden Desktop update coordinator", BackgroundTaskPriority);
         task.Run(null);
     }
     static void ApplyDesktopHostEnv(string package) {

@@ -3,6 +3,7 @@ import {ComputerHost} from './computer/host.js';
 import { personalEvidenceMessages, personalReviewAction, personalReviewImages, reviewPersonal, assertPersonalConfiguration } from './personal-security.js';
 import { randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
+import { writeSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { OwnedSessions, OwnedSessionController } from './owned-sessions.js';
 import type { ProfilePnpmInvocation } from '@deepseek-ai/dsh-app-boot';
@@ -116,7 +117,11 @@ function exitInspection(status: number): never {
 /** Trusted node configuration is installed before any Session can be resumed. */
 export default class NanoRuntime {
   static inject = ['jobs', 'agents', 'sessions', 'agentPresets', 'loader', 'tools', 'skills', 'systemPrompt', 'subagents', 'sessionQuery', 'sessionPersistence', 'storageDomain', 'llm', 'settings', 'credentials', 'authorization', 'sessionToolResults', ...SessionController.inject];
-  private readonly peer = new RpcPeer(process.stdin, process.stdout, () => {
+  private readonly peer = new RpcPeer(process.stdin, process.stdout, (error, source) => {
+    // Windows self-termination can discard a pending asynchronous stderr write.
+    try {
+      writeSync(2, JSON.stringify({event: 'dsh.rpc_self_stop', pid: process.pid, source, errno: (error as NodeJS.ErrnoException).code}) + '\n');
+    } catch { /* The owner may have closed stderr along with the control pipe. */ }
     if (process.env.NANO_CONFIGURATION_INSPECTION_ID && process.platform !== 'win32') exitInspection(1);
     process.kill(process.pid, 'SIGTERM');
   });
@@ -235,7 +240,11 @@ export default class NanoRuntime {
     let wakeSubagentIdle: (() => void) | undefined;
     ctx.on('subagent/start', ({ runId }) => { activeSubagents.add(runId); });
     ctx.on('subagent/end', ({ runId }) => { activeSubagents.delete(runId); wakeSubagentIdle?.(); });
-    ctx.plugin(ConfigurationScopes, {configurations:this.configurations, changed:agentId => this.peer.notify('configuration.catalog.changed', {agentId})});
+    let ownerPluginLimit: Promise<void> | undefined;
+    const beforeOwnerPlugin = inspection && process.env.NANO_INSPECTION_STARTUP_PROGRESS === '1'
+      ? () => ownerPluginLimit ??= this.peer.request('configuration.inspection.owner_plugin', {}).then(()=>{}) : undefined;
+    ctx.plugin(ConfigurationScopes, {configurations:this.configurations, beforeOwnerPlugin,
+      changed:agentId => this.peer.notify('configuration.catalog.changed', {agentId})});
     const descendantReader = new DescendantReader(ctx);
     const boundRoot = (id: string): string | undefined => {
       let current: string | undefined = id;
@@ -521,7 +530,16 @@ export default class NanoRuntime {
         source: { kind: 'user-approval', form: 'notice', summary: 'The human rejected this tool call with a reason.' } }));
       return outcome;
     });
-    handle('runtime.health', async () => { await stat(process.cwd()); return {healthy:true}; });
+    handle('runtime.health', async value => {
+      const probeId = (value as {probe_id?:unknown} | null)?.probe_id;
+      if (typeof probeId === 'string') this.peer.notify('runtime.health.started',{probe_id:probeId});
+      await stat(process.cwd());
+      if (inspection && process.env.NANO_INSPECTION_STARTUP_PROGRESS === '1') {
+        const {finishStartupProgress} = await import('./inspection-startup-progress.js');
+        return {healthy:true,modules:finishStartupProgress()};
+      }
+      return {healthy:true};
+    });
     handle('initialize', async value => {
       if (this.accepting) throw new RpcError(-32002, 'Runtime is already initialized');
       const config = value as { recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; providers?: Parameters<NativeModelSetup['apply']>[0] };

@@ -1,3 +1,4 @@
+import {inspectionTimeouts} from '@nano/product-contracts';
 import {changeCapability, definitionsForRole, effectiveFeatures, featureDependencies} from '@nano/product-contracts/capabilities';
 import {one, fail, type ImContext, type Row} from './context.js';
 import {candidateFingerprint, profileResponse, optionalText, stringList} from './control.js';
@@ -117,6 +118,8 @@ export async function readNodeCapabilitiesRaw(
     return null;
   };
   requireOwnedNode(ctx, id, owner);
+  let deadline: number | undefined;
+  const timedOut = () => Object.assign(new Error('Catalog response timeout'), { statusCode: 504 });
   for (let attempt = 0; attempt < 2; attempt++) {
     const connection = settingsConnection(ctx, { owner_id: owner, node_id: id });
     if (!connection) {
@@ -130,8 +133,12 @@ export async function readNodeCapabilitiesRaw(
     }
     const scope: CatalogScope = { owner_id: owner, node_id: id, node_epoch: connection.node_epoch, connection };
     let legacyFallback: NodeCapabilities | null = null;
+    deadline ??= Date.now() + inspectionTimeouts(connection.managedWindows === true).rpcMs;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw timedOut();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const result = await catalogReads(ctx).read(scope, async (signal, requestId) => {
+      const pending = catalogReads(ctx).read(scope, async (signal, requestId) => {
         const response = await ctx.gateway.request(id, 'node.capabilities.resolve', { request_id: requestId }, signal);
         if (isRecord(response?.capabilities)) return response.capabilities;
         if (options?.allowLegacyMockResponse) {
@@ -140,6 +147,12 @@ export async function readNodeCapabilitiesRaw(
         }
         fail(502, 'Node capabilities are unavailable');
       });
+      // The refresh already has its own deadline. After supersession, limit only
+      // this caller's remaining wait; other readers still own the shared result.
+      const result = attempt === 0 ? await pending : await Promise.race([
+        pending,
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(timedOut()), remaining); }),
+      ]);
       requireOwnedNode(ctx, id, owner);
       if (!result.current() || settingsConnection(ctx, { owner_id: owner, node_id: id }) !== scope.connection) {
         fail(503, 'Catalog read superseded');
@@ -156,6 +169,8 @@ export async function readNodeCapabilitiesRaw(
         continue;
       }
       throw error;
+    } finally {
+      clearTimeout(timer);
     }
   }
   fail(503, 'Catalog read superseded');

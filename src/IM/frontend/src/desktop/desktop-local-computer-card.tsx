@@ -17,7 +17,6 @@ import {
   saveDesktopLocalNodeConfig,
 } from "./desktop-api";
 import { getDesktopBootContext, isDesktopClient } from "./desktop-context";
-import { DesktopNodeOnboardingBanner } from "./desktop-node-onboarding-banner";
 import { useDesktopUnsavedForm } from "./use-desktop-unsaved-form";
 import "./desktop.css";
 
@@ -200,11 +199,16 @@ export function DesktopLocalComputerCard({
     inspect.ownership === "takeover_available" ||
     inspect.ownership === "foreign_owner"
   ) {
-    return <DesktopNodeOnboardingBanner inline />;
+    return null;
   }
 
   const displayName = matchedNode ? computerName(matchedNode, inspect.node_name) : inspect.node_name;
   const running = Boolean(inspect.running);
+  const online = running && inspect.ready && inspect.connected && matchedNode?.status === "online";
+  const localStatusLabel = !running ? text("已停止运行", "Stopped")
+    : !inspect.ready ? text("正在启动运行环境", "Starting runtime")
+    : !online ? text("尚未连接到 IM", "Not connected to IM")
+    : text("在线 · 运行正常", "Online · Ready");
   const canManageRemote =
     Boolean(matchedNode) &&
     matchedNode!.status === "online" &&
@@ -281,17 +285,10 @@ export function DesktopLocalComputerCard({
             <div className="local-computer-title-row">
               <h2>{displayName}</h2>
               <span className="desktop-chip">{text("这台电脑", "This computer")}</span>
-              {running ? (
-                <span className="desktop-chip online">
-                  <span className="desktop-status-dot online" />
-                  {text("在线 · 运行正常", "Online · Ready")}
-                </span>
-              ) : (
-                <span className="desktop-chip muted">
-                  <span className="desktop-status-dot" />
-                  {text("已停止运行", "Stopped")}
-                </span>
-              )}
+              <span className={`desktop-chip ${online ? "online" : "muted"}`}>
+                <span className={`desktop-status-dot${online ? " online" : ""}`} />
+                {localStatusLabel}
+              </span>
               {matchedNode && (
                 <button
                   type="button"
@@ -317,7 +314,7 @@ export function DesktopLocalComputerCard({
         </div>
 
         <div className="local-computer-controls">
-          {running && matchedNode && canManageRemote ? (
+          {online && matchedNode && canManageRemote ? (
             <Link className="desktop-btn compact" to={`/settings/nodes/${encodeURIComponent(matchedNode.node_id)}/agents/new`}>
               + {text("新建助手", "Create assistant")}
             </Link>

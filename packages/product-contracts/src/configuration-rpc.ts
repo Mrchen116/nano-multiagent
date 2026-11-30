@@ -82,9 +82,14 @@ export function parseAgentConfigurationFields(value: unknown): AgentConfiguratio
   return p as AgentConfigurationFields;
 }
 
-/** Let cold Windows inspection workers initialize while keeping cancellation bounded. */
+// A managed Windows worker loads the installed DSH and Nano bundles before it can mount a candidate.
+const windowsInspectionStartupMs = 30 * 60_000;
+
+/** Bound managed startup, workspace inspection, cleanup and the enclosing RPC separately. */
 export function inspectionTimeouts(windows: boolean) {
-  return windows
-    ? {workerMs: 120_000, nodeMs: 125_000, rpcMs: 130_000}
-    : {workerMs: 7_000, nodeMs: 8_000, rpcMs: 9_000};
+  if (!windows) return {startupMs: 0, managedWorkerMs: 7_000, workerMs: 7_000, cleanupMs: 500, nodeMs: 8_000, rpcMs: 9_000};
+  const managedWorkerMs = 12 * 60_000, workerMs = 120_000, cleanupMs = 30_000;
+  // A retry may wait for its cancelled predecessor to release, then reclaim its own worker.
+  const nodeMs = windowsInspectionStartupMs + managedWorkerMs + 2 * cleanupMs + 5_000;
+  return {startupMs: windowsInspectionStartupMs, managedWorkerMs, workerMs, cleanupMs, nodeMs, rpcMs: nodeMs + 5_000};
 }

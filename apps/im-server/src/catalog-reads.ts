@@ -32,7 +32,15 @@ const unavailable = () => Object.assign(new Error('Catalog read superseded'), {s
 /** Own bounded, memory-only candidates and refreshes independently of configuration writes. */
 export class CatalogReads {
   private readonly slots = new Map<string, Slot>();
+  private readonly modelRevisions = new WeakMap<object, string>();
   private active = 0;
+
+  /** The setup response and the change notification can observe the same commit in either order. */
+  observeModelRevision(connection: {node_id: string}, revision: string): void {
+    if (this.modelRevisions.get(connection) === revision) return;
+    this.modelRevisions.set(connection, revision);
+    this.invalidateNode(connection.node_id);
+  }
 
   /** Invalidate delivered results and cancel waiters before a changed catalog can be read. */
   invalidateNode(nodeId: string): void {

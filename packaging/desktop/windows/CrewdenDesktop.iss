@@ -17,6 +17,7 @@ MinVersion=10.0
 DisableProgramGroupPage=yes
 DisableDirPage=yes
 UsePreviousLanguage=no
+ShowLanguageDialog=no
 SetupIconFile=..\..\..\apps\desktop\icons\icon.ico
 UninstallDisplayIcon={app}\CrewdenDesktop.exe
 OutputDir=..\..\..\dist\desktop-windows-release
@@ -25,8 +26,12 @@ WizardStyle=modern
 Compression=lzma2/fast
 SolidCompression=no
 
+[Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "zh"; MessagesFile: "..\..\..\dist\desktop-windows-build\ChineseSimplified.isl"
+
 [Tasks]
-Name: "desktopicon"; Description: "创建桌面快捷方式(&D)"; GroupDescription: "附加快捷方式:"
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [InstallDelete]
 Type: files; Name: "{app}\seed-archives\desktop-defaults.json"
@@ -45,8 +50,8 @@ Source: "..\..\..\dist\desktop-windows-build\seed-archives\desktop-app-win32-x64
 Source: "..\..\..\dist\desktop-windows-build\MicrosoftEdgeWebView2Setup.exe"; Flags: dontcopy
 
 [Icons]
-Name: "{userprograms}\Crewden Desktop"; Filename: "{app}\CrewdenDesktop.exe"; WorkingDir: "{app}"; AppUserModelID: "work.crewden.desktop"; Comment: "Crewden Desktop 工作台与本机助手管理"
-Name: "{userdesktop}\Crewden Desktop"; Filename: "{app}\CrewdenDesktop.exe"; WorkingDir: "{app}"; AppUserModelID: "work.crewden.desktop"; Tasks: desktopicon; Comment: "Crewden Desktop 工作台与本机助手管理"
+Name: "{userprograms}\Crewden Desktop"; Filename: "{app}\CrewdenDesktop.exe"; WorkingDir: "{app}"; AppUserModelID: "work.crewden.desktop"; Comment: "{cm:DesktopDescription}"
+Name: "{userdesktop}\Crewden Desktop"; Filename: "{app}\CrewdenDesktop.exe"; WorkingDir: "{app}"; AppUserModelID: "work.crewden.desktop"; Tasks: desktopicon; Comment: "{cm:DesktopDescription}"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\work.crewden.desktop"; ValueType: string; ValueName: "DisplayName"; ValueData: "Crewden"; Flags: uninsdeletekey
@@ -57,8 +62,8 @@ Root: HKCU; Subkey: "Software\Classes\crewden-desktop"; ValueType: string; Value
 Root: HKCU; Subkey: "Software\Classes\crewden-desktop\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\CrewdenDesktop.exe"",0"
 Root: HKCU; Subkey: "Software\Classes\crewden-desktop\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\CrewdenDesktop.exe"" ""%1"""
 
-[Run]
-Filename: "{app}\CrewdenDesktop.exe"; Description: "立即启动 Crewden Desktop"; Flags: nowait postinstall skipifsilent
+; Start Desktop from the registered user shortcuts or the IM download page.
+; Setup children inherit RedirectionGuard and cannot traverse the per-user runtime junctions.
 
 [Code]
 
@@ -78,14 +83,14 @@ begin
   if not Exec(ExpandConstant('{app}\DesktopGatewayHost.exe'),
       'uninstall "' + AppExe + '" "' + DesktopHome('') + '"', '', SW_HIDE, ewWaitUntilTerminated, ExitCode)
       or (ExitCode <> 0) then begin
-    SuppressibleMsgBox('未能停止桌面后台服务。请等待电脑端更新结束后重试卸载。', mbError, MB_OK, IDOK);
+    SuppressibleMsgBox(CustomMessage('StopFailed'), mbError, MB_OK, IDOK);
     Abort;
   end;
   RunKey := 'Software\Microsoft\Windows\CurrentVersion\Run';
   if RegQueryStringValue(HKCU, RunKey, 'CrewdenDesktop', RunValue) and
       (CompareText(RunValue, '"' + AppExe + '" --background') = 0) then
     if not RegDeleteValue(HKCU, RunKey, 'CrewdenDesktop') then begin
-      SuppressibleMsgBox('未能移除 Crewden Desktop 登录启动项。', mbError, MB_OK, IDOK);
+      SuppressibleMsgBox(CustomMessage('RemoveAutostartFailed'), mbError, MB_OK, IDOK);
       Abort;
     end;
 end;
@@ -102,7 +107,7 @@ begin
     if not Exec(ExpandConstant('{tmp}\DesktopGatewayHost.exe'),
         'prepare-overwrite "' + InstalledExe + '" "' + DesktopHome('') + '"', '', SW_HIDE, ewWaitUntilTerminated, ExitCode)
         or (ExitCode <> 0) then begin
-      Result := '未能停止桌面后台服务。请等待电脑端更新结束后重试。';
+      Result := CustomMessage('StopFailed');
       Exit;
     end;
     if FileExists(ExpandConstant('{app}\seed-archives\desktop-defaults.json')) and
@@ -114,7 +119,7 @@ begin
       ExtractTemporaryFile('desktop-app-win32-x64.tar.gz');
       if not Exec(ExpandConstant('{tmp}\CrewdenDesktop.exe'), '--prepare-seed --seed-archives-dir "' +
           ExpandConstant('{tmp}') + '"', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
-        Result := '未能准备新安装包的运行环境。请查看 desktop-host.log 后重试。';
+        Result := CustomMessage('PrepareFailed');
     end;
   end;
 end;
@@ -134,12 +139,32 @@ var
   ExitCode: Integer;
 begin
   if (CurStep = ssPostInstall) and (not IsWebView2Installed()) then begin
+    WizardForm.StatusLabel.Caption := CustomMessage('InstallingWebView2');
+    WizardForm.FilenameLabel.Caption := '';
+    WizardForm.ProgressGauge.Style := npbstMarquee;
     ExtractTemporaryFile('MicrosoftEdgeWebView2Setup.exe');
     if not Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebView2Setup.exe'), '/silent /install', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
-      RaiseException('未能完成 Microsoft Edge WebView2 运行环境安装（错误码 ' + IntToStr(ExitCode) + '）。请检查网络连接后重试。');
+      RaiseException(FmtMessage(CustomMessage('WebView2Failed'), [IntToStr(ExitCode)]));
+    WizardForm.ProgressGauge.Style := npbstNormal;
   end;
 end;
 
 [Messages]
-FinishedLabelNoIcons=Crewden Desktop 已安装完成。打开后登录你的 IM 账号即可一键启用这台电脑的助手。
-FinishedLabel=Crewden Desktop 已安装完成。打开后登录你的 IM 账号即可一键启用这台电脑的助手。
+en.FinishedLabelNoIcons=Crewden Desktop is installed. For a self-hosted IM, return to its download page and click “Connect to this IM after installation”. You can also open Crewden Desktop from the Start menu.
+en.FinishedLabel=Crewden Desktop is installed. For a self-hosted IM, return to its download page and click “Connect to this IM after installation”. You can also open Crewden Desktop from the Start menu.
+zh.FinishedLabelNoIcons=Crewden Desktop 已安装。使用自建 IM 时，请返回下载页，点击“安装后连接此 IM”。你也可以从开始菜单打开 Crewden Desktop。
+zh.FinishedLabel=Crewden Desktop 已安装。使用自建 IM 时，请返回下载页，点击“安装后连接此 IM”。你也可以从开始菜单打开 Crewden Desktop。
+
+[CustomMessages]
+en.DesktopDescription=Crewden Desktop workspace and local assistants
+zh.DesktopDescription=Crewden Desktop 工作台与本机助手管理
+en.InstallingWebView2=Downloading and installing the Microsoft Edge WebView2 Runtime…
+zh.InstallingWebView2=正在下载并安装 Microsoft Edge WebView2 运行环境…
+en.WebView2Failed=Microsoft Edge WebView2 installation failed (error %1). Check your Internet connection and try again.
+zh.WebView2Failed=Microsoft Edge WebView2 运行环境安装失败（错误码 %1）。请检查网络连接后重试。
+en.StopFailed=Could not stop the desktop service. Wait for any update to finish and try again.
+zh.StopFailed=未能停止桌面后台服务。请等待电脑端更新结束后重试。
+en.RemoveAutostartFailed=Could not remove Crewden Desktop from startup apps.
+zh.RemoveAutostartFailed=未能移除 Crewden Desktop 登录启动项。
+en.PrepareFailed=Could not prepare the new runtime. Check desktop-host.log and try again.
+zh.PrepareFailed=未能准备新安装包的运行环境。请查看 desktop-host.log 后重试。

@@ -1,3 +1,4 @@
+import { randomUuid } from "../../../random-uuid";
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ArrowUp, Bell, BellRing, PanelRight, Reply, X } from "lucide-react";
@@ -64,7 +65,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, menti
   const retryClock = useUploadRetryClock(uploads);
   const uploadsReady = uploads.every(item => item.status === "ready");
   function save(patch: Partial<ComposerSnapshot>) {
-    writeComposerSnapshot(store, draftKey, {...readDraft(), revision: crypto.randomUUID(), ...patch}, conversation.id);
+    writeComposerSnapshot(store, draftKey, {...readDraft(), revision: randomUuid(), ...patch}, conversation.id);
   }
   function setUploads(update: (items: ComposerUpload[]) => ComposerUpload[]) {
     save({uploads: update(readDraft().uploads ?? [])});
@@ -144,7 +145,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, menti
       return;
     }
     setError("");
-    const items: ComposerUpload[] = files.map(file => ({id: crypto.randomUUID(), file, status: "queued"}));
+    const items: ComposerUpload[] = files.map(file => ({id: randomUuid(), file, status: "queued"}));
     setUploads(current => [...current, ...items]);
     items.forEach(item => void upload(item));
   }
@@ -170,7 +171,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, menti
     if ((!text && !attachments.length) || !uploadsReady || isComposerSending(sendKey)) return;
     markComposerSending(sendKey);
     setError("");
-    const idempotencyKey = snapshot.revision ?? crypto.randomUUID();
+    const idempotencyKey = snapshot.revision ?? randomUuid();
     save({revision: idempotencyKey});
     try {
       const created = await createMessage({conversationId: conversation.id, content: text,

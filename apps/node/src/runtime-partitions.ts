@@ -156,7 +156,11 @@ export class RuntimePartitions {
     await Promise.all([...this.partitions.values()].filter(p => p.key !== 'ordinary').map(p => this.startPartition(p).catch(this.options.onError)));
   }
   async startAgent(agentId: string) { this.started = true; await this.startPartition(this.partitions.get('ordinary')!); await this.startPartition(this.forAgent(agentId)); }
-  async shutdown() { await Promise.all([...this.partitions.values()].map(p => p.runtime.shutdown())); }
+  async shutdown() {
+    const results=await Promise.allSettled([...this.partitions.values()].map(p => p.runtime.shutdown()));
+    const failure=results.find(result=>result.status==='rejected');
+    if(failure) throw failure.reason;
+  }
   private async startPartition(partition: RuntimePartition): Promise<void> {
     if (partition.runtime.available) return;
     const prior = this.starting.get(partition.key); if (prior) return prior;

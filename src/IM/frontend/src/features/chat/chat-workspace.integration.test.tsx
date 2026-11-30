@@ -1065,6 +1065,39 @@ describe("ChatWorkspacePage — integration", () => {
     await waitFor(() => expect(conversationGetCount(fetchSpy)).toBeGreaterThan(before));
   });
 
+  it("resumes live replies while the node command catalog is still loading", async () => {
+    const commands = deferredResponse();
+    const requestCommands = vi.fn(() => commands.promise);
+    const contacts = deferredResponse();
+    const refreshContacts = vi.fn(() => contacts.promise);
+    let reconnecting = false;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/commands")) return requestCommands();
+      if (reconnecting && String(input).includes("/im/v1/contacts?")) return refreshContacts();
+      return fetchSpy(input, init);
+    });
+    renderAtRoute("/chat/c1");
+    await screen.findByText("Hi Planner");
+    await waitFor(() => expect(requestCommands).toHaveBeenCalled());
+
+    // The shared user stream waits for subscribers to finish recovery before replay.
+    const resumed = vi.fn();
+    try {
+      reconnecting = true;
+      await act(async () => { void capturedResyncHandler!().then(resumed); });
+      await waitFor(() => expect(refreshContacts).toHaveBeenCalled());
+      await screen.findByRole("heading", {name: "Planner"});
+      await act(async () => contacts.resolve(jsonResponse({items: [], next_cursor: null})));
+      await waitFor(() => expect(resumed).toHaveBeenCalled());
+      act(() => emitSharedChatEvent({type: "message.created", conversation_id: "c1",
+        message_id: "m-first-reply", sender_user_id: "user-uuid-planner", sender_type: "agent",
+        content: "First live reply", tool_calls: [], token_usage: null, delivery_status: "completed", created_at: "2026-05-01T00:01:30Z"}));
+      expect(await screen.findByText("First live reply")).toBeInTheDocument();
+    } finally {
+      await act(async () => commands.resolve(jsonResponse({items: []})));
+    }
+  });
+
   it("renders a same-conversation message.created event from the shared user stream in the open chat", async () => {
     renderAtRoute("/chat/c1");
     await screen.findByText("Hi Planner");

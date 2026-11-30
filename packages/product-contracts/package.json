@@ -8,6 +8,22 @@
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
     },
+    "./approval": {
+      "types": "./lib/approval.d.ts",
+      "default": "./lib/approval.js"
+    },
+    "./configuration": {
+      "types": "./lib/configuration.d.ts",
+      "default": "./lib/configuration.js"
+    },
+    "./knowledge": {
+      "types": "./lib/knowledge.d.ts",
+      "default": "./lib/knowledge.js"
+    },
+    "./node-update": {
+      "types": "./lib/node-update.d.ts",
+      "default": "./lib/node-update.js"
+    },
     "./runtime-rpc": {
       "types": "./lib/runtime-rpc.d.ts",
       "default": "./lib/runtime-rpc.js"

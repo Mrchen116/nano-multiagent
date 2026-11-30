@@ -8,6 +8,35 @@
 
 为本地 IM 准备持久、私有 JWT secret，并在同一启动环境设置 `IM_JWT_SECRET`。已有数据库重启不能更换此密钥。可设置 `IM_DB_PATH`、`IM_UPLOAD_DIR`、`IM_FRONTEND_DIST_DIR` 为明确的绝对路径；默认分别为 `data/im_service.sqlite3`、`data/uploads` 与仓内 `src/IM/frontend/dist`。
 
+## 内网部署与 Windows 首次连接
+
+1. 在 Linux 上检出与所选 Windows Desktop 安装包配套的发布标签，再按 [README 的构建和管理员初始化步骤](../../README.md#自行部署-im) 构建 IM 与 Web。定制候选包应配套使用同一源码。仅根据仓库默认分支部署，可能得到尚未提供 Desktop 安装接口的旧服务。
+2. 从该版本成功的 `Publish Node installer` 运行取得 `node-manifest-X.Y.Z` artifact，将其中的 `manifest.desktop-win32-x64.json` 放入 IM 的发布目录。例如，设好所选运行的 `RUN_ID` 和版本号 `VERSION` 后，在 Linux 上执行：
+
+   ```bash
+   export IM_NODE_RELEASE_DIR="$PWD/dist/node-release"
+   gh run download "$RUN_ID" --repo Mrchen116/nano-multiagent \
+     --name "node-manifest-$VERSION" --dir "$IM_NODE_RELEASE_DIR"
+   ```
+
+3. 使用 Windows 能访问的地址启动服务。以下示例将 `192.168.1.10` 替换为 Linux 的实际内网 IP；明确选择私网明文 HTTP 时才设置 `IM_ALLOW_PRIVATE_HTTP=1`。使用 HTTPS 反向代理时，将 `IM_PUBLIC_URL` 设为实际 HTTPS 地址。
+
+   ```bash
+   IM_LAN_IP=192.168.1.10
+   export IM_PUBLIC_URL="http://$IM_LAN_IP:8011"
+   export IM_ALLOW_PRIVATE_HTTP=1
+   pnpm im serve --host "$IM_LAN_IP" --port 8011
+   ```
+
+4. 从 Windows 打开 `IM_PUBLIC_URL`。首页提供 Windows 下载。若缺少下载按钮，在浏览器访问该服务器的 `/im/v1/public/install`：应返回 JSON，且 `desktop_win32_x64` 含安装包地址和指向当前 IM 的 `connect_url`。接口不存在时核对服务版本；该字段为空时核对发布清单、`IM_PUBLIC_URL` 和私网 HTTP 开关。
+5. 安装 Desktop 后返回同一下载页，点击「安装后连接此 IM」，在客户端中核对目标地址并确认。随后在客户端注册或登录，按向导绑定这台 Windows、连接模型、创建助手。若沿用通用包，Windows 需要能访问安装器的下载地址；缺少 WebView2 的电脑还需能下载微软运行环境，离线电脑可由管理员预装 WebView2。
+
+### 选择 Desktop 更新源
+
+- 使用通用 Windows 安装器时，Linux IM 使用同一正式版本的原始 `manifest.desktop-win32-x64.json`，保留其中的 GitHub Release 下载地址。自建 IM 的地址与 Desktop 信任的软件发布源分别配置。
+- 若 Windows 从内网镜像下载安装器和后续更新，例如选定版本为 2.3.0 时，在匹配源码的 Windows 构建机运行 `./scripts/build-desktop-windows.ps1 -Version 2.3.0 -BaseUrl https://packages.example.local/crewden/`。将同次构建的 EXE、`desktop-win32-x64.json` 与两个归档放到这个目录，将生成的清单交给 IM，并设置 `IM_RELEASE_BASE_URL` 为该受信根。首次从这个私有安装包安装 Desktop；下载地址和信任设置随包生成。现有通用客户端迁入镜像时需覆盖安装私有包。
+- `-BaseUrl` 是实际存放文件的目录，构建器直接在它后面拼接文件名。IM 与 Desktop 仅接受匹配各自受信根的清单目录，或该根下与清单版本匹配的 `vX.Y.Z/`（源码候选为 `node-<40 位源码 SHA>/`）。按版本存放文件时在构建地址中明确包含标签；只信任某个版本目录的包不包含相邻版本目录的信任。使用私网字面 IP 或受支持的 `.local` 主机的明文 HTTP 镜像时，IM 还需 `IM_ALLOW_PRIVATE_HTTP=1`，Windows 包需用实际私网 HTTP `-BaseUrl` 构建。地址不得携带凭据、查询串或片段。
+
 ## 发布首次安装包
 
 `pnpm build` 生成本地候选 `dist/node-release/manifest.candidate.json` 与 `nano-node.tgz`，不会发布 GitHub Release，也不会生成可部署的 `manifest.json`。不要把候选清单改名后用于正式安装入口。

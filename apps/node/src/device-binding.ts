@@ -7,7 +7,7 @@ import {
   ChannelKey,
   type ChannelAad,
   type CredentialEnvelope,
-} from "@nano/channels";
+} from "@nano/channels/channel-credentials";
 import { dump } from "js-yaml";
 import { atomicPrivate } from "./lifecycle.js";
 import { NodeConfiguration } from "./configuration.js";
