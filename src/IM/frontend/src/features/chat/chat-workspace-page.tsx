@@ -45,7 +45,7 @@ import {
   toChatWsEvent,
   type ConversationState
 } from "./chat-stream-reducer";
-import { retireChatReadCache } from "./chat-read-cache";
+import { pruneDiscardedHistory, retireChatReadCache } from "./chat-read-cache";
 import { authFetch } from "../auth/auth-fetch";
 import { useAuthStore } from "../auth/auth-store";
 import { discardOnLeave, forgetInteractionBackground, loadWatermarks, resumeConversation, retryPendingDiscards, retryPrivateDrafts } from "./interaction-background";
@@ -460,6 +460,8 @@ export function ChatWorkspacePage() {
   // M5: reset should converge to REST history, except for live rows accepted
   // while that same history request is still in flight.
   const pendingLiveMessageIdsRef = useRef(new Set<string>());
+  // Keep tombstones from the visible visit until its reducer has relinquished the page.
+  const visitDiscards = useRef(new Set<string>());
   const pendingDiscardedMessageIdsRef = useRef(new Set<string>());
 
   // bugfix-442: 实时消息流驱动侧边栏会话列表刷新时去抖，避免群聊多 agent 同回合
@@ -759,7 +761,11 @@ export function ChatWorkspacePage() {
     if (conversationId) {
       dispatch({ type: "reset", conversationId, timeline: [] });
     }
-  }, [conversationId]);
+    return () => {
+      if (conversationId) pruneDiscardedHistory(queryClient, conversationId, visitDiscards.current);
+      visitDiscards.current.clear();
+    };
+  }, [conversationId, queryClient]);
 
   // Seed the reducer with REST history whenever the active conversation or its
   // historical fetch changes.  Prefer the persistent cache, then fallback to
@@ -1052,6 +1058,10 @@ export function ChatWorkspacePage() {
           void queryClient.invalidateQueries({queryKey: ["chat", "thread", conversationIdRef.current, threadRoot]});
         }
         const chatEvent = toChatWsEvent(event.eventType, event.payload, event.eventId);
+        if (chatEvent?.type === "message.discarded") {
+          if (chatEvent.conversation_id === conversationIdRef.current) visitDiscards.current.add(chatEvent.message_id);
+          else pruneDiscardedHistory(queryClient, chatEvent.conversation_id, new Set([chatEvent.message_id]));
+        }
         if (chatEvent && chatEvent.conversation_id === conversationIdRef.current) {
           if (messagesQueryFetchingRef.current && chatEvent.type !== "agent.config.changed") {
             if (chatEvent.type === "message.discarded") {
@@ -1135,7 +1145,19 @@ export function ChatWorkspacePage() {
         }
       }
     });
-    return dispose;
+    // A short offline interval can leave the TCP socket open. Require a new visit
+    // after either network edge even if the socket emits no close notification.
+    const resetVisits = () => {
+      visitsRef.current?.clear();
+      setContinuousVisits(current => current ? {account: current.account, chats: new Set()} : null);
+    };
+    window.addEventListener("offline", resetVisits);
+    window.addEventListener("online", resetVisits);
+    return () => {
+      window.removeEventListener("offline", resetVisits);
+      window.removeEventListener("online", resetVisits);
+      dispose();
+    };
   }, [queryClient]);
 
   function clearSendError(sourceConversationId: string) {

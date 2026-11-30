@@ -735,7 +735,7 @@ describe("ChatWorkspacePage — integration", () => {
     expect(await screen.findByText("Hi Planner")).toBeInTheDocument();
   });
 
-  it.each([true, false])("restores previously read messages during revalidation only on a continuous connection (%s)", async continuous => {
+  it.each(["continuous", "socket loss", "offline then online"])("handles previously read messages during revalidation (%s)", async connection => {
     const detail = deferredResponse();
     const baseFetch = fetchSpy;
     let hold = false;
@@ -750,16 +750,35 @@ describe("ChatWorkspacePage — integration", () => {
     await screen.findByText("Hi Planner");
     await userEvent.click(screen.getByRole("button", {name: /Research Squad/}));
     await screen.findByText("No messages yet");
-    if (!continuous) act(() => {
+    if (connection === "offline then online") act(() => {
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+    });
+    if (connection === "socket loss") act(() => {
       for (const subscriber of streamSubscribers) subscriber.onReadContinuity?.(null);
     });
     hold = true;
     await userEvent.click(planner());
-    if (continuous) expect(await screen.findByText("Hi Planner")).toBeVisible();
+    if (connection === "continuous") expect(await screen.findByText("Hi Planner")).toBeVisible();
     else expect(screen.queryByText("Hi Planner")).not.toBeInTheDocument();
     await act(async () => detail.resolve(jsonResponse({detail:"access revoked"}, {status: 404})));
     await waitFor(() => expect(screen.queryByText("Hi Planner")).not.toBeInTheDocument());
     expect(await screen.findByText("This conversation is no longer accessible.")).toBeVisible();
+  });
+
+  it.each(["before leaving", "while away"])("removes a message discarded %s from the cached return page", async phase => {
+    const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
+    renderAtRoute("/chat/c1", client);
+    await screen.findByText("Hi Planner");
+    const discard = () => act(() => emitSharedChatEvent({
+      type: "message.discarded", conversation_id: "c1", message_id: "m1", reason: "empty_visible_reply"
+    }));
+    if (phase === "before leaving") discard();
+    await userEvent.click(screen.getByRole("button", {name: /Research Squad/}));
+    await screen.findByText("No messages yet");
+    if (phase === "while away") discard();
+    const page = client.getQueryData<import("./chat-api").ListMessagesResult>(["chat", "messages", "c1"]);
+    expect(page?.items.some(item => item.type === "message" && item.message.id === "m1")).toBe(false);
   });
 
   it("refreshes history on a quick return within the workspace query freshness window", async () => {
