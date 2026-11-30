@@ -362,6 +362,10 @@ export function ChatWorkspacePage() {
   // feat-445-M1: fork success toast (top-left, auto-fade); null = hidden.
   const [forkToast, setForkToast] = useState<boolean>(false);
   const selfUserId = useAuthStore((s) => s.user?.id ?? null);
+  const [continuousVisits, setContinuousVisits] = useState<{account: string; chats: Set<string>} | null>(null);
+  const visits = continuousVisits?.account === selfUserId ? continuousVisits?.chats : null;
+  const visitsRef = useRef(visits);
+  visitsRef.current = visits;
   const membershipStatus = useAuthStore((s) => s.user?.membership_status);
   const readingPositions = readingPositionStoreFor(selfUserId);
   const personalAgent = useQuery({queryKey:['personal-agent',selfUserId],queryFn:getPersonalAgent,enabled:!!selfUserId,retry:false,refetchInterval:()=>document.visibilityState==='visible'?5000:false});
@@ -387,7 +391,11 @@ export function ChatWorkspacePage() {
   const publicGroupsQuery = useQuery({ queryKey: ["chat", "public-groups"], queryFn: listPublicConversations, enabled: showPublicGroups });
   const conversationDetailQuery = useQuery({
     queryKey: ["chat", "conversation-detail", conversationId, selfUserId],
-    queryFn: ({signal}) => getConversation(conversationId!, signal),
+    queryFn: async ({signal}) => {
+      const detail = await getConversation(conversationId!, signal);
+      if (!signal.aborted) visits?.add(detail.id);
+      return detail;
+    },
     enabled: Boolean(conversationId && selfUserId && membershipReady && deniedConversation.current !== conversationId),
     staleTime: 0,
     refetchOnMount: "always",
@@ -408,7 +416,11 @@ export function ChatWorkspacePage() {
     retry: (count, error) => !isAccessDenied(error) && count < 3
   });
   const accessDenied = isAccessDenied(conversationDetailQuery.error) || isAccessDenied(messagesQuery.error);
-  const activeConversation = membershipReady && deniedConversation.current !== conversationId && !accessDenied && conversationDetailQuery.isFetchedAfterMount && conversationDetailQuery.isSuccess
+  // Historical anchors need the current tail to decide whether to restore or jump to new messages.
+  const warmReturn = conversationId && visits?.has(conversationId) && navigator.onLine !== false
+    && !readingPositions.has(conversationId) && !explicitLocator && !threadLocator && !stateReturnAnchor
+    && messagesQuery.isSuccess && messagesQuery.data.items.length > 0;
+  const activeConversation = membershipReady && deniedConversation.current !== conversationId && !accessDenied && (conversationDetailQuery.isFetchedAfterMount || warmReturn) && conversationDetailQuery.isSuccess
     ? conversationDetailQuery.data ?? null : null;
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [hasMoreHistory, setHasMoreHistory] = useState<boolean | null>(null);
@@ -686,6 +698,7 @@ export function ChatWorkspacePage() {
 
   function observeExecutionCleanup(id: string, revision = 0, priorAnchor?: string | null) {
     if (!Number.isSafeInteger(revision) || revision <= (cleanupRevisions.current.get(id) ?? 0)) return false;
+    visitsRef.current?.delete(id);
     cleanupRevisions.current.set(id, revision);
     setObservedCleanup(current => ({ ...current, [id]: revision }));
     if (historyRequestRef.current?.conversationId === id) {
@@ -884,6 +897,7 @@ export function ChatWorkspacePage() {
   sendersByIdRef.current = sendersById;
 
   function retireConversationReads(id: string) {
+    visitsRef.current?.delete(id);
     queryClient.removeQueries({queryKey: ["chat", "thread", id]});
     readingPositions.delete(id);
     retireChatReadCache(queryClient, id);
@@ -975,6 +989,10 @@ export function ChatWorkspacePage() {
   // Mirrors the pattern used by nodes-page.tsx and agent-status-ws-consumer.ts.
   useEffect(() => {
     const dispose = subscribeUserStream({
+      onReadContinuity: account => {
+        visitsRef.current?.clear();
+        setContinuousVisits(account ? {account, chats: new Set()} : null);
+      },
       onRecovery: async snapshot => {
         const priorAnchor = visibleReadingAnchor();
         // Recovery can skip discards, so only an ordinary refresh retains older pages.

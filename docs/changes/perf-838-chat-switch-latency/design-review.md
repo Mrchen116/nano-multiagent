@@ -28,3 +28,15 @@
 
 - W1 accepted。delta 保留原条目全部行为，仅调整已读会话底部回切的复核顺序。
 - W2 accepted。design 增补隔离的真实 Tauri 窗口同条件前后测量。
+
+## Round 2
+
+- reviewer target 为独立 reviewer `/root/design_review`，冻结版本 `24bb26dd4`。
+- review_mode 为 closure。修订仅补齐原有契约内容及 Desktop 验收入口；职责、交互取舍、目标和实施范围沿用 Round 1。
+- started_at 为 2026-11-30T22:13:25+09:00，completed_at 为 2026-11-30T22:13:38+09:00，duration 为 13 秒。
+- **Approved**。0 CRITICAL，0 WARNING。
+
+### 历史问题闭环
+
+- **R1-W1 closed。** 作者接受并补全同名 Requirement。逐条对照现行契约后，目标标题、加载和失败反馈、欢迎及空会话条件、草稿、历史位置与定位优先级均完整保留。只有已成功读取且停在底部的聊天，在同账号、连接持续正常时允许先显示已读内容。[修订后的 delta](specs/im/web-chat-ux.md)
+- **R1-W2 closed。** 作者接受并将正式 macOS Tauri 窗口列为 M1 的 Desktop 性能验收入口。基线和候选须在同一类原生 WKWebView 中，以固定数据和相同请求延迟使用计时探针取得结果；独立 WebKit 仅提供辅助数据，原生采样失败须标为未验证。实际性能结果由 M1 交付。[修订后的 M1 验收安排](design.md#milestone)
