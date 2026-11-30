@@ -45,7 +45,7 @@ import {
   toChatWsEvent,
   type ConversationState
 } from "./chat-stream-reducer";
-import { retireChatReadCache } from "./chat-read-cache";
+import { pruneDiscardedHistory, retireChatReadCache } from "./chat-read-cache";
 import { authFetch } from "../auth/auth-fetch";
 import { useAuthStore } from "../auth/auth-store";
 import { discardOnLeave, forgetInteractionBackground, loadWatermarks, resumeConversation, retryPendingDiscards, retryPrivateDrafts } from "./interaction-background";
@@ -362,6 +362,10 @@ export function ChatWorkspacePage() {
   // feat-445-M1: fork success toast (top-left, auto-fade); null = hidden.
   const [forkToast, setForkToast] = useState<boolean>(false);
   const selfUserId = useAuthStore((s) => s.user?.id ?? null);
+  const [continuousVisits, setContinuousVisits] = useState<{account: string; chats: Set<string>} | null>(null);
+  const visits = continuousVisits?.account === selfUserId ? continuousVisits?.chats : null;
+  const visitsRef = useRef(visits);
+  visitsRef.current = visits;
   const membershipStatus = useAuthStore((s) => s.user?.membership_status);
   const readingPositions = readingPositionStoreFor(selfUserId);
   const personalAgent = useQuery({queryKey:['personal-agent',selfUserId],queryFn:getPersonalAgent,enabled:!!selfUserId,retry:false,refetchInterval:()=>document.visibilityState==='visible'?5000:false});
@@ -387,7 +391,11 @@ export function ChatWorkspacePage() {
   const publicGroupsQuery = useQuery({ queryKey: ["chat", "public-groups"], queryFn: listPublicConversations, enabled: showPublicGroups });
   const conversationDetailQuery = useQuery({
     queryKey: ["chat", "conversation-detail", conversationId, selfUserId],
-    queryFn: ({signal}) => getConversation(conversationId!, signal),
+    queryFn: async ({signal}) => {
+      const detail = await getConversation(conversationId!, signal);
+      if (!signal.aborted) visits?.add(detail.id);
+      return detail;
+    },
     enabled: Boolean(conversationId && selfUserId && membershipReady && deniedConversation.current !== conversationId),
     staleTime: 0,
     refetchOnMount: "always",
@@ -408,7 +416,11 @@ export function ChatWorkspacePage() {
     retry: (count, error) => !isAccessDenied(error) && count < 3
   });
   const accessDenied = isAccessDenied(conversationDetailQuery.error) || isAccessDenied(messagesQuery.error);
-  const activeConversation = membershipReady && deniedConversation.current !== conversationId && !accessDenied && conversationDetailQuery.isFetchedAfterMount && conversationDetailQuery.isSuccess
+  // Historical anchors need the current tail to decide whether to restore or jump to new messages.
+  const warmReturn = conversationId && visits?.has(conversationId) && navigator.onLine !== false
+    && !readingPositions.has(conversationId) && !explicitLocator && !threadLocator && !stateReturnAnchor
+    && messagesQuery.isSuccess && messagesQuery.data.items.length > 0;
+  const activeConversation = membershipReady && deniedConversation.current !== conversationId && !accessDenied && (conversationDetailQuery.isFetchedAfterMount || warmReturn) && conversationDetailQuery.isSuccess
     ? conversationDetailQuery.data ?? null : null;
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [hasMoreHistory, setHasMoreHistory] = useState<boolean | null>(null);
@@ -448,6 +460,8 @@ export function ChatWorkspacePage() {
   // M5: reset should converge to REST history, except for live rows accepted
   // while that same history request is still in flight.
   const pendingLiveMessageIdsRef = useRef(new Set<string>());
+  // Keep tombstones from the visible visit until its reducer has relinquished the page.
+  const visitDiscards = useRef(new Set<string>());
   const pendingDiscardedMessageIdsRef = useRef(new Set<string>());
 
   // bugfix-442: 实时消息流驱动侧边栏会话列表刷新时去抖，避免群聊多 agent 同回合
@@ -686,6 +700,7 @@ export function ChatWorkspacePage() {
 
   function observeExecutionCleanup(id: string, revision = 0, priorAnchor?: string | null) {
     if (!Number.isSafeInteger(revision) || revision <= (cleanupRevisions.current.get(id) ?? 0)) return false;
+    visitsRef.current?.delete(id);
     cleanupRevisions.current.set(id, revision);
     setObservedCleanup(current => ({ ...current, [id]: revision }));
     if (historyRequestRef.current?.conversationId === id) {
@@ -746,7 +761,11 @@ export function ChatWorkspacePage() {
     if (conversationId) {
       dispatch({ type: "reset", conversationId, timeline: [] });
     }
-  }, [conversationId]);
+    return () => {
+      if (conversationId) pruneDiscardedHistory(queryClient, conversationId, visitDiscards.current);
+      visitDiscards.current.clear();
+    };
+  }, [conversationId, queryClient]);
 
   // Seed the reducer with REST history whenever the active conversation or its
   // historical fetch changes.  Prefer the persistent cache, then fallback to
@@ -884,6 +903,7 @@ export function ChatWorkspacePage() {
   sendersByIdRef.current = sendersById;
 
   function retireConversationReads(id: string) {
+    visitsRef.current?.delete(id);
     queryClient.removeQueries({queryKey: ["chat", "thread", id]});
     readingPositions.delete(id);
     retireChatReadCache(queryClient, id);
@@ -975,6 +995,10 @@ export function ChatWorkspacePage() {
   // Mirrors the pattern used by nodes-page.tsx and agent-status-ws-consumer.ts.
   useEffect(() => {
     const dispose = subscribeUserStream({
+      onReadContinuity: account => {
+        visitsRef.current?.clear();
+        setContinuousVisits(account ? {account, chats: new Set()} : null);
+      },
       onRecovery: async snapshot => {
         const priorAnchor = visibleReadingAnchor();
         // Recovery can skip discards, so only an ordinary refresh retains older pages.
@@ -1034,6 +1058,10 @@ export function ChatWorkspacePage() {
           void queryClient.invalidateQueries({queryKey: ["chat", "thread", conversationIdRef.current, threadRoot]});
         }
         const chatEvent = toChatWsEvent(event.eventType, event.payload, event.eventId);
+        if (chatEvent?.type === "message.discarded") {
+          if (chatEvent.conversation_id === conversationIdRef.current) visitDiscards.current.add(chatEvent.message_id);
+          else pruneDiscardedHistory(queryClient, chatEvent.conversation_id, new Set([chatEvent.message_id]));
+        }
         if (chatEvent && chatEvent.conversation_id === conversationIdRef.current) {
           if (messagesQueryFetchingRef.current && chatEvent.type !== "agent.config.changed") {
             if (chatEvent.type === "message.discarded") {
@@ -1117,7 +1145,19 @@ export function ChatWorkspacePage() {
         }
       }
     });
-    return dispose;
+    // A short offline interval can leave the TCP socket open. Require a new visit
+    // after either network edge even if the socket emits no close notification.
+    const resetVisits = () => {
+      visitsRef.current?.clear();
+      setContinuousVisits(current => current ? {account: current.account, chats: new Set()} : null);
+    };
+    window.addEventListener("offline", resetVisits);
+    window.addEventListener("online", resetVisits);
+    return () => {
+      window.removeEventListener("offline", resetVisits);
+      window.removeEventListener("online", resetVisits);
+      dispose();
+    };
   }, [queryClient]);
 
   function clearSendError(sourceConversationId: string) {

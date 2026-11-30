@@ -28,6 +28,8 @@ export interface UserStreamSync {
 export interface UserStreamSubscriber {
   onEvent(event: UserStreamEvent): void;
   onRecovery?(snapshot?: UserStreamSync): void | Promise<void>;
+  /** A connected account can reuse reads confirmed since the last continuity break. */
+  onReadContinuity?(account: string | null): void;
   onConnectionStatus?(status: UserStreamConnectionStatus): void;
 }
 
@@ -73,6 +75,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   const hydratedCursorUsers = new Set<string>();
   const baselinedCursorUsers = new Set<string>();
   const storageWriteDisabledUsers = new Set<string>();
+  let continuousAccount: string | null = null;
   let socket: UserStreamSocket | null = null;
   let connectionStatus: UserStreamConnectionStatus = null;
   let sessionUnsubscribe: (() => void) | null = null;
@@ -85,6 +88,12 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   let recoveryInFlight: Promise<void> | null = null;
   let resyncInFlightGeneration: number | null = null;
   let resyncHandledGeneration: number | null = null;
+
+  function setReadContinuity(account: string | null): void {
+    if (continuousAccount === account) return;
+    continuousAccount = account;
+    for (const subscriber of subscribers) subscriber.onReadContinuity?.(account);
+  }
 
   function setConnectionStatus(status: UserStreamConnectionStatus): void {
     connectionStatus = status;
@@ -103,6 +112,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   }
 
   function invalidateConnection(): void {
+    setReadContinuity(null);
     setConnectionStatus(null);
     generation += 1;
     clearTimers();
@@ -164,6 +174,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   async function signalRecovery(currentGeneration: number, snapshot?: UserStreamSync): Promise<void> {
     if (currentGeneration !== generation) return;
     if (recoveryInFlight) return recoveryInFlight;
+    setReadContinuity(null);
     const task = (async () => {
       await Promise.all(
         [...subscribers].map(async (subscriber) => {
@@ -182,6 +193,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     } finally {
       if (recoveryInFlight === task) {
         recoveryInFlight = null;
+        if (currentGeneration === generation && socket?.readyState === SOCKET_OPEN) setReadContinuity(activeUserId);
       }
     }
   }
@@ -192,6 +204,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       || resyncHandledGeneration === currentGeneration
       || resyncInFlightGeneration === currentGeneration
     ) return;
+    setReadContinuity(null);
     resyncInFlightGeneration = currentGeneration;
     let result: UserStreamSync;
     try {
@@ -304,6 +317,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
 
   function scheduleReconnect(minimumDelay = 0, kind: "reconnecting" | "cooldown" = "reconnecting"): void {
     if (subscribers.size === 0) return;
+    setReadContinuity(null);
     clearTimers();
     const delay = Math.max(minimumDelay, Math.min(30_000, 1000 * 2 ** Math.min(reconnectAttempt, MAX_BACKOFF_EXPONENT)));
     setConnectionStatus({ kind, retryAt: Date.now() + delay });
@@ -322,6 +336,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       return;
     }
 
+    setReadContinuity(null);
     generation += 1;
     const currentGeneration = generation;
     clearTimers();
@@ -382,6 +397,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       if (currentGeneration !== generation || socket !== nextSocket) return;
       reconnectAttempt = 0;
       setConnectionStatus(null);
+      setReadContinuity(readiness.userId);
       nextSocket.send(
         JSON.stringify({ op: "resume", after_event_id: readCursor(readiness.userId) })
       );
@@ -415,6 +431,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   return {
     subscribe(subscriber) {
       subscribers.add(subscriber);
+      subscriber.onReadContinuity?.(continuousAccount);
       subscriber.onConnectionStatus?.(connectionStatus);
       if (subscribers.size === 1) {
         sessionUnsubscribe = dependencies.subscribeSession(reconcileSession);

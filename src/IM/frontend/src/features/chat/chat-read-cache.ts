@@ -1,4 +1,5 @@
 import type { QueryClient, QueryFilters } from "@tanstack/react-query";
+import type { ListMessagesResult } from "./chat-api";
 import type { Conversation } from "./chat-types";
 
 /** Retire all reads after access changes, or only reads preceding a cleanup revision. */
@@ -16,4 +17,14 @@ export function retireChatReadCache(client: QueryClient, conversationId: string,
     };
     client.removeQueries(filter);
   }
+}
+
+/** Remove server-discarded messages before a background page can be read again. */
+export function pruneDiscardedHistory(client: QueryClient, id: string, discarded: ReadonlySet<string>) {
+  if (!discarded.size) return;
+  client.setQueriesData<ListMessagesResult>({queryKey: ["chat", "messages", id]}, page => {
+    if (!page) return page;
+    const items = page.items.filter(item => item.type !== "message" || !discarded.has(item.message.id));
+    return items.length === page.items.length ? page : {...page, items};
+  });
 }

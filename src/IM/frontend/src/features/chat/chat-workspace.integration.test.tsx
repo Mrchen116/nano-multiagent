@@ -19,14 +19,16 @@ import type { UserStreamEvent, UserStreamSync } from "../../realtime/user-stream
 // 直接注入事件，通过 capturedResyncHandler 断言 onResyncRequired 已注册。
 let capturedStatusHandler: ((ev: UserStreamEvent) => void) | null = null;
 let capturedResyncHandler: ((snapshot?: UserStreamSync) => Promise<void>) | null = null;
-const streamSubscribers = new Set<{onEvent:(ev:UserStreamEvent)=>void;onRecovery?:(snapshot?:UserStreamSync)=>Promise<void>}>();
+const streamSubscribers = new Set<{onEvent:(ev:UserStreamEvent)=>void;onRecovery?:(snapshot?:UserStreamSync)=>Promise<void>;onReadContinuity?(account:string|null):void}>();
 
 vi.mock("../../realtime/user-stream", () => ({
     subscribeUserStream: (input: {
       onEvent: (ev: UserStreamEvent) => void;
+      onReadContinuity?(account:string|null):void;
       onRecovery?: (snapshot?: UserStreamSync) => Promise<void>;
     }) => {
       streamSubscribers.add(input);
+      input.onReadContinuity?.(useAuthStore.getState().user?.id ?? null);
       capturedStatusHandler = event => { for (const subscriber of streamSubscribers) subscriber.onEvent(event); };
       capturedResyncHandler = async snapshot => { await Promise.all([...streamSubscribers].map(subscriber=>subscriber.onRecovery?.(snapshot))); };
       return () => {
@@ -731,6 +733,52 @@ describe("ChatWorkspacePage — integration", () => {
     renderAtRoute("/chat/c1", queryClient);
 
     expect(await screen.findByText("Hi Planner")).toBeInTheDocument();
+  });
+
+  it.each(["continuous", "socket loss", "offline then online"])("handles previously read messages during revalidation (%s)", async connection => {
+    const detail = deferredResponse();
+    const baseFetch = fetchSpy;
+    let hold = false;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (hold && String(input).endsWith("/conversations/c1")) return (await detail.promise).clone();
+      return baseFetch(input, init);
+    });
+    renderAtRoute("/chat/c2");
+    await screen.findByText("No messages yet");
+    const planner = () => screen.getByRole("button", {name: /Planner/});
+    await userEvent.click(planner());
+    await screen.findByText("Hi Planner");
+    await userEvent.click(screen.getByRole("button", {name: /Research Squad/}));
+    await screen.findByText("No messages yet");
+    if (connection === "offline then online") act(() => {
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+    });
+    if (connection === "socket loss") act(() => {
+      for (const subscriber of streamSubscribers) subscriber.onReadContinuity?.(null);
+    });
+    hold = true;
+    await userEvent.click(planner());
+    if (connection === "continuous") expect(await screen.findByText("Hi Planner")).toBeVisible();
+    else expect(screen.queryByText("Hi Planner")).not.toBeInTheDocument();
+    await act(async () => detail.resolve(jsonResponse({detail:"access revoked"}, {status: 404})));
+    await waitFor(() => expect(screen.queryByText("Hi Planner")).not.toBeInTheDocument());
+    expect(await screen.findByText("This conversation is no longer accessible.")).toBeVisible();
+  });
+
+  it.each(["before leaving", "while away"])("removes a message discarded %s from the cached return page", async phase => {
+    const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
+    renderAtRoute("/chat/c1", client);
+    await screen.findByText("Hi Planner");
+    const discard = () => act(() => emitSharedChatEvent({
+      type: "message.discarded", conversation_id: "c1", message_id: "m1", reason: "empty_visible_reply"
+    }));
+    if (phase === "before leaving") discard();
+    await userEvent.click(screen.getByRole("button", {name: /Research Squad/}));
+    await screen.findByText("No messages yet");
+    if (phase === "while away") discard();
+    const page = client.getQueryData<import("./chat-api").ListMessagesResult>(["chat", "messages", "c1"]);
+    expect(page?.items.some(item => item.type === "message" && item.message.id === "m1")).toBe(false);
   });
 
   it("refreshes history on a quick return within the workspace query freshness window", async () => {

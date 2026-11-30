@@ -124,6 +124,26 @@ describe("user stream runtime", () => {
     expect(onConnectionStatus).toHaveBeenLastCalledWith(null);
   });
 
+  it("breaks cached-read continuity while resyncing and on socket loss", async () => {
+    const onReadContinuity = vi.fn();
+    const { runtime, sync } = setup();
+    runtime.subscribe({onEvent: vi.fn(), onReadContinuity});
+    await settle();
+    const socket = FakeSocket.instances[0]!;
+    expect(onReadContinuity).toHaveBeenLastCalledWith(null);
+    socket.open();
+    expect(onReadContinuity).toHaveBeenLastCalledWith("user-a");
+    let finish!: (snapshot: {maxEventId: number}) => void;
+    sync.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    socket.message({op: "resync_required"});
+    expect(onReadContinuity).toHaveBeenLastCalledWith(null);
+    finish({maxEventId: 10});
+    await settle();
+    expect(onReadContinuity).toHaveBeenLastCalledWith("user-a");
+    socket.disconnect();
+    expect(onReadContinuity).toHaveBeenLastCalledWith(null);
+  });
+
   it("announces a bounded wait when a slow consumer is disconnected", async () => {
     const onConnectionStatus = vi.fn();
     const { runtime } = setup();
