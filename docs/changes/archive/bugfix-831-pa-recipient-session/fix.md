@@ -12,7 +12,7 @@
 
 ## 根因
 
-[feat-616](../archive/feat-616-personal-agent/spec.md) 将现有 Global Agent 的协作能力与 PA 的外发审核结合。自 `cf1befff96` 起，PA 按联系人解析目标时独立构造 `conversation.query`，漏传当前执行绑定的 `session_id`。IM 校验 Global 主会话时就失败。已有会话 ID 会跳过联系人解析，使用现成会话的发送用例覆盖不到此问题。
+[feat-616](../feat-616-personal-agent/spec.md) 将现有 Global Agent 的协作能力与 PA 的外发审核结合。自 `cf1befff96` 起，PA 按联系人解析目标时独立构造 `conversation.query`，漏传当前执行绑定的 `session_id`。IM 校验 Global 主会话时就失败。已有会话 ID 会跳过联系人解析，使用现成会话的发送用例覆盖不到此问题。
 
 线上同版本的隔离重放中，补入主会话 ID 即可解析出两个助手之间的私聊。修复应保留主会话校验、原有外发审核、发送身份和回执语义。
 
