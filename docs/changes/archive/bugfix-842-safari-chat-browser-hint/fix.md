@@ -34,3 +34,4 @@ Platform-Parity-Exempt: macOS 和 Windows Desktop 共享 Web 异常页。原生 
 - 构建产物与隔离 IM 经 Playwright WebKit 验证。模拟浏览器拒绝 lookbehind，真实聊天 Markdown 邮箱正则触发升级提示，桌面导航仍可用，手机深链可返回聊天列表。相同消息在现代 WebKit 中正常显示，邮箱链接可用。
 - 浏览器兼容异常为模拟，复用现代 WebKit 执行实际应用。没有实体旧 Safari 验收。
 - 同步 `5ec563bde` 后，聊天工作区、路由和 i18n 共 92 项测试通过，Web 构建通过。
+- 用户查看中文版桌面截图，确认显示效果并授权合入。
