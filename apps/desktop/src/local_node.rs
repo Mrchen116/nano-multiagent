@@ -727,12 +727,23 @@ pub fn ensure_seed_bundle_installed(
     ensure_seed_bundle_installed_with_available_bytes(paths, seed_archives_dir, None)
 }
 
+/// Prepare an overwriting installer before it replaces the currently installed shell.
+pub(crate) fn prepare_installer_seed(
+    paths: &DesktopPaths,
+    seed_archives_dir: Option<&Path>,
+) -> Result<(), String> {
+    ensure_seed_bundle_installed_inner(paths, seed_archives_dir, None, cfg!(windows))
+        .map_err(annotate_seed_error)?
+        .ok_or_else(|| "Installer seed bundle missing".to_string())?;
+    Ok(())
+}
+
 pub(crate) fn ensure_seed_bundle_installed_with_available_bytes(
     paths: &DesktopPaths,
     seed_archives_dir: Option<&Path>,
     override_available_bytes: Option<u64>,
 ) -> Result<Option<PathBuf>, String> {
-    ensure_seed_bundle_installed_inner(paths, seed_archives_dir, override_available_bytes)
+    ensure_seed_bundle_installed_inner(paths, seed_archives_dir, override_available_bytes, false)
         .map_err(annotate_seed_error)
 }
 
@@ -740,6 +751,7 @@ fn ensure_seed_bundle_installed_inner(
     paths: &DesktopPaths,
     seed_archives_dir: Option<&Path>,
     override_available_bytes: Option<u64>,
+    preparing_installer: bool,
 ) -> Result<Option<PathBuf>, String> {
     let Some(seed_dir) = default_seed_archives_dir(seed_archives_dir) else {
         return Ok(None);
@@ -892,8 +904,22 @@ fn ensure_seed_bundle_installed_inner(
         }
     }
 
-    let node_bin = final_runtime_root.join(standalone_node_rel_path());
-    let layout = final_runtime_root.join("layout.mjs");
+    // Setup cannot launch through the previous installation's per-user runtime junction.
+    // Run these two files from the verified package and keep the published runtime path for links.
+    let installer_tools = if preparing_installer {
+        let tools = tempfile::Builder::new()
+            .prefix("crewden-setup-")
+            .tempdir()
+            .map_err(|e| format!("Create installer layout directory: {e}"))?;
+        extract_tar_members(&cached_rt, tools.path(), &[standalone_node_rel_path(), "layout.mjs"])?;
+        Some(tools)
+    } else {
+        None
+    };
+    let tools = installer_tools.as_ref()
+        .map_or(final_runtime_root.as_path(), |dir| dir.path());
+    let node_bin = tools.join(standalone_node_rel_path());
+    let layout = tools.join("layout.mjs");
     let app_extract = versions_dir.join(format!(".seed-app-extract-{}", std::process::id()));
     let version_stage = versions_dir.join(format!(".seed-ver-stage-{}", std::process::id()));
     let _ = fs::remove_dir_all(&app_extract);
@@ -949,6 +975,10 @@ fn ensure_seed_bundle_installed_inner(
 }
 
 pub(crate) fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<(), String> {
+    extract_tar_members(archive, dest, &[])
+}
+
+fn extract_tar_members(archive: &Path, dest: &Path, members: &[&str]) -> Result<(), String> {
     let tar_bin = if cfg!(target_os = "windows") {
         PathBuf::from(r"C:\Windows\System32\tar.exe")
     } else {
@@ -966,6 +996,7 @@ pub(crate) fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<(), String> 
         .arg(archive)
         .arg("-C")
         .arg(dest)
+        .args(members)
         .output()
         .map_err(|e| format!("Extract {} to {}: {e}", archive.display(), dest.display()))?;
     if !out.status.success() {

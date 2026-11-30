@@ -168,6 +168,18 @@ export function registerInstallRoutes(app: FastifyInstance, ctx: ImContext, dire
     if (!manifest) fail(503, 'macOS Desktop installer is not published yet');
     return reply.header('Cache-Control', 'no-store').send(manifest);
   });
+  if (opts.releaseBaseUrl) {
+    // Only the publisher can stage a candidate on disk. Verify it against this running IM before promotion.
+    app.get<{Params: {id: string}}>('/install/candidates/:id/manifest.desktop-win32-x64.json', (req, reply) => {
+      const {id} = req.params;
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) return reply.code(404).send();
+      const manifest = releaseManifest(join(directory, '.activate-' + id), 'desktop-win32-x64', opts);
+      if (!manifest || !allowsDesktopConnectOrigin(new URL(ctx.publicUrl), opts.allowPrivateHttp)) {
+        fail(409, 'IM cannot offer this candidate. Check the manifest directory, release base and private HTTP configuration.');
+      }
+      return reply.header('Cache-Control', 'no-store').send(manifest);
+    });
+  }
   app.get('/install/manifest.desktop-win32-x64.json', (_req, reply) => {
     const manifest = releaseManifest(directory, 'desktop-win32-x64', opts);
     if (!manifest) fail(503, 'Windows Desktop installer is not published yet');

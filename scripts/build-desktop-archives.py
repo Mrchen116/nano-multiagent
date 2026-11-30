@@ -56,6 +56,7 @@ ALTERNATE_CLI_PACKAGES = {
 
 PLATFORM_CONFIG = {
     "desktop-darwin-arm64": {
+        "shell_protocol": 2,
         "node_archive": f"node-v{NODE_VERSION}-darwin-arm64.tar.gz",
         "node_subdir": f"node-v{NODE_VERSION}-darwin-arm64",
         "installer_name": "Crewden-Desktop-arm64.dmg",
@@ -74,6 +75,7 @@ PLATFORM_CONFIG = {
         },
     },
     "desktop-win32-x64": {
+        "shell_protocol": 3,
         "node_archive": f"node-v{NODE_VERSION}-win-x64.zip",
         "node_subdir": f"node-v{NODE_VERSION}-win-x64",
         "installer_name": "Crewden-Desktop-Setup-x64.exe",
@@ -263,6 +265,23 @@ def normalize_release_base_url(raw_base: str) -> tuple[str, str]:
         )
     clean_path = parsed.path.rstrip("/")
     return f"{origin}{clean_path}/", kind
+
+
+def desktop_asset_base(trusted_root: str | None, tag: str, versioned: bool) -> str:
+    """Select download URLs while keeping the installed trust root stable."""
+    if versioned:
+        if trusted_root is None:
+            raise ValueError("--versioned-release-base requires --base-url")
+        if not re.fullmatch(
+            r"node-[a-f0-9]{40}|v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)",
+            tag,
+        ):
+            raise ValueError(f"Invalid release version tag: {tag}")
+        return f"{trusted_root}{tag}/"
+    return (
+        trusted_root
+        or f"https://github.com/Mrchen116/nano-multiagent/releases/download/{tag}/"
+    )
 
 
 def _version_sort_key(version: str) -> tuple[tuple[int, int | str], ...]:
@@ -557,6 +576,11 @@ def main() -> None:
         help="Trusted self-hosted release base URL prefix",
     )
     parser.add_argument(
+        "--versioned-release-base",
+        action="store_true",
+        help="Place private release URLs below a version tag under the trusted base",
+    )
+    parser.add_argument(
         "--default-im-origin",
         default=os.environ.get("CREWDEN_DEFAULT_IM_ORIGIN", ""),
         help="Optional preset default IM origin written to desktop-defaults.json",
@@ -583,6 +607,8 @@ def main() -> None:
         custom_base_url = normalized_base
         allow_private_http_base = base_kind == "private_http"
 
+    base = desktop_asset_base(custom_base_url, tag, args.versioned_release_base)
+
     preset_im_origin: str | None = None
     if args.default_im_origin.strip():
         preset_im_origin, _origin_kind = normalize_im_origin(args.default_im_origin)
@@ -591,7 +617,7 @@ def main() -> None:
         "source_commit": commit,
         "updater_protocol": 1,
         "data_epoch": 1,
-        "shell_protocol": 2,
+        "shell_protocol": cfg["shell_protocol"],
     }
     nano_release_meta: dict[str, object] = dict(metadata)
     if custom_base_url is not None:
@@ -661,12 +687,6 @@ def main() -> None:
     runtime["layout.mjs"] = ROOT / "packaging/desktop/layout.mjs"
     runtime.update(collect_files(pnpm_root, "tooling/node_modules/pnpm", foreign_parts))
 
-    base = (
-        custom_base_url
-        if custom_base_url is not None
-        else f"https://github.com/Mrchen116/nano-multiagent/releases/download/{tag}/"
-    )
-
     runtime_info = write_tar_gz(out_dir, cfg["runtime_archive"], runtime)
     app_info = write_tar_gz(out_dir, cfg["app_archive"], app)
 
@@ -697,9 +717,7 @@ def main() -> None:
     manifest: dict[str, object] = {
         "version": version,
         **metadata,
-        **(
-            {"release_base_url": custom_base_url} if custom_base_url is not None else {}
-        ),
+        **({"release_base_url": base} if custom_base_url is not None else {}),
         "package": descriptor_path.name,
         "platform": args.platform,
         "node_major": 24,

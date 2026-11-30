@@ -68,6 +68,7 @@ export interface MergedDesktopUpdaterView {
   recoverPending: boolean;
   triggerCheck: () => Promise<void>;
   triggerApply: () => Promise<void>;
+  triggerRetry: () => Promise<void>;
   triggerCancel: () => Promise<void>;
   triggerOpenInstaller: () => Promise<void>;
   triggerToggleAutoUpdate: (enabled: boolean) => Promise<void>;
@@ -289,6 +290,13 @@ export function useDesktopUpdater(): MergedDesktopUpdaterView {
     },
     triggerApply: async () => {
       await applyMutation.mutateAsync();
+    },
+    triggerRetry: async () => {
+      if (mergedSnapshot?.mode === "installer" && mergedSnapshot.error_code?.startsWith("installer_")) {
+        await applyMutation.mutateAsync();
+      } else {
+        await checkMutation.mutateAsync();
+      }
     },
     triggerCancel: async () => {
       await cancelMutation.mutateAsync();

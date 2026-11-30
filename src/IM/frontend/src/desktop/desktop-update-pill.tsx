@@ -39,6 +39,20 @@ export function localizeUpdaterError(errorCode: string | null | undefined, zh: b
       return zh
         ? "下载包完整性核验未通过，当前版本不受影响，点一下重试即可。"
         : "The update package did not pass verification. Your current version is unaffected—tap Retry.";
+    case "installer_network_interrupted":
+      return zh ? "安装包下载中断。连接恢复后，点重试继续下载。" : "Installer download interrupted. Reconnect and retry to continue.";
+    case "installer_http_error":
+      return zh ? "下载服务未能提供安装包。请重试，或请管理员检查下载地址。" : "The server could not provide the installer. Retry or ask your administrator to check the download URL.";
+    case "installer_unexpected_content":
+      return zh ? "下载地址返回了网页。请让管理员检查下载地址，然后重试。" : "The download URL returned a web page. Ask your administrator to check the URL, then retry.";
+    case "installer_size_mismatch":
+      return zh ? "安装包的大小与发布记录不符。请让管理员核对文件后重试。" : "The installer size differs from the release record. Ask your administrator to check the file before retrying.";
+    case "installer_hash_mismatch":
+      return zh ? "下载的安装包与发布文件内容不符。请重新下载，若再次失败，请让管理员核对文件。" : "The downloaded installer differs from the published file. Download it again. If it still fails, ask your administrator to check the file.";
+    case "installer_write_failed":
+      return zh ? "无法保存或读取安装包。请检查磁盘空间和文件夹权限，然后重试。" : "Crewden could not save or read the installer. Check available disk space and folder permissions, then retry.";
+    case "installer_launch_failed":
+      return zh ? "未能启动安装程序。请检查系统安装权限，或从当前 IM 的下载页重新安装。" : "The installer could not start. Check installation permissions or reinstall from this IM server’s download page.";
     case "disk_or_unpack_failed":
       return zh
         ? "准备更新文件时遇到本机存储异常，当前版本可照常使用。"
@@ -73,10 +87,11 @@ export function DesktopRailUpdatePill() {
     (snap.phase === "available" ||
       snap.phase === "downloading_installer" ||
       snap.phase === "installer_ready");
+  const hasFailedInstaller = snap.phase === "failed" && snap.mode === "installer";
   const hasRolledBack = snap.phase === "failed" && snap.error_code === "switch_rolled_back";
   const hasJustUpdated = Boolean(snap.just_updated_version) && snap.phase === "up_to_date";
 
-  const showTrigger = hasReadyHot || hasWaiting || hasInstaller || hasRolledBack || hasJustUpdated;
+  const showTrigger = hasReadyHot || hasWaiting || hasInstaller || hasRolledBack || hasFailedInstaller || hasJustUpdated;
   if (!showTrigger) return null;
 
   const targetVer = snap.target?.version ?? "";
@@ -113,7 +128,9 @@ export function DesktopRailUpdatePill() {
             void updater.triggerDismiss("reopen_capsule");
             return;
           }
-          if (hasReadyHot) {
+          if (hasFailedInstaller) {
+            void updater.triggerRetry();
+          } else if (hasReadyHot) {
             void updater.triggerApply();
           } else if (snap.phase === "installer_ready") {
             void updater.triggerOpenInstaller();
@@ -400,15 +417,15 @@ export function DesktopRailUpdatePill() {
         </section>
       )}
 
-      {!suppressCard && hasRolledBack && (
+      {!suppressCard && (hasRolledBack || hasFailedInstaller) && (
         <section
           className="desktop-update-capsule-card"
           role="alert"
-          data-testid="desktop-capsule-rolled-back"
+          data-testid={hasRolledBack ? "desktop-capsule-rolled-back" : "desktop-capsule-installer-failed"}
         >
           <div className="desktop-capsule-head">
             <span className="desktop-capsule-badge amber">
-              {text("已恢复原版本", "Restored working version")}
+              {hasRolledBack ? text("已恢复原版本", "Restored working version") : text("升级未完成", "Update incomplete")}
             </span>
           </div>
           <p className="desktop-capsule-copy" style={{ marginTop: 6 }}>
@@ -419,9 +436,10 @@ export function DesktopRailUpdatePill() {
               type="button"
               className="desktop-btn compact"
               style={{ width: "100%" }}
-              onClick={() => void updater.triggerCheck()}
+              disabled={updater.applyPending || updater.checkPending}
+              onClick={() => void updater.triggerRetry()}
             >
-              {text("重新检查", "Retry check")}
+              {hasRolledBack ? text("重新检查", "Retry check") : text("重试", "Retry")}
             </button>
           </div>
         </section>
@@ -581,12 +599,13 @@ export function DesktopNarrowUpdateBanner() {
       <div className="desktop-narrow-update-bar" role="alert" data-testid="desktop-narrow-failed">
         <div className="desktop-narrow-copy">
           <strong style={{ color: "#95601a" }}>{text("更新暂未完成", "Update paused")}</strong>
-          <span>{text(`当前 v${snap.current_version} 可照常使用`, `v${snap.current_version} works normally`)}</span>
+          <span>{localizeUpdaterError(snap.error_code, zh)}</span>
         </div>
         <button
           type="button"
           className="desktop-btn compact"
-          onClick={() => void updater.triggerCheck()}
+          disabled={updater.checkPending || updater.applyPending}
+          onClick={() => void updater.triggerRetry()}
         >
           {text("重试", "Retry")}
         </button>
@@ -615,7 +634,7 @@ export function DesktopCompactUpdateBox({
   const snap = updater.snapshot;
   const isWin = snap.platform === "win32-x64";
   const targetVer = snap.target?.version ?? "";
-  const isHighlight = snap.phase === "ready_to_switch" || snap.mode === "installer";
+  const isHighlight = snap.phase === "ready_to_switch" || (snap.mode === "installer" && snap.phase !== "failed");
 
   let statusLabel = text(
     `当前 v${snap.current_version}${updater.manualCheckFeedback ? " · 已是最新版本 ✓" : ""}`,
@@ -712,7 +731,7 @@ export function DesktopCompactUpdateBox({
       ) : (
         <span style={{ fontSize: 11.5, color: "var(--im-accent)" }}>…</span>
       );
-  } else if (snap.mode === "installer") {
+  } else if (snap.mode === "installer" && snap.phase !== "failed") {
     if (snap.phase === "downloading_installer") {
       statusLabel = text(`正在下载客户端 v${targetVer}…`, `Downloading v${targetVer}…`);
       subLabel = snap.progress
@@ -762,7 +781,8 @@ export function DesktopCompactUpdateBox({
         type="button"
         className="desktop-um-mini-btn"
         data-testid={`${testId}-retry`}
-        onClick={() => void updater.triggerCheck()}
+        disabled={updater.checkPending || updater.applyPending}
+        onClick={() => void updater.triggerRetry()}
       >
         {text("重试", "Retry")}
       </button>

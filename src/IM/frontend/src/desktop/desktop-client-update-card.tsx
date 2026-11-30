@@ -174,7 +174,7 @@ export function DesktopClientUpdateCard() {
       ) : (
         <span className="desktop-chip">{text("换新中…", "Switching…")}</span>
       );
-  } else if (snap.mode === "installer") {
+  } else if (snap.mode === "installer" && snap.phase !== "failed") {
     badgeClass = "butter";
     badgeText =
       snap.phase === "installer_ready"
@@ -239,9 +239,9 @@ export function DesktopClientUpdateCard() {
       <button
         type="button"
         className="desktop-btn primary"
-        disabled={updater.checkPending}
+        disabled={updater.checkPending || updater.applyPending}
         data-testid="desktop-client-retry-btn"
-        onClick={() => void updater.triggerCheck()}
+        onClick={() => void updater.triggerRetry()}
       >
         {text("重试更新", "Retry update")}
       </button>
