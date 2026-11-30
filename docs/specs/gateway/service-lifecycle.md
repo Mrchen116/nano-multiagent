@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Service Lifecycle Specification
 
-> 对齐: bugfix-819
+> 对齐: bugfix-836
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -317,6 +317,12 @@ Gateway 始终**主动**向 IM 服务发起 WebSocket 持久连接(因其在 NAT
 #### Scenario: 执行运行时退出后恢复
 - **WHEN** 执行运行时退出而节点产品仍可运行
 - **THEN** 保留已接收业务输入、发送回执和真实中断状态；受管恢复后新会话按正确数字人配置恢复，不能把未知结果伪装成成功或盲目重放副作用。
+
+#### Scenario: 个人助手启动依赖恢复
+- **GIVEN** 已启用的个人助手在恢复时因共享运行时不可用而无法读取模型配置，连续重试已经耗尽
+- **WHEN** 共享运行时重新就绪
+- **THEN** 仍然启用的目标助手能自行恢复并继续处理原会话已接收的消息，已有输入、执行及回执沿用原身份。无需重启节点或重发消息，也不会为此重启无关助手。
+- **AND** 已停用或删除的助手维持原意图；同一不可用状态不会持续重置子进程崩溃预算。
 
 #### Scenario: 执行进程存活但文件系统不再前进
 - **WHEN** 执行运行时仍响应进程通信，但异步本地文件系统探测持续不完成
