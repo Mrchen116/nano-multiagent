@@ -1,3 +1,5 @@
+mod installer_download;
+
 use crate::config::{
     append_host_log, classify_im_origin, current_desktop_platform_id, random_hex_token,
     write_private_json, DesktopDefaultsFile, DesktopPaths, DesktopUiActiveFile,
@@ -448,7 +450,7 @@ pub fn validate_https_redirect_hop(next_url: &Url, hop_count: usize) -> Result<(
     Ok(())
 }
 
-pub fn build_download_http_client(effective_url: &str) -> Result<reqwest::Client, String> {
+fn download_http_builder(effective_url: &str) -> Result<reqwest::ClientBuilder, String> {
     let parsed = Url::parse(effective_url).map_err(|_| "Invalid download URL".to_string())?;
     let policy = if parsed.scheme() == "https" {
         reqwest::redirect::Policy::custom(|attempt| {
@@ -461,10 +463,14 @@ pub fn build_download_http_client(effective_url: &str) -> Result<reqwest::Client
         // Cleartext trusted LAN / loopback sources strictly forbid redirects.
         reqwest::redirect::Policy::none()
     };
-    reqwest::Client::builder()
+    Ok(reqwest::Client::builder()
         .redirect(policy)
         .connect_timeout(Duration::from_secs(20))
-        .timeout(Duration::from_secs(600))
+        .timeout(Duration::from_secs(600)))
+}
+
+pub fn build_download_http_client(effective_url: &str) -> Result<reqwest::Client, String> {
+    download_http_builder(effective_url)?
         .build()
         .map_err(|e| e.to_string())
 }
@@ -487,8 +493,8 @@ fn notify_ui_updater_changed(state: &HostSharedState, im_origin: &str) {
 /// Cancel any in-flight check/download task for `im_origin` (used on cancel, auto_update=false, or server switch).
 pub fn cancel_origin_tasks(state: &HostSharedState, im_origin: &str) {
     let tx = {
-        let mut map = state.updater.by_origin.lock().unwrap();
-        map.get_mut(im_origin).and_then(|rt| rt.cancel_tx.take())
+        let map = state.updater.by_origin.lock().unwrap();
+        map.get(im_origin).and_then(|rt| rt.cancel_tx.clone())
     };
     if let Some(tx) = tx {
         let _ = tx.send(true);
@@ -985,6 +991,16 @@ pub fn prune_stale_update_cache(paths: &DesktopPaths, extra_keep_shas: &[String]
             }
             if let Some(s) = val["runtime_sha256"].as_str() {
                 keep_shas.insert(s.to_string());
+            }
+        }
+    }
+
+    if let Ok(offers) = fs::read_dir(paths.desktop_home.join("update-offers")) {
+        for entry in offers.flatten() {
+            if let Some(offer) = fs::read(entry.path()).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()) {
+                if let Some(sha) = offer["installer"]["sha256"].as_str().filter(|s| is_hex_len(s, 64)) {
+                    keep_shas.insert(sha.to_owned());
+                }
             }
         }
     }
@@ -1830,9 +1846,6 @@ async fn apply_desktop_update_internal(
     };
 
     if mode == UpdaterMode::Installer {
-        if current_phase == "downloading_installer" || current_phase == "installer_ready" {
-            return Ok(build_updater_snapshot(&state));
-        }
         let dest = state
             .paths
             .desktop_home
@@ -1841,84 +1854,74 @@ async fn apply_desktop_update_internal(
         let (tx, rx) = watch::channel(false);
         {
             let mut map = state.updater.by_origin.lock().unwrap();
-            let rt = map.entry(im_origin.clone()).or_default();
-            rt.phase = "downloading_installer".to_string();
+            let Some(rt) = map.get_mut(&im_origin) else {
+                drop(map);
+                return Ok(build_updater_snapshot(&state));
+            };
+            let retry_installer = rt.phase == "failed"
+                && rt.error_code.as_deref().is_some_and(|code| code.starts_with("installer_"));
+            if (rt.phase != "available" && !retry_installer)
+                || rt.target.as_ref() != Some(&target) || rt.mode != Some(UpdaterMode::Installer)
+            {
+                drop(map);
+                return Ok(build_updater_snapshot(&state));
+            }
+            rt.phase = "downloading_installer".into();
             rt.error_code = None;
             rt.progress = Some(UpdaterProgress {
                 downloaded_bytes: 0,
                 total_bytes: Some(target.installer.size),
-                stage: "downloading".to_string(),
+                stage: "downloading".into(),
             });
-            rt.cancel_tx = Some(tx);
+            rt.cancel_tx = Some(tx.clone());
         }
         notify_ui_updater_changed(&state, &im_origin);
 
         let state_bg = state.clone();
-        let origin_bg = im_origin.clone();
-        let target_bg = target.clone();
         tokio::spawn(async move {
-            let state_p = state_bg.clone();
-            let origin_p = origin_bg.clone();
-            let res = download_verified_file(
-                &target_bg.installer.download_url,
-                &dest,
-                &target_bg.installer.sha256,
-                Some(target_bg.installer.size),
-                rx,
-                &state_bg,
-                &origin_bg,
-                context_epoch,
-                move |dl, tot| {
-                    if let Some(rt) = state_p.updater.by_origin.lock().unwrap().get_mut(&origin_p) {
-                        rt.progress = Some(UpdaterProgress {
-                            downloaded_bytes: dl,
-                            total_bytes: tot,
-                            stage: "downloading".to_string(),
-                        });
+            // Shares the writer lock with cache staging. A cancelled task cannot publish over its successor.
+            let _guard = state_bg.updater.task_lock.lock().await;
+            let result = installer_download::download(
+                &target.installer, &dest, rx, &state_bg, &im_origin, context_epoch, |downloaded| {
+                    let mut map = state_bg.updater.by_origin.lock().unwrap();
+                    if let Some(rt) = map.get_mut(&im_origin) {
+                        if rt.cancel_tx.as_ref().is_some_and(|active| active.same_channel(&tx)) {
+                            rt.progress = Some(UpdaterProgress {
+                                downloaded_bytes: downloaded,
+                                total_bytes: Some(target.installer.size),
+                                stage: "downloading".into(),
+                            });
+                        }
                     }
                 },
-            )
-            .await;
-
-            match res {
-                Ok(_) => {
-                    {
-                        let mut map = state_bg.updater.by_origin.lock().unwrap();
-                        if let Some(rt) = map.get_mut(&origin_bg) {
-                            rt.phase = "installer_ready".to_string();
-                            rt.installer_path = Some(dest);
-                            rt.progress = None;
-                            rt.cancel_tx = None;
-                        }
-                    }
-                    prune_stale_update_cache(&state_bg.paths, &[target_bg.installer.sha256]);
-                    notify_ui_updater_changed(&state_bg, &origin_bg);
+            ).await;
+            let ready = {
+                let mut map = state_bg.updater.by_origin.lock().unwrap();
+                let Some(rt) = map.get_mut(&im_origin) else { return; };
+                if !rt.cancel_tx.as_ref().is_some_and(|active| active.same_channel(&tx)) {
+                    return;
                 }
-                Err((_, "cancelled")) => {
-                    {
-                        let mut map = state_bg.updater.by_origin.lock().unwrap();
-                        if let Some(rt) = map.get_mut(&origin_bg) {
-                            rt.phase = "available".to_string();
-                            rt.progress = None;
-                            rt.cancel_tx = None;
-                        }
+                let ready = result.is_ok() && !*tx.borrow();
+                rt.progress = None;
+                rt.cancel_tx = None;
+                match result {
+                    Ok(()) if ready => {
+                        rt.phase = "installer_ready".into();
+                        rt.installer_path = Some(dest);
                     }
-                    notify_ui_updater_changed(&state_bg, &origin_bg);
-                }
-                Err((detail, code)) => {
-                    append_host_log(Some(&state_bg.paths), "WARN", &format!("Installer download failed: {}", detail));
-                    {
-                        let mut map = state_bg.updater.by_origin.lock().unwrap();
-                        if let Some(rt) = map.get_mut(&origin_bg) {
-                            rt.phase = "failed".to_string();
-                            rt.error_code = Some(code.to_string());
-                            rt.progress = None;
-                            rt.cancel_tx = None;
-                        }
+                    Ok(()) | Err((_, "cancelled")) => rt.phase = "available".into(),
+                    Err((detail, code)) => {
+                        append_host_log(Some(&state_bg.paths), "WARN", &format!("Installer download failed: {detail}"));
+                        rt.phase = "failed".into();
+                        rt.error_code = Some(code.into());
                     }
-                    notify_ui_updater_changed(&state_bg, &origin_bg);
                 }
+                ready
+            };
+            if ready {
+                prune_stale_update_cache(&state_bg.paths, &[target.installer.sha256]);
             }
+            notify_ui_updater_changed(&state_bg, &im_origin);
         });
         return Ok(build_updater_snapshot(&state));
     }
@@ -2338,7 +2341,22 @@ pub fn open_downloaded_installer(state: &HostSharedState) -> Result<DesktopUpdat
         });
         (path, target.installer.sha256.clone())
     };
-    launch_verified_installer(&state.paths, &installer_path, &expected_sha)?;
+    if let Err(detail) = launch_verified_installer(&state.paths, &installer_path, &expected_sha) {
+        append_host_log(Some(&state.paths), "WARN", &format!("Installer launch failed: {detail}"));
+        let mut map = state.updater.by_origin.lock().unwrap();
+        if let Some(rt) = map.get_mut(&im_origin) {
+            if rt.mode == Some(UpdaterMode::Installer) && rt.phase == "installer_ready"
+                && rt.target.as_ref().is_some_and(|target| target.installer.sha256 == expected_sha)
+            {
+                rt.phase = "failed".into();
+                rt.error_code = Some("installer_launch_failed".into());
+                rt.installer_path = None;
+            }
+        }
+        drop(map);
+        notify_ui_updater_changed(state, &im_origin);
+        return Err(detail);
+    }
     Ok(build_updater_snapshot(state))
 }
 
@@ -2756,6 +2774,19 @@ mod tests {
         let actions_raw = fs::read_to_string(paths.open_actions_log_path()).unwrap();
         assert!(actions_raw.contains("launch_installer"));
         assert!(actions_raw.contains(&fake_installer_sha));
+
+        // The file may disappear between verification and the user's install click.
+        fs::remove_file(paths.desktop_home.join("cache/installers").join(format!("{fake_installer_sha}-{inst_name}"))).unwrap();
+        assert!(open_downloaded_installer(&server.state).is_err());
+        let failure = build_updater_snapshot(&server.state);
+        assert_eq!(failure.phase, "failed");
+        assert_eq!(failure.error_code.as_deref(), Some("installer_launch_failed"));
+        apply_desktop_update(server.state.clone(), None).await.unwrap();
+        for _ in 0..40 {
+            if build_updater_snapshot(&server.state).phase == "installer_ready" { break; }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(build_updater_snapshot(&server.state).phase, "installer_ready");
 
         // Verify startup promotion rollback restores previous bundle and blocks re-promotion of broken sha
         write_ui_active_file(&paths, &DesktopUiActiveFile::default()).unwrap();
