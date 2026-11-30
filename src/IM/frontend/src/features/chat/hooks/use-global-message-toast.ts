@@ -471,7 +471,7 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
           return;
         }
 
-        // Fallback branch for synthetic test events without server `notification_hint`
+        // Compatibility for older streams without server `notification_hint`.
         const conversations = queryClient.getQueryData<Conversation[]>(["chat", "conversations"]);
         const cachedConversation = conversations?.find((conversation) => conversation.id === conversationId);
         const mentionsSelf = mentionsUserInContent(payload, selfUserIdRef.current);
@@ -515,7 +515,7 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
             ?.find((item) => item.id === conversationId);
           if (
             viewingConversation ||
-            isDesktopClient() ||
+            (event.eventType !== "permission.request" && isDesktopClient()) ||
             resolvedSelfAuthored ||
             (Boolean(latestConv?.is_muted) && !mentionsSelf) ||
             state.notifiedMessageKeys.has(candidate.messageKey)

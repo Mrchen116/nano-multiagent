@@ -106,6 +106,11 @@ it.each<DesktopPlatformId | null>(["darwin-arm64", "win32-x64", null])(
     }));
     expect(screen.getByText("Approval needed")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "View message" })).toHaveAttribute("href", "/chat/room");
+
+    act(() => onEvent({ eventType: "permission.request", eventId: 6,
+      payload: { conversation_id: "room", permission_request: { request_id: "p2", status: "pending", question: "Legacy approval needed" } }
+    }));
+    expect(screen.getByText("Legacy approval needed")).toBeInTheDocument();
     client.clear();
   }
 );
