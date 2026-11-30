@@ -22,6 +22,7 @@ type Verdict = import('@nano/product-contracts/runtime-rpc').RuntimeOutput<'pa.r
 interface Options {
   nodeId: string; ownerId: string; agents: AgentConfiguration[]; store: NodeStore; inbox: InboxStore; runtime: RuntimePort;
   relay: {request(type: string, payload: Data): Promise<ProtocolFrame>}; onError(error: unknown): void;
+  queryConversation(binding: SessionBinding, args: Data): Promise<ProtocolFrame>;
   uploadScreenshot?: ScreenshotUploader;
   stageExternalImage?: ScreenshotUploader;
   uploadAttachment?: AttachmentUploader;
@@ -403,13 +404,13 @@ export class PersonalAssistant {
   }
 
   /** Read the receipt from the authority that committed this screenshot message. */
-  async screenshotReceipt(config: AgentConfiguration, target: string, operationId: string): Promise<Data> {
+  async screenshotReceipt(config: AgentConfiguration, binding: SessionBinding, target: string, operationId: string): Promise<Data> {
     const base = this.options.store.toolReferences.splitResolvedTarget(config.agentId, target).base.replace(/^conversation:/, '');
     const canonical = this.options.store.canonicalConversation(config.agentId, base);
     if (canonical.startsWith('external:')) {
       return (await this.options.relay.request('agent.message.status', { node_id: this.options.nodeId, agent_id: config.agentId, operation_id: operationId })).payload;
     }
-    const conversation = await this.resolve(config, base);
+    const conversation = await this.resolve(config, binding, base);
     if (conversation === config.personal!.conversationId)
       return (await this.options.relay.request('agent.message.status', {node_id:this.options.nodeId,agent_id:config.agentId,operation_id:operationId})).payload;
     return this.request(config, 'pa.action.status', {request_key:operationId,conversation_id:conversation});
@@ -460,7 +461,7 @@ export class PersonalAssistant {
     const publicationBody = sortedJsonAscii({text, attachments:call.args.attachments ?? [], interactive:interactive ?? null, representation, ...(paths ? {local_images:paths} : {}), ...(filePaths ? {local_files:filePaths} : {}), ...(replyTo ? {reply_to_message_id:replyTo} : {}), ...(inThread ? {in_thread_of:inThread} : {}), ...(taskCards?.length ? {task_cards:taskCards} : {})});
     let conversation: string;
     try {
-      conversation = deliveryTarget.startsWith('external:') ? targetBase.replace(/^conversation:/, '') : await this.resolve(config, targetBase);
+      conversation = deliveryTarget.startsWith('external:') ? targetBase.replace(/^conversation:/, '') : await this.resolve(config, binding, targetBase);
     } catch (error) {
       if (this.isScopeRestricted(error)) {
         const restricted = this.scopeRestrictedResult(target);
@@ -509,7 +510,7 @@ export class PersonalAssistant {
       return result;
     }
     if (hasLocalMedia && previous && ['sending','unknown'].includes(previous.state)) {
-      const receipt = await this.screenshotReceipt(config, target, operationId).catch(() => undefined);
+      const receipt = await this.screenshotReceipt(config, binding, target, operationId).catch(() => undefined);
       if (receipt?.found !== true) return unknownScreenshotReceipt(target, operationId);
       const result = {status:'sent', target, message_id:receipt.message_id, conversation_id:receipt.conversation_id};
       inbox.settlePublication(operationId, 'confirmed', result);
@@ -574,7 +575,7 @@ export class PersonalAssistant {
         }
         if (inbox.publication(operationId)?.state !== 'confirmed') inbox.settlePublication(operationId, 'unknown');
         if (error instanceof RelayDeliveryError && error.delivery === 'unknown') {
-          const receipt = await this.screenshotReceipt(config, target, operationId).catch(() => undefined);
+          const receipt = await this.screenshotReceipt(config, binding, target, operationId).catch(() => undefined);
           if (receipt?.found === true && typeof receipt.message_id === 'string') {
             const recovered = {status:'sent',target,message_id:receipt.message_id,...(typeof receipt.conversation_id==='string'?{conversation_id:receipt.conversation_id}:{})};
             inbox.settlePublication(operationId,'confirmed',recovered);
@@ -725,12 +726,11 @@ export class PersonalAssistant {
       throw error;
     }
   }
-  private async resolve(config:AgentConfiguration,target:string):Promise<string> {
+  private async resolve(config: AgentConfiguration, binding: SessionBinding, target: string): Promise<string> {
     if ([config.personal!.ownerId,`user:${config.personal!.ownerId}`,config.personal!.conversationId].includes(target)) return config.personal!.conversationId;
     const id=target.replace(/^conversation:/,'');
     if(id.startsWith('c_'))return id;
-    const result=await this.options.relay.request('conversation.query',{node_id:this.options.nodeId,agent_id:config.agentId,
-      request_id:randomUUID(),action:'resolve_target',target});
+    const result = await this.options.queryConversation(binding, {action: 'resolve_target', target});
     if(!result.payload.ok) {
       const err = result.payload.error as { code?: string; message?: string } | string | undefined;
       if ((typeof err === 'object' && err?.code === 'collaboration_scope_restricted') || err === 'collaboration_scope_restricted') {

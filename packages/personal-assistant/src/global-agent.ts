@@ -92,6 +92,7 @@ export class GlobalAgent {
     this.controls = new SessionControls(options);
     this.personal = new PersonalAssistant({
       ...options,
+      queryConversation: (binding, args) => this.requestConversation(binding, args),
       flushConversation: (config, binding, conversationId) => this.flushPendingReviews(config, binding, conversationId),
     });
     this.unsubscribe = options.runtime.onNotification((method, params) => {
@@ -1182,10 +1183,13 @@ export class GlobalAgent {
     }
     return context;
   }
-  private async query(binding: SessionBinding, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private async requestConversation(binding: SessionBinding, args: Record<string, unknown>): Promise<ProtocolFrame> {
     if (this.options.agents.find(agent => agent.agentId === binding.agentId)?.mode === 'global') await this.ensureAuthority(binding);
-    const response = await this.options.relay.request('conversation.query', { ...args, node_id: this.options.nodeId,
+    return this.options.relay.request('conversation.query', { ...args, node_id: this.options.nodeId,
       agent_id: binding.agentId, session_id: binding.sessionId, request_id: randomUUID() });
+  }
+  private async query(binding: SessionBinding, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const response = await this.requestConversation(binding, args);
     if (!response.payload.ok) throw new Error(String(response.payload.error));
     return response.payload.result as Record<string, unknown>;
   }
@@ -1390,7 +1394,7 @@ export class GlobalAgent {
     if (!Array.isArray(body?.local_images) && !Array.isArray(body?.local_files)) throw new Error('No local attachment operation for this Agent and target');
     if (original.result) return JSON.parse(original.result);
     if (!['sending','unknown'].includes(original.state)) return {status:'not_sent', target};
-    const result = config?.personal ? await this.personal.screenshotReceipt(config, target, id)
+    const result = config?.personal ? await this.personal.screenshotReceipt(config, binding, target, id)
       : (await this.options.relay.request('agent.message.status',{node_id:this.options.nodeId,agent_id:binding.agentId,operation_id:id})).payload;
     if (result.found === true) {
       const callId=id.slice(binding.sessionId.length+1);
