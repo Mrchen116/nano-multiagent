@@ -188,6 +188,7 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
       // On Windows the installed native runtime can be busy loading the first real session before it can read stdio.
       health: process.platform==='win32' && release.kind==='managed' ? {dispatchTimeoutMs:inspectionTimeouts(true).managedWorkerMs} : undefined,
       onLog: text => process.stderr.write(text),
+      onLaunchAttempt: () => runtime.beginLaunchAttempt(partition),
       initialize: async rpc => {
         await writeFile(join(partitionHome, 'runtime.pid'), String(supervisor.process!.pid));
         await Promise.all(partition.agents.filter(agent=>agentLifecycle.allowed(agent.agentId))

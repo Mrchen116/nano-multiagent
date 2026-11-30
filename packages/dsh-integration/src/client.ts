@@ -173,6 +173,7 @@ interface SupervisorOptions {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   onLog?: (text: string) => void;
+  onLaunchAttempt?: () => void;
   initialize: (rpc: RpcPeer) => Promise<void>;
   onReady: () => Promise<void>;
   onUnavailable?: () => Promise<void>;
@@ -252,6 +253,7 @@ export class RuntimeSupervisor {
 
   private async launch(): Promise<void> {
     if (this.stopping) throw new Error('Agent is disabled');
+    this.options.onLaunchAttempt?.();
     const client = new RuntimeClient(this.options);
     this.client = client;
     this.retiring = undefined;

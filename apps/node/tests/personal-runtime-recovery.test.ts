@@ -17,13 +17,14 @@ function latch() {
   return {open, promise};
 }
 
-it('wakes the PA if ordinary readiness overlaps its last failing recovery attempt', async () => {
+it.each(['model snapshot', 'unrelated initialisation error'] as const)('handles ordinary readiness during the last PA failure (%s)', async failure => {
   const root = await mkdtemp(join(tmpdir(), 'personal-dependency-'));
   const hosts = new Map<string, RuntimeSupervisor>();
   const ordinaryRestarting = latch(), allowOrdinary = latch(), ordinaryReady = latch();
   const lastFailure = latch(), releaseFailure = latch(), personalReady = latch();
   const errors: string[] = [];
-  let ordinaryStarts = 0, rejectedSnapshots = 0, personalStarts = 0;
+  let ordinaryStarts = 0, rejectedSnapshots = 0, personalStarts = 0, recoveryAttempts = 0;
+  const wakeSettled = latch();
   let partitions: RuntimePartitions;
   const onError = (error: unknown) => {errors.push(String(error));};
   partitions = new RuntimePartitions({
@@ -33,12 +34,20 @@ it('wakes the PA if ordinary readiness overlaps its last failing recovery attemp
       const ordinary = partition.key === 'ordinary';
       const supervisor = new RuntimeSupervisor({
         home, cwd: home, onError,
+        onLaunchAttempt: () => partitions.beginLaunchAttempt(partition),
         initialize: async rpc => {
           if (ordinary && ++ordinaryStarts === 2) {
             ordinaryRestarting.open();
             await allowOrdinary.promise;
           }
           if (!ordinary) {
+            if (partition.key === 'personal:target:1' && personalStarts > 0) {
+              recoveryAttempts++;
+              if (failure === 'unrelated initialisation error' && recoveryAttempts > 1) {
+                if (recoveryAttempts === 3) {lastFailure.open(); await releaseFailure.promise;}
+                throw new Error('cannot write runtime pid');
+              }
+            }
             let snapshot: unknown;
             try { snapshot = await partitions.personalModelSnapshot(partition); }
             catch (error) {
@@ -55,7 +64,7 @@ it('wakes the PA if ordinary readiness overlaps its last failing recovery attemp
         onReady: async () => {
           if (ordinary && ordinaryStarts > 1) {
             const instance = supervisor.processInstanceId;
-            void partitions.resumeModelDependents(() => supervisor.available && supervisor.processInstanceId === instance);
+            void partitions.resumeModelDependents(() => supervisor.available && supervisor.processInstanceId === instance).finally(wakeSettled.open);
             ordinaryReady.open();
           }
           if (partition.key === 'personal:target:1' && ++personalStarts === 2) personalReady.open();
@@ -84,8 +93,16 @@ it('wakes the PA if ordinary readiness overlaps its last failing recovery attemp
     await ordinaryReady.promise;
     expect(target.available).toBe(false);
     releaseFailure.open();
-    await personalReady.promise;
-    expect(rejectedSnapshots).toBe(3);
+    await wakeSettled.promise;
+    if (failure === 'model snapshot') {
+      await personalReady.promise;
+      expect(rejectedSnapshots).toBe(3);
+      expect(target.available).toBe(true);
+    } else {
+      await expect.poll(() => errors.some(line => line.includes('restart limit reached'))).toBe(true);
+      expect(recoveryAttempts).toBe(3);
+      expect(target.available).toBe(false);
+    }
     expect(errors.some(line => line.includes('restart limit reached'))).toBe(true);
     expect(target.processInstanceId).not.toBe(originalTarget);
     expect(sibling.processInstanceId).toBe(originalSibling);

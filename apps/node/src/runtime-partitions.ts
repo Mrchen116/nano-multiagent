@@ -152,6 +152,15 @@ export class RuntimePartitions {
     this.handlers.set(method, handler);
     for (const partition of this.partitions.values()) this.attachHandler(partition, method, handler);
   }
+  /** Clear the previous attempt's snapshot dependency before any new launch can fail.
+   *
+   * Args:
+   *   partition: The runtime starting a fresh process.
+   */
+  beginLaunchAttempt(partition: RuntimePartition): void {
+    this.awaitingModelSnapshot.delete(partition);
+  }
+
   /** Read the shared model setup for a starting personal runtime.
    *
    * Args:
