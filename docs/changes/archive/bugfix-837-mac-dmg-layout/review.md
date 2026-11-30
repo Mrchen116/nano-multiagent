@@ -30,4 +30,4 @@ hdiutil 验证了映像校验和，受改 Python 文件的 Ruff 检查与格式�
 
 用户选定同一 DMG 共用无文字拖拽图示。`f2ec52c57` 更新背景、窗口高度、图标位置和 unit 文档。通过 Finder 打开最终映像，左侧为 Crewden，中央箭头朝向右侧 Applications。两个名称完整可见，窗口只包含这两个可操作项目。独立审查者复核 `c0d33aad5..f2ec52c57` 与 Finder 实拍，视觉和 delta 均通过。
 
-最终本地包在 Crewden-bugfix-837/graphical 下，SHA-256 为 `4b8e8e3bb851abd50d15af9f5f904d48596c512eb86b4f87605ac2835c165b5f`。hdiutil 校验通过，链接目标为 /Applications。隔离拷贝与原发行 app 递归比较一致，签名校验通过。验证卷与临时目录已回收。待用户查看最终实拍后归档。
+最终本地包在 Crewden-bugfix-837/graphical 下，SHA-256 为 `4b8e8e3bb851abd50d15af9f5f904d48596c512eb86b4f87605ac2835c165b5f`。hdiutil 校验通过，链接目标为 /Applications。隔离拷贝与原发行 app 递归比较一致，签名校验通过。验证卷与临时目录已回收。用户查看最终实拍后回复「可以，merge」。已将最终 delta 归并到 Desktop 规格并归档本 unit。
