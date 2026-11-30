@@ -291,6 +291,11 @@ it('enforces <= 8-char atomic IDs across all 6 IM tool output shapes and round-t
     const shortReplyMsg = searchRes.messages[0].message_id;
     const shortQuoteMsg = readThread.messages[0].reply_to.message_id;
 
+    const ownerInstruction = inboxRead.messages[0].id;
+    const create = {action: 'create', source_message_id: ownerInstruction, request_key: ownerInstruction};
+    expect(refs.arguments(agent, 'agent_creation', create)).toEqual({...create, source_message_id: LONG_REPLY_MSG});
+    expect(refs.arguments('another-pa', 'agent_creation', create)).toEqual(create);
+
     expect(refs.arguments(agent, 'read_messages', {
       target: shortInternalThread,
       around_message_id: shortReplyMsg,
