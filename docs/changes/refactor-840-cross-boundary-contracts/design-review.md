@@ -41,3 +41,33 @@
 - R1-W1 accepted。已核实同一登录路由的浏览器、Swift 和宿主响应不同。设计补入模式判别、必有/禁有字段、响应头与各实际解码器。
 - R1-W2 accepted。普通 CI 的生产源码发现本身也是被测对象。故障注入改为在隔离源码副本走真实构建和默认 CI，先证明新操作被发现，再注入与旧操作相同的故障。
 - R1-W3 accepted。M3 改为依赖 M2，串行修改宿主 router 和生成器，最终在 M4 完成整树互通验证。
+
+## Round 2
+
+- reviewer 为独立 Gate 2 reviewer（design_review），受审版本为 `63c4f3dee`，首文档为 `6549732f1`。
+- review_mode 为 full。mode_reason 为修订改变了 M2/M3 的依赖和共享文件交付顺序，并扩展了全树覆盖分母的身份键，需要同时复核架构、验证及各阶段的退出条件。
+- started_at 为 2026-11-30T23:21:29+09:00，completed_at 为 2026-11-30T23:22:24+09:00，duration 为 55 秒。
+- Verdict 为 **Approved**，共 **0 CRITICAL / 0 WARNING**。
+
+### Coverage 与证据
+
+同版本全树分母涵盖存量、新增、动态路由、跨进程/语言与嵌入式载荷。声明与生产入口双向核对，差异注入和授权旅程分别验证接线与业务结果。现状分析以产品装配位置为起点，实际分母与缺口在 M1 形成。类型与生成检查、独立报文断言及真实监听器分别承担其能验证的错误。原有 Fastify 注册、RPC 与公开包导出继续由现有 owner 维护；模式判别留在操作声明和领域编解码器中。R1 核对的生产源文件、首文档与本轮提交间无变更。[目标与验收](motivation.md) · [架构与验证方法](design.md#L23) · [运行时边界](../../../SPEC.md)
+
+产品用户可观察结果仍依现行认证、公司资格和节点中继契约，长期开发门槛落入 testing.md。复核五端矩阵、隔离产品旅程、平台真实管道/解码、外部协议样本与按批回退后，验收方法与影响一致。M1 可以报告缺口；M4 要求同一源码重新构建、全量零缺口并用新老反例验明门槛。历史版本矩阵、分支保护和生产变更均在原定范围之外。[平台与验证安排](design.md#L51) · [里程碑及退出条件](design.md#L78) · [IM 身份与资格](../../specs/im/auth-tenancy.md) · [节点中继](../../specs/gateway/relay-protocol.md)
+
+### 历史问题闭环
+
+| Issue | Author Resolution 与本轮核实 | 状态 |
+|---|---|---|
+| R1-C1 | 作者将嵌入载荷的实际写入和读取纳入发现。IM 的真实 HTML 写入两个 script ID，Web 读取对应元素；Rust 注入全局对象，WebView 读取同一对象。设计要求以实际生成结果运行产品读取器，关闭备用 API，验证预期非空值，并把 IM 与 Desktop 分别交予 M2、M3。[设计](design.md#L35) · [IM 写入](../../../apps/im-server/src/server.ts#L362) · [页面读取](../../../src/IM/frontend/src/features/auth/page-bootstrap.ts#L8) · [下载读取](../../../src/IM/frontend/src/features/home/public-download-section.tsx#L33) · [宿主注入](../../../apps/desktop/src/host_server.rs#L2499) · [WebView 读取](../../../src/IM/frontend/src/desktop/desktop-context.ts#L139) | closed |
+| R1-W1 | 作者将传输模式加入对账键，并要求每种独立生产编解码实现完成真实往返。复核 IM Cookie 与 JSON 分支、Swift 的 TokenPair 解码，以及 Rust 对上游令牌对的读取和面向 WebView 的裁剪；新设计能分别断言必有、禁有字段与响应头。[设计](design.md#L29) · [IM](../../../apps/im-server/src/identity-routes.ts#L40) · [Web](../../../src/IM/frontend/src/features/auth/auth-api.ts#L60) · [Swift](../../../src/IM/ios/NanoIM/Client/Session.swift#L156) · [Rust](../../../apps/desktop/src/host_server.rs#L2034) | closed |
+| R1-W2 | 作者规定在隔离源码副本的正常产品目录和真实工厂加入新操作，以普通 CI 默认发现、构建、检查命令取得操作在册的绿结果，再对新老操作注入同种错误并核对失败操作名。该方法同时验证检查逻辑和生产发现接线。[故障注入安排](design.md#L49) | closed |
+| R1-W3 | M3 已依赖 M2，M4 依赖 M3。生成器实际统一写 Swift 与 Rust，宿主 router 实际组装本机及 IM 入口；M2 先交付其投影，M3 基于稳定输出更新，M4 再统一生成编译与验收。共享文件写入与验收次序已确定。[设计](design.md#L83) · [生成器](../../../scripts/generate-client-contracts.ts#L216) · [Router](../../../apps/desktop/src/host_server.rs#L487) | closed |
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
