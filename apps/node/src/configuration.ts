@@ -38,7 +38,7 @@ export class NodeConfiguration {
   private readonly policies = new Map<string, AgentConfiguration['approval']>();
   get ownerRoot() { return this.value.gateway?.environment?.NANO_OWNER_CONFIG_ROOT ?? process.env.NANO_OWNER_CONFIG_ROOT ?? join(homedir(), '.nanoassistant'); }
   private persistence: Promise<unknown> = Promise.resolve();
-  private readonly preparedWorkspaces = new Map<string, {path:string; created?:AgentWorkspaceWitness}>();
+  private readonly preparedWorkspaces = new Map<string, {path:string; created?:AgentWorkspaceWitness; freshDefault:boolean}>();
   private serialize<T>(action: () => Promise<T>): Promise<T> {
     const task = this.persistence.then(action);
     this.persistence = task.catch(()=>{});
@@ -188,12 +188,16 @@ export class NodeConfiguration {
       const canonical = await realpath(path);
       if (!(await lstat(canonical)).isDirectory()) throw new Error('Workspace must be a directory');
       const identity = created && creating ? await workspaceIdentity(canonical) : undefined;
-      this.preparedWorkspaces.set(candidate.agent_id,{path:canonical,...(identity ? {created:identity} : {})});
+      this.preparedWorkspaces.set(candidate.agent_id,{path:canonical,created:identity, freshDefault:created && creating && !candidate.workspace_root});
     });
     return resolved;
   }
   persist(candidate: CanonicalAgentConfiguration): Promise<void> {
     return this.serialize(async()=>{ this.runtime(candidate); await this.write(candidate); });
+  }
+  /** Whether this preparation allocated the requested default directory for the first time. */
+  isFreshDefaultWorkspace(agentId: string): boolean {
+    return this.preparedWorkspaces.get(agentId)?.freshDefault === true;
   }
   releaseWorkspace(agentId: string): void { this.preparedWorkspaces.delete(agentId); }
 

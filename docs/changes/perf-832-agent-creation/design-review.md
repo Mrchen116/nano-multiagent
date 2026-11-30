@@ -26,3 +26,20 @@
 
 - R1-W1 accepted。设计明确真实请求优先、物理槽和更新器的业务活动分别计数、关闭回收。
 - R1-W2 accepted。增加注册可选字段和旧节点兼容的 IM 协议增量。
+
+## Round 2
+
+| 项目 | 记录 |
+|---|---|
+| Reviewer / target | 同一独立 design reviewer，`codex/perf-832-agent-creation@a50267c8f` |
+| Review mode | closure，两处修订对应首轮的空闲检查准入和注册协议问题 |
+| Started / completed | 2026-11-30T13:05:49+09:00 / 2026-11-30T13:05:58+09:00 |
+| Duration | 9 秒 |
+| Verdict | Approved · 0 CRITICAL / 0 WARNING |
+
+### 历史问题闭环
+
+- **R1-W1 closed。** Author 已区分物理槽和真实检查活动。`design.md` 第 7 行明确进行中的预热和空闲预热占用物理槽，预算内的真实请求可取走或回收空闲槽。更新器读取的 `preview_active` 只统计真实检查；关闭会等待回收。由此可分别核对并发冷请求准入和空闲时的更新就绪判断。
+- **R1-W2 closed。** Author 补入 `specs/im/agents-nodes.md`，定义可选非空 `model_revision` 在同一已注册连接的复用语义、变更与连接替换失效，以及旧节点缺字段时的首次观察行为。IM 拥有 `gateway.ts` 的注册预热与 `CatalogReads` 的目录有效性判断，在已有 IM 节点能力契约所在 area 维护该规则符合职责分工。
+
+其余范围沿用 Round 1 的证据。两类 Mac 耗时和实际聊天仍由 M1 验证。
