@@ -62,7 +62,7 @@
 
 Mini 的生产 IM 与 Gateway 使用固定 detached checkout `~/.nanoassistant/prod-main/nano-multiagent`；Gateway LaunchAgent 使用 `~/.nanoassistant/config.yaml`。部署核对精确 SHA、进程与 checkout 的对应关系。
 
-Air 的生产 Gateway 已由 `/Applications/Crewden.app` 接管。官网连接配置位于 `~/.nanoassistant/connections/bf4c20a43cff4202/config.yaml`，原设备密钥、owner、DSH 状态和工作区继续用于 `macbook-air`。登录项启动 Desktop，Desktop 从 `~/Library/Application Support/CrewdenDesktop/` 中的激活版本启动 Gateway 与 DSH。日常从个人菜单检查更新，在「电脑」页查看本机是否在线就绪。旧源码 checkout `~/.codex/worktrees/prod-main/nano-multiagent` 暂留作此次迁移的回退点。[首次交接与恢复](../../.agents/skills/prod-fleet-deploy/references/runbook.md#air-从源码节点迁移到-desktop)
+Air 的生产 Gateway 已由 `/Applications/Crewden.app` 接管。官网连接配置位于 `~/.nanoassistant/connections/bf4c20a43cff4202/config.yaml`，原设备密钥、owner、DSH 状态和工作区继续用于 `macbook-air`。登录项启动 Desktop，Desktop 从 `~/Library/Application Support/CrewdenDesktop/` 中的激活版本启动 Gateway 与 DSH。日常从个人菜单检查更新，在「电脑」页查看本机是否在线就绪。Air 已移除旧生产源码工作树，迁移前的数据快照按备份保留策略保存。[首次交接与恢复](../../.agents/skills/prod-fleet-deploy/references/runbook.md#air-从源码节点迁移到-desktop)
 
 Mini 的现有 LLM Bridge 为免密代理；Node 配置显式使用非秘密占位 `api_key: nano-local-proxy`，供原生 provider 完成配置。它不是身份凭据，也不能替代其他需要认证的上游密钥；不要为了获得 loopback 默认值改写已验证的代理地址。
 
