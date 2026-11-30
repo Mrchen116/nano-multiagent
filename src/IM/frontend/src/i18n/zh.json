@@ -1123,6 +1123,11 @@
     }
   },
   "chat": {
+    "browserVersion": {
+      "title": "请更新浏览器以打开聊天",
+      "description": "当前浏览器版本过低，无法显示聊天。请将 Safari 更新至 16.4 或更高版本，或在电脑上用最新版 Chrome 打开 Crewden。",
+      "backToChats": "返回聊天列表"
+    },
     "deletedAgent": "Agent 已删除",
     "toast": {
       "newMessage": "新消息",
