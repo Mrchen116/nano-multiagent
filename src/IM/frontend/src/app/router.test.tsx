@@ -1,4 +1,5 @@
 import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, vi } from "vitest";
 
 const listConversations = vi.fn();
@@ -152,6 +153,21 @@ describe("app routes", () => {
     renderRouter({ routes: appRoutes, initialEntries: ["/chat/conv-1"] });
 
     expect(await screen.findByText("Unexpected chat failure", { exact: true })).toBeVisible();
+    expect(screen.queryByText("Update your browser to open chat")).not.toBeInTheDocument();
+  });
+
+  it("returns from the browser version hint on a mobile chat deep link", async () => {
+    setViewportWidth(390);
+    simulateBrowserWithoutLookbehind();
+    chatRenderError = new SyntaxError("Invalid regular expression: invalid group specifier name");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    renderRouter({ routes: appRoutes, initialEntries: ["/chat/conv-1"] });
+
+    const back = await screen.findByRole("link", { name: "Back to chats" });
+    chatRenderError = undefined;
+    await userEvent.click(back);
+    expect(await screen.findByRole("navigation", { name: "mobile" })).toBeVisible();
     expect(screen.queryByText("Update your browser to open chat")).not.toBeInTheDocument();
   });
 

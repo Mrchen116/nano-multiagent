@@ -1,4 +1,4 @@
-import { createBrowserRouter, Navigate, RouteObject, useRouteError } from "react-router-dom";
+import { createBrowserRouter, Link, Navigate, RouteObject, useMatch, useRouteError } from "react-router-dom";
 import {lazy, Suspense} from 'react';
 
 import { App } from "./App";
@@ -19,6 +19,7 @@ import { PoliciesPage } from "../features/settings/policies/policies-page";
 import { SettingsPageShell } from "../features/settings/settings-page-shell";
 import { PublicHomePage } from '../features/home/public-home-page';
 import { DesktopRouteAttentionLayout } from "../desktop/use-desktop-unsaved-form";
+import { useIsMobile } from "../hooks/use-is-mobile";
 import { useTranslation } from "../i18n";
 
 // Agent pages should not download the chat editor and task graph renderer.
@@ -39,6 +40,8 @@ function browserLacksLookbehind() {
 
 function ChatRouteError() {
   const error = useRouteError();
+  const isMobile = useIsMobile();
+  const conversationMatch = useMatch("/chat/:conversationId");
   const { t } = useTranslation();
   if (!(error instanceof SyntaxError) || !/invalid group specifier name/i.test(error.message) || !browserLacksLookbehind()) {
     throw error;
@@ -48,6 +51,9 @@ function ChatRouteError() {
     <section role="alert" className="mx-auto flex w-full max-w-md flex-col gap-3 px-6 py-12 text-center">
       <h1 className="text-lg font-semibold">{t("chat.browserVersion.title")}</h1>
       <p className="text-sm text-im-text-muted">{t("chat.browserVersion.description")}</p>
+      {isMobile && conversationMatch && (
+        <Link to="/chat" className="im-btn im-btn-muted mx-auto">{t("chat.browserVersion.backToChats")}</Link>
+      )}
     </section>
   );
 }

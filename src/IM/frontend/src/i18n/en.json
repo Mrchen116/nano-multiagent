@@ -1133,7 +1133,8 @@
   "chat": {
     "browserVersion": {
       "title": "Update your browser to open chat",
-      "description": "Your browser version is too old to display chat. Update to Safari 16.4 or later, or open Crewden in the latest Chrome on your computer."
+      "description": "Your browser version is too old to display chat. Update to Safari 16.4 or later, or open Crewden in the latest Chrome on your computer.",
+      "backToChats": "Back to chats"
     },
     "deletedAgent": "Agent deleted",
     "toast": {
