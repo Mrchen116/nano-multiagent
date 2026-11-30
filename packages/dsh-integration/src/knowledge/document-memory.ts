@@ -8,7 +8,7 @@ import * as ObservationPolicy from '@deepseek-ai/dsh-fs-observation-policy';
 import { parsePatch } from '@deepseek-ai/dsh-fs-patch';
 import type {} from '@deepseek-ai/dsh-working-directory';
 import type {} from '../policy/approval.js';
-import { isHumanSource } from '../input-source.js';
+import { isHumanSource, scopedChatEvents } from '../input-source.js';
 import type { AgentConfiguration, SessionBinding } from '../index.js';
 import { MemoryDocuments, proactivityPolicyLimit, type MemoryConsolidationRole, type SourceEligibility } from './memory-documents.js';
 import { resolveRoleFile, roleDocument, roleLimit, rolePath } from './role-document.js';
@@ -338,7 +338,15 @@ export class DocumentMemory {
     const documents = await this.forConfig(config);
     if (args.action === 'status') return { mode: 'document', ...await this.status(documents), maintenance: await this.maintenanceStatus?.(config.agentId) };
     if (this.options.held?.(config.agentId)) throw new Error('Memory maintenance is paused for this Agent.');
-    const direct = agent.session.snapshotEvents().findLast(event => event.type === 'user/message' && isHumanSource(event.data.source) && [event.data.id, event.data.source.messageId].includes(args.request_ref ?? '') && (!config.personal || event.data.source.actorId === config.personal.ownerId));
+    const directRequest = (sourceId: unknown) => scopedChatEvents(agent.session.snapshotEvents()).findLast(event =>
+      event.type === 'user/message' && isHumanSource(event.data.source) &&
+      (event.data.id === args.request_ref || event.data.source.messageId === sourceId) &&
+      (!config.personal || event.data.source.actorId === config.personal.ownerId));
+    let direct = directRequest(args.request_ref);
+    if (!direct && args.request_ref && !config.personal && config.mode !== 'global') {
+      const sourceId = await this.ctx.nanoProduct.call('memory.resolve_request', { ref: args.request_ref }, exec);
+      direct = directRequest(sourceId);
+    }
     const participantRequest = !config.personal || agent.session.snapshotEvents().some(event => {
       if (event.type !== 'tool/result' || event.data.message.isError || !this.ctx.nanoApproval.sources.isLiveInbox(agent.id, event.data.message.toolCallId)) return false;
       try {

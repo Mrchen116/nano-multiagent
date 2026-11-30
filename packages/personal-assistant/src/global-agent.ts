@@ -933,6 +933,10 @@ export class GlobalAgent {
       return this.options.inbox.computerRequest(binding.agentId,binding.ownerId,binding.sessionId,String(call.args.read),id,personal,afterReads) ?? null;
     }
     const references = this.options.store.toolReferences;
+    if (call.method === 'memory.resolve_request') {
+      if (call.sessionId !== binding.sessionId || typeof call.args.ref !== 'string') throw new Error('Memory request resolution requires a message reference from the bound root');
+      return references.resolveMessageId(binding.agentId, call.args.ref);
+    }
     const result = await this.execute({ ...call, args: call.method === 'memory.conversations' ? call.args : references.arguments(call.agentId, call.method, call.args) }, binding);
     if (call.method === 'memory.conversations') return result;
     // Inbox reads persist the exact model-visible body before image admission and consumption.
@@ -1042,13 +1046,15 @@ export class GlobalAgent {
         this.options.inbox.prepareRead(call.sessionId, call.callId, call.args.content as { type: string; text?: string }[]); return { prepared: true };
       }
       if (call.method === 'memory.conversations') {
-        const { action, target, cutoff, afterTime } = call.args;
+        const { action, target, cutoff, afterTime, message_id } = call.args;
         if (!['info', 'read', 'search'].includes(String(action)) || typeof target !== 'string' || !target ||
             typeof cutoff !== 'number' || !Number.isFinite(cutoff) || typeof afterTime !== 'number' || !Number.isFinite(afterTime) || afterTime > cutoff)
           throw new Error('Memory history requires a read-only action and a trusted bounded source');
         const resolved = this.options.store.toolReferences.resolveTarget(call.agentId, target);
         const resolvedBase = this.options.store.toolReferences.splitResolvedTarget(call.agentId, resolved).base;
-        return await this.query(binding, { ...call.args, target: resolvedBase, memory_cutoff: cutoff, memory_after: afterTime });
+        return await this.query(binding, { ...call.args, target: resolvedBase,
+          ...(typeof message_id === 'string' ? {message_id: this.options.store.toolReferences.resolveMessageId(binding.agentId, message_id)} : {}),
+          memory_cutoff: cutoff, memory_after: afterTime });
       }
       const resolveSingleCurrent = (args: Record<string, unknown>): Record<string, unknown> => {
         const cfg = this.options.agents.find(agent => agent.agentId === binding.agentId);
