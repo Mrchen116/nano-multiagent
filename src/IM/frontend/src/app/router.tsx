@@ -1,4 +1,4 @@
-import { createBrowserRouter, Navigate, RouteObject } from "react-router-dom";
+import { createBrowserRouter, Navigate, RouteObject, useRouteError } from "react-router-dom";
 import {lazy, Suspense} from 'react';
 
 import { App } from "./App";
@@ -19,12 +19,38 @@ import { PoliciesPage } from "../features/settings/policies/policies-page";
 import { SettingsPageShell } from "../features/settings/settings-page-shell";
 import { PublicHomePage } from '../features/home/public-home-page';
 import { DesktopRouteAttentionLayout } from "../desktop/use-desktop-unsaved-form";
+import { useTranslation } from "../i18n";
 
 // Agent pages should not download the chat editor and task graph renderer.
 const ModelsPage=lazy(()=>import('../features/settings/models/models-page').then(m=>({default:m.ModelsPage})));
 const OnboardingPage=lazy(()=>import('../features/onboarding/onboarding-page').then(m=>({default:m.OnboardingPage})));
 const TaskGraphsPage=lazy(()=>import('../features/tasks/task-graphs-page').then(m=>({default:m.TaskGraphsPage})));
 const ChatWorkspacePage=lazy(()=>import('../features/chat/chat-workspace-page').then(m=>({default:m.ChatWorkspacePage})));
+
+function browserLacksLookbehind() {
+  try {
+    // A string keeps the probe parseable on browsers that lack lookbehind.
+    new RegExp("(?<=a)b");
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function ChatRouteError() {
+  const error = useRouteError();
+  const { t } = useTranslation();
+  if (!(error instanceof SyntaxError) || !/invalid group specifier name/i.test(error.message) || !browserLacksLookbehind()) {
+    throw error;
+  }
+
+  return (
+    <section role="alert" className="mx-auto flex w-full max-w-md flex-col gap-3 px-6 py-12 text-center">
+      <h1 className="text-lg font-semibold">{t("chat.browserVersion.title")}</h1>
+      <p className="text-sm text-im-text-muted">{t("chat.browserVersion.description")}</p>
+    </section>
+  );
+}
 
 export const appRoutes: RouteObject[] = [
   {
@@ -44,8 +70,8 @@ export const appRoutes: RouteObject[] = [
       </RequireAuth>
     ),
     children: [
-      { path: "chat", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense> },
-      { path: "chat/:conversationId", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense> },
+      { path: "chat", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense>, errorElement: <ChatRouteError /> },
+      { path: "chat/:conversationId", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense>, errorElement: <ChatRouteError /> },
       { path: "people", element: <PeopleDirectoryPage /> },
       { path: "me", element: <MePage /> },
       { path: "tasks", element: <Suspense fallback={null}><TaskGraphsPage /></Suspense> },

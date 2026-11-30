@@ -2,6 +2,18 @@ import { screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 
 const listConversations = vi.fn();
+let chatRenderError: Error | undefined;
+
+vi.mock("../features/chat/chat-workspace-page", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../features/chat/chat-workspace-page")>();
+  return {
+    ...actual,
+    ChatWorkspacePage: function ChatWorkspacePage() {
+      if (chatRenderError) throw chatRenderError;
+      return <actual.ChatWorkspacePage />;
+    }
+  };
+});
 
 vi.mock("../realtime/user-stream", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../realtime/user-stream")>();
@@ -23,6 +35,17 @@ import { renderRouter, TEST_AUTH_USER } from "../test/render-router";
 function setViewportWidth(width: number) {
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
   window.dispatchEvent(new Event("resize"));
+}
+
+function simulateBrowserWithoutLookbehind() {
+  vi.stubGlobal("RegExp", new Proxy(RegExp, {
+    construct(target, args, newTarget) {
+      if (typeof args[0] === "string" && args[0].includes("(?<=")) {
+        throw new SyntaxError("Invalid regular expression: invalid group specifier name");
+      }
+      return Reflect.construct(target, args, newTarget);
+    }
+  }));
 }
 
 describe("app routes", () => {
@@ -94,12 +117,42 @@ describe("app routes", () => {
     ]);
   });
 
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    chatRenderError = undefined;
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
 
   it("opens the chat workspace from the authenticated root entry", async () => {
     renderRouter({ routes: appRoutes, initialEntries: ["/"] });
 
     expect((await screen.findAllByText("You & Teammate")).length).toBeGreaterThan(0);
+  });
+
+  it.each(["/chat", "/chat/conv-1"])("explains how to open chat after a legacy Safari regex error at %s", async (initialEntry) => {
+    simulateBrowserWithoutLookbehind();
+    chatRenderError = new SyntaxError("Invalid regular expression: invalid group specifier name");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    renderRouter({ routes: appRoutes, initialEntries: [initialEntry] });
+
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByRole("heading", { name: "Update your browser to open chat" })).toBeVisible();
+    expect(alert).toHaveTextContent("Safari 16.4");
+    expect(alert).toHaveTextContent("Chrome");
+    expect(alert).not.toHaveTextContent("invalid group specifier name");
+    expect(screen.getByRole("navigation", { name: "primary" })).toBeVisible();
+  });
+
+  it("keeps unrelated chat errors separate from the browser version hint", async () => {
+    simulateBrowserWithoutLookbehind();
+    chatRenderError = new Error("Unexpected chat failure");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    renderRouter({ routes: appRoutes, initialEntries: ["/chat/conv-1"] });
+
+    expect(await screen.findByText("Unexpected chat failure", { exact: true })).toBeVisible();
+    expect(screen.queryByText("Update your browser to open chat")).not.toBeInTheDocument();
   });
 
   it("renders the bind confirmation route", async () => {
