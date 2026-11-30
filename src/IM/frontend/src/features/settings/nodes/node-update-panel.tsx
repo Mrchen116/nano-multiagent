@@ -1,3 +1,4 @@
+import { randomUuid } from "../../../random-uuid";
 import { useEffect, useRef } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from '../../../i18n';
@@ -43,7 +44,7 @@ export function NodeUpdatePanel({ nodeId, update, onInstructions }: {
   ]); };
   const start = useMutation({ mutationFn: () => {
     // A request with an uncertain response must retain its authorization ID.
-    requestId.current ??= crypto.randomUUID();
+    requestId.current ??= randomUuid();
     return startNodeUpdate(nodeId, { request_id: requestId.current, version: update.target!.version, sha256: update.target!.sha256 });
   }, onSuccess: () => { requestId.current = null; }, onSettled: refresh });
   const cancel = useMutation({ mutationFn: () => cancelNodeUpdate(nodeId, op!.id), onSettled: refresh });

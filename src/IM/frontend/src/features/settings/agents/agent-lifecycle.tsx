@@ -1,3 +1,4 @@
+import { randomUuid } from "../../../random-uuid";
 import type { AgentLifecycleSnapshot } from '@nano/product-contracts/agent-lifecycle';
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
@@ -33,7 +34,7 @@ export function useAgentLifecycle(agentId: string) {
     mutationFn: async (action: 'disable' | 'enable' | 'retry') => {
       const current = query.data;
       if (!current) throw new Error('Agent state unavailable');
-      const request_id = crypto.randomUUID();
+      const request_id = randomUuid();
       if (action === 'retry') return authFetchJson<AgentLifecycleSnapshot>(path(agentId) + '/retry', {method: 'POST', body: JSON.stringify({request_id})}, 'Retry stop');
       const submit = (revision: number) => authFetchJson<AgentLifecycleSnapshot>(path(agentId), {method:'PUT', body:JSON.stringify({enabled:action === 'enable', request_id, expected_revision:revision})}, 'Agent lifecycle');
       try { return await submit(current.revision); }

@@ -1,3 +1,4 @@
+import { randomUuid } from "../../random-uuid";
 import { ArrowLeft } from "lucide-react";
 import { WorkspaceWelcome } from './components/workspace-welcome';
 import { AgentLifecycleChatNotice } from '../settings/agents/agent-lifecycle';
@@ -1460,8 +1461,8 @@ export function ChatWorkspacePage() {
     const hasConflict = existing && ((existing.draft !== '' && existing.draft !== text) || existing.pending.length > 0 || (existing.uploads?.length ?? 0) > 0);
     if (hasConflict && !window.confirm(t('pa.replaceDraft'))) return;
     const focusOnly = existing?.draft === text && !hasConflict;
-    if (!focusOnly) writeComposerSnapshot(composerStoreFor(account), target, {...EMPTY_COMPOSER_SNAPSHOT,draft:text,revision:crypto.randomUUID()});
-    setDraftSeed({id:crypto.randomUUID(),conversationId:target,text,replace:true,focusOnly});
+    if (!focusOnly) writeComposerSnapshot(composerStoreFor(account), target, {...EMPTY_COMPOSER_SNAPSHOT,draft:text,revision:randomUuid()});
+    setDraftSeed({id:randomUuid(),conversationId:target,text,replace:true,focusOnly});
     navigate(`/chat/${encodeURIComponent(target)}`);
   }
 
@@ -1877,7 +1878,7 @@ export function ChatWorkspacePage() {
             setGroupPersonAnchor(null);
             setShowGroupSettings(false);
             setMentionSeed({
-              id: crypto.randomUUID(),
+              id: randomUuid(),
               conversationId: activeConversation.id,
               userId: contact.user_id,
               displayName: contact.display_name

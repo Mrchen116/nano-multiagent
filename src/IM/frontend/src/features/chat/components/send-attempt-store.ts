@@ -1,3 +1,4 @@
+import { randomUuid } from "../../../random-uuid";
 import type { Attachment } from '../chat-types';
 import type { ComposerSnapshot } from './composer-draft-store';
 import { openChatDatabase } from '../chat-local-db';
@@ -76,7 +77,7 @@ export async function prepareSendAttempt(userId: string, conversationId: string,
         && JSON.stringify(item.attachments) === JSON.stringify(payload.attachments));
       if (existing) { result(existing); return; }
       for (const old of previous) if (old.retryable) store.put({...old,retryable:false});
-      const attempt: SendAttempt = structuredClone({userId,conversationId,key:crypto.randomUUID(),draft:{...draft,uploads:[]},...payload,retryable:true});
+      const attempt: SendAttempt = structuredClone({userId,conversationId,key:randomUuid(),draft:{...draft,uploads:[]},...payload,retryable:true});
       store.add(attempt);
       result(attempt);
     };

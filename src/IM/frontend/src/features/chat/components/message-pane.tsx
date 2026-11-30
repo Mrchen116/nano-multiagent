@@ -1,3 +1,4 @@
+import { randomUuid } from "../../../random-uuid";
 import { ComposerAttachmentButton, useComposerHeight } from "./composer-controls";
 import { timelineDividerMessageIds } from "@nano/product-contracts/client-parity";
 import { formatHM } from "../message-time";
@@ -35,6 +36,7 @@ import {
   classifyChatLink,
   extractCodeText,
   isLabelJustUrl,
+  isNativeInteractiveTarget,
   resolveContextMenuModality,
   serializeMessageBody,
   shouldKeepNativeContextMenu,
@@ -356,7 +358,7 @@ export function MessagePane({
   const previousComposer = liveComposerRef.current;
   const sameDraft = JSON.stringify([previousComposer.replyTo?.message_id,previousComposer.draft,previousComposer.draftMentions,previousComposer.pending,previousComposer.uploads?.map(item => item.id) ?? []]) === JSON.stringify([replyTo?.message_id,draft,draftMentions,pending,uploads.map(item => item.id)]);
   liveComposerRef.current = { draft, draftMentions, pending, uploads, slashDismissed, replyTo,
-    revision: sameDraft ? previousComposer.revision ?? crypto.randomUUID() : crypto.randomUUID() };
+    revision: sameDraft ? previousComposer.revision ?? randomUuid() : randomUuid() };
   const currentOwnerRef = useRef(selfUserId);
   currentOwnerRef.current = selfUserId;
   const onRecoveredRef = useRef(onRecovered);
@@ -407,15 +409,13 @@ export function MessagePane({
     conversationId: string;
     messageId: string;
     bodyElement: HTMLElement | null;
-    surface: "context-menu" | "action-sheet";
-    anchor: { x: number; y: number } | null;
+    anchor: { x: number; y: number };
     trigger: HTMLElement | null;
   };
 
   const [activeMessageAction, setActiveMessageAction] = useState<ActiveMessageAction | null>(null);
   // Mirror the latest active surface so async callbacks read current state, not a closure snapshot.
   const activeMessageActionRef = useRef<ActiveMessageAction | null>(null);
-  const lastSurfaceTriggerRef = useRef<HTMLElement | null>(null);
   const mountedRef = useRef(true);
 
   type CopyNotice = {
@@ -463,7 +463,7 @@ export function MessagePane({
       tKey,
       {
         ...base,
-        revision: crypto.randomUUID(),
+        revision: randomUuid(),
         draft: nextDraft,
         draftMentions: [...base.draftMentions, { label, type: "user", target_id: userId }]
       },
@@ -520,7 +520,6 @@ export function MessagePane({
     conversationGenerationRef.current += 1;
     setActiveMessageAction(null);
     activeMessageActionRef.current = null;
-    lastSurfaceTriggerRef.current = null;
     setCopyNotice(null);
     if (noticeTimerRef.current !== null) {
       window.clearTimeout(noticeTimerRef.current);
@@ -598,7 +597,7 @@ export function MessagePane({
       ? liveComposerRef.current : composerSnapshots.get(cid);
     if (!current || current.revision !== attempt.draft.revision) return;
     const submittedUrls = new Set(attempt.attachments.map(item => item.url));
-    const cleared = {...current,replyTo:undefined,draft:'',draftMentions:[],pending:current.pending.filter(item=>!submittedUrls.has(item.url)),uploads:current.uploads?.filter(item=>!item.attachment || !submittedUrls.has(item.attachment.url)),revision:crypto.randomUUID()};
+    const cleared = {...current,replyTo:undefined,draft:'',draftMentions:[],pending:current.pending.filter(item=>!submittedUrls.has(item.url)),uploads:current.uploads?.filter(item=>!item.attachment || !submittedUrls.has(item.attachment.url)),revision:randomUuid()};
     writeComposerSnapshot(composerSnapshots,cid,cleared);
     if (mountedRef.current && displayedConversationIdRef.current === cid) applyComposerSnapshot(cleared);
   }
@@ -641,7 +640,6 @@ export function MessagePane({
     setActiveMessageAction((current) => {
       if (!current) return null;
       const trigger = current.trigger;
-      lastSurfaceTriggerRef.current = trigger;
       const shouldRestoreFocus = reason !== "copy-success" || trigger?.isConnected === true;
       if (shouldRestoreFocus && trigger?.isConnected) {
         requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
@@ -758,37 +756,12 @@ export function MessagePane({
       conversationId: conversation.id,
       messageId: payload.messageId,
       bodyElement: payload.bodyElement,
-      surface: "context-menu",
       anchor: { x: payload.x, y: payload.y },
       trigger: payload.trigger,
     };
     activeMessageActionRef.current = next;
-    lastSurfaceTriggerRef.current = payload.trigger;
     setActiveMessageAction(next);
   }
-
-  function requestActionSheet(payload: {
-    messageId: string;
-    bodyElement: HTMLElement | null;
-    trigger: HTMLElement | null;
-  }) {
-    if (payload.trigger?.isConnected !== true) return;
-    if (payload.bodyElement !== null && !payload.bodyElement.isConnected) return;
-    surfaceTokenRef.current += 1;
-    const next: ActiveMessageAction = {
-      surfaceToken: surfaceTokenRef.current,
-      conversationId: conversation.id,
-      messageId: payload.messageId,
-      bodyElement: payload.bodyElement,
-      surface: "action-sheet",
-      anchor: null,
-      trigger: payload.trigger,
-    };
-    activeMessageActionRef.current = next;
-    lastSurfaceTriggerRef.current = payload.trigger;
-    setActiveMessageAction(next);
-  }
-
 
   function replyToMessage(message:Message) {
     if (composerBusy || conversation.can_write === false) return;
@@ -870,7 +843,7 @@ export function MessagePane({
       // Another tab may already have confirmed and removed the durable row.
       // The restored owner must still retry its original immutable identity.
       attempt = retry ?? (sourceOwner ? await prepareSendAttempt(sourceOwner,sourceConversationId,submittedDraft,payload)
-        : {userId:'',conversationId:sourceConversationId,key:crypto.randomUUID(),draft:submittedDraft,...payload,retryable:true});
+        : {userId:'',conversationId:sourceConversationId,key:randomUuid(),draft:submittedDraft,...payload,retryable:true});
       if (currentOwnerRef.current !== sourceOwner) return;
       setSendAttempts(current => ({...current,[sourceConversationId]:attempt!}));
       const sendArgs:Parameters<typeof onSend>=[attempt.text,attempt.attachments,undefined,attempt.key];
@@ -975,7 +948,7 @@ export function MessagePane({
     // Store subscribers apply this snapshot before render; stamp user changes here
     // so recovery cannot mistake a new local file for the old empty draft.
     if (before.length !== after.length || before.some((item, index) => item.id !== after[index]?.id)) {
-      next.revision = crypto.randomUUID();
+      next.revision = randomUuid();
     }
     writeComposerSnapshot(composerSnapshots, cid, next);
   }
@@ -1012,7 +985,7 @@ export function MessagePane({
   function handleAdd(files: File[]) {
     if (composerBusy) return;
     const cid = displayedConversationIdRef.current;
-    const items: ComposerUpload[] = files.map(file => ({ id: crypto.randomUUID(), file, status: "queued" }));
+    const items: ComposerUpload[] = files.map(file => ({ id: randomUuid(), file, status: "queued" }));
     updateUploadDraft(cid, base => ({ ...base, uploads: [...(base.uploads ?? []), ...items] }));
     void uploadFiles(items, cid);
   }
@@ -1521,7 +1494,6 @@ export function MessagePane({
                     onMentionClick={conversation.external_source || !onStartDirectChat ? undefined : handleMentionChipClick}
                     conversationId={conversation.id}
                     readOnly={conversation.can_write === false}
-                    isMobile={isMobile}
                     participants={conversation.participants}
                     isDirectChat={isDirectChat}
                     isGroup={isGroup}
@@ -1533,7 +1505,6 @@ export function MessagePane({
                     forkPending={forkPending}
                     onCopyRequest={requestCopy}
                     onMenuRequest={requestMessageMenu}
-                    onSheetRequest={requestActionSheet}
                     interactiveReadOnly={conversation.can_write === false || Boolean(m.interactive?.read_only || m.interactive?.superseded_by || replacedIds.has(m.id))}
                     interactiveSubmissionId={submittedMessages.get(m.id)}
                     onComposeMessage={async (target, text) => {
@@ -1685,8 +1656,8 @@ export function MessagePane({
         </div>
       )}
 
-      {/* feat-484-M1: single pane-level context menu for mouse right-clicks. */}
-      {activeSurface?.surface === "context-menu" && activeSurface.anchor && activeMessage && (
+      {/* Message actions are shared by mouse, keyboard and touch. */}
+      {activeSurface && activeMessage && (
         <ContextMenu
           anchor={activeSurface.anchor}
           onClose={dismissActionSurface}
@@ -1719,61 +1690,6 @@ export function MessagePane({
         </ContextMenu>
       )}
 
-      {/* feat-484-M1: mobile/coarse action sheet. */}
-      <Dialog.Root
-        open={activeSurface?.surface === "action-sheet" && activeMessage !== null}
-        onOpenChange={(open) => {
-          if (!open) closeActionSurface("dismiss");
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Overlay className="chat-action-sheet-overlay" />
-          <Dialog.Content
-            className="chat-action-sheet-content"
-            onCloseAutoFocus={(e) => {
-              const trigger = lastSurfaceTriggerRef.current;
-              if (trigger?.isConnected) {
-                trigger.focus({ preventScroll: true });
-              } else {
-                e.preventDefault();
-              }
-            }}
-          >
-            <Dialog.Title className="chat-action-sheet-title">
-              {t("chat.messagePane.messageActions")}
-            </Dialog.Title>
-            <Dialog.Description className="sr-only">
-              {t("chat.messagePane.messageActions")}
-            </Dialog.Description>
-            {activeMessage && activeSurface && (
-              <MessageActionList
-                message={activeMessage}
-                workHref={workHrefFor(activeMessage)}
-                onOpenWork={dismissActionSurface}
-                onReply={conversation.can_write !== false && !composerBusy && canReply(activeMessage) ? ()=>replyToMessage(activeMessage) : undefined}
-                onOpenThread={canStartThread(activeMessage) ? () => { openThread(activeMessage.id); dismissActionSurface(); } : undefined}
-                copyAvailable={activeSurface.bodyElement !== null}
-                isDirectChat={isDirectChat}
-                agentOnline={agentOnline}
-                forkPending={forkPending}
-                surface="action-sheet"
-                onCopy={() =>
-                  requestCopy({
-                    conversationId: activeSurface.conversationId,
-                    messageId: activeSurface.messageId,
-                    bodyElement: activeSurface.bodyElement ?? undefined,
-                    surfaceToken: activeSurface.surfaceToken,
-                  })
-                }
-                onFork={() => {
-                  closeActionSurface("branch");
-                  onFork?.(activeSurface.messageId);
-                }}
-              />
-            )}
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
       </div>
       {openThreadId && !conversation.external_source && (
         <ThreadColumn key={openThreadId} conversation={conversation} rootId={openThreadId}
@@ -1871,7 +1787,7 @@ function MessageActionList({
   isDirectChat?: boolean;
   agentOnline?: boolean;
   forkPending?: boolean;
-  surface?: "toolbar" | "context-menu" | "action-sheet";
+  surface?: "toolbar" | "context-menu";
   workHref?: string;
   onOpenWork?: () => void;
   onReply?: () => void;
@@ -2170,7 +2086,6 @@ function MessageBubble({
   onMentionClick,
   availableMessageIds,
   conversationId,
-  isMobile,
   participants,
   readOnly = false,
   isDirectChat = false,
@@ -2181,7 +2096,6 @@ function MessageBubble({
   forkPending = false,
   onCopyRequest,
   onMenuRequest,
-  onSheetRequest,
   interactiveReadOnly, interactiveSubmissionId, onInteractionSend, onComposeMessage, isGroup = false, showSender = true,
 }: {
   message: Message;
@@ -2206,7 +2120,6 @@ function MessageBubble({
   onMentionClick?(targetId: string, element: HTMLElement): void;
   availableMessageIds?: ReadonlySet<string>;
   conversationId: string;
-  isMobile?: boolean;
   participants?: Actor[];
   readOnly?: boolean;
   isDirectChat?: boolean;
@@ -2227,11 +2140,6 @@ function MessageBubble({
     bodyElement: HTMLElement | null;
     x: number;
     y: number;
-    trigger: HTMLElement | null;
-  }): void;
-  onSheetRequest(payload: {
-    messageId: string;
-    bodyElement: HTMLElement | null;
     trigger: HTMLElement | null;
   }): void;
 }) {
@@ -2258,8 +2166,6 @@ function MessageBubble({
 
   const cardRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const toolbarRef = useRef<HTMLDivElement | null>(null);
-  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const recentPointerRef = useRef<RecentPointerRecord | null>(null);
   const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdOpenedMenu = useRef(false);
@@ -2276,8 +2182,8 @@ function MessageBubble({
   function startHold(e: React.TouchEvent<HTMLDivElement>) {
     cancelHold();
     holdOpenedMenu.current = false;
-    if (!isMobile || !hasMessageActions || e.touches.length !== 1) return;
-    if ((e.target as HTMLElement).closest("button, a, input, textarea, select")) return;
+    if (!hasMessageActions || e.touches.length !== 1 || recentPointerRef.current?.pointerType === "pen") return;
+    if (isNativeInteractiveTarget(e.target)) return;
     const touch = e.touches[0];
     holdOrigin.current = { x: touch.clientX, y: touch.clientY };
     const target = e.target;
@@ -2295,6 +2201,7 @@ function MessageBubble({
 
 
   function recordPointer(e: ReactPointerEvent<HTMLElement>) {
+    holdOpenedMenu.current = false;
     const native = e.nativeEvent;
     const secondaryKind =
       native.button === 2 ? "button-2" :
@@ -2325,6 +2232,15 @@ function MessageBubble({
       timeStamp: native.timeStamp,
     };
     const modality = resolveContextMenuModality(contextFacts, recentPointerRef.current);
+    // Browsers may emit their native touch contextmenu before or after the hold timer.
+    if (modality === "touch" || (!native.pointerType && (holdOrigin.current || holdOpenedMenu.current))) {
+      if (holdOrigin.current) {
+        cancelHold();
+        holdOpenedMenu.current = openMessageMenu("mouse", native.target, native.clientX, native.clientY);
+      }
+      if (holdOpenedMenu.current) e.preventDefault();
+      return;
+    }
     if (openMessageMenu(modality, native.target, native.clientX, native.clientY)) e.preventDefault();
   }
 
@@ -2335,7 +2251,7 @@ function MessageBubble({
     y: number
   ): boolean {
     const body = bodyRef.current;
-    const interactionRoot = body ?? (hasMessageActions ? cardRef.current : null);
+    const interactionRoot = hasMessageActions ? cardRef.current : null;
     if (!interactionRoot) return false;
     // Hold and right-click share native selection/link handling and the same menu.
     if (shouldKeepNativeContextMenu(modality, interactionRoot, target, x, y, window.getSelection(), document)) {
@@ -2360,15 +2276,6 @@ function MessageBubble({
     if (forkAvailable && onFork) {
       onFork(message.id);
     }
-  }
-
-  function handleMore() {
-    const body = bodyRef.current;
-    onSheetRequest({
-      messageId: message.id,
-      bodyElement: body,
-      trigger: moreButtonRef.current,
-    });
   }
 
   // feat-414: running tick state.
@@ -2482,7 +2389,15 @@ function MessageBubble({
           onTouchCancel={cancelHold}
           onPointerDownCapture={recordPointer}
           onContextMenu={handleContextMenu}
-          tabIndex={-1}
+          onKeyDown={event => {
+            if (!hasMessageActions || event.target !== event.currentTarget ||
+                !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) return;
+            event.preventDefault();
+            const rect = event.currentTarget.getBoundingClientRect();
+            onMenuRequest({messageId: message.id, bodyElement: bodyRef.current, x: rect.left, y: rect.bottom, trigger: event.currentTarget});
+          }}
+          tabIndex={hasMessageActions ? 0 : undefined}
+          aria-haspopup={hasMessageActions ? "menu" : undefined}
         >
           {message.reply_to && <Link className="chat-message-quote" to={`/chat/${encodeURIComponent(conversationId)}?message_id=${encodeURIComponent(message.reply_to.message_id)}`}
             aria-label={t('chat.messagePane.viewOriginal','查看原消息')} onClick={event=>{
@@ -2506,7 +2421,6 @@ function MessageBubble({
           {/* Desktop fine-pointer / keyboard toolbar. */}
           {hasMessageActions && (
             <div
-              ref={toolbarRef}
               className="chat-message-toolbar"
               role="toolbar"
               aria-label={t("chat.messagePane.messageActions")}
@@ -2559,20 +2473,6 @@ function MessageBubble({
             <span className="text-[oklch(0.55 0.15 25)]">{t("chat.messagePane.failed")}</span>
           )}
 
-          {/* Desktop touch devices retain an explicit action entry; mobile uses long-press. */}
-          {hasMessageActions && !isMobile && (
-            <button
-              ref={moreButtonRef}
-              type="button"
-              className="chat-message-more"
-              data-testid={`message-more-${message.id}`}
-              onClick={handleMore}
-              aria-label={t("chat.messagePane.messageActions")}
-              aria-haspopup="dialog"
-            >
-              ⋯
-            </button>
-          )}
         </div>
       </div>
     </div>

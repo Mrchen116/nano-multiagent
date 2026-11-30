@@ -1,3 +1,4 @@
+import { randomUuid } from "../../random-uuid";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -198,7 +199,7 @@ export function TaskFocusDesk({
         conversation_id: targetChatId,
         mode: "none",
         status: "todo",
-        request_key: crypto.randomUUID(),
+        request_key: randomUuid(),
       });
       setQuickTitle("");
       if (lens !== "actions") {
@@ -224,7 +225,7 @@ export function TaskFocusDesk({
     try {
       await writeTaskGraph(`/${encodeURIComponent(item.graph_id)}/apply`, {
         base_revision: item.revision,
-        request_key: crypto.randomUUID(),
+        request_key: randomUuid(),
         change_note: "",
         operations,
       });

@@ -1,3 +1,4 @@
+import { randomUuid } from "../../random-uuid";
 import { useMemo, useState } from "react";
 import { useTranslation } from "../../i18n";
 import { layoutTaskScope } from "./task-graph-layout";
@@ -60,7 +61,7 @@ export function TaskStageSpine({
     onAct(() =>
       writeTaskGraph(`/${encodeURIComponent(graph.graph_id)}/apply`, {
         base_revision: graph.revision,
-        request_key: crypto.randomUUID(),
+        request_key: randomUuid(),
         change_note: "",
         operations,
       }),

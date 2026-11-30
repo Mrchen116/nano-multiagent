@@ -1,3 +1,4 @@
+import { randomUuid } from "../../random-uuid";
 import { AvatarPicker, AvatarPreview, avatarVariantFor } from "../chat/components/avatar-picker";
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -53,7 +54,7 @@ export function OnboardingPage() {
   }, [targetKey]);
   const [started, setStarted] = useState(Boolean(draft.started));
   const [installExpanded, setInstallExpanded] = useState(false);
-  const [requestKey, setRequestKey] = useState<string>(() => draft.requestKey ?? crypto.randomUUID());
+  const [requestKey, setRequestKey] = useState<string>(() => draft.requestKey ?? randomUuid());
   const [nodeId, setNodeId] = useState<string>(draft.nodeId ?? '');
   const [name, setName] = useState<string>(draft.name ?? text('小助理', 'My assistant'));
   const [avatar, setAvatar] = useState<number>(draft.avatar ?? avatarVariantFor(user.id));
@@ -99,7 +100,7 @@ export function OnboardingPage() {
       if (existingAgent.avatar_variant != null) setAvatar(existingAgent.avatar_variant);
       if (node.node_id !== existingAgent.node_id) {
         // A new key lets the server replace an orphan after reconciling any outstanding receipt.
-        key = samePendingDraft ? crypto.randomUUID() : requestKey;
+        key = samePendingDraft ? randomUuid() : requestKey;
         setRequestKey(key);
       }
     }

@@ -2192,8 +2192,7 @@ body {
   font-size: 0.875rem;
   line-height: 1.5;
   box-shadow: none;
-  /* feat-484-M1: body text regains native selection and callout; product actions are
-     reached via explicit toolbar/More instead of intercepting long-press/right-click. */
+  /* Message actions leave the native text selection available. */
   -webkit-user-select: text;
   user-select: text;
 }
@@ -2217,7 +2216,7 @@ body {
   padding: 4px;
 }
 
-/* feat-484-M1: shared action model rendered as toolbar / context menu / action sheet. */
+/* The toolbar and context menu share the same actions. */
 .chat-message-toolbar {
   position: absolute;
   /* This must cover the code block's in-place copy button (z-index: 5) at
@@ -2254,42 +2253,9 @@ body {
   pointer-events: none;
 }
 
-/* The open menu or sheet owns the message actions, including keyboard focus. */
+/* The open menu owns the message actions, including keyboard focus. */
 .chat-pane--message-actions-open .chat-message-toolbar {
   display: none;
-}
-
-.chat-message-more {
-  display: none;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  min-width: 44px;
-  min-height: 44px;
-  margin: -8px;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--im-text-muted);
-  font-size: 1rem;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.chat-message-more:hover,
-.chat-message-more:focus-visible {
-  background: var(--im-surface-2);
-  color: var(--im-text);
-  outline: none;
-}
-
-/* Compact viewport or any coarse pointer: reveal the More trigger. */
-@media (max-width: 767px), (any-pointer: coarse) {
-  .chat-message-more {
-    display: inline-flex;
-  }
 }
 
 .chat-message-actions {
@@ -2366,48 +2332,8 @@ body {
   color: var(--im-text);
 }
 
-.chat-action-sheet-overlay {
-  position: fixed;
-  inset: 0;
-  background: var(--im-overlay);
-  z-index: 90;
-}
-
-.chat-action-sheet-content {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 91;
-  background: var(--im-surface);
-  border-top: 1px solid var(--im-border);
-  border-radius: 1rem 1rem 0 0;
-  padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom));
-  box-shadow: 0 -8px 32px -12px rgba(0, 0, 0, 0.35);
-  max-height: 70vh;
-  overflow-y: auto;
-}
-
-.chat-action-sheet-title {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--im-text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  margin: 0 0 0.5rem;
-  padding-bottom: 0.5rem;
-  border-bottom: 1px solid var(--im-border);
-}
-
-.chat-action-sheet-content .chat-message-actions--vertical {
-  gap: 0;
-}
-
-.chat-action-sheet-content .chat-message-action {
-  padding: 12px 8px;
-  min-height: 44px;
-  font-size: 0.94rem;
-  border-radius: 8px;
+@media (any-pointer: coarse) {
+  .chat-message-menu .chat-message-action { min-height: 44px; }
 }
 
 .chat-copy-notice {
@@ -6164,7 +6090,6 @@ body {
 @media (max-width: 767px) {
   .chat-pane-message-list { gap: 6px; }
   .chat-bubble-status { margin-top: 0; gap: 4px; }
-  .chat-message-more { margin-top: -12px; margin-bottom: -12px; }
 }
 
 .im-shell--conversation .chat-pane-composer {
