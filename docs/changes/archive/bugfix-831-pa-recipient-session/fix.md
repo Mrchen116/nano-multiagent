@@ -29,3 +29,5 @@ PA 按联系人查找目标时，发送和附件回执查询共用 Global Agent 
 隔离 IM 子进程与两个测试助手通过真实 WebSocket relay 通信。由测试驱动 PA 的 `send_message` 并提供固定的允许审核结果。修前以同一收件地址复现 `Recipient is unavailable`；修后收件助手收到交接原文，回执可解析为同一条消息。成员只有 PA 与收件助手，实际发送者为 PA。同一个私有 PA 联系外部用户时返回范围限制，消息库中没有这次发送的正文。
 
 使用 Node 24.22.1 执行 `chat-production-chain`、`personal-assistant`、`global-agent`、`agent-privacy-scope`、`pa-proactive-task-feedback` 和 `agent-privacy-groups-and-pa` 六个测试文件，97 项全部通过。测试覆盖工具调用到收件节点交付，模型选择工具与真实审核模型不在本次实验内。
+
+Platform-Parity-Exempt: 修复位于 Gateway 与 IM 的内部会话查询，所有客户端共用该发送链路，客户端请求参数、界面和已约定的反馈语义保持一致。
