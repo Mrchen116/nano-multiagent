@@ -440,3 +440,60 @@ fn windows_seed_directory_rename_reports_real_acl_denial() {
     assert!(stage.join(".ready").exists());
     assert!(!target.exists());
 }
+
+#[test]
+fn installer_preparation_uses_packaged_layout_tools_when_reusing_a_runtime() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let paths = isolated_paths(&root.join("install"));
+    let runtime = root.join("runtime-fixture");
+    let app = root.join("app-fixture");
+    let node = runtime.join(standalone_node_rel_path());
+    fs::create_dir_all(node.parent().unwrap()).unwrap();
+    #[cfg(windows)]
+    copy_test_node(&node);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(&node, "#!/bin/sh\nexec node \"$@\"\n").unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let layout_script = concat!(
+        "if (process.argv[1].split(/[\\\\/]/).includes('runtimes')) throw Error('cannot execute through the installed runtime');\n",
+        include_str!("../../../../packaging/desktop/layout.mjs")
+    );
+    fs::write(runtime.join("layout.mjs"), layout_script).unwrap();
+    fs::write(runtime.join("dependencies.json"), "{}").unwrap();
+    fs::create_dir_all(app.join("ui/frontend")).unwrap();
+    fs::write(app.join("ui/frontend/index.html"), "new version").unwrap();
+    fs::write(app.join("workspaces.json"), "{}").unwrap();
+    let descriptor =
+        json!({"runtime": archive(root, "runtime", &runtime), "app": archive(root, "app", &app)});
+    let raw = serde_json::to_vec(&descriptor).unwrap();
+    let target = sha256_hex(&raw);
+    fs::write(root.join("descriptor.json"), raw).unwrap();
+    fs::write(
+        root.join(seed_manifest_filename()),
+        json!({"package":"descriptor.json","sha256":target,"version":"3.0.3"}).to_string(),
+    )
+    .unwrap();
+
+    // An installer cannot launch through a prior per-user runtime junction on Windows 10.
+    // Only its packaged tools can be executed in this fixture.
+    let reusable = paths
+        .desktop_home
+        .join("runtimes")
+        .join(descriptor["runtime"]["sha256"].as_str().unwrap());
+    let installed_node = reusable.join(standalone_node_rel_path());
+    fs::create_dir_all(installed_node.parent().unwrap()).unwrap();
+    fs::copy(&node, installed_node).unwrap();
+    fs::write(reusable.join("layout.mjs"), layout_script).unwrap();
+    fs::write(reusable.join(".ready"), "").unwrap();
+    ensure_seed_bundle_installed_inner(&paths, Some(root), None, true).unwrap();
+    let version = paths.desktop_home.join("versions").join(target);
+    assert_eq!(
+        fs::read_to_string(version.join("ui/frontend/index.html")).unwrap(),
+        "new version"
+    );
+    assert!(version.join(".ready").is_file());
+}

@@ -9,6 +9,7 @@ import { resolve, dirname, join, extname } from "node:path";
 import { PersonalAgents, registerPersonalAgentRoutes } from "./personal-agent.js";
 import { registerOnboardingRoutes } from "./onboarding.js";
 import { defaultReleaseDirectory, installMaterials, registerInstallRoutes } from "./install.js";
+import { registerDesktopDownloads } from "./desktop-downloads.js";
 import { registerNodeUpdateRoutes } from './node-updates.js';
 import { openDatabase } from "./db.js";
 import { browserSessionCookieName, createIdentity } from "./identity.js";
@@ -32,6 +33,7 @@ export interface ServerOptions {
   frontendDevBaseUrl?: string;
   trajectoryDistDir?: string;
   nodeReleaseDir?: string;
+  downloadDir?: string;
   iosDownloadUrl?: string;
   allowPrivateHttp?: boolean;
   releaseBaseUrl?: string;
@@ -197,6 +199,8 @@ export async function createServer(options: ServerOptions = {}) {
   } });
   const releaseDirectory = options.nodeReleaseDir ?? process.env.IM_NODE_RELEASE_DIR ?? defaultReleaseDirectory;
   const iosDownloadUrl = options.iosDownloadUrl ?? process.env.IM_IOS_DOWNLOAD_URL;
+  const downloadDir = options.downloadDir ?? process.env.IM_DOWNLOAD_DIR?.trim();
+  if (downloadDir) registerDesktopDownloads(app, downloadDir);
   registerInstallRoutes(app, ctx, releaseDirectory, iosDownloadUrl);
   registerNodeUpdateRoutes(app, ctx, releaseDirectory);
   registerOnboardingRoutes(app, ctx, releaseDirectory, iosDownloadUrl);

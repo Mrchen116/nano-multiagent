@@ -33,9 +33,34 @@
 
 ### 选择 Desktop 更新源
 
-- 使用通用 Windows 安装器时，Linux IM 使用同一正式版本的原始 `manifest.desktop-win32-x64.json`，保留其中的 GitHub Release 下载地址。自建 IM 的地址与 Desktop 信任的软件发布源分别配置。
-- 若 Windows 从内网镜像下载安装器和后续更新，例如选定版本为 2.3.0 时，在匹配源码的 Windows 构建机运行 `./scripts/build-desktop-windows.ps1 -Version 2.3.0 -BaseUrl https://packages.example.local/crewden/`。将同次构建的 EXE、`desktop-win32-x64.json` 与两个归档放到这个目录，将生成的清单交给 IM，并设置 `IM_RELEASE_BASE_URL` 为该受信根。首次从这个私有安装包安装 Desktop；下载地址和信任设置随包生成。现有通用客户端迁入镜像时需覆盖安装私有包。
-- `-BaseUrl` 是实际存放文件的目录，构建器直接在它后面拼接文件名。IM 与 Desktop 仅接受匹配各自受信根的清单目录，或该根下与清单版本匹配的 `vX.Y.Z/`（源码候选为 `node-<40 位源码 SHA>/`）。按版本存放文件时在构建地址中明确包含标签；只信任某个版本目录的包不包含相邻版本目录的信任。使用私网字面 IP 或受支持的 `.local` 主机的明文 HTTP 镜像时，IM 还需 `IM_ALLOW_PRIVATE_HTTP=1`，Windows 包需用实际私网 HTTP `-BaseUrl` 构建。地址不得携带凭据、查询串或片段。
+通用 Windows 安装包和公网 IM 默认使用官方 GitHub Release。使用上面的正式清单即可。已经使用平铺静态镜像的部署仍可按原来的 `-BaseUrl` 构建和放置文件。
+
+#### 在 Linux IM 上发布 Windows Desktop
+
+在 Linux IM 的启动环境中配置独立的下载目录、清单目录与 Windows 实际可访问的稳定软件源。示例沿用上面的内网地址和私网 HTTP 设置。HTTPS 部署使用对应的 HTTPS 地址。
+
+```bash
+export IM_DOWNLOAD_DIR=/srv/crewden/downloads
+export IM_NODE_RELEASE_DIR=/srv/crewden/manifests
+export IM_RELEASE_BASE_URL="${IM_PUBLIC_URL%/}/downloads/"
+```
+
+让 IM 用户可读取两个目录，并以新配置启动 IM。选择要发布的源码和版本后，在匹配的 Windows 构建机运行下面的命令。示例中所选版本为 `2.3.0`，Windows 和 Linux 使用同一个软件下载根地址。
+
+```powershell
+pnpm install --frozen-lockfile
+./scripts/build-desktop-windows.ps1 -Version 2.3.0 -DefaultImOrigin http://192.168.1.10:8011 -BaseUrl http://192.168.1.10:8011/downloads/ -VersionedReleaseBase
+```
+
+将完整的 `dist/desktop-windows-release/` 目录传到 Linux 上的暂存位置。在同一 Linux 环境运行发布命令，操作账号需要下载目录与清单目录的写权限。也可通过 `--download-dir`、`--manifest-dir` 和 `--base-url` 显式传入这三项配置。
+
+```bash
+python3 scripts/publish-desktop-release.py --source /srv/crewden/incoming/desktop-windows-release
+```
+
+命令先检查六个候选文件。验证通过后，将安装包、描述符和两份归档放入固定的版本目录，逐个从实际下载地址匿名读取并核对大小和 SHA-256。运行中的 IM 会用自己的发布源与私网配置读取暂存清单，确认可以给客户端提供这一版本后，工具才切换正式清单。输出列出四个下载结果、版本和生效清单路径。缺件或校验失败时，按报错的文件补齐原始候选并重跑；线上读回失败时先检查下载地址和 IM 的目录读取权限，再重跑。同一版本可重复发布相同文件；要更换内容，构建并发布新版本。保留旧版本目录供已有下载完成。需要回到既有版本时，重新发布该版本的完整原始候选。
+
+首次使用私有源时从 IM 安装这个私有包；若电脑已有只信任官方源的通用包，先覆盖安装一次私有包。`desktop-defaults.json` 随安装器提供稳定信任根，后续 `vX.Y.Z/` 或源码候选 `node-<40 位 SHA>/` 都使用这个根。公网或官方域名使用 HTTPS；私网明文 HTTP 需要受支持的私网 IP 或 `.local` 主机和 `IM_ALLOW_PRIVATE_HTTP=1`。使用独立静态服务器的内网也可将下载目录指向其静态根，使用实际镜像基址运行同一发布命令，并以 IM_PUBLIC_URL 或 --im-url 指定运行中 IM 的地址。
 
 ## 发布首次安装包
 

@@ -450,9 +450,7 @@ pub fn run_from_env() -> Result<(), String> {
     let paths = DesktopPaths::resolve(&cli)?;
 
     if cli.prepare_seed {
-        local_node::ensure_seed_bundle_installed(&paths, cli.seed_archives_dir.as_deref())?
-            .ok_or_else(|| "Installer seed bundle missing".to_string())?;
-        return Ok(());
+        return local_node::prepare_installer_seed(&paths, cli.seed_archives_dir.as_deref());
     }
     let Some(_instance_lock) = acquire_instance_or_forward(&paths, &cli)? else {
         return Ok(());
