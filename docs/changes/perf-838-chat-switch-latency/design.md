@@ -15,3 +15,13 @@
 独立代码与契约审查共用本 unit 的真实测量和回归证据。产品行为变更见 [delta](specs/im/web-chat-ux.md)。性能数据按基线首次与热切换分别报告。
 
 Desktop 验收用独立根目录启动正式 macOS Tauri 窗口。在其测试 UI 构建中注入本次计时探针，通过固定合成数据与相同 IM 请求等待采集原生 WKWebView 的基线和候选。独立 WebKit 经宿主的结果仅作辅助。原生测量若失败，单列为未验证。
+
+## 五端对齐矩阵
+
+| 平台名称 | 处置方式 | 验证 |
+|---|---|---|
+| Web | shared | Chrome 真实页面前后对照，复核期间撤权回归 |
+| Desktop (macOS) | shared | 正式 Tauri 窗口、独立本机宿主和 IM |
+| Desktop (Windows) | shared | 复用相同聊天工作区和用户流；本次未测 Windows 宿主时延 |
+| iOS | platform-exempt | 原生 iOS 聊天不使用 Web 工作区，本次范围为 Web 和 Desktop |
+| Node (macOS / Windows / Linux) | platform-exempt | 节点未参与回切时的客户端渲染及访问复核 |
