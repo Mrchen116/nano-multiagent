@@ -138,3 +138,14 @@ def test_desktop_smoke_scripts_wait_for_seed_ready_flag_in_host_state() -> None:
     assert 'if [ -f "$ISO_ROOT/desktop/host-state.json" ]; then break; fi' not in mac_wf
     assert "if ($status.seed_error) { throw" in win_smoke
     assert "if ($status.seed_ready) { break }" in win_smoke
+
+
+def test_private_versioned_asset_base_preserves_flat_and_official_layouts() -> None:
+    builder = _load_module("build_desktop_archives", "scripts/build-desktop-archives.py")
+    trust = "http://192.168.1.10/downloads/"
+    tag = "v2.3.0"
+    assert builder.desktop_asset_base(trust, tag, True) == trust + tag + "/"
+    assert builder.desktop_asset_base(trust, tag, False) == trust
+    assert builder.desktop_asset_base(None, tag, False) == "https://github.com/Mrchen116/nano-multiagent/releases/download/v2.3.0/"
+    with pytest.raises(ValueError, match="base-url"):
+        builder.desktop_asset_base(None, tag, True)

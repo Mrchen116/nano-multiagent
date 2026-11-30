@@ -6,6 +6,7 @@ param(
     [string]$DefaultImOrigin = $env:CREWDEN_DEFAULT_IM_ORIGIN,
     [string]$OutDir = 'dist\desktop-windows-release',
     [string]$ExtraAppNote = '',
+    [switch]$VersionedReleaseBase,
     [switch]$SkipHostTests
 )
 
@@ -40,15 +41,16 @@ if (!(Test-Path $zhMessages) -or (Get-FileHash -Algorithm SHA256 $zhMessages).Ha
     }
 }
 
+# The frontend imports the compiled product contracts from the workspace.
+if (!(Test-Path 'apps\node\lib\cli.js') -or !(Test-Path 'packages\dsh-trajectory-viewer\dist\index.html')) {
+    Checked 'pnpm.cmd' @('build')
+}
+
 if (!(Test-Path 'src\IM\frontend\dist\index.html')) {
     if (!(Test-Path 'src\IM\frontend\node_modules')) {
         Checked 'npm.cmd' @('--prefix', 'src/IM/frontend', 'ci')
     }
     Checked 'npm.cmd' @('--prefix', 'src/IM/frontend', 'run', 'build')
-}
-
-if (!(Test-Path 'apps\node\lib\cli.js') -or !(Test-Path 'packages\dsh-trajectory-viewer\dist\index.html')) {
-    Checked 'pnpm.cmd' @('build')
 }
 
 $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -96,6 +98,7 @@ $pyArgs = @(
 if ($Version) { $pyArgs += @('--version', $Version) }
 if ($SourceCommit) { $pyArgs += @('--source-commit', $SourceCommit) }
 if ($BaseUrl) { $pyArgs += @('--base-url', $BaseUrl) }
+if ($VersionedReleaseBase) { $pyArgs += '--versioned-release-base' }
 if ($DefaultImOrigin) { $pyArgs += @('--default-im-origin', $DefaultImOrigin) }
 if ($ExtraAppNote) { $pyArgs += @('--extra-app-note', $ExtraAppNote) }
 Checked 'python' $pyArgs
