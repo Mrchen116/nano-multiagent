@@ -142,7 +142,11 @@ class DesktopRedirects(HTTPRedirectHandler):
 
 
 def publish(
-    source: Path, download_dir: Path, manifest_dir: Path, raw_root: str
+    source: Path,
+    download_dir: Path,
+    manifest_dir: Path,
+    raw_root: str,
+    im_url: str | None,
 ) -> None:
     """Verify, serve, and anonymously read back all assets before activating the IM manifest."""
     root, origin_kind = builder.normalize_release_base_url(raw_root)
@@ -154,6 +158,12 @@ def publish(
     ) is not (origin_kind == "private_http"):
         raise ValueError(f"desktop-defaults.json: expected trusted release root {root}")
 
+    asset_origin = urlsplit(root)
+    im_origin, _ = builder.normalize_im_origin(
+        im_url
+        or defaults.get("default_im_origin")
+        or f"{asset_origin.scheme}://{asset_origin.netloc}"
+    )
     download_dir.mkdir(parents=True, exist_ok=True)
     destination = download_dir / tag
     with TemporaryDirectory(prefix=".publish-", dir=download_dir) as tmp:
@@ -205,6 +215,20 @@ def publish(
     with TemporaryDirectory(prefix=".activate-", dir=manifest_dir) as tmp:
         pointer = Path(tmp) / MANIFEST
         pointer.write_bytes(builder.encoded(manifest))
+        # The IM service may run as a different user from the local publisher.
+        Path(tmp).chmod(0o711)
+        token = Path(tmp).name.removeprefix(".activate-")
+        url = f"{im_origin}/install/candidates/{token}/{MANIFEST}"
+        try:
+            with opener.open(url, timeout=30) as response:
+                preview = json.load(response)
+            if any(preview.get(k) != v for k, v in manifest.items()):
+                raise ValueError("IM returned different candidate metadata")
+        except (AttributeError, ValueError, HTTPException, OSError) as exc:
+            raise ValueError(
+                f"IM at {im_origin} did not accept {MANIFEST}: {exc}. "
+                "Check the running IM version, manifest directory, release base and private HTTP configuration."
+            ) from exc
         pointer.replace(manifest_dir / MANIFEST)
     print(f"Activated {manifest['version']}: {manifest_dir / MANIFEST}")
 
@@ -227,9 +251,20 @@ def main() -> None:
             required=not default,
             help=f"Defaults to {variable}",
         )
+    parser.add_argument(
+        "--im-url",
+        default=os.getenv("IM_PUBLIC_URL"),
+        help="Running IM origin (defaults to the package's IM or download origin)",
+    )
     args = parser.parse_args()
     try:
-        publish(args.source, args.download_dir, args.manifest_dir, args.base_url)
+        publish(
+            args.source,
+            args.download_dir,
+            args.manifest_dir,
+            args.base_url,
+            args.im_url,
+        )
     except (OSError, ValueError) as exc:
         parser.exit(1, f"Publication failed before activation: {exc}\n")
 

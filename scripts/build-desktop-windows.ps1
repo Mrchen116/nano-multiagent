@@ -42,12 +42,12 @@ if (!(Test-Path $zhMessages) -or (Get-FileHash -Algorithm SHA256 $zhMessages).Ha
 }
 
 # The frontend imports the compiled product contracts from the workspace.
-if (!(Test-Path 'apps\node\lib\cli.js') -or !(Test-Path 'packages\dsh-trajectory-viewer\dist\index.html')) {
+if ($VersionedReleaseBase -or !(Test-Path 'apps\node\lib\cli.js') -or !(Test-Path 'packages\dsh-trajectory-viewer\dist\index.html')) {
     Checked 'pnpm.cmd' @('build')
 }
 
-if (!(Test-Path 'src\IM\frontend\dist\index.html')) {
-    if (!(Test-Path 'src\IM\frontend\node_modules')) {
+if ($VersionedReleaseBase -or !(Test-Path 'src\IM\frontend\dist\index.html')) {
+    if ($VersionedReleaseBase -or !(Test-Path 'src\IM\frontend\node_modules')) {
         Checked 'npm.cmd' @('--prefix', 'src/IM/frontend', 'ci')
     }
     Checked 'npm.cmd' @('--prefix', 'src/IM/frontend', 'run', 'build')

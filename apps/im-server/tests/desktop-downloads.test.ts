@@ -11,10 +11,10 @@ let dir: string;
 let root: string;
 let server: Awaited<ReturnType<typeof createServer>>;
 
-async function start(enabled: boolean) {
+async function start(enabled: boolean, releaseBaseUrl?: string) {
   server = await createServer({
     dbPath: join(dir, 'im.db'), publicUrl: 'https://im.example.test', nodeReleaseDir: dir,
-    frontendDistDir: dir, downloadDir: enabled ? root : undefined,
+    frontendDistDir: dir, downloadDir: enabled ? root : undefined, releaseBaseUrl,
   });
   return server.listen({host: '127.0.0.1', port: 0});
 }
@@ -85,4 +85,27 @@ it('keeps the default official installer URL when local distribution is disabled
   expect(manifest.installer.download_url).toBe(base + filename);
   const materials = await (await fetch(origin + '/im/v1/public/install')).json();
   expect(JSON.stringify(materials)).toContain(base + filename);
+});
+
+it('uses the running IM trust configuration to preview a staged release before activation', async () => {
+  const trusted = 'https://mirror.example.test/downloads/';
+  const name = 'manifest.desktop-win32-x64.json';
+  const current = {version: '1.2.3', source_commit: 'a'.repeat(40), package: 'desktop-win32-x64.json',
+    platform: 'desktop-win32-x64', node_major: 24, pnpm_version: '11.7.0', updater_protocol: 1,
+    data_epoch: 1, shell_protocol: 3, size: 10, sha256: 'b'.repeat(64)};
+  function at(base: string) {
+    const release = base + 'v1.2.3/';
+    return {...current, release_base_url: release, download_url: release + current.package,
+      installer: {size: 10, sha256: 'c'.repeat(64), download_url: release + filename}};
+  }
+  const origin = await start(true, trusted);
+  await writeFile(join(dir, name), JSON.stringify(at(trusted)));
+  const dirName = '.activate-test835';
+  await mkdir(join(dir, dirName));
+  await writeFile(join(dir, dirName, name), JSON.stringify(at('https://other.example/downloads/')));
+  const preview = origin + '/install/candidates/test835/' + name;
+  expect((await fetch(preview)).status).toBe(409);
+  expect((await (await fetch(origin + '/install/' + name)).json()).release_base_url).toBe(trusted + 'v1.2.3/');
+  await writeFile(join(dir, dirName, name), JSON.stringify(at(trusted)));
+  expect(await (await fetch(preview)).json()).toEqual(at(trusted));
 });

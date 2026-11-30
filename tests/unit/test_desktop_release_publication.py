@@ -66,6 +66,11 @@ def make_candidate(path, root, version, installer=b"installer"):
 def deployment(tmp_path):
     class Files(SimpleHTTPRequestHandler):
         def do_GET(self):
+            if self.path.startswith("/install/candidates/"):
+                if self.server.reject_candidate:
+                    return self.send_error(409)
+                token = self.path.split("/")[3]
+                self.path = f"/manifests/.activate-{token}/{MANIFEST}"
             if self.path == self.server.blocked_path:
                 return self.send_error(503)
             if self.path == self.server.corrupt_path:
@@ -80,6 +85,7 @@ def deployment(tmp_path):
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Files, directory=tmp_path))
     server.blocked_path = None
     server.corrupt_path = None
+    server.reject_candidate = False
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     root = f"http://127.0.0.1:{server.server_port}/downloads/"
@@ -149,6 +155,11 @@ def test_missing_corrupt_and_unreachable_files_leave_current_downloadable(
     )
     assert json.loads((manifests / MANIFEST).read_text()) == old
     server.corrupt_path = None
+    server.reject_candidate = True
+    refused = publish(new_dir)
+    assert refused.returncode and "did not accept" in refused.stderr
+    assert json.loads((manifests / MANIFEST).read_text()) == old
+    server.reject_candidate = False
     for _ in range(2):
         result = publish(new_dir)
         assert result.returncode == 0, result.stderr
