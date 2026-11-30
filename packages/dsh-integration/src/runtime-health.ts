@@ -8,7 +8,7 @@ export class RuntimeHealth {
   private previous: number;
   private closed = false;
   private awaitingDispatch = false;
-  constructor(private readonly probe: (started:()=>void) => Promise<unknown>, private readonly fail: (reason:HealthFailure) => void,
+  constructor(private readonly probe: (started:()=>void) => Promise<unknown>, private readonly fail: (reason:HealthFailure, cause?:unknown) => void,
     private readonly options: {intervalMs?: number; timeoutMs?: number; tickMs?: number;dispatchTimeoutMs?:number} = {}) {
     this.previous = Date.now();
     this.timer = setInterval(() => this.tick(), options.tickMs ?? 1000);
@@ -43,8 +43,8 @@ export class RuntimeHealth {
     }).then(() => {
       this.pending = false;
       this.next = Date.now() + (this.options.intervalMs ?? 15000);
-    }, () => {
-      if (!this.closed) { this.close(); this.fail('probe_failed'); }
+    }, cause => {
+      if (!this.closed) { this.close(); this.fail('probe_failed', cause); }
     });
   }
   /** Stop observation; the owning RPC peer settles its pending call on exit. */

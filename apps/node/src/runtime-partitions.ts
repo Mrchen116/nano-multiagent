@@ -152,7 +152,13 @@ export class RuntimePartitions {
     this.handlers.set(method, handler);
     for (const partition of this.partitions.values()) this.attachHandler(partition, method, handler);
   }
-  /** Read the authoritative model setup for a starting personal runtime. */
+  /** Read the shared model setup for a starting personal runtime.
+   *
+   * Args:
+   *   partition: The personal binding whose initialization needs the snapshot.
+   * Returns:
+   *   The ordinary runtime's snapshot for the existing model.setup.sync RPC.
+   */
   async personalModelSnapshot(partition: RuntimePartition): Promise<unknown> {
     this.awaitingModelSnapshot.add(partition);
     const snapshot = await this.partitions.get('ordinary')!.runtime.request('model.setup.snapshot', {});
@@ -161,7 +167,11 @@ export class RuntimePartitions {
     return snapshot;
   }
 
-  /** Resume only live personal bindings that were waiting on the recovered ordinary runtime. */
+  /** Resume live personal bindings waiting on the recovered ordinary runtime.
+   *
+   * Args:
+   *   current: Whether the ordinary instance that signalled readiness still owns that generation.
+   */
   async resumeModelDependents(current: () => boolean): Promise<void> {
     await Promise.all(Array.from(this.awaitingModelSnapshot, async partition => {
       const needed = () => current() && this.awaitingModelSnapshot.has(partition)

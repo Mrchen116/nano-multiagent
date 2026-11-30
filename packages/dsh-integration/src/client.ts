@@ -5,7 +5,7 @@ import { mkdir, symlink, writeFile, readlink, unlink, readFile } from 'node:fs/p
 import { createRequire } from 'node:module';
 import { dirname, join, resolve, toNamespacedPath } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { RpcPeer, type RpcFailureSource } from './rpc.js';
+import { RpcError, RpcPeer, type RpcFailureSource } from './rpc.js';
 import { cliEnvironmentRestoration } from './local-workers/cli-environment.js';
 import { RuntimeHealth, terminateRuntimeTree } from './runtime-health.js';
 import {inspectionTimeouts} from '@nano/product-contracts';
@@ -237,7 +237,11 @@ export class RuntimeSupervisor {
     }
     await this.starting;
   }
-  /** Offer one fresh start after a dependency recovers, without resetting the crash budget. */
+  /** Offer one start after a dependency recovers, preserving the crash budget.
+   *
+   * Args:
+   *   needed: Rechecks the dependency generation and owner intent after outstanding attempts settle.
+   */
   async resumeAfterDependency(needed: () => boolean): Promise<void> {
     // start() joins an outstanding recovery. If it exhausts its final attempt,
     // the dependency's ready event must still reach the now-idle supervisor.
@@ -302,13 +306,16 @@ export class RuntimeSupervisor {
             return result;
           } finally { dispatch=undefined; }
         },
-        reason => {
+        (reason, cause) => {
           if (this.stopping || this.client !== client) return;
           unhealthy = true;
           this.ready = false;
           const diagnosis = reason==='dispatch_timeout' ? 'DSH health probe dispatch deadline exceeded'
             : reason==='probe_failed' ? 'DSH filesystem health probe failed' : 'DSH filesystem health deadline exceeded';
-          this.options.onError(new Error(`${diagnosis}; recycling runtime (pid ${client.process.pid})`));
+          const detail = cause instanceof Error
+            ? ` — ${cause.name}${cause instanceof RpcError ? ` (${cause.code})` : ''}: ${cause.message.split(/[\r\n]/, 1)[0]!.slice(0, 240)}`
+            : '';
+          this.options.onError(new Error(`${diagnosis}; recycling runtime (pid ${client.process.pid})${detail}`));
           const pid = client.process.pid;
           if (!pid) return;
           if (dispatchTimeoutMs === undefined) { void terminateRuntimeTree(pid).catch(this.options.onError); return; }

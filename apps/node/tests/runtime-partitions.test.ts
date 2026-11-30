@@ -250,3 +250,36 @@ it('waits for every owned partition to finish stopping before reporting a failur
   expect(settled).toBe(false);drain.resolve();
   await expect(stopped).resolves.toMatchObject({message:'unconfirmed exit'});
 });
+
+it('wakes only a still-enabled PA blocked on its model snapshot and stops after the snapshot succeeds', async () => {
+  const enabled = new Set(['target', 'other']);
+  const hosts = new Map<string, Host>();
+  const runtime = new RuntimePartitions({
+    agents: [config('target', true), config('other', true)], allowed: id => enabled.has(id),
+    bindings: () => [], onError: error => { throw error; },
+    create: p => {const host = new Host(); hosts.set(p.key, host); return host;},
+  });
+  await runtime.start();
+  const ordinary = hosts.get('ordinary')!, target = runtime.forAgent('target');
+  const targetHost = hosts.get(target.key)!, other = hosts.get(runtime.forAgent('other').key)!;
+  ordinary.available = false;
+  targetHost.available = false;
+  other.available = false; // This sibling failed for an unrelated reason.
+  await expect(runtime.personalModelSnapshot(target)).rejects.toThrow('offline');
+
+  ordinary.available = true;
+  enabled.delete('target');
+  await runtime.resumeModelDependents(() => true);
+  expect(target.runtime.available).toBe(false);
+  enabled.add('target');
+  await runtime.resumeModelDependents(() => false);
+  expect(target.runtime.available).toBe(false);
+  await runtime.resumeModelDependents(() => true);
+  expect(target.runtime.available).toBe(true);
+  expect(other.available).toBe(false);
+
+  await runtime.personalModelSnapshot(target);
+  targetHost.available = false; // A later unrelated crash retains the normal restart limit.
+  await runtime.resumeModelDependents(() => true);
+  expect(target.runtime.available).toBe(false);
+});
