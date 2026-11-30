@@ -154,6 +154,7 @@
 }
 .im-work-tool-name { display: flex; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; min-width: 0; }
 .im-work-tool-meta { display: flex; align-items: baseline; justify-content: flex-end; gap: 4px; flex-wrap: wrap; }
+.im-work-timeline-turn[aria-current="location"] > header { border-inline-start: 3px solid var(--im-accent); padding-inline-start: 8px; }
 .im-work-timeline-turn .im-work-tool { border: 0; background: transparent; }
 .im-work-tool-line {
   display: grid;

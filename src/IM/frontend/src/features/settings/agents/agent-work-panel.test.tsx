@@ -318,6 +318,27 @@ describe("Agent work view", () => {
     expect(screen.getByRole("button", { name: "关闭子轨迹" })).toBeVisible();
   });
 
+  it("keeps readable background returns accessible while their contents are collapsed", async () => {
+    const turn = {...view.turns[0], items: [{item_id: "returns", seq: 1, kind: "injection_consumed", payload: {
+      background_returns: ["known", "empty"].map(id => ({task_type: "agent", status: "completed", child_session_id: id, description: id})),
+    }}]};
+    view = {...view, catalog: "separate", timeline: "combined", turns: [turn]};
+    mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
+      url.includes("/sessions/known/turns?") ? {turns: [turn]} : url.includes("/sessions/empty/turns?") ? {turns: view.execution_links_revision ? [turn] : []}
+      : url === "/im/v1/conversations" ? {items: []} : view
+    )));
+    renderWork();
+    const known = (await screen.findByRole("button", {name: /后台结果.*known/})).closest("li")!;
+    const empty = screen.getByRole("button", {name: /后台结果.*empty/}).closest("li")!;
+    expect(await within(known).findByRole("button", {name: "查看关联执行"})).toBeVisible();
+    expect(within(empty).queryByRole("button", {name: "查看关联执行"})).toBeNull();
+    expect(within(known).getByTestId("process-background-return-toggle")).toHaveAttribute("aria-expanded", "false");
+    view = {...view, execution_links_revision: 3, revision: 3};
+    act(() => mocks.subscribe.mock.calls[0][0].onEvent({eventType: "agent.work.updated", payload: {agent_id: "global"}}));
+    expect(await within(empty).findByRole("button", {name: "查看关联执行"})).toBeVisible();
+    expect(within(empty).getByTestId("process-background-return-toggle")).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("opens each consecutive return and agent message from its own message card", async () => {
     const sources = ["child-a", "child-b", "child-a"];
     view = { ...view, other_executions: [
@@ -636,25 +657,39 @@ it("reads final item revisions after an older active request completes", async (
   expect(deltas).toBe(2);
 });
 
-it("finds a late exact child on demand for an already loaded tool", async () => {
-  const calls: string[] = [];
-  view = {...view, catalog: "separate", turns: [{...view.turns[0], items: [], items_deferred: true}]};
-  mocks.fetch.mockImplementation(async (url: string) => {
-    calls.push(url);
-    return new Response(JSON.stringify(url === "/im/v1/conversations" ? {items: []}
-      : url.includes("/items?") ? {items: [{item_id: "tool:read", seq: 5, kind: "tool", payload: {id:"read", name:"read", status:"completed"}}], revision: 5}
-      : url.includes("/work/sessions?") ? {sessions: [{session_id:"late-child"}], match_mode:"exact"}
-      : url.includes("/sessions/late-child/turns") ? {turns: [], next_cursor: null}
-      : url.endsWith("/sessions/late-child") ? {session_id:"late-child", scope:"subagent", description:"Late exact child"}
-      : view));
-  });
+it("shows only confirmed execution destinations and opens the recorded workflow step turn", async () => {
+  const receipt = {status: "created", agent: {agent_id: "new-agent"}, urls: {settings: "/settings/agents/new-agent"}};
+  const tools = [
+    {name: "agent_creation", status: "failed", input: {action: "create", agent_id: "requested"}},
+    {name: "list_agents", status: "completed", detail: {agent_id: "old"}},
+    {name: "workflow", status: "completed", input: {action: "save"}},
+    {name: "read", status: "completed", detail: {child_session_id: "unverified"}},
+    {name: "agent_creation", status: "completed", detail: receipt},
+    {name: "workflow", status: "completed", input: {action: "launch"}},
+  ];
+  const links = [
+    {kind: "child", session_id: "step-a", title: "Check totals", turn_id: "old-turn"},
+    {kind: "child", session_id: "step-b", title: "Audit dates"},
+  ] as const;
+  view = {...view, catalog: "separate", timeline: "combined", turns: [{...view.turns[0], items: tools.map((payload, i) => ({
+    item_id: `tool:${i}`, seq: i + 1, kind: "tool", payload, ...(i === 5 && {execution_links: [...links]}),
+  }))}]};
+  const oldTurn = {...view.turns[0], session_id: "step-a", turn_id: "old-turn", description: "Original totals check", origin: "background_task", trigger: undefined, scope: "subagent", items: []};
+  mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
+    url === "/im/v1/conversations" ? {items: []}
+    : url.endsWith("/sessions/step-a/turns/old-turn") ? {turn: oldTurn, newer_turn_id: "latest", older_turn_id: null}
+    : url.includes("/sessions/step-a/turns?") ? {turns: [], next_cursor: null}
+    : url.endsWith("/sessions/step-a") ? {session_id: "step-a", scope: "workflow"}
+    : view
+  )));
   renderWork();
-  fireEvent.click(await screen.findByText("Inbox 唤醒"));
-  fireEvent.click(await screen.findByRole("button", {name: /read.*调用完成/}));
-  expect(calls.some(url => url.includes("/work/sessions?"))).toBe(false);
-  fireEvent.click(screen.getByRole("button", {name: "查看子执行"}));
-  expect(await screen.findByText("Late exact child")).toBeVisible();
-  expect(calls.find(url => url.includes("/work/sessions?"))).toContain("tool_call_id=read");
+  await screen.findByText("list_agents");
+  expect(screen.getAllByRole("button", {name: /查看子执行/})).toHaveLength(2);
+  expect(screen.queryByRole("button", {name: /查看关联执行|选择关联执行/})).toBeNull();
+  expect(screen.getByRole("link", {name: "打开 Agent"})).toHaveAttribute("href", "/settings/agents/new-agent");
+  fireEvent.click(screen.getByRole("button", {name: /查看子执行.*Check totals/}));
+  expect(await screen.findByText("Original totals check")).toBeVisible();
+  expect(mocks.fetch.mock.calls.some(([url]) => url.includes("/work/sessions?"))).toBe(false);
 });
 
 it("reads only visible Work previews and loads the exact tool body when expanded", async () => {
@@ -960,11 +995,12 @@ it.each(workerRuntimes)(
 );
 
 it("links dispatch, follow-up and report cards when worker records arrive after the parent turn ended", async () => {
-  view = {...view, timeline: "combined", catalog: "separate", worker_records_revision: 0,
+  view = {...view, timeline: "combined", catalog: "separate", worker_records_revision: 0, execution_links_revision: 0,
     turns: [{...view.turns[0], items: [], status: "completed", items_deferred: true}]};
   const session = {session_id: "external", scope: "worker", title: "审阅文稿", runtime: "claude", has_work_records: true};
   const items = () => [
-    ...["start", "send"].map((action, i) => ({item_id: `tool:${action}`, kind: "tool", seq: i + 1, payload: {
+    ...["start", "send"].map((action, i) => ({item_id: `tool:${action}`, kind: "tool", seq: i + 1,
+      ...(view.execution_links_revision ? {execution_links: [{kind: action === "start" ? "child" : "related", session_id: "external"}]} : {execution_links_pending: true}), payload: {
       name: "delegate_worker", input: {action, worker_id: "external"}, status: "completed",
       ...(view.worker_records_revision ? {child_session_id: "external"} : {worker_relation: true}),
     }})),
@@ -983,12 +1019,12 @@ it("links dispatch, follow-up and report cards when worker records arrive after 
   reachEarlierPage(article);
   expect(await within(article).findByText("已检查")).toBeVisible();
   expect(within(article).queryByRole("button", {name: /查看子执行|查看关联执行/})).toBeNull();
-  view = {...view, worker_records_revision: 5, revision: 6};
+  view = {...view, worker_records_revision: 5, execution_links_revision: 5, revision: 6};
   act(() => mocks.subscribe.mock.calls[0][0].onEvent({eventType: "agent.work.updated", payload: {agent_id: "global"}}));
-  await waitFor(() => expect(within(article).getAllByRole("button", {name: "查看子执行"})).toHaveLength(2));
-  expect(within(article).getByRole("button", {name: /查看关联执行/})).toBeVisible();
+  await waitFor(() => expect(within(article).getAllByRole("button", {name: "查看子执行"})).toHaveLength(1));
+  expect(within(article).getAllByRole("button", {name: /查看关联执行/})).toHaveLength(2);
   const followUp = within(article).getByRole("button", {name: /delegate_worker.*追加要求/}).closest("li")!;
-  fireEvent.click(within(followUp).getByRole("button", {name: "查看子执行"}));
+  fireEvent.click(within(followUp).getByRole("button", {name: "查看关联执行"}));
   expect(await screen.findByRole("heading", {name: "审阅文稿"})).toBeVisible();
   expect(screen.queryByRole("tab", {name: "原生轨迹"})).toBeNull();
   fireEvent.click(screen.getByRole("button", {name: "← 返回发起位置"}));

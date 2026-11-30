@@ -74,10 +74,10 @@ it('drives Antigravity ACP auto mode, parent MCP whitelist, file-title permissio
   expect(runtimeTmp).toBeTruthy();
   expect(existsSync(runtimeTmp!)).toBe(true);
 
-  await worker.send('first');
+  expect(await worker.send('first')).toEqual(expect.any(String));
   await expect.poll(() => onReport.mock.calls.length).toBe(2);
   expect(onEnd.mock.calls).toHaveLength(0);
-  await worker.send('steer correction');
+  expect(await worker.send('steer correction')).toBeUndefined();
   await expect.poll(() => onEnd.mock.calls.length).toBe(1);
   expect(onEnd.mock.calls[0]).toEqual([expect.any(String), 'completed', 'steered final answer']);
 

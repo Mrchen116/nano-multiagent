@@ -416,7 +416,7 @@ async function codex(options: CliWorkerOptions, executable: string) {
   }
   return {
     sessionId: threadId,
-    async send(text: string) {
+    async send(text: string): Promise<string | void> {
       const input = [{ type: 'text', text, text_elements: [] }];
       const messageId = randomUUID();
       const turnId = events.active;
@@ -429,7 +429,10 @@ async function codex(options: CliWorkerOptions, executable: string) {
             clientUserMessageId: messageId,
             input,
           });
-        else await request('turn/start', { threadId, clientUserMessageId: messageId, input });
+        else {
+          const started = await request<{turn?: {id:string}; turnId?:string}>('turn/start', { threadId, clientUserMessageId: messageId, input });
+          return started.turn?.id ?? started.turnId;
+        }
       } catch (error) {
         if (!turnId && inputRequest) acceptInput(messageId);
         inputRequest = undefined;
@@ -691,10 +694,11 @@ async function claude(options: CliWorkerOptions, executable: string) {
   }
   return {
     sessionId,
-    async send(text: string) {
+    async send(text: string): Promise<string | void> {
       const uuid = randomUUID();
       if (proc.ended) throw new Error('Worker process is closing');
-      if (!events.active) {
+      const startsTurn = !events.active;
+      if (startsTurn) {
         events.begin(uuid, model);
         events.details.message(uuid, 'user', text);
       }
@@ -706,6 +710,7 @@ async function claude(options: CliWorkerOptions, executable: string) {
         parent_tool_use_id: null,
         message: { role: 'user', content: text },
       });
+      return startsTurn ? uuid : undefined;
     },
     async stop() {
       events.permissions.stop();
@@ -1207,7 +1212,7 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
 
   return {
     sessionId,
-    async send(text: string) {
+    async send(text: string): Promise<string | void> {
       if (Buffer.byteLength(text, 'utf8') > ANTIGRAVITY_MAX_INPUT_BYTES) {
         throw new Error(`Antigravity input exceeds ${ANTIGRAVITY_MAX_INPUT_BYTES}-byte limit`);
       }
@@ -1217,7 +1222,8 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
         !supportsAppend && !sentInitialInstructions
           ? ((sentInitialInstructions = true), `${options.instructions}\n\n---\n\n${text}`)
           : text;
-      if (!events.active) {
+      const startsTurn = !events.active;
+      if (startsTurn) {
         stats = freshStats();
         inFlightPrompts = 0;
         assistantDraft = '';
@@ -1295,6 +1301,7 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
         }
         throw error;
       }
+      return startsTurn ? turnId : undefined;
     },
     async stop() {
       events.permissions.stop();

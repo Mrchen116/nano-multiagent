@@ -116,9 +116,10 @@ export class Work {
     const page = this.records.turns(root, session, before, limit, summary, separate);
     if (!separate) return page;
     const agent = one(this.db, "SELECT node_id FROM agent_profiles WHERE agent_id=?", root)!;
-    return {...page, catalog: 'separate', revision: this.revision(root), ...this.connection(agent.node_id, root)};
+    return {...page, catalog: 'separate', ...this.records.linkRevisions(root), revision: this.revision(root), ...this.connection(agent.node_id, root)};
   }
   revision(root: string) { return this.records.revision(root); }
+  executionFocus(root: string, session: string, turn: string) { return this.records.executionFocus(root, session, turn); }
   focus(root: string, messageId: string, separate = false) { return this.records.focus(root, messageId, separate); }
   append(node: string, input: unknown, historical = false): WorkAppendAck {
     const batch = readWorkBatch(input);
@@ -690,6 +691,10 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
   app.get("/im/v1/agents/:agent_id/work/sessions/:session_id/turns", (req) => {
     const id = params(req).session_id, q = query(req);
     return w.turns(readable(req, id), id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.catalog === 'separate');
+  });
+  app.get("/im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id", req => {
+    const {session_id, turn_id} = params(req);
+    return w.executionFocus(readable(req, session_id), session_id, turn_id);
   });
   app.get("/im/v1/agents/:agent_id/work/sessions/:session_id/controls", (req) => {
     const id = params(req).session_id, q = query(req);

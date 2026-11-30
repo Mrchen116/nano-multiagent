@@ -10,9 +10,12 @@ import {RecordWrites} from './record-writes.js';
 
 const keyOf = (session: string, call: string) => Buffer.from(JSON.stringify([session, call])).toString('base64url');
 
-type ToolView = {callId: string; call?: ToolCallView; result?: ToolResultView; childSessionId?: string; delegationKind?: string};
+// The registry passes the same execution object to its public hooks and tool.
+export const relatedToolTargets = new WeakMap<object, string>();
+
+type ToolView = {relatedSessionId?: string; callId: string; call?: ToolCallView; result?: ToolResultView; childSessionId?: string; delegationKind?: string};
 interface ToolViewDomain extends DomainSpec {tables: {calls: DomainTableSpec<string, ToolView>}}
-export const toolViewsDomain: ToolViewDomain = defineDomain({name:'nano_tool_views',version:1,layout:'per-record',tables:{calls:domainTable(z.object({callId:z.string(),call:z.any().optional(),result:z.any().optional(),childSessionId:z.string().optional(),delegationKind:z.string().optional()}))}});
+export const toolViewsDomain: ToolViewDomain = defineDomain({name:'nano_tool_views',version:1,layout:'per-record',tables:{calls:domainTable(z.object({callId:z.string(),call:z.any().optional(),result:z.any().optional(),childSessionId:z.string().optional(),delegationKind:z.string().optional(),relatedSessionId:z.string().optional()}))}});
 
 /** Freeze public presenter output in a Nano domain; native logs accept no external event vocabulary. */
 export function recordToolPresentations(ctx: Context, home: string) {
@@ -36,6 +39,14 @@ export function recordToolPresentations(ctx: Context, home: string) {
   }, {prepend: true});
   ctx.on('tools/pre-execute', async (exec, next) => {
     if (exec.agent?.session.header.agentPreset?.startsWith('nano:')) {
+      const args = exec.arguments as {agent?: unknown; agent_id?: unknown; target?:unknown} | undefined;
+      const target = args?.agent ?? args?.agent_id;
+      if ((exec.name === 'interrupt_agent' || (exec.name === 'send_message' && args?.target === undefined)) && typeof target === 'string') {
+        // Resolve through the same native catalog that handles the operation. Only
+        // a successful result below publishes this address as a Work relation.
+        const id = await ctx.subagents.resolveName(exec.agent, target, exec.signal).catch(() => undefined);
+        if (id) relatedToolTargets.set(exec, id);
+      }
       const call = ctx.tools.get(exec.name, exec.agent)?.presentCall?.(exec.arguments);
       if (call) {
         const key = keyOf(exec.agent.id, exec.callId);
@@ -63,12 +74,13 @@ export function recordToolPresentations(ctx: Context, home: string) {
       ?? (value.kind === 'continuable' ? value.subagentId : value.kind === 'foreground' ? value.runId : undefined);
     const view = {
       callId: exec.callId,
+      ...(!result.isError && relatedToolTargets.has(exec) ? {relatedSessionId:relatedToolTargets.get(exec)} : {}),
       ...(delegationKind ? {delegationKind} : {}),
       call: definition?.presentCall?.(exec.arguments),
       result: definition?.presentResult?.(exec.arguments, result),
       ...(typeof child === 'string' ? {childSessionId: child} : {}),
     };
-    if (view.call || view.result || view.childSessionId || view.delegationKind) {
+    if (view.call || view.result || view.childSessionId || view.delegationKind || view.relatedSessionId) {
       const key = keyOf(exec.agent.id, exec.callId);
       const snapshot = JSON.parse(JSON.stringify(view));
       void writes.put(key, snapshot);

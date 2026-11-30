@@ -212,6 +212,15 @@ it.each(cliWorkerRuntimes)('%s Work preserves exact focus, live activity, tool r
   for (const id of ['tool:dispatch','tool:send','tool:native-send'])
     expect(itemRows.find(item=>item.item_id===id)?.payload.child_session_id).toBe('worker');
   expect(itemRows.find(item=>item.item_id==='message:report')?.payload.source_session_id).toBe('worker');
+  expect(itemRows.find(item=>item.item_id==='tool:dispatch')).toMatchObject({execution_links:[{kind:'child',session_id:'worker',turn_id:'cli-turn'}]});
+  await append([
+    ['root','tool_end',{name:'delegate_worker',call_id:'send',arguments:{action:'send',worker_id:'worker',message:'x'.repeat(5000)}},'last'],
+    ['root','tool_end',{name:'read_worker',call_id:'inspect',arguments:{action:'summary',worker_id:'worker'}},'last'],
+  ]);
+  await status(false);
+  const related = (await read(rootItems)).body.items as Array<{item_id:string}>;
+  for (const id of ['send','inspect'])
+    expect(related.find(item => item.item_id === 'tool:'+id)).toMatchObject({execution_links:[{kind:'related',session_id:'worker'}]});
   expect((await read('/activity')).body.sessions).toContainEqual(expect.objectContaining({session_id:'worker',status:'running',
     has_work_records:true,turn_id:'cli-turn',latest_tool:expect.objectContaining({name:'exec',item_id:'tool:cmd',status:'running'})}));
   expect((await read(cliTurns,f.tokens.outsider)).status).toBe(404);

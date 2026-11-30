@@ -1,3 +1,4 @@
+import { relatedToolTargets } from '../tool-presentation.js';
 import {
   freezeMessage,
   MessageId,
@@ -166,7 +167,7 @@ export function registerWorkflowTool(
       if (args.action === "read")
         return { runs: (await engine.read(parent, args.runId)).map(presentRun) };
       if (args.action === "control") {
-        const result = await engine.control(parent, args.runId!, args.control!, args.ordinal);
+        const result = await engine.control(parent, args.runId!, args.control!, args.ordinal, id => relatedToolTargets.set(exec, id));
         return 'runId' in result ? result : presentRun(result);
       }
       if (args.action === "save")

@@ -62,7 +62,7 @@ export function validateWorkPayload(type: string, p: Record<string, unknown>): b
         fields(p, ['parent_session_id'], nullable(text)); fields(p, ['retired', 'historical_only'], boolean); break;
       case 'session_linked':
         if (!['parent_session_id', 'child_session_id'].every(key => typeof p[key] === 'string' && !!p[key])) throw new WorkEventError('invalid_event');
-        fields(p, ['parent_session_id', 'child_session_id', 'workflow_run_id', 'title', 'description'], text);
+        fields(p, ['parent_session_id', 'child_session_id', 'parent_tool_call_id', 'child_turn_id', 'workflow_run_id', 'title', 'description'], text);
         fields(p, ['maintenance_kind'], value => value === 'dreaming');
         fields(p, ['maintenance_stage'], value => value === 'extract' || value === 'consolidate'); break;
       case 'turn_started': case 'turn_start':
@@ -78,6 +78,7 @@ export function validateWorkPayload(type: string, p: Record<string, unknown>): b
       case 'model_selected': fields(p, ['model'], text); break;
       case 'tool_start': case 'tool_end':
         fields(p, ['call_id', 'tool_call_id', 'tool_name', 'name', 'reason_code'], text); fields(p, ['is_error'], boolean); fields(p, ['duration_ms'], number);
+        fields(p, ['related_session_ids'], value => Array.isArray(value) && value.every(text));
         fields(p, ['presentation'], nullable(workObject));
         if (workObject(p.presentation)) fields(p.presentation, ['summary', 'label', 'emoji'], text); break;
       case 'permission_request': case 'permission_resolved':

@@ -1,47 +1,42 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { workCatalogPath, workRequest, type WorkCatalogPage, type WorkSession } from "./agent-work-api";
+import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { hasSessionRecords, workCatalogPath, workRequest, workSessionPath, type WorkCatalogPage, type WorkSession, type WorkTurnPage } from "./agent-work-api";
 import { tr } from "./agent-work-text";
 
-export function LegacyWorkLinks({ agentId, filter, onChild, label }: {
-  agentId: string;
-  filter: Record<string, string>;
-  onChild(id: string): void;
-  label: string;
+export function BackgroundWorkLink({agentId, parent, childId, target, sessions, lookup, revision, onChild}: {
+  agentId: string; parent: string; childId: string; target: string; sessions: WorkSession[];
+  lookup: boolean; revision: number; onChild(id: string): void;
 }) {
-  const [opened, setOpened] = useState(false);
-  const matches = useInfiniteQuery({
-    queryKey: ["work-link-matches", agentId, filter], enabled: opened, staleTime: Infinity, initialPageParam: "",
-    queryFn: ({pageParam, signal}) => workRequest<WorkCatalogPage>(workCatalogPath(agentId, {
-      ...filter, ...(pageParam ? {after_session: pageParam} : {}),
-    }), signal),
-    getNextPageParam: page => page.next_cursor ?? undefined,
+  const matches = sessions.filter(s => hasSessionRecords(s) && (childId ? s.session_id === childId
+    : target && s.parent_session_id === parent && s.child_agent_id === target));
+  const [checkedAt, setCheckedAt] = useState(revision);
+  const result = useQuery({
+    queryKey: ["work-background-source", agentId, parent, childId, target, checkedAt],
+    enabled: lookup && !matches.length && Boolean(childId || target),
+    queryFn: async ({signal}) => {
+      let source: Pick<WorkSession, "session_id" | "description" | "title"> = {session_id: childId};
+      if (!childId) {
+        const page = await workRequest<WorkCatalogPage>(workCatalogPath(agentId, {parent_session_id: parent, child_agent_id: target}), signal);
+        if (page.sessions.length !== 1 || page.next_cursor) return null;
+        source = page.sessions[0];
+      }
+      const path = workSessionPath(agentId, source.session_id);
+      const page = await workRequest<WorkTurnPage>(`${path}/turns?view=summary&catalog=separate&limit=1`, signal);
+      return page.turns.length ? source : null;
+    },
   });
-  const candidates = matches.data?.pages.flatMap(page => page.sessions) ?? [];
-  const first = matches.data?.pages[0];
-  const direct = first?.match_mode === "exact" && first.sessions.length === 1 && !first.next_cursor;
-  const find = async () => {
-    setOpened(true);
-    const result = await matches.refetch();
-    const first = result.data?.pages[0];
-    if (first?.match_mode === "exact" && first.sessions.length === 1 && !first.next_cursor) onChild(first.sessions[0].session_id);
-  };
-  return <>
-    {!opened && <button type="button" className="im-work-child-link" onClick={() => void find()}>{tr(label)}</button>}
-    {opened && matches.isFetching && !candidates.length && <small role="status">{tr("正在加载工作记录…")}</small>}
-    {opened && candidates.length > 0 && !direct && <span className="im-work-link-choice">{tr("选择关联执行")}</span>}
-    {opened && candidates.map(session => <WorkLink key={session.session_id} session={session} id={session.session_id} label={label === "选择关联执行" ? "查看子执行" : label} distinguish onChild={onChild} />)}
-    {opened && matches.hasNextPage && <button type="button" disabled={matches.isFetching} onClick={() => void matches.fetchNextPage()}>{tr("加载更多")}</button>}
-    {opened && !matches.isFetching && (matches.isError || !candidates.length) && <span>{tr("关联执行不可访问 ")}<button type="button" onClick={() => void find()}>{tr("重试")}</button></span>}
-  </>;
+  useEffect(() => {
+    if (lookup && (childId || target) && !matches.length && !result.data && checkedAt !== revision) setCheckedAt(revision);
+  }, [lookup, childId, target, matches.length, result.data, checkedAt, revision]);
+  const source = matches.length === 1 ? matches[0] : result.data;
+  return source ? <WorkLink id={source.session_id} description={source.description || source.title}
+    label="查看关联执行" onChild={onChild} /> : null;
 }
 
-export function WorkLink({ session, id, label, onChild, distinguish = false }: {
-  session?: WorkSession; id: string; label: string; onChild(id: string): void; distinguish?: boolean;
+export function WorkLink({id, turnId, description, label, onChild, origin}: {
+  id: string; turnId?: string; description?: string; label: string; onChild(id: string, turnId?: string): void; origin?: string;
 }) {
-  const description = session?.description || session?.child_agent_id || session?.title;
-  const visible = description && distinguish ? description + " · " + id.slice(-8) : description || id;
-  return <button id={`work-child-${id}`} type="button" className="im-work-child-link" onClick={() => onChild(id)}>
-    {tr(label)}{session && ` · ${visible}`}
+  return <button id={`work-child-${JSON.stringify([origin, id, turnId])}`} type="button" className="im-work-child-link" onClick={() => onChild(id, turnId)}>
+    {tr(label)}{description && ` · ${description}`}
   </button>;
 }

@@ -80,7 +80,7 @@ it('retains child processing positions when the GlobalAgent is recreated, withou
   }finally{await product.stop();inbox.close();store.close();}
 });
 
-it.each(['settled','changed-child','active-child'])('uses metadata recovery for %s without hydrating completed root history', async state=>{
+it.each(['settled','changed-child','active-child','historical-launch'])('uses metadata recovery for %s without hydrating completed root history', async state=>{
   const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
   store.bind({agentId:'a',sessionId:'main',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
   inbox.commitWork('main',{rootSessionId:'main',throughSeq:5,replayFrom:6,modelVersion:'m'},[]);
@@ -90,7 +90,9 @@ it.each(['settled','changed-child','active-child'])('uses metadata recovery for 
     runtime:{onNotification:()=>()=>{},request:async(method,args:any)=>{
       calls.push(method);
       if(method==='session.work.check')return {rootSettled:state!=='active-child'};
-      if(method==='session.work.children')return {children:[{kind:'child',id:'child',parentId:'main',throughSeq:state==='settled'?3:5,modelVersion:'m'}]};
+      if(method==='session.work.children')return {children:[{kind:'child',id:'child',parentId:'main',throughSeq:['settled','historical-launch'].includes(state)?3:5,modelVersion:'m',hasRecordedLaunches:state==='historical-launch'}]};
+      if(method==='session.work.child' && args.launchHistoryCursor === 0) return {durable:true,throughSeq:3,more:false,modelVersion:'m',
+        events:[],modelRuns:[],toolLaunches:[{runId:'saved-start',callId:'launch',turn:2}]};
       if(method==='session.work.child')return {durable:true,throughSeq:5,modelVersion:'m',events:[],modelRuns:[]};
       return {events:[],durable:true,status:'idle',throughSeq:5,modelVersion:'m'};
     }},relay:{request:async()=>({type:'ack',payload:{}})},image:async()=>'',onError:error=>{throw error;}});
@@ -101,6 +103,13 @@ it.each(['settled','changed-child','active-child'])('uses metadata recovery for 
     expect(calls.includes('session.ensure')).toBe(state==='active-child');
     expect(calls.includes('session.work.root')).toBe(state==='active-child');
     expect(calls.includes('session.work.child')).toBe(state!=='settled');
+    if(state==='historical-launch') {
+      expect(inbox.journal(0).filter(event=>event.type==='session_linked')).toMatchObject([{payload:{parent_tool_call_id:'launch',child_turn_id:'2'}}]);
+      expect(inbox.workCut('child')).toMatchObject({throughSeq:3,launchHistoryChecked:true});
+      await product.recover();
+      await expect.poll(()=>inbox.workProcessingPending).toBe(false);
+      expect(calls.filter(method=>method==='session.work.child')).toHaveLength(1);
+    }
     expect(inbox.workProcessingPending).toBe(false);
   }finally{await product.stop();inbox.close();store.close();}
 });

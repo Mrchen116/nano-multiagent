@@ -5,6 +5,8 @@ struct AgentWorkView: View {
     let client: IMClient; let agentID: String; let canManage: Bool; let onOpenChat: @MainActor (String) -> Void
     var sessionID: String? = nil
     var focus: AgentWorkFocus? = nil
+    var linkedTurnID: String? = nil
+    @State private var linkedFocus: AgentWorkFocus?
     var displayName: String? = nil
     @State private var delegation = false
     @State private var revealedFocus = false
@@ -57,7 +59,7 @@ struct AgentWorkView: View {
             ZStack {
                 ScrollViewReader { proxy in
                     recordList.onChange(of: focusedTurnLoaded, initial: true) { _, available in
-                        guard available, !revealedFocus, let focus else { return }
+                        guard available, !revealedFocus, let focus = linkedFocus ?? focus else { return }
                         revealedFocus = true
                         proxy.scrollTo(focus.turn.id, anchor: .top)
                     }
@@ -96,7 +98,7 @@ struct AgentWorkView: View {
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
     }
     private var focusedTurnLoaded: Bool {
-        guard let focus else { return false }
+        guard let focus = linkedFocus ?? focus else { return false }
         return visibleTurns.contains { $0.id == focus.turn.id }
     }
     private var recordList: some View {
@@ -127,7 +129,9 @@ struct AgentWorkView: View {
                     AgentWorkTurnView(client: client, agentID: agentID, turn: turn, sessions: root?.other_executions ?? [], online: online,
                         canManage: canManage, onOpenChat: onOpenChat, separate: separate,
                         active: headTurnIDs.contains(turn.id) && ["running", "waiting_permission", "unknown"].contains(turn.status),
-                        headUpdate: headUpdate, focused: focus?.turn.id == turn.id, previewLatest: index == 0)
+                        headUpdate: headUpdate, linkRevision: root?.execution_links_revision,
+                        focusLabel: focus?.turn.id == turn.id ? L("这条回复的工作", "Work for this reply")
+                            : linkedFocus?.turn.id == turn.id ? L("本次执行", "Selected execution") : nil, previewLatest: index == 0)
                         .id(turn.id)
                 }
                 if loaded && displayed.isEmpty && !executionDeleted && error == nil {
@@ -215,6 +219,9 @@ struct AgentWorkView: View {
                     if selectedSession == nil {
                         selectedSession = try await client.get(base + "/sessions/" + agentSegment(sessionID))
                     }
+                    if let linkedTurnID, linkedFocus == nil {
+                        linkedFocus = try await client.get(path + "/" + agentSegment(linkedTurnID))
+                    }
                 } else {
                     nextRoot = try await client.get(base)
                 }
@@ -226,7 +233,7 @@ struct AgentWorkView: View {
             if loaded && separate != (page.catalog == "separate") { history = [:] }
             if let id = sessionID ?? page.main_session_id {
                 history[id, default: AgentWorkHistory()].merge(page)
-                if let focus, focus.turn.session_id == id { history[id]?.merge(focus) }
+                if let focus = linkedFocus ?? focus, focus.turn.session_id == id { history[id]?.merge(focus) }
             }
             controls = page.control_items ?? []
             root = nextRoot
@@ -275,7 +282,7 @@ struct AgentWorkView: View {
 
     private func clearRecords() {
         root = nil; controls = []; history = [:]; catalog = []
-        catalogLoaded = false; catalogCursor = nil; selectedSession = nil
+        catalogLoaded = false; catalogCursor = nil; selectedSession = nil; linkedFocus = nil
     }
 }
 
@@ -322,11 +329,13 @@ struct AgentWorkTurnView: View {
     let client: IMClient; let agentID: String; let turn: AgentWorkTurn; let sessions: [AgentWorkSession]
     let online: Bool; let canManage: Bool; let onOpenChat: @MainActor (String) -> Void
     let separate: Bool; let active: Bool; let headUpdate: Int
-    var focused = false
+    let linkRevision: Int?
+    var focusLabel: String?
     var previewLatest = false
     @State private var preview: String?
 
     @State private var extra: [String: AgentWorkItem] = [:]
+    @State private var pendingLinksReadAt: [String: Int] = [:]
     @State private var extraCursor: String?
     @State private var didLoad = false
     @State private var busy = false
@@ -338,7 +347,7 @@ struct AgentWorkTurnView: View {
     private var path: String { agentPath(agentID) + "/work/sessions/" + agentSegment(turn.session_id) + "/turns/" + agentSegment(turn.turn_id) + "/items" }
     private var items: [AgentWorkItem] {
         var map = extra
-        for item in turn.items where (map[item.id]?.revision ?? 0) <= (item.revision ?? 0) { map[item.id] = item }
+        for item in turn.items where map[item.id] == nil || (map[item.id]?.revision ?? 0) < (item.revision ?? 0) { map[item.id] = item }
         return agentVisibleWorkItems(Array(map.values))
     }
     private var state: String { !online && ["running", "waiting_permission"].contains(turn.status) ? "unknown" : turn.status }
@@ -354,7 +363,7 @@ struct AgentWorkTurnView: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if focused { Label(L("这条回复的工作", "Work for this reply"), systemImage: "arrowshape.turn.up.left").font(.caption) }
+            if let focusLabel { Label(focusLabel, systemImage: "arrowshape.turn.up.left").font(.caption) }
             DisclosureGroup {
                 Text(turn.turn_id).textSelection(.enabled)
                 if let model = turn.model_id { Text(model) }
@@ -374,8 +383,15 @@ struct AgentWorkTurnView: View {
                 .foregroundStyle(NanoTheme.muted).accessibilityIdentifier("work.turn." + turn.id)
             let previewSource = previewLatest ? delivery : nil
             ForEach(items) { item in
-                AgentWorkItemView(client: client, agentID: agentID, sessionID: turn.session_id, item: item, sessions: sessions, online: online, canManage: canManage, onOpenChat: onOpenChat, separate: separate,
+                AgentWorkItemView(client: client, agentID: agentID, item: item, sessions: sessions, online: online, canManage: canManage, onOpenChat: onOpenChat,
                     excerpt: previewSource != nil && WorkDelivery(item) == previewSource ? preview : nil)
+                    .task(id: item.execution_links_pending == true ? headUpdate : 0) {
+                        // A dispatch can precede its worker’s first readable record.
+                        guard item.execution_links_pending == true, let linkRevision,
+                              (pendingLinksReadAt[item.id] ?? 0) < linkRevision else { return }
+                        guard let current: AgentWorkItem = try? await client.get(path + "/" + agentSegment(item.id)), !Task.isCancelled else { return }
+                        store([current], linksReadAt: linkRevision)
+                    }
             }
             if (didLoad ? extraCursor : turn.next_items_cursor) != nil { Button(L("加载更多过程", "Load more process")) { Task { await loadMore() } }.disabled(busy) }
             if busy && separate && !didLoad { ProgressView() }
@@ -411,8 +427,11 @@ struct AgentWorkTurnView: View {
             if separate && (active || wasActive || moreChanges) { Task { await refreshItems() } }
         }
     }
-    private func store(_ items: [AgentWorkItem]) {
-        for item in items where (extra[item.id]?.revision ?? 0) <= (item.revision ?? 0) { extra[item.id] = item }
+    private func store(_ items: [AgentWorkItem], linksReadAt: Int?) {
+        for item in items where (extra[item.id]?.revision ?? 0) <= (item.revision ?? 0) {
+            extra[item.id] = item
+            pendingLinksReadAt[item.id] = item.execution_links_pending == true ? linksReadAt : nil
+        }
     }
     private func loadMore() async {
         guard !busy else { return }
@@ -423,7 +442,7 @@ struct AgentWorkTurnView: View {
         if separate { query.append(URLQueryItem(name: "catalog", value: "separate")) }
         do {
             let page: AgentWorkItemPage = try await client.get(path, query: query)
-            store(page.items)
+            store(page.items, linksReadAt: linkRevision)
             if !didLoad { revision = page.revision; wasActive = active }
             extraCursor = page.next_cursor; didLoad = true; error = nil
         } catch { self.error = agentError(error) }
@@ -436,7 +455,7 @@ struct AgentWorkTurnView: View {
                 URLQueryItem(name: "catalog", value: "separate"),
                 URLQueryItem(name: "after_revision", value: String(revision)),
             ])
-            store(page.items)
+            store(page.items, linksReadAt: linkRevision)
             self.revision = page.revision ?? revision
             moreChanges = page.next_cursor != nil; wasActive = active; changesError = nil
         } catch { changesError = agentError(error) }
@@ -461,11 +480,10 @@ private struct WorkInlineDisclosure: DisclosureGroupStyle {
 }
 
 struct AgentWorkItemView: View {
-    let client: IMClient; let agentID: String; let sessionID: String; let item: AgentWorkItem; let sessions: [AgentWorkSession]
+    let client: IMClient; let agentID: String; let item: AgentWorkItem; let sessions: [AgentWorkSession]
     let online: Bool; let canManage: Bool; let onOpenChat: @MainActor (String) -> Void
     private var p: [String: JSONValue] { item.payload }
     private func text(_ key: String) -> String { p[key]?.agentString ?? "" }
-    let separate: Bool
     var excerpt: String?
     @ViewBuilder private var toolDetails: some View {
         let detail = p["detail"]?.agentObject ?? [:]
@@ -524,37 +542,11 @@ struct AgentWorkItemView: View {
         if let duration = p["duration_ms"] ?? p["elapsed_ms"] { LabeledContent(L("耗时（毫秒）", "Duration (ms)"), value: duration.prettyPrinted) }
         DisclosureGroup(L("原始数据", "Raw data")) {
             JSONDetailView(value: .object(p))
-            toolLinks(late: true)
         }.disclosureGroupStyle(WorkInlineDisclosure())
     }
-    @ViewBuilder private func toolLinks(late: Bool = false) -> some View {
-        let detail = p["detail"]?.agentObject ?? [:]
-        let input = (p["input"] ?? p["arguments"])?.agentObject ?? [:]
-        let id = [text("child_session_id"), detail["child_session_id"]?.agentString ?? ""].first { !$0.isEmpty } ?? ""
-        let call = [text("id"), text("call_id"), text("tool_call_id")].first { !$0.isEmpty } ?? ""
-        let agent = [detail["agent_id"]?.agentString, input["agent_id"]?.agentString].compactMap { $0 }.first { !$0.isEmpty } ?? ""
-        let name = text("name") + text("tool_name")
-        let known = item.has_exact_child == true || !agent.isEmpty || name.contains("agent") || name.contains("workflow")
-        if late {
-            // An exact link can arrive after this historical item was loaded.
-            if separate, id.isEmpty, !known, !call.isEmpty {
-                links(id: "", parent: sessionID, call: call)
-            }
-        } else {
-            links(id: id, parent: sessionID, call: call, agent: agent, canResolve: known)
-        }
-    }
-    @ViewBuilder private func links(id: String, parent: String = "", call: String = "", agent: String = "", canResolve: Bool = true) -> some View {
+    @ViewBuilder private func relatedExecution(_ id: String) -> some View {
         if !id.isEmpty {
-            childLink(id, label: sessions.first { $0.id == id }?.label ?? id)
-        } else if separate, canResolve, !call.isEmpty || !agent.isEmpty {
-            let query = [("parent_session_id", parent), ("tool_call_id", call), ("child_agent_id", agent)]
-                .filter { !$0.1.isEmpty }.map { URLQueryItem(name: $0.0, value: $0.1) }
-            AgentWorkLinkMatches(client: client, agentID: agentID, query: query) { child in childLink(child.id, label: child.distinctLabel) }
-        } else if !separate {
-            let exact = sessions.filter { !call.isEmpty && $0.parent_session_id == parent && $0.parent_tool_call_id == call }
-            let candidates = exact.isEmpty ? sessions.filter { !agent.isEmpty && $0.child_agent_id == agent && (parent.isEmpty || $0.parent_session_id == parent) } : exact
-            ForEach(candidates) { child in childLink(child.id, label: candidates.count > 1 ? child.distinctLabel : child.label) }
+            executionLink(.init(kind: .related, session_id: id, title: sessions.first { $0.id == id }?.label, turn_id: nil))
         }
     }
     @ViewBuilder private func timed<Content: View>(showTime: Bool = true, @ViewBuilder _ content: () -> Content) -> some View {
@@ -595,7 +587,10 @@ struct AgentWorkItemView: View {
                         }
                     }.padding(.vertical, 4)
                 }
-                toolLinks()
+                if let created = item.createdAgentID {
+                    Link(L("打开 Agent", "Open Agent"), destination: client.baseURL.appending(path: "settings/agents").appending(component: created))
+                }
+                ForEach(item.execution_links ?? [], id: \.self) { link in executionLink(link) }
             }
         } else {
             timed { otherActivity }
@@ -618,14 +613,14 @@ struct AgentWorkItemView: View {
                             .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10))
                     }
                 }
-                links(id: text("source_session_id"))
+                relatedExecution(text("source_session_id"))
                 backgroundReturns
             } else if item.kind == "background_return" {
                 AgentBackgroundResult(value: .object(p))
-                links(id: text("child_session_id"), agent: text("agent_id"))
+                relatedExecution(text("child_session_id"))
             } else if item.kind == "injection_consumed" {
                 if (p["user_message_count"]?.doubleValue ?? 0) > 0 { Text(L("收到补充输入", "Received additional input")) }
-                links(id: text("source_session_id")); backgroundReturns
+                relatedExecution(text("source_session_id")); backgroundReturns
             }
             else if item.kind == "recording_degraded" { Label(L("工作记录存在缺口", "Work recording has gaps"), systemImage: "exclamationmark.triangle") }
             else {
@@ -688,7 +683,7 @@ struct AgentWorkItemView: View {
         ForEach(Array((p["background_returns"]?.agentArray ?? []).enumerated()), id: \.offset) { _, value in
             AgentBackgroundResult(value: value)
             let data = value.agentObject
-            links(id: data["child_session_id"]?.agentString ?? "", agent: data["agent_id"]?.agentString ?? "")
+            relatedExecution(data["child_session_id"]?.agentString ?? "")
         }
     }
     @ViewBuilder private var workFacts: some View {
@@ -705,8 +700,13 @@ struct AgentWorkItemView: View {
             }
         }
     }
-    private func childLink(_ id: String, label: String) -> some View {
-        NavigationLink(L("查看关联执行：", "Open related execution: ") + label) { AgentWorkView(client: client, agentID: agentID, canManage: canManage, onOpenChat: onOpenChat, sessionID: id) }
+    private func executionLink(_ link: AgentWorkExecutionLink) -> some View {
+        let label = link.kind == .child ? L("查看子执行", "View child execution") : L("查看关联执行", "View related execution")
+        let title = link.title ?? link.session_id
+        return NavigationLink(label + " · " + title) {
+            AgentWorkView(client: client, agentID: agentID, canManage: canManage, onOpenChat: onOpenChat,
+                          sessionID: link.session_id, linkedTurnID: link.turn_id)
+        }
     }
     private func chatLink(_ id: String, message: String?) -> some View {
         WorkSourceLink(client: client, conversation: id, message: message, onOpenChat: onOpenChat)
@@ -738,36 +738,6 @@ private struct WorkSourceLink: View {
             }
         }
         if let error { ErrorNotice(message: error) }
-    }
-}
-
-private struct AgentWorkLinkMatches<Link: View>: View {
-    let client: IMClient; let agentID: String; let query: [URLQueryItem]; let link: (AgentWorkSession) -> Link
-    @State private var matches: [AgentWorkSession] = []
-    @State private var cursor: String?
-    @State private var loaded = false
-    @State private var loading = false
-    @State private var error: String?
-    var body: some View {
-        ForEach(matches, content: link)
-        if loading { ProgressView() }
-        if let error { ErrorNotice(message: error) }
-        if !loading, !loaded || cursor != nil || error != nil || matches.isEmpty {
-            Button(error != nil ? L("重试", "Retry") : loaded && cursor != nil ? L("加载更多", "Load more") : L("查找关联执行", "Find related executions")) {
-                Task { await load() }
-            }
-        }
-    }
-    private func load() async {
-        guard !loading else { return }
-        loading = true; defer { loading = false }
-        do {
-            let page: AgentWorkCatalogPage = try await client.get(agentPath(agentID) + "/work/sessions",
-                query: query + (cursor.map { [URLQueryItem(name: "after_session", value: $0)] } ?? []))
-            matches += page.sessions
-            cursor = page.next_cursor; loaded = true
-            error = matches.isEmpty ? L("关联执行暂不可用", "Related execution is unavailable") : nil
-        } catch { self.error = agentError(error) }
     }
 }
 

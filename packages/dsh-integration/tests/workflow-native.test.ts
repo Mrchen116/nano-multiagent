@@ -158,6 +158,9 @@ export async function apply(ctx) {
     const descendantCuts=await workDescendants(client!.rpc, {sessionId:'workflow'}) as any[];
     expect(descendantCuts.filter(item=>item.kind==='child')).toHaveLength(4);
     expect(descendantCuts.every(item=>item.workflowRunId===first.id)).toBe(true);
+    for (const child of descendantCuts) {
+      expect(child.toolLaunches).toEqual([expect.objectContaining({callId:'workflow-call', turn:expect.any(Number)})]);
+    }
     const cuts=[{id:'workflow',...rootCut},...descendantCuts.filter(item=>item.kind==='child')];
     const positions={sessionId:'workflow',cursors:Object.fromEntries(cuts.map(item=>[item.id,item.throughSeq])),modelVersions:Object.fromEntries(cuts.map(item=>[item.id,item.modelVersion]))};
     await client!.shutdown();
@@ -170,6 +173,9 @@ export async function apply(ctx) {
     const target=await client!.rpc.request('session.work.targets',{sessionId:'workflow',childId:descendantCuts[0].id});
     expect(target).toMatchObject({children:[{id:descendantCuts[0].id,parentId:'workflow',workflowRunId:first.id}]});
     expect(await readFile(join(home,'body-reads.jsonl'),'utf8')).toBe('');
+    const historical = await client!.rpc.request('session.work.child', {sessionId:'workflow',childId:descendantCuts[0].id,
+      afterSeq:positions.cursors[descendantCuts[0].id],launchHistoryCursor:0});
+    expect(historical).toMatchObject({events:[], more:false, toolLaunches:descendantCuts[0].toolLaunches});
     await client!.shutdown();client=undefined;
     const changedChild=descendantCuts.find(item=>item.kind==='child')!.id;
     await initialize([binding],changedChild);
