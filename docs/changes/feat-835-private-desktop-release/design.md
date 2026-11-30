@@ -24,10 +24,10 @@
 | 端 | 方式 | 行为 |
 |---|---|---|
 | Web | shared | 安装页面复用 IM 当前版本链接 |
-| Desktop macOS | shared | 继续使用当前平台清单、共享源校验；平台安装入口保持现状 |
-| Desktop Windows | native-sync | 私有发行、原生安装包续传和升级 |
+| Desktop (macOS) | shared | 继续使用当前平台清单、共享源校验；平台安装入口保持现状 |
+| Desktop (Windows) | native-sync | 私有发行、原生安装包续传和升级 |
 | iOS | platform-exempt | 现有 iOS 发行入口 |
-| Node macOS / Windows / Linux | shared | Desktop 受管 worker 按目标平台代际校验；轻量 Node 独立发行 |
+| Node (macOS / Windows / Linux) | shared | Desktop 受管 worker 按目标平台代际校验；轻量 Node 独立发行 |
 
 ## 本次审查安排
 
