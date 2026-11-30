@@ -1,0 +1,28 @@
+# perf-832 设计审查
+
+## Round 1
+
+| 项目 | 记录 |
+|---|---|
+| Reviewer / target | 独立 design reviewer，`codex/perf-832-agent-creation@f63f3f1c1` |
+| Review mode | full，首次 Gate 2 |
+| Started / completed | 2026-11-30T13:02:40+09:00 / 2026-11-30T13:04:26+09:00 |
+| Duration | 1 分 46 秒 |
+| Verdict | Issues Found · 0 CRITICAL / 2 WARNING |
+
+### Coverage
+
+- **产品和性能。** 普通 Agent 创建页默认选择 Global，提交成功后创建私聊并导航。首次 PA 由引导进入确认后的专属私聊。两条路线的计时都可从按钮点击止于对应私聊的输入框可编辑，真实回复单独验证。M1 在同一 Mac、Node 和模型配置下用新实例交替测量，以每类各自的中位数判断至少 50% 的门槛。此前原型数据仅是动机。实施记录应注明各轮进入页面及点击时的自然预热状态，两端按同一操作节奏采样。入口为 `src/IM/frontend/src/features/settings/agents/agent-create-page.tsx` 和 `features/onboarding/onboarding-page.tsx`。
+- **检查和权限。** `apps/node/src/configuration.ts` 的 `resolve` 掌握新建目录事实，运行时 `configuration.prepare` 经 `configuration.inspect` 将候选回送共享 inspector，设置页另由 `CapabilityRequests` 进入同一 owner。适用条件必须覆盖这条实际提交链。全新标准工作区可利用独占子进程和当前配置生成目录。已有或有疑问的目录使用完整挂载，能保留插件停用、用户补丁、候选校验和失败恢复。
+- **模型能力。** 当前 `workspace-tools.ts` 注册管理工具并在挂载后解析上下文工具归属，`capabilities.ts` 的 `catalog` 将来源、启用状态、bundle 与标题交给 Node 生成默认选择。M1 的能力一致性应比较这些字段、固定工具、技能及工作流，而不只比名称。真实聊天仍从原有完整 preset 获得模型输入，设计未改其指令或工具语义。本轮评估验证方法，实测留在 M1。
+- **职责与交付。** 临时进程、租约和清理应沿用 DSH integration 的 `ConfigurationInspector`；IM 的 `CatalogReads.observeModelRevision` 已有基于连接的修订失效逻辑，可直接复用。单一 milestone 涵盖共享依赖，无部署迁移或待定界面设计。剩余问题分别影响节点可用性和跨版本协议交付。
+
+### Issues
+
+- **R1-W1 · 空闲检查进程的预算和真实工作需分别计数。** `design.md` 第 7 行只要求空闲槽与真实请求共享进程预算。当前 `ConfigurationInspector.inspect` 以 `active` 判断是否达到默认两个进程上限，`metrics().preview_active` 返回同一计数；`apps/node/src/main.ts` 中的 `NodeUpdater.prepare` 只要看到该值大于零就拒绝准备更新。把空闲进程直接并入现有计数会令空闲 Mac 推迟升级；一个真实检查和一个空闲槽也会挤掉原本可并行的第二个定制检查。请明确真实请求能取走或让空闲槽让位，以及只有正在执行的检查构成升级忙碌。在 M1 覆盖空闲槽存在时的真实请求准入与更新就绪判断。
+- **R1-W2 · 注册修订改变对端可依赖的协议。** `design.md` 第 9–10 行引入可选注册修订并规定同连接相同修订保留预热，却以没有用户字段变化为由声明 no spec delta。IM 是这个握手字段的实际消费者，旧节点省略以及连接更换都影响复用。按 `docs/specs/CONTRIBUTING.md` 的接口收录判据，给 `gateway/service-lifecycle.md` 的注册契约添加有界 delta，写明可选修订、当次连接的含义及旧帧兼容。无需把一次性进程或具体性能数字写入长期契约。
+
+### Author resolutions
+
+- R1-W1 accepted。设计明确真实请求优先、物理槽和更新器的业务活动分别计数、关闭回收。
+- R1-W2 accepted。增加注册可选字段和旧节点兼容的 IM 协议增量。
