@@ -4,7 +4,7 @@ import {createHash, randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {writeFileSync} from 'node:fs';
 import {lstat, mkdir, mkdtemp, readdir, readFile, rm} from 'node:fs/promises';
-import {join} from 'node:path';
+import {isAbsolute, join} from 'node:path';
 import {isDeepStrictEqual, promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {ProfilePnpmInvocation} from '@deepseek-ai/dsh-app-boot';
@@ -79,6 +79,8 @@ async function shippedCreationCatalog(input: ConfigurationInspection): Promise<b
     if ((await readdir(input.cwd)).length) return false;
     for (const manifest of Object.values(input.config.extensions ?? {})) {
       if (!manifest) continue;
+      // Only the cold CLI has the native cwd needed to resolve relative owner paths.
+      if (!isAbsolute(manifest)) return false;
       try { await lstat(manifest); return false; }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false; }
     }

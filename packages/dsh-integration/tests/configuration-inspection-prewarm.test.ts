@@ -79,13 +79,16 @@ it('preserves native workspace and layered credentials when a user plugin is pre
     }`);
   if (process.platform === 'darwin') { inspector.prewarm(); await ready(); }
   const input=await candidate('custom-env');
+  // Even with an empty new workspace an owner can declare a sibling relative manifest.
+  await inspector.inspect({...input,config:{...input.config,extensions:{global:'../plugins.json'}},freshDefaultWorkspace:true});
+  expect(JSON.parse(await readFile(marker,'utf8'))).toEqual([await realpath(input.cwd),'deferred-test-value',null]);
   await writeFile(join(input.cwd,'.env'),'NANO_TEST_WORKSPACE_KEY=workspace-only\n');
   for (const witness of [undefined,true] as const) {
     await rm(marker,{force:true});
     await inspector.inspect({...input,config:{...input.config,extensions:{global:manifest}},freshDefaultWorkspace:witness});
     expect(JSON.parse(await readFile(marker,'utf8'))).toEqual([await realpath(input.cwd),'deferred-test-value','workspace-only']);
   }
-  expect(events.filter(event => event.event === 'inspection.start').map(event => event.prewarmed)).toEqual([false,false]);
+  expect(events.filter(event => event.event === 'inspection.start').map(event => event.prewarmed)).toEqual([false,false,false]);
   await inspector.close(); expect(await readdir(root)).toEqual([]);
 },25_000);
 
