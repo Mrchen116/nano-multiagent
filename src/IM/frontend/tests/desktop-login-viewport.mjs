@@ -10,7 +10,7 @@ const browser = await chromium.launch({ channel: process.platform === 'win32' ? 
 
 try {
   const page = await browser.newPage();
-  for (const [width, height] of [[1280, 729], [700, 620], [380, 560]]) {
+  for (const [width, height] of [[1280, 729], [900, 600], [700, 620], [380, 560]]) {
     await page.setViewportSize({ width, height });
     await page.goto(bootstrap.toString());
     const form = page.locator('html[data-crewden-desktop="true"] .crew-account--login');

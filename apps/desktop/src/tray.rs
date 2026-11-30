@@ -17,13 +17,54 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::NewWindowResponse;
 use tauri::{
-    AppHandle, Manager, WebviewUrl, WebviewWindow,
+    AppHandle, LogicalSize, Manager, PhysicalSize, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 
 const MAIN_WINDOW_LABEL: &str = "main";
 const TRAY_TEMPLATE_PNG: &[u8] = include_bytes!("../icons/tray.png");
 const TRAY_COLOR_PNG: &[u8] = include_bytes!("../icons/128x128.png");
+
+const MAIN_MINIMUM: LogicalSize<f64> = LogicalSize::new(900.0, 600.0);
+
+fn minimum_content_size(
+    work_area: PhysicalSize<u32>,
+    scale: f64,
+    outer: PhysicalSize<u32>,
+    inner: PhysicalSize<u32>,
+) -> PhysicalSize<u32> {
+    let preferred = MAIN_MINIMUM.to_physical::<u32>(scale);
+    let frame_width = outer.width.saturating_sub(inner.width);
+    let frame_height = outer.height.saturating_sub(inner.height);
+    PhysicalSize::new(
+        preferred.width.min(work_area.width.saturating_sub(frame_width)),
+        preferred.height.min(work_area.height.saturating_sub(frame_height)),
+    )
+}
+
+#[derive(Default)]
+struct MainWindowMinimum {
+    // Updating native constraints can itself emit a resize event.
+    last_display: Mutex<Option<(PhysicalSize<u32>, f64)>>,
+}
+
+impl MainWindowMinimum {
+    fn update(&self, window: &WebviewWindow) -> tauri::Result<()> {
+        let Some(monitor) = window.current_monitor()? else {
+            return Ok(());
+        };
+        let area = monitor.work_area().size;
+        let scale = monitor.scale_factor();
+        let mut display = self.last_display.lock().unwrap();
+        if *display == Some((area, scale)) {
+            return Ok(());
+        }
+        let minimum = minimum_content_size(area, scale, window.outer_size()?, window.inner_size()?);
+        *display = Some((area, scale));
+        drop(display);
+        window.set_min_size(Some(minimum))
+    }
+}
 
 #[derive(Clone)]
 struct TrayMenuItems {
@@ -309,9 +350,9 @@ impl TauriUiCoordinator {
         let window = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(url))
             .title("Crewden")
             .inner_size(1280.0, 840.0)
-            .min_inner_size(380.0, 560.0);
+            .prevent_overflow();
         #[cfg(target_os = "windows")]
-        let window = window.prevent_overflow().center();
+        let window = window.center();
         let win = window
             .visible(true)
             .focused(true)
@@ -353,6 +394,9 @@ impl TauriUiCoordinator {
                 msg
             })?;
 
+        let minimum = MainWindowMinimum::default();
+        let _ = minimum.update(&win);
+
         // Apply any unread count accumulated while running silently in `--background` mode.
         let current_unread = *self.tray_unread.lock().unwrap();
         let _ = win.set_badge_count(if current_unread > 0 {
@@ -363,7 +407,13 @@ impl TauriUiCoordinator {
 
         let state_for_hide = app.try_state::<Arc<HostSharedState>>().map(|s| s.inner().clone());
         let coord_clone = app.state::<Arc<TauriUiCoordinator>>().inner().clone();
+        let app_for_window = app.clone();
         win.on_window_event(move |event| match event {
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(window) = app_for_window.get_webview_window(MAIN_WINDOW_LABEL) {
+                    let _ = minimum.update(&window);
+                }
+            }
             WindowEvent::CloseRequested { api, .. } => {
                 if !coord_clone.explicit_quit.load(Ordering::SeqCst) {
                     api.prevent_close();
@@ -874,6 +924,24 @@ pub(crate) fn tray_icon_bytes_and_template(target_os: &str) -> (&'static [u8], b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_window_minimum_fits_the_usable_display_at_its_scale() {
+        let inner = PhysicalSize::new(1200, 800);
+        let outer = PhysicalSize::new(1216, 839);
+        assert_eq!(
+            minimum_content_size(PhysicalSize::new(1920, 1040), 1.0, outer, inner),
+            PhysicalSize::new(900, 600)
+        );
+        assert_eq!(
+            minimum_content_size(PhysicalSize::new(1920, 1040), 1.5, outer, inner),
+            PhysicalSize::new(1350, 900)
+        );
+        assert_eq!(
+            minimum_content_size(PhysicalSize::new(1280, 720), 1.5, outer, inner),
+            PhysicalSize::new(1264, 681)
+        );
+    }
 
     #[test]
     fn windows_tray_icon_uses_colorful_brand_rgba_while_macos_keeps_template() {

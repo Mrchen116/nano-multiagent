@@ -102,6 +102,7 @@ try {
 
     & $installedExe '--isolated-root' $isoRoot '--stop'
     $hostProc.WaitForExit(10000) | Out-Null
+    & './packaging/desktop/windows/window-size-smoke.ps1' $installedExe $isoRoot
     & $bundledNode 'apps/desktop/tests/node-lifecycle.mjs' $installedExe $versionRoot
     if ($LASTEXITCODE -ne 0) { throw 'Desktop managed node lifecycle regression' }
 } finally {

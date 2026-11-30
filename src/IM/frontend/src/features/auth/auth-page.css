@@ -226,7 +226,7 @@
   }
 }
 
-/* The native window can be resized to 380 × 560. Give that space to the login controls. */
+/* A scaled display can leave less space than the usual desktop window minimum. */
 @media (max-width: 767px), (max-height: 719px) {
   html[data-crewden-desktop="true"] .crew-account--login {
     display: flex;
