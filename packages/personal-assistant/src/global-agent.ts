@@ -1534,6 +1534,13 @@ export class GlobalAgent {
     const facts=this.modelNotices(binding, result.modelRuns ?? []);
     for (const change of result.workerChanges ?? []) {
       const {workerId, rootId, callId, label, runtime, state, id, time} = change;
+      if (change.launch) {
+        facts.push(this.workEvent(binding, `worker-launch:${id}`, {type:'session_linked', payload:{
+          parent_session_id:rootId, child_session_id:workerId, parent_tool_call_id:change.launch.callId,
+          child_turn_id:change.launch.turnId, title:label,
+        }}, undefined, time));
+        continue;
+      }
       if (change.detail) {
         const {turnId, fact} = change.detail;
         const event = this.workEvent(binding, `worker:${id}`, fact, turnId, time);
@@ -1688,6 +1695,13 @@ export class GlobalAgent {
       if (more && page.throughSeq<=(afterSeq??-1)) throw new Error('Work child page did not advance');
       const facts=this.modelNotices(binding,page.modelRuns);
       if (registered) facts.unshift(registered);
+      for (const launch of page.toolLaunches ?? []) {
+        facts.push(this.workEvent({...root, sessionId:child.parentId}, `launch:${launch.runId}`, {
+          type:'session_linked', payload:{parent_session_id:child.parentId, child_session_id:child.id,
+            parent_tool_call_id:launch.callId, child_turn_id:String(launch.turn),
+            workflow_run_id:child.workflowRunId, title:child.label},
+        }));
+      }
       const raw=[...inbox.workOpenEvents(child.id),...page.events];
       const events=logicalEvents(workSuffix(raw,prior),page.modelRuns,true);
       for (const event of events) {

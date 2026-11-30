@@ -42,6 +42,7 @@ const workerDetail = z.object({
 });
 const workState = z.object({
   id: z.string(), time: z.number(), state: recordSchema.shape.state, turnUsage: turnUsage.optional(), detail: workerDetail.optional(),
+  launch: z.object({callId:z.string(),turnId:z.string()}).optional(),
 });
 const storedWorker = recordSchema.extend({
   pending: z.array(workState).optional(),
@@ -257,7 +258,7 @@ export class LocalWorkers {
     if (record?.runtime === 'dsh') await this.change(record, { state });
   }
 
-  private change(record: WorkerRecord, patch: Partial<StoredWorker>) {
+  private change(record: WorkerRecord, patch: Partial<StoredWorker>, launch?: RuntimeWorkerChange['launch']) {
     return this.serialize(this.changes, record.workerId, async () => {
       const table = (await this.domain).table('workers');
       const previous = table.get(record.workerId);
@@ -278,10 +279,10 @@ export class LocalWorkers {
         previous.tokensPartial !== next.tokensPartial ||
         previous.latestReport !== next.latestReport ||
         previous.latestError !== next.latestError;
-      if (!stateOrSessionChanged && !metadataChanged) return previous;
-      if (stateOrSessionChanged) {
+      if (!stateOrSessionChanged && !metadataChanged && !launch) return previous;
+      if (stateOrSessionChanged || launch) {
         // DSH rejects unknown native events on replay. Commit the relation and its Work delivery together.
-        const update = { id: randomUUID(), time: now, state: next.state };
+        const update = { id: randomUUID(), time: now, state: next.state, ...(launch && {launch}) };
         if (next.runtime !== 'dsh' && (!previous || (next.state === 'running' && previous.state !== 'starting' && previous.state !== 'running')))
           next.activationId = update.id;
         await table.put(next.workerId, { ...next, pending: [...(previous?.pending ?? []), update] });
@@ -547,7 +548,8 @@ export class LocalWorkers {
           );
           exec.signal.throwIfAborted();
           await this.change(row, { state: 'running', sessionId: cli.sessionId });
-          await cli.send(text);
+          const turnId = await cli.send(text);
+          if (turnId) await this.change(row, {}, {callId:exec.callId, turnId});
         }
         return table.get(workerId)!;
       } catch (error) {
@@ -948,7 +950,8 @@ export class LocalWorkers {
       );
       await this.change(row, { state: 'running', updatedAt: Date.now() });
       try {
-        await cli.send(text);
+        const turnId = await cli.send(text);
+        if (turnId) await this.change(row, {}, {callId:dispatchCallId, turnId});
       } catch (error) {
         await this.close(id);
         await this.change(row, {

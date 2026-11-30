@@ -32,7 +32,8 @@ export interface WorkItemData {
   work_facts?: Array<Record<string, unknown>>;
   [field: string]: unknown;
 }
-export interface WorkItemView {item_id: string; seq: number; kind: string; observed_at: string | null; revision: number; has_exact_child?: boolean; detail_deferred?: true; payload: WorkItemData}
+export interface WorkExecutionLink {kind: "child" | "related"; session_id: string; title?: string; turn_id?: string}
+export interface WorkItemView {execution_links?: WorkExecutionLink[]; execution_links_pending?: true; item_id: string; seq: number; kind: string; observed_at: string | null; revision: number; has_exact_child?: boolean; detail_deferred?: true; payload: WorkItemData}
 export interface WorkItemsPage {items: WorkItemView[]; next_cursor: string | null; revision?: number}
 export interface WorkCatalogFilter {parent?: string; call?: string; agent?: string; historical?: boolean}
 export interface WorkCatalogPage {sessions: WorkSessionView[]; next_cursor: string | null; match_mode?: "exact" | "weak"}
@@ -40,7 +41,7 @@ export interface WorkTurnView extends WorkTurnData {seq: number; scope: string; 
 export interface WorkFocus {turn: WorkTurnView; newer_turn_id: string | null; older_turn_id: string | null}
 export interface WorkTurnsPage {turns: WorkTurnView[]; control_items: WorkItemView[]; next_cursor: string | null; next_turn_id: string | null}
 export interface WorkRecordView {
-  catalog?: 'separate'; timeline?: 'combined'; worker_records_revision: number; root_agent_id: string; main_session_id: string | null; revision: number;
+  catalog?: 'separate'; timeline?: 'combined'; worker_records_revision: number; execution_links_revision: number; root_agent_id: string; main_session_id: string | null; revision: number;
   focus?: {session_id: string; turn_id: string} | null;
   latest_main_usage: (WorkUsage & {session_id: string; turn_id: string; model_id?: string | null}) | null;
   main_execution: string; node_id: string; control_items: WorkItemView[];

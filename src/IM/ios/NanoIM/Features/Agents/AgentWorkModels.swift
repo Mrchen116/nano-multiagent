@@ -1,8 +1,27 @@
 import Foundation
 
 struct AgentWorkItem: Codable, Identifiable, Sendable {
-    var item_id: String; var seq: Int; var kind: String; var observed_at: String?; var revision: Int?; var has_exact_child: Bool?; var payload: [String: JSONValue]
+    var item_id: String; var seq: Int; var kind: String; var observed_at: String?; var revision: Int?; var execution_links: [AgentWorkExecutionLink]?; var execution_links_pending: Bool?; var payload: [String: JSONValue]
     var id: String { item_id }
+
+    var createdAgentID: String? {
+        guard kind == "tool", payload["name"]?.stringValue == "agent_creation",
+              payload["status"]?.stringValue == "completed" else { return nil }
+        if let created = payload["created_agent_id"]?.stringValue, !created.isEmpty { return created }
+        guard let receipt = payload["detail"], receipt["status"].stringValue == "created",
+              let agentID = receipt["agent"]["agent_id"].stringValue, !agentID.isEmpty,
+              let settings = receipt["urls"]["settings"].stringValue,
+              URL(string: settings)?.pathComponents.suffix(3) == ["settings", "agents", agentID] else { return nil }
+        return agentID
+    }
+}
+
+struct AgentWorkExecutionLink: Codable, Sendable, Hashable {
+    enum Kind: String, Codable, Sendable { case child, related }
+    let kind: Kind
+    let session_id: String
+    let title: String?
+    let turn_id: String?
 }
 /// A confirmed delivery can identify a chat message. Read its current text with chat permissions.
 struct WorkDelivery: Equatable {
@@ -51,14 +70,13 @@ struct AgentWorkSession: Codable, Identifiable, Sendable, Hashable {
     var parent_tool_call_id: String?; var child_agent_id: String?; var description: String?; var title: String?; var status: String?
     var id: String { session_id }
     var label: String { description ?? title ?? child_agent_id ?? job_id ?? session_id }
-    var distinctLabel: String { label == id ? id : label + " · " + String(id.suffix(8)) }
 }
 struct AgentWorkPage: Codable, Sendable {
     var root_agent_id: String?; var main_session_id: String?; var revision: Int?; var node_connection_state: String?; var main_execution: String?
     var record_sync_state: String?
     var latest_main_usage: JSONValue?; var other_executions: [AgentWorkSession]?; var control_items: [AgentWorkItem]?
     var turns: [AgentWorkTurn]; var next_cursor: String?; var next_turn_id: String?; var catalog: String?
-    var timeline: String?; var next_turn_seq: Int?
+    var timeline: String?; var next_turn_seq: Int?; var execution_links_revision: Int?
 }
 struct AgentWorkItemPage: Codable, Sendable { var items: [AgentWorkItem]; var next_cursor: String?; var revision: Int? }
 

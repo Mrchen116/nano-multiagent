@@ -29,7 +29,7 @@ import { isHumanSource } from './input-source.js';
 import { CapabilityState, capabilityDraft, needsSchedules, configurationBlocks } from './capability-state.js';
 import {workObject, type ProactiveSyncObservationsResult, type RuntimeEvent} from '@nano/product-contracts';
 import type { RuntimePublicationEvidence, RuntimeWorkCatalog, RuntimeWorkChild, RuntimeWorkPage } from '@nano/product-contracts';
-import { jsonBytes, workPage, workPageBytes, workPageItems, WorkCatalogPages } from './work-page.js';
+import { childToolLaunches, jsonBytes, workPage, workPageBytes, workPageItems, WorkCatalogPages } from './work-page.js';
 import { definitionsForRole, effectiveFeatures, type CapabilityTarget } from '@nano/product-contracts/capabilities';
 import { createSessionSchedule, CronOwners, deleteSessionSchedule, listSessionSchedules, updateSessionSchedule } from './cron-owners.js';
 import { LogicalCronClock } from './features/cron.js';
@@ -686,11 +686,17 @@ export default class NanoRuntime {
       }
       return binding;
     };
-    const projectPage = async (input: WorkRead, firstOwn: number, head: number, eventAt: (seq: number) => SessionEvent | undefined, modelPolicy: ModelPolicy) => {
+    const projectPage = async (input: WorkRead, firstOwn: number, head: number, eventAt: (seq: number) => SessionEvent | undefined, modelPolicy: ModelPolicy, child = false) => {
       const {sessionId, afterSeq = -1, replayFrom} = input;
       const fallback = modelPolicy.fallback;
-      return workPage({afterSeq, replayFrom, firstOwn, head, eventAt,
+      const page = await workPage({afterSeq, replayFrom, firstOwn, head, eventAt,
         present:event=>toolViews.one(sessionId,event), model:turn=>fallback.workModel(sessionId,turn), modelVersion:fallback.workVersion(sessionId)});
+      if (child && page.events.some(event => event.type === 'turn/start')) {
+        const runs = (await ctx.nanoTrajectoryRuns.read(sessionId)).filter(run => run.sessionId === sessionId);
+        const launches = childToolLaunches(page, runs, firstOwn, eventAt);
+        if (launches.length) page.toolLaunches = launches;
+      }
+      return page;
     };
     handle('session.status', async value => ({status:(await this.agent((value as WorkRead).sessionId)).status}));
     type CatalogEntry = Awaited<ReturnType<DescendantReader['targets']>>[number];
@@ -1126,8 +1132,8 @@ export default class NanoRuntime {
         const modelVersion=policy.fallback.workVersion(id), afterSeq=input.afterSeq ?? -1;
         const page=await descendantReader.eventPage(SessionId(input.sessionId),id,afterSeq,input.modelVersion!==modelVersion,
           (session,head)=>projectPage({...input,sessionId:id},session.inheritedEventCount,head,
-            seq=>session.snapshotEvents(SessionLogOffset(seq),SessionLogOffset(seq+1))[0],policy),
-          cut=>projectPage({...input,sessionId:id},cut.inheritedEventCount,cut.cursor,seq=>cut.events[seq],policy));
+            seq=>session.snapshotEvents(SessionLogOffset(seq),SessionLogOffset(seq+1))[0],policy,true),
+          cut=>projectPage({...input,sessionId:id},cut.inheritedEventCount,cut.cursor,seq=>cut.events[seq],policy,true));
         return page ?? {durable:true,events:[],modelRuns:[],modelVersion,throughSeq:afterSeq,more:false} satisfies RuntimeWorkPage;
       },
       'session.observe': async value => {

@@ -60,9 +60,9 @@ it('binds Codex review, steering and confirmed interruption to the original thre
   `,
     'saved',
   );
-  await worker.send('Inspect');
+  expect(await worker.send('Inspect')).toBe('turn-1');
   await expect.poll(() => onReport.mock.calls.length).toBe(2);
-  await worker.send('Only inspect the listing');
+  expect(await worker.send('Only inspect the listing')).toBeUndefined();
   await worker.stop();
   const wire = await frames();
   const common = wire.find((f) => f.method === 'thread/resume').params;

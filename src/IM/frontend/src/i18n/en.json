@@ -927,6 +927,7 @@
       "关联执行不可访问 ": "Linked execution unavailable ",
       "尚未报告执行轮次": "No execution turns reported yet",
       "查看关联执行": "View linked execution",
+      "打开 Agent": "Open Agent",
       "查看子执行": "View child execution",
       "时间未报告": "Time not reported",
       "次工具": "tool calls",

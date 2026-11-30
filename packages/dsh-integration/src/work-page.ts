@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { RpcError } from './rpc.js';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
-import type { ModelRunProjection, RuntimeEvent, RuntimeWorkCatalog, RuntimeWorkChild, RuntimeWorkPage } from '@nano/product-contracts';
+import type { ModelRunProjection, RuntimeEvent, RuntimeWorkCatalog, RuntimeWorkChild, RuntimeWorkPage, TrajectoryRun } from '@nano/product-contracts';
 
 export const workPageBytes = 1024 * 1024;
 export const workPageItems = 256;
@@ -55,6 +55,26 @@ export async function workPage(input: {
   }
   return {durable:true, events, modelRuns:[...modelRuns.values()], modelVersion, throughSeq, more: throughSeq < head,
     ...(inheritedThrough > afterSeq ? {inheritedThroughSeq:inheritedThrough} : {})};
+}
+
+/** Match a Work turn to the first native turn in a tool-launched residency. */
+export function childToolLaunches(page: RuntimeWorkPage, runs: TrajectoryRun[], firstOwn: number,
+    eventAt: (seq: number) => SessionEvent | undefined): NonNullable<RuntimeWorkPage['toolLaunches']> {
+  const launches: NonNullable<RuntimeWorkPage['toolLaunches']> = [];
+  for (const event of page.events) {
+    if (event.type !== 'turn/start') continue;
+    const run = runs.findLast(candidate => candidate.startSeq !== undefined && candidate.startSeq <= event.seq);
+    if (!run?.callId || run.kind !== 'tool' || run.startSeq === undefined ||
+        (run.endSeq !== undefined && run.endSeq < event.seq)) continue;
+    // A resident Agent may receive more inputs. Only its first turn belongs to the launch.
+    let seq = Math.max(firstOwn, run.startSeq);
+    while (seq < event.seq && eventAt(seq)?.type !== 'turn/start') seq++;
+    if (seq !== event.seq) continue;
+    const nativeTurn = Number(event.data.turn);
+    const logicalRun = page.modelRuns.find(model => model.attempts.some(attempt => attempt.turn === nativeTurn));
+    launches.push({runId:run.runId, callId:run.callId, turn:logicalRun?.turn ?? nativeTurn});
+  }
+  return launches;
 }
 
 interface CatalogScan {

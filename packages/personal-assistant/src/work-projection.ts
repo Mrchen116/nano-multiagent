@@ -39,7 +39,8 @@ export function projectWorkEvent(sessionId: string, event: RuntimeEvent, events:
     if (start) return { type: 'model_selected', turn: start.data.turn as number, payload: { model } };
   }
   const tool = toolPresentation(event, events, !workerParentId);
-  if (tool) return { type: event.type === 'tool/call' ? 'tool_start' : 'tool_end', turn, payload: { call_id: tool.id, tool_name: tool.name, arguments: tool.input, is_error: tool.status === 'failed', reason_code: 'reason' in tool ? tool.reason : undefined, duration_ms: "duration_ms" in tool ? tool.duration_ms : undefined, presentation: { summary: tool.output ?? '', detail:tool.detail } } };
+  const related = (event.data.nanoToolView as {relatedSessionId?:string} | undefined)?.relatedSessionId;
+  if (tool) return { type: event.type === 'tool/call' ? 'tool_start' : 'tool_end', turn, payload: { ...(event.type === 'tool/result' && !workerParentId && tool.status === 'completed' && related ? {related_session_ids:[related]} : {}), call_id: tool.id, tool_name: tool.name, arguments: tool.input, is_error: tool.status === 'failed', reason_code: 'reason' in tool ? tool.reason : undefined, duration_ms: "duration_ms" in tool ? tool.duration_ms : undefined, presentation: { summary: tool.output ?? '', detail:tool.detail } } };
   if (event.type === 'assistant/message') {
     const message = event.data.message as { id: string; content: { type: string; text?: string }[] };
     return { type: 'message', turn, payload: { message_id: message.id, role: 'assistant', text: message.content.filter(part => part.type === 'text').map(part => part.text ?? '').join(''), reasoning_content: message.content.filter(part => part.type === 'reasoning').map(part => part.text ?? '').join('') } };

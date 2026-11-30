@@ -44,10 +44,11 @@ const workerChange = z.object({
   id, time: z.number(), workerId: id, rootId: id, callId: id, label: text, runtime: z.enum(workerRuntimes),
   state: z.enum(['starting', 'running', 'completed', 'interrupted', 'failed']),
   detail: z.object({turnId: id, fact: detailFact}).optional(),
+  launch: z.object({callId:id,turnId:id}).optional(),
   turnUsage: z.object({id, totalTokens: count.nullable()}).optional(),
 });
 const workPage: z.ZodType<RuntimeWorkPage> = z.object({
-  durable: z.literal(true), inboxDelivered: ids.optional(), workerChanges: z.array(workerChange).optional(),
+  durable: z.literal(true), toolLaunches: z.array(z.object({runId:id, callId:id, turn:count})).optional(), inboxDelivered: ids.optional(), workerChanges: z.array(workerChange).optional(),
   events: z.array(runtimeEvent), modelRuns: z.array(modelRun), modelVersion: text, throughSeq: cursor, inheritedThroughSeq: count.optional(), more: bool,
 }).superRefine((page, ctx) => {
   if (page.events.some((event, index) => index > 0 && event.seq !== page.events[index - 1]!.seq + 1) ||

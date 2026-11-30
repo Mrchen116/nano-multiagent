@@ -130,6 +130,7 @@ export interface RuntimeWorkerChange {
   runtime: WorkerRuntime;
   state: import('./work-events.js').WorkWorkerFields['status'];
   detail?: RuntimeWorkerDetail;
+  launch?: {callId:string; turnId:string};
   /** One finished execution turn. A null total means the provider did not report it. */
   turnUsage?: {id:string; totalTokens:number | null};
 }
@@ -142,6 +143,8 @@ export interface RuntimeWorkPage {
   /** Durable Inbox notification deliveries awaiting product projection acknowledgement. */
   inboxDelivered?: string[];
   workerChanges?: RuntimeWorkerChange[];
+  /** Native residency starts whose first child turn falls on this page. */
+  toolLaunches?: {runId: string; callId: string; turn: number}[];
   events: RuntimeEvent[];
   modelRuns: ModelRunProjection[];
   modelVersion: string;

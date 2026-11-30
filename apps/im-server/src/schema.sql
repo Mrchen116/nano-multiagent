@@ -784,6 +784,9 @@ CREATE INDEX IF NOT EXISTS agent_work_items_latest_tool
 CREATE INDEX IF NOT EXISTS agent_work_events_dreaming
   ON agent_work_events(root_agent_id,revision DESC,session_id,turn_id)
   WHERE type IN ('turn_started','turn_start') AND json_extract(payload,'$.origin')='dreaming';
+CREATE INDEX IF NOT EXISTS agent_work_launch_call ON agent_work_events(root_agent_id,session_id,json_extract(payload,'$.parent_tool_call_id'),revision) WHERE type='session_linked';
+CREATE INDEX IF NOT EXISTS agent_work_link_readiness ON agent_work_events(root_agent_id,revision DESC)
+  WHERE type IN ('session_linked','turn_started','turn_start','session_registered');
 CREATE INDEX IF NOT EXISTS agent_work_events_worker_window ON agent_work_events(root_agent_id,observed_at,session_id)
   WHERE type='worker_state';
 CREATE INDEX IF NOT EXISTS agent_work_sessions_first_detail

@@ -158,6 +158,9 @@ export async function apply(ctx) {
     const descendantCuts=await workDescendants(client!.rpc, {sessionId:'workflow'}) as any[];
     expect(descendantCuts.filter(item=>item.kind==='child')).toHaveLength(4);
     expect(descendantCuts.every(item=>item.workflowRunId===first.id)).toBe(true);
+    for (const child of descendantCuts) {
+      expect(child.toolLaunches).toEqual([expect.objectContaining({callId:'workflow-call', turn:expect.any(Number)})]);
+    }
     const cuts=[{id:'workflow',...rootCut},...descendantCuts.filter(item=>item.kind==='child')];
     const positions={sessionId:'workflow',cursors:Object.fromEntries(cuts.map(item=>[item.id,item.throughSeq])),modelVersions:Object.fromEntries(cuts.map(item=>[item.id,item.modelVersion]))};
     await client!.shutdown();
