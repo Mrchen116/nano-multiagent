@@ -68,6 +68,9 @@ jobs:
           npm --prefix src/IM/frontend run build
           cargo test --manifest-path apps/desktop/Cargo.toml
           cargo build --manifest-path apps/desktop/Cargo.toml --release
+      - name: Install Mac disk image builder
+        if: hashFiles('packaging/desktop/macos/requirements.txt') != ''
+        run: python3 -m pip install -r packaging/desktop/macos/requirements.txt
       - name: Package Crewden-Desktop-arm64.dmg and split archives
         run: python3 scripts/package-macos-desktop.py --out-dir dist/desktop-macos-release
       - name: Verify and start the app copied from the candidate DMG
