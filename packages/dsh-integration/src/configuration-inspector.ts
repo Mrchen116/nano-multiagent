@@ -9,7 +9,8 @@ import {isDeepStrictEqual, promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {ProfilePnpmInvocation} from '@deepseek-ai/dsh-app-boot';
 import type {AgentConfiguration} from './index.js';
-import {prepareProfile, RuntimeClient, standardProfilePatch} from './client.js';
+import {prepareProfile, RuntimeClient, standardProfilePatch, type InspectionWorkerOptions} from './client.js';
+import {cliEnvironmentRestoration} from './local-workers/cli-environment.js';
 import {terminateRuntimeTree} from './runtime-health.js';
 
 const execute = promisify(execFile);
@@ -26,6 +27,8 @@ export interface ConfigurationInspection {
   packageManager?: ProfilePnpmInvocation;
   /** Explicit trusted profile additions, used by native integration fixtures. */
   profilePatch?: unknown[];
+  /** The node just created this default workspace for a new catalog candidate. */
+  freshDefaultWorkspace?: true;
   requestId?: string;
   deadlineAt?: number;
 }
@@ -38,7 +41,19 @@ interface Options {
   startupIdleMs?: number;
   managedTimeoutMs?: number;
   maxWorkers?: number;
+  spareIdleMs?: number;
   retryMs?: number;
+}
+interface WorkerSlot {
+  id: string;
+  home?: string;
+  worker?: RuntimeClient;
+}
+interface Spare {
+  slot: WorkerSlot;
+  launched: Promise<void>;
+  expiry?: NodeJS.Timeout;
+  releasing?: Promise<void>;
 }
 interface Flight {
   id: string;
@@ -51,7 +66,7 @@ const cancelled = () => new InspectionError('catalog_cancelled', 'Capability ins
 const cleanupFailed = () => new InspectionError('catalog_cleanup_failed', 'Temporary inspection cleanup could not be confirmed');
 
 function installedProfile(input: ConfigurationInspection): boolean {
-  if (!input.profilePatch?.length) return true;
+  if (input.profilePatch === undefined || (Array.isArray(input.profilePatch) && input.profilePatch.length === 0)) return true;
   // Reverse RPCs carry the active partition's parsed YAML, including its model settings.
   const providerPatch = input.providers ? [{id:'llm-pi-ai',config:{providers:input.providers}}] : [];
   return [false,true].some(agentDeletion => isDeepStrictEqual(input.profilePatch, standardProfilePatch(providerPatch, agentDeletion)));
@@ -71,6 +86,7 @@ export class ConfigurationInspector {
   private startup?: Promise<void>;
   private cleanupError?: Error;
   private active = 0;
+  private spare?: Spare;
   private orphanTotal = 0;
   private readonly totals = {current:0, timeout:0, error:0, cancelled:0};
   private readonly duration = {count:0, sum:0, buckets:[0,0,0,0,0]};
@@ -79,6 +95,27 @@ export class ConfigurationInspector {
   /** Recover only this node's marked inspections while its Gateway lock is held. */
   initialize(): Promise<void> {
     return this.startup ??= this.recover();
+  }
+
+  /** Start at most one uninitialized standard-profile worker for the next creation. */
+  prewarm(): void {
+    // Launch hooks change the profile bootstrap itself and must run with their real environment.
+    if (process.platform !== 'darwin' || (this.options.env?.NODE_OPTIONS ?? process.env.NODE_OPTIONS)
+      || this.closed || this.cleanupError || this.spare || this.active >= (this.options.maxWorkers ?? 2)) return;
+    const slot: WorkerSlot = {id:randomUUID()};
+    const spare: Spare = {slot,launched:Promise.resolve()};
+    this.spare = spare;
+    spare.launched = this.launch(slot, {prewarm:true}, undefined, [], () => {
+      if (spare.releasing) throw cancelled();
+    });
+    spare.expiry = setTimeout(() => {void this.retireSpare(spare);}, this.options.spareIdleMs ?? 120_000).unref();
+    void spare.launched.then(async () => {
+      if (this.spare !== spare || spare.releasing) return;
+      const worker = slot.worker!;
+      void worker.exited.then(() => this.retireSpare(spare), () => this.retireSpare(spare));
+      await worker.rpc.request('runtime.health', {});
+      if (this.spare === spare && !spare.releasing) this.log('spare.ready', {refresh_id:slot.id,worker_pid:worker.process.pid});
+    }).catch(() => this.retireSpare(spare));
   }
 
   /** Build a catalog or prompt with an independently cancellable waiter.
@@ -93,29 +130,46 @@ export class ConfigurationInspector {
     if (this.closed || signal?.aborted) return Promise.reject(cancelled());
     if (this.cleanupError && this.active) return Promise.reject(this.cleanupError);
     const key = createHash('sha256').update(JSON.stringify([this.generation, input.method, input.config, input.cwd,
-      input.providers, input.packageManager, input.profilePatch])).digest('hex');
+      input.providers, input.packageManager, input.profilePatch, input.freshDefaultWorkspace])).digest('hex');
     const now = Date.now();
     for (const [id, failure] of this.failures) if (failure.until <= now) this.failures.delete(id);
     const failed = this.failures.get(key);
     if (failed) return Promise.reject(failed.error);
     let flight = this.flights.get(key);
     if (!flight) {
+      let released: Promise<void> | undefined;
       if (this.cleanupError) {
-        // No workers are active. Recheck retained leases before admitting new work.
+        // Recovery scans this root. Return its idle lease first so recovery never races its owner.
+        if (this.spare) released = this.retireSpare(this.spare);
         this.startup = undefined;
         this.cleanupError = undefined;
       }
       if (this.active >= (this.options.maxWorkers ?? 2)) return Promise.reject(new InspectionError('catalog_busy', 'Capability inspections are busy; retry shortly'));
-      flight = {id:randomUUID(), generation:this.generation, abort:new AbortController(), waiters:0, result:Promise.resolve()};
+      const fresh = input.method === 'catalog' && input.freshDefaultWorkspace === true && installedProfile(input);
+      const spare = this.spare;
+      const taken = fresh && spare && !spare.releasing ? spare : undefined;
+      if (taken) {
+        clearTimeout(taken.expiry);
+        this.spare = undefined;
+      } else if (spare && this.active + 1 >= (this.options.maxWorkers ?? 2)) {
+        // Reserve this slot for the real request, including the time to remove the spare.
+        released = this.retireSpare(spare);
+      }
+      flight = {id:taken?.slot.id ?? randomUUID(), generation:this.generation, abort:new AbortController(), waiters:0, result:Promise.resolve()};
       const owned = flight;
       this.active++;
       this.flights.set(key, owned);
-      owned.result = this.run(owned, input).catch(error => {
+      owned.result = this.run(owned, input, fresh, taken, released).catch(error => {
         if (!(error instanceof InspectionError && error.code === 'catalog_cancelled')) {
           this.failures.set(key, {until:Date.now() + (this.options.retryMs ?? 1000), error});
         }
         throw error;
-      }).finally(() => {this.active--; if (this.flights.get(key) === owned) this.flights.delete(key); this.log('inspection.released',{refresh_id:owned.id});});
+      }).finally(() => {
+        this.active--;
+        if (this.flights.get(key) === owned) this.flights.delete(key);
+        this.log('inspection.released',{refresh_id:owned.id});
+        if (fresh && owned.generation === this.generation && !owned.abort.signal.aborted) this.prewarm();
+      });
     }
     const shared = flight;
     const waitForRelease = shared.abort.signal.aborted;
@@ -152,6 +206,7 @@ export class ConfigurationInspector {
   /** Fence new joins and all old completions after a real model/plugin change. */
   invalidate(): void {
     this.generation++;
+    if (this.spare) void this.retireSpare(this.spare);
     this.failures.clear();
     for (const flight of this.flights.values()) flight.abort.abort(cancelled());
   }
@@ -160,7 +215,7 @@ export class ConfigurationInspector {
   async close(): Promise<void> {
     this.closed = true;
     this.invalidate();
-    await Promise.allSettled([...this.flights.values()].map(flight => flight.result));
+    await Promise.allSettled([this.spare?.releasing, ...[...this.flights.values()].map(flight => flight.result)]);
   }
 
   /** Bounded process metrics suitable for diagnostics without per-request labels. */
@@ -173,7 +228,42 @@ export class ConfigurationInspector {
     this.options.onLog?.(`${JSON.stringify({component:'node.configuration-inspector',event,...fields,...this.metrics()})}\n`);
   }
 
-  private async run(flight: Flight, input: ConfigurationInspection): Promise<unknown> {
+  private retireSpare(spare: Spare): Promise<void> {
+    if (this.spare !== spare) return Promise.resolve(); // Its real request now owns cleanup.
+    clearTimeout(spare.expiry);
+    return spare.releasing ??= spare.launched.catch(() => {}).then(async () => {
+      try {await this.release(spare.slot,{refresh_id:spare.slot.id,operation_result:'spare'});}
+      catch { /* release retains the lease for the next recovery. */ }
+      finally {this.spare = undefined;}
+    });
+  }
+
+  private async launch(slot: WorkerSlot, options: Omit<InspectionWorkerOptions,'id'>,
+    cwd: string | undefined, patch: unknown[], check: () => void): Promise<void> {
+    await this.initialize(); check();
+    slot.home = await mkdtemp(join(this.options.root, `inspection-${slot.id}-`));
+    await prepareProfile(slot.home, patch); check();
+    slot.worker = new RuntimeClient({home:slot.home,cwd:cwd ?? slot.home,env:this.options.env,onLog:this.options.onLog,
+      inspectionWorker:{...options,id:slot.id}});
+    // Flush identity before sending any operation that can mount user plugins.
+    writeFileSync(join(slot.home,'inspection.json'),JSON.stringify({id:slot.id,pid:slot.worker.process.pid}),{mode:0o600});
+  }
+
+  private async release(slot: WorkerSlot, trace: Record<string,unknown>): Promise<void> {
+    let stage = 'terminate';
+    try {
+      if (slot.worker) await terminateWorker(slot.worker);
+      stage = 'remove-directory';
+      if (slot.home) await rm(slot.home,{recursive:true,force:true});
+    } catch (error) {
+      const cause = error as NodeJS.ErrnoException & {signal?:NodeJS.Signals;killed?:boolean};
+      this.log('cleanup.error', {...trace,inspection_home:slot.home,worker_pid:slot.worker?.process.pid,stage,
+        code:cause.code,signal:cause.signal,killed:cause.killed});
+      throw this.cleanupError = cleanupFailed();
+    }
+  }
+
+  private async run(flight: Flight, input: ConfigurationInspection, fresh: boolean, taken?: Spare, released?: Promise<void>): Promise<unknown> {
     const started = Date.now();
     const budgets = inspectionTimeouts(process.platform === 'win32');
     const workerMs = this.options.timeoutMs ?? budgets.workerMs;
@@ -203,7 +293,7 @@ export class ConfigurationInspector {
       if (!signal.aborted && Date.now() >= expiresAt) expire();
       signal.throwIfAborted();
     };
-    let home: string | undefined;
+    const slot: WorkerSlot = taken?.slot ?? {id:flight.id};
     let worker: RuntimeClient | undefined;
     let result: unknown;
     let failure: InspectionError | undefined;
@@ -212,16 +302,18 @@ export class ConfigurationInspector {
     const abort = () => worker?.rpc.notify('configuration.cancel', {});
     signal.addEventListener('abort', abort, {once:true});
     try {
-      await this.initialize(); checkDeadline();
-      stage = 'profile';
-      home = await mkdtemp(join(this.options.root, `inspection-${flight.id}-`));
-      await prepareProfile(home, input.profilePatch ?? []); checkDeadline();
-      worker = new RuntimeClient({home, cwd:input.cwd, env:this.options.env, onLog:this.options.onLog,
-        inspectionWorker:{id:flight.id, deadlineAt:deadline, requestId:input.requestId,startupProgress:!!startupMs}});
-      // Flush identity before sending any operation that can mount user plugins.
-      writeFileSync(join(home, 'inspection.json'), JSON.stringify({id:flight.id,pid:worker.process.pid}), {mode:0o600});
+      if (released) {
+        await released;
+        if (this.cleanupError) throw this.cleanupError;
+        checkDeadline();
+      }
+      if (taken) await taken.launched;
+      else await this.launch(slot, {deadlineAt:deadline,requestId:input.requestId,startupProgress:!!startupMs},
+        input.cwd,input.profilePatch ?? [],checkDeadline);
+      checkDeadline();
+      worker = slot.worker!;
       stage = startupMs ? 'startup' : 'initialize';
-      this.log('inspection.start', {...trace,worker_pid:worker.process.pid,remaining_ms:deadline-Date.now(),startup_ms:startupMs});
+      this.log('inspection.start', {...trace,worker_pid:worker.process.pid,remaining_ms:deadline-Date.now(),startup_ms:startupMs,prewarmed:!!taken});
       const operation = (async () => {
         if (startupMs) {
           const unsubscribe = worker!.rpc.onNotification((method,value) => {
@@ -242,7 +334,15 @@ export class ConfigurationInspector {
           clearTimeout(timer);
           timer = armStartup();
         }
-        await worker!.rpc.request('initialize', {protocol:1, agents:[], bindings:[], providers:input.providers, packageManager:input.packageManager});
+        let inspectionCheckout;
+        if (taken) {
+          const env = {...process.env,...this.options.env,...cliEnvironmentRestoration(this.options.env)};
+          // Keep the disposable CLI's own profile, watchdog identity and telemetry settings.
+          for (const key of Object.keys(env)) if (key === 'DSH_HOME' || key === 'DSH_TELEMETRY_DISABLED'
+            || key.startsWith('NANO_CONFIGURATION_INSPECTION_') || key === 'NANO_INSPECTION_STARTUP_PROGRESS') delete env[key];
+          inspectionCheckout = {cwd:input.cwd,deadlineAt:deadline,requestId:input.requestId,env};
+        }
+        await worker!.rpc.request('initialize', {protocol:1, agents:[], bindings:[], providers:input.providers, packageManager:input.packageManager,inspectionCheckout});
         checkDeadline();
         if (startupMs) {
           clearTimeout(timer);
@@ -257,7 +357,7 @@ export class ConfigurationInspector {
           this.log('inspection.ready', {...trace,modules,elapsed_ms:Date.now()-started});
         }
         stage = input.method;
-        return worker!.rpc.request(`configuration.${input.method}`, {config:input.config,cwd:input.cwd});
+        return worker!.rpc.request(`configuration.${input.method}`, {config:input.config,cwd:input.cwd,freshDefaultWorkspace:fresh || undefined});
       })();
       let rejectAbort: () => void;
       const aborted = new Promise<never>((_resolve, reject) => {
@@ -277,18 +377,10 @@ export class ConfigurationInspector {
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
-      let cleanupStage = 'terminate';
       try {
-        if (worker) await terminateWorker(worker);
-        cleanupStage = 'remove-directory';
-        if (home) await rm(home, {recursive:true,force:true});
+        await this.release(slot,{...trace,operation_result:failure?.code ?? 'current'});
         this.log('cleanup.done', {...trace,elapsed_ms:Date.now()-started});
-      } catch (error) {
-        const cause = error as NodeJS.ErrnoException & {signal?:NodeJS.Signals;killed?:boolean};
-        this.log('cleanup.error', {...trace,inspection_home:home,worker_pid:worker?.process.pid,stage:cleanupStage,
-          code:cause.code,signal:cause.signal,killed:cause.killed,operation_result:failure?.code ?? 'current'});
-        this.cleanupError = failure = cleanupFailed();
-      }
+      } catch (error) {failure = error as InspectionError;}
       const elapsed = Date.now()-started;
       const outcome = failure instanceof InspectionError && failure.code === 'catalog_timeout' ? 'timeout'
         : failure instanceof InspectionError && failure.code === 'catalog_cancelled' ? 'cancelled' : failure ? 'error' : 'current';

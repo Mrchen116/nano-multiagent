@@ -100,6 +100,14 @@ async function link(target: string, path: string) {
 
 }
 
+export interface InspectionWorkerOptions {
+  id: string;
+  deadlineAt?: number;
+  requestId?: string;
+  startupProgress?: boolean;
+  prewarm?: boolean;
+}
+
 /** Process exit is requested only after the runtime has drained durable owners. */
 export class RuntimeClient {
   readonly processInstanceId = randomUUID();
@@ -111,17 +119,22 @@ export class RuntimeClient {
   private readonly inspector?: ConfigurationInspector;
   private readonly ownsInspector: boolean;
   constructor(options: { home: string; cwd: string; env?: NodeJS.ProcessEnv; onLog?: (text: string) => void;
-    inspector?: ConfigurationInspector; inspectionWorker?: {id:string;deadlineAt:number;requestId?:string;startupProgress?:boolean} }) {
+    inspector?: ConfigurationInspector; inspectionWorker?: InspectionWorkerOptions }) {
     this.ownsInspector = !options.inspector && !options.inspectionWorker;
     this.inspector = options.inspectionWorker ? undefined : options.inspector ?? new ConfigurationInspector({root:join(options.home,'.configuration-inspections'),env:options.env,onLog:options.onLog});
     const cli = require.resolve('@deepseek-ai/dsh/package.json');
     const watchOwner = options.inspectionWorker && process.platform !== 'win32';
     const preload = watchOwner ? ['--import', new URL('./inspection-owner-watch.js', import.meta.url).href] : [];
     if (options.inspectionWorker?.startupProgress) preload.push('--import', new URL('./inspection-startup-progress.js', import.meta.url).href);
+    // A spare boots only the installed profile in its temporary home. Model keys
+    // and the rest of the node environment arrive with its single real request.
+    const bootEnv = options.inspectionWorker?.prewarm
+      ? {PATH:process.env.PATH, HOME:process.env.HOME, TMPDIR:process.env.TMPDIR, LANG:process.env.LANG}
+      : {...process.env, ...options.env, ...cliEnvironmentRestoration(options.env)};
     this.process = spawn(process.execPath, [...preload, join(dirname(cli), 'lib/bin.js'), '--profile', 'nano', ...(options.inspectionWorker ? [`--nano-inspection-id=${options.inspectionWorker.id}`] : [])], {
       cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32',
-      env: { ...process.env, ...options.env, ...cliEnvironmentRestoration(options.env), DSH_HOME: options.home, DSH_TELEMETRY_DISABLED: '1',
-        ...(options.inspectionWorker ? {NANO_CONFIGURATION_INSPECTION_ID:options.inspectionWorker.id, NANO_CONFIGURATION_INSPECTION_DEADLINE:String(options.inspectionWorker.deadlineAt), NANO_CONFIGURATION_INSPECTION_REQUEST:options.inspectionWorker.requestId} : {}),
+      env: { ...bootEnv, DSH_HOME: options.home, DSH_TELEMETRY_DISABLED: '1',
+        ...(options.inspectionWorker ? {NANO_CONFIGURATION_INSPECTION_ID:options.inspectionWorker.id, NANO_CONFIGURATION_INSPECTION_DEADLINE:options.inspectionWorker.deadlineAt?.toString(), NANO_CONFIGURATION_INSPECTION_REQUEST:options.inspectionWorker.requestId} : {}),
         ...(watchOwner ? {NANO_CONFIGURATION_INSPECTION_OWNER_PID:String(process.pid)} : {}),
         ...(options.inspectionWorker?.startupProgress ? {NANO_INSPECTION_STARTUP_PROGRESS:'1'} : {}),
       },
