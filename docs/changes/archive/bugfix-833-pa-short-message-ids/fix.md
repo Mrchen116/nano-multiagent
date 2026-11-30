@@ -25,3 +25,5 @@ feat-780 规定 Global/PA 工具可回填的消息短引用不超过 8 位。节
 Global/PA 的消息读取、搜索、话题、Inbox review、发送及引用消息、附件、任务、personal_sources 均已有短引用处理。Inbox 图片使用实际已读页校验来源，再还原原消息；电脑请求由节点按本 Agent 的映射解析。该范围内唯一的入参遗漏为 agent_creation。
 
 另有独立的单会话运行时问题。普通 single_thread Agent 的消息头展示 8 位 IM 消息引用，memory_maintenance(run).request_ref 在直接人类输入上比对运行时输入 ID 或完整来源 ID。隔离 DSH 运行时用模型夹具提交该 8 位引用，重现了 “An actual applicable human request reference is required”。该项属于本次审计发现，尚待修复。PA 读取当轮 Inbox 的记忆维护路径可按已读页的短引用核对。
+
+Dreaming 后台的只读 conversations(read).message_id 也能遇到短引用。批次材料保留原 Inbox 的工具输出，节点对该查询只还原 target，IM 按原消息 ID 精确过滤。在隔离测试数据库中选取满足冻结条件的消息，经节点产品调用及实际 IM 查询函数，8 位引用查到 0 条，32 位原值查到 1 条。该审计未启动完整 Dreaming 周期。
