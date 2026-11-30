@@ -19,3 +19,9 @@
 hdiutil 验证了映像校验和，受改 Python 文件的 Ruff 检查与格式检查通过。全仓 docs-check 报告一处基线已有的链接错误，位于 bugfix-836 的 service-lifecycle delta，第 24 行。系统 Applications 目录未写入。
 
 用户确认新版外观后归并 Desktop delta、归档并进入 PR 交付。
+
+## 双语文案候选
+
+针对“安装”字样和英文用户的反馈，`9021d1fb9` 调整背景及图标纵向位置。本机重新打开 DMG，确认中英文各一行，Applications 链接、应用签名及映像校验通过。独立审查者复核 `09a96efde..9021d1fb9`、窗口截图和 delta，双语候选无阻塞项。此版采用固定双语背景，未按系统语言切换。产品方案待用户确认。
+
+本地候选名为 Crewden-Desktop-arm64-bilingual.dmg，SHA-256 为 `05b46bce56feb6ee7acf50b3b1f43369c1d07e0ba904a572b971e17fc2d38edc`，截图为 Finder-bilingual.jpg。该候选的验证卷已卸载。
