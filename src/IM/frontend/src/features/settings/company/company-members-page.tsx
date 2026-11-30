@@ -45,7 +45,7 @@ export function CompanyMembersPage() {
   });
   const change = useMutation({
     mutationFn: ({ id, action }: { id: string; action: "approve" | "suspend"; name: string }) =>
-      authFetchJson(`/im/v1/company/members/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
+      authFetchJson(`/im/v1/company/members/${encodeURIComponent(id)}/${action}`, { method: "POST", body: "{}" }),
     onSuccess: async (_, variables) => {
       setTarget(null);
       setFeedback(t(variables.action === "approve" ? "company.approvedFeedback" : "company.suspendedFeedback", { name: variables.name }));

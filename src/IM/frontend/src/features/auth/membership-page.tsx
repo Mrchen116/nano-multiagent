@@ -28,7 +28,7 @@ export function MembershipPage() {
   async function join() {
     setBusy(true); setError(false);
     try {
-      const snapshot = await authFetchJson<AuthUser>("/im/v1/company/join", { method: "POST" });
+      const snapshot = await authFetchJson<AuthUser>("/im/v1/company/join", { method: "POST", body: "{}" });
       useAuthStore.getState().replaceUser(snapshot);
     } catch { setError(true); } finally { setBusy(false); }
   }
