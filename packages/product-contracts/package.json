@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./im-http-routes": {
+      "types": "./lib/im-http-routes.d.ts",
+      "default": "./lib/im-http-routes.js"
+    },
     ".": {
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
