@@ -8,7 +8,7 @@ import { MePage } from "../features/me/me-page";
 import { setLanguage } from "../i18n";
 import { renderRouter } from "../test/render-router";
 import { setDesktopBootContextForTest } from "./desktop-context";
-import { DesktopNarrowUpdateBanner } from "./desktop-update-pill";
+import { DesktopCompactUpdateBox, DesktopNarrowUpdateBanner } from "./desktop-update-pill";
 import { DesktopClientUpdateCard } from "./desktop-client-update-card";
 import { resetDesktopAttentionReporterForTest } from "./use-desktop-unsaved-form";
 import { setDesktopUserMenuOpen } from "./use-desktop-updater";
@@ -46,6 +46,26 @@ describe("Desktop update entry points", () => {
     }));
     renderRouter({ routes: [{ path: "/settings/nodes", element: <DesktopClientUpdateCard /> }], initialEntries: ["/settings/nodes"] });
     expect(await screen.findByText(message)).toBeVisible();
+  });
+
+  it.each([
+    ["settings", <DesktopClientUpdateCard />],
+    ["menu", <DesktopCompactUpdateBox />],
+    ["narrow", <DesktopNarrowUpdateBanner />],
+  ] as const)("retries a failed installer download directly from %s", async (_entry, element) => {
+    setDesktopBootContextForTest({ imOrigin: "http://192.168.1.25:8080", contextEpoch: 1, platform: "win32-x64" });
+    const snap = makeSnapshot({ platform: "win32-x64", mode: "installer", phase: "failed",
+      error_code: "installer_unexpected_content", target: {version: "1.4.0"} });
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).startsWith("/desktop/v1/updater")) return Response.json(snap);
+      if (String(input) === "/im/v1/nodes") return Response.json([]);
+      return Response.json({ownership: "unbound"});
+    });
+    vi.stubGlobal("fetch", fetcher);
+    renderRouter({ routes: [{path: "/chat", element}], initialEntries: ["/chat"] });
+    expect(await screen.findByText(/下载地址返回了网页/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", {name: /重试/}));
+    await waitFor(() => expect(fetcher.mock.calls.some(([url]) => url === "/desktop/v1/updater/apply")).toBe(true));
   });
 
   it("renders narrow (<768px) banner on /chat, hides duplicate banner on /me, and supports manual check & auto-update toggle on MePage", async () => {

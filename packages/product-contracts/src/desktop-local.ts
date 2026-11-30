@@ -158,6 +158,13 @@ export type DesktopUpdaterErrorCode =
   | 'manifest_verification_failed'
   | 'verification_failed'
   | 'disk_or_unpack_failed'
+  | 'installer_network_interrupted'
+  | 'installer_http_error'
+  | 'installer_unexpected_content'
+  | 'installer_size_mismatch'
+  | 'installer_hash_mismatch'
+  | 'installer_write_failed'
+  | 'installer_launch_failed'
   | 'switch_rolled_back';
 
 export interface DesktopUpdaterTargetInfo {
