@@ -33,7 +33,7 @@ function stripVisualActorFields(value: unknown): unknown {
 /** Hard upper bound for every atomic identifier an Agent must pass into tool arguments. */
 export const MAX_AGENT_ID_LENGTH = 8;
 
-const SUPPORTED_METHODS = new Set([
+const PROJECTED_RESULT_METHODS = new Set([
   'inbox', 'conversations', 'read_messages', 'search_messages', 'threads',
   'send_message', 'send_user_message', 'send_message.context', 'send_user_message.context',
   'download_attachment', 'task_graph', 'personal_sources',
@@ -281,7 +281,7 @@ export class ToolReferences {
    *   Error: A compact reference is unknown or outside this scope.
    */
   arguments(agent: string, method: string, args: ObjectValue): ObjectValue {
-    if (!SUPPORTED_METHODS.has(method)) return args;
+    if (method !== 'agent_creation' && !PROJECTED_RESULT_METHODS.has(method)) return args;
     const next: ObjectValue = { ...args };
     if (typeof args.target === 'string') next.target = this.resolveTarget(agent, args.target);
     if (typeof args.conversation_id === 'string') next.conversation_id = this.resolveTarget(agent, args.conversation_id);
@@ -564,7 +564,7 @@ export class ToolReferences {
    *   Persists new mappings before returning them to the model.
    */
   result(agent: string, method: string, value: unknown, action?: string): unknown {
-    if (!SUPPORTED_METHODS.has(method)) return value;
+    if (!PROJECTED_RESULT_METHODS.has(method)) return value;
     return stripVisualActorFields(this.projectResult(agent, method, value, action));
   }
 
