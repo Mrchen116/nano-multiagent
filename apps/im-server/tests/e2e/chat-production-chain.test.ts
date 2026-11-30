@@ -110,6 +110,7 @@ it('delivers a PA-authored direct message addressed to another assistant', async
   db.prepare('INSERT INTO personal_agent_bindings VALUES(?,?,?,?,?,?,?,?,?,?,NULL,?)')
     .run('binding', 'alice', 'alice', 'global', node.node, epoch, ownerChat.body.id, 'PA', 'create', 'active', new Date().toISOString());
   db.prepare("INSERT INTO pa_policies(binding_id) VALUES('binding')").run();
+  db.prepare("UPDATE agent_profiles SET collaboration_scope='owner_only' WHERE agent_id='global'").run();
   const store = new NodeStore(':memory:', 'alice'), inbox = new InboxStore(':memory:');
   cleanups.push(() => store.close(), () => inbox.close());
   const binding = store.bind({agentId: 'global', ownerId: 'alice', sessionId: 'pa-main',
@@ -117,7 +118,7 @@ it('delivers a PA-authored direct message addressed to another assistant', async
   const product = new GlobalAgent({
     nodeId: node.node, ownerId: 'alice', store, inbox,
     agents: [{agentId: 'global', workspace: center.dir, revision: '1', mode: 'global', provider: 'fixture', model: 'fixture',
-      personal: {bindingId: 'binding', ownerId: 'alice', conversationId: ownerChat.body.id, epoch: Number(epoch)}}],
+      collaborationScope: 'owner_only', personal: {bindingId: 'binding', ownerId: 'alice', conversationId: ownerChat.body.id, epoch: Number(epoch)}}],
     runtime: {onNotification: () => () => {}, request: async method =>
       method === 'pa.review' ? {decision: 'allow', reason: 'Test handoff'} : {}},
     relay: {request: (type, payload) => node.frames.send(type, payload)},
@@ -137,4 +138,11 @@ it('delivers a PA-authored direct message addressed to another assistant', async
   const members = db.prepare(`SELECT username FROM conversation_participants JOIN users ON users.id=user_id
     WHERE conversation_id=? ORDER BY username`).all(payload.conversation_id);
   expect(members.map(row => row.username)).toEqual(['agent:assistant', 'agent:global']);
+
+  const deniedText = 'External handoff';
+  const denied = await product.call({method: 'send_message', agentId: 'global', ownerId: 'alice',
+    rootSessionId: binding.sessionId, sessionId: binding.sessionId, operationId: 'external', callId: 'external',
+    args: {target: 'user:bob', text: deniedText}});
+  expect(denied).toMatchObject({status: 'not_sent', changed_reason: 'collaboration_scope_restricted'});
+  expect(db.prepare('SELECT id FROM messages WHERE content=?').get(deniedText)).toBeUndefined();
 }, 20000);

@@ -265,7 +265,7 @@ export class Work {
         if (matches.length === 1) {
           const matchedId = matches[0]!.id;
           if (isPrivatePa && !this.ctx.personal!.ownerOrInternalDestination(personal, matchedId)) {
-            fail(403, { code: "collaboration_scope_restricted", message: "This assistant is set to Private and cannot send messages or represent the owner in external conversations. Report to the owner in your private conversation instead." });
+            fail(403, "collaboration_scope_restricted");
           }
           return { target: matchedId };
         }
@@ -282,7 +282,7 @@ export class Work {
             target,
           );
           if (externalChat || (externalUser && (externalUser.agent_owner_id ?? externalUser.owner_id) !== personal.owner_id)) {
-            fail(403, { code: "collaboration_scope_restricted", message: "This assistant is set to Private and cannot send messages or represent the owner in external conversations. Report to the owner in your private conversation instead." });
+            fail(403, "collaboration_scope_restricted");
           }
         }
         return {target:null};

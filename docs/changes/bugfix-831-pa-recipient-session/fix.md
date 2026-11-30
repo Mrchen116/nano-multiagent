@@ -22,10 +22,10 @@
 
 ## 修复
 
-PA 按联系人查找目标时，发送和附件回执查询共用 Global Agent 已有的会话查询入口。Gateway 从当前绑定提供执行会话与节点身份，IM 继续执行主会话、成员身份和披露政策检查。
+PA 按联系人查找目标时，发送和附件回执查询共用 Global Agent 已有的会话查询入口。Gateway 从当前绑定提供执行会话与节点身份，IM 继续执行主会话、成员身份和披露政策检查。私有 PA 按地址联系外部用户时，联系人查询返回稳定的协作范围错误码，发送工具据此说明拒绝原因。
 
 ## 验证
 
-隔离 IM 子进程与两个测试助手通过真实 WebSocket relay 通信。由测试驱动 PA 的 `send_message` 并提供固定的允许审核结果。修前以同一收件地址复现 `Recipient is unavailable`；修后收件助手收到交接原文，回执可解析为同一条消息。成员只有 PA 与收件助手，实际发送者为 PA。
+隔离 IM 子进程与两个测试助手通过真实 WebSocket relay 通信。由测试驱动 PA 的 `send_message` 并提供固定的允许审核结果。修前以同一收件地址复现 `Recipient is unavailable`；修后收件助手收到交接原文，回执可解析为同一条消息。成员只有 PA 与收件助手，实际发送者为 PA。同一个私有 PA 联系外部用户时返回范围限制，消息库中没有这次发送的正文。
 
-使用 Node 24.22.1 执行 `chat-production-chain`、`personal-assistant`、`global-agent`、`agent-privacy-scope` 和 `pa-proactive-task-feedback` 五个测试文件，95 项全部通过。测试覆盖工具调用到收件节点交付，模型选择工具与真实审核模型不在本次实验内。
+使用 Node 24.22.1 执行 `chat-production-chain`、`personal-assistant`、`global-agent`、`agent-privacy-scope`、`pa-proactive-task-feedback` 和 `agent-privacy-groups-and-pa` 六个测试文件，97 项全部通过。测试覆盖工具调用到收件节点交付，模型选择工具与真实审核模型不在本次实验内。
