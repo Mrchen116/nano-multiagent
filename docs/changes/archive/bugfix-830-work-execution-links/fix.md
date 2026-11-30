@@ -32,3 +32,7 @@ IM 用父会话、原始工具调用和已登记的可读轮次计算每行的�
 - iOS 完整应用通过模拟器 SDK 类型检查。7 项 Work 模型测试在 macOS 运行通过；本机独立模拟器测试因磁盘空间中断，临时模拟器与构建缓存已清理。
 
 独立审查后的回归覆盖冷态 resume、旧 worker 首轮只有用量、已有 checkpoint 的原生启动边界恢复，以及两次恢复之间的幂等性。与这些场景相关的 18 项运行时、PA 和 IM 测试通过。
+
+## 平台覆盖
+
+Platform-Parity-Exempt: macOS 和 Windows Desktop 壳共享本次修复的 Web Work 组件与 IM API；iOS 使用同一投影并更新原生视图，节点端的启动事实由各运行时提供。
