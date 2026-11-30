@@ -668,7 +668,7 @@ function Turn({turn, agentId, online, sessions, expanded, expand, onChild, refre
     const agent = str(value.agent_id);
     const backgroundKey = `${itemKey}:background:${str(value.task_id) || index}`;
     const link = <BackgroundWorkLink agentId={agentId} parent={turn.session_id} childId={childId} target={agent}
-      sessions={sessions} lookup={Boolean(separate && expanded[backgroundKey])} onChild={onChild} />;
+      sessions={sessions} lookup={separate} onChild={onChild} />;
     return <WorkBackground key={backgroundKey} value={value as unknown as BackgroundReturn} expanded={expanded[backgroundKey] ?? false} onExpandedChange={open => expand(backgroundKey, open)} detailFooter={link} />;
   })}</ul>;
   const renderItem = (item: WorkItem, deferredDetail?: ReactNode, detailRef?: Ref<HTMLLIElement>) => {

@@ -29,7 +29,7 @@ import { isHumanSource } from './input-source.js';
 import { CapabilityState, capabilityDraft, needsSchedules, configurationBlocks } from './capability-state.js';
 import {workObject, type ProactiveSyncObservationsResult, type RuntimeEvent} from '@nano/product-contracts';
 import type { RuntimePublicationEvidence, RuntimeWorkCatalog, RuntimeWorkChild, RuntimeWorkPage } from '@nano/product-contracts';
-import { childToolLaunches, jsonBytes, workPage, workPageBytes, workPageItems, WorkCatalogPages } from './work-page.js';
+import { childToolLaunches, historicalToolLaunches, jsonBytes, workPage, workPageBytes, workPageItems, WorkCatalogPages } from './work-page.js';
 import { definitionsForRole, effectiveFeatures, type CapabilityTarget } from '@nano/product-contracts/capabilities';
 import { createSessionSchedule, CronOwners, deleteSessionSchedule, listSessionSchedules, updateSessionSchedule } from './cron-owners.js';
 import { LogicalCronClock } from './features/cron.js';
@@ -673,7 +673,7 @@ export default class NanoRuntime {
       return preview(config, cwd);
     });
     handle('knowledge.usage', async value => (await knowledge).usage((value as { agentId: string }).agentId));
-    type WorkRead = {sessionId:string; afterSeq?:number; replayFrom?:number; modelVersion?:string; stoppedRevision?:number};
+    type WorkRead = {sessionId:string; launchHistoryCursor?:number; afterSeq?:number; replayFrom?:number; modelVersion?:string; stoppedRevision?:number};
     const disabling = new Map<string, Promise<{confirmed: boolean}>>();
     const workBinding = async ({sessionId, stoppedRevision}: WorkRead) => {
       const binding = this.bindings.get(sessionId);
@@ -689,6 +689,11 @@ export default class NanoRuntime {
     const projectPage = async (input: WorkRead, firstOwn: number, head: number, eventAt: (seq: number) => SessionEvent | undefined, modelPolicy: ModelPolicy, child = false) => {
       const {sessionId, afterSeq = -1, replayFrom} = input;
       const fallback = modelPolicy.fallback;
+      if (input.launchHistoryCursor !== undefined) {
+        const runs = (await ctx.nanoTrajectoryRuns.read(sessionId)).filter(run => run.sessionId === sessionId);
+        return {durable:true as const, throughSeq:afterSeq, more:false, events:[], modelRuns:[], modelVersion:fallback.workVersion(sessionId),
+          ...historicalToolLaunches(runs, input.launchHistoryCursor, firstOwn, Math.min(head, afterSeq), eventAt, turn => fallback.workModel(sessionId, turn))};
+      }
       const page = await workPage({afterSeq, replayFrom, firstOwn, head, eventAt,
         present:event=>toolViews.one(sessionId,event), model:turn=>fallback.workModel(sessionId,turn), modelVersion:fallback.workVersion(sessionId)});
       if (child && page.events.some(event => event.type === 'turn/start')) {
@@ -700,10 +705,11 @@ export default class NanoRuntime {
     };
     handle('session.status', async value => ({status:(await this.agent((value as WorkRead).sessionId)).status}));
     type CatalogEntry = Awaited<ReturnType<DescendantReader['targets']>>[number];
-    const workChild = (entry: CatalogEntry, policy: ModelPolicy, engine: NanoWorkflowEngine): RuntimeWorkChild => {
+    const workChild = async (entry: CatalogEntry, policy: ModelPolicy, engine: NanoWorkflowEngine): Promise<RuntimeWorkChild> => {
       if (entry.kind !== 'child') return {kind:'diagnostic',id:entry.id,parentId:entry.parentId,reason:entry.reason};
       const workflowRunId = engine.workRelationship(entry.parentId,entry.id);
       return {kind:'child',id:entry.id,parentId:entry.parentId,label:entry.label,throughSeq:entry.throughSeq,mode:entry.mode,
+        ...(await ctx.nanoTrajectoryRuns.hasRecordedLaunches(entry.id) && {hasRecordedLaunches:true}),
         ...(entry.nativeWorker && {nativeWorker:true}),depth:entry.depth,activity:entry.activity,hasChildren:entry.hasChildren,modelVersion:policy.fallback.workVersion(entry.id),
         ...(workflowRunId ? {workflowRunId} : {})};
     };
@@ -1124,13 +1130,13 @@ export default class NanoRuntime {
         const policy = await models, engine = await workflow;
         await engine.ready;
         const targets = await descendantReader.targets(SessionId(input.sessionId),SessionId(input.childId));
-        return {children:targets.map(target=>workChild(target,policy,engine))} satisfies RuntimeWorkCatalog;
+        return {children:await Promise.all(targets.map(target=>workChild(target,policy,engine)))} satisfies RuntimeWorkCatalog;
       },
       'session.work.child': async input => {
         await workBinding(input);
         const id = SessionId(input.childId), policy = await models;
         const modelVersion=policy.fallback.workVersion(id), afterSeq=input.afterSeq ?? -1;
-        const page=await descendantReader.eventPage(SessionId(input.sessionId),id,afterSeq,input.modelVersion!==modelVersion,
+        const page=await descendantReader.eventPage(SessionId(input.sessionId),id,afterSeq,input.launchHistoryCursor !== undefined || input.modelVersion!==modelVersion,
           (session,head)=>projectPage({...input,sessionId:id},session.inheritedEventCount,head,
             seq=>session.snapshotEvents(SessionLogOffset(seq),SessionLogOffset(seq+1))[0],policy,true),
           cut=>projectPage({...input,sessionId:id},cut.inheritedEventCount,cut.cursor,seq=>cut.events[seq],policy,true));

@@ -92,6 +92,7 @@ it('links each recorded launch or existing execution only once a corresponding t
     result('agent_creation','failed',{action:'create',agent_id:'step1'},{is_error:true}),
     result('agent_creation','created',{action:'create'}, {presentation:{detail:{status:'created',agent:{agent_id:'new-agent'},urls:{settings:'/settings/agents/new-agent'},note:'A'.repeat(6000)}}}),
     result('workflow','launch',{action:'launch'}),
+    result('workflow','resume',{action:'control',control:'resume'}),
     result('workflow','list',{action:'list',agent_id:'step1'}),
     result('send_message','wake',{agent:'step1'}, {related_session_ids:['step1']}),
     result('interrupt_agent','stop',{agent:'step1'}, {related_session_ids:['step1'],presentation:{summary:'big '.repeat(2000)}}),
@@ -99,6 +100,9 @@ it('links each recorded launch or existing execution only once a corresponding t
     linked('step1','launch','first'), linked('step2','launch','start'),
   ]);
   expect((await read('/tool:launch')).execution_links).toBeUndefined();
+  const resume = await read('/tool:resume');
+  expect(resume.execution_links_pending).toBe(true);
+  expect(resume.execution_links).toBeUndefined();
   await append([
     ...['step1','step2'].map((step): [string,string,object] => [step,'session_registered',{
       scope:'workflow',parent_session_id:parent,workflow_run_id:'flow',child_agent_id:step,title:step,
@@ -120,6 +124,15 @@ it('links each recorded launch or existing execution only once a corresponding t
     expect(actual).toEqual(expected);
     expect(page.items.find((i: any) => i.item_id === 'tool:created').payload.created_agent_id).toBe('new-agent');
   }
+  await append([linked('step2','resume','resumed'), ['step2','turn_started',{origin:'task'},'resumed']]);
+  expect((await read('/tool:resume')).execution_links).toEqual([{kind:'child',session_id:'step2',turn_id:'resumed',title:'step2'}]);
+  const dispatch = {parent_session_id:parent, call_id:'legacy-start', title:'Legacy worker', runtime:'codex', status:'running'};
+  await append([
+    result('delegate_worker','legacy-start',{action:'start'}),
+    ['old-worker','worker_state',{...dispatch,turn_usage:{turn_id:'stats-only',total_tokens:12}}],
+    ['old-worker','turn_started',{},'later-detailed'],
+  ]);
+  expect((await read('/tool:legacy-start')).execution_links).toBeUndefined();
   const focus = await f.http('GET',base+'/step1/turns/first',undefined,f.tokens.alice);
   expect(focus.body).toMatchObject({turn:{turn_id:'first',items:[],items_deferred:true},newer_turn_id:'second',older_turn_id:null});
   expect((await f.http('GET',base+'/step1/turns/missing',undefined,f.tokens.alice)).status).toBe(404);

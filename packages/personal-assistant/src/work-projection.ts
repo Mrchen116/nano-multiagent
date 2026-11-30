@@ -74,6 +74,7 @@ export interface WorkCheckpoint {
   replayFrom: number;
   modelVersion?: string;
   localReplay?: boolean;
+  launchHistoryChecked?: boolean;
   model?: string;
   contextWindow?: number;
   compaction?: RuntimeEvent[];

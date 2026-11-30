@@ -318,6 +318,23 @@ describe("Agent work view", () => {
     expect(screen.getByRole("button", { name: "关闭子轨迹" })).toBeVisible();
   });
 
+  it("keeps readable background returns accessible while their contents are collapsed", async () => {
+    const turn = {...view.turns[0], items: [{item_id: "returns", seq: 1, kind: "injection_consumed", payload: {
+      background_returns: ["known", "empty"].map(id => ({task_type: "agent", status: "completed", child_session_id: id, description: id})),
+    }}]};
+    view = {...view, catalog: "separate", timeline: "combined", turns: [turn]};
+    mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
+      url.includes("/sessions/known/turns?") ? {turns: [turn]} : url.includes("/sessions/empty/turns?") ? {turns: []}
+      : url === "/im/v1/conversations" ? {items: []} : view
+    )));
+    renderWork();
+    const known = (await screen.findByRole("button", {name: /后台结果.*known/})).closest("li")!;
+    const empty = screen.getByRole("button", {name: /后台结果.*empty/}).closest("li")!;
+    expect(await within(known).findByRole("button", {name: "查看关联执行"})).toBeVisible();
+    expect(within(empty).queryByRole("button", {name: "查看关联执行"})).toBeNull();
+    expect(within(known).getByTestId("process-background-return-toggle")).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("opens each consecutive return and agent message from its own message card", async () => {
     const sources = ["child-a", "child-b", "child-a"];
     view = { ...view, other_executions: [

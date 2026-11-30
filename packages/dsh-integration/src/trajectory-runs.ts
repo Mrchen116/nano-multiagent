@@ -45,6 +45,7 @@ export class TrajectoryRuns extends Service {
   private readonly domain;
   private writes = Promise.resolve();
   private readonly pending = new Map<string, Promise<void>>();
+  private readonly sessionsWithToolLaunches = new Set<string>();
   private readonly runsBySession: Promise<Map<string, Set<string>>>;
   private readonly bounds = new WeakMap<Agent, number>();
   private readonly tails = new Map<string, number>();
@@ -174,6 +175,7 @@ export class TrajectoryRuns extends Service {
   }
 
   private indexRun(index: Map<string, Set<string>>, run: TrajectoryRun): void {
+    if (run.kind === "tool" && run.callId && run.startSeq !== undefined) this.sessionsWithToolLaunches.add(run.sessionId);
     for (const sessionId of [run.sessionId, run.parentSessionId]) {
       let ids = index.get(sessionId);
       if (!ids) { ids = new Set(); index.set(sessionId, ids); }
@@ -199,6 +201,7 @@ export class TrajectoryRuns extends Service {
     const table = (await this.domain).table('runs');
     for (const id of ids) {
       this.tails.delete(id);
+      this.sessionsWithToolLaunches.delete(id);
       this.pendingDefaults.delete(id);
       for (const runId of index.get(id) ?? []) {
         const run = table.get(runId);
@@ -209,6 +212,12 @@ export class TrajectoryRuns extends Service {
         }
       }
     }
+  }
+
+  /** Identify old checkpoints for which the native ledger can recover launch links. */
+  async hasRecordedLaunches(sessionId: string): Promise<boolean> {
+    await this.runsBySession;
+    return this.sessionsWithToolLaunches.has(sessionId);
   }
 
   /** Read directly related runs after accepted observations have been saved.

@@ -48,7 +48,7 @@ const workerChange = z.object({
   turnUsage: z.object({id, totalTokens: count.nullable()}).optional(),
 });
 const workPage: z.ZodType<RuntimeWorkPage> = z.object({
-  durable: z.literal(true), toolLaunches: z.array(z.object({runId:id, callId:id, turn:count})).optional(), inboxDelivered: ids.optional(), workerChanges: z.array(workerChange).optional(),
+  durable: z.literal(true), launchHistoryNext: count.optional(), toolLaunches: z.array(z.object({runId:id, callId:id, turn:count})).optional(), inboxDelivered: ids.optional(), workerChanges: z.array(workerChange).optional(),
   events: z.array(runtimeEvent), modelRuns: z.array(modelRun), modelVersion: text, throughSeq: cursor, inheritedThroughSeq: count.optional(), more: bool,
 }).superRefine((page, ctx) => {
   if (page.events.some((event, index) => index > 0 && event.seq !== page.events[index - 1]!.seq + 1) ||
@@ -56,7 +56,7 @@ const workPage: z.ZodType<RuntimeWorkPage> = z.object({
     ctx.addIssue({code: 'custom', path: ['throughSeq'], message: 'Cursor must match the last included event'});
 });
 const workCatalog: z.ZodType<RuntimeWorkCatalog> = z.object({
-  children: z.array(z.object({nativeWorker: bool.optional(), kind: z.enum(['child', 'diagnostic']), id, parentId: id, label: text.optional(),
+  children: z.array(z.object({hasRecordedLaunches: bool.optional(), nativeWorker: bool.optional(), kind: z.enum(['child', 'diagnostic']), id, parentId: id, label: text.optional(),
     reason: text.optional(), workflowRunId: id.optional(), mode: text.optional(), depth: count.optional(),
     activity: text.optional(), hasChildren: bool.optional(), throughSeq: cursor.optional(), modelVersion: text.optional()})),
   next: id.optional(),
@@ -75,7 +75,7 @@ export const runtimeWork = {
   'session.work.workers.confirm': rpc(input({...work, changes: z.array(z.object({workerId: id, id}))}), confirmed),
   'session.work.check': rpc(input(page), z.object({rootSettled: bool})),
   'session.work.root': rpc(input(page), workPage),
-  'session.work.child': rpc(input({...page, childId: id}), workPage),
+  'session.work.child': rpc(input({...page, childId: id, launchHistoryCursor: count.optional()}), workPage),
   'session.work.children': rpc(input({...work, afterId: id.optional()}), workCatalog),
   'session.work.targets': rpc(input({...work, childId: id}), workCatalog),
 };

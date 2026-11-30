@@ -144,6 +144,7 @@ export interface RuntimeWorkPage {
   inboxDelivered?: string[];
   workerChanges?: RuntimeWorkerChange[];
   /** Native residency starts whose first child turn falls on this page. */
+  launchHistoryNext?: number;
   toolLaunches?: {runId: string; callId: string; turn: number}[];
   events: RuntimeEvent[];
   modelRuns: ModelRunProjection[];
@@ -152,6 +153,7 @@ export interface RuntimeWorkPage {
   more: boolean;
 }
 export interface RuntimeWorkChild {
+  hasRecordedLaunches?: boolean;
   nativeWorker?: boolean;
   kind: 'child' | 'diagnostic';
   id: string;

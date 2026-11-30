@@ -173,6 +173,9 @@ export async function apply(ctx) {
     const target=await client!.rpc.request('session.work.targets',{sessionId:'workflow',childId:descendantCuts[0].id});
     expect(target).toMatchObject({children:[{id:descendantCuts[0].id,parentId:'workflow',workflowRunId:first.id}]});
     expect(await readFile(join(home,'body-reads.jsonl'),'utf8')).toBe('');
+    const historical = await client!.rpc.request('session.work.child', {sessionId:'workflow',childId:descendantCuts[0].id,
+      afterSeq:positions.cursors[descendantCuts[0].id],launchHistoryCursor:0});
+    expect(historical).toMatchObject({events:[], more:false, toolLaunches:descendantCuts[0].toolLaunches});
     await client!.shutdown();client=undefined;
     const changedChild=descendantCuts.find(item=>item.kind==='child')!.id;
     await initialize([binding],changedChild);

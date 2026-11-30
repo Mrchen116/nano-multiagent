@@ -1680,7 +1680,25 @@ export class GlobalAgent {
       scope:child.workflowRunId?'workflow':'subagent',workflow_run_id:child.workflowRunId,parent_session_id:child.parentId,
       child_agent_id:child.id,title:child.label??child.id,description:child.label,
     }});
+    const launchFacts = (page: RuntimeWorkPage) => (page.toolLaunches ?? []).map(launch =>
+      this.workEvent({...root, sessionId:child.parentId}, `launch:${launch.runId}`, {
+        type:'session_linked', payload:{parent_session_id:child.parentId, child_session_id:child.id,
+          parent_tool_call_id:launch.callId, child_turn_id:String(launch.turn), workflow_run_id:child.workflowRunId, title:child.label},
+      }));
     let prior=inbox.workCut(child.id);
+    if (prior && !prior.launchHistoryChecked && child.hasRecordedLaunches) {
+      let cursor: number | undefined = 0;
+      do {
+        const page: RuntimeWorkPage = await read('session.work.child', {sessionId:root.sessionId, childId:child.id,
+          afterSeq:prior.throughSeq, launchHistoryCursor:cursor, stoppedRevision});
+        const next = page.launchHistoryNext;
+        if (next !== undefined && next <= cursor) throw new Error('Work launch history did not advance');
+        cursor = next;
+        prior = {...prior, launchHistoryChecked:cursor === undefined};
+        inbox.commitWork(child.id, prior, launchFacts(page));
+      } while (cursor !== undefined);
+      this.options.onWork?.();
+    }
     // Worker identity arrives on the root stream before the first native detail.
     if (child.nativeWorker && !prior && stoppedRevision === undefined) await this.reconcileRoot(root);
     if (prior && child.throughSeq!==undefined && prior.throughSeq===child.throughSeq && prior.modelVersion===child.modelVersion) return;
@@ -1695,13 +1713,7 @@ export class GlobalAgent {
       if (more && page.throughSeq<=(afterSeq??-1)) throw new Error('Work child page did not advance');
       const facts=this.modelNotices(binding,page.modelRuns);
       if (registered) facts.unshift(registered);
-      for (const launch of page.toolLaunches ?? []) {
-        facts.push(this.workEvent({...root, sessionId:child.parentId}, `launch:${launch.runId}`, {
-          type:'session_linked', payload:{parent_session_id:child.parentId, child_session_id:child.id,
-            parent_tool_call_id:launch.callId, child_turn_id:String(launch.turn),
-            workflow_run_id:child.workflowRunId, title:child.label},
-        }));
-      }
+      facts.push(...launchFacts(page));
       const raw=[...inbox.workOpenEvents(child.id),...page.events];
       const events=logicalEvents(workSuffix(raw,prior),page.modelRuns,true);
       for (const event of events) {
@@ -1711,7 +1723,7 @@ export class GlobalAgent {
           facts.push(this.workEvent(binding,`runtime:${event.seq}`,fact,turn,event.time));
         }
       }
-      prior={...workCheckpoint(root.sessionId,page.throughSeq,events,page.modelVersion),localReplay:true};
+      prior={...workCheckpoint(root.sessionId,page.throughSeq,events,page.modelVersion),localReplay:true,launchHistoryChecked:true};
       inbox.commitWork(child.id,prior,facts,page.events);
       this.options.onWork?.();
     } while (more);

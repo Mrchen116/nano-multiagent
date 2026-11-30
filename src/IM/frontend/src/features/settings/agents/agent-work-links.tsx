@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { hasSessionRecords, workCatalogPath, workRequest, workSessionPath, type WorkCatalogPage, type WorkSession } from "./agent-work-api";
+import { hasSessionRecords, workCatalogPath, workRequest, workSessionPath, type WorkCatalogPage, type WorkSession, type WorkTurnPage } from "./agent-work-api";
 import { tr } from "./agent-work-text";
 
 export function BackgroundWorkLink({agentId, parent, childId, target, sessions, lookup, onChild}: {
@@ -12,13 +12,19 @@ export function BackgroundWorkLink({agentId, parent, childId, target, sessions, 
     queryKey: ["work-background-source", agentId, parent, childId, target],
     enabled: lookup && !matches.length && Boolean(childId || target),
     queryFn: async ({signal}) => {
-      if (childId) return workRequest<WorkSession>(workSessionPath(agentId, childId), signal);
-      const page = await workRequest<WorkCatalogPage>(workCatalogPath(agentId, {parent_session_id: parent, child_agent_id: target}), signal);
-      return page.sessions.length === 1 && !page.next_cursor ? page.sessions[0] : null;
+      let source: Pick<WorkSession, "session_id" | "description" | "title"> = {session_id: childId};
+      if (!childId) {
+        const page = await workRequest<WorkCatalogPage>(workCatalogPath(agentId, {parent_session_id: parent, child_agent_id: target}), signal);
+        if (page.sessions.length !== 1 || page.next_cursor) return null;
+        source = page.sessions[0];
+      }
+      const path = workSessionPath(agentId, source.session_id);
+      const page = await workRequest<WorkTurnPage>(`${path}/turns?view=summary&catalog=separate&limit=1`, signal);
+      return page.turns.length ? source : null;
     },
   });
   const source = matches.length === 1 ? matches[0] : result.data;
-  return source && hasSessionRecords(source) ? <WorkLink id={source.session_id} description={source.description || source.title}
+  return source ? <WorkLink id={source.session_id} description={source.description || source.title}
     label="查看关联执行" onChild={onChild} /> : null;
 }
 

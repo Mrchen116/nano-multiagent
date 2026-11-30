@@ -73,7 +73,7 @@ export function workExecutionLinks(db: DatabaseSync, root: string, row: ToolItem
     if (typeof workerTarget === 'string') candidates.push({session:workerTarget, kind:'related', workerOnly:true});
   }
   const workflowMayLaunch = payload.name === 'workflow' &&
-    (action == null || action === 'launch' || action === 'control' && control === 'restart_child');
+    (action == null || action === 'launch' || action === 'control' && (control === 'resume' || control === 'restart_child'));
   const mayLaunch = payload.name === 'subagent' || payload.name === 'subagent_fork' ||
     payload.name === 'delegate_worker' && (action === 'start' || action === 'send') ||
     payload.name === 'send_message' && typeof agent === 'string' && !chat;
@@ -92,10 +92,17 @@ export function workExecutionLinks(db: DatabaseSync, root: string, row: ToolItem
       if (!['global_main','subagent','workflow','worker'].includes(target.scope)) continue;
     } else if (target.parent_session_id !== row.session_id || !['subagent','workflow','worker'].includes(target.scope)) continue;
     if (target.scope === 'worker' && !target.workerRevision) { pending = true; continue; }
-    const trace = turn ? one(db, 'SELECT turn_id FROM agent_work_turns WHERE session_id=? AND turn_id=?', session, turn)
-      : one(db, 'SELECT turn_id FROM agent_work_turns WHERE session_id=? ORDER BY seq LIMIT 1', session);
+    const turnQuery = "SELECT turn_id,json_extract(payload,'$.status') AS status,json_extract(payload,'$.started_at') AS started FROM agent_work_turns WHERE session_id=?";
+    const trace = turn ? one(db, turnQuery+' AND turn_id=?', session, turn)
+      : one(db, turnQuery+' ORDER BY seq LIMIT 1', session);
     if (!trace) { pending = true; continue; }
     const focus = turn ?? (kind === 'child' && target.scope === 'worker' ? trace.turn_id : undefined);
+    // A later wake can make this worker readable while the original dispatch still has only a usage receipt.
+    if (focus && target.scope === 'worker' && trace.status === 'ended' && !trace.started &&
+        !one(db, 'SELECT 1 FROM agent_work_items WHERE session_id=? AND turn_id=? LIMIT 1', session, focus)) {
+      pending = true;
+      continue;
+    }
     if (!links.some(link => link.session_id === session && link.turn_id === focus))
       links.push({kind, session_id:session, ...(focus && {turn_id:focus}), ...(target.title && {title:target.title})});
   }
