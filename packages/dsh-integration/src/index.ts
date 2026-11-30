@@ -70,7 +70,7 @@ import { SessionDeletion } from './agent-deletion.js';
 import { ownedLinks, purgeDerived } from './agent-deletion-derived.js';
 
 export interface AgentConfiguration {
-  /** Transient witness on a disposable inspection's synthetic preset only. */
+  /** Only set on the synthetic catalog projection of a freshly allocated default workspace. */
   freshDefaultWorkspace?: true;
   workerRuntime?: import('@nano/product-contracts').WorkerRuntime;
   personal?: {bindingId:string;ownerId:string;conversationId:string;epoch:number};
@@ -154,14 +154,12 @@ export default class NanoRuntime {
   constructor(private readonly ctx: Context, config?: {agentDeletion?: boolean}) {
     const inspection = process.env.NANO_CONFIGURATION_INSPECTION_ID;
     const inspectionAbort = new AbortController();
-    const setInspectionDeadline = (deadline: number) => {
-      if (Number.isFinite(deadline)) setTimeout(() => exitInspection(1), Math.max(0,deadline-Date.now())+500).unref();
-    };
     if (inspection) {
       // If the main thread can still run, exit the group before its leader goes away.
       process.stdin.once('end', () => exitInspection(0));
       this.peer.onNotification(method => {if (method === 'configuration.cancel') inspectionAbort.abort();});
-      setInspectionDeadline(Number(process.env.NANO_CONFIGURATION_INSPECTION_DEADLINE));
+      const deadline = Number(process.env.NANO_CONFIGURATION_INSPECTION_DEADLINE);
+      if (Number.isFinite(deadline)) setTimeout(() => exitInspection(1), Math.max(0,deadline-Date.now())+500).unref();
     }
     let inspectionPackageManager: ProfilePnpmInvocation | undefined;
     const cleanup = new AsyncLocalStorage<string[]>();
@@ -546,14 +544,7 @@ export default class NanoRuntime {
     });
     handle('initialize', async value => {
       if (this.accepting) throw new RpcError(-32002, 'Runtime is already initialized');
-      const config = value as { inspectionCheckout?: {cwd:string;deadlineAt:number;requestId?:string;env:NodeJS.ProcessEnv}; recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; providers?: Parameters<NativeModelSetup['apply']>[0] };
-      if (inspection && config.inspectionCheckout) {
-        const {cwd,deadlineAt,requestId,env} = config.inspectionCheckout;
-        process.chdir(cwd);
-        Object.assign(process.env,env);
-        if (requestId) process.env.NANO_CONFIGURATION_INSPECTION_REQUEST = requestId;
-        setInspectionDeadline(deadlineAt);
-      }
+      const config = value as { recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; providers?: Parameters<NativeModelSetup['apply']>[0] };
       if (config.ownerTimezone) this.ownerTimezone = config.ownerTimezone;
       await deletion?.restore();
       for (const binding of config.bindings) this.bindings.set(binding.sessionId, binding);
@@ -635,7 +626,7 @@ export default class NanoRuntime {
         component:'dsh.configuration-inspection',event,refresh_id:inspection,request_id:process.env.NANO_CONFIGURATION_INSPECTION_REQUEST,
         preview_id:previewId,agent_id:requested.agentId,elapsed_ms:Date.now()-started,...fields,
       })}\n`);
-      const config = { ...requested, freshDefaultWorkspace: catalogOnly ? freshDefaultWorkspace : undefined, agentId: previewId, ...(catalogOnly ? { features: { task_graph: true, proactive_planning: true, memory_curation: true, skill_creation: true, cron_scheduling: true, heartbeat: true } } : {}) };
+      const config = { ...requested, freshDefaultWorkspace:catalogOnly ? freshDefaultWorkspace : undefined, agentId: previewId, ...(catalogOnly ? { features: { task_graph: true, proactive_planning: true, memory_curation: true, skill_creation: true, cron_scheduling: true, heartbeat: true } } : {}) };
       const preset = `nano:${previewId}:preview`;
       let unregister: (() => Promise<void>) | undefined;
       let handle: AgentHandle | undefined;
@@ -672,7 +663,7 @@ export default class NanoRuntime {
       }
     };
     handle('configuration.catalog', async value => {
-      const { agentId, cwd, config: candidate, freshDefaultWorkspace } = value as { agentId?: string; cwd: string; config?: AgentConfiguration; freshDefaultWorkspace?: true };
+      const {agentId, cwd, config:candidate, freshDefaultWorkspace} = value as {agentId?:string; cwd:string; config?:AgentConfiguration; freshDefaultWorkspace?:true};
       const config = candidate ?? [...this.configurations.values()].find(config => config.agentId === agentId);
       if (!config) throw new RpcError(-32004, 'Unknown product Agent');
       return preview(config, cwd, true, freshDefaultWorkspace);

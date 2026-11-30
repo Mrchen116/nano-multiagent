@@ -1,4 +1,4 @@
-import {mkdtemp, mkdir, readFile, readdir, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -62,3 +62,27 @@ export function apply(ctx) {
     expect(catalog.tools.map(tool => tool.name)).not.toContain('new_context');
   } finally { await inspector.close(); await rm(home, {recursive: true, force: true}); }
 }, 20_000);
+
+it('preserves the official launch directory and layered credentials for an owner extension', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-catalog-environment-'));
+  const inspector = new ConfigurationInspector({root:join(home,'inspections'), env:{NANO_TEST_INHERITED:'from-node'}, timeoutMs:15_000});
+  try {
+    const workspace = await mkdtemp(join(home,'workspace-'));
+    const manifest = join(home,'plugins.json'), observation = join(home,'observed.json');
+    await writeFile(join(workspace,'.env'),'NANO_TEST_PROJECT=from-workspace\n');
+    await writeFile(manifest,JSON.stringify([{module:'./observe.mjs'}]));
+    await writeFile(join(home,'observe.mjs'),`import {writeFileSync} from 'node:fs';
+export const name = 'observe-native-bootstrap';
+export async function apply(ctx) {
+  const inherited = await ctx.credentials.resolve('NANO_TEST_INHERITED');
+  const project = await ctx.credentials.resolve('NANO_TEST_PROJECT');
+  writeFileSync(${JSON.stringify(observation)},JSON.stringify([ctx.profileContext.cwd,inherited?.value,project?.value]));
+}`);
+    const input = {method:'catalog' as const,cwd:workspace,config:{agentId:'new',revision:'1',provider:'deepseek-official',model:'deepseek-flash',workspace,extensions:{global:manifest}}};
+    for (const freshDefaultWorkspace of [undefined,true] as const) {
+      await rm(observation,{force:true});
+      await inspector.inspect({...input,freshDefaultWorkspace});
+      expect(JSON.parse(await readFile(observation,'utf8'))).toEqual([await realpath(workspace),'from-node','from-workspace']);
+    }
+  } finally {await inspector.close(); await rm(home,{recursive:true,force:true});}
+},40_000);
