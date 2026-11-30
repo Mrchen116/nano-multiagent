@@ -40,10 +40,13 @@ export class CapabilityRequests {
       const candidate = config.llm.default_model || agent ? this.options.configuration.runtime({...(agent ?? {work_mode:'global' as const}),agent_id:input.agent_id ?? 'preview',workspace_root:workspace}) : undefined;
       let catalog:Parameters<typeof projectCapabilities>[0] = {tools:[],skills:[]};
       if (candidate) {
-        await mkdir(workspace,{recursive:true});
+        const allocated = await mkdir(workspace,{recursive:true});
+        const nodeDefaults = !input.agent_id && !input.agent_id_hint && !input.workspace_root;
+        if (nodeDefaults) this.options.inspector.prewarm();
         signal.throwIfAborted();
         catalog = await this.options.inspector.inspect({method:'catalog',config:candidate,cwd:workspace,providers:providerProfiles(config.llm).providers,
-          packageManager:this.options.packageManager,requestId:context.requestId,deadlineAt},signal) as typeof catalog;
+          packageManager:this.options.packageManager,requestId:context.requestId,deadlineAt,
+          ...(nodeDefaults && allocated ? {freshDefaultWorkspace:true as const} : {})},signal) as typeof catalog;
       }
       return {...(agent?{agent_id:input.agent_id,workspace_root:workspace}:{}),capabilities:{
         ...projectCapabilities(catalog,config,agent?candidate:undefined),inherited_approval_rules:this.options.configuration.inheritedApproval(workspace).rules,

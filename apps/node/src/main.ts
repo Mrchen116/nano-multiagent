@@ -62,7 +62,7 @@ const modelEnvironment = await readFile(join(home, '.env'), 'utf8').catch(error 
 Object.assign(env, parseEnv(modelEnvironment));
 const inspector = new ConfigurationInspector({root:join(home,'.configuration-inspections'),env,onLog:text=>process.stderr.write(text)});
 // Failed inspection recovery must not prevent durable conversation runtimes from starting.
-await inspector.initialize().catch(error => process.stderr.write(`${String(error)}\n`));
+await inspector.initialize().then(() => inspector.prewarm()).catch(error => process.stderr.write(`${String(error)}\n`));
 const machineBoot = await readMachineBootToken();
 await installBuiltinSkills(join(configuration.ownerRoot, 'skills'));
 for (const agent of config.agents) {
@@ -268,7 +268,7 @@ const relay = new WebRelayConnection({
   requiredCapabilities:['relay_request_ids','work_sync_http','agent_lifecycle_v1'],
   credentials: () => ({ accessToken: config.im_service.token, registration: {
     node_id: config.node.node_id, node_name: config.node.node_name ?? config.node.node_id, version: release.version, release,
-    agents: agents.map(agent => agent.agentId), user_id: config.node.user_id,
+    agents: agents.map(agent => agent.agentId), user_id: config.node.user_id, model_revision: configuration.modelRevision,
     agent_configurations: Object.fromEntries(config.agents.map(agent => [agent.agent_id, configuration.current(agent.agent_id)])),
     agent_workspaces: Object.fromEntries(agents.map(agent => [agent.agentId, agent.workspace])),
     agent_work_modes: Object.fromEntries(agents.map(agent => [agent.agentId, agent.mode])),
@@ -711,7 +711,8 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
         return {ready:false, error_code:'role_unavailable', message:'Initial role requires an exclusive document workspace'};
       }
       return await runtime.request('configuration.prepare', {operationId: intent.operation_id, fingerprint: intent.candidate_fingerprint,
-        config: configuration.runtime(candidate), ...(initialRole === undefined ? {} : {initialRole})}) as import('@nano/personal-assistant').ConfigurationPreparation;
+        config: configuration.runtime(candidate), ...(configuration.isFreshDefaultWorkspace(candidate.agent_id) ? {freshDefaultWorkspace:true} : {}),
+        ...(initialRole === undefined ? {} : {initialRole})}) as import('@nano/personal-assistant').ConfigurationPreparation;
     } catch (error) {
       heartbeat.release(candidate.agent_id, intent.operation_id);
       proactiveCoordinator.release(candidate.agent_id, intent.operation_id);

@@ -536,6 +536,7 @@ export class Gateway {
     if (type === "node.register") {
       const result = this.register(c, p);
       if (p.capabilities?.model_setup === true) {
+        if (typeof p.model_revision === 'string' && p.model_revision) catalogReads(this.ctx).observeModelRevision(c, p.model_revision);
         setImmediate(() => {
           try {
             if (!this.ctx.db.isOpen) return;

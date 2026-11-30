@@ -67,6 +67,7 @@ it.each([false, true])('uses the advertised workspace base for creation and conf
     expect(template).toBe(join(base, '{agent_id}'));
     const created = await config.resolve(canonicalAgentConfiguration({ agent_id: 'new', features: {intelligent_ui:false,task_graph:false,dreaming:false} }), true);
     expect(created.workspace_root).toBe(template.replace('{agent_id}', 'new'));
+    expect(config.isFreshDefaultWorkspace('new')).toBe(true);
     // Runtime preparation mounts the workspace before the candidate is persisted.
     expect((await stat(created.workspace_root!)).isDirectory()).toBe(true);
     expect(config.current('new')).toBeUndefined();
@@ -75,6 +76,9 @@ it.each([false, true])('uses the advertised workspace base for creation and conf
     expect((await NodeConfiguration.read(path)).current('new')?.workspace_root).toBe(created.workspace_root);
     const explicit = await config.resolve(canonicalAgentConfiguration({ agent_id: 'explicit', features: {intelligent_ui:false,task_graph:false,dreaming:false}, workspace_root: join(home, 'explicit') }), true);
     expect(explicit.workspace_root).toBe(join(home, 'explicit'));
+    expect(config.isFreshDefaultWorkspace('explicit')).toBe(false);
+    config.releaseWorkspace('new');
+    expect(config.isFreshDefaultWorkspace('new')).toBe(false);
     expect((await stat(explicit.workspace_root!)).isDirectory()).toBe(true);
     expect(config.current('explicit')).toBeUndefined();
   } finally { await rm(home, { recursive: true, force: true }); }

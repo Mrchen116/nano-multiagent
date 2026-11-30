@@ -87,6 +87,20 @@ it('exchanges the released RPC frames and submits a reconstructed historical Glo
       agents:['global'],release:{kind:'source'},capabilities:{agent_lifecycle_v1:true,model_setup:true},
     });
 
+    if (!oldImRoot && !oldNodeRoot) {
+      // A matching first setup read must keep the catalog the node just prewarmed.
+      const url = base + '/im/v1/nodes/' + nodeId;
+      const headers = {authorization:'Bearer ' + owner.access_token,'content-type':'application/json'};
+      expect((await fetch(url + '/capabilities', {headers})).status).toBe(200);
+      const inspections = () => outbound.mock.calls.filter(([,frame]) => frame.type === 'node.capabilities.resolve').length;
+      const before = inspections();
+      const status = await fetch(url + '/setup', {method:'POST', headers, body:JSON.stringify({action:'status'})});
+      expect(status.status).toBe(200);
+      expect(inbound.mock.calls.find(([,type]) => type === 'node.register')?.[2].model_revision).toBe((await status.json()).revision);
+      expect((await fetch(url + '/capabilities', {headers})).status).toBe(200);
+      expect(inspections()).toBe(before);
+    }
+
     // Exercise the untyped wire shape, including workspace-only lookups used before agent_id.
     const request = ctx.gateway.request as (id:string,type:string,payload:object,signal?:AbortSignal) => Promise<unknown>;
     for (const [type,reply,input,expected] of releaseSamples(workspace)) {

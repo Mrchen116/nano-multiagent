@@ -135,7 +135,14 @@ export class ConfigurationScopes extends Service {
     await ctx.plugin(Cron, { agentId }).await();
     this.host.nanoComputer.register(ctx);
     await this.features(scope);
-    await this.extensions.attach(ctx, config);
+    const freshCatalog = config.freshDefaultWorkspace === true && !!process.env.NANO_CONFIGURATION_INSPECTION_ID;
+    if (freshCatalog) {
+      // Catalogs enable the preview's native schedule owner asynchronously. Let its
+      // tools register before the workspace contributions, as in a full mount.
+      const scheduled = ctx.isolate('schedule', Cron.scheduleRealm(agentId));
+      await new Promise<void>(ready => scheduled.inject(['schedule'], () => ready()));
+    }
+    await this.extensions.attach(ctx, config, freshCatalog);
     if (config.personal) await ctx.plugin(PersonalTools, config).await();
     ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
       const assembly = await next(); const agent = context.agent ?? context.scope as Agent | undefined;

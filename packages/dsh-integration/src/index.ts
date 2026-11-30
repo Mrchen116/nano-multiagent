@@ -70,6 +70,8 @@ import { SessionDeletion } from './agent-deletion.js';
 import { ownedLinks, purgeDerived } from './agent-deletion-derived.js';
 
 export interface AgentConfiguration {
+  /** Transient witness on a disposable inspection's synthetic preset only. */
+  freshDefaultWorkspace?: true;
   workerRuntime?: import('@nano/product-contracts').WorkerRuntime;
   personal?: {bindingId:string;ownerId:string;conversationId:string;epoch:number};
   agentId: string;
@@ -152,12 +154,14 @@ export default class NanoRuntime {
   constructor(private readonly ctx: Context, config?: {agentDeletion?: boolean}) {
     const inspection = process.env.NANO_CONFIGURATION_INSPECTION_ID;
     const inspectionAbort = new AbortController();
+    const setInspectionDeadline = (deadline: number) => {
+      if (Number.isFinite(deadline)) setTimeout(() => exitInspection(1), Math.max(0,deadline-Date.now())+500).unref();
+    };
     if (inspection) {
       // If the main thread can still run, exit the group before its leader goes away.
       process.stdin.once('end', () => exitInspection(0));
       this.peer.onNotification(method => {if (method === 'configuration.cancel') inspectionAbort.abort();});
-      const deadline = Number(process.env.NANO_CONFIGURATION_INSPECTION_DEADLINE);
-      if (Number.isFinite(deadline)) setTimeout(() => exitInspection(1), Math.max(0,deadline-Date.now())+500).unref();
+      setInspectionDeadline(Number(process.env.NANO_CONFIGURATION_INSPECTION_DEADLINE));
     }
     let inspectionPackageManager: ProfilePnpmInvocation | undefined;
     const cleanup = new AsyncLocalStorage<string[]>();
@@ -542,7 +546,13 @@ export default class NanoRuntime {
     });
     handle('initialize', async value => {
       if (this.accepting) throw new RpcError(-32002, 'Runtime is already initialized');
-      const config = value as { recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; providers?: Parameters<NativeModelSetup['apply']>[0] };
+      const config = value as { inspectionCheckout?: {cwd:string;deadlineAt:number;requestId?:string}; recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; providers?: Parameters<NativeModelSetup['apply']>[0] };
+      if (inspection && config.inspectionCheckout) {
+        const {cwd,deadlineAt,requestId} = config.inspectionCheckout;
+        process.chdir(cwd);
+        if (requestId) process.env.NANO_CONFIGURATION_INSPECTION_REQUEST = requestId;
+        setInspectionDeadline(deadlineAt);
+      }
       if (config.ownerTimezone) this.ownerTimezone = config.ownerTimezone;
       await deletion?.restore();
       for (const binding of config.bindings) this.bindings.set(binding.sessionId, binding);
@@ -612,10 +622,10 @@ export default class NanoRuntime {
       const agent = await this.agent((value as { sessionId: string }).sessionId);
       return { tools: ctx.tools.schemas(agent).map(tool => tool.name).sort(), skills: await ctx.skills.list({ scope: agent, cwd: agent.session.header.cwd }), prompt: await assembleAgentPrompt(ctx, agent) };
     });
-    const preview = async (requested: AgentConfiguration, cwd: string, catalogOnly = false): Promise<unknown> => {
+    const preview = async (requested: AgentConfiguration, cwd: string, catalogOnly = false, freshDefaultWorkspace?: true): Promise<unknown> => {
       assertPersonalConfiguration(requested);
       if (!inspection) return this.peer.request('configuration.inspect', {
-        method:catalogOnly ? 'catalog' : 'preview', config:requested, cwd,
+        method:catalogOnly ? 'catalog' : 'preview', config:requested, cwd, freshDefaultWorkspace,
         providers:modelSetup.inspectionProviders, packageManager:inspectionPackageManager,
       });
       const previewId = `preview-${randomUUID()}`;
@@ -624,7 +634,9 @@ export default class NanoRuntime {
         component:'dsh.configuration-inspection',event,refresh_id:inspection,request_id:process.env.NANO_CONFIGURATION_INSPECTION_REQUEST,
         preview_id:previewId,agent_id:requested.agentId,elapsed_ms:Date.now()-started,...fields,
       })}\n`);
-      const config = { ...requested, agentId: previewId, ...(catalogOnly ? { features: { task_graph: true, proactive_planning: true, memory_curation: true, skill_creation: true, cron_scheduling: true, heartbeat: true } } : {}) };
+      // Use the same stock-workspace snapshot that admitted the worker. Custom code gets
+      // the original CLI bootstrap, including native profileContext.cwd and layered .env.
+      const config = { ...requested, ...(freshDefaultWorkspace && catalogOnly ? {extensions:undefined} : {}), freshDefaultWorkspace: catalogOnly ? freshDefaultWorkspace : undefined, agentId: previewId, ...(catalogOnly ? { features: { task_graph: true, proactive_planning: true, memory_curation: true, skill_creation: true, cron_scheduling: true, heartbeat: true } } : {}) };
       const preset = `nano:${previewId}:preview`;
       let unregister: (() => Promise<void>) | undefined;
       let handle: AgentHandle | undefined;
@@ -661,10 +673,10 @@ export default class NanoRuntime {
       }
     };
     handle('configuration.catalog', async value => {
-      const { agentId, cwd, config: candidate } = value as { agentId?: string; cwd: string; config?: AgentConfiguration };
+      const { agentId, cwd, config: candidate, freshDefaultWorkspace } = value as { agentId?: string; cwd: string; config?: AgentConfiguration; freshDefaultWorkspace?: true };
       const config = candidate ?? [...this.configurations.values()].find(config => config.agentId === agentId);
       if (!config) throw new RpcError(-32004, 'Unknown product Agent');
-      return preview(config, cwd, true);
+      return preview(config, cwd, true, freshDefaultWorkspace);
     });
     handle('plugins.manage', async value => {
       const command = value as import('./workspace-tools.js').PluginCommand & {agentId: string};
@@ -770,10 +782,10 @@ export default class NanoRuntime {
       }
       return {checked_at: new Date(this.clockNow()).toISOString(), active_schedules: schedules.filter(task => task.status === 'active').length, busy};
     };
-    const prepare = async (input: {operationId: string; fingerprint: string; config: AgentConfiguration; initialRole?: string}, protectChat = false) => {
+    const prepare = async (input: {operationId: string; fingerprint: string; config: AgentConfiguration; initialRole?: string; freshDefaultWorkspace?: true}, protectChat = false) => {
       if (!input.operationId || !input.fingerprint) throw new RpcError(-32602, 'Configuration operation identity is required');
       const previous = [...this.configurations.values()].find(config => config.agentId === input.config.agentId);
-      const catalog = await preview(input.config, input.config.workspace ?? previous?.workspace ?? process.cwd(), true) as {tools: {name: string}[]; skills: {name: string}[]};
+      const catalog = await preview(input.config, input.config.workspace ?? previous?.workspace ?? process.cwd(), true, previous ? undefined : input.freshDefaultWorkspace) as {tools: {name: string}[]; skills: {name: string}[]};
       const prepared = await this.capabilities.prepare(input, previous, {tools: catalog.tools.map(tool => tool.name), skills: catalog.skills.map(skill => skill.name)},
         async () => previous ? {...await usage(input.config.agentId), toolSelectionBusy: this.capabilities.busy(input.config.agentId, true)} : {active_schedules: 0, busy: []});
       if (prepared.ready && input.initialRole !== undefined) {
