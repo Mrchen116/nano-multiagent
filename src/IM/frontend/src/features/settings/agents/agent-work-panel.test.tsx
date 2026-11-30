@@ -324,7 +324,7 @@ describe("Agent work view", () => {
     }}]};
     view = {...view, catalog: "separate", timeline: "combined", turns: [turn]};
     mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
-      url.includes("/sessions/known/turns?") ? {turns: [turn]} : url.includes("/sessions/empty/turns?") ? {turns: []}
+      url.includes("/sessions/known/turns?") ? {turns: [turn]} : url.includes("/sessions/empty/turns?") ? {turns: view.execution_links_revision ? [turn] : []}
       : url === "/im/v1/conversations" ? {items: []} : view
     )));
     renderWork();
@@ -333,6 +333,10 @@ describe("Agent work view", () => {
     expect(await within(known).findByRole("button", {name: "查看关联执行"})).toBeVisible();
     expect(within(empty).queryByRole("button", {name: "查看关联执行"})).toBeNull();
     expect(within(known).getByTestId("process-background-return-toggle")).toHaveAttribute("aria-expanded", "false");
+    view = {...view, execution_links_revision: 3, revision: 3};
+    act(() => mocks.subscribe.mock.calls[0][0].onEvent({eventType: "agent.work.updated", payload: {agent_id: "global"}}));
+    expect(await within(empty).findByRole("button", {name: "查看关联执行"})).toBeVisible();
+    expect(within(empty).getByTestId("process-background-return-toggle")).toHaveAttribute("aria-expanded", "false");
   });
 
   it("opens each consecutive return and agent message from its own message card", async () => {
