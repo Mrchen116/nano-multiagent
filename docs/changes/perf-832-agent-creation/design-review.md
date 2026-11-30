@@ -43,3 +43,20 @@
 - **R1-W2 closed。** Author 补入 `specs/im/agents-nodes.md`，定义可选非空 `model_revision` 在同一已注册连接的复用语义、变更与连接替换失效，以及旧节点缺字段时的首次观察行为。IM 拥有 `gateway.ts` 的注册预热与 `CatalogReads` 的目录有效性判断，在已有 IM 节点能力契约所在 area 维护该规则符合职责分工。
 
 其余范围沿用 Round 1 的证据。两类 Mac 耗时和实际聊天仍由 M1 验证。
+
+## Round 3
+
+| 项目 | 记录 |
+|---|---|
+| Reviewer / target | 同一独立 design reviewer，`codex/perf-832-agent-creation@32a88a24d` |
+| Review mode | delta，移除一次性子进程的提前启动，复核对启动目录、检查生命周期和性能验收的影响 |
+| Retained from | Round 2，默认工作区的真实能力、IM 注册修订协议和 M1 验收目标均沿用已批准版本 |
+| Started / completed | 2026-11-30T13:29:30+09:00 / 2026-11-30T13:29:41+09:00 |
+| Duration | 11 秒 |
+| Verdict | Approved · 0 CRITICAL / 0 WARNING |
+
+### 变更与证据
+
+实际请求到达后，`ConfigurationInspector.run` 为它创建独立 home，并以 `input.cwd` 启动官方 CLI、沿用既有 profile 和 provider 初始化。DSH 在进程启动时读取调用目录的环境，沿用这条路径能保留目录和凭据服务的启动语义。与开发基线核对，`client.ts` 无差异，inspector 的改动仅为将可信新工作区标记加入合并键并限定传给标准 profile 的 catalog 请求。R1-W1 所涉及的空闲进程不再占预算，更新器沿用现有活动判断。
+
+默认工作区的目录挂载和同连接登记修订仍是两项提速来源。注册 delta 与 Round 2 相同，R1-W2 保持关闭。作者提供的 Mac 对照足以支持收窄设计；最终 M1 仍按普通 Agent、首次 PA 各自的点击到可输入中位数及真实回复验收。本轮未独立复测耗时。

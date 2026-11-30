@@ -14,8 +14,8 @@ it.each(['ordinary', 'personal'])('builds the same native %s catalog in a fresh 
   try {
     const workspace = await mkdtemp(join(home, 'workspace-'));
     const input = {method: 'catalog' as const, cwd: workspace, config: {
-      agentId: 'candidate', revision: '1', provider: 'deepseek-official', model: 'deepseek-flash', workspace,
-      ...(role === 'personal' ? {mode: 'global' as const, personal: {bindingId: 'b', ownerId: 'o', conversationId: 'c', epoch: 1}} : {}),
+      agentId: 'candidate', mode:'global' as const, revision: '1', provider: 'deepseek-official', model: 'deepseek-flash', workspace,
+      ...(role === 'personal' ? {personal: {bindingId: 'b', ownerId: 'o', conversationId: 'c', epoch: 1}} : {}),
       toolAllowlist: ['plugin_manager', 'workflow'], skillRoots: [{path: skillRoot, source: 'builtin'}],
     }};
     const fresh = await inspector.inspect({...input, freshDefaultWorkspace: true}) as {
