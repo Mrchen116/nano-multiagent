@@ -1022,6 +1022,7 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 #### Scenario: 关闭与手动整理
 - **WHEN** 用户关闭 Dreaming 或明确请求手动整理
 - **THEN** 关闭阻止自动运行，保留已有记忆读取和当前对话响应，长期记忆暂停自动更新；手动整理仍由唯一 Dreaming 写者执行，不受自动最小增量门槛限制，可不等夜间自动周期随时触发，仍遵守主体停用、权限、输入容量与并发限制
+- **AND** 单会话 Agent 可将消息头里的 8 位 IM 消息引用直接传给 `memory_maintenance(run).request_ref`，运行时按当前会话中的实际人类输入核验。
 
 ### Requirement: 旧记忆可备份导入，临时旧模式仅经文件选择
 
@@ -1139,6 +1140,7 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 #### Scenario: IM 只读补查
 - **WHEN** 整理者围绕本轮相关人物、事项或来源补读获准 IM 上下文
 - **THEN** 复用 conversations 的只读 info/read/search，按当前主体资格和本批允许历史范围返回实际消息及来源；未具备该读取能力时如实说明。
+- **AND** `conversations(read).message_id` 接受整理材料中出现的 8 位消息引用，按所属 Agent 的映射定位同一条原消息。
 - **AND** 不消费 Inbox 或改变未读状态，不发送或变更群聊，不推进 Global/child 处理进度；重复消息去重，未来或无法证明历史版本的内容不当作本批证据。
 
 ### Requirement: Agent Context SHALL 保留完整信息并区分稳定指导与本轮输入

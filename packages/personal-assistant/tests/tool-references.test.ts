@@ -81,7 +81,15 @@ it('keeps compact Feishu targets and frozen Inbox pages valid after restart, wit
     expect(first.next_cursor).toMatch(/^p_[a-f0-9]{6}$/);
     expect(inbox.commitRead('main', 'first', [{ type: 'text', text: 'truncated' }], false)).toBe(false);
     expect(inbox.commitRead('main', 'first', [{ type: 'text', text: JSON.stringify(first) }], false, 1)).toBe(true);
+    const original = 'deadbeef000000000000000000000002';
+    store.toolReferences.messageRef('alice', 'deadbeef000000000000000000000001');
+    const ref = store.toolReferences.messageRef('alice', original);
+    expect(ref).not.toBe('deadbeef');
     await close(); open();
+    const lookup = { ...base, method: 'memory.resolve_request', args: { ref } };
+    expect(await product.call(lookup)).toBe(original);
+    expect(await product.call({ ...lookup, agentId: 'bob', sessionId: 'other', rootSessionId: 'other' })).toBe(ref);
+    await expect(product.call({ ...lookup, sessionId: 'child' })).rejects.toThrow('bound root');
     expect((await call(product, 'inbox', { action: 'check' })).sources[0].target).toBe(target);
     expect(await call(product, 'inbox', { action: 'read', target, limit: 1 }, 'first')).toEqual(first);
     const page = await call(product, 'inbox', { action: 'read', target, cursor: first.next_cursor, limit: 1 }, 'photo');
