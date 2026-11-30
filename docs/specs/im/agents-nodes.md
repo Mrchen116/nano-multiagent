@@ -1,6 +1,6 @@
 # IM - Agents and Nodes Specification
 
-> 对齐: bugfix-820
+> 对齐: perf-832
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -441,6 +441,12 @@ Gateway 和其全部 Agent 由同一个有效账号管理；绑定与整体换�
 - **THEN** 不能绑定、换绑或替换该设备的登记身份。
 - **WHEN** 确认前取消，或提交期间连接中断
 - **THEN** 取消不改变归属；中断能核实并恢复同一提交结果，不出现部分 Agent 转移或旧账号继续控制的状态。
+
+### Requirement: 注册修订与目录预热使用同一连接
+
+#### Scenario: 首次设置读取刚预热的目录
+- **WHEN** 已绑定节点在 `node.register` 携带可选非空 `model_revision`，IM 成功注册并预热目录，同一连接的首次设置状态报告相同修订
+- **THEN** IM 可以复用仍有效的目录或共享进行中的预热；后续不同修订、无版本的能力变更通知或连接替换仍使旧目录失效。旧节点省略字段时仍可注册，并沿用首次观察模型修订时的失效行为。
 
 ### Requirement: 节点 runtime 能力按需向在线网关解析,不入库快照
 
