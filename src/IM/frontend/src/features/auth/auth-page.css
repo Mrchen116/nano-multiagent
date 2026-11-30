@@ -225,3 +225,41 @@
     line-height: 1.5;
   }
 }
+
+/* The native window can be resized to 380 × 560. Give that space to the login controls. */
+@media (max-width: 767px), (max-height: 719px) {
+  html[data-crewden-desktop="true"] .crew-account--login {
+    display: flex;
+    flex-direction: column;
+
+    & .product-header { min-height: 48px; }
+    & .crew-account-main {
+      flex: 1;
+      display: grid;
+      align-items: center;
+      width: min(480px, calc(100% - 24px));
+      margin: 0 auto;
+      padding: 4px 0 12px;
+    }
+    & .crew-account-shell { display: block; max-height: none; }
+    & .crew-account-story { display: none; }
+    & .crew-account-form-region { padding: 12px 16px; overflow: visible; }
+    & .crew-account-heading { margin-bottom: 12px; }
+    & .crew-account-heading h1 { margin: 0; font-size: 24px; }
+    & .crew-account-heading p { display: none; }
+    & .desktop-server-bar, & .desktop-server-callout { margin-bottom: 10px; padding: 7px 10px; }
+    & .desktop-server-editor-head {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 6px;
+    }
+    & .desktop-server-editor-head strong { margin: 0; line-height: 1.25; }
+    & .desktop-private-http-hint { padding: 4px 8px; line-height: 1.35; }
+    & .im-auth-form { gap: 8px; }
+    & .im-auth-field { gap: 4px; }
+    & .im-auth-field input { min-height: 38px; padding: 7px 12px; }
+    & .im-auth-password-toggle { width: 36px; height: 36px; }
+    & .im-auth-submit { min-height: 40px; margin-top: 0; }
+    & .im-auth-footer { margin-top: 8px; line-height: 1.45; }
+  }
+}

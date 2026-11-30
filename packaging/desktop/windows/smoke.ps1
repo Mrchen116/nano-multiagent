@@ -88,6 +88,9 @@ try {
     $nodeVer = (& $bundledNode -v).Trim()
     if ($nodeVer -ne 'v24.22.1') { throw "Expected bundled Node v24.22.1, got $nodeVer" }
 
+    & $bundledNode 'src/IM/frontend/tests/desktop-login-viewport.mjs' $stateFile
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged Desktop login viewport regression' }
+
     & $bundledNode "$versionRoot\apps\node\lib\cli.js" --help | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Bundled Node CLI failed --help' }
 
