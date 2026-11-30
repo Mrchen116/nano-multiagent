@@ -2,7 +2,7 @@
 
 ## Relations
 
-- Related: [bugfix-809 桌面通知隐私与系统投递](../archive/bugfix-809-desktop-notification-privacy/fix.md)、[refactor-800 五端契约与通知收敛](../archive/refactor-800-multi-platform-parity/motivation.md)。
+- Related: [bugfix-809 桌面通知隐私与系统投递](../bugfix-809-desktop-notification-privacy/fix.md)、[refactor-800 五端契约与通知收敛](../refactor-800-multi-platform-parity/motivation.md)。
 
 ## 原始报告
 
@@ -36,8 +36,9 @@
 - 在两个平台的共享前端中，用真实 Desktop 宿主注入的启动上下文区分运行端。新消息浮层在 canonical hint 和无 hint 消息兼容分支中均停止；未读和列表预览先正常处理，工具审批提示、宿主原生通知实现和 Web 逻辑不变。无迁移。
 - [Desktop 契约增量](specs/im/desktop-client.md)。
 - Platform-Parity-Exempt: macOS / Windows Desktop 共用同一 WebView bundle、均使用宿主原生通知；仅在真实 Desktop 上下文抑制消息浮层，非 Desktop 的 Web 与原生 iOS 提醒均不改，也无需变更宿主／Node。
+- 版本边界：变更位于 Desktop `app` 归档中的 WebView 静态资源，不改原生宿主协议；只有当前客户端切换到包含该修复的桌面发行资源后才生效。单独更新网页或 IM 服务端不能替换已安装客户端正在加载的资源。
 
 ## 验证
 
-- `message-toast-source.test.tsx` 注入合成用户流事件，走真实 React hook 与浮层组件。修前两项 Desktop 的 DOM 断言均因显示新消息而失败，Web 对照通过；修后核对普通消息、提及、Agent 回复、无 hint 消息均在 Desktop 无浮层而仍更新列表，Web 浮层保持显示，聊天审批提示仍可点击。
+- `message-toast-source.test.tsx` 注入合成用户流事件，走真实 React hook 与浮层组件。修前两项 Desktop 的 DOM 断言均因显示新消息而失败，Web 对照通过；修后核对普通消息、提及、Agent 回复、无 hint 消息均在 Desktop 无浮层而仍更新列表，Web 浮层保持显示，有／无 hint 的聊天审批提示均保留。通知、浮层与相关 conformance 套件共 61 项通过。最终代码通过 TypeScript 类型检查、Vite 构建以及 npm 的 critical audit 门槛（未改依赖）。
 - 系统送达和角标路径以同版本代码核对为依据，当前变更未修改宿主。不在运行中的用户 App 发送消息；本轮未观察 macOS / Windows 系统通知中心的真实呈现，特别是 Windows 未做真机验证。
