@@ -108,6 +108,8 @@ jobs:
         with:
           name: unnotarized-desktop-darwin-arm64-${{ inputs.commit }}
           path: candidate
+      - name: Install Mac disk image builder
+        run: python3 -m pip install -r packaging/desktop/macos/requirements.txt
       - name: Sign native code and notarize and staple the app and disk image
         env:
           MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
