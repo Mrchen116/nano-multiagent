@@ -16,10 +16,10 @@ if __name__ == "__main__":
             "format": "UDZO",
             "files": [(app, "Crewden.app")],
             "symlinks": {"Applications": "/Applications"},
-            "window_rect": ((160, 160), (500, 270)),
+            "window_rect": ((160, 160), (500, 216)),
             "icon_size": 80,
             "text_size": 14,
-            "icon_locations": {"Crewden.app": (116, 84), "Applications": (384, 84)},
+            "icon_locations": {"Crewden.app": (116, 66), "Applications": (384, 66)},
             "background": str(Path(__file__).with_name("install-background.tiff")),
         },
     )
