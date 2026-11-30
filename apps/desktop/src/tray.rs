@@ -44,24 +44,32 @@ fn minimum_content_size(
 
 #[derive(Default)]
 struct MainWindowMinimum {
-    // Updating native constraints can itself emit a resize event.
-    last_display: Mutex<Option<(PhysicalSize<u32>, f64)>>,
+    last_applied: Mutex<Option<PhysicalSize<u32>>>,
 }
 
 impl MainWindowMinimum {
     fn update(&self, window: &WebviewWindow) -> tauri::Result<()> {
+        // Tao reapplies the current window size on Windows when setting a minimum.
+        // Defer across display changes until the user restores the normal window.
+        if window.is_maximized()? || window.is_minimized()? || window.is_fullscreen()? {
+            return Ok(());
+        }
         let Some(monitor) = window.current_monitor()? else {
             return Ok(());
         };
-        let area = monitor.work_area().size;
-        let scale = monitor.scale_factor();
-        let mut display = self.last_display.lock().unwrap();
-        if *display == Some((area, scale)) {
+        let minimum = minimum_content_size(
+            monitor.work_area().size,
+            monitor.scale_factor(),
+            window.outer_size()?,
+            window.inner_size()?,
+        );
+        let mut applied = self.last_applied.lock().unwrap();
+        if *applied == Some(minimum) {
             return Ok(());
         }
-        let minimum = minimum_content_size(area, scale, window.outer_size()?, window.inner_size()?);
-        *display = Some((area, scale));
-        drop(display);
+        // A native resize can re-enter this handler.
+        *applied = Some(minimum);
+        drop(applied);
         window.set_min_size(Some(minimum))
     }
 }

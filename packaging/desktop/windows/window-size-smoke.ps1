@@ -8,6 +8,8 @@ using System.Runtime.InteropServices;
 public static class CrewdenWindowBounds {
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, [Out] int[] rect);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, [Out] int[] rect);
     [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeoutW(
         IntPtr window, uint message, IntPtr wParam, [In, Out] int[] minMaxInfo,
         uint flags, uint timeout, out IntPtr result);
@@ -28,10 +30,16 @@ try {
             if ([CrewdenWindowBounds]::SendMessageTimeoutW($window, 0x24, [IntPtr]::Zero, $bounds, 2, 3000, [ref]$result) -ne [IntPtr]::Zero) {
                 $scale = [CrewdenWindowBounds]::GetDpiForWindow($window) / 96.0
                 $work = [System.Windows.Forms.Screen]::FromHandle($window).WorkingArea
-                $wantWidth = [Math]::Min($work.Width, [Math]::Round(900 * $scale))
-                $wantHeight = [Math]::Min($work.Height, [Math]::Round(600 * $scale))
-                # The OS reports the outer tracking size, including the title bar and borders.
-                if ($bounds[6] -ge $wantWidth -and $bounds[7] -ge $wantHeight -and $bounds[6] -le $work.Width -and $bounds[7] -le $work.Height) {
+                $client = [int[]]::new(4)
+                $frame = [int[]]::new(4)
+                if (![CrewdenWindowBounds]::GetClientRect($window, $client) -or ![CrewdenWindowBounds]::GetWindowRect($window, $frame)) {
+                    throw 'Could not measure the installed Desktop window frame'
+                }
+                $chromeWidth = $frame[2] - $frame[0] - $client[2]
+                $chromeHeight = $frame[3] - $frame[1] - $client[3]
+                $wantWidth = [Math]::Min($work.Width, [Math]::Round(900 * $scale) + $chromeWidth)
+                $wantHeight = [Math]::Min($work.Height, [Math]::Round(600 * $scale) + $chromeHeight)
+                if ([Math]::Abs($bounds[6] - $wantWidth) -le 1 -and [Math]::Abs($bounds[7] - $wantHeight) -le 1) {
                     Write-Host "Native minimum $($bounds[6])x$($bounds[7]) fits $($work.Width)x$($work.Height) at scale $scale"
                     return
                 }
