@@ -230,7 +230,8 @@ it('returns structured collaboration_scope_restricted not_sent in PersonalAssist
       return { type: `${type}.result`, payload: { ok: true, result: {} } };
     },
   };
-  const pa = new PersonalAssistant({ nodeId: 'node', ownerId: 'owner', agents: [config], store, inbox, runtime, relay, onError: () => {} });
+  const pa = new PersonalAssistant({ nodeId: 'node', ownerId: 'owner', agents: [config], store, inbox, runtime, relay,
+    queryConversation: (_, args) => relay.request('conversation.query', args), onError: () => {} });
 
   try {
     // 1) Unresolved colleague, unresolved directory handle, external native conversation, and non-owner Feishu shadow all return structured not_sent and settle 'rejected'.

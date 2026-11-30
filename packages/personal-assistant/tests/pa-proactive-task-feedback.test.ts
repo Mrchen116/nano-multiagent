@@ -178,6 +178,7 @@ it('admits trusted owner private task notices without pa.review, flushes shared-
       inbox,
       runtime,
       relay,
+      queryConversation: (_, args) => relay.request('conversation.query', args),
       onError: error => { throw error; },
     });
     const directNotice = makeTaskNoticeInput({

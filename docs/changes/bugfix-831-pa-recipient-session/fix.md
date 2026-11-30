@@ -19,3 +19,13 @@
 ## 审查安排
 
 独立代码审查核对发送和回执查询均使用受信任的执行绑定。通过隔离 IM 与两个助手身份验证正常发送入口、实际收件会话和发送者。
+
+## 修复
+
+PA 按联系人查找目标时，发送和附件回执查询共用 Global Agent 已有的会话查询入口。Gateway 从当前绑定提供执行会话与节点身份，IM 继续执行主会话、成员身份和披露政策检查。
+
+## 验证
+
+隔离 IM 子进程与两个测试助手通过真实 WebSocket relay 通信。由测试驱动 PA 的 `send_message` 并提供固定的允许审核结果。修前以同一收件地址复现 `Recipient is unavailable`；修后收件助手收到交接原文，回执可解析为同一条消息。成员只有 PA 与收件助手，实际发送者为 PA。
+
+使用 Node 24.22.1 执行 `chat-production-chain`、`personal-assistant`、`global-agent`、`agent-privacy-scope` 和 `pa-proactive-task-feedback` 五个测试文件，95 项全部通过。测试覆盖工具调用到收件节点交付，模型选择工具与真实审核模型不在本次实验内。

@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { start, bind, cleanups } from './helpers.js';
 import { NodeStore } from '../../../../packages/personal-assistant/src/store.js';
 import { InboxStore } from '../../../../packages/personal-assistant/src/inbox.js';
+import { openDatabase } from '../../src/db.js';
+import { GlobalAgent } from '../../../../packages/personal-assistant/src/global-agent.js';
 import { SingleThread } from '../../../../packages/personal-assistant/src/single-thread.js';
 import type { RuntimeEvent, RuntimePort } from '@nano/product-contracts';
 
@@ -94,4 +96,45 @@ it('preserves real SingleThread facts through relay and persistent chat history'
     }
   }
   expect(errors).toEqual([]);
+}, 20000);
+
+it('delivers a PA-authored direct message addressed to another assistant', async () => {
+  const center = await start(), node = await bind(center);
+  const ownerChat = await center.http('POST', '/im/v1/conversations', {
+    title: 'PA', type: 'direct', participants: [{type: 'agent', id: 'global'}],
+  }, center.tokens.alice);
+  expect(ownerChat.status, ownerChat.body).toBe(201);
+  const db = openDatabase(center.dbPath);
+  cleanups.push(() => db.close());
+  const {node_epoch: epoch} = db.prepare('SELECT node_epoch FROM node_binding_state WHERE node_id=?').get(node.node)!;
+  db.prepare('INSERT INTO personal_agent_bindings VALUES(?,?,?,?,?,?,?,?,?,?,NULL,?)')
+    .run('binding', 'alice', 'alice', 'global', node.node, epoch, ownerChat.body.id, 'PA', 'create', 'active', new Date().toISOString());
+  db.prepare("INSERT INTO pa_policies(binding_id) VALUES('binding')").run();
+  const store = new NodeStore(':memory:', 'alice'), inbox = new InboxStore(':memory:');
+  cleanups.push(() => store.close(), () => inbox.close());
+  const binding = store.bind({agentId: 'global', ownerId: 'alice', sessionId: 'pa-main',
+    conversationId: 'global:global', cwd: center.dir, revision: '1'});
+  const product = new GlobalAgent({
+    nodeId: node.node, ownerId: 'alice', store, inbox,
+    agents: [{agentId: 'global', workspace: center.dir, revision: '1', mode: 'global', provider: 'fixture', model: 'fixture',
+      personal: {bindingId: 'binding', ownerId: 'alice', conversationId: ownerChat.body.id, epoch: Number(epoch)}}],
+    runtime: {onNotification: () => () => {}, request: async method =>
+      method === 'pa.review' ? {decision: 'allow', reason: 'Test handoff'} : {}},
+    relay: {request: (type, payload) => node.frames.send(type, payload)},
+    image: async () => '', onError: error => { throw error; },
+  });
+  cleanups.push(() => product.stop());
+  const text = 'Please investigate this project issue.';
+  const receipt = await product.call({method: 'send_message', agentId: 'global', ownerId: 'alice',
+    rootSessionId: binding.sessionId, sessionId: binding.sessionId, operationId: 'handoff', callId: 'handoff',
+    args: {target: 'agent:assistant', text}}) as {status: string; message_id: string; conversation_id: string};
+  expect(receipt).toMatchObject({status: 'sent'});
+  const {payload} = await node.frames.next(frame => frame.type === 'relay.message' && frame.payload.agent_id === 'assistant');
+  expect(store.toolReferences.resolveMessageId('global', receipt.message_id)).toBe(payload.message.id);
+  expect(store.toolReferences.resolveTarget('global', receipt.conversation_id)).toBe(payload.conversation_id);
+  const sender = db.prepare("SELECT id FROM users WHERE username='agent:global'").get()!;
+  expect(payload.message).toMatchObject({sender_user_id: sender.id, sender_type: 'agent', content: text});
+  const members = db.prepare(`SELECT username FROM conversation_participants JOIN users ON users.id=user_id
+    WHERE conversation_id=? ORDER BY username`).all(payload.conversation_id);
+  expect(members.map(row => row.username)).toEqual(['agent:assistant', 'agent:global']);
 }, 20000);
