@@ -42,6 +42,7 @@ export class CapabilityRequests {
       if (candidate) {
         const allocated = await mkdir(workspace,{recursive:true});
         const nodeDefaults = !input.agent_id && !input.agent_id_hint && !input.workspace_root;
+        if (nodeDefaults) this.options.inspector.prewarm();
         signal.throwIfAborted();
         catalog = await this.options.inspector.inspect({method:'catalog',config:candidate,cwd:workspace,providers:providerProfiles(config.llm).providers,
           packageManager:this.options.packageManager,requestId:context.requestId,deadlineAt,

@@ -1,7 +1,6 @@
 /** Workspace ownership around native DSH package installation and scoped plugin trees. */
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { readFile, realpath, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import ContextRolloverEngine from 'dsh-agent-context';
 import { agentContextBundle, contextTools, initializeContextProfile } from './agent-context.js';
@@ -82,12 +81,7 @@ export class WorkspaceExtensions {
       return;
     }
     const workspace = await realpath(config.workspace);
-    // A writer can populate the directory after Node's exclusive mkdir. Only inspect
-    // the shipped defaults while this catalog still has an empty, uncustomized scope.
-    const emptyDefaultWorkspace = freshCatalog
-      && !Object.values(config.extensions ?? {}).some(path => path && existsSync(path))
-      && await readdir(workspace).then(entries => entries.length === 0, () => false);
-    const owner = emptyDefaultWorkspace ? undefined : await this.owner(workspace);
+    const owner = freshCatalog ? undefined : await this.owner(workspace);
     ctx.tools.register({ name: 'plugin_manager',
       description: 'Create, install and manage standard DSH plugins in this configured workspace. For plugin development/configuration/debugging, load nano-plugin-development with the skill tool when available; respect disabled Skills. describe_api(topic: tool, prompt, service, events, compaction) returns current public API documentation paths and Nano support boundaries; read the relevant declarations before coding. list_bundles returns installed state and profileDir. install_bundle(target: local bundle directory or package spec), set_bundle(target: bundle name, enabled), remove_bundle(target: bundle name) manage persistent workspace bundles. Changes affect every Agent sharing this workspace; new independent tool names become available without editing static allowlists. Package replacement retains native restart-required semantics; toggling a bundle is not an online code-upgrade guarantee. Verify application and actual business behavior; failed or restart-required is not live success. Never edit installed package files, runtime.json or the host profile. Workspace plugins are trusted local code, not an OS sandbox. approvedBuilds only after explicit user approval for pending build scripts.',
       parameters: { type: 'object', properties: { action: { enum: ['list_bundles', 'describe_api', 'install_bundle', 'set_bundle', 'remove_bundle'] }, topic: { enum: pluginApiTopics }, target: { type: 'string' }, enabled: { type: 'boolean' }, approvedBuilds: { type: 'array', items: { type: 'string' } }, registry: { type: 'string' } }, required: ['action'], additionalProperties: false },

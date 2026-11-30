@@ -62,7 +62,7 @@ const modelEnvironment = await readFile(join(home, '.env'), 'utf8').catch(error 
 Object.assign(env, parseEnv(modelEnvironment));
 const inspector = new ConfigurationInspector({root:join(home,'.configuration-inspections'),env,onLog:text=>process.stderr.write(text)});
 // Failed inspection recovery must not prevent durable conversation runtimes from starting.
-await inspector.initialize().catch(error => process.stderr.write(`${String(error)}\n`));
+await inspector.initialize().then(() => inspector.prewarm()).catch(error => process.stderr.write(`${String(error)}\n`));
 const machineBoot = await readMachineBootToken();
 await installBuiltinSkills(join(configuration.ownerRoot, 'skills'));
 for (const agent of config.agents) {
