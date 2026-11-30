@@ -272,10 +272,16 @@ def desktop_asset_base(trusted_root: str | None, tag: str, versioned: bool) -> s
     if versioned:
         if trusted_root is None:
             raise ValueError("--versioned-release-base requires --base-url")
-        if not re.fullmatch(r"node-[a-f0-9]{40}|v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", tag):
+        if not re.fullmatch(
+            r"node-[a-f0-9]{40}|v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)",
+            tag,
+        ):
             raise ValueError(f"Invalid release version tag: {tag}")
         return f"{trusted_root}{tag}/"
-    return trusted_root or f"https://github.com/Mrchen116/nano-multiagent/releases/download/{tag}/"
+    return (
+        trusted_root
+        or f"https://github.com/Mrchen116/nano-multiagent/releases/download/{tag}/"
+    )
 
 
 def _version_sort_key(version: str) -> tuple[tuple[int, int | str], ...]:
@@ -569,8 +575,11 @@ def main() -> None:
         default=os.environ.get("IM_RELEASE_BASE_URL", ""),
         help="Trusted self-hosted release base URL prefix",
     )
-    parser.add_argument("--versioned-release-base", action="store_true",
-                        help="Place private release URLs below a version tag under the trusted base")
+    parser.add_argument(
+        "--versioned-release-base",
+        action="store_true",
+        help="Place private release URLs below a version tag under the trusted base",
+    )
     parser.add_argument(
         "--default-im-origin",
         default=os.environ.get("CREWDEN_DEFAULT_IM_ORIGIN", ""),
@@ -708,9 +717,7 @@ def main() -> None:
     manifest: dict[str, object] = {
         "version": version,
         **metadata,
-        **(
-            {"release_base_url": base} if custom_base_url is not None else {}
-        ),
+        **({"release_base_url": base} if custom_base_url is not None else {}),
         "package": descriptor_path.name,
         "platform": args.platform,
         "node_major": 24,
