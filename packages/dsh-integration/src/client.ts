@@ -237,6 +237,15 @@ export class RuntimeSupervisor {
     }
     await this.starting;
   }
+  /** Offer one fresh start after a dependency recovers, without resetting the crash budget. */
+  async resumeAfterDependency(needed: () => boolean): Promise<void> {
+    // start() joins an outstanding recovery. If it exhausts its final attempt,
+    // the dependency's ready event must still reach the now-idle supervisor.
+    const inFlight = this.recovery ?? this.starting;
+    if (inFlight) await inFlight.catch(() => {});
+    if (!this.stopping && !this.ready && needed()) await this.start();
+  }
+
   private async launch(): Promise<void> {
     if (this.stopping) throw new Error('Agent is disabled');
     const client = new RuntimeClient(this.options);
@@ -356,7 +365,7 @@ export class RuntimeSupervisor {
       if (this.stopping) return;
       try { await this.launch(); return; } catch (error) { this.options.onError(error); }
     }
-    if (!this.stopping) this.options.onError(new Error('DSH restart limit reached; node requires restart'));
+    if (!this.stopping) this.options.onError(new Error('DSH restart limit reached; automatic crash retries stopped'));
   }
   /** Stop one Agent through DSH without changing the shared host lifecycle. */
   async disableAgent(agentId: string, revision: number): Promise<{confirmed: boolean; processInstanceId?: string; errorDetail?: string}> {

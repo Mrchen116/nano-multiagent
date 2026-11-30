@@ -17,6 +17,7 @@ class Host implements PartitionRuntime {
     'knowledge.acknowledge': {acknowledged:true},
   };
   async start() {this.available=true;}
+  async resumeAfterDependency(needed: () => boolean) { if (!this.available && needed()) await this.start(); }
   async shutdown(){this.available=false;}
   async request(method:string,params:unknown){if(!this.available)throw new Error('offline');this.calls.push({method,params});return this.result[method] ?? {};}
   onNotification(listener:(method:string,value:unknown)=>void){this.listeners.add(listener);return()=>{this.listeners.delete(listener);};}
