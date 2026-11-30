@@ -19,7 +19,7 @@ if __name__ == "__main__":
             "window_rect": ((160, 160), (500, 270)),
             "icon_size": 80,
             "text_size": 14,
-            "icon_locations": {"Crewden.app": (116, 94), "Applications": (384, 94)},
+            "icon_locations": {"Crewden.app": (116, 84), "Applications": (384, 84)},
             "background": str(Path(__file__).with_name("install-background.tiff")),
         },
     )
