@@ -25,3 +25,9 @@ hdiutil 验证了映像校验和，受改 Python 文件的 Ruff 检查与格式�
 针对“安装”字样和英文用户的反馈，`9021d1fb9` 调整背景及图标纵向位置。本机重新打开 DMG，确认中英文各一行，Applications 链接、应用签名及映像校验通过。独立审查者复核 `09a96efde..9021d1fb9`、窗口截图和 delta，双语候选无阻塞项。此版采用固定双语背景，未按系统语言切换。产品方案待用户确认。
 
 本地候选名为 Crewden-Desktop-arm64-bilingual.dmg，SHA-256 为 `05b46bce56feb6ee7acf50b3b1f43369c1d07e0ba904a572b971e17fc2d38edc`，截图为 Finder-bilingual.jpg。该候选的验证卷已卸载。
+
+## 最终纯图示版本
+
+用户选定同一 DMG 共用无文字拖拽图示。`f2ec52c57` 更新背景、窗口高度、图标位置和 unit 文档。通过 Finder 打开最终映像，左侧为 Crewden，中央箭头朝向右侧 Applications。两个名称完整可见，窗口只包含这两个可操作项目。独立审查者复核 `c0d33aad5..f2ec52c57` 与 Finder 实拍，视觉和 delta 均通过。
+
+最终本地包在 Crewden-bugfix-837/graphical 下，SHA-256 为 `4b8e8e3bb851abd50d15af9f5f904d48596c512eb86b4f87605ac2835c165b5f`。hdiutil 校验通过，链接目标为 /Applications。隔离拷贝与原发行 app 递归比较一致，签名校验通过。验证卷与临时目录已回收。待用户查看最终实拍后归档。
