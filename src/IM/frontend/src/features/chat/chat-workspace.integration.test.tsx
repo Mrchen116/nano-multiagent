@@ -2790,8 +2790,7 @@ describe("ChatWorkspacePage — integration", () => {
       if (/\/im\/v1\/conversations\/c2\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
         return new Response(
           JSON.stringify({
-            items: [
-              {
+            items: [{type:"message",message:{
                 id: "m-c2-tail",
                 conversation_id: "c2",
                 sender_user_id: "user-uuid-planner",
@@ -2800,9 +2799,9 @@ describe("ChatWorkspacePage — integration", () => {
                 content: "Latest tail message",
                 attachments: [],
                 delivery_status: "completed",
-                created_at: "2026-05-01T00:10:00Z"
-              }
-            ],
+                created_at: "2026-05-01T00:10:00Z",
+                permission_requests: []
+            }}],
             next_before_message_id: "m-c2-tail",
             unread_threads: [
               {

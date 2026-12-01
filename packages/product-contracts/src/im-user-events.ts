@@ -21,7 +21,7 @@ const stateEvents: Readonly<Record<string,z.ZodType>> = {
   'conversation.preference_updated':preference,
   'conversation.read':z.union([
     readCounts.extend({last_read_message_id:id.nullable()}),
-    readCounts.extend({thread_root_message_id:id,thread_unread_count:z.literal(0),last_read_message_id:z.undefined()}),
+    readCounts.extend({thread_root_message_id:id,thread_unread_count:z.literal(0),last_read_message_id:z.undefined().optional()}),
   ]),
   'message.receipts_changed':conversation,
   'relay.delivery_receipt':conversation.extend({message_id:id,relay_task_id:id,delivery_status:id}),
