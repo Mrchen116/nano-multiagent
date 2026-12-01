@@ -65,3 +65,15 @@ export function agentConfigurationFingerprint(payload: Record<string, unknown>):
   if (canonical.worker_policy === null) delete hashObject.worker_policy;
   return createHash('sha256').update(sortedJsonAscii(hashObject)).digest('hex');
 }
+
+/** Fields shared by the IM Agent list and the individual configuration response. */
+export interface AgentProfileSummary {
+  agent_id: string;
+  owner_id: string;
+  display_name: string;
+  description: string;
+  profile_version: number;
+  default_model: string | null;
+  workspace_root: string | null;
+  workspace_is_default: boolean | null;
+}

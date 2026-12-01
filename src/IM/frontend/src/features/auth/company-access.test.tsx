@@ -1,8 +1,8 @@
+import { createTestQueryClient, withDataRouter } from "../../test/query-providers";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { createMemoryRouter } from "react-router-dom";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RequireAuth } from "./require-auth";
 import { MembershipPage } from "./membership-page";
 import { LoginPage } from "./login-page";
@@ -20,7 +20,7 @@ function mount(entry = "/chat") {
     { path: "/settings/company", element: <CompanyMembersPage /> },
     { path: "/settings/policies", element: <PoliciesPage /> }
   ], { initialEntries: [entry] });
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><RouterProvider router={router} /></QueryClientProvider>);
+  render(withDataRouter(createTestQueryClient(), router));
   return router;
 }
 const response = (value: unknown, status = 200, headers = {}) => new Response(JSON.stringify(value), { status, headers });

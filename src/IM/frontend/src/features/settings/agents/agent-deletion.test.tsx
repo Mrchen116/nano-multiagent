@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withQueryClient } from "../../../test/query-providers";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
@@ -22,8 +22,8 @@ it.each([false, true])("requires confirmation and sends a workspace witness only
     }
     return Response.json(view);
   }));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={client}><Surface /></QueryClientProvider>);
+  const client = createTestQueryClient();
+  render(withQueryClient(client, <Surface />));
   const user = userEvent.setup();
   const entry = await screen.findByRole("button", { name: "Permanently delete Agent" });
   await user.click(entry);

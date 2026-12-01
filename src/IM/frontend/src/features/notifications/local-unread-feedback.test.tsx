@@ -1,3 +1,4 @@
+import { testConversation } from "../../test/chat-records";
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -10,22 +11,12 @@ import {
 } from "./local-unread-feedback";
 
 function conversation(unreadCount: number): Conversation {
-  return {
-    id: "conv-1",
-    title: "Agent",
-    participants: [],
-    participant_ids: [],
-    type: "direct",
-    direct_kind: "agent",
-    owner_id: "user-a",
-    creator_id: "user-a",
-    is_pinned: false,
-    is_muted: false,
+  return testConversation("conv-1", "Agent", "user-a", {
     unread_count: unreadCount,
     last_message_preview: "done",
     last_message_at: "2026-07-13T08:00:00Z",
-    created_at: "2026-07-13T07:00:00Z"
-  };
+    created_at: "2026-07-13T07:00:00Z",
+  });
 }
 
 describe("local unread feedback", () => {

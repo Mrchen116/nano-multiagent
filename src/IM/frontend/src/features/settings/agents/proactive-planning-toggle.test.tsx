@@ -1,7 +1,7 @@
+import { createTestQueryClient, withDataRouter } from "../../../test/query-providers";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { createMemoryRouter } from "react-router-dom";
 import { featureDependencies } from "@nano/product-contracts/capabilities";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -174,20 +174,16 @@ vi.mock("./im-agent-config-api", async importOriginal => {
 });
 
 function renderAgentConfig({ personal }: { personal: boolean }) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const client = createTestQueryClient({ queries: { gcTime: 0 } });
   const router = createMemoryRouter(
     [{ path: "/settings/agents/:agentId", element: <AgentDetailPage personal={personal} /> }],
     { initialEntries: ["/settings/agents/pa-1?view=config"] },
   );
-  return render(
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  return render(withDataRouter(client, router));
 }
 
 function renderAgentCreate() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const client = createTestQueryClient({ queries: { gcTime: 0 } });
   const router = createMemoryRouter(
     [
       { path: "/settings/agents/new/:nodeId", element: <AgentCreatePage /> },
@@ -196,11 +192,7 @@ function renderAgentCreate() {
     ],
     { initialEntries: ["/settings/agents/new/node-1"] },
   );
-  return render(
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  return render(withDataRouter(client, router));
 }
 
 describe("Global-mode proactive_planning toggle and task_graph dependency", () => {

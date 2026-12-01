@@ -1,7 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
+import { testAuthUser } from "../../test/auth-user";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   computeConversationRowUnread,
@@ -96,18 +97,7 @@ describe("Web multi-platform parity conformance", () => {
     vi.stubGlobal("Notification", { permission: "granted" });
     useAuthStore.getState().setSession({
       access_token: "token",
-      user: {
-        id: "self-user",
-        username: "self",
-        display_name: "Self",
-        owner_id: "self-user",
-        locale: "en",
-        default_entry_node_id: null,
-        membership_status: "active",
-        is_company_admin: true,
-        owned_node_ids: [],
-        created_at: ""
-      }
+      user: testAuthUser("self-user", "self", "Self")
     });
   });
 
@@ -176,15 +166,15 @@ describe("Web multi-platform parity conformance", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
     window.dispatchEvent(new Event("resize"));
 
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = createTestQueryClient();
     const { unmount } = render(
-      <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={["/tasks"]}>
-          <Routes>
-            <Route path="/*" element={<AppShell><div>page</div></AppShell>} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>
+      withMemoryRouter(
+        client,
+        <Routes>
+          <Route path="/*" element={<AppShell><div>page</div></AppShell>} />
+        </Routes>,
+        { initialEntries: ["/tasks"] },
+      )
     );
 
     const rail = screen.getByRole("banner");
@@ -196,13 +186,13 @@ describe("Web multi-platform parity conformance", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
     window.dispatchEvent(new Event("resize"));
     render(
-      <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={["/tasks"]}>
-          <Routes>
-            <Route path="/*" element={<AppShell><div>page</div></AppShell>} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>
+      withMemoryRouter(
+        client,
+        <Routes>
+          <Route path="/*" element={<AppShell><div>page</div></AppShell>} />
+        </Routes>,
+        { initialEntries: ["/tasks"] },
+      )
     );
 
     const mobile = screen.getByRole("navigation", { name: /mobile/i });
@@ -213,7 +203,7 @@ describe("Web multi-platform parity conformance", () => {
   });
 
   it("suppresses muted background notifications unless @mentioned, routes thread/Work hints, and syncs conversation.read", async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = createTestQueryClient();
     client.setQueryData(
       ["chat", "conversations"],
       [
@@ -223,11 +213,7 @@ describe("Web multi-platform parity conformance", () => {
     );
 
     function Harness({ children }: { children: ReactNode }) {
-      return (
-        <QueryClientProvider client={client}>
-          <MemoryRouter initialEntries={["/tasks"]}>{children}</MemoryRouter>
-        </QueryClientProvider>
-      );
+      return withMemoryRouter(client, children, { initialEntries: ["/tasks"] });
     }
 
     const { result } = renderHook(

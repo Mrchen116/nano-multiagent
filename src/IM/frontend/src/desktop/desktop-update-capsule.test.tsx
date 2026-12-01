@@ -1,36 +1,15 @@
 import "fake-indexeddb/auto";
 import userEvent from "@testing-library/user-event";
 import { screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { UserMenu } from "../app/shell/user-menu";
-import { resetComposerStores } from "../features/chat/components/composer-draft-store";
-import { setLanguage } from "../i18n";
 import { renderRouter } from "../test/render-router";
 import { setDesktopBootContextForTest } from "./desktop-context";
 import { DesktopRailUpdatePill } from "./desktop-update-pill";
-import { resetDesktopAttentionReporterForTest } from "./use-desktop-unsaved-form";
-import { setDesktopUserMenuOpen } from "./use-desktop-updater";
-import { makeSnapshot } from "./desktop-updater-test-fixture";
+import { makeSnapshot, registerUpdaterEnvironment } from "./desktop-updater-test-fixture";
 
 describe("Desktop update capsule", () => {
-  const originalFetch = globalThis.fetch;
-
-  beforeEach(() => {
-    setLanguage("zh");
-    setDesktopUserMenuOpen(false);
-    resetDesktopAttentionReporterForTest();
-    resetComposerStores();
-    localStorage.clear();
-    sessionStorage.clear();
-  });
-
-  afterEach(() => {
-    setDesktopUserMenuOpen(false);
-    setDesktopBootContextForTest(undefined);
-    vi.unstubAllGlobals();
-    globalThis.fetch = originalFetch;
-    vi.restoreAllMocks();
-  });
+  registerUpdaterEnvironment();
 
   it("renders bottom-left ready capsule, expands highlights, suppresses popover while UserMenu is open, and applies hot switch", async () => {
     const user = userEvent.setup();
@@ -57,10 +36,7 @@ describe("Desktop update capsule", () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === "/desktop/v1/updater" && (!init?.method || init.method === "GET")) {
-        return new Response(JSON.stringify(currentSnap), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json(currentSnap);
       }
       if (url === "/desktop/v1/updater/apply" && init?.method === "POST") {
         actions.push("apply");
@@ -69,18 +45,12 @@ describe("Desktop update capsule", () => {
           phase: "up_to_date",
           just_updated_version: "1.4.0",
         });
-        return new Response(JSON.stringify(currentSnap), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json(currentSnap);
       }
       if (url === "/desktop/v1/updater/dismiss" && init?.method === "POST") {
         actions.push(`dismiss:${String(init.body)}`);
         currentSnap = { ...currentSnap, just_updated_version: null };
-        return new Response(JSON.stringify(currentSnap), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json(currentSnap);
       }
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
         return new Response(JSON.stringify({ ownership: "unbound", node_name: "Fixture computer" }), {
@@ -89,10 +59,7 @@ describe("Desktop update capsule", () => {
         });
       }
       if (url.split("?")[0] === "/im/v1/nodes") {
-        return new Response(JSON.stringify([]), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json([]);
       }
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }) as typeof fetch;
@@ -160,10 +127,7 @@ describe("Desktop update capsule", () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === "/desktop/v1/updater") {
-        return new Response(JSON.stringify(currentSnap), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json(currentSnap);
       }
       if (url === "/desktop/v1/updater/cancel" && init?.method === "POST") {
         calls.push("cancel");
@@ -180,17 +144,11 @@ describe("Desktop update capsule", () => {
             total_bytes: 48 * 1024 * 1024,
           },
         });
-        return new Response(JSON.stringify(currentSnap), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json(currentSnap);
       }
       if (url === "/desktop/v1/updater/open-installer" && init?.method === "POST") {
         calls.push("open-installer");
-        return new Response(JSON.stringify(currentSnap), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json(currentSnap);
       }
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
         return new Response(JSON.stringify({ ownership: "unbound", node_name: "Fixture computer" }), {
@@ -199,10 +157,7 @@ describe("Desktop update capsule", () => {
         });
       }
       if (url.split("?")[0] === "/im/v1/nodes") {
-        return new Response(JSON.stringify([]), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json([]);
       }
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }) as typeof fetch;

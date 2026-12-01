@@ -49,8 +49,7 @@ final class ChatConnectionContinuityTests: XCTestCase {
 
 extension ChatLocalFirstTests {
     func testMalformedCorrectionFinishesLoadingWithoutReplacingBusinessErrors() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a"], messages: 0)
+        let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
         store.connection = .online
         store.errors["a"] = "unsent business operation"
         store.listError = "failed pin operation"
@@ -80,8 +79,7 @@ extension ChatLocalFirstTests {
     }
 
     func testHealthySocketReadFailureStaysScopedAndRetryClearsOnlyThatRead() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a"], messages: 1)
+        let (store, stub) = try await seededStore(conversations: ["a"], messages: 1)
         store.connection = .online
         store.errors["a"] = "unsent business operation"
         await stub.failList(URLError(.timedOut))
@@ -110,8 +108,7 @@ extension ChatLocalFirstTests {
 
 extension ChatLocalFirstTests {
     func testSurfaceRetryLoadsTheFailedEarlierPageAfterAHealthyLatestRead() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a"], messages: 0)
+        let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
         store.connection = .online
         let latest = TimelineItem(type: "message", message: try message(2, conversation: "a"))
         let earlier = TimelineItem(type: "message", message: try message(1, conversation: "a"))
@@ -130,8 +127,7 @@ extension ChatLocalFirstTests {
     }
 
     func testSurfaceRetryRecoversAuthorityBeforeTheFailedTimeline() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a"], messages: 1)
+        let (store, stub) = try await seededStore(conversations: ["a"], messages: 1)
         store.connection = .online
         await stub.failMessages(URLError(.timedOut))
         await store.loadChat("a")
@@ -150,8 +146,7 @@ extension ChatLocalFirstTests {
     }
 
     func testOldReadCannotClearNewOwnersFailure() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a"], messages: 0)
+        let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
         await stub.hold("/im/v1/conversations", body: Data(#"{"items":[]}"#.utf8))
         let old = Task { await store.loadConversations() }
         await stub.waitUntilHeld()
@@ -167,8 +162,7 @@ extension ChatLocalFirstTests {
     }
 
     func testLateTimelineFailureDoesNotReplaceNewerSuccessfulRead() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a"], messages: 0)
+        let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
         store.connection = .online
         await stub.hold("/im/v1/conversations/a/messages", body: Data(), status: 503)
         let old = Task { await store.loadChat("a") }

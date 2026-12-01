@@ -1,9 +1,9 @@
 import { desktopManifest } from '../test/desktop-release';
+import { createTestQueryClient, withDataRouter } from "../test/query-providers";
 import "fake-indexeddb/auto";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { createMemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { appRoutes } from "../app/router";
@@ -145,50 +145,47 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
-        return new Response(
-          JSON.stringify({
-            ownership: "managed_online",
-            node_id: "local-1",
-            node_name: "Air-Studio",
-            running: true,
-            ready: true,
-            connected: true,
-            active_tasks: 2,
-            version: "2.4.0",
-            autostart,
-            worker_runtime: "dsh",
-            worker_runtimes: ["dsh"],
-            workers: [
-              {
-                runtime: "dsh",
-                available: true,
-                resolved_path: "C:\\Users\\alice\\AppData\\Local\\CrewdenDesktop\\runtime\\node.exe",
-                detail: "内置受管 DSH 运行时已就绪",
-                model_probe_status: "ready",
-                default_model: "deepseek:deepseek-chat",
-                models: [{ id: "deepseek:deepseek-chat", is_default: true }],
-              },
-              {
-                runtime: "codex",
-                available: true,
-                resolved_path: "/opt/homebrew/bin/codex",
-                detail: "Found",
-                model_probe_status: "ready",
-                default_model: "gpt-5.4",
-                models: [{ id: "gpt-5.4", is_default: true }, { id: "o4-mini" }],
-              },
-              { runtime: "claude", available: false, resolved_path: null, detail: "Not found", model_probe_status: "unavailable", default_model: null, models: [] },
-              { runtime: "antigravity", available: true, resolved_path: "/opt/homebrew/bin/agy", detail: "Found", model_probe_status: "unprobed", default_model: null, models: [] },
-            ],
-            proxy: { enabled: true, url: "http://127.0.0.1:7890", no_proxy: "localhost,127.0.0.1,::1" },
-            tool_approval_model: null,
-            registered_models: [{ name: "deepseek:deepseek-chat", display_name: "DeepSeek Chat" }],
-            environment: [{ key: "SEARXNG_URL", value: "http://127.0.0.1:8888" }],
-            agents: [{ agent_id: "local-agent", display_name: "研发助手 E1", workspace_root: "/tmp/ws" }],
-            logs: ["[10:00:00] INFO gateway ready", "[10:01:00] WARN proxy retry"],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return Response.json({
+          ownership: "managed_online",
+          node_id: "local-1",
+          node_name: "Air-Studio",
+          running: true,
+          ready: true,
+          connected: true,
+          active_tasks: 2,
+          version: "2.4.0",
+          autostart,
+          worker_runtime: "dsh",
+          worker_runtimes: ["dsh"],
+          workers: [
+            {
+              runtime: "dsh",
+              available: true,
+              resolved_path: "C:\\Users\\alice\\AppData\\Local\\CrewdenDesktop\\runtime\\node.exe",
+              detail: "内置受管 DSH 运行时已就绪",
+              model_probe_status: "ready",
+              default_model: "deepseek:deepseek-chat",
+              models: [{ id: "deepseek:deepseek-chat", is_default: true }],
+            },
+            {
+              runtime: "codex",
+              available: true,
+              resolved_path: "/opt/homebrew/bin/codex",
+              detail: "Found",
+              model_probe_status: "ready",
+              default_model: "gpt-5.4",
+              models: [{ id: "gpt-5.4", is_default: true }, { id: "o4-mini" }],
+            },
+            { runtime: "claude", available: false, resolved_path: null, detail: "Not found", model_probe_status: "unavailable", default_model: null, models: [] },
+            { runtime: "antigravity", available: true, resolved_path: "/opt/homebrew/bin/agy", detail: "Found", model_probe_status: "unprobed", default_model: null, models: [] },
+          ],
+          proxy: { enabled: true, url: "http://127.0.0.1:7890", no_proxy: "localhost,127.0.0.1,::1" },
+          tool_approval_model: null,
+          registered_models: [{ name: "deepseek:deepseek-chat", display_name: "DeepSeek Chat" }],
+          environment: [{ key: "SEARXNG_URL", value: "http://127.0.0.1:8888" }],
+          agents: [{ agent_id: "local-agent", display_name: "研发助手 E1", workspace_root: "/tmp/ws" }],
+          logs: ["[10:00:00] INFO gateway ready", "[10:01:00] WARN proxy retry"],
+        });
       }
       if (url === "/desktop/v1/local-node/refresh-workers") {
         refreshCalls.push(1);
@@ -209,70 +206,55 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       if (url === "/desktop/v1/local-node/lifecycle") {
         const body = JSON.parse(String(init?.body ?? "{}"));
         if (body.action === "autostart") autostart = Boolean(body.enabled);
-        return new Response(
-          JSON.stringify({
-            ownership: "managed_online",
-            node_id: "local-1",
-            node_name: "Air-Studio",
-            running: true,
-            ready: true,
-            autostart,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return Response.json({
+          ownership: "managed_online",
+          node_id: "local-1",
+          node_name: "Air-Studio",
+          running: true,
+          ready: true,
+          autostart,
+        });
       }
       if (url === "/desktop/v1/local-node/probe-workers") {
         probePayloads.push(JSON.parse(String(init?.body)));
-        return new Response(JSON.stringify({ workers: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+        return Response.json({ workers: [] });
       }
       if (url === "/desktop/v1/local-node/config") {
         const body = JSON.parse(String(init?.body ?? "{}"));
         savedConfigPayloads.push(body);
         if (String(body.proxy?.url ?? "").startsWith("socks")) {
-          return new Response(
-            JSON.stringify({
-              error: "invalid_proxy_scheme",
-              detail: "Only http:// and https:// proxies are supported; socks:// is not supported",
-            }),
-            { status: 422, headers: { "Content-Type": "application/json" } },
-          );
+          return Response.json({
+            error: "invalid_proxy_scheme",
+            detail: "Only http:// and https:// proxies are supported; socks:// is not supported",
+          }, { status: 422 });
         }
-        return new Response(
-          JSON.stringify({
-            ownership: "managed_online",
-            node_id: "local-1",
-            node_name: "Air-Studio",
-            running: true,
-            ready: true,
-            active_tasks: 1,
-            autostart,
-            restarted: false,
-            worker_runtime: body.worker_runtime ?? "dsh",
-            worker_runtimes: body.worker_runtimes ?? ["dsh"],
-            workers: [
-              { runtime: "dsh", available: true, resolved_path: null, detail: "Ready", model_probe_status: "ready", default_model: "deepseek:deepseek-chat", models: [{ id: "deepseek:deepseek-chat", is_default: true }] },
-              { runtime: "codex", available: true, resolved_path: "/opt/homebrew/bin/codex", detail: "Found", model_probe_status: "ready", default_model: "gpt-5.4", models: [{ id: "gpt-5.4", is_default: true }, { id: "o4-mini" }] },
-              { runtime: "claude", available: false, resolved_path: null, detail: "Not found", model_probe_status: "unavailable", default_model: null, models: [] },
-              { runtime: "antigravity", available: true, resolved_path: "/opt/homebrew/bin/agy", detail: "Found", model_probe_status: "ready", default_model: "gemini-3-pro", models: [{ id: "gemini-3-pro", is_default: true }] },
-            ],
-            tool_approval_model: body.tool_approval_model ?? null,
-            registered_models: [{ name: "deepseek:deepseek-chat", display_name: "DeepSeek Chat" }],
-            proxy: body.proxy ?? { enabled: true, url: "http://127.0.0.1:7890", no_proxy: "localhost,127.0.0.1" },
-            environment: body.environment ?? [],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }
-      if (url.split("?")[0] === "/im/v1/nodes") {
-        return new Response(JSON.stringify([localNode, remoteNode]), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
+        return Response.json({
+          ownership: "managed_online",
+          node_id: "local-1",
+          node_name: "Air-Studio",
+          running: true,
+          ready: true,
+          active_tasks: 1,
+          autostart,
+          restarted: false,
+          worker_runtime: body.worker_runtime ?? "dsh",
+          worker_runtimes: body.worker_runtimes ?? ["dsh"],
+          workers: [
+            { runtime: "dsh", available: true, resolved_path: null, detail: "Ready", model_probe_status: "ready", default_model: "deepseek:deepseek-chat", models: [{ id: "deepseek:deepseek-chat", is_default: true }] },
+            { runtime: "codex", available: true, resolved_path: "/opt/homebrew/bin/codex", detail: "Found", model_probe_status: "ready", default_model: "gpt-5.4", models: [{ id: "gpt-5.4", is_default: true }, { id: "o4-mini" }] },
+            { runtime: "claude", available: false, resolved_path: null, detail: "Not found", model_probe_status: "unavailable", default_model: null, models: [] },
+            { runtime: "antigravity", available: true, resolved_path: "/opt/homebrew/bin/agy", detail: "Found", model_probe_status: "ready", default_model: "gemini-3-pro", models: [{ id: "gemini-3-pro", is_default: true }] },
+          ],
+          tool_approval_model: body.tool_approval_model ?? null,
+          registered_models: [{ name: "deepseek:deepseek-chat", display_name: "DeepSeek Chat" }],
+          proxy: body.proxy ?? { enabled: true, url: "http://127.0.0.1:7890", no_proxy: "localhost,127.0.0.1" },
+          environment: body.environment ?? [],
         });
       }
-      return new Response(JSON.stringify({ items: [], max_event_id: 0 }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+      if (url === "/im/v1/nodes") {
+        return Response.json([localNode, remoteNode]);
+      }
+      return Response.json({ items: [], max_event_id: 0 });
     }) as typeof fetch;
 
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes"] });
@@ -349,7 +331,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
     });
     expect(proxyInput).toHaveValue("socks5://127.0.0.1:1080");
 
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const qc = createTestQueryClient();
     useAuthStore.setState({ user: TEST_AUTH_USER, accessToken: TEST_ACCESS_TOKEN, hydrated: true });
     const router = createMemoryRouter([
       {
@@ -395,11 +377,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
         ),
       },
     ]);
-    render(
-      <QueryClientProvider client={qc}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    render(withDataRouter(qc, router));
     const mdCard = await screen.findByTestId("md-card");
     await waitFor(() => expect(within(mdCard).getByRole("button", { name: "打开文件" })).toBeInTheDocument());
     expect(within(mdCard).getByRole("button", { name: "在 Finder 中显示" })).toBeInTheDocument();
@@ -440,10 +418,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
     );
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       if (String(input) === "/desktop/v1/trajectory/prepare") {
-        return new Response(JSON.stringify({ mode: "local", ticket: "local-ticket-1" }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json({ mode: "local", ticket: "local-ticket-1" });
       }
       throw new Error(`Unexpected fetch: ${String(input)}`);
     }) as typeof fetch;

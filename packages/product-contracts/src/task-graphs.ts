@@ -31,15 +31,8 @@ export const TASK_STATUS_BADGE_LABELS: Record<TaskStatus, string> = {
 
 /** System collaboration notice labels for status transitions in conversations. */
 export const TASK_NOTICE_STATUS_LABELS: Record<TaskStatus, string> = {
-  proposed: '待拍板',
-  todo: '待办',
-  doing: '推进中',
-  waiting: '等待中',
+  ...TASK_STATUS_BADGE_LABELS,
   in_review: '提交待确认',
-  done: '已完成',
-  paused: '已暂缓',
-  backlog: '先存着',
-  closed: '已关闭',
 };
 
 export const MAX_PROPOSED_TASKS_PER_CONVERSATION = 15;

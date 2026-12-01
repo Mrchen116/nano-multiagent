@@ -1,6 +1,6 @@
 import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { randomUuid } from "../../../random-uuid";
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ArrowUp, Bell, BellRing, PanelRight, Reply, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -9,9 +9,8 @@ import { createMessage } from "../chat-api";
 import type { Conversation, Message, MentionCandidate, ReplyReference } from "../chat-types";
 import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { ComposerAttachmentCard, useUploadRetryClock } from "../attachments/composer-attachment-card";
-import { AttachmentUploadError, pastedImages, uploadOneAttachment } from "../attachments/use-attachment-upload";
-import { clearComposerSending, composerStoreFor, EMPTY_COMPOSER_SNAPSHOT, isComposerSending, markComposerSending,
-  subscribeComposerStore, threadDraftKey, writeComposerSnapshot, type ComposerSnapshot, type ComposerUpload } from "./composer-draft-store";
+import { AttachmentUploadError, pasteComposerImages, uploadOneAttachment } from "../attachments/use-attachment-upload";
+import { composerStoreFor, EMPTY_COMPOSER_SNAPSHOT, useComposerDraft, threadDraftKey, writeComposerSnapshot, type ComposerSnapshot, type ComposerUpload } from "./composer-draft-store";
 import { ComposerAttachmentButton, useComposerHeight } from "./composer-controls";
 import { formatHM } from "../message-time";
 import type { InteractionReplyInput } from "../interactive/types";
@@ -29,6 +28,7 @@ interface ThreadPage {
 interface ThreadColumnProps {
   conversation: Conversation;
   rootId: string;
+  composerStore?: Map<string, ComposerSnapshot>;
   targetId?: string | null;
   selfUserId?: string | null;
   mentionCandidates: MentionCandidate[];
@@ -44,7 +44,7 @@ interface ThreadColumnProps {
 }
 
 /** A reader and composer scoped to one root, including its own scroll and draft state. */
-export function ThreadColumn({ conversation, rootId, targetId, selfUserId, mentionCandidates, isMobile,
+export function ThreadColumn({ conversation, rootId, targetId, selfUserId, composerStore, mentionCandidates, isMobile,
   onRead, onSent, onClose, renderAvatar, renderBody, renderQuote, renderReceipt }: ThreadColumnProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -56,17 +56,10 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, menti
       return op.decode(await authFetchJson(op.path,{...op.init,signal},"readThread"));
     }, gcTime: 0
   });
-  const store = composerStoreFor(selfUserId ?? null);
+  const store = composerStore ?? composerStoreFor(selfUserId ?? null);
   const draftKey = threadDraftKey(conversation.id, rootId);
-  const sendKey = JSON.stringify([selfUserId, draftKey]);
-  const readDraft = () => store.get(draftKey) ?? EMPTY_COMPOSER_SNAPSHOT;
-  const subscribe = useCallback((notify: () => void) => subscribeComposerStore(store, id => {
-    if (id === draftKey || id === conversation.id) notify();
-  }), [store, draftKey, conversation.id]);
-  const snapshot = useSyncExternalStore(subscribe, readDraft);
-  const {draft, draftMentions: mentions, replyTo} = snapshot;
-  const uploads = snapshot.uploads ?? [];
-  const sending = isComposerSending(sendKey);
+  const { snapshot, readDraft, sending, isSending, setSending } = useComposerDraft(store, draftKey, conversation.id);
+  const {draft, draftMentions: mentions, replyTo, uploads = []} = snapshot;
   const retryClock = useUploadRetryClock(uploads);
   const uploadsReady = uploads.every(item => item.status === "ready");
   function save(patch: Partial<ComposerSnapshot>) {
@@ -133,8 +126,10 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, menti
   }, [lastId, onRead]);
 
   async function upload(item: ComposerUpload) {
-    const update = (patch: Partial<ComposerUpload>) =>
-      setUploads(current => current.map(existing => existing.id === item.id ? {...existing, ...patch} : existing));
+    const update = (patch: Partial<ComposerUpload>) => {
+      const current = readDraft().uploads ?? [];
+      if (current.some(file => file.id === item.id)) save({uploads: current.map(file => file.id === item.id ? {...file, ...patch} : file)});
+    };
     update({status: "uploading"});
     try {
       update({status: "ready", attachment: await uploadOneAttachment(item.file, conversation.id)});
@@ -171,23 +166,24 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, menti
     .filter(m => m.sender_user_id===selfUserId && m.interaction_reply)
     .map(m => [m.interaction_reply!.source_message_id,m.id]));
   async function send() {
-    const text = reconstructWireContent(draft.trim(), mentions);
-    const attachments = uploads.flatMap(item => item.attachment ? [item.attachment] : []);
-    if ((!text && !attachments.length) || !uploadsReady || isComposerSending(sendKey)) return;
-    markComposerSending(sendKey);
+    const submitted = readDraft();
+    const files = submitted.uploads ?? [];
+    const text = reconstructWireContent(submitted.draft.trim(), submitted.draftMentions);
+    const attachments = files.flatMap(item => item.attachment ? [item.attachment] : []);
+    if ((!text && !attachments.length) || files.some(file => file.status !== "ready") || isSending()) return;
+    setSending(true);
     setError("");
-    const idempotencyKey = snapshot.revision ?? randomUuid();
-    save({revision: idempotencyKey});
+    const idempotencyKey = submitted.revision ?? randomUuid();
+    if (!submitted.revision) save({revision: idempotencyKey});
     try {
       const created = await createMessage({conversationId: conversation.id, content: text,
-        ...(attachments.length ? {attachments} : {}), threadRootMessageId: rootId, replyToMessageId: replyTo?.message_id, idempotencyKey});
+        ...(attachments.length ? {attachments} : {}), threadRootMessageId: rootId, replyToMessageId: submitted.replyTo?.message_id, idempotencyKey});
       appendReply(created);
-      save(EMPTY_COMPOSER_SNAPSHOT);
+      if (readDraft().revision === idempotencyKey) save(EMPTY_COMPOSER_SNAPSHOT);
     } catch {
       setError(t("chat.messagePane.sendError"));
     } finally {
-      clearComposerSending(sendKey);
-      save({revision: readDraft().revision});
+      setSending(false);
     }
   }
   async function toggleFollow() {
@@ -287,10 +283,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, menti
           }}/>}
         <div className="chat-composer-highlight-wrapper"><textarea ref={inputRef} className="chat-pane-composer-input" rows={1}
           value={draft} disabled={sending} placeholder={t("chat.messagePane.threadPlaceholder")} aria-label={t("chat.messagePane.threadTitle")}
-          onPaste={event => {
-            const files = pastedImages(event.clipboardData);
-            if (files.length) { event.preventDefault(); addFiles(files); }
-          }}
+          onPaste={event => pasteComposerImages(event, addFiles)}
           onChange={event => save({draft: event.target.value})} onKeyDown={event => {
             if (event.key === "Enter" && !isMobile && !mentionMatch && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();

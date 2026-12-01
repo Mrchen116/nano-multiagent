@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withDataRouter } from "../../test/query-providers";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
@@ -37,11 +37,11 @@ it("moves the original-message highlight when another work source opens in the s
     const data = url.includes("/room/messages") ? timeline(...messages)
       : url.endsWith("/conversations") ? {items:[conversation]}
       : url.endsWith("/conversations/room") ? conversation : [];
-    return new Response(JSON.stringify(data), {status:200,headers:{"Content-Type":"application/json"}});
+    return Response.json(data);
   }));
-  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const client = createTestQueryClient();
   const router = createMemoryRouter([{path:"/chat/:conversationId",element:<ChatWorkspacePage />}], {initialEntries:["/chat/room?message_id=m1"]});
-  const view = render(<QueryClientProvider client={client}><RouterProvider router={router}/></QueryClientProvider>);
+  const view = render(withDataRouter(client, router));
   const highlightedIds = () => Array.from(view.container.querySelectorAll<HTMLElement>(".im-work-message-target")).map(node => node.dataset.messageId);
   await waitFor(() => expect(highlightedIds()).toEqual(["m1"]));
   await act(async () => { await router.navigate("/chat/room?message_id=m2"); });
@@ -67,14 +67,14 @@ async function openWorkSource(reply: string, getSource: () => Response | Promise
     return response([]);
   });
   vi.stubGlobal("fetch", fetchSource);
-  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const client = createTestQueryClient();
   const router = createMemoryRouter([
     {path:"/settings/agents/agent",element:<WorkNavigationContext.Provider value={{returnUrl:url,beforeLeave}}>
       <WorkThreadLink conversationId="room" messageId={reply}>Open original</WorkThreadLink>
     </WorkNavigationContext.Provider>},
     {path:"/chat/:conversationId",element:<ChatWorkspacePage />},
   ], {initialEntries:[url]});
-  const view = render(<QueryClientProvider client={client}><RouterProvider router={router}/></QueryClientProvider>);
+  const view = render(withDataRouter(client, router));
   const link = screen.getByRole("link", {name:"Open original"});
   if (newTab) await act(async () => { await router.navigate(link.getAttribute("href")!); });
   else fireEvent.click(link);

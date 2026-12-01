@@ -7,6 +7,24 @@ import type { ChatResult, HttpPermission } from '@nano/product-contracts/im-chat
 // only fields the chat UI actually consumes are declared, so the compiler
 // catches drift if the backend renames a field we depend on.
 
+import type {
+  ChatProcessSummary as WireProcessSummary, ChatUsage,
+} from "@nano/product-contracts";
+
+export interface TaskCardRef {
+  graph_id: string;
+  node_id: string;
+}
+export interface PersonalDelegation {
+  agent_id: string; authorized_by: string; display_name: string; label: string;
+}
+export interface ChatProcessSummary extends Pick<WireProcessSummary,
+  "tool_count" | "thinking_count" | "background_return_count" |
+  "has_running_tool" | "approval_allow_count" | "approval_deny_count"
+> {
+  reply_process_counts: Partial<Record<ReplyProcessItem["kind"], number>>;
+}
+
 export type ConversationKind =
   | "direct-agent"
   | "direct-user"
@@ -21,10 +39,6 @@ export type ToolCallStatus = "running" | "completed" | "failed";
 export type Actor = ChatResult<'createMessage'>['sender'];
 export type Attachment = ChatResult<'createMessage'>['attachments'][number];
 
-export interface TaskCardRef {
-  graph_id: string;
-  node_id: string;
-}
 
 // bugfix-410-M2 (#97): sidecar badge classification of a non-success terminal,
 // kept separate from `status`. denied→已拒绝 / tool_timeout→执行超时 / stalled→已中断.
@@ -140,17 +154,14 @@ export interface BackgroundReturn {
   seq?: number | null;
 }
 
-export interface TokenUsage {
-  output?: number;
-  context_used?: number;
-  context_window?: number;
-  /** Per-turn prompt+completion sum (M17/R8-3); optional for back-compat with rows persisted before M17. */
-  total?: number;
-  /** feat-439-M1: 整轮命中缓存读取的 input 累计(分子)；旧行缺省。 */
-  cache_read_tokens?: number;
-  /** feat-439-M1: 整轮总 input 累计(分母)；命中率 = cache_read_tokens / cache_total_input_tokens。 */
-  cache_total_input_tokens?: number;
-}
+/**
+ * Older rows can omit the per-turn prompt + completion total.
+ * The cache hit rate divides cache_read_tokens by cache_total_input_tokens.
+ * Other provider-specific counters stay outside the client model.
+ */
+export interface TokenUsage extends Pick<ChatUsage,
+  "output" | "context_used" | "context_window" | "total" | "cache_read_tokens" | "cache_total_input_tokens"
+> {}
 
 export interface SystemNotice {
   kind: string;
@@ -168,20 +179,6 @@ export interface SystemNotice {
 
 import type { MessageInteractive, InteractionSnapshot } from "./interactive/types";
 
-export interface ChatProcessSummary {
-  tool_count: number;
-  thinking_count: number;
-  background_return_count: number;
-  reply_process_counts: Partial<Record<ReplyProcessItem["kind"], number>>;
-  has_running_tool: boolean;
-  approval_allow_count: number;
-  approval_deny_count: number;
-}
-
-export interface PersonalDelegation {
-  agent_id: string; authorized_by: string; display_name: string; label: string;
-}
-
 export interface ReplyReference {message_id:string;sender:Actor;content:string;attachments:Attachment[]}
 
 export type MessageThreadSummary = NonNullable<ChatResult<'createMessage'>['thread']>;
@@ -194,12 +191,7 @@ export type Message = ChatResult<'createMessage'>;
 export type TimelineItem = ChatResult<'listMessages'>['items'][number];
 export type Conversation = ChatResult<'getConversation'>;
 
-/**
- * Derived "kind" used purely for UI categorisation + badges. The backend stores
- * `type` ("direct"/"group") + `direct_kind` ("agent"/"user"); we collapse those
- * two fields into one tag because the chat list filter tabs and KindBadge work
- * off a single classification.
- */
+/** Classify stored conversation types for the chat list filters. */
 export function classifyConversationKind(c: Pick<Conversation, "type" | "direct_kind" | "participants">): ConversationKind {
   if (c.type === "direct") {
     if (c.direct_kind === "agent-agent") return "agent-network";

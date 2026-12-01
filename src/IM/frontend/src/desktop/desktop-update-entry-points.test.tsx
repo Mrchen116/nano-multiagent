@@ -1,39 +1,20 @@
+import type { NodeUpdateView } from "@nano/product-contracts/node-update";
 import { desktopManifest } from '../test/desktop-release';
 import "fake-indexeddb/auto";
 import userEvent from "@testing-library/user-event";
 import { screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { appRoutes } from "../app/router";
-import { resetComposerStores } from "../features/chat/components/composer-draft-store";
 import { MePage } from "../features/me/me-page";
-import { setLanguage } from "../i18n";
 import { renderRouter } from "../test/render-router";
 import { setDesktopBootContextForTest } from "./desktop-context";
 import { DesktopCompactUpdateBox, DesktopNarrowUpdateBanner } from "./desktop-update-pill";
 import { DesktopClientUpdateCard } from "./desktop-client-update-card";
-import { resetDesktopAttentionReporterForTest } from "./use-desktop-unsaved-form";
-import { setDesktopUserMenuOpen } from "./use-desktop-updater";
-import { makeSnapshot } from "./desktop-updater-test-fixture";
+import { makeSnapshot, registerUpdaterEnvironment } from "./desktop-updater-test-fixture";
+import { settingsNode } from "../test/agent-settings-fixtures";
 
 describe("Desktop update entry points", () => {
-  const originalFetch = globalThis.fetch;
-
-  beforeEach(() => {
-    setLanguage("zh");
-    setDesktopUserMenuOpen(false);
-    resetDesktopAttentionReporterForTest();
-    resetComposerStores();
-    localStorage.clear();
-    sessionStorage.clear();
-  });
-
-  afterEach(() => {
-    setDesktopUserMenuOpen(false);
-    setDesktopBootContextForTest(undefined);
-    vi.unstubAllGlobals();
-    globalThis.fetch = originalFetch;
-    vi.restoreAllMocks();
-  });
+  registerUpdaterEnvironment();
 
   it.each([
     ["manifest_verification_failed", "发布清单未通过验证。请让 IM 管理员核对发布清单和 Desktop 信任的发布源。"],
@@ -89,10 +70,7 @@ describe("Desktop update entry points", () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === "/desktop/v1/updater") {
-        return new Response(JSON.stringify(currentSnap), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json(currentSnap);
       }
       if (url === "/desktop/v1/updater/check" && init?.method === "POST") {
         currentSnap = makeSnapshot({
@@ -100,19 +78,13 @@ describe("Desktop update entry points", () => {
           phase: "up_to_date",
           mode: null,
         });
-        return new Response(JSON.stringify(currentSnap), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json(currentSnap);
       }
       if (url === "/desktop/v1/updater/preferences" && init?.method === "PUT") {
         const parsed = JSON.parse(String(init.body ?? "{}")) as { auto_update: boolean };
         prefPayloads.push(parsed);
         currentSnap = { ...currentSnap, auto_update: parsed.auto_update };
-        return new Response(JSON.stringify(currentSnap), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json(currentSnap);
       }
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
         return new Response(JSON.stringify({ ownership: "unbound", node_name: "Fixture computer" }), {
@@ -121,10 +93,7 @@ describe("Desktop update entry points", () => {
         });
       }
       if (url.split("?")[0] === "/im/v1/nodes") {
-        return new Response(JSON.stringify([]), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json([]);
       }
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }) as typeof fetch;
@@ -183,41 +152,24 @@ describe("Desktop update entry points", () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === "/desktop/v1/updater") {
-        return new Response(
-          JSON.stringify(
-            makeSnapshot({
-              phase: "available",
-              mode: "hot_bundle",
-              auto_update: false,
-              target: { version: "1.4.0", release_notes: "未绑定节点也能直接更新桌面端" },
-            }),
-          ),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return Response.json(makeSnapshot({
+          phase: "available",
+          mode: "hot_bundle",
+          auto_update: false,
+          target: { version: "1.4.0", release_notes: "未绑定节点也能直接更新桌面端" },
+        }));
       }
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
-        return new Response(JSON.stringify(inspectPayload), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json(inspectPayload);
       }
       if (url === "/desktop/v1/local-node/lifecycle" && init?.method === "POST") {
         controlCalls.push(JSON.parse(String(init.body ?? "{}")));
-        return new Response(JSON.stringify(inspectPayload), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json(inspectPayload);
       }
       if (url.split("?")[0] === "/im/v1/nodes") {
-        return new Response(JSON.stringify(nodesPayload), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json(nodesPayload);
       }
-      return new Response(JSON.stringify({ items: [], max_event_id: 0 }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+      return Response.json({ items: [], max_event_id: 0 });
     }) as typeof fetch;
 
     const { unmount } = renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes"] });
@@ -242,35 +194,31 @@ describe("Desktop update entry points", () => {
       ready: false,
       connected: false,
     };
+    const update: NodeUpdateView = {
+      installation: "managed",
+      current: { kind:"managed", version: "1.3.2", platform: "desktop-darwin-arm64" },
+      target: desktopManifest("1.4.0"),
+      available: true,
+      reason: "available",
+      operation: {
+        id: "op-1", node_id:"node-1", owner_id:"user-1", node_epoch:1, target:desktopManifest("1.4.0"), updated_at:"2026-11-20T00:00:00Z",
+        state: "interrupted",
+        cancel_requested: false,
+        relay_gated: true,
+        request_id: "req-1",
+      },
+      install_command: "",
+    };
     nodesPayload = [
-      {
-        node_id: "node-1",
+      settingsNode({
         owner_id: "user-1",
         node_name: "MacBook-Pro",
         status: "offline",
         last_heartbeat_at: "",
         agent_count: 1,
         version: "1.3.2",
-        relay_enabled: true,
-        reporting_enabled: true,
-        alias: null,
-        last_error: null,
-        update: {
-          installation: "managed",
-          current: { kind:"managed", version: "1.3.2", platform: "desktop-darwin-arm64" },
-          target: desktopManifest("1.4.0"),
-          available: true,
-          reason: "available",
-          operation: {
-            id: "op-1", node_id:"node-1", owner_id:"user-1", node_epoch:1, target:desktopManifest("1.4.0"), updated_at:"2026-11-20T00:00:00Z",
-            state: "interrupted",
-            cancel_requested: false,
-            relay_gated: true,
-            request_id: "req-1",
-          },
-          install_command: "",
-        },
-      },
+        update,
+      }),
     ];
 
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes"] });

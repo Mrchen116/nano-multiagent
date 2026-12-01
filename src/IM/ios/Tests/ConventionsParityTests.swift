@@ -241,7 +241,7 @@ final class ConventionsParityTests: XCTestCase {
         let session = Session(
             baseURL: URL(string: "https://im.example.test")!,
             transport: transport,
-            credentials: EmptyCredentials(),
+            credentials: DiscardingCredentials(),
             sendAttempts: SendAttemptStore(directory: dir)
         )
         _ = try await session.login(username: "owner", password: "pw")
@@ -378,7 +378,7 @@ final class ConventionsParityTests: XCTestCase {
         let session = Session(
             baseURL: URL(string: "https://im.example.test")!,
             transport: transport,
-            credentials: EmptyCredentials(),
+            credentials: DiscardingCredentials(),
             sendAttempts: SendAttemptStore(directory: dir.appendingPathComponent("attempts", isDirectory: true))
         )
         _ = try await session.login(username: "owner", password: "pw")
@@ -427,7 +427,7 @@ final class ConventionsParityTests: XCTestCase {
         let session = Session(
             baseURL: URL(string: "https://im.example.test")!,
             transport: transport,
-            credentials: EmptyCredentials(),
+            credentials: DiscardingCredentials(),
             sendAttempts: SendAttemptStore(directory: dir)
         )
         _ = try await session.login(username: "owner", password: "pw")
@@ -442,12 +442,6 @@ final class ConventionsParityTests: XCTestCase {
         XCTAssertEqual(store.timelines["chat-muted"]?.first?.message?.thread?.reply_count, 2)
         XCTAssertEqual(store.timelines["chat-muted"]?.first?.message?.thread?.unread_count, 1)
     }
-}
-
-private struct EmptyCredentials: CredentialStore {
-    func load() throws -> StoredSession? { nil }
-    func save(_ value: StoredSession) throws {}
-    func remove() throws {}
 }
 
 private actor ThreadDetailMockTransport: HTTPTransport {

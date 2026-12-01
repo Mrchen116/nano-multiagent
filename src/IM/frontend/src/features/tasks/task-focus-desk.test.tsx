@@ -1,9 +1,9 @@
 import { taskReceipt } from '../../test/task-receipt';
 import { conversationFixture } from '../../test/conversation';
+import { createTestQueryClient, withDataRouter } from "../../test/query-providers";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { createMemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguage } from "../../i18n";
@@ -64,7 +64,7 @@ let panoramaGraph: TaskGraph;
 let writes: { url: string; body: Record<string, any> }[];
 
 function renderFocus(path = "/tasks") {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const client = createTestQueryClient({ queries: { gcTime: 0 } });
   const router = createMemoryRouter(
     [
       { path: "/tasks", element: <TaskGraphsPage /> },
@@ -72,11 +72,7 @@ function renderFocus(path = "/tasks") {
     ],
     { initialEntries: [path] },
   );
-  const view = render(
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  const view = render(withDataRouter(client, router));
   return { ...view, router, client };
 }
 

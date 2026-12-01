@@ -1,7 +1,7 @@
+import { createTestQueryClient, withDataRouter } from "../../test/query-providers";
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { createMemoryRouter } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { OnboardingPage } from './onboarding-page';
 import { useAuthStore } from '../auth/auth-store';
@@ -21,9 +21,9 @@ const activeReceipt = async (input: {request_key: string; node_id: string}) => (
 const computer = { node_id: 'device', node_name: 'My computer', alias: null, status: 'online' };
 const install = { available: true, origin: 'https://nano.example', command: 'install Nano', script_url: 'https://nano.example/install.sh' };
 const modelStatus = { revision: 'r1', services: [], models: [], catalog: [{provider: 'deepseek', display_name: 'DeepSeek', models: [{id: 'deepseek-chat'}]}], default_model: '', workspace_base: '/my-workspaces' };
-function mount(cache = new QueryClient({ defaultOptions: { queries: { retry: false } } }), path = '/onboarding') {
+function mount(cache = createTestQueryClient(), path = '/onboarding') {
  const router = createMemoryRouter([{ path: '/onboarding', element: <OnboardingPage /> }, { path: '/chat/:id', element: <p>Chat opened</p> }], { initialEntries: [path] });
- render(<QueryClientProvider client={cache}><RouterProvider router={router} /></QueryClientProvider>);
+ render(withDataRouter(cache, router));
  return router;
 }
 beforeEach(() => {
@@ -208,7 +208,7 @@ it('offers a Windows download or handoff and waits for the specifically bound co
    }};
    const state = {nodes:[],agents:[],install:materials};
    vi.mocked(getOnboarding).mockResolvedValue(state);
-   const cache = new QueryClient({defaultOptions:{queries:{retry:false}}});
+   const cache = createTestQueryClient();
    mount(cache);
    const download = await screen.findByRole('link', {name:'Download Windows installer'});
    expect(download).toHaveAttribute('href',materials.windows_x64.download_url);
@@ -349,7 +349,7 @@ it('maps pre-persistence node_offline and node_capabilities_timeout errors to di
 it.each(['active', 'rejected'])('confirms the same pending creation after one click and handles %s', async outcome => {
   vi.mocked(setupNode).mockResolvedValue({...modelStatus, default_model:'m', models:[{provider:'p',model:'m'}]});
   const waiting = Object.assign(new Error('awaiting receipt'), {status:503, code:'config_apply_pending'});
-  const cache = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const cache = createTestQueryClient();
   vi.mocked(createPersonalAgent).mockImplementationOnce(async input => {
     vi.mocked(getPersonalAgent).mockResolvedValue({...pa, binding:{...pa.binding,status:'pending'}, creation:{request_key:input.request_key}});
     throw waiting;
@@ -381,7 +381,7 @@ it.each(['active', 'rejected'])('confirms the same pending creation after one cl
 it.each(['leaves', 'disconnects'])('stops confirming a saved receipt when the user %s', async interruption => {
   vi.mocked(setupNode).mockResolvedValue({...modelStatus, default_model:'m', models:[{provider:'p',model:'m'}]});
   const waiting = Object.assign(new Error('awaiting receipt'), {status:503, code:'config_apply_pending'});
-  const cache = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const cache = createTestQueryClient();
   vi.mocked(createPersonalAgent).mockImplementationOnce(async input => {
     vi.mocked(getPersonalAgent).mockResolvedValue({...pa, binding:{...pa.binding,status:'pending'}, creation:{request_key:input.request_key}});
     throw waiting;
@@ -405,7 +405,7 @@ it.each(['leaves', 'disconnects'])('stops confirming a saved receipt when the us
 
 it.each(['pending', 'active'])('keeps the model page when the creation receipt arrives after Back (%s)', async result => {
   vi.mocked(setupNode).mockResolvedValue({...modelStatus, default_model:'m', models:[{provider:'p',model:'m'}]});
-  const cache = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const cache = createTestQueryClient();
   let finish!: () => void;
   const waitForReceipt = new Promise<void>(resolve => { finish = resolve; });
   vi.mocked(createPersonalAgent).mockImplementationOnce(async input => {
@@ -431,7 +431,7 @@ it('stays on computer recovery when the success refresh also reports the target 
     vi.mocked(getOnboarding).mockResolvedValue({nodes:[{...computer,status:'offline'}],agents:[],install});
     return activeReceipt(input);
   });
-  const cache = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const cache = createTestQueryClient();
   const router = mount(cache);
   await userEvent.click(await screen.findByRole('button',{name:'Create personal assistant'}));
   await waitFor(() => expect(cache.isMutating()).toBe(0));
@@ -446,7 +446,7 @@ it.each(['owner_id', 'node_id', 'binding_id', 'request_key'])('keeps the current
     const receipt = await activeReceipt(input);
     return {...receipt,binding:{...receipt.binding,[field]:'another'}};
   });
-  const cache = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const cache = createTestQueryClient();
   const router = mount(cache);
   await userEvent.click(await screen.findByRole('button',{name:'Retry setup'}));
   await waitFor(() => expect(cache.isMutating()).toBe(0));

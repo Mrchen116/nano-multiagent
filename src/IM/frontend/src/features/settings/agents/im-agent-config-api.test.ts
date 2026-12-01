@@ -150,10 +150,7 @@ describe("getAgentConfig source selection", () => {
   beforeEach(() => {
     mockedFetch.mockReset();
     mockedFetch.mockResolvedValue(
-      new Response(JSON.stringify(BASE_RAW), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
+      Response.json(BASE_RAW),
     );
   });
 
@@ -206,14 +203,11 @@ describe("workspace creation transport", () => {
 
   it("preserves stable workspace error fields for UI branching", async () => {
     mockedFetch.mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          code: "workspace_already_assigned",
-          detail: "Workspace is already assigned.",
-          agent_id: "agent-owner",
-        }),
-        { status: 409, headers: { "Content-Type": "application/json" } },
-      ),
+      Response.json({
+        code: "workspace_already_assigned",
+        detail: "Workspace is already assigned.",
+        agent_id: "agent-owner",
+      }, { status: 409 }),
     );
 
     await expect(
@@ -273,9 +267,9 @@ describe("Agent configuration response errors", () => {
   });
 
   it("recognizes a structured pending receipt without displaying serialized JSON", async () => {
-    vi.mocked(authFetch).mockResolvedValue(new Response(JSON.stringify({ detail: {
+    vi.mocked(authFetch).mockResolvedValue(Response.json({ detail: {
       code: "config_apply_pending", message: "Configuration application is still being confirmed.",
-    } }), { status: 503, headers: { "Content-Type": "application/json" } }));
+    } }, { status: 503 }));
     const error = await getAgentConfig("a1").catch(error => error);
     expect(isConfigApplyPendingError(error)).toBe(true);
     expect(error.code).toBe("config_apply_pending");
@@ -288,10 +282,7 @@ describe("updateAgentConfig public prompt shape", () => {
 
   it("sends configuration without role or retired prompt fields", async () => {
     mockedFetch.mockResolvedValue(
-      new Response(JSON.stringify(BASE_RAW), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
+      Response.json(BASE_RAW),
     );
 
     await updateAgentConfig("a1", {
@@ -323,36 +314,17 @@ describe("getAgentSkillsUsage", () => {
 
   it("requests the agent skills usage endpoint and preserves dashboard fields", async () => {
     mockedFetch.mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          agent_id: "a1",
-          node_id: "node-1",
-          node_online: true,
-          statistics_since: null, period_start:"2026-06-03", period_end:"2026-07-02",
-          skills: [
-            {
-              skill_id: "deploy-check", statistics_since:null,
-              name: "deploy-check",
-              source: "F3",
-              state: "active",
-              use_count: 3,
-              last_used_at: "2026-07-02T10:00:00Z",
-              recent_call_keys: ["s1:tc1"],
-              trend_buckets: [0, 0, 1],
-            },
-          ],
-          heatmap_data: [0, 1, 2],
-          health: {
-            created_auto_total: 2,
-            active_auto_total: 1,
-            used_auto_total: 1,
-          },
-        }),
-        {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        },
-      ),
+      Response.json({
+        agent_id: "a1", node_id: "node-1", node_online: true,
+        statistics_since: null, period_start: "2026-06-03", period_end: "2026-07-02",
+        skills: [{
+          skill_id: "deploy-check", statistics_since: null, name: "deploy-check",
+          source: "F3", state: "active", use_count: 3, last_used_at: "2026-07-02T10:00:00Z",
+          recent_call_keys: ["s1:tc1"], trend_buckets: [0, 0, 1],
+        }],
+        heatmap_data: [0, 1, 2],
+        health: {created_auto_total: 2, active_auto_total: 1, used_auto_total: 1},
+      }),
     );
 
     const usage = await getAgentSkillsUsage("a1");

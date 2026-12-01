@@ -1,5 +1,72 @@
 import SwiftUI
 
+/// Let the host row lay out these buttons alongside its other actions.
+struct TaskProposalButtons: View {
+    enum Placement { case chat, stage, desk }
+
+    let placement: Placement
+    let prereqBlocked: Bool
+    let busy: Bool
+    let approve: () -> Void
+    let stash: () -> Void
+    let close: () -> Void
+
+    static func approveTitle(blocked: Bool) -> String {
+        blocked ? L("批准立项", "Approve to queue") : L("批准开工", "Approve & start")
+    }
+
+    private var verticalInset: CGFloat { placement == .chat ? 5 : 6 }
+
+    var body: some View {
+        Button(action: approve) {
+            Text(Self.approveTitle(blocked: prereqBlocked))
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, placement == .chat ? 11 : 12)
+                .padding(.vertical, verticalInset)
+                .background(NanoTheme.accent, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+
+        Button(action: stash) { stashLabel }
+            .buttonStyle(.plain)
+            .disabled(busy)
+
+        Button(action: close) {
+            Text(L("关闭", "Close"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(NanoTheme.muted)
+                .padding(.horizontal, placement == .desk ? 10 : 8)
+                .padding(.vertical, verticalInset)
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+    }
+
+    @ViewBuilder private var stashLabel: some View {
+        let title = Text(L("先存着", "Stash")).font(.caption.weight(.semibold))
+        switch placement {
+        case .chat:
+            title.foregroundStyle(NanoTheme.ink)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(NanoTheme.surface, in: Capsule())
+                .overlay { Capsule().stroke(NanoTheme.border, lineWidth: 1) }
+        case .stage:
+            title.foregroundStyle(NanoTheme.ink)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(NanoTheme.canvas, in: Capsule())
+        case .desk:
+            title.foregroundStyle(Color(red: 0.36, green: 0.32, blue: 0.21))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color("Butter").opacity(0.55), in: Capsule())
+        }
+    }
+}
+
 struct TaskWaitView: View {
     let wait: TaskWait?
     let health: TaskWaitHealth?
@@ -436,20 +503,5 @@ struct TaskConflictView: View {
                 }
             }
         }
-    }
-}
-
-struct TaskSubtaskLabel: View {
-    let counts: TaskCounts?
-    var body: some View {
-        HStack(spacing: 5) {
-            if let counts, counts.total > 0 {
-                Text(L("子脉络 \(counts.done)/\(counts.total)", "Subtasks \(counts.done)/\(counts.total)"))
-            } else {
-                Text(L("进入子脉络", "Open sub-scope"))
-            }
-            Image(systemName: "chevron.right").font(.caption2)
-        }.font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.accent).padding(.vertical, 4)
-            .accessibilityLabel(counts.map { $0.total > 0 ? $0.summary : L("查看子任务", "View subtasks") } ?? L("查看子任务", "View subtasks"))
     }
 }

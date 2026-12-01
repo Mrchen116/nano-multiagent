@@ -70,6 +70,9 @@ jobs:
                   "src/IM/frontend/vite.ios.config.ts",
                   "src/IM/frontend/package.json",
                   "src/IM/frontend/package-lock.json",
+                  "src/IM/frontend/scripts/legacy-card-schema.ts",
+                  "packages/product-contracts/package.json",
+                  "packages/product-contracts/src/generated/legacy-card-schema.ts",
               )
               or path.startswith("src/IM/frontend/src/features/chat/interactive/")
               or path.startswith("src/IM/frontend/src/ios-interactive/")

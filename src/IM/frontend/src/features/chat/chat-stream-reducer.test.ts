@@ -1,3 +1,4 @@
+import { completedMessage, messageCreatedEvent } from "../../test/chat-records";
 import { describe, expect, it } from "vitest";
 
 import { UserStreamRecoveryError } from "../../realtime/user-stream/user-stream-runtime";
@@ -10,18 +11,13 @@ import {
 import type { Message, WsEvent } from "./chat-types";
 
 function userMessage(id: string, content: string): Message {
-  return {
+  return completedMessage({
     id,
     conversation_id: "c1",
     sender: { type: "user", id: "user-1" },
     sender_user_id: "user:user-1",
-    sender_type: "user",
     content,
-    attachments: [],
-    delivery_status: "completed",
-    created_at: "2026-01-01T00:00:00Z",
-    permission_requests: []
-  };
+  });
 }
 
 describe("chat-stream-reducer", () => {
@@ -134,18 +130,13 @@ describe("chat-stream-reducer", () => {
 
   it("appends a new agent message on message.created", () => {
     const state: ConversationState = { ...emptyConversationState, messages: [userMessage("m1", "hello")] };
-    const ev: WsEvent = {
-      type: "message.created",
-      conversation_id: "c1",
+    const ev: WsEvent = messageCreatedEvent({
       message_id: "m2",
       sender_user_id: "agent:agent-a",
-      sender_type: "agent",
       content: "",
-      tool_calls: [],
-      token_usage: null,
       delivery_status: "running",
-      created_at: "2026-01-01T00:00:01Z"
-    };
+      created_at: "2026-01-01T00:00:01Z",
+    });
     const next = applyWsEvent(state, ev);
     expect(next.messages).toHaveLength(2);
     expect(next.messages[1]!.id).toBe("m2");
@@ -466,18 +457,13 @@ describe("chat-stream-reducer", () => {
 
   it("R8-2: populates sender.display_name on message.created via senders lookup", () => {
     const state: ConversationState = { ...emptyConversationState, conversation_id: "c1", messages: [] };
-    const ev: WsEvent = {
-      type: "message.created",
-      conversation_id: "c1",
+    const ev: WsEvent = messageCreatedEvent({
       message_id: "m-agent-1",
       sender_user_id: "11112222-3333-4444-5555-666677778888",
-      sender_type: "agent",
       content: "",
-      tool_calls: [],
-      token_usage: null,
       delivery_status: "running",
-      created_at: "2026-01-01T00:00:01Z"
-    };
+      created_at: "2026-01-01T00:00:01Z",
+    });
     const next = applyWsEvent(state, ev, {
       sendersById: { "11112222-3333-4444-5555-666677778888": "Alpha" }
     });
@@ -528,18 +514,12 @@ describe("chat-stream-reducer", () => {
 
   it("R8-1: ignores message.created whose id contains :relay: (defensive against synthetic mirror)", () => {
     const state: ConversationState = { ...emptyConversationState, conversation_id: "c1", messages: [] };
-    const ev: WsEvent = {
-      type: "message.created",
-      conversation_id: "c1",
+    const ev: WsEvent = messageCreatedEvent({
       message_id: "user-msg-1:relay:task-9",
       sender_user_id: "agent:alpha",
-      sender_type: "agent",
       content: "Hi",
-      tool_calls: [],
-      token_usage: null,
-      delivery_status: "completed",
-      created_at: "2026-01-01T00:00:01Z"
-    };
+      created_at: "2026-01-01T00:00:01Z",
+    });
     const next = applyWsEvent(state, ev);
     expect(next.messages).toHaveLength(0);
   });
@@ -730,18 +710,13 @@ describe("chat-stream-reducer", () => {
     };
     const state: ConversationState = { conversation_id: "c1", messages: [userMsg] };
 
-    const agentEarlierEv: WsEvent = {
-      type: "message.created",
-      conversation_id: "c1",
+    const agentEarlierEv: WsEvent = messageCreatedEvent({
       message_id: "m-agent",
       sender_user_id: "agent:a",
-      sender_type: "agent",
       content: "hi",
-      tool_calls: [],
-      token_usage: null,
       delivery_status: "running",
-      created_at: "2026-01-01T00:00:01Z"   // earlier than user msg
-    };
+      created_at: "2026-01-01T00:00:01Z",
+    });
     const next = applyWsEvent(state, agentEarlierEv);
 
     expect(next.messages).toHaveLength(2);
@@ -756,18 +731,12 @@ describe("chat-stream-reducer", () => {
       conversation_id: "c1",
       messages: [userMessage("id-b", "b")]   // created_at = "2026-01-01T00:00:00Z"
     };
-    const ev: WsEvent = {
-      type: "message.created",
-      conversation_id: "c1",
+    const ev: WsEvent = messageCreatedEvent({
       message_id: "id-a",
       sender_user_id: "agent:a",
-      sender_type: "agent",
       content: "a",
-      tool_calls: [],
-      token_usage: null,
-      delivery_status: "completed",
-      created_at: "2026-01-01T00:00:00Z"   // same timestamp as id-b
-    };
+      created_at: "2026-01-01T00:00:00Z",
+    });
     const next = applyWsEvent(state, ev);
     expect(next.messages).toHaveLength(2);
     // "id-a" < "id-b" lexicographically → id-a first

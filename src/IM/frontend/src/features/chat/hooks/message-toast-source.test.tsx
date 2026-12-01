@@ -1,6 +1,5 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
 import { act, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setDesktopBootContextForTest, type DesktopPlatformId } from "../../../desktop/desktop-context";
 import { useAuthStore } from "../../auth/auth-store";
@@ -37,10 +36,8 @@ it.each([
   { type: "group", senderType: "user", title: "产品讨论群", sender: "小陈", showSender: true }
 ])("resolves $type / $senderType reminder source with an initially empty chat cache", async ({ type, senderType, title, sender, showSender }) => {
   getConversation.mockResolvedValue({ id: "room", type, title, participants: [] });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/settings/agents"]}>
-    <ToastSurface />
-  </MemoryRouter></QueryClientProvider>);
+  const client = createTestQueryClient();
+  render(withMemoryRouter(client, <ToastSurface />, { initialEntries: ["/settings/agents"] }));
   await waitFor(() => expect(subscribeUserStream).toHaveBeenCalled());
   const { onEvent } = subscribeUserStream.mock.lastCall![0] as { onEvent(event: UserStreamEvent): void };
   act(() => {
@@ -65,12 +62,10 @@ it.each<DesktopPlatformId | null>(["darwin-arm64", "win32-x64", null])(
   "keeps unread and preview updates while only Web renders in-app notification toasts (%s)",
   async (platform) => {
     setDesktopBootContextForTest(platform ? { platform, imOrigin: "https://im.example.test", contextEpoch: 1 } : null);
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = createTestQueryClient();
     const listKey = ["chat", "conversations"];
     client.setQueryData(listKey, [{ id: "room", type: "direct", title: "Test room", unread_count: 0 }]);
-    render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/settings/agents"]}>
-      <ToastSurface />
-    </MemoryRouter></QueryClientProvider>);
+    render(withMemoryRouter(client, <ToastSurface />, { initialEntries: ["/settings/agents"] }));
     await waitFor(() => expect(subscribeUserStream).toHaveBeenCalled());
     const { onEvent } = subscribeUserStream.mock.lastCall![0] as { onEvent(event: UserStreamEvent): void };
     const payload = { conversation_id: "room", sender_type: "user", sender_user_id: "other", content: "New message" };

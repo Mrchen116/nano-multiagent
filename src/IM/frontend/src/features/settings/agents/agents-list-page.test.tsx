@@ -12,6 +12,7 @@ vi.mock("react-router-dom", async () => {
 
 import { appRoutes } from "../../../app/router";
 import { renderRouter } from "../../../test/render-router";
+import { agentNode } from "../../../test/agent-settings-fixtures";
 
 const fetchMock = vi.fn();
 globalThis.fetch = fetchMock as typeof fetch;
@@ -33,15 +34,7 @@ const SAMPLE_AGENTS = [
 ];
 
 const SAMPLE_NODES = [
-  {
-    node_id: "node-app-01",
-    owner_id: "owner-1",
-    node_name: "MacBook",
-    status: "online",
-    last_heartbeat_at: "2026-03-13T10:00:00Z",
-    agent_count: 1,
-    version: "1.0.0"
-  }
+  agentNode({ node_id: "node-app-01", agent_count: 1 })
 ];
 
 function jsonResponse(body: unknown, status = 200) {

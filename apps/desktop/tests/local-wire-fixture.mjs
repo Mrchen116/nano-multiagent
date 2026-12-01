@@ -111,7 +111,12 @@ if (process.argv[2] === 'bridge') {
       await rm(gatewayState,{force:true});
       await rm(configPath,{force:true});
     }
-    const prepared = await api.prepareDesktopLocalTrajectory({agent_id:'a', session_id:'root'});
+    const {desktopRequest} = await import('@nano/product-contracts/desktop-http');
+    const {authFetch} = await vite.ssrLoadModule('/src/features/auth/auth-fetch.ts');
+    const prepare = desktopRequest('trajectoryPrepare', {agent_id:'a', session_id:'root'});
+    const response = await authFetch(prepare.path, prepare.init);
+    assert.equal(response.status, 200);
+    const prepared = prepare.response.parse(await response.json());
     assert.deepEqual(prepared, {mode:'remote'});
     for (const [field, call] of [['context_epoch',api.getDesktopContext], ['phase',api.getDesktopUpdaterSnapshot], ['node_name', api.inspectDesktopLocalNode]]) {
       corrupt = field;

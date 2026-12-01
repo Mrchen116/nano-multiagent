@@ -5,6 +5,7 @@
 // + typed error mapping so the caller can render i18n'd toasts.
 
 import { mediaHttp } from '@nano/product-contracts/im-media-http';
+import type { ClipboardEvent } from "react";
 import { readHttpError } from "../../auth/http-error";
 import { authFetch } from "../../auth/auth-fetch";
 import type { Attachment } from "../chat-types";
@@ -44,15 +45,20 @@ export async function uploadOneAttachment(file: File, conversationId: string): P
   return request.decode(await res.json());
 }
 
-/** Read pasted images once when browsers expose both clipboard representations. */
-export function pastedImages(clipboard: DataTransfer): File[] {
+/** Add pasted images once, leaving ordinary text and files to the native input. */
+export function pasteComposerImages(event: ClipboardEvent<HTMLTextAreaElement>, addFiles: (files: File[]) => void) {
+  const clipboard = event.clipboardData;
   const itemImages = Array.from(clipboard.items)
     .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
     .map((item) => item.getAsFile())
     .filter((file): file is File => file !== null);
   // Browsers commonly expose the same image through both collections. Files
   // are therefore compatibility fallback, never an additional source.
-  return itemImages.length > 0
+  const files = itemImages.length > 0
     ? itemImages
     : Array.from(clipboard.files).filter((file) => file.type.startsWith("image/"));
+  if (files.length) {
+    event.preventDefault();
+    addFiles(files);
+  }
 }

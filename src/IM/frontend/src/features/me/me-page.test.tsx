@@ -1,8 +1,9 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
+import { testAuthUser } from "../../test/auth-user";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Route, Routes } from "react-router-dom";
 
 import { useAuthStore } from "../auth/auth-store";
 import { I18N_STORAGE_KEY, setLanguage } from "../../i18n";
@@ -13,18 +14,7 @@ vi.mock("../settings/im-settings-api", () => ({
   listNodes: vi.fn(async () => [])
 }));
 
-const SAMPLE_USER = {
-  id: "user-1",
-  username: "alex",
-  display_name: "Alex Chen",
-  owner_id: "user-1",
-  locale: "en",
-  default_entry_node_id: null,
-  membership_status: "active" as const,
-  is_company_admin: true,
-  owned_node_ids: [],
-  created_at: ""
-};
+const SAMPLE_USER = testAuthUser("user-1", "alex", "Alex Chen");
 
 function setViewportWidth(width: number) {
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
@@ -32,19 +22,17 @@ function setViewportWidth(width: number) {
 }
 
 function renderMe() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } }
-  });
+  const queryClient = createTestQueryClient();
   return render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={["/me"]}>
-        <Routes>
-          <Route path="/me" element={<MePage />} />
-          <Route path="/settings/account" element={<div data-testid="desktop-account-dest">Account settings</div>} />
-          <Route path="/login" element={<LoginPage />} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>
+    withMemoryRouter(
+      queryClient,
+      <Routes>
+        <Route path="/me" element={<MePage />} />
+        <Route path="/settings/account" element={<div data-testid="desktop-account-dest">Account settings</div>} />
+        <Route path="/login" element={<LoginPage />} />
+      </Routes>,
+      { initialEntries: ["/me"] },
+    )
   );
 }
 

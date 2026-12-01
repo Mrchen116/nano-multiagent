@@ -1,6 +1,14 @@
+// Keep these common card glyphs available on the first render after the card loads.
+import 'lucide-react/dist/esm/icons/chevron-up.js';
+import 'lucide-react/dist/esm/icons/globe.js';
+import 'lucide-react/dist/esm/icons/info.js';
+import 'lucide-react/dist/esm/icons/link.js';
+import 'lucide-react/dist/esm/icons/list.js';
+import 'lucide-react/dist/esm/icons/share-2.js';
+import 'lucide-react/dist/esm/icons/type.js';
 import React, { Component, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Renderer, type ActionEvent } from '@openuidev/react-lang';
-import { ThemeProvider } from '@openuidev/react-ui';
+import { ThemeProvider } from '@openuidev/react-ui/ThemeProvider';
 import '@openuidev/react-ui/defaults.css';
 import '@openuidev/react-ui/components.css';
 import { interactiveLibrary } from './catalog';

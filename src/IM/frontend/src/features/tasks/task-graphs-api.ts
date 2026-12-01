@@ -1,11 +1,12 @@
 import { useEffect } from "react";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { randomUuid } from "../../random-uuid";
 import { authFetch } from "../auth/auth-fetch";
 import { useAuthStore } from "../auth/auth-store";
 
-import { fullTaskGraph, taskHttp, type TaskFocusSection, type TaskFocusResponse, type TaskGraph, type TaskGraphSummary } from '@nano/product-contracts/im-task-http';
-import type { TaskCardRef, TaskStatus } from '@nano/product-contracts/task-graphs';
+import { fullTaskGraph, taskHttp, type TaskGraphOperation, type TaskFocusSection, type TaskFocusResponse, type TaskGraph, type TaskGraphSummary } from '@nano/product-contracts/im-task-http';
+import type { TaskCardRef } from '@nano/product-contracts/task-graphs';
 export { TASK_MODES, TASK_STATUSES, isTaskStatus as isKnownTaskStatus } from '@nano/product-contracts/task-graphs';
 export type { TaskMode, TaskStatus, TaskWait, TaskCardRef } from '@nano/product-contracts/task-graphs';
 export type {
@@ -62,35 +63,6 @@ async function read<T>(request: TaskRequest<T>, signal?: AbortSignal): Promise<T
     );
   }
   return request.decode(await response.json());
-}
-
-export type TaskListOptions = {
-  query?: string;
-  cursor?: string;
-  limit?: number;
-  assignee_type?: string;
-  assignee_id?: string;
-  statuses?: TaskStatus[];
-  conversation_id?: string;
-};
-
-export async function listTaskGraphs(options: TaskListOptions, signal?: AbortSignal) {
-  const params = new URLSearchParams();
-  if (options.assignee_type && options.assignee_id) {
-    params.set("assignee_type", options.assignee_type);
-    params.set("assignee_id", options.assignee_id);
-  }
-  if (options.statuses?.length) params.set("statuses", options.statuses.join(","));
-  if (options.conversation_id) params.set("conversation_id", options.conversation_id);
-  if (options.query) params.set("query", options.query);
-  if (options.cursor) params.set("cursor", options.cursor);
-  params.set("limit", String(options.limit ?? 20));
-  const data = await read(taskHttp.list.request({query:params}), signal);
-  if (!data) return null;
-  return {
-    ...data,
-    items: (data.items ?? []).map(normalizeCard),
-  };
 }
 
 export type TaskFocusOptions = {
@@ -223,41 +195,6 @@ export function useTaskCardNodes(refs: TaskCardRef[] | undefined) {
   });
 }
 
-export function useTaskGraphList(options: { query?: string; cursor?: string; limit?: number; assignee_type?: string; assignee_id?: string }) {
-  const userId = useAuthStore(state => state.user?.id);
-  const client = useQueryClient();
-  useTaskGraphStreamInvalidation();
-  return useQuery({
-    queryKey: ["task-graphs", userId, "list", options],
-    queryFn: async ({ signal }) => {
-      const list = await listTaskGraphs(options, signal);
-      if (list === null) client.setQueriesData({ queryKey: ["task-graphs", userId] }, null);
-      return list;
-    },
-    ...refreshOptions,
-  });
-}
-
-/** Keeps active columns' pages while polling; filters restart after leaving a column. */
-export function useTaskGraphColumn(options: TaskListOptions, enabled = true) {
-  const userId = useAuthStore(state => state.user?.id);
-  const client = useQueryClient();
-  useTaskGraphStreamInvalidation();
-  return useInfiniteQuery({
-    queryKey: ["task-graphs", userId, "column", options],
-    enabled,
-    gcTime: 0,
-    initialPageParam: undefined as string | undefined,
-    queryFn: async ({ signal, pageParam }) => {
-      const list = await listTaskGraphs({ ...options, cursor: pageParam }, signal);
-      if (list === null) client.setQueriesData({ queryKey: ["task-graphs", userId] }, null);
-      return list;
-    },
-    getNextPageParam: page => page?.next_cursor ?? undefined,
-    ...refreshOptions,
-  });
-}
-
 export function useTaskGraph(graphId: string | undefined) {
   const userId = useAuthStore(state => state.user?.id);
   const client = useQueryClient();
@@ -297,6 +234,16 @@ export function useTaskActivity(conversationId: string) {
     queryFn: ({ signal }) =>
       read(taskHttp.activity.request({params:{conversation_id:conversationId}}), signal),
     ...refreshOptions,
+  });
+}
+
+/** Submit immediate operations against the revision shown by a graph or its summary. */
+export function applyTaskOperations(graph: Pick<TaskGraph, "graph_id" | "revision">, operations: TaskGraphOperation[]) {
+  return applyTaskGraph(graph.graph_id, {
+    base_revision: graph.revision,
+    request_key: randomUuid(),
+    change_note: "",
+    operations,
   });
 }
 

@@ -1,6 +1,6 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withDataRouter } from "../../test/query-providers";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { createMemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { setLanguage } from "../../i18n";
 import { TEST_ACCESS_TOKEN, TEST_AUTH_USER } from "../../test/render-router";
@@ -26,11 +26,11 @@ it.each([false, true])("refreshes read-only timelines and clears revoked owner o
     const data = url.includes("/room/messages") ? {items:messages.map(message=>({type:'message',message})),next_before_message_id:observer ? "older" : null}
       : url.endsWith("/conversations/room") ? conversation
       : url.endsWith("/conversations") ? {items:observer && !revoked ? [conversation] : []} : [];
-    return new Response(JSON.stringify(data), {status:200,headers:{"Content-Type":"application/json"}});
+    return Response.json(data);
   }));
-  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const client = createTestQueryClient();
   const router = createMemoryRouter([{path:"/chat/:conversationId?",element:<ChatWorkspacePage />}], {initialEntries:["/chat/room"]});
-  const view = render(<QueryClientProvider client={client}><RouterProvider router={router}/></QueryClientProvider>);
+  const view = render(withDataRouter(client, router));
   try {
     await screen.findByText("Initial public message");
     if (observer) {

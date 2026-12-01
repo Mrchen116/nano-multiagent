@@ -1,7 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { httpFixture } from "../../../test/http-fixture";
+import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentProfilePage } from "./agent-profile-page";
 import { NewChatModal } from "../../chat/components/new-chat-modal";
@@ -20,8 +21,12 @@ function directConversation(id:string) {
 }
 function response(data: unknown) { return new Response(JSON.stringify(data), {headers:{"Content-Type":"application/json"}}); }
 function view(element: React.ReactNode, path = "/settings/agents/colleague-agent") {
-  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
-  const rendered = render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[path]}><Routes><Route path="/settings/agents" element={<h1>Agent list</h1>} /><Route path="/settings/agents/:agentId" element={element} /><Route path="/chat/:conversationId" element={<p>New private chat</p>} /></Routes></MemoryRouter></QueryClientProvider>);
+  const client = createTestQueryClient();
+  const rendered = render(withMemoryRouter(
+    client,
+    <Routes><Route path="/settings/agents" element={<h1>Agent list</h1>} /><Route path="/settings/agents/:agentId" element={element} /><Route path="/chat/:conversationId" element={<p>New private chat</p>} /></Routes>,
+    { initialEntries: [path] },
+  ));
   return { ...rendered, client };
 }
 beforeEach(async () => {
@@ -32,8 +37,8 @@ afterEach(() => { vi.unstubAllGlobals(); useAuthStore.getState().clear(); });
 
 it("opens another person's global Agent Work without requesting management configuration", async () => {
   const calls: string[] = [];
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input); calls.push(url);
+  vi.stubGlobal("fetch", httpFixture(async url => {
+    calls.push(url);
     if (url.includes("/contacts?")) return response({items:[contact],next_cursor:null});
     if (url.endsWith("/conversations")) return response({items:[]});
     if (url.includes("/work?view=summary")) return response({root_agent_id:contact.agent_id,main_session_id:null,revision:1,node_connection_state:"online",main_execution:"idle",latest_main_usage:null,other_executions:[],turns:[],next_cursor:null});
@@ -49,8 +54,7 @@ it("opens another person's global Agent Work without requesting management confi
 
 it("allows an account with no Gateway to message someone else's Agent using its public identity", async () => {
   const bodies: unknown[] = [];
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
+  vi.stubGlobal("fetch", httpFixture(async (url, init) => {
     if (url.includes("/contacts?")) return response({items:[contact],next_cursor:null});
     if (url.endsWith("/conversations") && init?.method === "POST") { bodies.push(JSON.parse(String(init.body))); return response(directConversation("my-dm")); }
     return response({items:[]});
@@ -83,8 +87,8 @@ it("finds a person on a later contacts page and keeps mixed group actors distinc
 
 it("opens the owner's Work while configuration inspection is unavailable", async () => {
   const calls: string[] = [];
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url=String(input); calls.push(url);
+  vi.stubGlobal("fetch", httpFixture(async url => {
+    calls.push(url);
     if(url.includes("/contacts?")) return response({items:[{...contact,owner_id:visitor.id}],next_cursor:null});
     if(url.includes("/work?view=summary")) return response({root_agent_id:contact.agent_id,main_session_id:null,revision:1,node_connection_state:"online",main_execution:"idle",latest_main_usage:null,other_executions:[],turns:[],next_cursor:null});
     if(url.endsWith("/conversations")) return response({items:[]});
@@ -97,8 +101,7 @@ it("opens the owner's Work while configuration inspection is unavailable", async
 });
 
 it("explains an exact deleted Work link even when the Agent is no longer in contacts", async () => {
-  const fetch = vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input);
+  const fetch = httpFixture(async url => {
     if (url.includes("/contacts?")) return response({ items: [], next_cursor: null });
     if (url.includes("/work?view=summary&message_id=old-message")) {
       return Response.json({ detail: { code: "agent_execution_deleted" } }, { status: 410 });
@@ -122,8 +125,7 @@ it("keeps showing the accepted deletion as the lifecycle and contact disappear",
   };
   let lifecycleRemoved = false;
   let finished = false;
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input);
+  vi.stubGlobal("fetch", httpFixture(async url => {
     if (url.includes("/contacts?")) return response({items:[ownAgent],next_cursor:null});
     if (url.endsWith("/lifecycle") && !lifecycleRemoved) return response({desired:"disabled",observed:"disabled",revision:2,applied_revision:2});
     if (url.endsWith("/deletion")) return response(finished
@@ -161,8 +163,7 @@ it("lets a teammate message an Agent's human owner via owner_user_id and hides W
     owner_display_name: "Lin Xia"
   };
   const colleagueHuman = { user_id: "u-colleague", kind: "human", display_name: "Lin Xia", username: "linxia" };
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
+  vi.stubGlobal("fetch", httpFixture(async (url, init) => {
     if (url.includes("kind=agent")) return response({ items: [specialistWithSeparateOwnerId], next_cursor: null });
     if (url.includes("kind=human")) return response({ items: [colleagueHuman], next_cursor: null });
     if (url.endsWith("/conversations") && init?.method === "POST") {
@@ -191,8 +192,7 @@ it("lets a teammate message an Agent's human owner via owner_user_id and hides W
     status: "online",
     work_mode: "global"
   };
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input);
+  vi.stubGlobal("fetch", httpFixture(async url => {
     if (url.includes("kind=agent")) return response({ items: [publicPa], next_cursor: null });
     if (url.includes("kind=human")) return response({ items: [colleagueHuman], next_cursor: null });
     return response({ items: [] });

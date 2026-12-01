@@ -1,7 +1,6 @@
+import { createTestQueryClient, withMemoryRouter, withQueryClient } from "../../test/query-providers";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setLanguage } from "../../i18n";
 import { TEST_ACCESS_TOKEN, TEST_AUTH_USER } from "../../test/render-router";
@@ -34,8 +33,8 @@ it.each(["valid", "invalid", "unknown", undefined] as const)("keeps the business
 it("uses observed Agent state and removes stale running evidence when the node disconnects or reading fails", async () => {
   let response: Response = Response.json({state:"running"});
   vi.stubGlobal("fetch",vi.fn(async()=>response.clone()));
-  const client = new QueryClient({defaultOptions:{queries:{retry:false,gcTime:0}}});
-  render(<QueryClientProvider client={client}><TaskAgentRuntime agentId="a" graphId="g" nodeId="n" /></QueryClientProvider>);
+  const client = createTestQueryClient({ queries: { gcTime:0 } });
+  render(withQueryClient(client, <TaskAgentRuntime agentId="a" graphId="g" nodeId="n" />));
   expect(await screen.findByText("Assignee execution · Running")).toBeVisible();
   response = Response.json({state:"offline"});
   await client.invalidateQueries({queryKey:["task-agent-runtime"]});
@@ -48,8 +47,8 @@ it("uses observed Agent state and removes stale running evidence when the node d
 it("reads the assignee through the Task route for Single Thread and Global Agents alike", async () => {
   const fetch = vi.fn(async(_url: string)=>Response.json({state:"idle"}));
   vi.stubGlobal("fetch",fetch);
-  const client = new QueryClient({defaultOptions:{queries:{retry:false,gcTime:0}}});
-  render(<QueryClientProvider client={client}><TaskAgentRuntime agentId="a" graphId="g" nodeId="n" /></QueryClientProvider>);
+  const client = createTestQueryClient({ queries: { gcTime:0 } });
+  render(withQueryClient(client, <TaskAgentRuntime agentId="a" graphId="g" nodeId="n" />));
   expect(await screen.findByText("Assignee execution · Idle")).toBeVisible();
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(String(fetch.mock.calls[0][0])).toContain("/task-graphs/g/runtime?node_id=n");
@@ -147,25 +146,24 @@ it("declutters TaskDetailDrawer with clickable Agent avatar popover and floating
     dependencies: [],
   };
 
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const client = createTestQueryClient({ queries: { gcTime: 0 } });
   render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter>
-        <TaskDetailDrawer
-          graph={graph}
-          node={node}
-          busy={false}
-          error=""
-          onClose={() => {}}
-          onSelect={() => {}}
-          onEnter={() => {}}
-          onDiscuss={() => {}}
-          onCopy={() => {}}
-          onEdit={() => {}}
-          onAct={async () => {}}
-        />
-      </MemoryRouter>
-    </QueryClientProvider>,
+    withMemoryRouter(
+      client,
+      <TaskDetailDrawer
+        graph={graph}
+        node={node}
+        busy={false}
+        error=""
+        onClose={() => {}}
+        onSelect={() => {}}
+        onEnter={() => {}}
+        onDiscuss={() => {}}
+        onCopy={() => {}}
+        onEdit={() => {}}
+        onAct={async () => {}}
+      />,
+    ),
   );
 
   const drawer = await screen.findByRole("dialog", { name: "节点详情" });

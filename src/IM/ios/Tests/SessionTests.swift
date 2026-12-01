@@ -35,7 +35,7 @@ final class SessionTests: XCTestCase {
     func testConcurrentRequestsShareRefreshAndUseBearerWithoutBrowserCookies() async throws {
         let data = try pair(user())
         let transport = SessionTestTransport(refreshData: data, held: ["/im/v1/auth/refresh"])
-        let vault = SessionTestCredentials(StoredSession(refresh_token: "old", user: user()))
+        let vault = LockedMemoryCredentials(StoredSession(refresh_token: "old", user: user()))
         let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: attemptStore)
         let first = Task { try await session.request(path: "/im/v1/policies") }
         await transport.waitFor("/im/v1/auth/refresh")
@@ -169,7 +169,7 @@ final class SessionTests: XCTestCase {
 
     func testForegroundClientAutomaticallyReportsSystemTimezoneOnEachActivation() async throws {
         let transport = SessionTestTransport(refreshData: try pair(user()))
-        let session = Session(baseURL: origin, transport: transport, credentials: SessionTestCredentials(StoredSession(refresh_token: "old", user: user())), sendAttempts: attemptStore)
+        let session = Session(baseURL: origin, transport: transport, credentials: LockedMemoryCredentials(StoredSession(refresh_token: "old", user: user())), sendAttempts: attemptStore)
         _ = try await session.restore()
         let client = IMClient(baseURL: origin, session: session)
         try await client.syncTimeZone()
@@ -181,7 +181,7 @@ final class SessionTests: XCTestCase {
     }
     func testLateAccountResponseCannotReturnAfterSignOut() async throws {
         let transport = SessionTestTransport(refreshData: try pair(user()), held: ["/im/v1/policies"])
-        let vault = SessionTestCredentials(StoredSession(refresh_token: "old", user: user()))
+        let vault = LockedMemoryCredentials(StoredSession(refresh_token: "old", user: user()))
         let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: attemptStore)
         let request = Task { try await session.request(path: "/im/v1/policies") }
         await transport.waitFor("/im/v1/policies")
@@ -193,7 +193,7 @@ final class SessionTests: XCTestCase {
     }
     func testSignOutRevokesCredentialRotatedByInFlightRefresh() async throws {
         let transport = SessionTestTransport(refreshData: try pair(user(), token: "newest"), held: ["/im/v1/auth/refresh"])
-        let vault = SessionTestCredentials(StoredSession(refresh_token: "old", user: user()))
+        let vault = LockedMemoryCredentials(StoredSession(refresh_token: "old", user: user()))
         let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: attemptStore)
         let restore = Task { try await session.restore() }
         await transport.waitFor("/im/v1/auth/refresh")
@@ -211,7 +211,7 @@ final class SessionTests: XCTestCase {
     }
     func testTransientRefreshFailureKeepsCredentialButUnauthorizedClearsIt() async throws {
         for status in [503, 401] {
-            let vault = SessionTestCredentials(StoredSession(refresh_token: "old", user: user()))
+            let vault = LockedMemoryCredentials(StoredSession(refresh_token: "old", user: user()))
             let transport = SessionTestTransport(refreshData: Data("{\"detail\":\"unavailable\"}".utf8), refreshStatus: status)
             let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: attemptStore)
             do { _ = try await session.restore(); XCTFail("Expected error") } catch let error as APIError { XCTAssertEqual(error.status, status) }
@@ -229,15 +229,6 @@ final class SessionTests: XCTestCase {
         XCTAssertNoThrow(try ServerOrigin.parse("http://127.0.0.1:19443", allowLoopback: true))
         XCTAssertThrowsError(try ServerOrigin.parse("http://127.0.0.1:19443"))
     }
-}
-
-private final class SessionTestCredentials: CredentialStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: StoredSession?
-    init(_ value: StoredSession?) { self.value = value }
-    func load() throws -> StoredSession? { lock.lock(); defer { lock.unlock() }; return value }
-    func save(_ value: StoredSession) throws { lock.lock(); defer { lock.unlock() }; self.value = value }
-    func remove() throws { lock.lock(); defer { lock.unlock() }; value = nil }
 }
 
 private actor SessionTestTransport: HTTPTransport {

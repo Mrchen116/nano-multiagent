@@ -1,3 +1,4 @@
+import type { PersonalDelegation } from './personal-agent.js';
 import type { InteractionSnapshot, MessageInteractive } from './interactive-types.js';
 import type { WorkerRuntime } from './worker-runtimes.js';
 import type { TaskCardRef } from './task-graphs.js';
@@ -180,7 +181,7 @@ export interface ChatMessage {
   receipts_requested?: true;
   receipts?: MessageReceipt[];
   pa_agent_id?: string;
-  delegation?: {agent_id: string; authorized_by: string; display_name: string; label: string};
+  delegation?: Pick<PersonalDelegation, 'agent_id' | 'authorized_by' | 'display_name' | 'label'>;
   /** Internal non-enumerable projection details, never copied into client JSON. */
   awaiting_permission_at?: string | null;
   sender_source_id?: string | null;

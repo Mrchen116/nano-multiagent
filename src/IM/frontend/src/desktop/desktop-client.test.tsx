@@ -227,10 +227,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
-        return new Response(
-          JSON.stringify({ ownership: "foreign_owner", node_name: "Air-Studio" }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return Response.json({ ownership: "foreign_owner", node_name: "Air-Studio" });
       }
       if (url === "/desktop/v1/local-node/connect") {
         connectBodies.push(JSON.parse(String(init?.body ?? "{}")));
@@ -240,12 +237,9 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
         );
       }
       if (url.split("?")[0] === "/im/v1/nodes") {
-        return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } });
+        return Response.json([]);
       }
-      return new Response(JSON.stringify({ items: [], max_event_id: 0 }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+      return Response.json({ items: [], max_event_id: 0 });
     }) as typeof fetch;
 
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes"] });
@@ -328,7 +322,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
       }
       if (url === "/desktop/v1/server/pending/dismiss" && init?.method === "POST") {
         dismissed += 1;
-        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+        return Response.json({ ok: true });
       }
       return new Response("{}", { status: 200 });
     }) as typeof fetch;
@@ -436,29 +430,26 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
-        return new Response(
-          JSON.stringify({
-            ownership: "managed_online",
-            node_id: "node-1",
-            node_name: "Air-Studio",
-            owner_id: "owner-alice",
-            desktop_managed: true,
-            running: true,
-            ready: true,
-            connected: true,
-            autostart: true,
-            worker_runtime: "dsh",
-            workers: [],
-            browser: makeBrowserStatus(),
-            proxy: { enabled: false, url: "", no_proxy: "localhost,127.0.0.1,::1" },
-            tool_approval_model: null,
-            registered_models: [],
-            environment: [],
-            agents: [],
-            logs: [],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return Response.json({
+          ownership: "managed_online",
+          node_id: "node-1",
+          node_name: "Air-Studio",
+          owner_id: "owner-alice",
+          desktop_managed: true,
+          running: true,
+          ready: true,
+          connected: true,
+          autostart: true,
+          worker_runtime: "dsh",
+          workers: [],
+          browser: makeBrowserStatus(),
+          proxy: { enabled: false, url: "", no_proxy: "localhost,127.0.0.1,::1" },
+          tool_approval_model: null,
+          registered_models: [],
+          environment: [],
+          agents: [],
+          logs: [],
+        });
       }
       if (url === "/desktop/v1/local-node/browser") {
         const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
@@ -469,39 +460,24 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
             // Simulate user installing the extension right after store opens so next poll sees it
             extensionInstalled = true;
           }
-          return new Response(JSON.stringify({ browser: makeBrowserStatus(), opened }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          });
+          return Response.json({ browser: makeBrowserStatus(), opened });
         }
         if (body.action === "status") {
-          return new Response(JSON.stringify({ browser: makeBrowserStatus() }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          });
+          return Response.json({ browser: makeBrowserStatus() });
         }
         if (body.action === "pair") {
           pairedState = "paired";
-          return new Response(JSON.stringify({ browser: makeBrowserStatus() }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          });
+          return Response.json({ browser: makeBrowserStatus() });
         }
         if (body.action === "disconnect") {
           pairedState = "not_paired";
-          return new Response(JSON.stringify({ browser: makeBrowserStatus() }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          });
+          return Response.json({ browser: makeBrowserStatus() });
         }
       }
       if (url.split("?")[0] === "/im/v1/nodes") {
-        return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } });
+        return Response.json([]);
       }
-      return new Response(JSON.stringify({ items: [], max_event_id: 0 }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+      return Response.json({ items: [], max_event_id: 0 });
     }) as typeof fetch;
 
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes"] });
