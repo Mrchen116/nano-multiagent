@@ -9,27 +9,27 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/internal/deep-link", post(handle_internal_deep_link))
         .route("/desktop/internal/window-attention", post(handle_internal_attention))
         .route("/desktop/internal/shutdown", post(handle_internal_shutdown))
-        .route("/desktop/v1/context", get(handle_get_context))
-        .route("/desktop/v1/attention", post(handle_v1_attention))
-        .route("/desktop/v1/updater", get(handle_get_updater))
-        .route("/desktop/v1/updater/check", post(handle_post_updater_check))
-        .route("/desktop/v1/updater/preferences", put(handle_put_updater_preferences))
-        .route("/desktop/v1/updater/apply", post(handle_post_updater_apply))
-        .route("/desktop/v1/updater/cancel", post(handle_post_updater_cancel))
-        .route("/desktop/v1/updater/open-installer", post(handle_post_updater_open_installer))
-        .route("/desktop/v1/updater/dismiss", post(handle_post_updater_dismiss))
-        .route("/desktop/v1/server", put(handle_put_server))
-        .route("/desktop/v1/server/pending/dismiss", post(handle_dismiss_pending_server))
-        .route("/desktop/v1/seed/retry", post(handle_seed_retry))
-        .route("/desktop/v1/open-external", post(handle_open_external))
-        .route("/desktop/v1/local-node/inspect", get(handle_local_inspect))
-        .route("/desktop/v1/local-node/probe-workers", post(handle_local_probe_workers))
-        .route("/desktop/v1/local-node/browser", post(handle_local_browser))
-        .route("/desktop/v1/local-node/connect", post(handle_local_connect))
-        .route("/desktop/v1/local-node/lifecycle", post(handle_local_lifecycle))
-        .route("/desktop/v1/local-node/config", put(handle_local_config))
-        .route("/desktop/v1/workspace/open", post(handle_workspace_open))
-        .route("/desktop/v1/trajectory/prepare", post(handle_local_trajectory_prepare))
+        .route("/desktop/v1/context", get(handle_get_context).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
+        .route("/desktop/v1/attention", post(handle_v1_attention).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_attention_reply))))
+        .route("/desktop/v1/updater", get(handle_get_updater).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_updater_reply))))
+        .route("/desktop/v1/updater/check", post(handle_post_updater_check).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_updater_reply))))
+        .route("/desktop/v1/updater/preferences", put(handle_put_updater_preferences).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_updater_reply))))
+        .route("/desktop/v1/updater/apply", post(handle_post_updater_apply).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_updater_reply))))
+        .route("/desktop/v1/updater/cancel", post(handle_post_updater_cancel).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_updater_reply))))
+        .route("/desktop/v1/updater/open-installer", post(handle_post_updater_open_installer).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_updater_reply))))
+        .route("/desktop/v1/updater/dismiss", post(handle_post_updater_dismiss).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_updater_reply))))
+        .route("/desktop/v1/server", put(handle_put_server).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
+        .route("/desktop/v1/server/pending/dismiss", post(handle_dismiss_pending_server).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/seed/retry", post(handle_seed_retry).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
+        .route("/desktop/v1/open-external", post(handle_open_external).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/local-node/inspect", get(handle_local_inspect).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_inspect_reply))))
+        .route("/desktop/v1/local-node/probe-workers", post(handle_local_probe_workers).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_probe_workers_reply))))
+        .route("/desktop/v1/local-node/browser", post(handle_local_browser).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_browser_reply))))
+        .route("/desktop/v1/local-node/connect", post(handle_local_connect).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_connect_reply))))
+        .route("/desktop/v1/local-node/lifecycle", post(handle_local_lifecycle).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_inspect_reply))))
+        .route("/desktop/v1/local-node/config", put(handle_local_config).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_inspect_reply))))
+        .route("/desktop/v1/workspace/open", post(handle_workspace_open).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_workspace_open_reply))))
+        .route("/desktop/v1/trajectory/prepare", post(handle_local_trajectory_prepare).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_trajectory_prepare_reply))))
         .route("/desktop/ws/trajectory", get(handle_local_trajectory_ws))
         .route("/im/v1/auth/login", post(handle_im_auth_login))
         .route("/im/v1/auth/register", post(handle_im_auth_register))
@@ -123,6 +123,162 @@ pub(crate) const NODE_UPDATE: Endpoint<true> = Endpoint { method: Method::POST, 
 pub(crate) const CANCEL_NODE_UPDATE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/update/cancel" };
 pub(crate) const WINDOWS_MANIFEST: Endpoint<false> = Endpoint { method: Method::GET, path: "/install/manifest.desktop-win32-x64.json" };
 pub(crate) const MAC_MANIFEST: Endpoint<false> = Endpoint { method: Method::GET, path: "/install/manifest.desktop-darwin-arm64.json" };
+
+pub(super) fn valid_context_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("im_origin").is_some_and(|v| v.is_string())
+        && obj.get("context_epoch").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("platform").is_some_and(|v| matches!(v.as_str(), Some("darwin-arm64" | "win32-x64")))
+        && obj.get("seed_ready").is_some_and(|v| v.is_boolean())
+        && obj.get("seed_error").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("seed_error_guidance").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("host_log_path").is_some_and(|v| v.is_string())
+        && obj.get("pending_server_switch").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("target_origin").is_some_and(|v| v.is_string())
+        && obj.get("is_cleartext_http").is_some_and(|v| v.is_boolean())) || v.is_null())
+        && obj.get("deep_link_error").is_some_and(|v| v.is_string() || v.is_null()))
+}
+
+pub(super) fn valid_attention_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("route").is_some_and(|v| v.is_string())
+        && obj.get("navigate_to").is_some_and(|v| v.is_string() || v.is_null()))
+}
+
+pub(super) fn valid_updater_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("current_version").is_some_and(|v| v.is_string())
+        && obj.get("platform").is_some_and(|v| matches!(v.as_str(), Some("darwin-arm64" | "win32-x64")))
+        && obj.get("auto_update").is_some_and(|v| v.is_boolean())
+        && obj.get("phase").is_some_and(|v| matches!(v.as_str(), Some("idle" | "checking" | "up_to_date" | "unpublished" | "source_mode" | "available" | "preparing" | "ready_to_switch" | "waiting_for_tasks" | "switching" | "downloading_installer" | "installer_ready" | "failed")))
+        && obj.get("mode").is_some_and(|v| matches!(v.as_str(), Some("hot_bundle" | "installer")) || v.is_null())
+        && obj.get("target").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("version").is_some_and(|v| v.is_string())
+        && obj.get("release_notes").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("size_bytes").is_none_or(|v| v.as_i64().is_some_and(|n| n >= 0 && n <= 9007199254740991) || v.is_null())
+        && obj.get("macos_distribution").is_none_or(|v| matches!(v.as_str(), Some("unsigned-test" | "unnotarized" | "developer-id-notarized")) || v.is_null())) || v.is_null())
+        && obj.get("progress").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("downloaded_bytes").is_some_and(|v| v.as_i64().is_some_and(|n| n >= 0 && n <= 9007199254740991))
+        && obj.get("total_bytes").is_some_and(|v| v.as_i64().is_some_and(|n| n >= 0 && n <= 9007199254740991) || v.is_null())
+        && obj.get("stage").is_some_and(|v| matches!(v.as_str(), Some("downloading" | "verifying" | "unpacking")))) || v.is_null())
+        && obj.get("active_tasks").is_some_and(|v| v.as_i64().is_some_and(|n| n >= 0 && n <= 9007199254740991))
+        && obj.get("just_updated_version").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("capsule_dismissed").is_some_and(|v| v.is_boolean())
+        && obj.get("active_ui_sha256").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("reload_generation").is_some_and(|v| v.as_i64().is_some_and(|n| n >= 0 && n <= 9007199254740991))
+        && obj.get("error_code").is_some_and(|v| matches!(v.as_str(), Some("network_unreachable" | "manifest_verification_failed" | "verification_failed" | "disk_or_unpack_failed" | "installer_network_interrupted" | "installer_http_error" | "installer_unexpected_content" | "installer_size_mismatch" | "installer_hash_mismatch" | "installer_write_failed" | "installer_launch_failed" | "switch_rolled_back")) || v.is_null())
+        && obj.get("last_checked_at").is_some_and(|v| v.is_string() || v.is_null()))
+}
+
+pub(super) fn valid_dismiss_pending_server_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true)))
+}
+
+pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ownership").is_some_and(|v| matches!(v.as_str(), Some("unbound" | "takeover_available" | "managed_online" | "managed_stopped" | "foreign_owner")))
+        && obj.get("node_name").is_some_and(|v| v.is_string())
+        && obj.get("node_id").is_none_or(|v| v.is_string())
+        && obj.get("owner_id").is_none_or(|v| v.is_string())
+        && obj.get("desktop_managed").is_none_or(|v| v.is_boolean())
+        && obj.get("running").is_none_or(|v| v.is_boolean())
+        && obj.get("ready").is_none_or(|v| v.is_boolean())
+        && obj.get("connected").is_none_or(|v| v.is_boolean())
+        && obj.get("pid").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("runtime_pid").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("active_tasks").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("version").is_none_or(|v| v.is_string())
+        && obj.get("autostart").is_none_or(|v| v.is_boolean())
+        && obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        && obj.get("workers").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        && obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("detail").is_some_and(|v| v.is_string())))))
+        && obj.get("browser").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("supported").is_some_and(|v| v.is_boolean())
+        && obj.get("state").is_some_and(|v| matches!(v.as_str(), Some("unsupported" | "not_paired" | "paired" | "verified" | "reconnect")))
+        && obj.get("chrome_installed").is_some_and(|v| v.is_boolean())
+        && obj.get("chrome_running").is_some_and(|v| v.is_boolean())
+        && obj.get("chrome_version_ok").is_some_and(|v| v.is_boolean())
+        && obj.get("paired_profile").is_none_or(|v| v.is_string())
+        && obj.get("selected_profile").is_some_and(|v| v.is_string())
+        && obj.get("extension_installed").is_some_and(|v| v.is_boolean())
+        && obj.get("profiles").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("profile").is_some_and(|v| v.is_string())
+        && obj.get("extension_installed").is_some_and(|v| v.is_boolean())))))
+        && obj.get("last_checked_at").is_none_or(|v| v.is_string())))
+        && obj.get("proxy").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("enabled").is_some_and(|v| v.is_boolean())
+        && obj.get("url").is_some_and(|v| v.is_string())
+        && obj.get("no_proxy").is_some_and(|v| v.is_string())))
+        && obj.get("tool_approval_model").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("registered_models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("name").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_some_and(|v| v.is_string())))))
+        && obj.get("environment").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("key").is_some_and(|v| v.is_string())
+        && obj.get("value").is_some_and(|v| v.is_string())))))
+        && obj.get("agents").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("agent_id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_some_and(|v| v.is_string())
+        && obj.get("workspace_root").is_some_and(|v| v.is_string())))))
+        && obj.get("logs").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string()))))
+}
+
+pub(super) fn valid_local_probe_workers_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("workers").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        && obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("detail").is_some_and(|v| v.is_string()))))))
+}
+
+pub(super) fn valid_local_browser_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("browser").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("supported").is_some_and(|v| v.is_boolean())
+        && obj.get("state").is_some_and(|v| matches!(v.as_str(), Some("unsupported" | "not_paired" | "paired" | "verified" | "reconnect")))
+        && obj.get("chrome_installed").is_some_and(|v| v.is_boolean())
+        && obj.get("chrome_running").is_some_and(|v| v.is_boolean())
+        && obj.get("chrome_version_ok").is_some_and(|v| v.is_boolean())
+        && obj.get("paired_profile").is_none_or(|v| v.is_string())
+        && obj.get("selected_profile").is_some_and(|v| v.is_string())
+        && obj.get("extension_installed").is_some_and(|v| v.is_boolean())
+        && obj.get("profiles").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("profile").is_some_and(|v| v.is_string())
+        && obj.get("extension_installed").is_some_and(|v| v.is_boolean())))))
+        && obj.get("last_checked_at").is_none_or(|v| v.is_string())))
+        && obj.get("opened").is_none_or(|v| matches!(v.as_str(), Some("store" | "token"))))
+}
+
+pub(super) fn valid_local_connect_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("node_id").is_some_and(|v| v.is_string())
+        && obj.get("node_name").is_some_and(|v| v.is_string())
+        && obj.get("ready").is_some_and(|v| v.is_boolean())
+        && obj.get("autostart").is_some_and(|v| v.is_boolean())
+        && obj.get("pid").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("ownership").is_some_and(|v| v.as_str() == Some("managed_online")))
+}
+
+pub(super) fn valid_workspace_open_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("resolved_path").is_some_and(|v| v.is_string())
+        && obj.get("is_directory").is_some_and(|v| v.is_boolean()))
+}
+
+pub(super) fn valid_trajectory_prepare_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("mode").is_some_and(|v| v.as_str() == Some("remote"))) || v.as_object().is_some_and(|obj|
+        obj.get("mode").is_some_and(|v| v.as_str() == Some("local"))
+        && obj.get("ticket").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+}
 
 pub(crate) const SHELL_READY: &str = "__CREWDEN_SHELL_READY__";
 pub(crate) const WINDOW_NAVIGATE: &str = "crewden:navigate";

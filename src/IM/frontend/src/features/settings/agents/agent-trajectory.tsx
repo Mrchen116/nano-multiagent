@@ -113,7 +113,7 @@ function TrajectoryFrame({ agentId, target, active, positions, onBack, onNavigat
           throw new Error(error.detail || '无权访问该执行轨迹');
         }
         if (localRes.ok) {
-          const desktopPrepared = await localRes.json() as { mode: 'local'; ticket: string } | { mode: 'remote' };
+          const desktopPrepared = prepare.response.parse(await localRes.json());
           if (desktopPrepared.mode === 'local') {
             localDirect = true;
             url = new URL(desktopHttp.trajectorySocket.path, location.href);

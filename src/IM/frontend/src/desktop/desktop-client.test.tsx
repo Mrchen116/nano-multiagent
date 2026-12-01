@@ -162,7 +162,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     globalThis.fetch = vi.fn(async (input) => {
       if (String(input).includes("/connect")) {
         bound = true;
-        return Response.json({ok: true, ownership: "managed_online", node_id: "my-node", node_name: "Windows", ready: false});
+        return Response.json({ok: true, autostart: true, ownership: "managed_online", node_id: "my-node", node_name: "Windows", ready: false});
       }
       return Response.json(bound
         ? {ownership: "managed_stopped", node_id: "my-node", node_name: "Windows", running: false, logs: ["Error: could not open local database"]}
@@ -183,7 +183,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     const fetch = vi.fn(async (input) => {
       if (String(input).endsWith("/connect")) {
         bound = true;
-        return Response.json({ok: true, ownership: "managed_online", node_id: "my-node", node_name: "Windows", ready: false});
+        return Response.json({ok: true, autostart: true, ownership: "managed_online", node_id: "my-node", node_name: "Windows", ready: false});
       }
       if (bound) {
         if (++refreshes === 1) return Response.json({code: "local_inspect_failed"}, {status: 500});
@@ -235,7 +235,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
       if (url === "/desktop/v1/local-node/connect") {
         connectBodies.push(JSON.parse(String(init?.body ?? "{}")));
         return new Response(
-          JSON.stringify({ ok: true, node_id: "node-1", node_name: "Air-Studio", ready: true, ownership: "managed_online" }),
+          JSON.stringify({ ok: true, autostart: true, node_id: "node-1", node_name: "Air-Studio", ready: true, ownership: "managed_online" }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
@@ -314,6 +314,9 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
             context_epoch: 1,
             platform: "win32-x64",
             seed_ready: true,
+            seed_error: null,
+            seed_error_guidance: null,
+            host_log_path: "/fixture/desktop.log",
             pending_server_switch: {
               target_origin: "http://10.0.0.18:8080",
               is_cleartext_http: true,
@@ -359,6 +362,9 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
             context_epoch: 1,
             platform: "win32-x64",
             seed_ready: true,
+            seed_error: null,
+            seed_error_guidance: null,
+            host_log_path: "/fixture/desktop.log",
             pending_server_switch: null,
             deep_link_error: "官方与公网 IM 服务必须使用 https:// 加密连接",
           }),

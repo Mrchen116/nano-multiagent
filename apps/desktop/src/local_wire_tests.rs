@@ -167,4 +167,29 @@ async fn desktop_node_cli_pipe_and_web_boot_roundtrip() {
     assert_eq!(boot["imOrigin"], origin);
     assert_eq!(boot["platform"], current_desktop_platform_id());
     assert!(boot["contextEpoch"].as_u64().unwrap() >= 1);
+
+    // Exercise the production Web API, with the same origin and TTL checks as ordinary user requests.
+    let im = axum::Router::new()
+        .route("/im/v1/me", get(|| async { Json(json!({"id":"owner"})) }))
+        .fallback(|| async { StatusCode::BAD_GATEWAY });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let im_origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, im).await.unwrap(); });
+    let paths = DesktopPaths::resolve(&DesktopCliOptions {
+        isolated_root: Some(root.path().join("http")),
+        ..Default::default()
+    }).unwrap();
+    let host = start_host_server(paths, Some(&im_origin), Some(repo), Arc::new(NoopUiBridge::default())).await.unwrap();
+    let mut child = fixture("host-http").spawn().unwrap();
+    let input = json!({
+        "url": format!("http://127.0.0.1:{}/", host.port),
+        "cookie": format!("__crewden_desktop_cap={}", host.state.cap_token)
+    }).to_string();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).await.unwrap();
+    let status = tokio::time::timeout(Duration::from_secs(60), child.wait()).await.unwrap().unwrap();
+    assert!(status.success());
+
+    let invalid = Json(json!({"phase":"idle"})).into_response();
+    let response = checked_json_response(invalid, desktop_http::valid_updater_reply).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }

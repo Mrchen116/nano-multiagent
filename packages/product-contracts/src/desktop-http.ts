@@ -1,3 +1,6 @@
+import {z} from 'zod';
+import {desktopUpdaterSnapshot} from './desktop-local.js';
+import {desktopBootPayload, localAdminCommands} from './desktop-local-wire.js';
 import {trajectoryHttp} from './im-trajectory-http.js';
 import type { DesktopBrowserActionInput, DesktopLocalConfigInput, DesktopUpdaterDismissInput, DesktopUpdaterPreferencesInput } from './desktop-local.js';
 import { imHttpRequestBody, imHttpRoutes, type ImHttpRouteTemplate } from './im-http-routes.js';
@@ -6,9 +9,28 @@ import { identityHttp, type LoginInput, type RegisterInput } from './im-identity
 type Method = 'GET' | 'POST' | 'PUT' | 'ANY';
 type BodyMode = 'none' | 'json' | 'optional-json' | 'proxy';
 
-function route<const M extends Method, const P extends string, const B extends BodyMode>(method: M, path: P, body: B) {
+function route<const M extends Method, const P extends string, const B extends BodyMode>(method: M, path: P extends `/desktop/v1/${string}` ? never : P, body: B) {
   return { method, path, body } as const;
 }
+
+function jsonRoute<const M extends Method, const P extends `/desktop/v1/${string}`, const B extends BodyMode, S extends z.ZodType>(
+  method: M, path: P, body: B, response: S,
+) {
+  return {method, path, body, response} as const;
+}
+const ok = z.object({ok: z.literal(true)});
+const context = z.object({
+  im_origin: z.string(), context_epoch: z.number().int(), platform: desktopBootPayload.shape.platform,
+  seed_ready: z.boolean(), seed_error: z.string().nullable(), seed_error_guidance: z.string().nullable(),
+  host_log_path: z.string(), pending_server_switch: desktopBootPayload.shape.pendingServerSwitch.unwrap(),
+  deep_link_error: z.string().nullable(),
+});
+const attention = ok.extend({route: z.string(), navigate_to: z.string().nullable()});
+const inspect = localAdminCommands.inspect.output.omit({scheduled_at_login: true});
+const connect = localAdminCommands.connect.output.extend({ownership: z.literal('managed_online')});
+const trajectory = z.discriminatedUnion('mode', [
+  z.object({mode:z.literal('remote')}), z.object({mode:z.literal('local'), ticket:z.string().min(1)}),
+]);
 
 /** Loopback host operations, including the authentication overrides, transparent proxies and static fallback. */
 export const desktopHttp = {
@@ -18,27 +40,27 @@ export const desktopHttp = {
   internalDeepLink: route('POST', '/desktop/internal/deep-link', 'json'),
   internalAttention: route('POST', '/desktop/internal/window-attention', 'json'),
   internalShutdown: route('POST', '/desktop/internal/shutdown', 'none'),
-  context: route('GET', '/desktop/v1/context', 'none'),
-  attention: route('POST', '/desktop/v1/attention', 'json'),
-  updater: route('GET', '/desktop/v1/updater', 'none'),
-  updaterCheck: route('POST', '/desktop/v1/updater/check', 'optional-json'),
-  updaterPreferences: route('PUT', '/desktop/v1/updater/preferences', 'json'),
-  updaterApply: route('POST', '/desktop/v1/updater/apply', 'json'),
-  updaterCancel: route('POST', '/desktop/v1/updater/cancel', 'json'),
-  updaterOpenInstaller: route('POST', '/desktop/v1/updater/open-installer', 'json'),
-  updaterDismiss: route('POST', '/desktop/v1/updater/dismiss', 'json'),
-  switchServer: route('PUT', '/desktop/v1/server', 'json'),
-  dismissPendingServer: route('POST', '/desktop/v1/server/pending/dismiss', 'none'),
-  seedRetry: route('POST', '/desktop/v1/seed/retry', 'none'),
-  openExternal: route('POST', '/desktop/v1/open-external', 'json'),
-  localInspect: route('GET', '/desktop/v1/local-node/inspect', 'none'),
-  localProbeWorkers: route('POST', '/desktop/v1/local-node/probe-workers', 'json'),
-  localBrowser: route('POST', '/desktop/v1/local-node/browser', 'json'),
-  localConnect: route('POST', '/desktop/v1/local-node/connect', 'json'),
-  localLifecycle: route('POST', '/desktop/v1/local-node/lifecycle', 'json'),
-  localConfig: route('PUT', '/desktop/v1/local-node/config', 'json'),
-  workspaceOpen: route('POST', '/desktop/v1/workspace/open', 'json'),
-  trajectoryPrepare: route('POST', '/desktop/v1/trajectory/prepare', 'json'),
+  context: jsonRoute('GET', '/desktop/v1/context', 'none', context),
+  attention: jsonRoute('POST', '/desktop/v1/attention', 'json', attention),
+  updater: jsonRoute('GET', '/desktop/v1/updater', 'none', desktopUpdaterSnapshot),
+  updaterCheck: jsonRoute('POST', '/desktop/v1/updater/check', 'optional-json', desktopUpdaterSnapshot),
+  updaterPreferences: jsonRoute('PUT', '/desktop/v1/updater/preferences', 'json', desktopUpdaterSnapshot),
+  updaterApply: jsonRoute('POST', '/desktop/v1/updater/apply', 'json', desktopUpdaterSnapshot),
+  updaterCancel: jsonRoute('POST', '/desktop/v1/updater/cancel', 'json', desktopUpdaterSnapshot),
+  updaterOpenInstaller: jsonRoute('POST', '/desktop/v1/updater/open-installer', 'json', desktopUpdaterSnapshot),
+  updaterDismiss: jsonRoute('POST', '/desktop/v1/updater/dismiss', 'json', desktopUpdaterSnapshot),
+  switchServer: jsonRoute('PUT', '/desktop/v1/server', 'json', context),
+  dismissPendingServer: jsonRoute('POST', '/desktop/v1/server/pending/dismiss', 'none', ok),
+  seedRetry: jsonRoute('POST', '/desktop/v1/seed/retry', 'none', context),
+  openExternal: jsonRoute('POST', '/desktop/v1/open-external', 'json', ok),
+  localInspect: jsonRoute('GET', '/desktop/v1/local-node/inspect', 'none', inspect),
+  localProbeWorkers: jsonRoute('POST', '/desktop/v1/local-node/probe-workers', 'json', localAdminCommands['probe-workers'].output),
+  localBrowser: jsonRoute('POST', '/desktop/v1/local-node/browser', 'json', localAdminCommands.browser.output),
+  localConnect: jsonRoute('POST', '/desktop/v1/local-node/connect', 'json', connect),
+  localLifecycle: jsonRoute('POST', '/desktop/v1/local-node/lifecycle', 'json', inspect),
+  localConfig: jsonRoute('PUT', '/desktop/v1/local-node/config', 'json', inspect),
+  workspaceOpen: jsonRoute('POST', '/desktop/v1/workspace/open', 'json', localAdminCommands['resolve-workspace'].output),
+  trajectoryPrepare: jsonRoute('POST', '/desktop/v1/trajectory/prepare', 'json', trajectory),
   trajectorySocket: route('GET', '/desktop/ws/trajectory', 'none'),
   authLogin: route(identityHttp.login.route.method, identityHttp.login.route.url, 'json'),
   authRegister: route(identityHttp.register.route.method, identityHttp.register.route.url, 'json'),
@@ -105,12 +127,19 @@ type BodyArgs<K extends FixedOperation> = K extends JsonOperation
   ? Operations[K]['body'] extends 'optional-json' ? [body?: Bodies[K]] : [body: Bodies[K]]
   : [];
 
+export type DesktopJsonOperation = {[K in FixedOperation]: Operations[K] extends {response:z.ZodType} ? K : never}[FixedOperation];
+export type DesktopReply<K extends DesktopJsonOperation> = z.output<Operations[K]['response']>;
+type RequestParts<K extends FixedOperation> = {path: Operations[K]['path']; init: RequestInit};
+
 /** Build the loopback request using its declared method and operation-specific JSON input. */
-export function desktopRequest<K extends FixedOperation>(operation: K, ...args: BodyArgs<NoInfer<K>>): {path: Operations[K]['path']; init: RequestInit} {
-  const {path, method} = desktopHttp[operation];
+export function desktopRequest<K extends DesktopJsonOperation>(operation: K, ...args: BodyArgs<NoInfer<K>>): RequestParts<K> & {response:Operations[K]['response']};
+export function desktopRequest<K extends FixedOperation>(operation: K, ...args: BodyArgs<NoInfer<K>>): RequestParts<K>;
+export function desktopRequest<K extends FixedOperation>(operation: K, ...args: BodyArgs<NoInfer<K>>) {
+  const route = desktopHttp[operation];
+  const {path, method} = route;
   const body = args[0];
   const init: RequestInit = body === undefined ? {method} : {
     method, headers: {'content-type': 'application/json'}, body: JSON.stringify(body),
   };
-  return {path, init};
+  return 'response' in route ? {path, init, response:route.response} : {path, init};
 }

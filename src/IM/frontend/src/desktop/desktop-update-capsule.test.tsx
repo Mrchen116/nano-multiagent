@@ -83,7 +83,7 @@ describe("Desktop update capsule", () => {
         });
       }
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
-        return new Response(JSON.stringify({ ownership: "unbound" }), {
+        return new Response(JSON.stringify({ ownership: "unbound", node_name: "Fixture computer" }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
@@ -193,7 +193,7 @@ describe("Desktop update capsule", () => {
         });
       }
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
-        return new Response(JSON.stringify({ ownership: "unbound" }), {
+        return new Response(JSON.stringify({ ownership: "unbound", node_name: "Fixture computer" }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });

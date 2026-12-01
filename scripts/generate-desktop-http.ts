@@ -23,9 +23,16 @@ const handlers = {
 } satisfies Record<DesktopHttpOperation, string>;
 
 const operations = Object.keys(desktopHttp) as DesktopHttpOperation[];
+const replySchemas = new Map<z.ZodType, string>();
 const mounts = operations.map(op => {
-  const {method, path} = desktopHttp[op];
-  const handler = `${method.toLowerCase()}(${handlers[op]})`;
+  const route = desktopHttp[op];
+  const {method, path} = route;
+  let handler = `${method.toLowerCase()}(${handlers[op]})`;
+  if ('response' in route) {
+    const name = replySchemas.get(route.response) ?? 'valid_' + op.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase() + '_reply';
+    replySchemas.set(route.response, name);
+    handler += `.layer(axum::middleware::map_response(|response: Response| checked_json_response(response, ${name})))`;
+  }
   return path === '<fallback>' ? `        .fallback(${handler})` : `        .route("${path}", ${handler})`;
 }).join('\n');
 
@@ -114,6 +121,8 @@ impl Endpoint<true> {
     }
 }
 ${clients.join('\n')}
+
+${[...replySchemas].map(([schema,name]) => 'pub(super) ' + validator(name,schema)).join('\n\n')}
 
 ${desktopEventConstants()}
 

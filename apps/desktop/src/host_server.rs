@@ -494,6 +494,20 @@ fn build_router(state: Arc<HostSharedState>) -> Router {
         .with_state(state)
 }
 
+// The declared JSON routes already return buffered payloads. Check the exact serialized bytes before the WebView receives them.
+async fn checked_json_response(response: Response, valid: fn(&Value) -> bool) -> Response {
+    if !response.status().is_success() {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    if let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await {
+        if serde_json::from_slice::<Value>(&bytes).is_ok_and(|value| valid(&value)) {
+            return Response::from_parts(parts, Body::from(bytes));
+        }
+    }
+    json_error(StatusCode::INTERNAL_SERVER_ERROR, "Invalid Desktop operation response")
+}
+
 fn json_error(status: StatusCode, detail: impl Into<String>) -> Response {
     (status, Json(json!({ "detail": detail.into() }))).into_response()
 }

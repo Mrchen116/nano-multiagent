@@ -1,4 +1,7 @@
-import {join} from 'node:path';
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {join, resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
 
 if (process.argv[2] === 'bridge') {
   const {LocalNodeBridge} = await import('../../node/lib/local-bridge.js');
@@ -29,4 +32,56 @@ if (process.argv[2] === 'bridge') {
   const {getDesktopBootContext} = await import('../../../src/IM/frontend/src/desktop/desktop-context.ts');
   process.stdout.write(JSON.stringify(getDesktopBootContext()) + '\n');
   dom.window.close();
+} else if (process.argv[2] === 'host-http') {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  const {url, cookie} = JSON.parse(Buffer.concat(chunks));
+  const {JSDOM} = await import('jsdom');
+  const dom = new JSDOM('<html></html>', {url});
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  const fetchFromHost = globalThis.fetch;
+  let corrupt;
+  globalThis.fetch = async (path, init) => {
+    const headers = new Headers(init?.headers);
+    headers.set('cookie', cookie);
+    const res = await fetchFromHost(new URL(path, url), {...init, headers});
+    if (!corrupt || !res.ok) return res;
+    const data = await res.json();
+    delete data[corrupt];
+    return Response.json(data);
+  };
+  // Use the product's Vite transform for import.meta.env in its authenticated fetch path.
+  const root = resolve('src/IM/frontend');
+  const local = createRequire(join(root, 'package.json'));
+  const {createServer} = await import(pathToFileURL(local.resolve('vite')).href);
+  const vite = await createServer({root, configFile:false, server:{middlewareMode:true,hmr:false,watch:null},optimizeDeps:{noDiscovery:true}});
+  try {
+    const api = await vite.ssrLoadModule('/src/desktop/desktop-api.ts');
+    const {useAuthStore} = await vite.ssrLoadModule('/src/features/auth/auth-store.ts');
+    useAuthStore.setState({accessToken:'fixture'});
+    const context = await api.getDesktopContext();
+    assert.ok(context.context_epoch >= 1);
+    assert.ok(context.host_log_path);
+    const attention = await api.reportDesktopAttention({current_route:'/settings',has_unsaved_form:false});
+    assert.equal(attention.route, '/settings');
+    assert.equal((await api.dismissPendingDesktopServerSwitch()).ok, true);
+    const snapshot = await api.getDesktopUpdaterSnapshot();
+    assert.equal(snapshot.phase, 'source_mode');
+    assert.equal((await api.setDesktopAutoUpdatePreference({auto_update:!snapshot.auto_update})).auto_update, !snapshot.auto_update);
+    assert.equal((await api.checkDesktopUpdates()).current_version, snapshot.current_version);
+    assert.equal((await api.dismissDesktopUpdaterNotice({kind:'capsule'})).current_version, snapshot.current_version);
+    const localNode = await api.inspectDesktopLocalNode();
+    assert.equal(localNode.ownership, 'unbound');
+    assert.ok(localNode.node_name);
+    const prepared = await api.prepareDesktopLocalTrajectory({agent_id:'a', session_id:'root'});
+    assert.deepEqual(prepared, {mode:'remote'});
+    for (const [field, call] of [['context_epoch',api.getDesktopContext], ['phase',api.getDesktopUpdaterSnapshot], ['node_name', api.inspectDesktopLocalNode]]) {
+      corrupt = field;
+      await assert.rejects(() => call(), error => error.issues?.some(issue=>issue.path.includes(field)));
+    }
+  } finally {
+    await vite.close();
+    dom.window.close();
+  }
 } else throw Error('Unknown fixture mode');

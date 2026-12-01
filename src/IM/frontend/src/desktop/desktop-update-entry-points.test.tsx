@@ -43,7 +43,7 @@ describe("Desktop update entry points", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       if (String(input) === "/desktop/v1/updater") return Response.json(makeSnapshot({ phase: "failed", error_code: errorCode }));
       if (String(input) === "/im/v1/nodes") return Response.json([]);
-      return Response.json({ ownership: "unbound" });
+      return Response.json({ ownership: "unbound", node_name: "Fixture computer" });
     }));
     renderRouter({ routes: [{ path: "/settings/nodes", element: <DesktopClientUpdateCard /> }], initialEntries: ["/settings/nodes"] });
     expect(await screen.findByText(message)).toBeVisible();
@@ -60,7 +60,7 @@ describe("Desktop update entry points", () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).startsWith("/desktop/v1/updater")) return Response.json(snap);
       if (String(input) === "/im/v1/nodes") return Response.json([]);
-      return Response.json({ownership: "unbound"});
+      return Response.json({ownership: "unbound", node_name: "Fixture computer"});
     });
     vi.stubGlobal("fetch", fetcher);
     renderRouter({ routes: [{path: "/chat", element}], initialEntries: ["/chat"] });
@@ -115,7 +115,7 @@ describe("Desktop update entry points", () => {
         });
       }
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
-        return new Response(JSON.stringify({ ownership: "unbound" }), {
+        return new Response(JSON.stringify({ ownership: "unbound", node_name: "Fixture computer" }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
@@ -176,7 +176,7 @@ describe("Desktop update entry points", () => {
       platform: "darwin-arm64",
     });
 
-    let inspectPayload: Record<string, unknown> = { ownership: "unbound" };
+    let inspectPayload: Record<string, unknown> = { ownership: "unbound", node_name: "Fixture computer" };
     let nodesPayload: unknown[] = [];
     const controlCalls: unknown[] = [];
 

@@ -12,3 +12,12 @@ desktopRequest('localLifecycle', {action:'reveal'});
 desktopRequest('internalReload', {});
 // @ts-expect-error the proxy forwards the requested URL and method dynamically
 desktopRequest('imHttpProxy');
+
+const snapshot = desktopRequest('updater').response.parse({});
+snapshot.current_version;
+// @ts-expect-error the host context's fields cannot be promised by the updater
+snapshot.im_origin;
+const prepared = desktopRequest('trajectoryPrepare', {agent_id:'a', session_id:'s'}).response.parse({});
+if (prepared.mode === 'local') prepared.ticket;
+// @ts-expect-error a remote fallback has no local ticket
+if (prepared.mode === 'remote') prepared.ticket;

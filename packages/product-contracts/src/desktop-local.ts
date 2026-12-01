@@ -1,4 +1,6 @@
-import type { MacDistribution } from './node-update.js';
+import {z} from 'zod';
+import {macDistributions} from './node-update.js';
+import {desktopBootPayload} from './desktop-local-wire.js';
 import type { DesktopProxySettings } from './desktop-local-wire.js';
 
 /** Managed proxy environment keys synchronized atomically from the Desktop proxy form. */
@@ -52,66 +54,47 @@ export interface DesktopTrajectoryAuthorizeResponse {
   auth_session_id: string;
 }
 
-export type DesktopUpdaterPhase =
-  | 'idle'
-  | 'checking'
-  | 'up_to_date'
-  | 'unpublished'
-  | 'source_mode'
-  | 'available'
-  | 'preparing'
-  | 'ready_to_switch'
-  | 'waiting_for_tasks'
-  | 'switching'
-  | 'downloading_installer'
-  | 'installer_ready'
-  | 'failed';
+const updaterPhase = z.enum([
+  'idle', 'checking', 'up_to_date',
+  'unpublished', 'source_mode', 'available',
+  'preparing', 'ready_to_switch', 'waiting_for_tasks',
+  'switching', 'downloading_installer', 'installer_ready',
+  'failed',
+]);
+const updaterMode = z.enum(['hot_bundle', 'installer']);
+const updaterErrorCode = z.enum([
+  'network_unreachable', 'manifest_verification_failed', 'verification_failed',
+  'disk_or_unpack_failed', 'installer_network_interrupted', 'installer_http_error',
+  'installer_unexpected_content', 'installer_size_mismatch', 'installer_hash_mismatch',
+  'installer_write_failed', 'installer_launch_failed', 'switch_rolled_back',
+]);
+const updaterTarget = z.object({
+  version: z.string(),
+  release_notes: z.string().nullish(),
+  size_bytes: z.number().int().nonnegative().nullish(),
+  macos_distribution: z.enum(macDistributions).nullish(),
+});
+const count = z.number().int().nonnegative();
+const updaterProgress = z.object({
+  downloaded_bytes: count,
+  total_bytes: count.nullable(),
+  stage: z.enum(['downloading', 'verifying', 'unpacking']),
+});
 
-export type DesktopUpdaterMode = 'hot_bundle' | 'installer';
-
-export type DesktopUpdaterErrorCode =
-  | 'network_unreachable'
-  | 'manifest_verification_failed'
-  | 'verification_failed'
-  | 'disk_or_unpack_failed'
-  | 'installer_network_interrupted'
-  | 'installer_http_error'
-  | 'installer_unexpected_content'
-  | 'installer_size_mismatch'
-  | 'installer_hash_mismatch'
-  | 'installer_write_failed'
-  | 'installer_launch_failed'
-  | 'switch_rolled_back';
-
-export interface DesktopUpdaterTargetInfo {
-  version: string;
-  release_notes?: string | null;
-  size_bytes?: number | null;
-  macos_distribution?: MacDistribution | null;
-}
-
-export interface DesktopUpdaterProgress {
-  downloaded_bytes: number;
-  total_bytes: number | null;
-  stage: 'downloading' | 'verifying' | 'unpacking';
-}
-
-export interface DesktopUpdaterSnapshot {
-  current_version: string;
-  platform: 'darwin-arm64' | 'win32-x64';
-  auto_update: boolean;
-  phase: DesktopUpdaterPhase;
-  mode: DesktopUpdaterMode | null;
-  target: DesktopUpdaterTargetInfo | null;
-  progress: DesktopUpdaterProgress | null;
-  active_tasks: number;
-  just_updated_version: string | null;
-  capsule_dismissed: boolean;
-  active_ui_sha256: string | null;
-  reload_generation: number;
-  error_code: DesktopUpdaterErrorCode | null;
-  last_checked_at: string | null;
-}
+/** Serialized state returned by all updater operations on the loopback host. */
+export const desktopUpdaterSnapshot = z.object({
+  current_version: z.string(), platform: desktopBootPayload.shape.platform, auto_update: z.boolean(),
+  phase: updaterPhase, mode: updaterMode.nullable(), target: updaterTarget.nullable(), progress: updaterProgress.nullable(),
+  active_tasks: count, just_updated_version: z.string().nullable(), capsule_dismissed: z.boolean(),
+  active_ui_sha256: z.string().nullable(), reload_generation: count, error_code: updaterErrorCode.nullable(),
+  last_checked_at: z.string().nullable(),
+});
+export type DesktopUpdaterPhase = z.output<typeof updaterPhase>;
+export type DesktopUpdaterMode = z.output<typeof updaterMode>;
+export type DesktopUpdaterErrorCode = z.output<typeof updaterErrorCode>;
+export type DesktopUpdaterTargetInfo = z.output<typeof updaterTarget>;
+export type DesktopUpdaterProgress = z.output<typeof updaterProgress>;
+export type DesktopUpdaterSnapshot = z.output<typeof desktopUpdaterSnapshot>;
 
 export interface DesktopUpdaterPreferencesInput {
   auto_update: boolean;
