@@ -1396,7 +1396,7 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 #### Scenario: 零 Token 动态发现、本地快照缓存与独立单飞刷新
 - **GIVEN** 节点已开放内置引擎及一个或多个本机已安装的外部 CLI 引擎
 - **WHEN** 节点启动后台预热、用户经 Desktop 或 Agent 配置页触发独立刷新通道，或真实外部 Worker 会话在任一分区握手观察到新模型
-- **THEN** 内置 DSH 直接投影节点已注册模型；Codex（`model/list`）、Claude Code（本地控制面 `initialize`）与 Antigravity（独立临时目录 `session/new` 读取 `configOptions`）均在不发送真实对话请求、零 Token 消耗前提下获取最新可用模型并由节点唯一原子写入本地快照缓存，单飞防重入、单引擎超时隔离且扇出全部活跃运行时分区
+- **THEN** 内置 DSH 直接投影节点已注册模型及各模型支持的推理强度档位；Codex（`model/list` 含 `supportedReasoningEfforts`）、Claude Code（本地控制面 `initialize` 含 `supportedEffortLevels`）与 Antigravity（独立临时目录 `session/new` 读取 `configOptions` 中 `model` 与 `thought_level`）均在不发送真实对话请求、零 Token 消耗前提下获取最新可用模型与支持的推理强度并由节点唯一原子写入本地快照缓存，单飞防重入、单引擎超时隔离且扇出全部活跃运行时分区
 - **AND** 冷启动或暂未完成刷新时优先呈现上次成功缓存结果避免空白；新模型只要被本机 CLI 报出即直接透传可用，不依赖客户端发版硬编码
 - **AND** 某外部引擎因未登录或超时未能返回完整模型列表时标记明确状态，不阻塞不填模型的常规派发，且允许高阶配置手动输入模型标识
 
@@ -1412,5 +1412,5 @@ Global / PA Agent 配置支持可选的 `worker_policy`：缺省（`null`）表�
 #### Scenario: 显式定制 Agent 引擎子集、默认首选与单引擎模型策略并严格校验
 - **GIVEN** 用户为某 Global / PA Agent 提交显式 `worker_policy`
 - **WHEN** IM 执行静态语法/模式校验与在线门禁并由节点执行权威配置校验与持久化
-- **THEN** 节点验证 `allowed_runtimes` 非空且为节点当前已开放引擎的子集、`default_runtime` 属于 `allowed_runtimes`；当某引擎配置非空 `allowed_models` 白名单时，若 `default_model` 已设置则必须属于 `allowed_models`，若 `default_model` 留空则仅在该引擎已知默认模型明确属于 `allowed_models` 时放行，否则拒绝并要求显式指定属于白名单的默认模型；内置 DSH 指定的模型必须属于节点已注册模型
+- **THEN** 节点验证 `allowed_runtimes` 非空且为节点当前已开放引擎的子集、`default_runtime` 属于 `allowed_runtimes`；当某引擎配置非空 `allowed_models` 白名单时，若 `default_model` 已设置则必须属于 `allowed_models`，若 `default_model` 留空则仅在该引擎已知默认模型明确属于 `allowed_models` 时放行，否则拒绝并要求显式指定属于白名单的默认模型；内置 DSH 指定的模型必须属于节点已注册模型；当配置了单引擎默认 `reasoning_effort` 且目标模型已声明支持的强度集合时须属于该集合
 - **AND** 节点随后新开放引擎不会自动扩大已显式定制 Agent 的允许集合；SingleThread 模式提交非空 `worker_policy` 被拒绝，原有聊天与子代理行为保持不变

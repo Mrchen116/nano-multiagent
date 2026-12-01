@@ -53,6 +53,7 @@ describe('local-worker CLI model passthrough', () => {
       runtime: 'codex',
       cwd: dir,
       model: 'o4-mini',
+      reasoningEffort: 'xhigh',
       instructions: 'Help',
       mcp,
       onReport: async () => {},
@@ -67,6 +68,7 @@ describe('local-worker CLI model passthrough', () => {
       .split('\n')
       .map(line => JSON.parse(line));
     expect(codexFrames.find(f => f.method === 'thread/start')?.params.model).toBe('o4-mini');
+    expect(codexFrames.find(f => f.method === 'turn/start')?.params.effort).toBe('xhigh');
 
     // 2. Claude stub
     await writeFile(
@@ -90,6 +92,7 @@ describe('local-worker CLI model passthrough', () => {
       runtime: 'claude',
       cwd: dir,
       model: 'claude-opus-4-6',
+      reasoningEffort: 'max',
       instructions: 'Help',
       mcp,
       onReport: async () => {},
@@ -101,6 +104,8 @@ describe('local-worker CLI model passthrough', () => {
     const claudeArgs = JSON.parse(await readFile(join(dir, 'claude-args.json'), 'utf8')) as string[];
     expect(claudeArgs).toContain('--model');
     expect(claudeArgs[claudeArgs.indexOf('--model') + 1]).toBe('claude-opus-4-6');
+    expect(claudeArgs).toContain('--effort');
+    expect(claudeArgs[claudeArgs.indexOf('--effort') + 1]).toBe('max');
 
     // 3. Antigravity stub
     const observedCalls: Array<{ models: WorkerModelOption[]; defaultModel: string | null }> = [];
@@ -119,14 +124,22 @@ describe('local-worker CLI model passthrough', () => {
             result: {
               sessionId: 'agy-s1',
               modes: { availableModes: [{ id: 'auto' }] },
-              configOptions: [{
-                id: 'model',
-                currentValue: 'gemini-3-pro',
-                options: [
-                  { value: 'gemini-3-pro', name: 'Gemini 3 Pro' },
-                  { value: 'gemini-3-flash', name: 'Gemini 3 Flash' },
-                ],
-              }],
+              configOptions: [
+                {
+                  id: 'model',
+                  currentValue: 'gemini-3-pro',
+                  options: [
+                    { value: 'gemini-3-pro', name: 'Gemini 3 Pro' },
+                    { value: 'gemini-3-flash', name: 'Gemini 3 Flash' },
+                  ],
+                },
+                {
+                  id: 'thought_level',
+                  category: 'thought_level',
+                  currentValue: 'high',
+                  options: [{ value: 'low' }, { value: 'high' }, { value: 'xhigh' }],
+                },
+              ],
             },
           });
           if (m.method === 'session/set_mode') emit({ jsonrpc: '2.0', id: m.id, result: {} });
@@ -139,6 +152,8 @@ describe('local-worker CLI model passthrough', () => {
       runtime: 'antigravity',
       cwd: dir,
       model: 'gemini-3-flash',
+      // Intentionally matches pre-switch currentValue ('high') to verify thought_level is still sent after switching models.
+      reasoningEffort: 'high',
       instructions: 'Help',
       mcp,
       onModelsObserved: (models, defaultModel) => observedCalls.push({ models, defaultModel }),
@@ -152,16 +167,15 @@ describe('local-worker CLI model passthrough', () => {
       .trim()
       .split('\n')
       .map(line => JSON.parse(line));
-    expect(agyFrames.find(f => f.method === 'session/set_config_option')?.params).toMatchObject({
-      configId: 'model',
-      value: 'gemini-3-flash',
-    });
+    const setConfigParams = agyFrames.filter(f => f.method === 'session/set_config_option').map(f => f.params);
+    expect(setConfigParams).toContainEqual(expect.objectContaining({ configId: 'model', value: 'gemini-3-flash' }));
+    expect(setConfigParams).toContainEqual(expect.objectContaining({ configId: 'thought_level', value: 'high' }));
     expect(observedCalls).toEqual([
       {
         defaultModel: 'gemini-3-pro',
         models: [
-          { id: 'gemini-3-pro', display_name: 'Gemini 3 Pro', is_default: true },
-          { id: 'gemini-3-flash', display_name: 'Gemini 3 Flash' },
+          { id: 'gemini-3-pro', display_name: 'Gemini 3 Pro', is_default: true, reasoning_efforts: ['low', 'high', 'xhigh'], default_reasoning_effort: 'high' },
+          { id: 'gemini-3-flash', display_name: 'Gemini 3 Flash', reasoning_efforts: ['low', 'high', 'xhigh'], default_reasoning_effort: 'high' },
         ],
       },
     ]);

@@ -17,7 +17,7 @@ import {
 } from '@nano/product-contracts';
 import { atomicPrivate } from './lifecycle.js';
 import type { NodeConfigurationFile } from './configuration.js';
-import { defaultReasoning } from './providers.js';
+import { defaultReasoning, supportedReasoningLevels } from './providers.js';
 
 export const DEFAULT_CLI_MODEL_PROBE_TIMEOUT_MS = 8_000;
 
@@ -55,6 +55,19 @@ export function workerModelsCachePath(ownerRoot: string): string {
   return join(ownerRoot, 'worker-models-cache.json');
 }
 
+function cleanReasoningEfforts(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const val = typeof item === 'string' ? item.trim() : '';
+    if (!val || seen.has(val)) continue;
+    seen.add(val);
+    out.push(val);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function cleanModelOptions(raw: readonly WorkerModelOption[]): WorkerModelOption[] {
   const seen = new Set<string>();
   const out: WorkerModelOption[] = [];
@@ -63,10 +76,16 @@ function cleanModelOptions(raw: readonly WorkerModelOption[]): WorkerModelOption
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const displayName = typeof item.display_name === 'string' && item.display_name.trim() ? item.display_name.trim() : undefined;
+    const reasoningEfforts = cleanReasoningEfforts(item.reasoning_efforts);
+    const defaultReasoningEffort = typeof item.default_reasoning_effort === 'string' && item.default_reasoning_effort.trim()
+      ? item.default_reasoning_effort.trim()
+      : undefined;
     out.push({
       id,
       ...(displayName && displayName !== id ? { display_name: displayName } : {}),
       ...(item.is_default ? { is_default: true } : {}),
+      ...(reasoningEfforts ? { reasoning_efforts: reasoningEfforts } : {}),
+      ...(defaultReasoningEffort ? { default_reasoning_effort: defaultReasoningEffort } : {}),
     });
   }
   return out;
@@ -259,7 +278,26 @@ async function probeCodexModels(
               : undefined;
         const isDefault = Boolean(entry.isDefault ?? entry.is_default);
         if (isDefault && !defaultModel) defaultModel = id;
-        collected.push({ id, ...(displayName ? { display_name: displayName } : {}), ...(isDefault ? { is_default: true } : {}) });
+        const rawEfforts = Array.isArray(entry.supportedReasoningEfforts)
+          ? (entry.supportedReasoningEfforts as unknown[]).map(e =>
+              typeof e === 'string'
+                ? e
+                : e && typeof e === 'object' && typeof (e as Record<string, unknown>).reasoningEffort === 'string'
+                  ? ((e as Record<string, unknown>).reasoningEffort as string)
+                  : '',
+            )
+          : undefined;
+        const reasoningEfforts = cleanReasoningEfforts(rawEfforts);
+        const defaultEffort = typeof entry.defaultReasoningEffort === 'string' && entry.defaultReasoningEffort.trim()
+          ? entry.defaultReasoningEffort.trim()
+          : undefined;
+        collected.push({
+          id,
+          ...(displayName ? { display_name: displayName } : {}),
+          ...(isDefault ? { is_default: true } : {}),
+          ...(reasoningEfforts ? { reasoning_efforts: reasoningEfforts } : {}),
+          ...(defaultEffort ? { default_reasoning_effort: defaultEffort } : {}),
+        });
       }
       const nextCursor = typeof response.nextCursor === 'string' && response.nextCursor.trim()
         ? response.nextCursor.trim()
@@ -327,7 +365,30 @@ function probeClaudeModels(
               : undefined;
         const isDefault = Boolean(entry.isDefault ?? entry.is_default);
         if (isDefault && !defaultModel) defaultModel = id;
-        collected.push({ id, ...(displayName ? { display_name: displayName } : {}), ...(isDefault ? { is_default: true } : {}) });
+        const rawEfforts = Array.isArray(entry.supportedEffortLevels)
+          ? (entry.supportedEffortLevels as unknown[]).map(e => (typeof e === 'string' ? e : ''))
+          : Array.isArray(entry.supportedReasoningEfforts)
+            ? (entry.supportedReasoningEfforts as unknown[]).map(e =>
+                typeof e === 'string'
+                  ? e
+                  : e && typeof e === 'object' && typeof (e as Record<string, unknown>).reasoningEffort === 'string'
+                    ? ((e as Record<string, unknown>).reasoningEffort as string)
+                    : '',
+              )
+            : undefined;
+        const reasoningEfforts = cleanReasoningEfforts(rawEfforts);
+        const defaultEffort = typeof entry.defaultEffortLevel === 'string' && entry.defaultEffortLevel.trim()
+          ? entry.defaultEffortLevel.trim()
+          : typeof entry.defaultReasoningEffort === 'string' && entry.defaultReasoningEffort.trim()
+            ? entry.defaultReasoningEffort.trim()
+            : undefined;
+        collected.push({
+          id,
+          ...(displayName ? { display_name: displayName } : {}),
+          ...(isDefault ? { is_default: true } : {}),
+          ...(reasoningEfforts ? { reasoning_efforts: reasoningEfforts } : {}),
+          ...(defaultEffort ? { default_reasoning_effort: defaultEffort } : {}),
+        });
       }
       const models = cleanModelOptions(collected);
       if (!models.length) return null;
@@ -401,6 +462,30 @@ async function probeAntigravityModels(
         const rec = item as Record<string, unknown>;
         return rec.id === 'model' || rec.category === 'model';
       }) as Record<string, unknown> | undefined;
+      const effortConfig = configOptions.find(item => {
+        if (!item || typeof item !== 'object') return false;
+        const rec = item as Record<string, unknown>;
+        return rec.id === 'thought_level' || rec.category === 'thought_level' || rec.id === 'reasoning_effort';
+      }) as Record<string, unknown> | undefined;
+      const effortValues: string[] = [];
+      if (effortConfig && Array.isArray(effortConfig.options)) {
+        const flattenEfforts = (items: unknown[]) => {
+          for (const entry of items) {
+            if (!entry || typeof entry !== 'object') continue;
+            const rec = entry as Record<string, unknown>;
+            if (Array.isArray(rec.options)) {
+              flattenEfforts(rec.options);
+              continue;
+            }
+            if (typeof rec.value === 'string' && rec.value.trim()) effortValues.push(rec.value.trim());
+          }
+        };
+        flattenEfforts(effortConfig.options);
+      }
+      const sharedEfforts = cleanReasoningEfforts(effortValues);
+      const sharedDefaultEffort = effortConfig && typeof effortConfig.currentValue === 'string' && effortConfig.currentValue.trim()
+        ? effortConfig.currentValue.trim()
+        : undefined;
 
       const collected: WorkerModelOption[] = [];
       let defaultModel: string | null = null;
@@ -423,6 +508,8 @@ async function probeAntigravityModels(
               id,
               ...(name ? { display_name: name } : {}),
               ...(id === defaultModel ? { is_default: true } : {}),
+              ...(sharedEfforts ? { reasoning_efforts: sharedEfforts } : {}),
+              ...(sharedDefaultEffort ? { default_reasoning_effort: sharedDefaultEffort } : {}),
             });
           }
         };
@@ -443,6 +530,8 @@ async function probeAntigravityModels(
             id,
             ...(name ? { display_name: name } : {}),
             ...(id === defaultModel ? { is_default: true } : {}),
+            ...(sharedEfforts ? { reasoning_efforts: sharedEfforts } : {}),
+            ...(sharedDefaultEffort ? { default_reasoning_effort: sharedDefaultEffort } : {}),
           });
         }
       }
@@ -472,12 +561,14 @@ export function registeredDshModelDescriptors(node: NodeConfigurationFile): Regi
   return node.llm.providers.flatMap(provider =>
     provider.models.map(model => {
       const effort = defaultReasoning(model);
+      const efforts = supportedReasoningLevels(model);
       return {
         name: model.name,
         provider: provider.name,
         model: model.id ?? model.name,
         display_name: model.display_name ?? model.id ?? model.name,
         ...(effort ? { reasoningEffort: effort === 'none' ? 'off' : effort } : {}),
+        ...(efforts && efforts.length > 0 ? { reasoningEfforts: efforts } : {}),
       };
     }),
   );
@@ -496,11 +587,17 @@ export function buildWorkerRuntimeCatalog(
   );
   const probeByRuntime = new Map<WorkerRuntime, DesktopWorkerProbeItem>(probes.map(item => [item.runtime, item]));
   const dshModels: WorkerModelOption[] = node.llm.providers.flatMap(provider =>
-    provider.models.map(model => ({
-      id: model.name,
-      display_name: model.display_name ?? model.id ?? model.name,
-      ...(model.name === node.llm.default_model ? { is_default: true } : {}),
-    })),
+    provider.models.map(model => {
+      const efforts = supportedReasoningLevels(model);
+      const defaultEffort = defaultReasoning(model);
+      return {
+        id: model.name,
+        display_name: model.display_name ?? model.id ?? model.name,
+        ...(model.name === node.llm.default_model ? { is_default: true } : {}),
+        ...(efforts && efforts.length > 0 ? { reasoning_efforts: efforts } : {}),
+        ...(defaultEffort ? { default_reasoning_effort: defaultEffort } : {}),
+      };
+    }),
   );
 
   const items: WorkerRuntimeCatalogItem[] = [];

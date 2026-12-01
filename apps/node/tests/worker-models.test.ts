@@ -50,7 +50,12 @@ function baseNodeConfig(ownerRoot?: string): NodeConfigurationFile {
           api_key_env: 'DEEPSEEK_API_KEY',
           models: [
             { name: 'deepseek:deepseek-chat', id: 'deepseek-chat', display_name: 'DeepSeek Chat' },
-            { name: 'deepseek:deepseek-reasoner', id: 'deepseek-reasoner', display_name: 'DeepSeek Reasoner' },
+            {
+              name: 'deepseek:deepseek-reasoner',
+              id: 'deepseek-reasoner',
+              display_name: 'DeepSeek Reasoner',
+              reasoning: { kind: 'effort', default: 'medium', levels: ['low', 'medium', 'high'] },
+            },
           ],
         },
       ],
@@ -82,7 +87,13 @@ describe('zero-token worker model discovery, caching, and node configuration val
             id: msg.id,
             result: {
               data: [
-                { id: 'gpt-5.4', displayName: 'GPT-5.4', isDefault: true },
+                {
+                  id: 'gpt-5.4',
+                  displayName: 'GPT-5.4',
+                  isDefault: true,
+                  defaultReasoningEffort: 'low',
+                  supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }],
+                },
                 { id: 'o4-mini', displayName: 'o4-mini' },
               ],
             },
@@ -107,7 +118,12 @@ describe('zero-token worker model discovery, caching, and node configuration val
               request_id: msg.request_id,
               response: {
                 models: [
-                  { value: 'claude-sonnet-4-6', displayName: 'Sonnet 4.6', isDefault: true },
+                  {
+                    value: 'claude-sonnet-4-6',
+                    displayName: 'Sonnet 4.6',
+                    isDefault: true,
+                    supportedEffortLevels: ['low', 'medium', 'high'],
+                  },
                   { value: 'claude-opus-4-6', displayName: 'Opus 4.6' },
                 ],
               },
@@ -143,6 +159,12 @@ describe('zero-token worker model discovery, caching, and node configuration val
                     { value: 'gemini-3-flash', name: 'Gemini 3 Flash' },
                   ],
                 },
+                {
+                  id: 'thought_level',
+                  category: 'thought_level',
+                  currentValue: 'high',
+                  options: [{ value: 'low' }, { value: 'high' }, { value: 'xhigh' }],
+                },
               ],
             },
           }) + '\\n');
@@ -160,22 +182,22 @@ describe('zero-token worker model discovery, caching, and node configuration val
     expect(codex).toEqual({
       default_model: 'gpt-5.4',
       models: [
-        { id: 'gpt-5.4', display_name: 'GPT-5.4', is_default: true },
+        { id: 'gpt-5.4', display_name: 'GPT-5.4', is_default: true, reasoning_efforts: ['low', 'high'], default_reasoning_effort: 'low' },
         { id: 'o4-mini' },
       ],
     });
     expect(claude).toEqual({
       default_model: 'claude-sonnet-4-6',
       models: [
-        { id: 'claude-sonnet-4-6', display_name: 'Sonnet 4.6', is_default: true },
+        { id: 'claude-sonnet-4-6', display_name: 'Sonnet 4.6', is_default: true, reasoning_efforts: ['low', 'medium', 'high'] },
         { id: 'claude-opus-4-6', display_name: 'Opus 4.6' },
       ],
     });
     expect(agy).toEqual({
       default_model: 'gemini-3-pro',
       models: [
-        { id: 'gemini-3-pro', display_name: 'Gemini 3 Pro', is_default: true },
-        { id: 'gemini-3-flash', display_name: 'Gemini 3 Flash' },
+        { id: 'gemini-3-pro', display_name: 'Gemini 3 Pro', is_default: true, reasoning_efforts: ['low', 'high', 'xhigh'], default_reasoning_effort: 'high' },
+        { id: 'gemini-3-flash', display_name: 'Gemini 3 Flash', reasoning_efforts: ['low', 'high', 'xhigh'], default_reasoning_effort: 'high' },
       ],
     });
   });
@@ -245,59 +267,28 @@ describe('zero-token worker model discovery, caching, and node configuration val
     const config = await NodeConfiguration.read(configPath);
     expect(config.enabledWorkerRuntimes()).toEqual(['dsh', 'codex']);
 
+    const baseAgent = {
+      agent_id: 'a-1',
+      display_name: 'Dev',
+      work_mode: 'global' as const,
+      default_model: 'deepseek:deepseek-chat',
+      workspace_root: join(dir, 'ws-1'),
+    };
     await expect(
-      config.resolve(
-        {
-          agent_id: 'a-1',
-          display_name: 'Dev',
-          work_mode: 'global',
-          default_model: 'deepseek:deepseek-chat',
-          workspace_root: join(dir, 'ws-1'),
-          worker_policy: {
-            allowed_runtimes: ['dsh', 'claude'],
-            default_runtime: 'dsh',
-          },
-        },
-        true,
-      ),
+      config.resolve({ ...baseAgent, worker_policy: { allowed_runtimes: ['dsh', 'claude'], default_runtime: 'dsh' } }, true),
     ).rejects.toThrow(/not enabled on this node/i);
 
     await expect(
-      config.resolve(
-        {
-          agent_id: 'a-1',
-          display_name: 'Dev',
-          work_mode: 'global',
-          default_model: 'deepseek:deepseek-chat',
-          workspace_root: join(dir, 'ws-1'),
-          worker_policy: {
-            allowed_runtimes: ['dsh'],
-            default_runtime: 'dsh',
-            runtime_models: {
-              dsh: { default_model: 'deepseek:nonexistent' },
-            },
-          },
-        },
-        true,
-      ),
+      config.resolve({ ...baseAgent, worker_policy: { allowed_runtimes: ['dsh'], default_runtime: 'dsh', runtime_models: { dsh: { default_model: 'deepseek:nonexistent' } } } }, true),
     ).rejects.toThrow(/not registered/i);
 
     await expect(
-      config.resolve(
-        {
-          agent_id: 'a-1',
-          display_name: 'Single',
-          work_mode: 'single_thread',
-          default_model: 'deepseek:deepseek-chat',
-          workspace_root: join(dir, 'ws-1'),
-          worker_policy: {
-            allowed_runtimes: ['dsh'],
-            default_runtime: 'dsh',
-          },
-        },
-        true,
-      ),
+      config.resolve({ ...baseAgent, display_name: 'Single', work_mode: 'single_thread', worker_policy: { allowed_runtimes: ['dsh'], default_runtime: 'dsh' } }, true),
     ).rejects.toThrow(/SingleThread|single_thread/i);
+
+    await expect(
+      config.resolve({ ...baseAgent, worker_policy: { allowed_runtimes: ['dsh'], default_runtime: 'dsh', runtime_models: { dsh: { default_model: 'deepseek:deepseek-reasoner', reasoning_effort: 'ultra' } } } }, true),
+    ).rejects.toThrow(/reasoning effort/i);
 
     const resolved = await config.resolve(
       {
@@ -320,6 +311,7 @@ describe('zero-token worker model discovery, caching, and node configuration val
             dsh: {
               default_model: 'deepseek:deepseek-reasoner',
               allowed_models: ['deepseek:deepseek-reasoner'],
+              reasoning_effort: 'high',
             },
           },
         },
@@ -327,6 +319,7 @@ describe('zero-token worker model discovery, caching, and node configuration val
       true,
     );
     expect(resolved.worker_policy?.default_runtime).toBe('codex');
+    expect(resolved.worker_policy?.runtime_models?.dsh?.reasoning_effort).toBe('high');
 
     config.value.agents = [
       {

@@ -212,7 +212,7 @@ struct AgentContractsTests {
     }
 
     @Test func workerPolicyDecodesSerializesAndValidatesNodeSubsetsAndWhitelistCoupling() throws {
-        let capsJSON = #"{"node_id":"n","models":[{"name":"deepseek:chat","provider":"deepseek"}],"skills":[],"tools":[],"features":[],"platform_default_model":"deepseek:chat","worker_runtimes":[{"runtime":"dsh","enabled":true,"available":true,"resolved_path":null,"detail":"Ready","model_probe_status":"ready","default_model":"deepseek:chat","models":[{"id":"deepseek:chat","is_default":true}]},{"runtime":"codex","enabled":true,"available":true,"resolved_path":"/bin/codex","detail":"Found","model_probe_status":"ready","default_model":"gpt-5.4","models":[{"id":"gpt-5.4","is_default":true},{"id":"o4-mini"}]},{"runtime":"claude","enabled":false,"available":true,"resolved_path":"/bin/claude","detail":"Found","model_probe_status":"ready","default_model":"claude-sonnet-4-6","models":[]}]}"#
+        let capsJSON = #"{"node_id":"n","models":[{"name":"deepseek:chat","provider":"deepseek"}],"skills":[],"tools":[],"features":[],"platform_default_model":"deepseek:chat","worker_runtimes":[{"runtime":"dsh","enabled":true,"available":true,"resolved_path":null,"detail":"Ready","model_probe_status":"ready","default_model":"deepseek:chat","models":[{"id":"deepseek:chat","is_default":true}]},{"runtime":"codex","enabled":true,"available":true,"resolved_path":"/bin/codex","detail":"Found","model_probe_status":"ready","default_model":"gpt-5.4","models":[{"id":"gpt-5.4","is_default":true,"reasoning_efforts":["low","high","xhigh"],"default_reasoning_effort":"low"},{"id":"o4-mini","reasoning_efforts":["low","medium"]}]},{"runtime":"claude","enabled":false,"available":true,"resolved_path":"/bin/claude","detail":"Found","model_probe_status":"ready","default_model":"claude-sonnet-4-6","models":[]}]}"#
         let caps = try JSONDecoder().decode(AgentCapabilities.self, from: Data(capsJSON.utf8))
         #expect(caps.worker_runtimes?.count == 3)
 
@@ -264,6 +264,20 @@ struct AgentContractsTests {
         #expect(draft.workerPolicyValidationError(capabilities: caps) == nil)
         draft.default_model = "deepseek:chat"
         #expect(draft.workerPolicyValidationError(capabilities: caps) != nil)
+
+        // Reasoning effort validation rejects unsupported level and accepts supported level
+        draft.worker_policy = AgentWorkerPolicy(
+            allowed_runtimes: ["dsh", "codex"],
+            default_runtime: "codex",
+            runtime_models: ["codex": WorkerRuntimeModelPolicy(default_model: "o4-mini", allowed_models: nil, reasoning_effort: "xhigh")]
+        )
+        #expect(draft.workerPolicyValidationError(capabilities: caps) != nil)
+        draft.worker_policy = AgentWorkerPolicy(
+            allowed_runtimes: ["dsh", "codex"],
+            default_runtime: "codex",
+            runtime_models: ["codex": WorkerRuntimeModelPolicy(default_model: "gpt-5.4", allowed_models: nil, reasoning_effort: "xhigh")]
+        )
+        #expect(draft.workerPolicyValidationError(capabilities: caps) == nil)
     }
 }
 

@@ -43,6 +43,8 @@ const recordSchema = z.object({
   activationId: z.string().optional(),
   requestedModel: z.string().optional(),
   resolvedModel: z.string().optional(),
+  requestedReasoningEffort: z.string().optional(),
+  resolvedReasoningEffort: z.string().optional(),
 });
 export type WorkerRecord = z.infer<typeof recordSchema>;
 const turnUsage = z.object({ id: z.string(), totalTokens: z.number().int().nonnegative().nullable() });
@@ -540,8 +542,10 @@ export class LocalWorkers {
     computerRequestRef?: string,
     modelSelection?: {
       cliModel?: string;
+      cliReasoningEffort?: string;
       dshRoute?: { provider: string; model: string; reasoningEffort?: string };
       resolvedModel?: string;
+      resolvedReasoningEffort?: string;
     },
   ) {
     if (computerRequestRef && runtime === 'dsh') throw new Error('Computer assignment requires a CLI worker');
@@ -567,6 +571,8 @@ export class LocalWorkers {
         state: 'starting',
         ...(modelSelection?.cliModel ? { requestedModel: modelSelection.cliModel } : {}),
         ...(modelSelection?.resolvedModel ? { resolvedModel: modelSelection.resolvedModel } : {}),
+        ...(modelSelection?.cliReasoningEffort ? { requestedReasoningEffort: modelSelection.cliReasoningEffort } : {}),
+        ...(modelSelection?.resolvedReasoningEffort ? { resolvedReasoningEffort: modelSelection.resolvedReasoningEffort } : {}),
       };
       if (runtime === 'dsh') {
         const dshModel = modelSelection?.resolvedModel;
@@ -809,6 +815,7 @@ export class LocalWorkers {
         cwd,
         sessionId: row.sessionId,
         model: row.requestedModel,
+        reasoningEffort: row.requestedReasoningEffort,
         instructions,
         mcp: bridge.mcp,
         computer: bridge.computer,

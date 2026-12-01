@@ -11,6 +11,8 @@ export interface WorkerModelOption {
   id: string;
   display_name?: string;
   is_default?: boolean;
+  reasoning_efforts?: string[];
+  default_reasoning_effort?: string | null;
 }
 
 export interface WorkerRuntimeCatalogItem {
@@ -27,6 +29,7 @@ export interface WorkerRuntimeCatalogItem {
 
 export interface WorkerRuntimeModelPolicy {
   default_model?: string | null;
+  reasoning_effort?: string | null;
   allowed_models?: string[] | null;
 }
 
@@ -42,6 +45,7 @@ export interface RegisteredDshModelDescriptor {
   model: string;
   display_name?: string;
   reasoningEffort?: string;
+  reasoningEfforts?: string[];
 }
 
 const RUNTIME_INDEX = new Map<string, number>(workerRuntimes.map((rt, idx) => [rt, idx]));
@@ -146,6 +150,13 @@ export function normalizeAgentWorkerPolicy(raw: unknown): AgentWorkerPolicy | nu
         }
         default_model = cleanText(policy.default_model);
       }
+      let reasoning_effort: string | null = null;
+      if (policy.reasoning_effort !== undefined && policy.reasoning_effort !== null) {
+        if (typeof policy.reasoning_effort !== 'string') {
+          throw new Error(`Invalid worker_policy runtime_models.${key}.reasoning_effort`);
+        }
+        reasoning_effort = cleanText(policy.reasoning_effort);
+      }
       let allowed_models: string[] | null = null;
       if (policy.allowed_models !== undefined && policy.allowed_models !== null) {
         if (!Array.isArray(policy.allowed_models)) {
@@ -167,9 +178,10 @@ export function normalizeAgentWorkerPolicy(raw: unknown): AgentWorkerPolicy | nu
       if (default_model && allowed_models && !allowed_models.includes(default_model)) {
         throw new Error(`Invalid worker_policy runtime_models.${key}: default_model must belong to allowed_models`);
       }
-      if (default_model === null && allowed_models === null) continue;
+      if (default_model === null && reasoning_effort === null && allowed_models === null) continue;
       const normalizedPolicy: WorkerRuntimeModelPolicy = {
         ...(default_model !== null ? { default_model } : {}),
+        ...(reasoning_effort !== null ? { reasoning_effort } : {}),
         ...(allowed_models !== null ? { allowed_models } : {}),
       };
       entries.push([key, normalizedPolicy]);

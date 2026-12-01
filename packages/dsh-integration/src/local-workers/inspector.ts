@@ -537,6 +537,9 @@ export class WorkerInspector {
       label: redactSecrets(row.label).text,
       runtime: row.runtime as WorkerRuntime,
       ...(row.resolvedModel ?? row.requestedModel ? { model: row.resolvedModel ?? row.requestedModel } : {}),
+      ...(row.resolvedReasoningEffort ?? row.requestedReasoningEffort
+        ? { reasoning_effort: row.resolvedReasoningEffort ?? row.requestedReasoningEffort }
+        : {}),
       state: row.state,
       turn_count: row.turnCount ?? 0,
       ...(row.totalTokens !== undefined ? { total_tokens: row.totalTokens } : {}),
@@ -610,6 +613,9 @@ export class WorkerInspector {
       label: redactSecrets(row.label).text,
       runtime: row.runtime as WorkerRuntime,
       ...(row.resolvedModel ?? row.requestedModel ? { model: row.resolvedModel ?? row.requestedModel } : {}),
+      ...(row.resolvedReasoningEffort ?? row.requestedReasoningEffort
+        ? { reasoning_effort: row.resolvedReasoningEffort ?? row.requestedReasoningEffort }
+        : {}),
       state: row.state,
       turn_count: turnCount,
       ...(totalTokens !== undefined ? { total_tokens: totalTokens } : {}),
@@ -768,6 +774,9 @@ export class WorkerInspector {
       label: redactSecrets(row.label).text,
       runtime: row.runtime as WorkerRuntime,
       ...(row.resolvedModel ?? row.requestedModel ? { model: row.resolvedModel ?? row.requestedModel } : {}),
+      ...(row.resolvedReasoningEffort ?? row.requestedReasoningEffort
+        ? { reasoning_effort: row.resolvedReasoningEffort ?? row.requestedReasoningEffort }
+        : {}),
       state: row.state,
       view,
       items,

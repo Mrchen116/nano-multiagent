@@ -21,16 +21,46 @@ export interface WorkerPolicyConfigView {
   workerPolicy?: AgentWorkerPolicy | null;
 }
 
-export const MAX_CONTEXT_MODELS_PER_RUNTIME = 12;
+export const SHORT_LIST_MODELS_PER_RUNTIME = 6;
+/** @deprecated Alias kept for callers referencing the previous per-runtime cap name. */
+export const MAX_CONTEXT_MODELS_PER_RUNTIME = SHORT_LIST_MODELS_PER_RUNTIME;
 
 export interface AvailableWorkerSummary {
   runtime: WorkerRuntime;
   is_default: boolean;
   available: boolean;
   default_model: string | null;
+  default_reasoning_effort?: string | null;
   model_probe_status: WorkerModelProbeStatus;
   restricted: boolean;
   models: string[];
+  omitted_models?: number;
+}
+
+export interface WorkerRuntimeCatalogModelDetail {
+  id: string;
+  display_name?: string;
+  is_default?: boolean;
+  reasoning_efforts?: string[];
+  default_reasoning_effort?: string | null;
+}
+
+export interface WorkerRuntimeDiscoveryItem {
+  runtime: WorkerRuntime;
+  is_default: boolean;
+  available: boolean;
+  model_probe_status: WorkerModelProbeStatus;
+  default_model: string | null;
+  default_reasoning_effort?: string | null;
+  restricted: boolean;
+  models: WorkerRuntimeCatalogModelDetail[];
+  omitted_models?: number;
+}
+
+export interface WorkerRuntimeDiscoverySuccess {
+  ok: true;
+  runtimes: WorkerRuntimeDiscoveryItem[];
+  hint?: string;
 }
 
 export interface WorkerDispatchRejection {
@@ -39,6 +69,7 @@ export interface WorkerDispatchRejection {
     | 'worker_runtime_not_allowed'
     | 'worker_runtime_unavailable'
     | 'worker_model_not_allowed'
+    | 'worker_reasoning_effort_not_allowed'
     | 'computer_use_requires_cli_worker';
   message: string;
   available_workers: AvailableWorkerSummary[];
@@ -49,13 +80,34 @@ export interface WorkerDispatchResolution {
   runtime: WorkerRuntime;
   /** Explicit model to pass to external CLI (undefined means omit so CLI uses its own default). */
   cliModel?: string;
-  /** Explicit pinned route for DSH worker when overriding Agent default model. */
+  /** Explicit reasoning effort to pass to external CLI (undefined means omit so CLI uses its default). */
+  cliReasoningEffort?: string;
+  /** Explicit pinned route for DSH worker when overriding Agent default model or reasoning effort. */
   dshRoute?: { provider: string; model: string; reasoningEffort?: string };
   /** Resolved human/tool-visible model identifier when known. */
   resolvedModel?: string;
+  /** Resolved human/tool-visible reasoning effort when explicitly requested or overridden. */
+  resolvedReasoningEffort?: string;
 }
 
 export type WorkerDispatchDecision = WorkerDispatchResolution | WorkerDispatchRejection;
+export type WorkerRuntimeDiscoveryDecision = WorkerRuntimeDiscoverySuccess | WorkerDispatchRejection;
+
+function toPiAiReasoningEffort(effort: string): string {
+  return effort === 'none' ? 'off' : effort;
+}
+
+function fromPiAiReasoningEffort(effort: string | undefined): string | undefined {
+  if (!effort) return undefined;
+  return effort === 'off' ? 'none' : effort;
+}
+
+function supportsDshReasoningEffort(supported: readonly string[], requested: string): boolean {
+  if (supported.includes(requested)) return true;
+  if (requested === 'off' && supported.includes('none')) return true;
+  if (requested === 'none' && supported.includes('off')) return true;
+  return false;
+}
 
 function enabledNodeRuntimes(
   config: WorkerPolicyConfigView,
@@ -88,11 +140,16 @@ function catalogEntryFor(
   if (found) return found;
   const enabled = enabledNodeRuntimes(config, catalog).includes(runtime);
   if (runtime === 'dsh') {
-    const models = registeredDshModels.map(m => ({
-      id: m.name,
-      ...(m.display_name ? { display_name: m.display_name } : {}),
-      ...(m.model === config.model && m.provider === config.provider ? { is_default: true } : {}),
-    }));
+    const models = registeredDshModels.map(m => {
+      const defaultEffort = fromPiAiReasoningEffort(m.reasoningEffort);
+      return {
+        id: m.name,
+        ...(m.display_name ? { display_name: m.display_name } : {}),
+        ...(m.model === config.model && m.provider === config.provider ? { is_default: true } : {}),
+        ...(m.reasoningEfforts && m.reasoningEfforts.length > 0 ? { reasoning_efforts: [...m.reasoningEfforts] } : {}),
+        ...(defaultEffort ? { default_reasoning_effort: defaultEffort } : {}),
+      };
+    });
     return {
       runtime: 'dsh',
       enabled,
@@ -146,6 +203,10 @@ function buildAvailableWorkersSummary(
     const defaultModel = modelPolicy?.default_model
       ?? (runtime === 'dsh' ? effectiveDshBaseModel(config, entry, registeredDshModels) : entry.default_model)
       ?? null;
+    const defaultModelOpt = defaultModel ? entry.models.find(item => item.id === defaultModel) : undefined;
+    const defaultReasoningEffort = modelPolicy?.reasoning_effort
+      ?? defaultModelOpt?.default_reasoning_effort
+      ?? null;
     const rawModels = !entry.available
       ? []
       : restricted
@@ -154,14 +215,18 @@ function buildAvailableWorkersSummary(
     const orderedModels = defaultModel && rawModels.includes(defaultModel)
       ? [defaultModel, ...rawModels.filter(m => m !== defaultModel)]
       : rawModels;
+    const shown = orderedModels.slice(0, SHORT_LIST_MODELS_PER_RUNTIME);
+    const omitted = orderedModels.length - shown.length;
     return {
       runtime,
       is_default: runtime === effectiveDefault,
       available: entry.available,
       default_model: defaultModel,
+      ...(defaultReasoningEffort ? { default_reasoning_effort: defaultReasoningEffort } : {}),
       model_probe_status: entry.model_probe_status,
       restricted,
-      models: orderedModels.slice(0, MAX_CONTEXT_MODELS_PER_RUNTIME),
+      models: shown,
+      ...(omitted > 0 ? { omitted_models: omitted } : {}),
     };
   });
 }
@@ -170,13 +235,14 @@ function resolveDshModelDescriptor(
   modelId: string,
   config: WorkerPolicyConfigView,
   registeredDshModels: readonly RegisteredDshModelDescriptor[],
-): { provider: string; model: string; reasoningEffort?: string } | null {
+): { provider: string; model: string; reasoningEffort?: string; reasoningEfforts?: string[] } | null {
   const matched = registeredDshModels.find(item => item.name === modelId || item.model === modelId);
   if (matched) {
     return {
       provider: matched.provider,
       model: matched.model,
       ...(matched.reasoningEffort ? { reasoningEffort: matched.reasoningEffort } : {}),
+      ...(matched.reasoningEfforts && matched.reasoningEfforts.length > 0 ? { reasoningEfforts: matched.reasoningEfforts } : {}),
     };
   }
   if (registeredDshModels.length === 0 && modelId === config.model) {
@@ -189,12 +255,126 @@ function resolveDshModelDescriptor(
   return null;
 }
 
+/** Discover allowed worker runtimes, curated short model lists (or full search matches), and per-model reasoning efforts on demand. */
+export function listWorkerRuntimesCatalog(
+  config: WorkerPolicyConfigView,
+  catalog: readonly WorkerRuntimeCatalogItem[],
+  registeredDshModels: readonly RegisteredDshModelDescriptor[],
+  options: { runtime?: string; search?: string } = {},
+): WorkerRuntimeDiscoveryDecision {
+  const allowed = effectiveAllowedRuntimes(config, catalog);
+  const availableWorkers = buildAvailableWorkersSummary(config, catalog, registeredDshModels);
+  const requestedRuntime = options.runtime?.trim();
+  if (requestedRuntime) {
+    if (!isWorkerRuntime(requestedRuntime)) {
+      return {
+        ok: false,
+        code: 'worker_runtime_not_allowed',
+        message: `Unknown worker runtime "${requestedRuntime}". Supported runtimes: ${workerRuntimes.join(', ')}.`,
+        available_workers: availableWorkers,
+      };
+    }
+    if (!allowed.includes(requestedRuntime)) {
+      return {
+        ok: false,
+        code: 'worker_runtime_not_allowed',
+        message: `Worker runtime "${requestedRuntime}" is not allowed for this Agent or is disabled on this node.`,
+        available_workers: availableWorkers,
+      };
+    }
+  }
+
+  const effectiveDefault = config.workerPolicy
+    ? config.workerPolicy.default_runtime
+    : defaultWorkerRuntimeFor(allowed);
+  const targetRuntimes = requestedRuntime ? [requestedRuntime as WorkerRuntime] : allowed;
+  const needle = options.search?.trim().toLowerCase() ?? '';
+  let anyOmitted = false;
+
+  const runtimes: WorkerRuntimeDiscoveryItem[] = targetRuntimes.map(runtime => {
+    const entry = catalogEntryFor(runtime, config, catalog, registeredDshModels);
+    const modelPolicy = config.workerPolicy?.runtime_models?.[runtime];
+    const whitelist = modelPolicy?.allowed_models && modelPolicy.allowed_models.length > 0 ? modelPolicy.allowed_models : null;
+    const defaultModel = modelPolicy?.default_model
+      ?? (runtime === 'dsh' ? effectiveDshBaseModel(config, entry, registeredDshModels) : entry.default_model)
+      ?? null;
+
+    const catalogById = new Map(entry.models.map(item => [item.id, item]));
+    const baseModels: WorkerRuntimeCatalogModelDetail[] = !entry.available
+      ? []
+      : whitelist
+        ? whitelist.map(id => {
+            const known = catalogById.get(id);
+            return {
+              id,
+              ...(known?.display_name && known.display_name !== id ? { display_name: known.display_name } : {}),
+              ...(id === defaultModel ? { is_default: true } : {}),
+              ...(known?.reasoning_efforts && known.reasoning_efforts.length > 0
+                ? { reasoning_efforts: [...known.reasoning_efforts] }
+                : {}),
+              ...(known?.default_reasoning_effort ? { default_reasoning_effort: known.default_reasoning_effort } : {}),
+            };
+          })
+        : entry.models.map(item => ({
+            id: item.id,
+            ...(item.display_name && item.display_name !== item.id ? { display_name: item.display_name } : {}),
+            ...(item.id === defaultModel ? { is_default: true } : {}),
+            ...(item.reasoning_efforts && item.reasoning_efforts.length > 0
+              ? { reasoning_efforts: [...item.reasoning_efforts] }
+              : {}),
+            ...(item.default_reasoning_effort ? { default_reasoning_effort: item.default_reasoning_effort } : {}),
+          }));
+
+    const ordered = defaultModel
+      ? [
+          ...baseModels.filter(m => m.id === defaultModel),
+          ...baseModels.filter(m => m.id !== defaultModel),
+        ]
+      : baseModels;
+
+    const filtered = needle
+      ? ordered.filter(
+          m => m.id.toLowerCase().includes(needle) || (m.display_name?.toLowerCase().includes(needle) ?? false),
+        )
+      : ordered;
+
+    const shown = needle ? filtered : filtered.slice(0, SHORT_LIST_MODELS_PER_RUNTIME);
+    const omitted = needle ? 0 : Math.max(0, filtered.length - shown.length);
+    if (omitted > 0) anyOmitted = true;
+
+    const defaultOpt = defaultModel ? catalogById.get(defaultModel) : undefined;
+    const defaultReasoningEffort = modelPolicy?.reasoning_effort
+      ?? defaultOpt?.default_reasoning_effort
+      ?? null;
+
+    return {
+      runtime,
+      is_default: runtime === effectiveDefault,
+      available: entry.available,
+      model_probe_status: entry.model_probe_status,
+      default_model: defaultModel,
+      ...(defaultReasoningEffort ? { default_reasoning_effort: defaultReasoningEffort } : {}),
+      restricted: Boolean(whitelist),
+      models: shown,
+      ...(omitted > 0 ? { omitted_models: omitted } : {}),
+    };
+  });
+
+  return {
+    ok: true,
+    runtimes,
+    ...(anyOmitted
+      ? { hint: 'Some models were omitted from the short list. Pass search="<substring>" to list_runtimes to search all models.' }
+      : {}),
+  };
+}
+
 /** Validate and resolve a delegate_worker(start) request against node and Agent policies. */
 export function resolveWorkerDispatch(
   config: WorkerPolicyConfigView,
   catalog: readonly WorkerRuntimeCatalogItem[],
   registeredDshModels: readonly RegisteredDshModelDescriptor[],
-  request: { runtime?: string; model?: string; computerRequestRef?: string },
+  request: { runtime?: string; model?: string; reasoningEffort?: string; computerRequestRef?: string },
 ): WorkerDispatchDecision {
   const allowed = effectiveAllowedRuntimes(config, catalog);
   const availableWorkers = buildAvailableWorkersSummary(config, catalog, registeredDshModels);
@@ -254,9 +434,21 @@ export function resolveWorkerDispatch(
   const whitelist = modelPolicy?.allowed_models && modelPolicy.allowed_models.length > 0 ? modelPolicy.allowed_models : null;
   const overrideDefault = modelPolicy?.default_model ?? null;
   const requestedModel = request.model?.trim() || undefined;
+  const requestedEffort = request.reasoningEffort?.trim() || undefined;
+  const overrideEffort = modelPolicy?.reasoning_effort ?? undefined;
+  const effectiveDefaultModel = overrideDefault
+    ?? (targetRuntime === 'dsh' ? (effectiveDshBaseModel(config, entry, registeredDshModels) ?? config.model) : entry.default_model)
+    ?? null;
+  // Runtime-level default reasoning_effort applies only to the runtime's default model; explicit switches to another model use that model's own default unless reasoning_effort is also specified.
+  const inheritsOverrideEffort = !requestedModel || (effectiveDefaultModel !== null && requestedModel === effectiveDefaultModel);
+  const targetEffort = requestedEffort ?? (inheritsOverrideEffort ? overrideEffort : undefined);
 
   if (targetRuntime === 'dsh') {
     const targetModelId = requestedModel ?? overrideDefault;
+    let resolvedModelId: string;
+    let descriptor: { provider: string; model: string; reasoningEffort?: string; reasoningEfforts?: string[] } | null = null;
+    let needsPin = false;
+
     if (requestedModel) {
       if (whitelist && !whitelist.includes(requestedModel)) {
         return reject(
@@ -264,44 +456,84 @@ export function resolveWorkerDispatch(
           `Model "${requestedModel}" is outside the allowed model list for dsh.`,
         );
       }
-      const descriptor = resolveDshModelDescriptor(requestedModel, config, registeredDshModels);
+      descriptor = resolveDshModelDescriptor(requestedModel, config, registeredDshModels);
       if (!descriptor) {
         return reject(
           'worker_model_not_allowed',
           `Model "${requestedModel}" is not registered on this node for dsh.`,
         );
       }
-      return { ok: true, runtime: 'dsh', dshRoute: descriptor, resolvedModel: requestedModel };
-    }
-    if (targetModelId) {
+      resolvedModelId = requestedModel;
+      needsPin = true;
+    } else if (targetModelId) {
       if (whitelist && !whitelist.includes(targetModelId)) {
         return reject(
           'worker_model_not_allowed',
           `Configured default model "${targetModelId}" is outside the allowed model list for dsh.`,
         );
       }
-      const descriptor = resolveDshModelDescriptor(targetModelId, config, registeredDshModels);
+      descriptor = resolveDshModelDescriptor(targetModelId, config, registeredDshModels);
       if (!descriptor) {
         return reject(
           'worker_model_not_allowed',
           `Configured default model "${targetModelId}" is no longer registered on this node for dsh.`,
         );
       }
-      return { ok: true, runtime: 'dsh', dshRoute: descriptor, resolvedModel: targetModelId };
+      resolvedModelId = targetModelId;
+      needsPin = true;
+    } else {
+      const currentDshName = effectiveDshBaseModel(config, entry, registeredDshModels) ?? config.model;
+      if (whitelist) {
+        if (!whitelist.includes(currentDshName) && !whitelist.includes(config.model)) {
+          return reject(
+            'worker_model_not_allowed',
+            `Default dsh model "${currentDshName}" is outside the allowed model list; specify a model from allowed_models.`,
+          );
+        }
+      }
+      resolvedModelId = currentDshName;
+      if (targetEffort) {
+        descriptor = resolveDshModelDescriptor(currentDshName, config, registeredDshModels) ?? {
+          provider: config.provider,
+          model: config.model,
+          ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
+        };
+        needsPin = true;
+      }
     }
-    const currentDshName = effectiveDshBaseModel(config, entry, registeredDshModels) ?? config.model;
-    if (whitelist) {
-      if (!whitelist.includes(currentDshName) && !whitelist.includes(config.model)) {
+
+    if (targetEffort) {
+      const catalogModel = entry.models.find(item => item.id === resolvedModelId);
+      const supportedEfforts = descriptor?.reasoningEfforts ?? catalogModel?.reasoning_efforts;
+      if (supportedEfforts && supportedEfforts.length > 0 && !supportsDshReasoningEffort(supportedEfforts, targetEffort)) {
         return reject(
-          'worker_model_not_allowed',
-          `Default dsh model "${currentDshName}" is outside the allowed model list; specify a model from allowed_models.`,
+          'worker_reasoning_effort_not_allowed',
+          `Reasoning effort "${targetEffort}" is not supported by model "${resolvedModelId}" on dsh. Supported: ${supportedEfforts.join(', ')}.`,
         );
       }
     }
-    return { ok: true, runtime: 'dsh', resolvedModel: currentDshName };
+
+    if (needsPin && descriptor) {
+      const pinnedEffort = targetEffort ? toPiAiReasoningEffort(targetEffort) : descriptor.reasoningEffort;
+      return {
+        ok: true,
+        runtime: 'dsh',
+        dshRoute: {
+          provider: descriptor.provider,
+          model: descriptor.model,
+          ...(pinnedEffort ? { reasoningEffort: pinnedEffort } : {}),
+        },
+        resolvedModel: resolvedModelId,
+        ...(targetEffort ? { resolvedReasoningEffort: targetEffort } : {}),
+      };
+    }
+    return { ok: true, runtime: 'dsh', resolvedModel: resolvedModelId };
   }
 
   // External CLI runtime (codex / claude / antigravity)
+  let cliModel: string | undefined;
+  let resolvedModel: string | undefined;
+
   if (requestedModel) {
     if (whitelist) {
       if (!whitelist.includes(requestedModel)) {
@@ -310,9 +542,9 @@ export function resolveWorkerDispatch(
           `Model "${requestedModel}" is outside the allowed model list for ${targetRuntime}.`,
         );
       }
-      return { ok: true, runtime: targetRuntime, cliModel: requestedModel, resolvedModel: requestedModel };
-    }
-    if (entry.model_probe_status === 'ready') {
+      cliModel = requestedModel;
+      resolvedModel = requestedModel;
+    } else if (entry.model_probe_status === 'ready') {
       const known = new Set(entry.models.map(item => item.id));
       if (overrideDefault) known.add(overrideDefault);
       if (!known.has(requestedModel)) {
@@ -321,9 +553,9 @@ export function resolveWorkerDispatch(
           `Model "${requestedModel}" is not in the currently available model list for ${targetRuntime}.`,
         );
       }
-      return { ok: true, runtime: targetRuntime, cliModel: requestedModel, resolvedModel: requestedModel };
-    }
-    if (entry.model_probe_status === 'cached') {
+      cliModel = requestedModel;
+      resolvedModel = requestedModel;
+    } else if (entry.model_probe_status === 'cached') {
       const known = new Set(entry.models.map(item => item.id));
       if (overrideDefault) known.add(overrideDefault);
       if (!known.has(requestedModel)) {
@@ -332,23 +564,23 @@ export function resolveWorkerDispatch(
           `Model "${requestedModel}" is not in the cached model list for ${targetRuntime}. Refresh node worker models or add it explicitly in settings.`,
         );
       }
-      return { ok: true, runtime: targetRuntime, cliModel: requestedModel, resolvedModel: requestedModel };
+      cliModel = requestedModel;
+      resolvedModel = requestedModel;
+    } else {
+      // unavailable or unprobed with no whitelist: pass through to CLI itself so CLI validates authoritatively.
+      cliModel = requestedModel;
+      resolvedModel = requestedModel;
     }
-    // unavailable or unprobed with no whitelist: pass through to CLI itself so CLI validates authoritatively.
-    return { ok: true, runtime: targetRuntime, cliModel: requestedModel, resolvedModel: requestedModel };
-  }
-
-  // No explicit model requested (default path)
-  if (overrideDefault) {
+  } else if (overrideDefault) {
     if (whitelist && !whitelist.includes(overrideDefault)) {
       return reject(
         'worker_model_not_allowed',
         `Configured default model "${overrideDefault}" is outside the allowed model list for ${targetRuntime}.`,
       );
     }
-    return { ok: true, runtime: targetRuntime, cliModel: overrideDefault, resolvedModel: overrideDefault };
-  }
-  if (whitelist) {
+    cliModel = overrideDefault;
+    resolvedModel = overrideDefault;
+  } else if (whitelist) {
     const cliDefault = entry.default_model;
     if (!cliDefault || !whitelist.includes(cliDefault)) {
       return reject(
@@ -357,12 +589,33 @@ export function resolveWorkerDispatch(
       );
     }
     // Always pass the validated model explicitly when a whitelist is active so the CLI cannot drift outside it.
-    return { ok: true, runtime: targetRuntime, cliModel: cliDefault, resolvedModel: cliDefault };
+    cliModel = cliDefault;
+    resolvedModel = cliDefault;
+  } else {
+    resolvedModel = entry.default_model ?? undefined;
   }
-  return { ok: true, runtime: targetRuntime, resolvedModel: entry.default_model ?? undefined };
+
+  if (targetEffort && (entry.model_probe_status === 'ready' || entry.model_probe_status === 'cached')) {
+    const targetModelId = cliModel ?? entry.default_model;
+    const modelOpt = targetModelId ? entry.models.find(item => item.id === targetModelId) : undefined;
+    if (modelOpt?.reasoning_efforts && modelOpt.reasoning_efforts.length > 0 && !modelOpt.reasoning_efforts.includes(targetEffort)) {
+      return reject(
+        'worker_reasoning_effort_not_allowed',
+        `Reasoning effort "${targetEffort}" is not supported by model "${targetModelId}" on ${targetRuntime}. Supported: ${modelOpt.reasoning_efforts.join(', ')}.`,
+      );
+    }
+  }
+
+  return {
+    ok: true,
+    runtime: targetRuntime,
+    ...(cliModel ? { cliModel } : {}),
+    ...(targetEffort ? { cliReasoningEffort: targetEffort, resolvedReasoningEffort: targetEffort } : {}),
+    ...(resolvedModel ? { resolvedModel } : {}),
+  };
 }
 
-/** Format a compact dynamic runtime-context notice describing available workers without mutating static prompt prefix. */
+/** Format an ultra-lean dynamic runtime-context notice describing available workers without flat model lists or counts. */
 export function formatWorkerRuntimesContext(
   config: WorkerPolicyConfigView,
   catalog: readonly WorkerRuntimeCatalogItem[],
@@ -384,8 +637,8 @@ export function formatWorkerRuntimesContext(
 
   const lines: string[] = [
     configuredDefaultDisabled
-      ? `Available background worker runtimes (configured default "${effectiveDefault}" is currently disabled on this node; pass an explicit runtime from the list below and omit model by default):`
-      : 'Available background worker runtimes (omit runtime & model by default):',
+      ? `Available background worker runtimes (configured default "${effectiveDefault}" is currently disabled on this node; pass an explicit runtime from the list below and omit model & reasoning_effort by default):`
+      : 'Available background worker runtimes (omit runtime, model & reasoning_effort by default):',
   ];
   if (allowed.length === 0) {
     lines.push('- (none enabled on this node)');
@@ -405,19 +658,17 @@ export function formatWorkerRuntimesContext(
     const defaultPart = defaultModel
       ? `default=${defaultModel}${modelPolicy?.default_model ? ' (override)' : ''}`
       : 'default=cli-default';
-
-    const fullModels = whitelist ? [...whitelist] : entry.models.map(item => item.id);
-    // Prioritize default model first when truncating long lists.
-    const orderedModels = defaultModel && fullModels.includes(defaultModel)
-      ? [defaultModel, ...fullModels.filter(m => m !== defaultModel)]
-      : fullModels;
-    const shown = orderedModels.slice(0, MAX_CONTEXT_MODELS_PER_RUNTIME);
-    const extraCount = orderedModels.length - shown.length;
-    const listLabel = whitelist ? 'allowed_models' : 'models';
-    const modelsPart = shown.length > 0
-      ? `${listLabel}=[${shown.join(', ')}${extraCount > 0 ? `, ... (+${extraCount} more)` : ''}]${whitelist ? ' (restricted)' : ''}`
-      : `models=unavailable (${entry.model_probe_status})`;
-    lines.push(`- ${tag}: ${entry.model_probe_status} | ${defaultPart} | ${modelsPart}`);
+    const parts = [entry.model_probe_status, defaultPart];
+    if (modelPolicy?.reasoning_effort) {
+      parts.push(`effort=${modelPolicy.reasoning_effort} (override)`);
+    }
+    if (whitelist) {
+      parts.push('models=restricted');
+    }
+    lines.push(`- ${tag}: ${parts.join(' | ')}`);
+  }
+  if (allowed.length > 0) {
+    lines.push('Use delegate_worker(action="list_runtimes") only when you need to choose a non-default model or reasoning_effort.');
   }
   return lines.join('\n');
 }

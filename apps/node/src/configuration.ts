@@ -8,7 +8,7 @@ import { atomicPrivate } from './lifecycle.js';
 import { ModelSetupError, type ModelConfiguration } from './model-types.js';
 import { homedir } from 'node:os';
 import { load, dump } from 'js-yaml';
-import { defaultReasoning } from './providers.js';
+import { defaultReasoning, supportedReasoningLevels } from './providers.js';
 import { readApproval } from './approval.js';
 import type { AgentConfiguration, AgentWorkerPolicy, CanonicalAgentConfiguration, AgentWorkspaceWitness, WorkerRuntime, WorkerRuntimeCatalogItem } from '@nano/product-contracts';
 import {canonicalAgentConfiguration, agentConfigurationFingerprint} from '@nano/product-contracts/configuration';
@@ -182,17 +182,42 @@ export class NodeConfiguration {
           { error_code: 'invalid_agent_config' },
         );
       }
-      const registeredDsh = new Set(this.value.llm.providers.flatMap(provider => provider.models.map(model => model.name)));
+      const dshModelsByName = new Map(
+        this.value.llm.providers.flatMap(provider => provider.models.map(model => [model.name, model] as const)),
+      );
       const catalogByRuntime = new Map((workerCatalog ?? []).map(item => [item.runtime, item]));
       for (const [runtime, modelPolicy] of Object.entries(candidate.worker_policy.runtime_models ?? {}) as [WorkerRuntime, NonNullable<AgentWorkerPolicy['runtime_models']>[WorkerRuntime]][]) {
         if (!modelPolicy) continue;
         if (runtime === 'dsh') {
-          if (modelPolicy.default_model && !registeredDsh.has(modelPolicy.default_model)) {
+          if (modelPolicy.default_model && !dshModelsByName.has(modelPolicy.default_model)) {
             throw Object.assign(new Error(`DSH worker default_model is not registered: ${modelPolicy.default_model}`), { error_code: 'invalid_agent_config' });
           }
           for (const modelId of modelPolicy.allowed_models ?? []) {
-            if (!registeredDsh.has(modelId)) {
+            if (!dshModelsByName.has(modelId)) {
               throw Object.assign(new Error(`DSH worker allowed model is not registered: ${modelId}`), { error_code: 'invalid_agent_config' });
+            }
+          }
+          if (modelPolicy.reasoning_effort) {
+            const targetDshName = modelPolicy.default_model || candidate.default_model || this.value.llm.default_model;
+            const targetModel = dshModelsByName.get(targetDshName);
+            const supported = targetModel ? supportedReasoningLevels(targetModel) : undefined;
+            if (supported && supported.length > 0 && !supported.includes(modelPolicy.reasoning_effort)) {
+              throw Object.assign(
+                new Error(`Unsupported reasoning effort "${modelPolicy.reasoning_effort}" for DSH model ${targetDshName}`),
+                { error_code: 'invalid_agent_config' },
+              );
+            }
+          }
+        } else if (modelPolicy.reasoning_effort) {
+          const entry = catalogByRuntime.get(runtime);
+          if (entry && (entry.model_probe_status === 'ready' || entry.model_probe_status === 'cached')) {
+            const targetModelId = modelPolicy.default_model || entry.default_model;
+            const matched = targetModelId ? entry.models.find(m => m.id === targetModelId) : undefined;
+            if (matched?.reasoning_efforts && matched.reasoning_efforts.length > 0 && !matched.reasoning_efforts.includes(modelPolicy.reasoning_effort)) {
+              throw Object.assign(
+                new Error(`Unsupported reasoning effort "${modelPolicy.reasoning_effort}" for ${runtime} model ${targetModelId}`),
+                { error_code: 'invalid_agent_config' },
+              );
             }
           }
         }

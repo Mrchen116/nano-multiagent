@@ -5,6 +5,8 @@ struct WorkerModelOption: Codable, Sendable, Equatable, Identifiable {
     var id: String
     var display_name: String? = nil
     var is_default: Bool? = nil
+    var reasoning_efforts: [String]? = nil
+    var default_reasoning_effort: String? = nil
     var displayLabel: String {
         if let name = display_name, !name.isEmpty, name != id { return "\(name) (\(id))" }
         return id
@@ -27,6 +29,7 @@ struct WorkerRuntimeCatalogItem: Codable, Sendable, Equatable, Identifiable {
 struct WorkerRuntimeModelPolicy: Codable, Sendable, Equatable {
     var default_model: String? = nil
     var allowed_models: [String]? = nil
+    var reasoning_effort: String? = nil
 }
 
 struct AgentWorkerPolicy: Codable, Sendable, Equatable {
@@ -209,20 +212,31 @@ struct AgentDraft: Equatable, Sendable {
         }
         let catalog = capabilities?.worker_runtimes ?? []
         for rt in policy.allowed_runtimes {
-            guard let mp = policy.runtime_models?[rt], let whitelist = mp.allowed_models else { continue }
-            if whitelist.isEmpty {
-                return L("\(WorkerRuntimeOrder.displayName(rt)) 已开启模型白名单，请至少选择或添加 1 个允许模型。", "\(WorkerRuntimeOrder.displayName(rt)) uses an allowlist; add at least one allowed model.")
-            }
+            guard let mp = policy.runtime_models?[rt] else { continue }
+            let catalogEntry = catalog.first(where: { $0.runtime == rt })
             let agentBaseDshDefault = default_model.isEmpty ? capabilities?.platform_default_model : default_model
             let entryDefault = rt == "dsh"
-                ? (agentBaseDshDefault ?? catalog.first(where: { $0.runtime == rt })?.default_model)
-                : catalog.first(where: { $0.runtime == rt })?.default_model
+                ? (agentBaseDshDefault ?? catalogEntry?.default_model)
+                : catalogEntry?.default_model
             let effectiveDefault = mp.default_model ?? entryDefault
-            if let explicit = mp.default_model, !whitelist.contains(explicit) {
-                return L("\(WorkerRuntimeOrder.displayName(rt)) 的默认模型不在允许白名单内。", "\(WorkerRuntimeOrder.displayName(rt)) default model must be in the allowlist.")
+            if let whitelist = mp.allowed_models {
+                if whitelist.isEmpty {
+                    return L("\(WorkerRuntimeOrder.displayName(rt)) 已开启模型白名单，请至少选择或添加 1 个允许模型。", "\(WorkerRuntimeOrder.displayName(rt)) uses an allowlist; add at least one allowed model.")
+                }
+                if let explicit = mp.default_model, !whitelist.contains(explicit) {
+                    return L("\(WorkerRuntimeOrder.displayName(rt)) 的默认模型不在允许白名单内。", "\(WorkerRuntimeOrder.displayName(rt)) default model must be in the allowlist.")
+                }
+                if effectiveDefault == nil || !whitelist.contains(effectiveDefault!) {
+                    return L("\(WorkerRuntimeOrder.displayName(rt)) 的允许白名单不包含引擎默认模型，请在白名单中指定一个默认模型。", "\(WorkerRuntimeOrder.displayName(rt)) allowlist excludes the engine default; pick a default model from the allowlist.")
+                }
             }
-            if effectiveDefault == nil || !whitelist.contains(effectiveDefault!) {
-                return L("\(WorkerRuntimeOrder.displayName(rt)) 的允许白名单不包含引擎默认模型，请在白名单中指定一个默认模型。", "\(WorkerRuntimeOrder.displayName(rt)) allowlist excludes the engine default; pick a default model from the allowlist.")
+            if let effort = mp.reasoning_effort, !effort.isEmpty,
+               let catalogEntry, catalogEntry.model_probe_status == "ready" || catalogEntry.model_probe_status == "cached",
+               let effectiveDefault,
+               let targetOpt = catalogEntry.models.first(where: { $0.id == effectiveDefault }),
+               let supported = targetOpt.reasoning_efforts, !supported.isEmpty,
+               !supported.contains(effort) {
+                return L("\(WorkerRuntimeOrder.displayName(rt)) 的推理强度「\(effort)」不被当前模型支持。", "\(WorkerRuntimeOrder.displayName(rt)) reasoning effort \"\(effort)\" is not supported by the selected model.")
             }
         }
         return nil

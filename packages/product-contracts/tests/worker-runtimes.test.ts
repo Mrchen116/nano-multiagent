@@ -25,6 +25,10 @@ describe('worker-runtimes contracts', () => {
         codex: {
           default_model: 'gpt-5.4',
           allowed_models: ['gpt-5.4', 'o4-mini', 'gpt-5.4'],
+          reasoning_effort: ' high ',
+        },
+        dsh: {
+          reasoning_effort: '   ',
         },
       },
     });
@@ -35,6 +39,7 @@ describe('worker-runtimes contracts', () => {
         codex: {
           default_model: 'gpt-5.4',
           allowed_models: ['gpt-5.4', 'o4-mini'],
+          reasoning_effort: 'high',
         },
       },
     });

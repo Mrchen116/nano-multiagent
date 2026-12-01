@@ -30,8 +30,8 @@ const SAMPLE_CATALOG: WorkerRuntimeCatalogItem[] = [
     model_probe_status: "ready",
     default_model: "gpt-5.4",
     models: [
-      { id: "gpt-5.4", display_name: "GPT-5.4", is_default: true },
-      { id: "o4-mini" },
+      { id: "gpt-5.4", display_name: "GPT-5.4", is_default: true, reasoning_efforts: ["low", "medium", "high", "xhigh"], default_reasoning_effort: "low" },
+      { id: "o4-mini", reasoning_efforts: ["low", "medium"], default_reasoning_effort: "low" },
     ],
     checked_at: "2026-12-01T00:00:00.000Z",
   },
@@ -263,5 +263,29 @@ describe("WorkerPolicyField progressive disclosure & validation", () => {
     };
     expect(validateWorkerPolicyDraft(policyWithAgentBaseOnly, SAMPLE_CATALOG, "global", true, undefined, "deepseek:deepseek-reasoner")).toBeNull();
     expect(validateWorkerPolicyDraft(policyWithAgentBaseOnly, SAMPLE_CATALOG, "global", true, undefined, "deepseek:deepseek-chat")).not.toBeNull();
+  });
+
+  it("supports Level 2 default reasoning_effort override and clears incompatible effort on model switch", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+
+    await user.click(screen.getByRole("button", { name: "自定义引擎与模型" }));
+    const codexRow = screen.getByTestId("worker-row-codex");
+    await user.click(within(codexRow).getByRole("button", { name: /配置模型/ }));
+    const codexDrawer = screen.getByTestId("worker-model-drawer-codex");
+
+    const effortSelect = within(codexDrawer).getByLabelText("默认推理强度") as HTMLSelectElement;
+    expect(effortSelect.value).toBe("");
+    await user.selectOptions(effortSelect, "xhigh");
+    expect(JSON.parse(screen.getByTestId("policy-json").textContent ?? "null")).toMatchObject({
+      runtime_models: { codex: { reasoning_effort: "xhigh" } },
+    });
+    expect(within(codexRow).getByText(/推理强度 xhigh/)).toBeInTheDocument();
+
+    // Switching default model to o4-mini (which only supports low/medium) clears incompatible xhigh automatically
+    await user.selectOptions(within(codexDrawer).getByLabelText("该引擎默认模型覆盖"), "o4-mini");
+    const parsedAfterSwitch = JSON.parse(screen.getByTestId("policy-json").textContent ?? "null") as AgentWorkerPolicy;
+    expect(parsedAfterSwitch.runtime_models?.codex).toEqual({ default_model: "o4-mini" });
+    expect(screen.getByTestId("validation-state").textContent).toBe("valid");
   });
 });

@@ -71,6 +71,20 @@ describe('local-worker real DSH runtime dispatch', () => {
             yield { type: 'finish', reason: { kind: 'tool-calls' }, usage: { inputTokens: 10, outputTokens: 5 } };
             return;
           }
+          if (text.includes('TRIGGER_LIST_RUNTIMES') && !text.includes('call-list-1')) {
+            yield {
+              type: 'block-end',
+              index: 0,
+              block: {
+                type: 'tool-call',
+                id: 'call-list-1',
+                name: 'delegate_worker',
+                arguments: JSON.stringify({ action: 'list_runtimes', runtime: 'codex', search: '5.5' }),
+              },
+            };
+            yield { type: 'finish', reason: { kind: 'tool-calls' }, usage: { inputTokens: 10, outputTokens: 5 } };
+            return;
+          }
           if (text.includes('TRIGGER_PIN_DSH') && !text.includes('call-pin-1')) {
             yield {
               type: 'block-end',
@@ -248,7 +262,9 @@ describe('local-worker real DSH runtime dispatch', () => {
         registeredDshModels,
       });
 
-      // Turn 2: trigger DSH worker pinned to fixture:alt-model
+      // Turn 2: discover refreshed gpt-5.5-preview on demand via delegate_worker(action="list_runtimes", search="5.5")
+      await submit('m2-list', 'TRIGGER_LIST_RUNTIMES');
+      // Turn 3: trigger DSH worker pinned to fixture:alt-model
       await submit('m2', 'TRIGGER_PIN_DSH');
 
       // Wait until the DSH child worker actually calls LLM with alt-model
@@ -284,9 +300,11 @@ describe('local-worker real DSH runtime dispatch', () => {
         expect(JSON.stringify(req.delegateTool)).toBe(firstTool);
       }
 
-      // 2. Dynamic runtime-context notice delivered updated gpt-5.5-preview in messages, NOT in system prompt!
+      // 2. Dynamic runtime-context stays ultra-lean (NO flat models=[...] list); refreshed gpt-5.5-preview is discovered via list_runtimes!
       expect(firstSystem).not.toContain('gpt-5.5-preview');
       const lastRootMessages = JSON.stringify(rootRequests.at(-1)!.messages);
+      expect(lastRootMessages).not.toContain('models=[');
+      expect(lastRootMessages).toContain('delegate_worker(action=\\"list_runtimes\\")');
       expect(lastRootMessages).toContain('gpt-5.5-preview');
       // 3. Structured JSON rejection for claude appeared in tool result with available_workers
       expect(lastRootMessages).toContain('worker_runtime_not_allowed');

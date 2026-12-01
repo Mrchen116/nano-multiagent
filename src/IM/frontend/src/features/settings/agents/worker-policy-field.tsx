@@ -50,18 +50,35 @@ function modelsForRuntime(
 ): { models: WorkerModelOption[]; defaultModel: string | null; probeStatus: WorkerRuntimeCatalogItem["model_probe_status"] } {
   if (runtime === "dsh") {
     const resolvedDshDefault = agentDefaultModel || platformDefaultModel || entry?.default_model || null;
+    const dshMetaByName = new Map(dshModelOptions.map((m) => [m.name, m]));
     if (entry && entry.models.length > 0) {
       return {
-        models: entry.models,
+        models: entry.models.map((item) => {
+          if (item.reasoning_efforts && item.reasoning_efforts.length > 0) return item;
+          const reasoning = dshMetaByName.get(item.id)?.reasoning;
+          const levels = reasoning && "levels" in reasoning ? reasoning.levels : undefined;
+          const def = reasoning && "default" in reasoning ? reasoning.default : undefined;
+          return {
+            ...item,
+            ...(levels && levels.length > 0 ? { reasoning_efforts: levels } : {}),
+            ...(def ? { default_reasoning_effort: def } : {}),
+          };
+        }),
         defaultModel: resolvedDshDefault,
         probeStatus: entry.model_probe_status,
       };
     }
-    const mapped: WorkerModelOption[] = dshModelOptions.map((m) => ({
-      id: m.name,
-      ...(m.display_name && m.display_name !== m.name ? { display_name: m.display_name } : {}),
-      ...(m.name === resolvedDshDefault ? { is_default: true } : {}),
-    }));
+    const mapped: WorkerModelOption[] = dshModelOptions.map((m) => {
+      const levels = m.reasoning && "levels" in m.reasoning ? m.reasoning.levels : undefined;
+      const def = m.reasoning && "default" in m.reasoning ? m.reasoning.default : undefined;
+      return {
+        id: m.name,
+        ...(m.display_name && m.display_name !== m.name ? { display_name: m.display_name } : {}),
+        ...(m.name === resolvedDshDefault ? { is_default: true } : {}),
+        ...(levels && levels.length > 0 ? { reasoning_efforts: levels } : {}),
+        ...(def ? { default_reasoning_effort: def } : {}),
+      };
+    });
     return {
       models: mapped,
       defaultModel: resolvedDshDefault ?? mapped[0]?.id ?? null,
@@ -73,6 +90,21 @@ function modelsForRuntime(
     defaultModel: entry?.default_model ?? null,
     probeStatus: entry?.model_probe_status ?? "unprobed",
   };
+}
+
+function preserveCompatibleEffort(
+  nextEffectiveModelId: string | null,
+  models: readonly WorkerModelOption[],
+  previousEffort: string | null | undefined,
+): string | undefined {
+  const trimmed = previousEffort?.trim();
+  if (!trimmed) return undefined;
+  const opt = nextEffectiveModelId ? models.find((m) => m.id === nextEffectiveModelId) : undefined;
+  // Clear effort when switching to a known catalog model that either lacks reasoning support or excludes the effort; preserve for unprobed/manual models.
+  if (opt && (!opt.reasoning_efforts || opt.reasoning_efforts.length === 0 || !opt.reasoning_efforts.includes(trimmed))) {
+    return undefined;
+  }
+  return trimmed;
 }
 
 /** Return configured runtimes that are no longer enabled on the node. */
@@ -120,6 +152,11 @@ export function validateWorkerPolicyDraft(
   for (const rt of policy.allowed_runtimes) {
     const mp = policy.runtime_models?.[rt];
     if (!mp) continue;
+    const catalogEntry = catalog.find((item) => item.runtime === rt);
+    const runtimeDefault = rt === "dsh"
+      ? (agentDshDefaultModel || catalogEntry?.default_model || null)
+      : (catalogEntry?.default_model ?? null);
+    const effectiveDefault = mp.default_model ?? runtimeDefault;
     const whitelist = mp.allowed_models;
     if (whitelist !== undefined && whitelist !== null) {
       if (whitelist.length === 0) {
@@ -128,11 +165,6 @@ export function validateWorkerPolicyDraft(
           `${runtimeDisplayName(rt, zh)} uses an allowlist; add at least one allowed model.`,
         );
       }
-      const catalogEntry = catalog.find((item) => item.runtime === rt);
-      const runtimeDefault = rt === "dsh"
-        ? (agentDshDefaultModel || catalogEntry?.default_model || null)
-        : (catalogEntry?.default_model ?? null);
-      const effectiveDefault = mp.default_model ?? runtimeDefault;
       if (mp.default_model && !whitelist.includes(mp.default_model)) {
         return text(
           `${runtimeDisplayName(rt, zh)} 的默认模型「${mp.default_model}」不在允许白名单内。`,
@@ -143,6 +175,15 @@ export function validateWorkerPolicyDraft(
         return text(
           `${runtimeDisplayName(rt, zh)} 的允许白名单不包含引擎默认模型，请在白名单中指定一个默认模型。`,
           `${runtimeDisplayName(rt, zh)} allowlist excludes the engine default; pick a default model from the allowlist.`,
+        );
+      }
+    }
+    if (mp.reasoning_effort && catalogEntry && (catalogEntry.model_probe_status === "ready" || catalogEntry.model_probe_status === "cached")) {
+      const targetModelOpt = effectiveDefault ? catalogEntry.models.find((m) => m.id === effectiveDefault) : undefined;
+      if (targetModelOpt?.reasoning_efforts && targetModelOpt.reasoning_efforts.length > 0 && !targetModelOpt.reasoning_efforts.includes(mp.reasoning_effort)) {
+        return text(
+          `${runtimeDisplayName(rt, zh)} 的推理强度「${mp.reasoning_effort}」不被当前模型支持。`,
+          `${runtimeDisplayName(rt, zh)} reasoning effort "${mp.reasoning_effort}" is not supported by the selected model.`,
         );
       }
     }
@@ -163,10 +204,12 @@ function cleanRuntimeModels(
     const allowedModels = Array.isArray(entry.allowed_models)
       ? Array.from(new Set(entry.allowed_models.map((item) => item.trim()).filter(Boolean)))
       : null;
-    if (defaultModel !== null || allowedModels !== null) {
+    const reasoningEffort = entry.reasoning_effort?.trim() || null;
+    if (defaultModel !== null || allowedModels !== null || reasoningEffort !== null) {
       out[rt] = {
         ...(defaultModel !== null ? { default_model: defaultModel } : {}),
         ...(allowedModels !== null ? { allowed_models: allowedModels } : {}),
+        ...(reasoningEffort !== null ? { reasoning_effort: reasoningEffort } : {}),
       };
     }
   }
@@ -476,6 +519,12 @@ export function WorkerPolicyField({
               const modelPolicy = policy?.runtime_models?.[rt];
               const isRestricted = Array.isArray(modelPolicy?.allowed_models);
               const drawerOpen = openDrawer === rt && isChecked && !isRevoked;
+              const effectiveSelectedModelId = modelPolicy?.default_model || catalogDefaultModel || null;
+              const selectedModelOpt = effectiveSelectedModelId
+                ? models.find((m) => m.id === effectiveSelectedModelId)
+                : undefined;
+              const supportedEfforts = selectedModelOpt?.reasoning_efforts ?? [];
+              const savedEffort = modelPolicy?.reasoning_effort ?? "";
 
               const modelSummaryLine = isRevoked
                 ? text("该引擎已在节点停用，无法被新任务调度", "Disabled on node; cannot be scheduled")
@@ -489,12 +538,12 @@ export function WorkerPolicyField({
                           : text("未启用", "Disabled"))
                       : probeStatus === "ready" || probeStatus === "cached"
                         ? text(
-                            `已发现 ${models.length} 个可用模型${catalogDefaultModel ? ` · 引擎默认 ${catalogDefaultModel}` : ""}${isRestricted ? ` · 已收紧至 ${modelPolicy!.allowed_models!.length} 个` : ""}`,
-                            `${models.length} models available${catalogDefaultModel ? ` · default ${catalogDefaultModel}` : ""}${isRestricted ? ` · allowlist (${modelPolicy!.allowed_models!.length})` : ""}`,
+                            `已发现 ${models.length} 个可用模型${catalogDefaultModel ? ` · 引擎默认 ${catalogDefaultModel}` : ""}${savedEffort ? ` · 推理强度 ${savedEffort}` : ""}${isRestricted ? ` · 已收紧至 ${modelPolicy!.allowed_models!.length} 个` : ""}`,
+                            `${models.length} models available${catalogDefaultModel ? ` · default ${catalogDefaultModel}` : ""}${savedEffort ? ` · effort ${savedEffort}` : ""}${isRestricted ? ` · allowlist (${modelPolicy!.allowed_models!.length})` : ""}`,
                           )
                         : text(
-                            "暂无法列出模型（未填写模型时仍可正常使用引擎默认模型）",
-                            "Model list unavailable (omitting model still uses engine default)",
+                            `暂无法列出模型（未填写模型时仍可正常使用引擎默认模型）${savedEffort ? ` · 推理强度 ${savedEffort}` : ""}`,
+                            `Model list unavailable (omitting model still uses engine default)${savedEffort ? ` · effort ${savedEffort}` : ""}`,
                           );
 
               const effectiveWhitelist = modelPolicy?.allowed_models ?? [];
@@ -583,9 +632,15 @@ export function WorkerPolicyField({
                             value={modelPolicy?.default_model ?? ""}
                             onChange={(event) => {
                               const nextVal = event.target.value || null;
+                              const nextEffort = preserveCompatibleEffort(
+                                nextVal || catalogDefaultModel,
+                                models,
+                                modelPolicy?.reasoning_effort,
+                              );
                               updateRuntimeModelPolicy(rt, {
                                 ...(nextVal ? { default_model: nextVal } : {}),
                                 ...(isRestricted ? { allowed_models: effectiveWhitelist } : {}),
+                                ...(nextEffort ? { reasoning_effort: nextEffort } : {}),
                               });
                             }}
                           >
@@ -624,14 +679,63 @@ export function WorkerPolicyField({
                             )}
                             onChange={(event) => {
                               const nextVal = event.target.value;
+                              const nextEffort = preserveCompatibleEffort(
+                                nextVal.trim() || catalogDefaultModel,
+                                models,
+                                modelPolicy?.reasoning_effort,
+                              );
                               updateRuntimeModelPolicy(rt, {
                                 ...(nextVal.trim() ? { default_model: nextVal } : {}),
                                 ...(isRestricted ? { allowed_models: effectiveWhitelist } : {}),
+                                ...(nextEffort ? { reasoning_effort: nextEffort } : {}),
                               });
                             }}
                           />
                         )}
                       </div>
+
+                      {(supportedEfforts.length > 0 || Boolean(savedEffort)) && (
+                        <div className="im-worker-drawer-field">
+                          <label htmlFor={`worker-reasoning-effort-${rt}`}>
+                            {text("默认推理强度", "Default reasoning effort")}
+                          </label>
+                          <select
+                            id={`worker-reasoning-effort-${rt}`}
+                            className="im-input"
+                            disabled={disabled}
+                            value={savedEffort}
+                            onChange={(event) => {
+                              const nextEffort = event.target.value || null;
+                              const nextEntry: WorkerRuntimeModelPolicy = {
+                                ...(modelPolicy?.default_model ? { default_model: modelPolicy.default_model } : {}),
+                                ...(isRestricted ? { allowed_models: effectiveWhitelist } : {}),
+                                ...(nextEffort ? { reasoning_effort: nextEffort } : {}),
+                              };
+                              updateRuntimeModelPolicy(
+                                rt,
+                                Object.keys(nextEntry).length > 0 ? nextEntry : null,
+                              );
+                            }}
+                          >
+                            <option value="">
+                              {selectedModelOpt?.default_reasoning_effort
+                                ? text(
+                                    `跟随模型默认（${selectedModelOpt.default_reasoning_effort}）`,
+                                    `Follow model default (${selectedModelOpt.default_reasoning_effort})`,
+                                  )
+                                : text("跟随模型默认（不显式传参）", "Follow model default (omit parameter)")}
+                            </option>
+                            {savedEffort && !supportedEfforts.includes(savedEffort) && (
+                              <option value={savedEffort}>{savedEffort}</option>
+                            )}
+                            {supportedEfforts.map((level) => (
+                              <option key={level} value={level}>
+                                {level}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
 
                       <div className="im-worker-drawer-field">
                         <span className="im-worker-drawer-sublabel">
@@ -645,9 +749,13 @@ export function WorkerPolicyField({
                               checked={!isRestricted}
                               disabled={disabled}
                               onChange={() => {
+                                const nextEntry: WorkerRuntimeModelPolicy = {
+                                  ...(modelPolicy?.default_model ? { default_model: modelPolicy.default_model } : {}),
+                                  ...(modelPolicy?.reasoning_effort ? { reasoning_effort: modelPolicy.reasoning_effort } : {}),
+                                };
                                 updateRuntimeModelPolicy(
                                   rt,
-                                  modelPolicy?.default_model ? { default_model: modelPolicy.default_model } : null,
+                                  Object.keys(nextEntry).length > 0 ? nextEntry : null,
                                 );
                               }}
                             />
@@ -672,9 +780,15 @@ export function WorkerPolicyField({
                                     : catalogDefaultModel && initialList.includes(catalogDefaultModel)
                                       ? undefined
                                       : initialList[0];
+                                const nextEffort = preserveCompatibleEffort(
+                                  nextDefault || catalogDefaultModel,
+                                  models,
+                                  modelPolicy?.reasoning_effort,
+                                );
                                 updateRuntimeModelPolicy(rt, {
                                   ...(nextDefault ? { default_model: nextDefault } : {}),
                                   allowed_models: initialList,
+                                  ...(nextEffort ? { reasoning_effort: nextEffort } : {}),
                                 });
                               }}
                             />
@@ -705,9 +819,15 @@ export function WorkerPolicyField({
                                           if (!nextDefault && (!catalogDefaultModel || !nextList.includes(catalogDefaultModel))) {
                                             nextDefault = nextList[0];
                                           }
+                                          const nextEffort = preserveCompatibleEffort(
+                                            nextDefault || catalogDefaultModel,
+                                            models,
+                                            modelPolicy?.reasoning_effort,
+                                          );
                                           updateRuntimeModelPolicy(rt, {
                                             ...(nextDefault ? { default_model: nextDefault } : {}),
                                             allowed_models: nextList,
+                                            ...(nextEffort ? { reasoning_effort: nextEffort } : {}),
                                           });
                                         }}
                                       />
@@ -741,9 +861,15 @@ export function WorkerPolicyField({
                                           if (!nextDefault && (!catalogDefaultModel || !nextList.includes(catalogDefaultModel))) {
                                             nextDefault = nextList[0];
                                           }
+                                          const nextEffort = preserveCompatibleEffort(
+                                            nextDefault || catalogDefaultModel,
+                                            models,
+                                            modelPolicy?.reasoning_effort,
+                                          );
                                           updateRuntimeModelPolicy(rt, {
                                             ...(nextDefault ? { default_model: nextDefault } : {}),
                                             allowed_models: nextList,
+                                            ...(nextEffort ? { reasoning_effort: nextEffort } : {}),
                                           });
                                         }}
                                       >
@@ -763,9 +889,15 @@ export function WorkerPolicyField({
                                 if (!nextDefault && (!catalogDefaultModel || !nextList.includes(catalogDefaultModel))) {
                                   nextDefault = nextList[0];
                                 }
+                                const nextEffort = preserveCompatibleEffort(
+                                  nextDefault || catalogDefaultModel,
+                                  models,
+                                  modelPolicy?.reasoning_effort,
+                                );
                                 updateRuntimeModelPolicy(rt, {
                                   ...(nextDefault ? { default_model: nextDefault } : {}),
                                   allowed_models: nextList,
+                                  ...(nextEffort ? { reasoning_effort: nextEffort } : {}),
                                 });
                                 setCustomModelInputs((prev) => ({ ...prev, [rt]: "" }));
                               };

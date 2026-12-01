@@ -248,15 +248,18 @@ struct AgentWorkerPolicyDetailView: View {
         let available = runtime == "dsh" ? true : (entry?.available ?? false)
         if !available { return L("本机尚未检测到该引擎 CLI", "CLI not installed on this computer") }
         let status = entry?.model_probe_status ?? (runtime == "dsh" ? "ready" : "unprobed")
+        let effortSuffix = draft.worker_policy?.runtime_models?[runtime]?.reasoning_effort.map {
+            L(" · 推理强度 \($0)", " · effort \($0)")
+        } ?? ""
         if status == "ready" || status == "cached" {
             let count = runtime == "dsh" ? max(entry?.models.count ?? 0, capabilities?.models.count ?? 0) : (entry?.models.count ?? 0)
             let dshBase = draft.default_model.isEmpty ? nil : draft.default_model
             let def = runtime == "dsh"
                 ? (dshBase ?? capabilities?.platform_default_model ?? entry?.default_model)
                 : entry?.default_model
-            return L("已发现 \(count) 个模型", "\(count) models discovered") + (def.map { L(" · 默认 \($0)", " · default \($0)") } ?? "")
+            return L("已发现 \(count) 个模型", "\(count) models discovered") + (def.map { L(" · 默认 \($0)", " · default \($0)") } ?? "") + effortSuffix
         }
-        return L("暂无法列出模型（仍可使用引擎默认模型）", "Model list unavailable (engine default still works)")
+        return L("暂无法列出模型（仍可使用引擎默认模型）", "Model list unavailable (engine default still works)") + effortSuffix
     }
 
     private func ensureExplicit() -> AgentWorkerPolicy {
@@ -273,7 +276,7 @@ struct AgentWorkerPolicyDetailView: View {
         var cleanedModels: [String: WorkerRuntimeModelPolicy] = [:]
         if let raw = policy.runtime_models {
             for rt in ordered {
-                if let entry = raw[rt], (entry.default_model != nil || entry.allowed_models != nil) {
+                if let entry = raw[rt], (entry.default_model != nil || entry.allowed_models != nil || entry.reasoning_effort != nil) {
                     cleanedModels[rt] = entry
                 }
             }
@@ -345,8 +348,29 @@ struct AgentWorkerRuntimeModelsView: View {
 
     private var discoveredModels: [WorkerModelOption] {
         if runtime == "dsh" {
-            if let existing = entry?.models, !existing.isEmpty { return existing }
-            return dshModels.map { WorkerModelOption(id: $0.name, display_name: $0.display_name, is_default: $0.name == platformDefaultModel) }
+            let metaByName = Dictionary(dshModels.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+            if let existing = entry?.models, !existing.isEmpty {
+                return existing.map { item in
+                    if let efforts = item.reasoning_efforts, !efforts.isEmpty { return item }
+                    let meta = metaByName[item.id]
+                    return WorkerModelOption(
+                        id: item.id,
+                        display_name: item.display_name,
+                        is_default: item.is_default,
+                        reasoning_efforts: meta?.reasoning?.levels,
+                        default_reasoning_effort: meta?.reasoning?.default
+                    )
+                }
+            }
+            return dshModels.map {
+                WorkerModelOption(
+                    id: $0.name,
+                    display_name: $0.display_name,
+                    is_default: $0.name == platformDefaultModel,
+                    reasoning_efforts: $0.reasoning?.levels,
+                    default_reasoning_effort: $0.reasoning?.default
+                )
+            }
         }
         return entry?.models ?? []
     }
@@ -407,6 +431,37 @@ struct AgentWorkerRuntimeModelsView: View {
                     )
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .disabled(disabled)
+                }
+
+                let effectiveSelectedModel = currentModelPolicy?.default_model ?? catalogDefaultModel
+                let selectedOpt = effectiveSelectedModel.flatMap { id in discoveredModels.first(where: { $0.id == id }) }
+                let supportedEfforts = selectedOpt?.reasoning_efforts ?? []
+                let savedEffort = currentModelPolicy?.reasoning_effort ?? ""
+                if !supportedEfforts.isEmpty || !savedEffort.isEmpty {
+                    Picker(L("默认推理强度", "Default reasoning effort"), selection: Binding(
+                        get: { savedEffort },
+                        set: { nextVal in
+                            updateModelPolicy(
+                                defaultModel: currentModelPolicy?.default_model,
+                                allowedModels: currentModelPolicy?.allowed_models,
+                                reasoningEffort: nextVal.isEmpty ? nil : nextVal,
+                                explicitEffort: true
+                            )
+                        }
+                    )) {
+                        Text(
+                            selectedOpt?.default_reasoning_effort.map {
+                                L("跟随模型默认（\($0)）", "Follow model default (\($0))")
+                            } ?? L("跟随模型默认", "Follow model default")
+                        ).tag("")
+                        if !savedEffort.isEmpty && !supportedEfforts.contains(savedEffort) {
+                            Text(savedEffort).tag(savedEffort)
+                        }
+                        ForEach(supportedEfforts, id: \.self) { level in
+                            Text(level).tag(level)
+                        }
+                    }
                     .disabled(disabled)
                 }
             }
@@ -505,7 +560,7 @@ struct AgentWorkerRuntimeModelsView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func updateModelPolicy(defaultModel: String?, allowedModels: [String]?) {
+    private func updateModelPolicy(defaultModel: String?, allowedModels: [String]?, reasoningEffort: String? = nil, explicitEffort: Bool = false) {
         var base = draft.worker_policy ?? AgentWorkerPolicy(
             allowed_runtimes: nodeEnabledRuntimes,
             default_runtime: WorkerRuntimeOrder.defaultRuntime(for: nodeEnabledRuntimes),
@@ -514,10 +569,21 @@ struct AgentWorkerRuntimeModelsView: View {
         var map = base.runtime_models ?? [:]
         let trimmedDefault = defaultModel?.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalDefault = (trimmedDefault?.isEmpty == false) ? trimmedDefault : nil
-        if finalDefault == nil && allowedModels == nil {
+        let rawEffort = explicitEffort ? reasoningEffort : currentModelPolicy?.reasoning_effort
+        let trimmedEffort = rawEffort?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var finalEffort = (trimmedEffort?.isEmpty == false) ? trimmedEffort : nil
+        if let effort = finalEffort,
+           let nextModelId = finalDefault ?? catalogDefaultModel,
+           let opt = discoveredModels.first(where: { $0.id == nextModelId }) {
+            let supported = opt.reasoning_efforts ?? []
+            if supported.isEmpty || !supported.contains(effort) {
+                finalEffort = nil
+            }
+        }
+        if finalDefault == nil && allowedModels == nil && finalEffort == nil {
             map.removeValue(forKey: runtime)
         } else {
-            map[runtime] = WorkerRuntimeModelPolicy(default_model: finalDefault, allowed_models: allowedModels)
+            map[runtime] = WorkerRuntimeModelPolicy(default_model: finalDefault, allowed_models: allowedModels, reasoning_effort: finalEffort)
         }
         base.runtime_models = map.isEmpty ? nil : map
         draft.worker_policy = base
