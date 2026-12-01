@@ -409,6 +409,42 @@ final class ConventionsParityTests: XCTestCase {
         XCTAssertEqual(store.unreadThreads["chat-v10"] ?? [], [])
         XCTAssertEqual(store.timelines["chat-v10"]?.first?.message?.thread?.unread_count, 0)
     }
+
+    func testUnreadThreadJumpCoordinatorAndOlderRootRefreshStayAligned() async throws {
+        // 1. Driving jump through ChatScrollCoordinator switches .latest -> .history anchored on rootID.
+        let coordinator = ChatScrollCoordinator()
+        coordinator.contentChanged(orderedMessageIDs: ["root-1", "m-2", "m-3"])
+        XCTAssertEqual(coordinator.policy.intent, .latest)
+        let rev = coordinator.beginLocation("root-1")
+        coordinator.endLocation("root-1", revision: rev, found: true)
+        XCTAssertEqual(coordinator.policy.intent, .history)
+        XCTAssertEqual(coordinator.policy.anchor?.id, "root-1")
+
+        // 2. Live thread reply refreshes an already-loaded older-page root in timelines[chat].
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nano-root-refresh-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let pair = try JSONEncoder().encode(TokenPair(access_token: "tok", refresh_token: "ref", user: user))
+        let transport = ThreadDetailMockTransport(pair: pair)
+        let session = Session(
+            baseURL: URL(string: "https://im.example.test")!,
+            transport: transport,
+            credentials: EmptyCredentials(),
+            sendAttempts: SendAttemptStore(directory: dir)
+        )
+        _ = try await session.login(username: "owner", password: "pw")
+        let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+        defer { store.resetProjection() }
+
+        let staleRootData = Data(#"""
+        {"type":"message","message":{"id":"root-88","conversation_id":"chat-muted","sender_type":"user","sender_user_id":"bob","sender":{"type":"user","id":"bob","display_name":"Bob"},"content":"Older thread root outside latest 50","attachments":[],"delivery_status":"completed","created_at":"2026-04-17T08:00:00.000Z","thread":{"reply_count":1,"unread_count":0}}}
+        """#.utf8)
+        store.timelines["chat-muted"] = [try JSONDecoder().decode(TimelineItem.self, from: staleRootData)]
+        await store.refreshThreadRoot("chat-muted", rootID: "root-88")
+        XCTAssertEqual(store.timelines["chat-muted"]?.first?.message?.thread?.reply_count, 2)
+        XCTAssertEqual(store.timelines["chat-muted"]?.first?.message?.thread?.unread_count, 1)
+    }
 }
 
 private struct EmptyCredentials: CredentialStore {
@@ -428,7 +464,7 @@ private actor ThreadDetailMockTransport: HTTPTransport {
         }
         requestedPaths.append(url.path)
         let envelope = Data(#"""
-        {"message":{"id":"root-88","conversation_id":"chat-muted","sender_type":"user","sender_user_id":"bob","sender":{"type":"user","id":"bob","display_name":"Bob"},"content":"Older thread root outside latest 50","attachments":[],"delivery_status":"completed","created_at":"2026-04-17T08:00:00.000Z"},"execution_cleanup_revision":3}
+        {"message":{"id":"root-88","conversation_id":"chat-muted","sender_type":"user","sender_user_id":"bob","sender":{"type":"user","id":"bob","display_name":"Bob"},"content":"Older thread root outside latest 50","attachments":[],"delivery_status":"completed","created_at":"2026-04-17T08:00:00.000Z","thread":{"reply_count":2,"unread_count":1}},"execution_cleanup_revision":3}
         """#.utf8)
         return (envelope, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [:])!)
     }

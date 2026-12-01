@@ -572,6 +572,19 @@ final class ChatStore {
         }
     }
 
+    func refreshThreadRoot(_ conversationID: String, rootID: String) async {
+        guard !revokedChats.contains(conversationID), !checkingAccess.contains(conversationID) else { return }
+        guard timelines[conversationID]?.contains(where: { $0.message?.id == rootID }) == true else { return }
+        struct MessageDetailEnvelope: Decodable, Sendable { let message: ChatMessage }
+        let path = "/im/v1/conversations/\(conversationID.pathComponent)/messages/\(rootID.pathComponent)"
+        guard let updated = (try? await client.get(path) as MessageDetailEnvelope)?.message else { return }
+        if var timeline = timelines[conversationID],
+           let idx = timeline.firstIndex(where: { $0.message?.id == rootID }) {
+            timeline[idx].message = updated
+            timelines[conversationID] = timeline
+        }
+    }
+
     /// Resolve a pending thread jump scoped strictly to `conversationID`, decoding the
     /// `{ message, execution_cleanup_revision }` detail envelope when outside the loaded window.
     func resolvePendingThreadRoot(conversationID: String) async -> ChatMessage? {
@@ -1246,8 +1259,11 @@ final class ChatStore {
         if let root = data["thread_root_message_id"].stringValue, root == openThreadRoot {
             threadRevision += 1
         }
-        if let chat, chat == selectedID, data["thread_root_message_id"].stringValue != nil {
-            Task { await refreshUnreadThreads(chat) }
+        if let chat, chat == selectedID, let root = data["thread_root_message_id"].stringValue {
+            Task {
+                await refreshUnreadThreads(chat)
+                await refreshThreadRoot(chat, rootID: root)
+            }
         }
         let notifyUsers = data["thread_notify_user_ids"].arrayValue
         let shouldNotify = notifyUsers?.contains { $0.stringValue == user.id } ?? true

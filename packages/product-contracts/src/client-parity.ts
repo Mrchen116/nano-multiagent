@@ -193,11 +193,9 @@ export function selectUnreadThreadJumpTarget(
     indexById.set(input.loadedRootIds[i]!, i);
   }
 
-  let firstVisibleIdx = -1;
   let lastVisibleIdx = -1;
   for (let i = 0; i < input.loadedRootIds.length; i += 1) {
     if (!input.visibleRootIds.has(input.loadedRootIds[i]!)) continue;
-    if (firstVisibleIdx === -1) firstVisibleIdx = i;
     lastVisibleIdx = i;
   }
 

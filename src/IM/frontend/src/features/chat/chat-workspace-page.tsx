@@ -830,12 +830,23 @@ export function ChatWorkspacePage() {
 
   useEffect(() => {
     historyRequestRef.current?.controller.abort();
+    jumpAbortRef.current?.abort();
+    jumpAbortRef.current = null;
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+    for (const timer of threadRefreshTimersRef.current.values()) {
+      window.clearTimeout(timer);
+    }
+    threadRefreshTimersRef.current.clear();
     if (deniedConversation.current !== conversationId) deniedConversation.current = undefined;
     conversationIdRef.current = conversationId;
     olderMessageIdsRef.current = null;
     setHistoryCursor(null);
     setHasMoreHistory(null);
     setIsLoadingHistory(false);
+    setUnreadThreads([]);
     historyRequestRef.current = null;
     pendingLiveMessageIdsRef.current.clear();
     pendingDiscardedMessageIdsRef.current.clear();
@@ -843,6 +854,16 @@ export function ChatWorkspacePage() {
       dispatch({ type: "reset", conversationId, timeline: [] });
     }
     return () => {
+      jumpAbortRef.current?.abort();
+      jumpAbortRef.current = null;
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = null;
+      }
+      for (const timer of threadRefreshTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      threadRefreshTimersRef.current.clear();
       if (conversationId) pruneDiscardedHistory(queryClient, conversationId, visitDiscards.current);
       visitDiscards.current.clear();
     };
@@ -898,20 +919,6 @@ export function ChatWorkspacePage() {
   hasMoreHistoryRef.current = hasMoreHistory;
   const streamMessagesRef = useRef<Message[]>([]);
   streamMessagesRef.current = streamState.messages;
-
-  useEffect(() => {
-    setUnreadThreads([]);
-    jumpAbortRef.current?.abort();
-    jumpAbortRef.current = null;
-    if (flashTimerRef.current !== null) {
-      window.clearTimeout(flashTimerRef.current);
-      flashTimerRef.current = null;
-    }
-    for (const timer of threadRefreshTimersRef.current.values()) {
-      window.clearTimeout(timer);
-    }
-    threadRefreshTimersRef.current.clear();
-  }, [conversationId]);
 
   const flashLocatedRoot = useCallback((rootId: string): boolean => {
     const element = Array.from(chatRootRef.current?.querySelectorAll<HTMLElement>("[data-message-id]") ?? []).find(

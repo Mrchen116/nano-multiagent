@@ -173,11 +173,21 @@ struct ConversationView: View {
                     if let jumpTarget = activeJumpTarget(in: items), jumpTarget.direction == .below {
                         unreadThreadJumpPill(jumpTarget, proxy: proxy)
                             .padding(.leading, 12)
+                            .padding(.trailing, scrollState.showLatest ? 72 : 12)
                             .padding(.bottom, 12)
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
                     LatestMessagesButton(scroll: scrollState, locating: location != nil) { store.messageLocation = nil }
+                }
+                .onChange(of: conversationUnreadThreads.map(\.root_message_id)) { _, activeRootIDs in
+                    let activeSet = Set(activeRootIDs)
+                    switch jumpStatus {
+                    case .failed(let targetRootID), .limitExceeded(let targetRootID):
+                        if !activeSet.contains(targetRootID) { jumpStatus = .idle }
+                    case .idle, .loading:
+                        break
+                    }
                 }
                 .onChange(of: items.compactMap { $0.message?.id }, initial: true) { _, ids in scrollState.contentChanged(orderedMessageIDs: ids) }
                 .onChange(of: store.restoreReadingPositions[conversationID]) { _, anchor in
@@ -626,9 +636,9 @@ struct ConversationView: View {
         .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
     }
 
-    private func flashRoot(_ rootID: String, proxy: ScrollViewProxy) {
+    private func flashRoot(_ rootID: String, revision: Int) {
+        scrollState.endLocation(rootID, revision: revision, found: true)
         withAnimation(.easeInOut(duration: 0.25)) {
-            proxy.scrollTo(rootID, anchor: .center)
             highlightedRootID = rootID
         }
         Task {
@@ -637,37 +647,56 @@ struct ConversationView: View {
         }
     }
 
-    private func jumpToUnreadThread(_ rootID: String, proxy: ScrollViewProxy) async {
+    private func jumpToUnreadThread(_ rootID: String, proxy _: ScrollViewProxy) async {
         if case .loading = jumpStatus { return }
+        let revision = scrollState.beginLocation(rootID)
         if items.contains(where: { $0.message?.id == rootID }) {
             jumpStatus = .idle
-            flashRoot(rootID, proxy: proxy)
+            flashRoot(rootID, revision: revision)
             return
         }
         jumpStatus = .loading(rootID)
         let maxPages = 20
         for _ in 0..<maxPages {
-            if Task.isCancelled { jumpStatus = .idle; return }
-            guard let previousCursor = store.before[conversationID] else {
-                jumpStatus = .limitExceeded(rootID)
-                return
+            while loadingHistory && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
             }
-            await loadEarlier()
-            if store.continuity.readFailures[.timeline(conversationID)] != nil {
-                jumpStatus = .failed(rootID)
+            if Task.isCancelled {
+                jumpStatus = .idle
+                scrollState.endLocation(rootID, revision: revision, found: false)
                 return
             }
             if items.contains(where: { $0.message?.id == rootID }) {
                 jumpStatus = .idle
-                flashRoot(rootID, proxy: proxy)
+                flashRoot(rootID, revision: revision)
+                return
+            }
+            guard let previousCursor = store.before[conversationID] else {
+                jumpStatus = .limitExceeded(rootID)
+                scrollState.endLocation(rootID, revision: revision, found: false)
+                return
+            }
+            loadingHistory = true
+            await store.loadChat(conversationID, older: true)
+            loadingHistory = false
+            if store.continuity.readFailures[.earlier(conversationID)] != nil {
+                jumpStatus = .failed(rootID)
+                scrollState.endLocation(rootID, revision: revision, found: false)
+                return
+            }
+            if items.contains(where: { $0.message?.id == rootID }) {
+                jumpStatus = .idle
+                flashRoot(rootID, revision: revision)
                 return
             }
             if store.before[conversationID] == previousCursor {
                 jumpStatus = .limitExceeded(rootID)
+                scrollState.endLocation(rootID, revision: revision, found: false)
                 return
             }
         }
         jumpStatus = .limitExceeded(rootID)
+        scrollState.endLocation(rootID, revision: revision, found: false)
     }
 
     private func openUnreadThreadFallback(_ rootID: String) async {
