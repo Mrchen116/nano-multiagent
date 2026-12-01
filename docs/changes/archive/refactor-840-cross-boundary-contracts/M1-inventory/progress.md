@@ -4,7 +4,7 @@
 
 ## 已能拦截的偏差
 
-在 [IM 路由声明](../../../../packages/product-contracts/src/im-http-routes.ts) 登记当前 147 个路径模板，含方法、WebSocket 升级和有条件发布的入口。用真实 Fastify 工厂的初始化事件采集 onRoute，在 ready 后检查挂载结果，按配置与声明双向比较。标准后端 Vitest 会运行此检查；`pnpm inventory:contracts` 也会在缺失或表外注册时非零退出。当前该声明负责路由身份；请求字段、编码、响应分支和业务权限仍由后续迁移完成。
+在 [IM 路由声明](../../../../../packages/product-contracts/src/im-http-routes.ts) 登记当前 147 个路径模板，含方法、WebSocket 升级和有条件发布的入口。用真实 Fastify 工厂的初始化事件采集 onRoute，在 ready 后检查挂载结果，按配置与声明双向比较。标准后端 Vitest 会运行此检查；`pnpm inventory:contracts` 也会在缺失或表外注册时非零退出。当前该声明负责路由身份；请求字段、编码、响应分支和业务权限仍由后续迁移完成。
 
 | 启动配置 | 实际挂载的方法与路径组合 |
 |---|---:|
@@ -32,3 +32,7 @@
 - `pnpm inventory:contracts`：4 种配置对账通过，未声明与漏挂载数均为 0。
 - `pnpm exec tsc -p scripts/contract-inventory` 和 `pnpm --filter @nano/product-contracts typecheck`：通过。
 - `pnpm exec vitest run apps/im-server/tests/contract-inventory-{routes,typescript,native}.test.ts apps/im-server/tests/tenancy.test.ts`：15 项通过。
+
+## 交付时复核
+
+初次盘点之后已将实际挂载对账、领域操作、TS 传输、公开包导出、Desktop 路由与本机协议、窗口桥及外部适配器接入默认门禁。合入 feat-845 后，四种 IM 配置分别发现 247、251、249、253 个方法与路径；应用级操作 169 个全部找到对应声明。Node RPC 27 项、runtime RPC 36 项沿用已有请求/结果定义。已识别的公开对端与脚本操作 68 项。上述数字按各自边界计数，不能相加当作字段覆盖率。各里程碑的实际往返、输入状态与故障注入证据见同一 unit。

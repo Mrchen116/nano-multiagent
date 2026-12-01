@@ -10,3 +10,5 @@
 - 图片、文件和头像使用原始字节。Node/IM 的文件上传、截图与头像 9 项通过；上传 JSON 文件按文件而非 JSON 业务正文处理。
 
 完整分母由 `pnpm inventory:contracts` 的 `imDomainOperations` 给出。该项用于核对领域声明与实际挂载；具体字段和错误分支仍以生产解码、真实交换及旅程检查为准。全仓验收及 Windows CI 状态由 M4 记录。
+
+同步含 feat-845 的主线后，新 Worker 刷新和运行时设置进入同一分母。此时 IM 有 169 个应用操作，独立注册与领域声明双向差集均为空，默认全树门禁通过；Web 刷新无正文、iOS 刷新使用空对象，PATCH 运行时设置要求 JSON。后续创建页优化的节点目录读取与普通节点列表共用 GET 路径，`include=creation_capabilities` 选择对应的返回投影。HTML 首屏也走同一个请求和解码。
