@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { workDescendants } from './helpers/work-history.js';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -22,7 +23,7 @@ it('keeps maintenance out of agent discovery while preserving its cold trajector
       await client.rpc.request('session.ensure',binding);
     };
     await start();
-    await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId:'learn',mode:'followup',content:[{type:'text',text:'Learn the verified method and my preference.'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'learn'}});
+    await submitOwnerText(client!, binding.sessionId, 'learn', 'Learn the verified method and my preference.');
     const facts=async()=>await client!.rpc.request('knowledge.facts',{}) as {reviews:{kind:string;status:string;turn:number;childSessionId?:string}[];facts:{kind:string;source?:string}[]};
     await expect.poll(async()=>(await facts()).reviews.filter(r=>r.status==='completed').length,{timeout:8000}).toBeGreaterThan(0);
     expect((await facts()).reviews).toEqual([expect.objectContaining({kind:'memory',status:'completed'})]);
@@ -43,7 +44,7 @@ it('keeps maintenance out of agent discovery while preserving its cold trajector
     // Exercise the unchanged native discovery tool after accepted work settles.
     config.knowledge.legacyMemory.enabled=false;config.features.skill_creation=false;
     await client!.rpc.request('configuration.apply',config);
-    await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId:'list',mode:'followup',content:[{type:'text',text:'list agents after maintenance'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'list'}});
+    await submitOwnerText(client!, binding.sessionId, 'list', 'list agents after maintenance');
     await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:binding.sessionId,inputId:'list'}) as {terminal?:unknown}).terminal).toBeTruthy();
     const listed=await client!.rpc.request('session.observe',{sessionId:binding.sessionId}) as typeof root;
     const call=listed.events.findLast(event=>event.type==='tool/call'&&event.data.name==='read_worker')!;
@@ -108,7 +109,7 @@ export function apply(ctx){const steps=new Map();ctx.on('llm/stream',async funct
     registerNoopTaskHosts(client);
     await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[binding]});await client.rpc.request('session.ensure',binding);
     const submit=async(inputId:string)=>{
-      await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId,mode:'followup',content:[{type:'text',text:inputId}],source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId}});
+      await submitOwnerText(client!, binding.sessionId, inputId, inputId);
       await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:binding.sessionId,inputId}) as {terminal?:unknown}).terminal).toBeTruthy();
     };
     const facts=async()=>await client!.rpc.request('knowledge.facts',{}) as {reviews:{kind:string;status:string;turn:number;childSessionId?:string}[];facts:{kind:string;name?:string}[]};
@@ -165,7 +166,7 @@ it.each(['legacy','document'])('keeps F3 and F4 paused across usage thresholds, 
     }
     const use=async(sessionId:string,n:number,wait=true)=>{
       const inputId=`use-${n}`;
-      await client!.rpc.request('session.submit',{sessionId,inputId,mode:'followup',content:[{type:'text',text:'Use the verified method.'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId}});
+      await submitOwnerText(client!, sessionId, inputId, 'Use the verified method.');
       if(wait) await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId,inputId}) as {terminal?:unknown}).terminal).toBeTruthy();
     };
     const reviews=async()=>(await client!.rpc.request('knowledge.facts',{}) as {reviews:{status:string;source?:string;evidenceSessionIds?:string[];childSessionId?:string}[]}).reviews;
@@ -202,7 +203,7 @@ it('rejects legacy Memory writes and retains the interval after incomplete reads
     client=new RuntimeClient({home,cwd:home,env:{NANO_TEST_KEY:'fixture'},onLog:t=>{logs+=t;}});
     registerNoopTaskHosts(client);
     await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[binding]});await client.rpc.request('session.ensure',binding);
-    const submit=async(inputId:string)=>{await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId,mode:'followup',content:[{type:'text',text:inputId}],source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId}});await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:binding.sessionId,inputId})as{terminal?:unknown}).terminal).toBeTruthy();};
+    const submit=async(inputId:string)=>{await submitOwnerText(client!, binding.sessionId, inputId, inputId);await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:binding.sessionId,inputId})as{terminal?:unknown}).terminal).toBeTruthy();};
     const facts=async()=>await client!.rpc.request('knowledge.facts',{})as{reviews:{kind:string;status:string;diagnostic?:string}[];facts:{kind:string}[]};
     await submit('one');await submit('two');
     await expect.poll(async()=>(await facts()).reviews.filter(r=>r.status==='error'),{timeout:8000}).toEqual([expect.objectContaining({kind:'memory',diagnostic:'memory_read_incomplete'})]);

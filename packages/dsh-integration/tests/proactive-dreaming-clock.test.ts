@@ -1,16 +1,16 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { approvalDefaults } from '@nano/product-contracts';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 const builtinSkillsPath = fileURLToPath(new URL('../../personal-assistant/assets/skills/', import.meta.url));
 
 it('anchors Dreaming to 03:00 in ownerTimezone under TZ=UTC, gates proactive_nightly with <updated-formal-memory>, and drives logical-clock schedules with observation sync', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-proactive-clock-'));
+  const { home, startClient, removeHome } = await nativeRuntimeHome('nano-proactive-clock-');
   let client: RuntimeClient | undefined;
   let logs = '';
   try {
@@ -138,9 +138,7 @@ export function apply(ctx) {
       { id: 'llm-pi-ai', config: { providers: { fixture: { api: 'openai-completions', baseURL: 'http://127.0.0.1:9', apiKeyEnv: 'NANO_TEST_KEY', models: [{ id: 'test', contextWindow: 128000 }] } } } },
       { insert: [{ id: 'proactive-clock-probe', name: join(home, 'probe.mjs') }] },
     ]);
-    client = new RuntimeClient({
-      home,
-      cwd: home,
+    client = startClient({
       env: { TZ: 'UTC', NANO_TEST_KEY: 'fixture' },
       onLog: text => { logs += text; },
     });
@@ -276,7 +274,6 @@ export function apply(ctx) {
   } catch (error) {
     throw new Error(`${String(error)}\n${logs}`, { cause: error });
   } finally {
-    await client?.shutdown();
-    await rm(home, { recursive: true, force: true });
+    await removeHome(client, 'shutdown');
   }
 }, 30_000);

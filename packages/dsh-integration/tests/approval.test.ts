@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { expect, it } from 'vitest';
 import { parseNanoDecision, parseDshDecision, buildPolicy } from '../src/policy/rules.js';
 import { approvalDefaults } from '../../product-contracts/src/approval.js';
@@ -50,7 +51,7 @@ export function apply(ctx){const steps=new Set();ctx.on('tools/pre-execute',(exe
     await client.rpc.request('initialize',{protocol:1,agents,bindings:[]});
     for(const [agentId] of cases){
       await client.rpc.request('session.ensure',{sessionId:agentId,agentId,revision:'1',ownerId:'owner',cwd:home});
-      await client.rpc.request('session.submit',{sessionId:agentId,inputId:agentId,mode:'followup',content:[{type:'text',text:agentId}],source:{kind:'human',actorId:'owner',channel:'test',messageId:agentId}});
+      await submitOwnerText(client, agentId, agentId, agentId);
       await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:agentId,inputId:agentId}) as {terminal?:unknown}).terminal).toBeTruthy();
     }
     expect(sent).toEqual(['owner-global','owner-single','owner-dsh']);

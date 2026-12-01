@@ -1,14 +1,13 @@
 import {registerNoopTaskContext} from './helpers/noop-task-context.js';
-import {mkdtemp,writeFile,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
 import {expect,it} from 'vitest';
-import {prepareProfile,RuntimeClient} from '../lib/client.js';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
+import {RuntimeClient} from '../lib/client.js';
 
 it('wakes once per external doing_wake revision without idle polling loops, and re-wakes only on a newer doing_wake or due Schedule',async()=>{
-  const home=await mkdtemp(join(tmpdir(),'nano-task-limit-'));let client:RuntimeClient|undefined;
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-task-limit-');
+  let client:RuntimeClient|undefined;
   try {
-    await writeFile(join(home,'probe.mjs'),`
+    await installTestPlugin('task-limit-probe', 'probe.mjs', `
 export const name='task-limit-probe';export const inject=['llm','agents','tools'];
 export function apply(ctx){
  const runs=new Map();
@@ -24,8 +23,7 @@ export function apply(ctx){
   yield{type:'finish',reason:{kind:more?'tool-calls':'stop'}};
  });
 }`);
-    await prepareProfile(home,[{insert:[{id:'task-limit-probe',name:join(home,'probe.mjs')}]}]);
-    client=new RuntimeClient({home,cwd:home});registerNoopTaskContext(client);
+    client=startClient();registerNoopTaskContext(client);
     const acks:unknown[]=[];
     const totals=new Map<string,{automatic:number;schedule:number;turns:number;steps:number}>();
     const count=(id:string)=>{let value=totals.get(id);if(!value){value={automatic:0,schedule:0,turns:0,steps:0};totals.set(id,value);}return value;};
@@ -96,5 +94,5 @@ export function apply(ctx){
     await client.rpc.request('schedule.command',{agentId:'a',sessionId:'s',action:'create',args:{title:'Independent check',prompt:'Read the current Task.',after_seconds:1}});
     await expect.poll(async()=>count('s').schedule===1&&await idle('s'),{timeout:5000}).toBe(true);
     expect(count('s').automatic).toBe(2);
-  } finally {await client?.shutdown();await rm(home,{recursive:true,force:true});}
+  } finally { await removeHome(client, 'shutdown'); }
 },30_000);

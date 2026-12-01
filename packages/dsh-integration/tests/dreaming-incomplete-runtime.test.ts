@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -98,7 +99,7 @@ export function apply(ctx) {
       await client.rpc.request('initialize', { protocol: 1, agents: [{ agentId: 'a', workspace: home, revision: '1', provider: 'fixture', model: 'test', features: { dreaming: false }, toolAllowlist: ['read', 'write', 'edit', 'memory_maintenance'], knowledge: { dreaming: { maxInputTokens: 24000 } } }], bindings: [binding] });
       await client.rpc.request('session.ensure', binding);
       const submit = async (id: string) => {
-        await client!.rpc.request('session.submit', { sessionId: 'root', inputId: id, mode: 'followup', content: [{ type: 'text', text: id }], source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: id } });
+        await submitOwnerText(client!, 'root', id, id);
         await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId: id }) as { terminal?: unknown }).terminal, { timeout: 15000 }).toBeTruthy();
       };
       await submit('experience-one'); await submit('experience-two'); await submit('before');

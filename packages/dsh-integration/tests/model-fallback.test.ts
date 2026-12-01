@@ -1,15 +1,17 @@
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { submitOwnerText } from './helpers/native-session.js';
+import { writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { expect, it } from 'vitest';
 import { approvalDefaults } from '@nano/product-contracts';
+import { fixtureCompletionModels } from './helpers/fixture-completion-models.js';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 const require = createRequire(import.meta.url);
 
 it('continues one admitted input on the backup and restores successful sticky selection after restart', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-fallback-'));
+  const { home, startClient, removeHome } = await nativeRuntimeHome('nano-fallback-');
   let client: RuntimeClient | undefined;
   let logs = '';
   const config = {
@@ -30,29 +32,15 @@ it('continues one admitted input on the backup and restores successful sticky se
   );
   try {
     await prepareProfile(home, [
-      {
-        id: 'llm-pi-ai',
-        config: {
-          providers: {
-            fixture: {
-              api: 'openai-completions',
-              baseURL: 'http://127.0.0.1:9',
-              apiKeyEnv: 'NANO_TEST_KEY',
-              models: ['primary', 'backup'].map((id) => ({
-                id,
-                contextWindow: 100000,
-                reasoningEfforts: { low: 'low', high: 'high' },
-              })),
-            },
-          },
-        },
-      },
+      fixtureCompletionModels(['primary', 'backup'].map((id) => ({
+        id,
+        contextWindow: 100000,
+        reasoningEfforts: { low: 'low', high: 'high' },
+      }))),
       { insert: [{ id: 'fallback-fixture', name: join(home, 'fixture.mjs') }] },
     ]);
     const start = async () => {
-      client = new RuntimeClient({
-        home,
-        cwd: home,
+      client = startClient({
         env: { NANO_TEST_KEY: 'fixture' },
         onLog: (text) => {
           logs += text;
@@ -64,13 +52,7 @@ it('continues one admitted input on the backup and restores successful sticky se
       await client.rpc.request('session.ensure', binding);
     };
     const submit = async (id: string) => {
-      await client!.rpc.request('session.submit', {
-        sessionId: binding.sessionId,
-        inputId: id,
-        mode: 'followup',
-        content: [{ type: 'text', text: 'Complete the original task.' }],
-        source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: id },
-      });
+      await submitOwnerText(client!, binding.sessionId, id, 'Complete the original task.');
       let result: any;
       await expect
         .poll(async () => {
@@ -111,11 +93,7 @@ it('continues one admitted input on the backup and restores successful sticky se
   } catch (error) {
     throw new Error(`${String(error)}\n${logs}`, { cause: error });
   } finally {
-    if (client) {
-      client.process.kill('SIGKILL');
-      await client.exited;
-    }
-    await rm(home, { recursive: true, force: true });
+    await removeHome(client, 'SIGKILL');
   }
 }, 20000);
 
@@ -137,7 +115,7 @@ it.each([
 ] as const)(
   'honors native fallback boundary: %s',
   async (scenario) => {
-    const home = await mkdtemp(join(tmpdir(), 'nano-fallback-boundary-'));
+    const { home, startClient, removeHome } = await nativeRuntimeHome('nano-fallback-boundary-');
     let client: RuntimeClient | undefined;
     let logs = '';
     const config = {
@@ -177,9 +155,7 @@ class Fixture extends LlmAdapter{
     );
     try {
       await prepareProfile(home, [{ insert: [{ id: 'boundary-fixture', name: join(home, 'fixture.mjs') }] }]);
-      client = new RuntimeClient({
-        home,
-        cwd: home,
+      client = startClient({
         onLog: (text) => {
           logs += text;
         },
@@ -216,9 +192,7 @@ class Fixture extends LlmAdapter{
         client.process.kill('SIGKILL');
         await client.exited;
         release();
-        client = new RuntimeClient({
-          home,
-          cwd: home,
+        client = startClient({
           onLog: (text) => {
             logs += text;
           },
@@ -305,11 +279,7 @@ class Fixture extends LlmAdapter{
       }
       throw new Error(`${scenario}: ${String(error)}\n${logs}`, { cause: error });
     } finally {
-      if (client) {
-        client.process.kill('SIGKILL');
-        await client.exited;
-      }
-      await rm(home, { recursive: true, force: true });
+      await removeHome(client, 'SIGKILL');
     }
   },
   20000,

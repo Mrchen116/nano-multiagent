@@ -1,4 +1,5 @@
 import { createServer, type ServerResponse } from 'node:http';
+import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,14 +31,9 @@ it.each(['http-error','empty-block','partial-content'])('confirms actual model c
   const confirm = (inputIds:string[]) => client!.rpc.request('session.inbox-delivered.confirm',{sessionId:'root',inputIds});
   const respond = (index: number) => {
     const res = requests[index]!.response;
-    res.writeHead(200,{'content-type':'text/event-stream'});
-    const emit = (type: string, data: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({type,...data})}\n\n`);
-    emit('message_start',{message:{id:'reply',type:'message',role:'assistant',model:'fixture',content:[],stop_reason:null,usage:{input_tokens:20,output_tokens:0}}});
-    emit('content_block_start',{index:0,content_block:{type:'text',text:''}});
-    emit('content_block_delta',{index:0,delta:{type:'text_delta',text:'Done.'}});
-    emit('content_block_stop',{index:0});
-    emit('message_delta',{delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:2}});
-    emit('message_stop',{}); res.end();
+    const reply = beginAnthropicReply(res, 'reply');
+    reply.text('Done.', true);
+    reply.finish('end_turn', 2);
   };
   try {
     await new Promise<void>(resolve => server.listen(0,'127.0.0.1',resolve));
@@ -52,12 +48,9 @@ it.each(['http-error','empty-block','partial-content'])('confirms actual model c
       first.writeHead(500,{'content-type':'application/json'});
       first.end(JSON.stringify({error:{type:'server_error',message:'unavailable'}}));
     } else {
-      first.writeHead(200,{'content-type':'text/event-stream'});
-      const emit = (type:string,data:object) => first.write(`event: ${type}\ndata: ${JSON.stringify({type,...data})}\n\n`);
-      emit('message_start',{message:{id:'partial',type:'message',role:'assistant',model:'fixture',content:[],usage:{input_tokens:20,output_tokens:0}}});
-      emit('content_block_start',{index:0,content_block:{type:'text',text:''}});
-      if (failure === 'partial-content') emit('content_block_delta',{index:0,delta:{type:'text_delta',text:'Seen.'}});
-      emit('content_block_stop',{index:0}); first.end();
+      const reply = beginAnthropicReply(first, 'partial', { stopFields: {} });
+      reply.text(failure === 'partial-content' ? 'Seen.' : '', failure === 'partial-content');
+      first.end();
     }
     await expect.poll(async () => (await observe()).status).toBe('idle');
     expect(await receipts()).toEqual(failure === 'partial-content' ? ['inbox-wake:a:failed'] : []);

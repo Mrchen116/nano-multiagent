@@ -1,17 +1,17 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { approvalDefaults } from '@nano/product-contracts';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 const builtinSkillsPath = fileURLToPath(new URL('../../personal-assistant/assets/skills/', import.meta.url));
 
 it('deduplicates <updated-formal-memory> and <proactive-policy> within a window and enforces Dreaming minSourceTokens, agent-task non-bypass, maxDeferDays, and silent-vacation cycle advancement', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-memory-capacity-gating-'));
+  const { home, startClient, removeHome } = await nativeRuntimeHome('nano-memory-capacity-gating-');
   let client: RuntimeClient | undefined;
   let logs = '';
 
@@ -106,9 +106,7 @@ export function apply(ctx) {
       { insert: [{ id: 'capacity-gating-probe', name: join(home, 'probe.mjs') }] },
     ]);
 
-    client = new RuntimeClient({
-      home,
-      cwd: home,
+    client = startClient({
       env: { TZ: 'UTC', NANO_TEST_KEY: 'fixture' },
       onLog: text => { logs += text; },
     });
@@ -304,7 +302,6 @@ export function apply(ctx) {
   } catch (error) {
     throw new Error(`${String(error)}\n${logs}`, { cause: error });
   } finally {
-    await client?.shutdown();
-    await rm(home, { recursive: true, force: true });
+    await removeHome(client, 'shutdown');
   }
 }, 60_000);

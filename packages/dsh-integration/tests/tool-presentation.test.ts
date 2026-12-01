@@ -1,20 +1,21 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { workDescendants } from './helpers/work-history.js';
-import {mkdtemp, writeFile, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {expect, it} from 'vitest';
-import {prepareProfile, RuntimeClient} from '../lib/client.js';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
+import {RuntimeClient} from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 it('preserves native presenter output and actual child identity across configuration withdrawal and restart', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-tool-view-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-tool-view-');
   let client: RuntimeClient | undefined;
   let logs = '';
   const binding = {sessionId:'view', agentId:'a', revision:'1', ownerId:'owner', cwd:home};
   let config = {features:{intelligent_ui:false,task_graph:false,memory_curation:false,skill_creation:false},agentId:'a', revision:'1', provider:'deepseek-official', model:'deepseek-flash', toolAllowlist:['read','subagent']};
   try {
     await writeFile(join(home, 'sample.txt'), 'PERSISTED_CONTENT');
-    await writeFile(join(home, 'fixture.mjs'), `export const name='presenter-fixture';export const inject=['llm'];export function apply(ctx){
+    await installTestPlugin('presenter-fixture', 'fixture.mjs', `export const name='presenter-fixture';export const inject=['llm'];export function apply(ctx){
       const seen=new Set();ctx.on('llm/stream',async function*(o){
         const user=o.messages.findLast(m=>m.role==='user'&&m.source?.kind!=='runtime-context');
         const text=user?.content.find(b=>b.type==='text')?.text;
@@ -24,15 +25,14 @@ it('preserves native presenter output and actual child identity across configura
           yield{type:'finish',reason:{kind:'tool-calls'}};return;}
         yield{type:'block-end',index:0,block:{type:'text',text:'CHILD_VIEW'}};yield{type:'finish',reason:{kind:'stop'}};
       });}`);
-    await prepareProfile(home,[{insert:[{id:'presenter-fixture',name:join(home,'fixture.mjs')}]}]);
     const start=async()=>{
-      client=new RuntimeClient({home,cwd:home,onLog:text=>{logs+=text;}});
+      client=startClient({ onLog:text=>{logs+=text;} });
       registerNoopTaskHosts(client);
       await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[binding]});
       await client.rpc.request('session.ensure',binding);
     };
     await start();
-    await client!.rpc.request('session.submit',{sessionId:'view',inputId:'launch',mode:'followup',content:[{type:'text',text:'launch'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'launch'}});
+    await submitOwnerText(client!, 'view', 'launch', 'launch');
     await expect.poll(async()=> (await client!.rpc.request('session.lookup',{sessionId:'view',inputId:'launch'}) as any).terminal,{timeout:15000}).toMatchObject({kind:'completed'});
     await expect.poll(async()=> (await workDescendants(client!.rpc, {sessionId:'view'}) as any[])[0]?.activity,{timeout:15000}).toBe('inactive');
     await expect.poll(async()=> ((await client!.rpc.request('session.observe',{sessionId:'view'})) as any).status,{timeout:15000}).toBe('idle');
@@ -62,5 +62,5 @@ it('preserves native presenter output and actual child identity across configura
     expect(await workDescendants(client!.rpc, {sessionId:'view'})).toEqual(restored);
     await client!.shutdown();client=undefined;
   }catch(error){throw new Error(`${error}\n${logs}`,{cause:error});}
-  finally{if(client){client.process.kill('SIGKILL');await client.exited;}await rm(home,{recursive:true,force:true});}
+  finally{ await removeHome(client, 'SIGKILL'); }
 },25000);

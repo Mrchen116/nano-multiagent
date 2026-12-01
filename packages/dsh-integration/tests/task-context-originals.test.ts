@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -16,7 +17,7 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o){await appendFi
   const binding={sessionId:'root',agentId:'a',ownerId:'owner',revision:'1',cwd:home};
   const client=()=>new RuntimeClient({home,cwd:home,onLog:text=>{logs+=text;}});
   const start=async(c:RuntimeClient)=>{await c.rpc.request('initialize',{protocol:1,agents:[agent],bindings:[binding]});await c.rpc.request('session.ensure',binding);};
-  const submit=async(c:RuntimeClient,id:string)=>{await c.rpc.request('session.submit',{sessionId:'root',inputId:id,mode:'followup',content:[{type:'text',text:id}],source:{kind:'human',actorId:'owner',channel:'test',messageId:id}});await expect.poll(async()=>(await c.rpc.request('session.lookup',{sessionId:'root',inputId:id}) as {terminal?:unknown}).terminal).toBeTruthy();};
+  const submit=async(c:RuntimeClient,id:string)=>{await submitOwnerText(c, 'root', id, id);await expect.poll(async()=>(await c.rpc.request('session.lookup',{sessionId:'root',inputId:id}) as {terminal?:unknown}).terminal).toBeTruthy();};
   const observe=async(c:RuntimeClient)=>await c.rpc.request('session.observe',{sessionId:'root'}) as {events:{type:string;data:any;seq:number}[]};
   return {home,client,start,submit,observe,logs:()=>logs,calls:async()=>{const value=await readFile(join(home,'calls'),'utf8').catch(()=>'');return value.trim().split('\n').filter(Boolean).map(line=>JSON.parse(line));}};
 }
