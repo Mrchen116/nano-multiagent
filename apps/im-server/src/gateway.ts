@@ -1,4 +1,4 @@
-import { chatRelayHttp, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync } from '@nano/product-contracts/im-chat-http';
+import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync } from '@nano/product-contracts/im-chat-http';
 import { cancelChatRelay, canAgentAccessConversation, chatAllowed } from './collaboration.js';
 import {registerWorkRedactions} from './work-sync.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
@@ -139,6 +139,8 @@ export class Gateway {
       }
     } else if (frame.type !== undefined) {
       imToNodeFrame(frame);
+      if (frame.type === 'relay.message') decodeRelayInput(frame.payload);
+      else checkNodeNotice(frame.type,frame.payload);
     }
     socket.send(JSON.stringify(frame));
     return true;
@@ -410,6 +412,7 @@ export class Gateway {
     if (p.node_id !== c.node_id || !this.valid(c)) fail(403, "node identity mismatch");
     if (!nodeRegistration.shape.agents.safeParse(p.agents).success)
       fail(400, "agents must be strings");
+    if (!nodeRegistration.safeParse(p).success) fail(400,"invalid node registration");
     // A restored PA no longer belongs to this node; keep its ordinary Agents reconnectable.
     p={...p,agents:p.agents.filter((id:string)=>{
       if (one(db,"SELECT 1 FROM agent_deletions WHERE agent_id=? AND state='deleted'",id)) return false;
@@ -533,7 +536,9 @@ export class Gateway {
       const writes=this.taskWrites.get(key)??new Set<Promise<Row>>();this.taskWrites.set(key,writes);writes.add(work);
       void work.finally(()=>{writes.delete(work);if(!writes.size)this.taskWrites.delete(key);}).catch(()=>{});
     }
-    return work;
+    const reply=await work;
+    checkGatewayReply(type,imToNodeFrame(reply),p);
+    return reply;
   }
   private async handleFrame(c: Connection, type: string, p: Row): Promise<Row> {
     const db = this.ctx.db,
@@ -1099,6 +1104,8 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
             ctx.messaging.delivery.drain(c.node_id);
           }
         } catch (e) {
+          // A command may already have committed. A disconnect lets the Node reconcile an unknown delivery.
+          if (e instanceof GatewayReplyError) {socket.close(1011,"invalid IM receipt");return;}
           g.write(socket, {
             type: "error",
             payload: {

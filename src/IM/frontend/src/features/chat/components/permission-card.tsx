@@ -163,7 +163,7 @@ export function PermissionCard({
     <div
       className="chat-permission-card"
       role="region"
-      aria-label={t("chat.permission.ariaCard", { toolName: request.tool_name })}
+      aria-label={t("chat.permission.ariaCard", { toolName: request.tool_name ?? '' })}
     >
       {/* feat-434 决策 Q3 / 原型: 待决卡无锁图标；醒目提示用脉冲圆点 + 「需要确认」。 */}
       <div className="chat-permission-header">
@@ -201,7 +201,7 @@ export function PermissionCard({
         aria-label={t("chat.permission.reasonLabel")}
       />
       <div className="chat-permission-options" role="group" aria-label={t("chat.permission.ariaOptions")}>
-        {request.options.map((opt) => {
+        {(request.options ?? []).map((opt) => {
           const isChosen = isSubmitting && (transient as { chosenId: string }).chosenId === opt.id;
           const variant =
             opt.id === "allow_once" ? " chat-permission-btn--primary"
@@ -217,7 +217,7 @@ export function PermissionCard({
               aria-busy={isChosen}
               title={opt.description}
             >
-              {OPTION_LABEL_KEYS[opt.id] ? t(OPTION_LABEL_KEYS[opt.id]) : opt.label}
+              {OPTION_LABEL_KEYS[opt.id] ? t(OPTION_LABEL_KEYS[opt.id]) : opt.label ?? opt.id}
             </button>
           );
         })}

@@ -295,7 +295,7 @@ describe('im-server cross-platform notification_hint and unread parity', () => {
         event_id: 99999,
         conversation_id: 'owner-chat',
         event_type: 'message.delta',
-        data: { delta: 'hi', delta_text: 'hi' },
+        data: { conversation_id:'owner-chat',message_id:permReceipt.message_id,delta:'hi',delta_text:'hi' },
       });
       const deltaFrame = ownerStream.frames.find(f => f.event_type === 'message.delta')!;
       expect('notification_hint' in deltaFrame).toBe(false);

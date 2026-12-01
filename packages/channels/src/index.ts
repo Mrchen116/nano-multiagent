@@ -1,4 +1,4 @@
-import {chatRelayHttp,checkNodeChatOperation,imToNodeFrame,nodeToImFrame,nodeRegistrationAck,type ImGatewayFrame} from '@nano/product-contracts/im-chat-http';
+import {chatRelayHttp,gatewayReplyCorrelation,checkNodeNotice,checkGatewayReply,checkNodeChatOperation,imToNodeFrame,nodeToImFrame,nodeRegistrationAck,type ImGatewayFrame} from '@nano/product-contracts/im-chat-http';
 import {inspectionReplies} from '@nano/product-contracts/node-rpc';
 import WebSocket from 'ws';
 import {inspectionTimeouts} from '@nano/product-contracts';
@@ -70,20 +70,6 @@ interface Pending {
   timer?: ReturnType<typeof setTimeout>;
   control: boolean;
 }
-const results: Record<string, [string, string]> = {
-  'agent.work.append': ['agent.work.ack', 'journal_id'],
-  'conversation.query': ['conversation.query.result', 'request_id'],
-  'task_graph.command': ['task_graph.result', 'request_id'],
-  'task.context.sync': ['task.context.sync.result', 'request_id'],
-  'task.execution.snapshot': ['task.execution.snapshot.result','request_id'],
-  'task.execution.scopes': ['task.execution.scopes.result','request_id'],
-  'task.execution.pause': ['task.execution.pause.result','request_id'],
-  'channel.status': ['channel.status.result', 'request_id'],
-  'channel.runtime_metadata': ['channel.runtime_metadata.result', 'request_id'],
-  'channel.reconcile.result': ['channels.reconcile.result.ack', 'request_id'],
-  'channels.bootstrap': ['channels.bootstrap.result', 'request_id'],
-};
-
 /** Owns the existing IM socket protocol; durable delivery and retry decisions belong to its caller. */
 export class WebRelayConnection {
   private socket?: WebSocket;
@@ -296,9 +282,17 @@ export class WebRelayConnection {
         const code = String(frame.payload.code ?? 'error');
         pending.reject(new RelayDeliveryError(`IM rejected the request: ${code}`, 'rejected', code, frame.payload.detail));
         if (pending.frame.type === 'node.register') { this.disconnect(generation, false, 'IM rejected registration'); return; }
-      } else pending.resolve(frame);
+      } else {
+        try {
+          checkGatewayReply(pending.frame.type,frame,pending.frame.payload);
+          pending.resolve(frame);
+        } catch {
+          pending.reject(new RelayDeliveryError('Invalid IM receipt for '+pending.frame.type,'unknown'));
+        }
+      }
       this.pump(); return;
     }
+    checkNodeNotice(frame.type,frame.payload);
     const serverId = typeof frame.payload.request_id==='string' && frame.type!=='ack' && frame.type!=='error' && !frame.type.endsWith('.result') ? frame.payload.request_id : undefined;
     if (serverId) {
       this.releaseServerRequest(serverId);
@@ -314,11 +308,11 @@ export class WebRelayConnection {
   }
   private matches(sent: ProtocolFrame, received: ProtocolFrame): boolean {
     if (received.type === 'error') {
-      const key = sent.type.startsWith('pa.') ? 'request_id' : results[sent.type]?.[1];
+      const key = gatewayReplyCorrelation(sent.type)?.[1];
       return (received.payload.message_type === undefined || received.payload.message_type === sent.type)
         && (!key || received.payload[key] === undefined || received.payload[key] === sent.payload[key]);
     }
-    const typed = sent.type.startsWith('pa.') ? [`${sent.type}.result`, 'request_id'] : results[sent.type];
+    const typed = gatewayReplyCorrelation(sent.type);
     if (typed) {
       const [type, key] = typed;
       return received.type === type && sent.payload[key] !== undefined && received.payload[key] === sent.payload[key];

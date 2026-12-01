@@ -1,42 +1,15 @@
+import {gatewayChannelManifest,type GatewayChannelManifest,type ManagedGatewayChannel} from '@nano/product-contracts/im-chat-http';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { ChannelKey, type CredentialEnvelope, type ProtocolFrame } from '@nano/channels';
+import { ChannelKey, type ProtocolFrame } from '@nano/channels';
 
-export type ManagedChannelProvider = 'feishu' | 'wechat';
+export type ManagedChannelProvider = ManagedGatewayChannel['provider'];
 export type ManagedStatusReport =
   | string
   | { state: string; code?: string; message?: string };
 
-export interface ManagedChannel {
-  channel_id: string;
-  node_id: string;
-  agent_id: string;
-  provider: ManagedChannelProvider;
-  enabled: boolean;
-  config: Record<string, string>;
-  provider_runtime: { bot_open_id?: string; owner_open_id?: string };
-  credential_key_id: string;
-  credential_envelope: CredentialEnvelope;
-  credential_revision: number;
-  provider_identity_fingerprint: string;
-  provider_identity_revision: number;
-  channel_revision: number;
-}
-
-export interface ChannelManifest {
-  request_id: string;
-  node_id: string;
-  owner_id: string;
-  manifest_revision: number;
-  channels: ManagedChannel[];
-  removals: {
-    removal_token: string;
-    channel_id: string;
-    agent_id?: string;
-    provider?: ManagedChannelProvider;
-    deletion_manifest_revision: number;
-  }[];
-}
+export type ManagedChannel=ManagedGatewayChannel;
+export type ChannelManifest=GatewayChannelManifest;
 
 interface Runtime {
   start(): Promise<void>;
@@ -188,9 +161,9 @@ export class ManagedChannels {
         if (frame.payload.node_id !== this.options.nodeId || frame.payload.owner_id !== this.options.ownerId) throw new Error('Channel bootstrap owner mismatch');
         const cached = this.get<ChannelManifest>('manifest');
         const result = await this.options.relay.request('channels.bootstrap', { request_id: frame.payload.request_id, node_id: this.options.nodeId, items: cached?.channels ?? [] });
-        if (result.payload.manifest) await this.apply(result.payload.manifest as unknown as ChannelManifest);
+        if (result.payload.manifest) await this.apply(gatewayChannelManifest.parse(result.payload.manifest));
       }
-      if (frame.type === 'channel.reconcile') await this.apply(frame.payload as unknown as ChannelManifest);
+      if (frame.type === 'channel.reconcile') await this.apply(gatewayChannelManifest.parse(frame.payload));
       if (frame.type === 'channel.reconnect') {
         const cached = this.get<ChannelManifest>('manifest');
         const item = cached?.channels.find(item => item.channel_id === frame.payload.channel_id);

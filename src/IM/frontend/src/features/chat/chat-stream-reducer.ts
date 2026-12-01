@@ -330,14 +330,20 @@ export function applyWsEvent(
     // feat-439-M2: 追加一段思考过程项。seq 是后端赋予的 per-message 单调唯一序号；
     // 按 seq 去重(幂等)——reducer 契约会重放/双投递事件，正如 tool_calls 按 id 幂等。
     // 渲染端按 seq 把思考与工具 merge 成一条过程时间线。
+    case "reply_process.upserted":
+      return patchMessage(state, ev.message_id, m => {
+        const prior=m.reply_process ?? [];
+        const index=prior.findIndex(item=>item.item_id===ev.item.item_id);
+        return {...m,reply_process:index<0?[...prior,ev.item]:prior.map((item,i)=>i===index?ev.item:item)};
+      });
     case "reply_process.updated": {
       return patchMessage(state, ev.message_id, (m) => ({...m, reply_process: ev.reply_process}));
     }
     case "thinking.segment": {
       return patchMessage(state, ev.message_id, (m) => {
         const current = m.thinking ?? [];
-        if (current.some((s) => s.seq === ev.thinking_segment.seq)) return m;
-        return { ...m, thinking: [...current, ev.thinking_segment] };
+        if (current.some((s) => s.seq === ev.segment.seq)) return m;
+        return { ...m, thinking: [...current, ev.segment] };
       });
     }
     // bugfix-367: 同一 message 上多次 ask 现按 list 累积。同 request_id 二次

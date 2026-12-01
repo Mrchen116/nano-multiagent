@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import {replyProcessItem} from './chat-codec.js';
 import { settingsHttp } from './im-settings-http.js';
 
 const id = z.string().min(1);
@@ -18,6 +19,8 @@ const stateEvents: Readonly<Record<string,z.ZodType>> = {
   'conversation.preference_updated':preference,
   'conversation.read':preference.extend({last_read_message_id:id.nullable()}),
   'message.receipts_changed':conversation,
+  'relay.delivery_receipt':conversation.extend({message_id:id,relay_task_id:id,delivery_status:id}),
+  'relay.failed':conversation.extend({message_id:id,progress_state:z.literal('failed'),semantic:id,detail:z.string(),reason:id}),
   'user.profile_updated':z.object({user_id:id,display_name:z.string(),avatar_version:z.string().nullable()}),
 };
 
@@ -39,6 +42,7 @@ const CHAT_STREAM_EVENT_TYPES = new Set([
   "tool_call.completed",
   "thinking.segment",
   "reply_process.updated",
+  "reply_process.upserted",
   "permission.request",
   "permission.resolved",
   "permission.submitted",
@@ -198,10 +202,13 @@ export function validateCanonicalUserStreamEvent(
       if (!isToolCall(payload.tool_call)) malformed(eventType);
       return;
     case "reply_process.updated":
-      if (!Array.isArray(payload.reply_process) || !payload.reply_process.every((item) => isRecord(item) && isText(item.item_id) && isText(item.run_id) && ["draft", "revalidation", "segment_handoff"].includes(String(item.kind)) && typeof item.seq === "number")) malformed(eventType);
-      break;
+      if (!Array.isArray(payload.reply_process) || !payload.reply_process.every(item=>replyProcessItem.safeParse(item).success)) malformed(eventType);
+      return;
+    case "reply_process.upserted":
+      if (!replyProcessItem.safeParse(payload.item).success) malformed(eventType);
+      return;
     case "thinking.segment":
-      if (!isThinkingSegment(payload.thinking_segment)) malformed(eventType);
+      if (!isThinkingSegment(payload.segment)) malformed(eventType);
       return;
     case "permission.request": {
       const request = payload.permission_request;

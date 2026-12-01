@@ -1,10 +1,45 @@
 import { z } from 'zod';
+import {gatewayBusinessResult,gatewayChannelManifest} from './im-gateway-results.js';
 import {decodeChatStream,decodeAgentPublication} from './chat-codec.js';
+import type {ChatPublicationReceipt} from './chat.js';
+import {decodeWorkBatch} from './work-event-codec.js';
+import {workSyncCursor} from './work-sync.js';
+import {settingsHttp} from './im-settings-http.js';
+import {nodeCommands} from './node-rpc.js';
+import type {AgentDeletionIntent} from './agent-deletion.js';
 import { USER_NOTIFICATION_KINDS, type UserStreamNotificationHint } from './client-parity.js';
 import { UserStreamRecoveryError,validateCanonicalUserStreamEvent } from './im-user-events.js';
 
 const text = z.string();
 export interface ImGatewayFrame {type:string;payload:Record<string,unknown>}
+
+const id=text.min(1);
+const agent=z.object({agent_id:id});
+const notice=z.object({kind:z.literal('self_evolution_review'),source_agent_id:id.optional(),updated_targets:z.array(z.enum(['skills','memory']))});
+const operationId=z.object({operation_id:id});
+const nodeId=z.object({node_id:id});
+const session=z.object({session_id:id});
+const messageId=z.object({message_id:id});
+const publication=z.object({conversation_id:id,message_id:id,target_kind:id,target_id:id,source_agent_id:id}) satisfies z.ZodType<ChatPublicationReceipt>;
+const status=z.discriminatedUnion('found',[z.object({found:z.literal(false)}),publication.extend({found:z.literal(true)})]);
+
+export const nodeNotices = {
+  'channel.reconcile':z.lazy(()=>gatewayChannelManifest),
+  'agent.lifecycle.apply':settingsHttp.lifecycle.response,
+  'agent.deletion.apply':agent.extend({operation_id:id,revision:z.int(),workspace:nodeCommands['agent.deletion.preview'].result.shape.workspace}) satisfies z.ZodType<AgentDeletionIntent>,
+  'node.request.cancel':z.object({target_request_id:id}),
+  'pa.observations.available':agent.extend({binding_id:id,epoch:z.int(),lifecycle_revision:z.int().optional()}),
+  'agent.conversation.externalized':agent.extend({conversation_id:id}),
+  'agent.scope.revoked':agent.extend({conversation_ids:z.array(id),operation_id:id.optional()}),
+  'user.timezone':z.object({timezone:id}),
+  'node.update.request':operationId,
+  'task.execution.changed':agent,
+  'heartbeat.trigger':agent,
+  'node.streaming_delta':z.object({kind:z.literal('permission_response'),message_id:id,request_id:id,decision:id,reason:text.optional(),lifecycle_revision:z.int().nullish()}),
+};
+export function checkNodeNotice(type:string,payload:Record<string,unknown>) {
+  if (Object.hasOwn(nodeNotices,type)) nodeNotices[type as keyof typeof nodeNotices].parse(payload);
+}
 
 export const receiptStatus = z.enum(['sent','accepted','completed','failed','read']);
 export const nodeChatReceipt = z.union([
@@ -18,17 +53,113 @@ export function checkNodeChatOperation(type:string,payload:Record<string,unknown
   else if (type === 'node.streaming_delta') decodeChatStream(payload);
   else if (type === 'node.delivery_receipt') nodeChatReceipt.parse(payload);
   else if (type === 'node.register') nodeRegistration.parse(payload);
+  else if (type === 'agent.work.append') decodeWorkBatch(payload);
+  else if (Object.hasOwn(gatewayInputs,type)) gatewayInputs[type as keyof typeof gatewayInputs].parse(payload);
+}
+
+const gatewayInputs = {
+  'node.heartbeat':nodeId.extend({status:text.optional(),last_error:text.nullish(),agent_count:z.int().nonnegative().optional()}),
+  'agent.session.ensure':agent.extend(session.shape),
+  'agent.message.status':agent.extend(operationId.shape),
+  'node.system_message':z.object({conversation_id:id,text:id,agent_id:id.optional(),system_notice:notice.nullish()}),
+};
+
+const correlations: Record<string, [string, string]> = {
+  'agent.work.append': ['agent.work.ack', 'journal_id'],
+  'conversation.query': ['conversation.query.result', 'request_id'],
+  'task_graph.command': ['task_graph.result', 'request_id'],
+  'task.context.sync': ['task.context.sync.result', 'request_id'],
+  'task.execution.snapshot': ['task.execution.snapshot.result','request_id'],
+  'task.execution.scopes': ['task.execution.scopes.result','request_id'],
+  'task.execution.pause': ['task.execution.pause.result','request_id'],
+  'channel.status': ['channel.status.result', 'request_id'],
+  'channel.runtime_metadata': ['channel.runtime_metadata.result', 'request_id'],
+  'channel.reconcile.result': ['channels.reconcile.result.ack', 'request_id'],
+  'channels.bootstrap': ['channels.bootstrap.result', 'request_id'],
+};
+
+export function gatewayReplyCorrelation(operation:string): readonly [type:string,key:string] | undefined {
+  return operation.startsWith('pa.') ? [operation+'.result','request_id'] : Object.hasOwn(correlations,operation) ? correlations[operation] : undefined;
+}
+const resultEnvelope=z.discriminatedUnion('ok',[
+  z.object({ok:z.literal(true),result:z.record(text,z.unknown())}),
+  z.object({ok:z.literal(false),error:z.union([text,z.object({code:text,message:text.optional()})])}),
+]);
+const receiptAck=z.union([z.object({external_source_message_id:id}),z.object({relay_task_id:id})]);
+const streamStartAck=z.discriminatedUnion('kind',[
+  z.object({kind:z.literal('turn_start'),run_id:text.optional(),message_id:id,conversation_id:id}),
+  z.object({kind:z.literal('worker_permission_request'),run_id:id,message_id:id,conversation_id:id}),
+]);
+const terminalAck=z.object({kind:z.literal('run_terminal_reconcile'),run_id:text.optional()});
+const gatewayResults = {
+  'agent.message':publication,
+  'agent.message.status':status,
+  'agent.session.ensure':session,
+  'node.system_message':messageId,
+  'node.delivery_receipt':receiptAck,
+  'agent.config.boundary':z.object({boundary_id:id}),
+  'agent.work.append':workSyncCursor.extend({journal_id:id}),
+};
+
+/** A local result could not be interpreted after the operation reached the peer. */
+export class GatewayReplyError extends Error {}
+
+/** The operation has already reached IM when its receipt fails validation. */
+export function checkGatewayReply(operation:string,reply:ImGatewayFrame,args:Record<string,unknown>) {
+  try { validateGatewayReply(operation,reply,args); }
+  catch (error) {
+    const path=error instanceof z.ZodError ? error.issues[0]?.path.map(String).join('.') : undefined;
+    throw new GatewayReplyError('Invalid IM receipt for '+operation+(path?' at '+path:''));
+  }
+}
+
+function validateGatewayReply(operation:string, reply:ImGatewayFrame, args:Record<string,unknown>) {
+  if (reply.type==='error') return;
+  const typed=gatewayReplyCorrelation(operation);
+  if (reply.type!==(typed?.[0]??'ack')) throw new TypeError('Invalid '+operation+' reply type');
+  if (!typed && reply.payload.message_type!==operation) throw new TypeError('Wrong acknowledged operation');
+  if (operation==='node.streaming_delta') {
+    if (args.kind==='turn_start' || args.kind==='worker_permission_request') streamStartAck.parse(reply.payload);
+    else if (args.kind==='run_terminal_reconcile') terminalAck.parse(reply.payload);
+    else messageId.parse(reply.payload);
+    return;
+  }
+  if (Object.hasOwn(gatewayResults,operation)) {
+    gatewayResults[operation as keyof typeof gatewayResults].parse(reply.payload);
+  } else {
+    const schema=gatewayBusinessResult(operation,args);
+    if (!typed || operation.startsWith('channel.') || operation==='channels.bootstrap') schema?.parse(reply.payload);
+    else {
+      const value=resultEnvelope.parse(reply.payload);
+      if (value.ok) {
+        if (!schema) throw new TypeError('Missing result contract for '+operation);
+        schema.parse(value.result);
+      }
+    }
+  }
 }
 
 /** The handshake carries additional negotiated capabilities in both directions. */
-export const nodeRegistration = z.looseObject({node_id:text, agents:z.array(text)});
+export const nodeRegistration = z.looseObject({
+  node_id:id,agents:z.array(text),node_name:text.optional(),version:text.optional(),model_revision:text.optional(),
+  agent_workspaces:z.record(text,text).optional(),agent_work_modes:z.record(text,text).optional(),
+  agent_skills:z.record(text,z.array(text)).optional(),agent_tool_allowlist:z.record(text,z.array(text)).optional(),
+  credential_key_id:text.optional(),credential_public_key:text.optional(),
+  capabilities:z.looseObject({model_setup:z.boolean().optional(),channel_bootstrap:z.boolean().optional(),
+    agent_lifecycle_v1:z.boolean().optional(),agent_deletion_v1:z.boolean().optional()}).optional(),
+});
 const registerAck = z.looseObject({
   message_type:z.literal('node.register'),node_id:text.min(1),gateway_access_token:text.min(1),node_epoch:z.int().nonnegative(),
   relay_request_ids:z.literal(1),work_sync_http:z.literal(1),agent_lifecycle_v1:z.literal(1),
+  agent_lifecycles:z.array(nodeNotices['agent.lifecycle.apply']),agent_deletions:z.array(nodeNotices['agent.deletion.apply']).optional(),
+  owner_timezone:text.nullish(),
+});
+const receivedRegistration=registerAck.partial().extend({
+  relay_request_ids:z.number().optional(),work_sync_http:z.number().optional(),agent_lifecycle_v1:z.number().optional(),
 });
 export const nodeRegistrationAck = {
   // A legacy IM can omit negotiated fields. The client still reports its dedicated upgrade-required state.
-  received:registerAck.partial(), provided:registerAck,
+  received:receivedRegistration, runtime:receivedRegistration.required({agent_lifecycles:true}), provided:registerAck,
 };
 
 /** The gateway listener historically accepts an omitted payload as an empty object. */

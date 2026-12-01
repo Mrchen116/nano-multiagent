@@ -473,7 +473,7 @@ export class SingleThread {
         content.push({ type: 'text', text: `${content.length ? '\n' : ''}[Image attachment_id=${ref} (${label})]` });
       }
       imageSources.set(content.length, { kind: 'chat', conversationId: input.conversation_id, messageId: input.message.id, url: attachment.url });
-      content.push({ type: 'image', mediaType: attachment.content_type as 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif', name: attachment.file_name, data: await this.options.image(attachment.url, binding.agentId) });
+      content.push({ type: 'image', mediaType: attachment.content_type as 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif', name: attachment.file_name ?? undefined, data: await this.options.image(attachment.url, binding.agentId) });
     }
     return {content, contextEnvelope, attachmentSources:content.map((_,index) => imageSources.get(index) ?? null), renderedThreadRoot};
   }

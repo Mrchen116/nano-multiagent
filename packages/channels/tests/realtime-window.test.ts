@@ -9,7 +9,11 @@ async function setup(handle:(s:WebSocket,f:ProtocolFrame)=>void,ackTimeoutMs=60)
  cleanups.push(async()=>{for(const s of wss.clients)s.terminate();await new Promise<void>(r=>wss.close(()=>r()));});
  const relay=new WebRelayConnection({url:`http://127.0.0.1:${(wss.address() as {port:number}).port}`,credentials:()=>({accessToken:'test',registration:{node_id:'n',agents:[]}}),onFrame(){},ackTimeoutMs,heartbeatIntervalMs:20});cleanups.push(()=>relay.stop());await relay.start();return {relay,frames};
 }
-function ack(s:WebSocket,f:ProtocolFrame){s.send(JSON.stringify({type:'ack',payload:{message_type:f.type,request_id:f.payload.request_id}}));}
+function ack(s:WebSocket,f:ProtocolFrame){
+ const receipt=f.type==='agent.message'?{message_id:'message',conversation_id:'room',target_id:'room',target_kind:'conversation_id',source_agent_id:'agent'}
+   : f.type==='node.delivery_receipt'?{relay_task_id:f.payload.relay_task_id}:{};
+ s.send(JSON.stringify({type:'ack',payload:{message_type:f.type,request_id:f.payload.request_id,...receipt}}));
+}
 test('a lost business ACK leaves realtime control and heartbeat usable and a late ACK cannot settle another send',async()=>{
  let first:ProtocolFrame|undefined;let socket:WebSocket|undefined;
  const {relay,frames}=await setup((s,f)=>{socket=s;if(f.type==='agent.message'){if(!first){first=f;return;}if(f.payload.text==='second'){s.send(JSON.stringify({type:'ack',payload:{message_type:f.type,request_id:first.payload.request_id}}));return;}}ack(s,f);});

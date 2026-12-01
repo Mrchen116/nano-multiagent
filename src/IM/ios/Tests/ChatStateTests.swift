@@ -223,6 +223,28 @@ final class ChatStateTests: XCTestCase {
         store.resetProjection()
     }
 
+    func testLiveProcessEventsRefreshTheSelectedChatFromTheIMSnapshot() async throws {
+        let pair = try JSONEncoder().encode(TokenPair(access_token: "test", refresh_token: "test", user: user))
+        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"direct","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
+        let latest = Data(#"{"items":[{"type":"message","message":{"id":"m1","conversation_id":"chat","sender":{"type":"agent","id":"agent"},"sender_user_id":"agent-user","sender_type":"agent","content":"","attachments":[],"delivery_status":"running","created_at":"now","permission_requests":[],"thinking":[{"seq":7,"text":"Observed thought"}],"reply_process":[{"item_id":"draft-wire","kind":"draft","run_id":"run","text":"Unpublished draft"},{"item_id":"handoff","kind":"segment_handoff","run_id":"next","successor_message_id":"m2"},{"item_id":"revalidation","kind":"revalidation","run_id":"next","source_messages":[],"predecessor_message_id":"m1","status":"running"}]}}],"next_before_message_id":null}"#.utf8)
+        let transport = HistoryTransport(pair: pair, latest: latest, bridge: latest, list: list)
+        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: ChatTestCredentials(), sendAttempts: attemptStore)
+        _ = try await session.login(username: "user", password: "test")
+        let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+        defer { store.stop() }
+        store.selectedID = "chat"
+        let thought = Data(#"{"op":"event","event_id":10,"event_type":"thinking.segment","data":{"conversation_id":"chat","message_id":"m1","segment":{"seq":7,"text":"Observed thought"}}}"#.utf8)
+        let draft = Data(#"{"op":"event","event_id":11,"event_type":"reply_process.upserted","data":{"conversation_id":"chat","message_id":"m1","item":{"item_id":"draft-wire","kind":"draft","run_id":"run","text":"Unpublished draft"}}}"#.utf8)
+        for frame in [thought, draft] { await store.consume(try JSONDecoder().decode(UserEvent.self, from: frame)) }
+        for _ in 0..<120 {
+            if store.timelines["chat"]?.first?.message?.reply_process?.count == 3 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let message = try XCTUnwrap(store.timelines["chat"]?.first?.message)
+        XCTAssertEqual(message.thinking?.first?.text, "Observed thought")
+        XCTAssertEqual(message.reply_process?.compactMap { $0["kind"].stringValue }, ["draft", "segment_handoff", "revalidation"])
+    }
+
     func testExecutionCleanupOnReconnectDiscardsOldPagesAndRestoresReadingPosition() async throws {
         let pair = TokenPair(access_token: "test-access", refresh_token: "test-refresh", user: user)
         let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","execution_cleanup_revision":2}]}"#.utf8)

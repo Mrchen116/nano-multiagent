@@ -65,7 +65,7 @@ export interface ToolCall {
   id: string;
   name: string;
   status: ToolCallStatus;
-  input: unknown;
+  input?: unknown;
   duration_ms?: number;
   /**
    * presenter-produced人话 summary (折叠态直接渲染这一串). Historical messages
@@ -112,20 +112,7 @@ export interface ThinkingSegment {
 }
 
 export type BackgroundTaskType = "subagent" | "workflow";
-export interface ReplyProcessItem {
-  item_id: string;
-  kind: "draft" | "revalidation" | "segment_handoff";
-  run_id: string;
-  seq: number;
-  text?: string | null;
-  source?: string | null;
-  draft_id?: string | null;
-  tool_call_id?: string | null;
-  source_messages?: {message_id: string; sender: string; timestamp: string}[];
-  predecessor_message_id?: string | null;
-  successor_message_id?: string | null;
-  status?: "running" | "completed" | "failed" | "stopped" | null;
-}
+export type ReplyProcessItem = NonNullable<ChatResult<'createMessage'>['reply_process']>[number];
 
 export type BackgroundReturnStatus = "completed" | "failed" | "stopped" | "killed";
 
@@ -249,7 +236,8 @@ export type WsEvent =
   | { type: "tool_call.completed"; seq?: number; conversation_id: string; message_id: string; tool_call: ToolCall }
   // feat-439-M2: 一段思考过程项到达当前气泡（过程时间线）。
   | { type: "reply_process.updated"; seq?: number; conversation_id: string; message_id: string; reply_process: ReplyProcessItem[] }
-  | { type: "thinking.segment"; seq?: number; conversation_id: string; message_id: string; thinking_segment: ThinkingSegment }
+  | { type: "reply_process.upserted"; conversation_id: string; message_id: string; item: ReplyProcessItem }
+  | { type: "thinking.segment"; seq?: number; conversation_id: string; message_id: string; segment: ThinkingSegment }
   // bugfix-367 (updated from feat-333-M3/R1): permission ask flow. Backend emits
   // these when auto_mode_gate triggers an `ask` decision; the frontend reducer
   // appends `permission_request` to `message.permission_requests`(按 request_id
@@ -275,11 +263,7 @@ export interface MentionCandidate {
 // `agent/platform/permissions/broker.py`. The frontend only needs the subset
 // that drives the inline permission card UI.
 
-export interface PermissionOption {
-  id: string;
-  label: string;
-  description: string;
-}
+export type PermissionOption = NonNullable<HttpPermission['options']>[number];
 
 export type PermissionRequest = HttpPermission;
 

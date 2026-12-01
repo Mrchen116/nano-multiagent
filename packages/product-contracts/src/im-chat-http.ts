@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import {replyProcessItem} from './chat-codec.js';
+import type { RelayInput } from './index.js';
 import { imJsonOperation } from './im-json-operation.js';
 import { MESSAGE_RECEIPT_STATUSES, type ChatProcessSummary, type ChatThinking } from './chat.js';
 import type { InteractionDraft, InteractionReplyInput, MessageInteractive } from './interactive-types.js';
@@ -49,24 +51,21 @@ const summary = z.object({
   reply_process_counts:z.object({draft:number.optional(),revalidation:number.optional(),segment_handoff:number.optional()}),
 }) satisfies z.ZodType<ChatProcessSummary>;
 const tool = z.object({
-  id:string,name:string,status:z.enum(['running','completed','failed']),input:z.unknown(),duration_ms:number.optional(),
+  id:string,name:string,status:z.enum(['running','completed','failed']),input:z.unknown().optional(),duration_ms:number.optional(),
   output:string.optional(),reason:string.optional(),emoji:string.optional(),approval:string.optional(),seq:number.optional(),
   detail:z.object({truncated:bool.optional(),error:z.union([string,z.object({message:string.optional()})]).nullish()}).optional(),
 });
 const fullPermission = z.object({
-  request_id:string,tool_name:string,tool_input:record,question:string,
-  options:z.array(z.object({id:string,label:string,description:string})),
+  request_id:string,tool_name:string.optional(),tool_input:record.optional(),question:string.optional(),
+  options:z.array(z.object({id:string,label:string.optional(),description:string.optional()})).optional(),
   status:z.enum(['pending','submitted','resolved']),decided_by:string.optional(),agent_id:string.optional(),decision:string.optional(),
 });
 // The terminal summary deliberately omits the resolved card's question, options and tool input.
-const resolvedPermission = fullPermission.partial().extend({request_id:string, status:z.literal('resolved'),decision:text,decided_by:text});
+const resolvedPermission = fullPermission.partial().extend({
+  request_id:string,status:z.literal('resolved'),decision:text,decided_by:text,
+});
 const permission = z.union([fullPermission,resolvedPermission]);
 export type HttpPermission = z.output<typeof permission>;
-const processItem = z.object({
-  item_id:string,kind:z.enum(['draft','revalidation','segment_handoff']),run_id:string,seq:number,text,source:text,draft_id:text,
-  tool_call_id:text,source_messages:z.array(z.object({message_id:string,sender:string,timestamp:string})).optional(),
-  predecessor_message_id:text,successor_message_id:text,status:z.enum(['running','completed','failed','stopped']).nullish(),
-});
 const background = z.object({
   task_id:string,task_type:z.enum(['subagent','workflow']),status:z.enum(['completed','failed','stopped','killed']),description:string,
   agent_id:text,workflow_run_id:text,result:text,error:text,usage:record.nullish(),tool_use_count:number.nullish(),
@@ -84,7 +83,7 @@ const message = z.object({
     source_message_id:string.nullable(),source_summary:string,agent_id:string,action_label:string.optional(),fields:z.array(draftField),
   }).nullish(),
   tool_calls:z.array(tool).optional(),thinking:z.array(thinking).optional(),process_summary:summary.optional(),
-  background_returns:z.array(background).optional(),reply_process:z.array(processItem).optional(),elapsed_ms:number.nullish(),
+  background_returns:z.array(background).optional(),reply_process:z.array(replyProcessItem).optional(),elapsed_ms:number.nullish(),
   kernel_message_id:text,work_record_deleted:z.literal(true).optional(),update_wait:z.enum(['updating','recovery_required']).nullish(),
   task_cards:z.array(z.object({graph_id:string,node_id:string})).optional(),receipts_requested:z.literal(true).optional(),
   receipts:z.array(z.object({recipient:actor.optional(),recipient_id:string,display_name:string,status:z.enum(MESSAGE_RECEIPT_STATUSES)})).optional(),
@@ -92,6 +91,28 @@ const message = z.object({
     cache_read_tokens:number.optional(),cache_total_input_tokens:number.optional()}).nullish(),
   system_notice:notice.nullish(),pa_agent_id:string.optional(),delegation:z.object({agent_id:string,authorized_by:string,display_name:string,label:string}).nullish(),
 });
+const relayMessage = message.pick({
+  id:true,content:true,sender_user_id:true,sender_type:true,attachments:true,reply_to:true,interactive:true,interaction_reply:true,
+  task_cards:true,system_notice:true,pa_agent_id:true,
+}).extend({created_at:string.optional(),timezone:text,sender:z.object({display_name:string.optional()}).optional()});
+const relayMetadata = z.looseObject({
+  node_epoch:z.int().optional(),conversation_type:string.optional(),context_only:bool.optional(),agent_receipt:bool.optional(),
+  addressed_to_agent:bool.optional(),project_allowed:bool.optional(),mentioned_agent_ids:z.array(string).optional(),participant_agent_ids:z.array(string).optional(),
+  interaction_contexts:z.array(z.object({source_message_id:string,state:record,source_summary:string,agent_id:string,fields:z.array(draftField),interacted_at:number.optional()})).optional(),
+});
+const relay = z.object({
+  relay_task_id:string.min(1),agent_id:string.min(1),conversation_id:string.min(1),idempotency_key:string.min(1),
+  lifecycle_revision:z.int().optional(),message:relayMessage,metadata:relayMetadata,
+  participants:z.array(z.object({type:string,id:string,user_id:string,display_name:string})).optional(),
+});
+
+/** Check durable IM delivery while retaining the original metadata, attachment facts and message projection. */
+export function decodeRelayInput(value:unknown): RelayInput {
+  const result=relay.safeParse(value);
+  if (!result.success) throw new TypeError('Invalid relay.message '+result.error.issues[0]?.path.join('.'));
+  return value as RelayInput;
+}
+
 const timeline = z.discriminatedUnion('type', [
   z.object({type:z.literal('message'),message}),
   z.object({type:z.literal('agent_config_changed'),id:string,conversation_id:string,agent_id:string,before_message_id:string,applied_at:string}),
@@ -247,4 +268,6 @@ export const chatRelayHttp = {
 };
 
 export {isCanonicalChatStreamEventType,UserStreamRecoveryError,validateCanonicalUserStreamEvent} from './im-user-events.js';
-export {checkNodeChatOperation,nodeChatReceipt,receiptStatus,nodeRegistration,nodeRegistrationAck,nodeToImFrame,imToNodeFrame,userResume,userPing,userPong,userResync,userControl,userEventFrame,type ImGatewayFrame} from './im-chat-frames.js';
+export {GatewayReplyError,gatewayReplyCorrelation,checkNodeNotice,nodeNotices,checkGatewayReply,checkNodeChatOperation,nodeChatReceipt,receiptStatus,nodeRegistration,nodeRegistrationAck,nodeToImFrame,imToNodeFrame,userResume,userPing,userPong,userResync,userControl,userEventFrame,type ImGatewayFrame} from './im-chat-frames.js';
+
+export {gatewayBusinessResult,gatewayChannelManifest,type GatewayChannelManifest,type ManagedGatewayChannel} from './im-gateway-results.js';

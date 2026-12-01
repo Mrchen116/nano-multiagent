@@ -151,7 +151,7 @@ export function mergeMessageWithExisting(message: Message, existing?: Message): 
     if (!stored || stored.status === "running" || item.status !== "running") processById.set(item.item_id, item);
   }
   if (processById.size) {
-    out = {...out, reply_process: [...processById.values()].sort((a, b) => a.seq - b.seq)};
+    out = {...out, reply_process: [...processById.values()].sort((a, b) => (a.seq ?? Number.MAX_SAFE_INTEGER) - (b.seq ?? Number.MAX_SAFE_INTEGER))};
     // Process-only terminal replies may have no token usage to preserve their state.
     if (out.delivery_status === "running" && existing && existing.delivery_status !== "running") {
       out = {...out, delivery_status: existing.delivery_status};

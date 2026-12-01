@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { AgentPublication, ChatAttachment, ChatPermission, ChatProcessItem, ChatStreamFact, ChatToolCall } from './chat.js';
 import { cliWorkerRuntimes } from './worker-runtimes.js';
 import { validateTaskCards, type TaskCardRef } from './task-graphs.js';
@@ -42,10 +43,19 @@ function permission(value: unknown): ChatPermission {
   }
   return row as ChatPermission;
 }
-function process(value: unknown): ChatProcessItem {
-  const row = object(value); required(row, 'item_id'); fields(row, ['kind','run_id','draft_id','text','source','status','successor_message_id'], 'string'); fields(row, ['predecessor_message_id'], 'string', true);
-  if(row.source_messages!==undefined&&!Array.isArray(row.source_messages))throw new Error('invalid chat source_messages');
-  return row as unknown as ChatProcessItem;
+const processSources=z.array(z.object({message_id:z.string(),sender:z.string(),timestamp:z.string()}));
+const processStatus=z.enum(['running','completed','failed','stopped']).nullish();
+const processIdentity=z.object({item_id:z.string().min(1),run_id:z.string().min(1),seq:z.number().optional(),status:processStatus});
+export const replyProcessItem=z.discriminatedUnion('kind',[
+  processIdentity.extend({kind:z.literal('draft'),text:z.string(),source:z.string().nullish(),draft_id:z.string().nullish(),tool_call_id:z.string().nullish()}),
+  processIdentity.extend({kind:z.literal('revalidation'),predecessor_message_id:z.string().nullish(),status:processStatus,
+    source_messages:processSources}),
+  processIdentity.extend({kind:z.literal('segment_handoff'),successor_message_id:z.string().min(1)}),
+]);
+function process(value:unknown):ChatProcessItem {
+  const result=replyProcessItem.safeParse(value);
+  if (!result.success) throw new Error('invalid chat reply_process item');
+  return value as ChatProcessItem;
 }
 /** Decode stable fields before persistence/idempotency. Return the original wire object.
  * Args:
@@ -63,8 +73,8 @@ export function decodeChatStream(value: unknown): ChatStreamFact {
     if (!row.conversation_id && !row.to_user_id) throw new Error('chat target required');
     if (row.background_returns !== undefined && !Array.isArray(row.background_returns)) throw new Error('invalid chat background_returns');
     if (row.reply_process_transition !== undefined) {
-      const transition = object(row.reply_process_transition); fields(transition, ['predecessor_message_id'], 'string', true); fields(transition, ['run_id'], 'string'); fields(transition, ['include_handoff'], 'boolean');
-      if (transition.source_messages !== undefined && !Array.isArray(transition.source_messages)) throw new Error('invalid chat source_messages');
+      const transition = object(row.reply_process_transition); fields(transition, ['predecessor_message_id'], 'string', true); required(transition,'run_id'); fields(transition, ['include_handoff'], 'boolean');
+      if (transition.source_messages !== undefined && !processSources.safeParse(transition.source_messages).success) throw new Error('invalid chat source_messages');
     }
   } else if (row.kind === 'worker_permission_request') {
     for (const key of ['agent_id', 'session_id', 'run_id']) required(row, key);
