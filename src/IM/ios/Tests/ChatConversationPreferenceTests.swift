@@ -5,8 +5,7 @@ import XCTest
 extension ChatLocalFirstTests {
     func testSuccessfulPreferenceRetryConsumesItsFailureWithoutClearingAnotherBusinessError() async throws {
         for key in ["is_pinned", "is_muted"] {
-            let (store, stub) = try await makeStore()
-            await seed(store, conversations: ["a"], messages: 0)
+            let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
             let row = try JSONEncoder().encode(try conversation("a"))
             await stub.setDetail(nil, status: 503)
             await store.updateConversationPreference("a", key: key, value: true)

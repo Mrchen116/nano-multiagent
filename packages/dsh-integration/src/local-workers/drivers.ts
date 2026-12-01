@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { WorkerRuntime, RuntimeWorkerDetail, WorkUsage } from '@nano/product-contracts';
+import type { WorkerModelOption, WorkerRuntime, RuntimeWorkerDetail, WorkUsage } from '@nano/product-contracts';
 import { WorkerTurnDetails, codexItem, type CodexItem } from './work-details.js';
 import { findWindowsWorker, isWindowsBatch } from './worker-executable.js';
 import { nativeCliEnvironment } from './cli-environment.js';
@@ -21,10 +21,13 @@ export interface CliWorkerOptions {
   runtime: Exclude<WorkerRuntime, 'dsh'>;
   cwd: string;
   sessionId?: string;
+  model?: string;
+  reasoningEffort?: string;
   instructions: string;
   mcp: WorkerMcpLaunch;
   computer?: WorkerMcpLaunch;
   onPermission?: WorkerPermissionHandler;
+  onModelsObserved?: (models: WorkerModelOption[], defaultModel: string | null) => void;
   onReport(id: string, message: string): Promise<void>;
   onDetail(id: string, detail: RuntimeWorkerDetail): Promise<void>;
   onEnd(id: string, state: CliEndState, text: string): Promise<void>;
@@ -387,6 +390,7 @@ async function codex(options: CliWorkerOptions, executable: string) {
     await proc.write({ method: 'initialized' });
     const common = {
       cwd: options.cwd,
+      ...(options.model ? { model: options.model } : {}),
       developerInstructions: options.instructions,
       sandbox: 'workspace-write',
       approvalPolicy: 'on-request',
@@ -430,7 +434,12 @@ async function codex(options: CliWorkerOptions, executable: string) {
             input,
           });
         else {
-          const started = await request<{turn?: {id:string}; turnId?:string}>('turn/start', { threadId, clientUserMessageId: messageId, input });
+          const started = await request<{turn?: {id:string}; turnId?:string}>('turn/start', {
+            threadId,
+            clientUserMessageId: messageId,
+            input,
+            ...(options.reasoningEffort ? { effort: options.reasoningEffort } : {}),
+          });
           return started.turn?.id ?? started.turnId;
         }
       } catch (error) {
@@ -489,6 +498,8 @@ async function claude(options: CliWorkerOptions, executable: string) {
     ...hosted.flatMap(({ server, tools }) => tools.map((tool) => `mcp__${server}__${tool}`)),
     '--mcp-config',
     config,
+    ...(options.model ? ['--model', options.model] : []),
+    ...(options.reasoningEffort ? ['--effort', options.reasoningEffort] : []),
     options.sessionId ? '--resume' : '--session-id',
     sessionId,
   ];
@@ -887,8 +898,39 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
     return Object.keys(out).length > 0 ? out : null;
   };
 
-  const finishIfDrained = (turnId: string) => {
-    if (inFlightPrompts > 0 || events.active !== turnId) return;
+  function settlePrompt(
+    turnId: string,
+    rpcId: number,
+    reply: { result?: AcpPromptResult } | { error: unknown; interrupted: boolean },
+  ) {
+    inFlightPrompts = Math.max(0, inFlightPrompts - 1);
+    if (events.active !== turnId) return;
+    stats.settledPrompts++;
+    const usage = 'error' in reply ? undefined : reply.result?.usage;
+    if (usage && tokenCount(usage.inputTokens) && tokenCount(usage.outputTokens)) {
+      const cacheRead = tokenCount(usage.cachedReadTokens) ? usage.cachedReadTokens : undefined;
+      stats.totalInput += usage.inputTokens + (cacheRead ?? 0);
+      stats.totalOutput += usage.outputTokens;
+      if (cacheRead !== undefined) stats.totalCacheRead += cacheRead;
+      else stats.allPromptsReportedCache = false;
+    } else {
+      stats.allPromptsReportedTokens = false;
+      stats.allPromptsReportedCache = false;
+    }
+    if (rpcId >= stats.highestSettledId) {
+      stats.highestSettledId = rpcId;
+      if ('error' in reply) {
+        stats.outcome = reply.interrupted
+          ? { state: 'interrupted' }
+          : { state: 'failed', error: normalizeAntigravityAuthError(reply.error).message };
+      } else {
+        const stopReason = reply.result?.stopReason;
+        const state = stopping || stopReason === 'cancelled' ? 'interrupted'
+          : stopReason === 'refusal' || stopReason === 'error' ? 'failed' : 'completed';
+        stats.outcome = { state, stopReason };
+      }
+    }
+    if (inFlightPrompts > 0) return;
     flushAssistant();
     const outcome = stats.outcome;
     const state: CliEndState = stopping ? 'interrupted' : (outcome?.state ?? 'completed');
@@ -900,7 +942,15 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
           : lastAssistantText || `Antigravity turn ${outcome?.stopReason ?? state}`;
     settleOpenTools(state);
     events.end(turnId, state, replyText, buildTurnUsage());
-  };
+  }
+
+  function endSessionTurn(state: CliEndState, text: string) {
+    if (!events.active) return;
+    settleOpenTools(state);
+    // Pending prompts already suppress partial totals in buildTurnUsage.
+    events.end(events.active, state, text, buildTurnUsage());
+    inFlightPrompts = 0;
+  }
 
   const request = async <T>(method: string, params: unknown) => {
     const id = ++nextId;
@@ -913,21 +963,7 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
 
   proc.onExit = (error) => {
     flushAssistant();
-    if (events.active) {
-      if (inFlightPrompts > 0) {
-        stats.allPromptsReportedTokens = false;
-        stats.allPromptsReportedCache = false;
-      }
-      inFlightPrompts = 0;
-      const endState: CliEndState = stopping ? 'interrupted' : 'failed';
-      settleOpenTools(endState);
-      events.end(
-        events.active,
-        endState,
-        normalizeAntigravityAuthError(error).message,
-        buildTurnUsage(),
-      );
-    }
+    if (events.active) endSessionTurn(stopping ? 'interrupted' : 'failed', normalizeAntigravityAuthError(error).message);
   };
 
   proc.onMessage = ({ id, method, params, result, error }) => {
@@ -1171,7 +1207,7 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
     type SessionSetup = {
       sessionId?: string;
       modes?: { currentModeId?: string; availableModes?: { id?: string }[] };
-      configOptions?: { id?: string; currentValue?: unknown }[];
+      configOptions?: { id?: string; category?: string; currentValue?: unknown; options?: unknown[] }[];
     };
     let setup: SessionSetup;
     if (options.sessionId) {
@@ -1200,10 +1236,66 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
       throw new Error('Antigravity CLI does not offer auto permission mode');
     }
     await request('session/set_mode', { sessionId, modeId: 'auto' });
-    const selectedModel = setup.configOptions?.find((entry) => entry?.id === 'model')?.currentValue;
-    if (typeof selectedModel === 'string' && selectedModel) {
+    const modelConfigOption = setup.configOptions?.find((entry) => entry?.id === 'model' || entry?.category === 'model');
+    const effortConfigOption = setup.configOptions?.find(
+      (entry) => entry?.id === 'thought_level' || entry?.category === 'thought_level' || entry?.id === 'reasoning_effort',
+    );
+    const observedEfforts: string[] = [];
+    if (effortConfigOption && Array.isArray(effortConfigOption.options)) {
+      const flattenEfforts = (entries: unknown[]) => {
+        for (const item of entries) {
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as Record<string, unknown>;
+          if (Array.isArray(rec.options)) { flattenEfforts(rec.options); continue; }
+          if (typeof rec.value === 'string' && rec.value.trim()) observedEfforts.push(rec.value.trim());
+        }
+      };
+      flattenEfforts(effortConfigOption.options);
+    }
+    const observedDefaultEffort =
+      typeof effortConfigOption?.currentValue === 'string' && effortConfigOption.currentValue.trim()
+        ? effortConfigOption.currentValue.trim()
+        : undefined;
+    const selectedModel = modelConfigOption?.currentValue;
+    if (modelConfigOption && Array.isArray(modelConfigOption.options)) {
+      const observed: WorkerModelOption[] = [];
+      const flatten = (entries: unknown[]) => {
+        for (const item of entries) {
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as Record<string, unknown>;
+          if (Array.isArray(rec.options)) { flatten(rec.options); continue; }
+          const id = typeof rec.value === 'string' ? rec.value.trim() : '';
+          if (!id) continue;
+          const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : undefined;
+          observed.push({
+            id,
+            ...(name && name !== id ? { display_name: name } : {}),
+            ...(id === selectedModel ? { is_default: true } : {}),
+            ...(observedEfforts.length > 0 ? { reasoning_efforts: [...new Set(observedEfforts)] } : {}),
+            ...(observedDefaultEffort ? { default_reasoning_effort: observedDefaultEffort } : {}),
+          });
+        }
+      };
+      flatten(modelConfigOption.options);
+      if (observed.length > 0) options.onModelsObserved?.(observed, typeof selectedModel === 'string' && selectedModel ? selectedModel : null);
+    }
+    let modelSwitched = false;
+    if (options.model) {
+      if (options.model !== selectedModel) {
+        await request('session/set_config_option', { sessionId, configId: 'model', value: options.model });
+        modelSwitched = true;
+      }
+      model = options.model;
+      events.details.model = model;
+    } else if (typeof selectedModel === 'string' && selectedModel) {
       model = selectedModel;
       events.details.model = model;
+    }
+    if (options.reasoningEffort && (modelSwitched || options.reasoningEffort !== effortConfigOption?.currentValue)) {
+      const configId = typeof effortConfigOption?.id === 'string' && effortConfigOption.id
+        ? effortConfigOption.id
+        : 'thought_level';
+      await request('session/set_config_option', { sessionId, configId, value: options.reasoningEffort });
     }
   } catch (error) {
     await proc.close();
@@ -1243,62 +1335,11 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
           params: { sessionId, prompt: [{ type: 'text', text: wireText }] },
         });
         void response.then(
-          (res) => {
-            inFlightPrompts = Math.max(0, inFlightPrompts - 1);
-            if (events.active !== turnId) return;
-            stats.settledPrompts++;
-            const u = res?.usage;
-            if (u && tokenCount(u.inputTokens) && tokenCount(u.outputTokens)) {
-              const cacheRead = tokenCount(u.cachedReadTokens) ? u.cachedReadTokens : undefined;
-              stats.totalInput += u.inputTokens + (cacheRead ?? 0);
-              stats.totalOutput += u.outputTokens;
-              if (cacheRead !== undefined) stats.totalCacheRead += cacheRead;
-              else stats.allPromptsReportedCache = false;
-            } else {
-              stats.allPromptsReportedTokens = false;
-              stats.allPromptsReportedCache = false;
-            }
-            if (rpcId >= stats.highestSettledId) {
-              stats.highestSettledId = rpcId;
-              const stopReason = res?.stopReason;
-              const state: CliEndState =
-                stopping || stopReason === 'cancelled'
-                  ? 'interrupted'
-                  : stopReason === 'refusal' || stopReason === 'error'
-                    ? 'failed'
-                    : 'completed';
-              stats.outcome = { state, stopReason };
-            }
-            finishIfDrained(turnId);
-          },
-          (error) => {
-            inFlightPrompts = Math.max(0, inFlightPrompts - 1);
-            if (events.active !== turnId) return;
-            stats.settledPrompts++;
-            stats.allPromptsReportedTokens = false;
-            stats.allPromptsReportedCache = false;
-            if (rpcId >= stats.highestSettledId) {
-              stats.highestSettledId = rpcId;
-              stats.outcome = {
-                state: stopping ? 'interrupted' : 'failed',
-                error: stopping ? undefined : normalizeAntigravityAuthError(error).message,
-              };
-            }
-            finishIfDrained(turnId);
-          },
+          result => settlePrompt(turnId, rpcId, { result }),
+          error => settlePrompt(turnId, rpcId, { error, interrupted: stopping }),
         );
       } catch (error) {
-        inFlightPrompts = Math.max(0, inFlightPrompts - 1);
-        if (events.active === turnId) {
-          stats.settledPrompts++;
-          stats.allPromptsReportedTokens = false;
-          stats.allPromptsReportedCache = false;
-          if (rpcId >= stats.highestSettledId) {
-            stats.highestSettledId = rpcId;
-            stats.outcome = { state: 'failed', error: normalizeAntigravityAuthError(error).message };
-          }
-          finishIfDrained(turnId);
-        }
+        settlePrompt(turnId, rpcId, { error, interrupted: false });
         throw error;
       }
       return startsTurn ? turnId : undefined;
@@ -1321,15 +1362,7 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
     async close() {
       events.permissions.stop();
       await proc.close();
-      if (events.active) {
-        if (inFlightPrompts > 0) {
-          stats.allPromptsReportedTokens = false;
-          stats.allPromptsReportedCache = false;
-        }
-        inFlightPrompts = 0;
-        settleOpenTools('interrupted');
-        events.end(events.active, 'interrupted', 'Worker session closed', buildTurnUsage());
-      }
+      endSessionTurn('interrupted', 'Worker session closed');
       await events.finished;
     },
   };

@@ -8,8 +8,8 @@ import {
   ownerDirect,
   providerFacts,
   publishCollaborationScopeTransitionEffects,
-  reconcileProjectGroupLossInTx,
-  snapshotProjectGroupDirects,
+  changeGroupMembership,
+  projectGroupDirects,
   storedProviderFacts,
 } from './collaboration.js';
 import { matchesExternalChannel } from './channels.js';
@@ -54,7 +54,7 @@ import {
 } from "./context.js";
 import { conversationAccess, conversationRowAccess, qualifiedUser, readableConversationIds } from "./conversation-access.js";
 import { searchMessages } from './message-search.js';
-import { assertThreadQuote, listUnread, markThreadRead, threadAddressesAgent, threadRelayMetadata, threadRootOrFail } from './threads.js';
+import { assertThreadQuote, clearThreadUnread, listUnread, listUnreadThreads, markThreadRead, threadAddressesAgent, threadRelayMetadata, threadRootOrFail, unreadThreadBreakdown } from './threads.js';
 import { validateTimeZone, type InteractionContext } from "@nano/product-contracts";
 import { Interactions } from './interactions.js';
 import { WorkerPermissionCards } from './worker-permission-cards.js';
@@ -80,6 +80,7 @@ function assertProjectAgentCrossGroupShare(
   if (!globalProjectAgents.length) return;
   const conflictingAgentIds: string[] = [];
   for (const projAgent of globalProjectAgents) {
+    if (confirmed && projAgent.agent_owner_id === callerOwnerId) continue;
     const targetExt = new Set(
       finalMemberRows
         .filter(
@@ -118,11 +119,7 @@ function assertProjectAgentCrossGroupShare(
       if (!otherExt.size) return false;
       return otherExt.size !== targetExt.size || [...targetExt].some(uid => !otherExt.has(uid));
     });
-    if (hasDifferentExternalGroup) {
-      if (projAgent.agent_owner_id !== callerOwnerId || !confirmed) {
-        conflictingAgentIds.push(String(projAgent.agent_id));
-      }
-    }
+    if (hasDifferentExternalGroup) conflictingAgentIds.push(String(projAgent.agent_id));
   }
   if (conflictingAgentIds.length) {
     fail(409, {
@@ -135,25 +132,8 @@ function assertProjectAgentCrossGroupShare(
 }
 
 function broadcastRestoredProjectDirects(db: ImContext['db'], groupId: string, s: Messaging): void {
-  const projectAgents = all(
-    db,
-    `SELECT ap.*, u.id AS agent_user_id FROM conversation_participants cp
-     JOIN users u ON u.id=cp.user_id
-     JOIN agent_profiles ap ON u.username='agent:'||ap.agent_id
-     WHERE cp.conversation_id=? AND ap.is_stale=0 AND ap.collaboration_scope='project'`,
-    groupId,
-  );
-  for (const agent of projectAgents) {
-    const directs = all(
-      db,
-      `SELECT c.* FROM conversations c
-       JOIN conversation_participants p ON p.conversation_id=c.id
-       WHERE p.user_id=? AND c.type='direct' AND c.external_source IS NULL AND c.dissolved_at IS NULL`,
-      agent.agent_user_id,
-    ).filter(c => !isOwnerInternalConversation(db, c.id, agent.owner_id) && canAgentAccessConversation(db, agent, c));
-    for (const d of directs) {
-      s.membership(d.id, s.members(d.id).map(u => u.id));
-    }
+  for (const [, directs] of projectGroupDirects(db, groupId)) {
+    for (const id of directs) s.membership(id, s.members(id).map(u => u.id));
   }
 }
 export class Messaging {
@@ -345,6 +325,9 @@ export class Messaging {
       is_pinned: !!prefs.is_pinned,
       is_muted: !!prefs.is_muted,
       unread_count: prefs.unread_count ?? 0,
+      ...(readerId
+        ? unreadThreadBreakdown(this.db, id, readerId, prefs.unread_count ?? 0)
+        : { main_unread_count: prefs.unread_count ?? 0, unread_thread_count: 0 }),
       last_message_preview: preview,
       last_message_sender_name: senderName,
       last_message_card: !preview && lastMessage?.card_id ? {title: lastMessage.preview_title} : null,
@@ -1046,19 +1029,11 @@ export class Messaging {
     const c = conversationAccess(this.db,id,userId);
     if (!c?.can_write) fail(404,"conversation_id not found");
     if (c.creator_id !== userId) fail(403,"only creator can delete group");
-    let notices: ChatMessage[] = [];
-    let projectEffects = new Map<string, import('./collaboration.js').ScopeTransitionEffects>();
-    const graphIds = transaction(this.db,()=>{
-      const projSnap = c.visibility === 'private' ? snapshotProjectGroupDirects(this.db, id) : undefined;
-      const before=captureTaskContextAccess(this.db,{conversationIds:[id, ...(projSnap?.allDirectConversationIds ?? [])]});
+    const {value: graphIds, effects: projectEffects, notices} = changeGroupMembership(this.db, c, userId, undefined, () => {
       const at = now();
       this.db.prepare("UPDATE conversations SET dissolved_at=? WHERE id=?").run(at,id);
       const graphIds = this.ctx.gateway.tasks.closeForConversationDissolution(id,userId,at);
       this.db.prepare("UPDATE relay_tasks SET status='cancelled',updated_at=? WHERE conversation_id=? AND status IN ('queued','sent','accepted')").run(at,id);
-      if (projSnap) {
-        projectEffects = reconcileProjectGroupLossInTx(this.db, id, projSnap);
-      }
-      notices = revokeLostTaskContextAccess(this.db,before,userId);
       return graphIds;
     });
     for (const graphId of graphIds) this.ctx.gateway.tasks.notifyChange(undefined,graphId);
@@ -1321,6 +1296,8 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
         data: {
           conversation_id: id,
           unread_count: updated.unread_count,
+          main_unread_count: updated.main_unread_count,
+          unread_thread_count: updated.unread_thread_count,
           is_muted: updated.is_muted,
           is_pinned: updated.is_pinned,
         },
@@ -1433,21 +1410,9 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const recipients = s.members(id).map((u) => u.id);
     const removedUser = one(db, "SELECT username FROM users WHERE id=?", uid);
     const removedAgentId = removedUser?.username?.startsWith("agent:") ? String(removedUser.username).slice(6) : undefined;
-    let projectEffects = new Map<string, import('./collaboration.js').ScopeTransitionEffects>();
-    const notices = transaction(db, () => {
-      const projSnap = c.visibility === "private" ? snapshotProjectGroupDirects(db, id) : undefined;
-      const before = captureTaskContextAccess(db, { conversationIds: [id, ...(projSnap?.allDirectConversationIds ?? [])] });
+    const {effects: projectEffects, notices} = changeGroupMembership(db, c, p.id, removedAgentId, () => {
       db.prepare("DELETE FROM conversation_participants WHERE conversation_id=? AND user_id=?").run(id, uid);
       db.prepare("DELETE FROM thread_follows WHERE conversation_id=? AND user_id=?").run(id, uid);
-      if (projSnap || removedAgentId) {
-        projectEffects = reconcileProjectGroupLossInTx(
-          db,
-          id,
-          projSnap ?? { projectAgentIds: [], accessibleDirectsByAgent: new Map(), allDirectConversationIds: [] },
-          removedAgentId,
-        );
-      }
-      return revokeLostTaskContextAccess(db, before, p.id);
     });
     s.publishMessages(notices);
     for (const [agentId, effects] of projectEffects) {
@@ -1467,17 +1432,19 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       body(req).last_read_message_id, id,
     );
     if (!m) fail(400, "message not found");
-    const grouped = one(db,'SELECT type FROM conversations WHERE id=?',id)?.type==='group';
-    const topic = grouped ? m.thread_root_id : null;
+    const conv = one(db, 'SELECT type, external_source FROM conversations WHERE id=?', id);
+    const tracksThreads = !conv?.external_source;
+    const topic = tracksThreads ? (m.thread_root_id ?? null) : null;
     const lastRead = body(req).last_read_message_id;
+    let remainingThreadUnread: number | undefined;
     const changed = transaction(db, () => {
-      if(topic) markThreadRead(db,id,topic,p.id,lastRead,m.rowid);
+      if (topic) remainingThreadUnread = markThreadRead(db, id, topic, p.id, lastRead, m.rowid);
       else db.prepare(`UPDATE conversation_participants SET last_read_message_id=?,unread_count=?
         WHERE conversation_id=? AND user_id=? AND coalesce((SELECT rowid FROM messages WHERE id=last_read_message_id),0)<=?`)
-        .run(lastRead,listUnread(db,id,p.id,m.rowid),id,p.id,m.rowid);
+        .run(lastRead, listUnread(db, id, p.id, m.rowid), id, p.id, m.rowid);
       return db.prepare(`UPDATE message_receipts SET status=2 WHERE recipient_id=? AND status<2 AND message_id IN
-        (SELECT id FROM messages WHERE conversation_id=? AND rowid<=?${grouped ? ' AND thread_root_id IS ?' : ''})`)
-        .run(p.id,id,m.rowid,...(grouped ? [topic] : [])).changes;
+        (SELECT id FROM messages WHERE conversation_id=? AND rowid<=?${tracksThreads ? ' AND thread_root_id IS ?' : ''})`)
+        .run(p.id, id, m.rowid, ...(tracksThreads ? [topic] : [])).changes;
     });
     if(changed) s.event(id,null,'message.receipts_changed',{});
     const updated = s.conversation(id, p.id);
@@ -1488,9 +1455,12 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       data: {
         conversation_id: id,
         unread_count: updated.unread_count,
+        main_unread_count: updated.main_unread_count,
+        unread_thread_count: updated.unread_thread_count,
         is_muted: updated.is_muted,
         is_pinned: updated.is_pinned,
         last_read_message_id: lastRead,
+        ...(topic ? { thread_root_message_id: topic, thread_unread_count: remainingThreadUnread ?? 0 } : {}),
       },
     });
     return attachHumanAvatars(db, updated);
@@ -1550,10 +1520,39 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     if (p.kind==='gateway') fail(403, 'Human viewer required');
     s.access(p, id, undefined, 'write');
     threadRootOrFail(db, id, root);
+    const chat = one(db, 'SELECT type FROM conversations WHERE id=?', id);
     const follow = body(req).following !== false;
-    db.prepare(`INSERT INTO thread_follows(conversation_id,root_message_id,user_id,following,unread_count) VALUES(?,?,?,?,0)
-      ON CONFLICT(conversation_id,root_message_id,user_id) DO UPDATE SET following=excluded.following`).run(id, root, p.id, follow ? 1 : 0);
+    if (!follow && chat?.type === 'direct') fail(422, 'direct_chat_thread_unfollow_not_supported');
+    const cleared = transaction(db, () => {
+      db.prepare(`INSERT INTO thread_follows(conversation_id,root_message_id,user_id,following,unread_count) VALUES(?,?,?,?,0)
+        ON CONFLICT(conversation_id,root_message_id,user_id) DO UPDATE SET following=excluded.following`).run(id, root, p.id, follow ? 1 : 0);
+      return follow ? 0 : clearThreadUnread(db, id, root, p.id);
+    });
+    if (!follow && cleared > 0) {
+      const updated = s.conversation(id, p.id);
+      ctx.gateway.broadcast([p.id], {
+        op: "event",
+        event_type: "conversation.read",
+        conversation_id: id,
+        data: {
+          conversation_id: id,
+          unread_count: updated.unread_count,
+          main_unread_count: updated.main_unread_count,
+          unread_thread_count: updated.unread_thread_count,
+          is_muted: updated.is_muted,
+          is_pinned: updated.is_pinned,
+          thread_root_message_id: root,
+          thread_unread_count: 0,
+        },
+      });
+    }
     return {following: follow};
+  });
+  app.get('/im/v1/conversations/:conversation_id/unread-threads', (req) => {
+    const p = s.principal(req), id = params(req).conversation_id;
+    s.access(p, id, query(req).agent_id);
+    const reader = p.kind === 'gateway' ? s.agentUser(query(req).agent_id).id : p.id;
+    return { unread_threads: listUnreadThreads(db, id, reader) };
   });
   app.get("/im/v1/conversations/:conversation_id/messages", (req) => {
     const p = s.principal(req),
@@ -1561,7 +1560,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       q = query(req);
     s.access(p, id, q.agent_id);
     const directReadThrough = !q.before_message_id && one(db,
-      "SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.id=? AND c.type='direct' ORDER BY m.rowid DESC LIMIT 1",id)?.id;
+      "SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.id=? AND c.type='direct' AND m.thread_root_id IS NULL ORDER BY m.rowid DESC LIMIT 1",id)?.id;
     const limit = Math.min(100, Math.max(1, Number(q.limit ?? 50)));
     const before = q.before_message_id
       ? one(
@@ -1599,7 +1598,14 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       const message = q.view === "summary" ? s.records.historySummary(id,row.id) : s.message(row.id);
       items.push({ type: "message", message: s.records.senderView(message,p.id) });
     }
-    const res = { items, ...(directReadThrough ? {direct_read_through_message_id:directReadThrough} : {}), next_before_message_id: more ? page[0]!.id : null, execution_cleanup_revision:executionCleanupRevision(ctx,id) };
+    const unreadThreads = !q.before_message_id && p.kind !== "gateway" ? listUnreadThreads(db, id, p.id) : undefined;
+    const res = {
+      items,
+      ...(directReadThrough ? {direct_read_through_message_id:directReadThrough} : {}),
+      ...(unreadThreads !== undefined ? { unread_threads: unreadThreads } : {}),
+      next_before_message_id: more ? page[0]!.id : null,
+      execution_cleanup_revision:executionCleanupRevision(ctx,id),
+    };
     return p.kind === "gateway" ? res : attachHumanAvatars(db, res);
   });
 }

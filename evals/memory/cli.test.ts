@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
+import { digest } from './dataset.js';
 
 it('defaults to a verifiable plan with zero model requests and gates execution before credential use', async () => {
   const root = await mkdtemp(join(tmpdir(), 'memory-cli-'));
@@ -30,6 +31,10 @@ it('defaults to a verifiable plan with zero model requests and gates execution b
     expect(plan.counts).toEqual({ questions: 1, sessions: 1, messages: 1 });
     expect(plan.protocol).toMatchObject({ version: 3, preparation: { ingestion: 'chronological-session-ingestion' } });
     expect(plan.candidate).toMatchObject({ adapter: 'nano-document-memory-v6', configuration: { dreaming: { maxInputTokens: 2000, intervalMs: 86400000, quietMs: 1800000 } } });
+    const adapterSources = ['nano.ts', 'nano-product.ts', 'dataset.ts', '../owner-chat-product.ts'];
+    const sourceHashes = await Promise.all(adapterSources.map(async file =>
+      createHash('sha256').update(await readFile(new URL(file, import.meta.url))).digest('hex')));
+    expect(plan.candidate.adapterHash).toBe(digest(sourceHashes));
     expect(plan.modelCallsStarted).toBe(0); expect(requests).toBe(0);
     expect(await readFile(join(root, 'plan/plan.json'), 'utf8')).not.toContain('Gold only');
     expect(stdout).not.toContain('Original history');

@@ -1,6 +1,7 @@
+import { agentStores, createGlobalAgent } from './global-agent-fixture.js';
 import { expect, it } from 'vitest';
 import type { AgentConfiguration, RelayInput, RuntimePort } from '@nano/product-contracts';
-import { GlobalAgent, InboxStore, NodeStore, TaskContext } from '../src/index.js';
+import { TaskContext } from '../src/index.js';
 import { PersonalAssistant } from '../src/personal-assistant.js';
 
 function makeTaskNoticeInput(params: {
@@ -25,8 +26,7 @@ function makeTaskNoticeInput(params: {
 }
 
 it('admits trusted owner private task notices without pa.review, flushes shared-group task notices before Dreaming peek, and avoids duplicate pa.sources calls', async () => {
-  const store = new NodeStore(':memory:', 'owner');
-  const inbox = new InboxStore(':memory:');
+  const { store, inbox } = agentStores();
   const config: AgentConfiguration = {
     agentId: 'pa', mode: 'global', workspace: '/tmp/pa', revision: '1', provider: 'fixture', model: 'fixture',
     personal: { bindingId: 'b_pa', ownerId: 'owner', conversationId: 'c_owner', epoch: 1 },
@@ -144,16 +144,12 @@ it('admits trusted owner private task notices without pa.review, flushes shared-
     },
   };
 
-  const globalAgent = new GlobalAgent({
-    nodeId: 'node',
-    ownerId: 'owner',
+  const globalAgent = createGlobalAgent({
     agents: [config],
     store,
     inbox,
     runtime,
     relay,
-    image: async () => '',
-    onError: error => { throw error; },
   });
   const taskContext = new TaskContext({
     nodeId: 'node',

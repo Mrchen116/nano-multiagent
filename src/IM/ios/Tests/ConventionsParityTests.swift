@@ -241,7 +241,7 @@ final class ConventionsParityTests: XCTestCase {
         let session = Session(
             baseURL: URL(string: "https://im.example.test")!,
             transport: transport,
-            credentials: EmptyCredentials(),
+            credentials: DiscardingCredentials(),
             sendAttempts: SendAttemptStore(directory: dir)
         )
         _ = try await session.login(username: "owner", password: "pw")
@@ -266,12 +266,182 @@ final class ConventionsParityTests: XCTestCase {
         let pathsAfter = await transport.requestedPaths
         XCTAssertEqual(pathsAfter, ["/im/v1/conversations/chat-muted/messages/root-88"])
     }
-}
 
-private struct EmptyCredentials: CredentialStore {
-    func load() throws -> StoredSession? { nil }
-    func save(_ value: StoredSession) throws {}
-    func remove() throws {}
+    func testSharedThreadUnreadParityGoldenVectorsMatchWebAndDesktop() throws {
+        struct VectorFile: Decodable {
+            let unread_segments_cases: [SegmentsCase]
+            let jump_target_cases: [JumpCase]
+        }
+        struct SegmentsCase: Decodable {
+            let id: String
+            let input: RawInput
+            let expected: ExpectedSegments
+        }
+        struct RawInput: Decodable {
+            let id: String
+            let unread_count: Int?
+            let main_unread_count: Int?
+            let unread_thread_count: Int?
+            let local_unseen: Bool?
+        }
+        struct ExpectedSegments: Decodable {
+            let main: Int
+            let threads: Int
+        }
+        struct JumpCase: Decodable {
+            let id: String
+            let unread_thread_ids: [String]
+            let loaded_root_ids: [String]
+            let visible_root_ids: [String]
+            let expected: ExpectedJump?
+        }
+        struct ExpectedJump: Decodable {
+            let direction: String
+            let target_root_id: String
+            let total_unread_threads: Int
+        }
+
+        let url = try XCTUnwrap(
+            Bundle(for: Self.self).url(forResource: "thread-unread-parity-cases", withExtension: "json")
+        )
+        let parsed = try JSONDecoder().decode(VectorFile.self, from: Data(contentsOf: url))
+
+        for testCase in parsed.unread_segments_cases {
+            let conv = Conversation(
+                id: testCase.input.id,
+                title: testCase.input.id,
+                participants: [],
+                participant_ids: ["owner"],
+                type: "group",
+                owner_id: "owner",
+                creator_id: "owner",
+                is_pinned: false,
+                is_muted: false,
+                unread_count: testCase.input.unread_count ?? 0,
+                main_unread_count: testCase.input.main_unread_count,
+                unread_thread_count: testCase.input.unread_thread_count,
+                created_at: "2026-10-20T00:00:00Z"
+            )
+            let actual = conv.unreadSegments(localUnseen: testCase.input.local_unseen == true)
+            XCTAssertEqual(actual.main, testCase.expected.main, "\(testCase.id):main")
+            XCTAssertEqual(actual.threads, testCase.expected.threads, "\(testCase.id):threads")
+        }
+
+        for testCase in parsed.jump_target_cases {
+            let actual = UnreadThreadJumpSelector.select(
+                unreadThreadIDs: testCase.unread_thread_ids,
+                loadedRootIDs: testCase.loaded_root_ids,
+                visibleRootIDs: Set(testCase.visible_root_ids)
+            )
+            if let expected = testCase.expected {
+                XCTAssertEqual(actual?.direction.rawValue, expected.direction, "\(testCase.id):direction")
+                XCTAssertEqual(actual?.targetRootID, expected.target_root_id, "\(testCase.id):target")
+                XCTAssertEqual(actual?.totalUnreadThreads, expected.total_unread_threads, "\(testCase.id):total")
+            } else {
+                XCTAssertNil(actual, testCase.id)
+            }
+        }
+    }
+
+    func testChatRepositoryV10PersistsSplitUnreadAndConversationReadUpdatesOpenThreadState() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nano-v10-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let partition = ChatPartition(origin: URL(string: "https://im.example.test")!, userID: user.id)
+        let location = ChatStorageLocation.directory(dir.appendingPathComponent("db", isDirectory: true))
+        let repo = try ChatRepository.open(partition, location: location, legacyAttemptRoot: dir.appendingPathComponent("legacy", isDirectory: true))
+        let conv = Conversation(
+            id: "chat-v10",
+            title: "Product Group",
+            participants: [],
+            participant_ids: [user.id],
+            type: "group",
+            owner_id: user.id,
+            creator_id: user.id,
+            is_pinned: false,
+            is_muted: false,
+            unread_count: 5,
+            main_unread_count: 2,
+            unread_thread_count: 1,
+            created_at: "2026-10-20T00:00:00Z"
+        )
+        let write = ChatWriteContext(epoch: repo.epoch, snapshotSeq: 0)
+        let reloaded = try await repo.applyConversationList([conv], write: write)
+        XCTAssertEqual(reloaded.first?.main_unread_count, 2)
+        XCTAssertEqual(reloaded.first?.unread_thread_count, 1)
+        try await repo.close()
+
+        // Verify conversation.read immediately updates split counts, open timeline root unread_count, and unreadThreads.
+        let pair = try JSONEncoder().encode(TokenPair(access_token: "tok", refresh_token: "ref", user: user))
+        let transport = ThreadDetailMockTransport(pair: pair)
+        let session = Session(
+            baseURL: URL(string: "https://im.example.test")!,
+            transport: transport,
+            credentials: DiscardingCredentials(),
+            sendAttempts: SendAttemptStore(directory: dir.appendingPathComponent("attempts", isDirectory: true))
+        )
+        _ = try await session.login(username: "owner", password: "pw")
+        let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+        defer { store.resetProjection() }
+        store.conversations = [conv]
+        store.unreadThreads["chat-v10"] = [
+            UnreadThreadSummary(root_message_id: "root-1", unread_count: 3, root_created_at: "2026-10-20T00:01:00Z", latest_reply_at: "2026-10-20T00:05:00Z")
+        ]
+        let rootPayload = Data(#"""
+        {"type":"message","message":{"id":"root-1","conversation_id":"chat-v10","sender_type":"user","sender_user_id":"owner","sender":{"type":"user","id":"owner","display_name":"Owner"},"content":"Root","attachments":[],"delivery_status":"completed","created_at":"2026-10-20T00:01:00Z","thread":{"reply_count":3,"unread_count":3}}}
+        """#.utf8)
+        let rootItem = try JSONDecoder().decode(TimelineItem.self, from: rootPayload)
+        store.timelines["chat-v10"] = [rootItem]
+
+        let readEventData = Data(#"""
+        {"op":"event","event_type":"conversation.read","conversation_id":"chat-v10","data":{"conversation_id":"chat-v10","unread_count":2,"main_unread_count":2,"unread_thread_count":0,"is_muted":false,"is_pinned":false,"thread_root_message_id":"root-1","thread_unread_count":0}}
+        """#.utf8)
+        let readEvent = try JSONDecoder().decode(UserEvent.self, from: readEventData)
+        await store.consume(readEvent)
+
+        XCTAssertEqual(store.conversations.first?.unread_count, 2)
+        XCTAssertEqual(store.conversations.first?.main_unread_count, 2)
+        XCTAssertEqual(store.conversations.first?.unread_thread_count, 0)
+        XCTAssertEqual(store.unreadThreads["chat-v10"] ?? [], [])
+        XCTAssertEqual(store.timelines["chat-v10"]?.first?.message?.thread?.unread_count, 0)
+    }
+
+    func testUnreadThreadJumpCoordinatorAndOlderRootRefreshStayAligned() async throws {
+        // 1. Driving jump through ChatScrollCoordinator switches .latest -> .history anchored on rootID.
+        let coordinator = ChatScrollCoordinator()
+        coordinator.contentChanged(orderedMessageIDs: ["root-1", "m-2", "m-3"])
+        XCTAssertEqual(coordinator.policy.intent, .latest)
+        let rev = coordinator.beginLocation("root-1")
+        coordinator.endLocation("root-1", revision: rev, found: true)
+        XCTAssertEqual(coordinator.policy.intent, .history)
+        XCTAssertEqual(coordinator.policy.anchor?.id, "root-1")
+
+        // 2. Live thread reply refreshes an already-loaded older-page root in timelines[chat].
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nano-root-refresh-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let pair = try JSONEncoder().encode(TokenPair(access_token: "tok", refresh_token: "ref", user: user))
+        let transport = ThreadDetailMockTransport(pair: pair)
+        let session = Session(
+            baseURL: URL(string: "https://im.example.test")!,
+            transport: transport,
+            credentials: DiscardingCredentials(),
+            sendAttempts: SendAttemptStore(directory: dir)
+        )
+        _ = try await session.login(username: "owner", password: "pw")
+        let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+        defer { store.resetProjection() }
+
+        let staleRootData = Data(#"""
+        {"type":"message","message":{"id":"root-88","conversation_id":"chat-muted","sender_type":"user","sender_user_id":"bob","sender":{"type":"user","id":"bob","display_name":"Bob"},"content":"Older thread root outside latest 50","attachments":[],"delivery_status":"completed","created_at":"2026-04-17T08:00:00.000Z","thread":{"reply_count":1,"unread_count":0}}}
+        """#.utf8)
+        store.timelines["chat-muted"] = [try JSONDecoder().decode(TimelineItem.self, from: staleRootData)]
+        await store.refreshThreadRoot("chat-muted", rootID: "root-88")
+        XCTAssertEqual(store.timelines["chat-muted"]?.first?.message?.thread?.reply_count, 2)
+        XCTAssertEqual(store.timelines["chat-muted"]?.first?.message?.thread?.unread_count, 1)
+    }
 }
 
 private actor ThreadDetailMockTransport: HTTPTransport {
@@ -285,7 +455,7 @@ private actor ThreadDetailMockTransport: HTTPTransport {
         }
         requestedPaths.append(url.path)
         let envelope = Data(#"""
-        {"message":{"id":"root-88","conversation_id":"chat-muted","sender_type":"user","sender_user_id":"bob","sender":{"type":"user","id":"bob","display_name":"Bob"},"content":"Older thread root outside latest 50","attachments":[],"delivery_status":"completed","created_at":"2026-04-17T08:00:00.000Z"},"execution_cleanup_revision":3}
+        {"message":{"id":"root-88","conversation_id":"chat-muted","sender_type":"user","sender_user_id":"bob","sender":{"type":"user","id":"bob","display_name":"Bob"},"content":"Older thread root outside latest 50","attachments":[],"delivery_status":"completed","created_at":"2026-04-17T08:00:00.000Z","thread":{"reply_count":2,"unread_count":1}},"execution_cleanup_revision":3}
         """#.utf8)
         return (envelope, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [:])!)
     }

@@ -1,12 +1,12 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
 import { afterEach, vi } from "vitest";
 
 import { appRoutes } from "../../../app/router";
 import { renderRouter } from "../../../test/render-router";
 import { NodesPage } from "./nodes-page";
+import { settingsNode } from "../../../test/agent-settings-fixtures";
 
 const fetchMock = vi.fn();
 
@@ -20,20 +20,20 @@ function mockNodes(nodes: unknown[]) {
   // Settings page calls /im/v1/nodes; agent-list call comes from /im/v1/agents.
   fetchMock.mockImplementation((input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
-    if (url === "/im/v1/nodes") {
+    if (url.split("?")[0] === "/im/v1/nodes") {
       return Promise.resolve(
-        new Response(JSON.stringify(nodes), { status: 200, headers: { "Content-Type": "application/json" } })
+        Response.json(nodes)
       );
     }
     if (url === "/im/v1/onboarding") return Promise.resolve(new Response(JSON.stringify({ agents: [], install: { available: false } }), { status: 200 }));
     if (url === "/im/v1/agents") {
       return Promise.resolve(
-        new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } })
+        Response.json({ items: [] })
       );
     }
     if (url === "/im/v1/sync?view=cursor") {
       return Promise.resolve(
-        new Response(JSON.stringify({ items: [], max_event_id: 0 }), { status: 200, headers: { "Content-Type": "application/json" } })
+        Response.json({ items: [], max_event_id: 0 })
       );
     }
     return Promise.resolve(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }));
@@ -43,32 +43,23 @@ function mockNodes(nodes: unknown[]) {
 describe("nodes page — status pill + last_error + empty state", () => {
   it("renders an online pill with green dot for online nodes and neutral offline status with on-demand diagnostics", async () => {
     mockNodes([
-      {
+      settingsNode({
         node_id: "node-a",
-        owner_id: "owner-1",
         node_name: "node-a",
-        status: "online",
         last_heartbeat_at: "2026-05-11T10:00:00Z",
         agent_count: 2,
         version: "1.8.2",
-        relay_enabled: true,
-        reporting_enabled: true,
-        alias: null,
-        last_error: null
-      },
-      {
+      }),
+      settingsNode({
         node_id: "node-b",
-        owner_id: "owner-1",
         node_name: "node-b",
         status: "offline",
         last_heartbeat_at: "2026-05-08T10:00:00Z",
-        agent_count: 0,
         version: "1.8.2",
         relay_enabled: false,
         reporting_enabled: false,
-        alias: null,
-        last_error: "connection refused"
-      }
+        last_error: "connection refused",
+      })
     ]);
 
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes"] });
@@ -116,8 +107,8 @@ describe("nodes page — status pill + last_error + empty state", () => {
       last_heartbeat_at: null, agent_count: 0, version: "1.8.2", alias: null,
       relay_enabled: true, reporting_enabled: true, last_error: null
     }]);
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(<QueryClientProvider client={client}><MemoryRouter><NodesPage /></MemoryRouter></QueryClientProvider>);
+    const client = createTestQueryClient();
+    render(withMemoryRouter(client, <NodesPage />));
     expect(await screen.findByRole("heading", { name: "My laptop" })).toBeInTheDocument();
 
     fetchMock.mockRejectedValue(new Error("Network unavailable"));

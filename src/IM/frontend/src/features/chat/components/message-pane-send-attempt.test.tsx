@@ -1,3 +1,4 @@
+import { testConversation } from "../../../test/chat-records";
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,7 +10,7 @@ import { listSendAttempts, prepareSendAttempt, removeSendAttempt } from './send-
 import type { ComposerSnapshot } from './composer-draft-store';
 
 vi.mock('../chat-api',()=>({lookupMessageAttempt:vi.fn()}));
-const conversation: Conversation = {id:'chat',title:'Assistant',participants:[],participant_ids:[],type:'direct',direct_kind:'agent',owner_id:'u1',creator_id:'u1',is_pinned:false,is_muted:false,unread_count:0,last_message_preview:null,last_message_at:null,created_at:'2026-01-01T00:00:00Z'};
+const conversation: Conversation = testConversation('chat', 'Assistant', 'u1');
 function pane(extra: Partial<ComponentProps<typeof MessagePane>>) {
   return <MessagePane conversation={conversation} messages={[]} mentionCandidates={[]} selfUserId="u1" onSend={()=>{}} {...extra}/>;
 }

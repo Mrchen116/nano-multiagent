@@ -431,43 +431,12 @@ struct TaskGraphView: View {
             if graph.conversation.can_write && node.can_edit != false {
                 if node.status == "proposed" {
                     HStack(spacing: 8) {
-                        Button {
-                            Task { await approveNode(node, in: graph) }
-                        } label: {
-                            Text(prereqBlocked ? L("批准立项", "Approve to queue") : L("批准开工", "Approve & start"))
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(NanoTheme.accent, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isBusy)
-
-                        Button {
-                            Task { await setNodeStatus(node, status: "backlog", in: graph) }
-                        } label: {
-                            Text(L("先存着", "Stash"))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(NanoTheme.ink)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(NanoTheme.canvas, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isBusy)
-
-                        Button {
-                            Task { await setNodeStatus(node, status: "closed", in: graph) }
-                        } label: {
-                            Text(L("关闭", "Close"))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(NanoTheme.muted)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isBusy)
+                        TaskProposalButtons(
+                            placement: .stage, prereqBlocked: prereqBlocked, busy: isBusy,
+                            approve: { Task { await approveNode(node, in: graph) } },
+                            stash: { Task { await setNodeStatus(node, status: "backlog", in: graph) } },
+                            close: { Task { await setNodeStatus(node, status: "closed", in: graph) } }
+                        )
                     }
                 } else if node.status == "backlog" {
                     Button {
@@ -665,7 +634,7 @@ struct TaskNodeView: View {
                                 .foregroundStyle(Color(red: 0.37, green: 0.28, blue: 0.06))
                             if node.can_edit == true {
                                 HStack(spacing: 8) {
-                                    Button(prereqBlocked ? L("批准立项", "Approve to queue") : L("批准开工", "Approve & start")) {
+                                    Button(TaskProposalButtons.approveTitle(blocked: prereqBlocked)) {
                                         Task { await approve() }
                                     }
                                     .buttonStyle(.borderedProminent)

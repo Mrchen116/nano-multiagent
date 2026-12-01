@@ -11,6 +11,7 @@ vi.mock("react-router-dom", async () => {
 
 import { appRoutes } from "../../../app/router";
 import { renderRouter } from "../../../test/render-router";
+import { agentNode } from "../../../test/agent-settings-fixtures";
 
 const fetchMock = vi.fn();
 globalThis.fetch = fetchMock as typeof fetch;
@@ -32,15 +33,7 @@ const SAMPLE_AGENTS = [
 ];
 
 const SAMPLE_NODES = [
-  {
-    node_id: "node-app-01",
-    owner_id: "owner-1",
-    node_name: "MacBook",
-    status: "online",
-    last_heartbeat_at: "2026-03-13T10:00:00Z",
-    agent_count: 1,
-    version: "1.0.0"
-  }
+  agentNode({ node_id: "node-app-01", agent_count: 1 })
 ];
 
 function jsonResponse(body: unknown, status = 200) {
@@ -54,7 +47,7 @@ function mockAgentsAndNodes(agents: unknown = SAMPLE_AGENTS, nodes: unknown = SA
   fetchMock.mockImplementation(async (input) => {
     const url = typeof input === "string" ? input : input.toString();
     if (url.includes("/im/v1/contacts?")) return jsonResponse({items: (agents as typeof SAMPLE_AGENTS).map(a => ({ user_id: a.agent_id, kind: "agent", agent_id: a.agent_id, owner_id: a.owner_id, display_name: a.display_name, owner_display_name: "Owner", node_name: "MacBook", status: a.node_status, work_mode: "single_thread" })), next_cursor: null});
-    if (url.endsWith("/im/v1/nodes")) return jsonResponse(nodes);
+    if (url.split("?")[0].endsWith("/im/v1/nodes")) return jsonResponse(nodes);
     return new Response(null, { status: 404 });
   });
 }
@@ -114,7 +107,7 @@ describe("agents list page", () => {
     let attempts = 0;
     fetchMock.mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url.endsWith("/im/v1/nodes")) return jsonResponse(SAMPLE_NODES);
+      if (url.split("?")[0].endsWith("/im/v1/nodes")) return jsonResponse(SAMPLE_NODES);
       if (url.includes("/im/v1/contacts?")) {
         attempts += 1;
         return attempts === 1

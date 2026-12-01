@@ -1,3 +1,4 @@
+import type { PersonalDelegation } from './personal-agent.js';
 import type { InteractionSnapshot, MessageInteractive } from './interactive-types.js';
 import type { WorkerRuntime } from './worker-runtimes.js';
 import type { TaskCardRef } from './task-graphs.js';
@@ -152,6 +153,13 @@ export interface MessageReceipt {
   status: MessageReceiptStatus;
 }
 
+export interface UnreadThreadSummary {
+  root_message_id: string;
+  unread_count: number;
+  root_created_at: string;
+  latest_reply_at: string;
+}
+
 export interface ChatMessage {
   id: string; conversation_id: string; sender_user_id: string; sender_type: string; lifecycle_revision: number | null;
   content: string; delivery_status: string; created_at: string; timezone: string | null; elapsed_ms: number | null; kernel_message_id: string | null;
@@ -161,6 +169,7 @@ export interface ChatMessage {
   thread_root_message_id?: string;
   thread?: {
     reply_count: number;
+    unread_count?: number;
     recent_replies?: {id: string; sender_user_id: string; display_name: string; preview: string}[];
     latest_preview?: string;
     latest_at?: string;
@@ -173,7 +182,7 @@ export interface ChatMessage {
   receipts_requested?: true;
   receipts?: MessageReceipt[];
   pa_agent_id?: string;
-  delegation?: {agent_id: string; authorized_by: string; display_name: string; label: string};
+  delegation?: Pick<PersonalDelegation, 'agent_id' | 'authorized_by' | 'display_name' | 'label'>;
   /** Internal non-enumerable projection details, never copied into client JSON. */
   awaiting_permission_at?: string | null;
   sender_source_id?: string | null;

@@ -1,4 +1,5 @@
 import {createServer} from 'node:http';
+import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -34,16 +35,11 @@ it.each([{mode:'global',personal:false},{mode:'global',personal:true},{mode:'sin
     const command=messages(body).findLast((m:any)=>m.role==='user'&&m.content.some((b:any)=>b.text?.startsWith('PREFIX_COMMAND_')))?.content.find((b:any)=>b.text?.startsWith('PREFIX_COMMAND_')).text;
     const fork=session==='root'&&command&&!issued.has(command);
     if(fork)issued.add(command);
-    res.writeHead(200,{'content-type':'text/event-stream'});
-    const emit=(type:string,data:object)=>res.write(`event: ${type}\ndata: ${JSON.stringify({type,...data})}\n\n`);
-    emit('message_start',{message:{id:'fixture-'+requests.length,type:'message',role:'assistant',model:'fixture',content:[],stop_reason:null,usage:{input_tokens:20,output_tokens:0}}});
-    emit('content_block_start',{index:0,content_block:fork
-      ? {type:'tool_use',id:'fork-'+requests.length,name:'subagent_fork',input:{}}
-      : {type:'text',text:'PREFIX_ANSWER_'+requests.length}});
-    if(fork)emit('content_block_delta',{index:0,delta:{type:'input_json_delta',partial_json:JSON.stringify({prompt:'FORK_PREFIX_TASK: independently verify this conversation and return internally.',description:'Verify prefix'})}});
-    emit('content_block_stop',{index:0});
-    emit('message_delta',{delta:{stop_reason:fork?'tool_use':'end_turn',stop_sequence:null},usage:{output_tokens:4}});
-    emit('message_stop',{});res.end();
+    const reply = beginAnthropicReply(res, 'fixture-'+requests.length);
+    if (fork) reply.blocks([{type:'tool_use',id:'fork-'+requests.length,name:'subagent_fork',
+      input:{prompt:'FORK_PREFIX_TASK: independently verify this conversation and return internally.',description:'Verify prefix'}}]);
+    else reply.text('PREFIX_ANSWER_'+requests.length);
+    reply.finish(fork?'tool_use':'end_turn',4);
   });
   const binding={sessionId:'root',agentId:'a',ownerId:'owner',cwd:home,revision:'1'};
   const config={agentId:'a',displayName:'Prefix Agent',revision:'1',workspace:home,mode,provider:'wire',model:'fixture',

@@ -1,7 +1,7 @@
+import { createTestQueryClient, withDataRouter } from "../../../test/query-providers";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { createMemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguage } from "../../../i18n";
@@ -16,6 +16,17 @@ import type { Conversation, Message } from "../chat-types";
 import type { TaskGraphSummary } from "../../tasks/task-graphs-api";
 import { composerStoreFor } from "./composer-draft-store";
 import { MessagePane } from "./message-pane";
+
+function paTaskMessage(
+  { id, content, created_at, task_cards }: Required<Pick<Message, "id" | "content" | "created_at" | "task_cards">>,
+  displayName = "小满",
+): Message {
+  return {
+    id, conversation_id: "conv-pa", sender: { type: "agent", id: "pa-1", display_name: displayName },
+    sender_type: "agent", sender_user_id: "pa-1", content, attachments: [], delivery_status: "completed",
+    created_at, permission_requests: [], task_cards,
+  };
+}
 
 const conversation: Conversation = {
   id: "conv-pa",
@@ -94,7 +105,7 @@ describe("embedded live task_cards in MessagePane and stream sync", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   function renderChatWithCards(messages: Message[]) {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    const client = createTestQueryClient({ queries: { gcTime: 0 } });
     const router = createMemoryRouter(
       [
         {
@@ -115,31 +126,18 @@ describe("embedded live task_cards in MessagePane and stream sync", () => {
       ],
       { initialEntries: ["/chat/conv-pa"] },
     );
-    const view = render(
-      <QueryClientProvider client={client}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    const view = render(withDataRouter(client, router));
     return { ...view, router, client };
   }
 
   it("renders live task_cards, unavailable fallback for deleted nodes, inline approval, and panorama navigation", async () => {
-    const message: Message = {
-      id: "m-1",
-      conversation_id: "conv-pa",
-      sender: { type: "agent", id: "pa-1", display_name: "小满" },
-      sender_type: "agent",
-      sender_user_id: "pa-1",
-      content: "早安，昨晚我帮你备好了今天的一步：",
-      attachments: [],
-      delivery_status: "completed",
-      created_at: "2026-11-25T08:00:00Z",
-      permission_requests: [],
+    const message: Message = paTaskMessage({
+      id: "m-1", content: "早安，昨晚我帮你备好了今天的一步：", created_at: "2026-11-25T08:00:00Z",
       task_cards: [
         { graph_id: "tg-1", node_id: "n-prop" },
         { graph_id: "tg-gone", node_id: "n-deleted" },
       ],
-    };
+    });
 
     const { router } = renderChatWithCards([message]);
 
@@ -173,19 +171,10 @@ describe("embedded live task_cards in MessagePane and stream sync", () => {
       validateCanonicalUserStreamEvent("task_graph.changed", { graph_id: 123 as unknown as string }),
     ).toThrow(UserStreamRecoveryError);
 
-    const message: Message = {
-      id: "m-2",
-      conversation_id: "conv-pa",
-      sender: { type: "agent", id: "pa-1", display_name: "小满" },
-      sender_type: "agent",
-      sender_user_id: "pa-1",
-      content: "跟进卡片：",
-      attachments: [],
-      delivery_status: "completed",
-      created_at: "2026-11-25T08:05:00Z",
-      permission_requests: [],
+    const message: Message = paTaskMessage({
+      id: "m-2", content: "跟进卡片：", created_at: "2026-11-25T08:05:00Z",
       task_cards: [{ graph_id: "tg-1", node_id: "n-prop" }],
-    };
+    });
 
     renderChatWithCards([message]);
     const card = await screen.findByTestId("chat-task-card-tg-1-n-prop");
@@ -261,19 +250,10 @@ describe("embedded live task_cards in MessagePane and stream sync", () => {
       },
     ];
 
-    const message: Message = {
-      id: "m-single",
-      conversation_id: "conv-pa",
-      sender: { type: "agent", id: "pa-1", display_name: "PA · 个人助手" },
-      sender_type: "agent",
-      sender_user_id: "pa-1",
-      content: "晨间提议：",
-      attachments: [],
-      delivery_status: "completed",
-      created_at: "2026-11-26T00:25:00Z",
-      permission_requests: [],
+    const message: Message = paTaskMessage({
+      id: "m-single", content: "晨间提议：", created_at: "2026-11-26T00:25:00Z",
       task_cards: [{ graph_id: "tg-single", node_id: "n1" }],
-    };
+    }, "PA · 个人助手");
 
     const { router } = renderChatWithCards([message]);
     const card = await screen.findByTestId("chat-task-card-tg-single-n1");

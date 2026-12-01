@@ -85,7 +85,7 @@ export class MessageRecords {
    */
   event(id:string,messageId:string|null,type:string,data:object,status='completed',publish=true):MessageEventFrame {
     const topic = (data as {thread_root_message_id?:string}).thread_root_message_id
-      ?? (messageId && type.startsWith('permission.') ? this.find(messageId)?.thread_root_id : undefined);
+      ?? (messageId ? this.find(messageId)?.thread_root_id : undefined);
     const notify = topic && messageId && this.db.prepare("SELECT 1 FROM conversations WHERE id=? AND type='group'").get(id)
       ? this.db.prepare('SELECT user_id FROM thread_deliveries WHERE message_id=?').all(messageId).map(row=>row.user_id) : undefined;
     const at=now(),payload={...(topic ? {thread_root_message_id:topic} : {}),...(notify ? {thread_notify_user_ids:notify} : {}),created_at:at,delivery_status:status,conversation_id:id,...(messageId?{message_id:messageId}:{}),...data};
@@ -147,7 +147,7 @@ export class MessageRecords {
     const row=this.db.prepare('SELECT m.rowid AS row_id,m.conversation_id,m.sender_user_id,m.sender_type,m.sender_source_id,m.thread_root_id,c.type,c.external_source,c.config_agent_id,c.owner_id,c.external_chat_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id=?').get(id) as unknown as {row_id:number;conversation_id:string;sender_user_id:string;sender_type:string;sender_source_id:string|null;thread_root_id:string|null;type:string;external_source:string|null;config_agent_id:string|null;owner_id:string|null;external_chat_id:string|null}|undefined;
     if(!row)return;
     const externalPeer=isExternalPeerInboundMessage(this.db,row as unknown as Record<string,unknown>,row.sender_type,row.sender_source_id,false,id)?1:0;
-    if(row.thread_root_id && row.type==='group'){
+    if(row.thread_root_id && !row.external_source){
       discardThreadUnread(this.db,row.conversation_id,row.thread_root_id,id);
       this.db.prepare('DELETE FROM messages WHERE id=?').run(id);
       return;
@@ -182,9 +182,16 @@ export class MessageRecords {
   process(id:string,items:ChatProcessItem[]):void {this.db.prepare('UPDATE messages SET reply_process_json=? WHERE id=?').run(JSON.stringify(items),id);}
   /** Refresh an already active permission wait after an authorized native heartbeat. */
   heartbeat(id:string):void {this.db.prepare('UPDATE messages SET awaiting_permission_at=? WHERE id=?').run(now(),id);}
-  /** Attach per-recipient receipt details to the original sender's view. */
+  /** Attach viewer-scoped thread unread count and per-recipient receipt details. */
   senderView<T extends ChatMessage>(message: T, viewerId: string): T {
-    if (!message.receipts_requested || message.sender_user_id !== viewerId) return message;
+    let next: T = message;
+    if (message.thread && viewerId) {
+      const row = this.db.prepare(
+        'SELECT unread_count FROM thread_follows WHERE conversation_id=? AND root_message_id=? AND user_id=?',
+      ).get(message.conversation_id, message.id, viewerId) as { unread_count?: number } | undefined;
+      next = { ...next, thread: { ...message.thread, unread_count: Number(row?.unread_count ?? 0) } };
+    }
+    if (!next.receipts_requested || next.sender_user_id !== viewerId) return next;
     const receipts = this.db.prepare(`
       SELECT r.recipient_id, u.username, a.avatar_variant, b.binding_id, coalesce(a.display_name,u.display_name) AS display_name,
         CASE r.status WHEN 2 THEN 'read' WHEN 1 THEN 'received' ELSE 'sent' END AS status
@@ -192,13 +199,13 @@ export class MessageRecords {
       LEFT JOIN agent_profiles a ON u.username='agent:'||a.agent_id
       LEFT JOIN personal_agent_bindings b ON b.agent_id=a.agent_id
       WHERE r.message_id=? ORDER BY display_name,r.recipient_id
-    `).all(message.id).map(row => {
+    `).all(next.id).map(row => {
       const recipient = chatActor({
         id:String(row.recipient_id), username:String(row.username), display_name:String(row.display_name),
       }, row);
       return {recipient_id:recipient.user_id, display_name:recipient.display_name, recipient, status:row.status as 'sent'|'received'|'read'};
     });
-    return {...message, receipts};
+    return {...next, receipts};
   }
   /** Project public message data and non-enumerable internal details from stored columns.
    * Raises:
@@ -403,6 +410,7 @@ export class MessageRecords {
         sourceAgent?lifecycle(this.db,sourceAgent.agent_id).revision:null,
       );
     const convRow = this.db.prepare('SELECT * FROM conversations WHERE id=?').get(cId) as Record<string, unknown> | undefined;
+    const isInternalThread = Boolean(extra.thread_root_id && !convRow?.external_source);
     const groupedThread = Boolean(extra.thread_root_id && convRow?.type === 'group');
     if (!extra.thread_root_id) {
       this.db
@@ -412,7 +420,7 @@ export class MessageRecords {
     if (extra.task_cards?.length) {
       this.db.prepare("UPDATE messages SET task_cards_json=? WHERE id=?").run(JSON.stringify(extra.task_cards), id);
     }
-    if (!groupedThread && !extra.skipThreadDelivery) {
+    if (!isInternalThread && !extra.skipThreadDelivery) {
       const externalPeer = isExternalPeerInboundMessage(
         this.db,
         convRow,
@@ -442,7 +450,7 @@ export class MessageRecords {
     if (extra.reply_to) this.db.prepare('UPDATE messages SET reply_to_json=? WHERE id=?').run(JSON.stringify(extra.reply_to),id);
     if (extra.thread_root_id) {
       this.db.prepare('UPDATE messages SET thread_root_id=? WHERE id=?').run(extra.thread_root_id,id);
-      if (groupedThread && !extra.skipThreadDelivery) recordThreadDelivery(this.db,id);
+      if (isInternalThread && !extra.skipThreadDelivery) recordThreadDelivery(this.db,id);
     }
     if (extra.provider_facts) this.db.prepare('INSERT INTO provider_message_facts VALUES(?,?)').run(id,JSON.stringify(extra.provider_facts));
     if (status==='pending' && extra.pendingRelayAgents && !extra.pendingRelayAgents.some(agentId=>chatAllowed(this.db,agentId,id) && (!groupedThread || threadAddressesAgent(this.db,id,agentId)))) {

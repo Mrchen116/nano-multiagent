@@ -149,8 +149,9 @@ export class KnowledgeRuntime extends Service {
   /** Ordinary Global/PA workers follow their assignment without Nano memory integration. */
   isWorkWorker(agent: Agent, config = this.config(agent)): boolean {
     attachChildRole(agent, config);
+    const isWorkflowScopedChild = Boolean(config?.modelRouteFrozen && !config.pinnedWorkerModel);
     return config?.mode === 'global' && isInternalExecution(agent) &&
-      !config.modelRouteFrozen && !this.children.has(agent) && this.reviewStart.getStore()?.parentId !== agent.session.header.parentSession;
+      !isWorkflowScopedChild && !this.children.has(agent) && this.reviewStart.getStore()?.parentId !== agent.session.header.parentSession;
   }
   files(agent: Agent) { const config = this.config(agent); return new KnowledgeFiles(config?.workspace ?? agent.session.header.cwd!, config?.knowledge?.globalSkillRoot, config?.knowledge?.memoryMode === 'legacy' ? 'memory-legacy' : 'memory'); }
   private root(agent: Agent) {

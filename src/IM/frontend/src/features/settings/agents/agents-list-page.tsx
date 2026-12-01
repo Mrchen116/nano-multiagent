@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import "./agent-settings.css";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { useIsMobile } from "../../../hooks/use-is-mobile";
@@ -10,6 +10,8 @@ import { PersonalAgentEntry, configuredPersonalAgent, usePersonalAgentEntry } fr
 import { useAgentStatusBroadcastConsumer } from "./agent-status-ws-consumer";
 import { listPublicAgents } from "./public-agents";
 import { useAuthStore } from "../../auth/auth-store";
+
+import { createNodesQuery, creationStateQuery, defaultCreationNode } from "./agent-create-queries";
 
 export function AgentsListPage() {
   const isMobile = useIsMobile();
@@ -26,6 +28,13 @@ export function AgentsListPage() {
   const personal = usePersonalAgentEntry();
   const personalBinding = configuredPersonalAgent(personal.data);
   const nodes: [] = [];
+  const client = useQueryClient();
+  const directory = useQuery(createNodesQuery);
+  const defaultNode = defaultCreationNode(directory.data);
+  const onlineDefaultId = defaultNode?.status === "online" ? defaultNode.node_id : undefined;
+  useEffect(() => {
+    if (onlineDefaultId) void client.prefetchQuery(creationStateQuery(onlineDefaultId));
+  }, [client, onlineDefaultId]);
   const newAgentPath = "/settings/agents/new";
   const errorDetail =
     agentsQuery.error instanceof Error

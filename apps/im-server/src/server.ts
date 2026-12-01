@@ -411,32 +411,44 @@ export async function createServer(options: ServerOptions = {}) {
         const publicInstallJson = JSON.stringify(installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, { allowPrivateHttp: ctx.allowPrivateHttp, releaseBaseUrl: ctx.releaseBaseUrl })).replace(/</g, '\\u003c');
         const publicInstallScript = `<script id="nano-public-install" type="application/json">${publicInstallJson}</script>`;
         const agentPage = /^\/settings\/agents\/([^/]+)$/.exec(path);
+        const directoryEntry = path === '/' || path === '/chat' || path.startsWith('/chat/')
+          || path === '/settings/agents' || path === '/settings/agents/new';
         const cookiePrefix = `${browserSessionCookieName(publicUrl!)}=`;
         const cookie = req.headers.cookie?.split(';').map(value=>value.trim()).find(value=>value.startsWith(cookiePrefix))?.slice(cookiePrefix.length);
-        if (agentPage && cookie) {
+        if ((agentPage || directoryEntry) && cookie) {
           try {
             const session = ctx.identity.browserSession(cookie);
-            const base = `/im/v1/agents/${agentPage[1]}`;
-            const search = new URL(req.url, publicUrl).searchParams;
-            const workUrl = `${base}/work?view=summary&catalog=separate`;
-            const messageId = search.get('message_id');
-            const focusUrl = messageId && `${base}/work/focus?message_id=${encodeURIComponent(messageId)}&catalog=separate`;
-            const urls = ['/im/v1/contacts?q=&kind=agent', `${base}/settings?view=saved`, `${base}/lifecycle`];
-            if (search.get('view') === 'work') {
-              urls.push(workUrl);
-              if (focusUrl) urls.push(focusUrl);
-            }
-            // Reuse the actual API authorization and projections. Only local,
-            // saved reads belong in HTML; node inspection stays asynchronous.
-            const responses = await Promise.all(urls.map(url=>app.inject({url,headers:{authorization:`Bearer ${session.access_token}`}})));
-            const data: Row = Object.fromEntries(responses.flatMap((response,index)=>response.statusCode===200 ? [[urls[index],response.json()]] : []));
-            const work = data[workUrl];
-            const focus = focusUrl ? data[focusUrl]?.focus : undefined;
-            const selected = search.get('execution') || focus?.turn?.session_id || work?.main_session_id;
-            if (search.get('work_view') === 'trajectory' && typeof selected === 'string' && work) {
-              const prepared = await app.inject({ method: 'POST', url: `${base}/trajectory/prepare`,
-                headers: { authorization: `Bearer ${session.access_token}` }, payload: { session_id: selected } });
-              if (prepared.statusCode === 200) data[`${base}/trajectory/prepare?session_id=${encodeURIComponent(selected)}`] = prepared.json();
+            const data: Row = {};
+            const includeReads = async (urls: string[]) => {
+              await Promise.all(urls.map(async url => {
+                const response = await app.inject({url, headers:{authorization:`Bearer ${session.access_token}`}});
+                if (response.statusCode === 200) data[url] = response.json();
+              }));
+            };
+            if (directoryEntry) {
+              await includeReads(['/im/v1/nodes?include=creation_capabilities']);
+            } else if (agentPage) {
+              const base = `/im/v1/agents/${agentPage[1]}`;
+              const search = new URL(req.url, publicUrl).searchParams;
+              const workUrl = `${base}/work?view=summary&catalog=separate`;
+              const messageId = search.get('message_id');
+              const focusUrl = messageId && `${base}/work/focus?message_id=${encodeURIComponent(messageId)}&catalog=separate`;
+              const urls = ['/im/v1/contacts?q=&kind=agent', `${base}/settings?view=saved`, `${base}/lifecycle`];
+              if (search.get('view') === 'work') {
+                urls.push(workUrl);
+                if (focusUrl) urls.push(focusUrl);
+              }
+              // Reuse the actual API authorization and projections. Only local,
+              // saved reads belong in HTML; node inspection stays asynchronous.
+              await includeReads(urls);
+              const work = data[workUrl];
+              const focus = focusUrl ? data[focusUrl]?.focus : undefined;
+              const selected = search.get('execution') || focus?.turn?.session_id || work?.main_session_id;
+              if (search.get('work_view') === 'trajectory' && typeof selected === 'string' && work) {
+                const prepared = await app.inject({ method: 'POST', url: `${base}/trajectory/prepare`,
+                  headers: { authorization: `Bearer ${session.access_token}` }, payload: { session_id: selected } });
+                if (prepared.statusCode === 200) data[`${base}/trajectory/prepare?session_id=${encodeURIComponent(selected)}`] = prepared.json();
+              }
             }
             ctx.identity.browserSession(cookie);
             const bootstrap = JSON.stringify({session,data}).replace(/</g,'\\u003c');

@@ -65,7 +65,7 @@ struct ModelServiceContractsTests {
             try snapshotData(revision: "r2", operation: #"{"id":"retry","state":"succeeded"}"#)
         ])
         let origin = URL(string: "https://im.example.test")!
-        let session = Session(baseURL: origin, transport: transport, credentials: ModelServiceTestCredentials())
+        let session = Session(baseURL: origin, transport: transport, credentials: LocalMemoryCredentials())
         _ = try await session.login(username: "test", password: "test")
         let state = ModelServicesState(client: IMClient(baseURL: origin, session: session), nodeID: "node")
         state.status = try snapshot(revision: "r1")
@@ -96,7 +96,7 @@ struct ModelServiceContractsTests {
             try snapshotData(revision: "r2", operation: #"{"id":"later","state":"succeeded"}"#)
         ])
         let origin = URL(string: "https://im.example.test")!
-        let session = Session(baseURL: origin, transport: transport, credentials: ModelServiceTestCredentials())
+        let session = Session(baseURL: origin, transport: transport, credentials: LocalMemoryCredentials())
         _ = try await session.login(username: "test", password: "test")
         let state = ModelServicesState(client: IMClient(baseURL: origin, session: session), nodeID: "node")
         state.status = try snapshot(revision: "r1")
@@ -129,13 +129,6 @@ struct ModelServiceContractsTests {
         if let operation { object["operation"] = try JSONSerialization.jsonObject(with: Data(operation.utf8)) }
         return try JSONSerialization.data(withJSONObject: object)
     }
-}
-
-private final class ModelServiceTestCredentials: CredentialStore, @unchecked Sendable {
-    private var value: StoredSession?
-    func load() throws -> StoredSession? { value }
-    func save(_ value: StoredSession) throws { self.value = value }
-    func remove() throws { value = nil }
 }
 
 private actor ModelServiceTestTransport: HTTPTransport {

@@ -1,4 +1,6 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { createServer } from 'node:http';
+import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,15 +26,9 @@ it.each(['provider-timeout', 'watchdog', 'unavailable-host', 'handoff-offline', 
       return;
     }
     if (!recover || (model === 'primary' && fault !== 'unavailable-host')) return;
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
-    const emit = (type: string, data: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
-    emit('message_start', { message: { id: 'answer', type: 'message', role: 'assistant', model, content: [], stop_reason: null, usage: { input_tokens: 10, output_tokens: 0 } } });
-    emit('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
-    emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Completed original task.' } });
-    emit('content_block_stop', { index: 0 });
-    emit('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } });
-    emit('message_stop', {});
-    res.end();
+    const reply = beginAnthropicReply(res, 'answer', { model, inputTokens: 10 });
+    reply.text('Completed original task.', true);
+    reply.finish('end_turn', 5);
   });
   try {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -58,10 +54,7 @@ it.each(['provider-timeout', 'watchdog', 'unavailable-host', 'handoff-offline', 
     }], bindings: [binding] });
     await client.rpc.request('session.ensure', binding);
     const pid = client.process.pid;
-    await client.rpc.request('session.submit', { sessionId: 'root', inputId: 'one', mode: 'followup',
-      content: [{ type: 'text', text: 'Complete my task.' }],
-      source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: 'one' },
-    });
+    await submitOwnerText(client, 'root', 'one', 'Complete my task.');
     const observe = async () => await client!.rpc.request('session.observe', { sessionId: 'root' }) as any;
     if (fault === 'provider-check-error') {
       await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId: 'one' }) as any)

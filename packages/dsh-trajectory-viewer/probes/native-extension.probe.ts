@@ -1,14 +1,10 @@
 // @vitest-environment jsdom
 // Opt-in feasibility probe: published artifacts and public registration API only.
 import * as React from 'react';
-import * as Jsx from 'react/jsx-runtime';
-import * as Dom from 'react-dom';
 import * as DomClient from 'react-dom/client';
 import * as Cordis from '@deepseek-ai/cordis';
-import * as Store from '@deepseek-ai/dsh-client-store';
-import * as Slots from '@deepseek-ai/dsh-client-ui-slots';
-import * as Primitives from '@deepseek-ai/dsh-client-ui-primitives';
-import * as Dockkit from '@deepseek-ai/dsh-client-ui-dockkit';
+import * as Virtual from '@tanstack/react-virtual';
+import { staticModules } from '../src/static-modules.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createRequire } from 'node:module';
@@ -19,12 +15,7 @@ it('probes native trajectory public plugin extension points', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   HTMLElement.prototype.scrollTo = function() {};
   HTMLElement.prototype.scrollIntoView = function() {};
-  const modules: Record<string, any> = {
-    react: React, 'react/jsx-runtime': Jsx, 'react-dom': Dom, 'react-dom/client': DomClient,
-    '@deepseek-ai/cordis': Cordis, '@deepseek-ai/dsh-client-store': Store,
-    '@deepseek-ai/dsh-client-ui-slots': Slots, '@deepseek-ai/dsh-client-ui-primitives': Primitives,
-    '@deepseek-ai/dsh-client-ui-dockkit': Dockkit,
-  };
+  const modules: Record<string, any> = { ...staticModules, '@tanstack/react-virtual': Virtual };
   const registrations: Record<string, any> = {};
   (window as any).__ModuleLoader__ = { load: (value: any) => { registrations[value.id] = value; } };
   const dist = resolve('packages/dsh-trajectory-viewer/dist');

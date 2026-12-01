@@ -1,3 +1,5 @@
+import { testAuthUser } from "../../../test/auth-user";
+import { testConversation } from "../../../test/chat-records";
 // Load the renderer before test timers. These tests exercise attachment behavior after mount.
 import "../interactive/interactive-card";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -9,16 +11,9 @@ import { useAuthStore } from "../../auth/auth-store";
 import type { Conversation, Message } from "../chat-types";
 import { MessagePane } from "./message-pane";
 
-const user = {
-  id: "owner-a", username: "a", display_name: "A", owner_id: "owner-a", locale: "en",
-  default_entry_node_id: null, membership_status: "active" as const, is_company_admin: true, owned_node_ids: [], created_at: ""
-};
+const user = testAuthUser("owner-a", "a", "A");
 const imagePath = "/im/v1/conversations/c1/images/image-1";
-const conversation = {
-  id: "c1", title: "Planner", participants: [], participant_ids: [], type: "direct",
-  direct_kind: "agent", owner_id: "owner-a", creator_id: "owner-a", is_pinned: false,
-  is_muted: false, unread_count: 0, last_message_preview: null, last_message_at: null, created_at: ""
-} satisfies Conversation;
+const conversation = testConversation("c1", "Planner", "owner-a", { created_at: "" }) satisfies Conversation;
 
 function pane(content: string, additions?: Partial<Message>) {
   const message: Message = {

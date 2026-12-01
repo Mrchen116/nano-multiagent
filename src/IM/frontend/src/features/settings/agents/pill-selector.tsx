@@ -30,9 +30,10 @@ type PillSelectorProps = {
   isLoading?: boolean;
   errorMessage?: string | null;
   onRetry?: () => void;
-  onChange: (next: string[]) => void;
-  onToggleOption?: (option: PillOption, nextEnabled: boolean) => void;
-};
+} & (
+  | { onToggleOption: (option: PillOption, nextEnabled: boolean) => void; onChange?: (next: string[]) => void }
+  | { onToggleOption?: undefined; onChange: (next: string[]) => void }
+);
 
 export function PillSelector({
   testId,

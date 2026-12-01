@@ -1,8 +1,9 @@
+import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
+import { testAuthUser } from "../../test/auth-user";
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { setLanguage } from '../../i18n';
 import { useAuthStore } from '../auth/auth-store';
 import { PublicHomePage } from './public-home-page';
@@ -187,31 +188,14 @@ describe('PublicHomePage multi-platform client download entry', () => {
       hydrated: true,
       hydrationError: false,
       accessToken: 'tok',
-      user: {
-        id: 'u-1',
-        username: 'lin',
-        display_name: '林岚',
-        owner_id: 'u-1',
-        locale: 'zh',
-        default_entry_node_id: null,
-        membership_status: 'active',
-        is_company_admin: false,
-        owned_node_ids: [],
-        created_at: '',
-      },
+      user: testAuthUser('u-1', 'lin', '林岚', { locale: 'zh', is_company_admin: false }),
     });
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } }),
+      Response.json([]),
     );
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const qc = createTestQueryClient();
 
-    render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter initialEntries={['/chat']}>
-          <UserMenu />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    render(withMemoryRouter(qc, <UserMenu />, { initialEntries: ['/chat'] }));
 
     await userEvent.click(screen.getByRole('button', { name: '林岚' }));
     expect(screen.getByRole('menuitem', { name: /下载客户端/ })).toHaveAttribute('href', '/about#download');

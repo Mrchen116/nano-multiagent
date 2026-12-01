@@ -226,7 +226,11 @@ export function apply(ctx: Context, {config, isWorkWorker, isInternalChild = fal
     let native!: FileSystemSkillProvider;
     const providerName = `nano-files-${index}`;
     ctx.skills.registerProvider(control => {
-      native = new FileSystemSkillProvider(ctx, control, { providerName, includeDefaultRoots: false, customSkillDirs: [root.path], watch: true });
+      // A single-use inspector reads each root directly. A live watcher only delays its teardown.
+      native = new FileSystemSkillProvider(ctx, control, {
+        providerName, includeDefaultRoots: false, customSkillDirs: [root.path],
+        watch: !process.env.NANO_CONFIGURATION_INSPECTION_ID,
+      });
       let entries = providers.get(config); if (!entries) { entries = new Set(); providers.set(config, entries); }
       const entry = { native, control, index, source: root.source }; entries.add(entry);
       ctx.effect(() => () => { entries.delete(entry); });

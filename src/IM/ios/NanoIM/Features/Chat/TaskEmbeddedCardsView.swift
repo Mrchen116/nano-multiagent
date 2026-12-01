@@ -119,44 +119,12 @@ struct TaskEmbeddedCardsView: View {
             if summary.status == "proposed" {
                 if canAct {
                     HStack(spacing: 8) {
-                        Button {
-                            Task { await approve(ref: ref, summary: summary) }
-                        } label: {
-                            Text(summary.isPrereqBlocked ? L("批准立项", "Approve to queue") : L("批准开工", "Approve & start"))
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 5)
-                                .background(NanoTheme.accent, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isBusy)
-
-                        Button {
-                            Task { await updateStatus(ref: ref, summary: summary, status: "backlog") }
-                        } label: {
-                            Text(L("先存着", "Stash"))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(NanoTheme.ink)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(NanoTheme.surface, in: Capsule())
-                                .overlay { Capsule().stroke(NanoTheme.border, lineWidth: 1) }
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isBusy)
-
-                        Button {
-                            Task { await updateStatus(ref: ref, summary: summary, status: "closed") }
-                        } label: {
-                            Text(L("关闭", "Close"))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(NanoTheme.muted)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isBusy)
+                        TaskProposalButtons(
+                            placement: .chat, prereqBlocked: summary.isPrereqBlocked, busy: isBusy,
+                            approve: { Task { await approve(ref: ref, summary: summary) } },
+                            stash: { Task { await updateStatus(ref: ref, summary: summary, status: "backlog") } },
+                            close: { Task { await updateStatus(ref: ref, summary: summary, status: "closed") } }
+                        )
                     }
                 } else if !isOnline {
                     Text(L("离线只读 · 连接后可操作", "Offline read-only · Connect to update"))

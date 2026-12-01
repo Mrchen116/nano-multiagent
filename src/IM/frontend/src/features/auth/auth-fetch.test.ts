@@ -1,21 +1,11 @@
+import { testAuthUser } from "../../test/auth-user";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { authFetch, authFetchJson } from "./auth-fetch";
 import { i18n } from "../../i18n";
 import { useAuthStore } from "./auth-store";
 
-const SAMPLE_USER = {
-  id: "user-1",
-  username: "alex",
-  display_name: "Alex",
-  owner_id: "user-1",
-  locale: "en",
-  default_entry_node_id: null,
-  membership_status: "active" as const,
-  is_company_admin: true,
-  owned_node_ids: [],
-  created_at: ""
-};
+const SAMPLE_USER = testAuthUser("user-1", "alex", "Alex");
 
 function makeResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });

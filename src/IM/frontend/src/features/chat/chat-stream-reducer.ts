@@ -176,10 +176,68 @@ function upsertToolCall(message: Message, next: ToolCall): Message {
   return { ...message, tool_calls: merged };
 }
 
+type LiveMessageEvent = Extract<WsEvent, { type: "message.created" | "message.reconciled" }>;
+type SenderNames = Record<string, string | undefined>;
+
+function liveMessageSender(ev: LiveMessageEvent, names?: SenderNames): Message["sender"] {
+  const type = ev.sender_type === "agent" ? "agent" : ev.sender_type === "system" ? "system" : "user";
+  if (ev.type === "message.reconciled" && ev.sender != null) return ev.sender;
+  const id = ev.sender?.id ?? ev.sender_user_id.replace(/^(agent|user):/, "");
+  if (ev.type === "message.reconciled") return { type, id, display_name: ev.sender_display_name ?? null };
+  // The live bubble can resolve its display name before history is refetched.
+  return {
+    type,
+    id,
+    display_name: ev.sender?.display_name ?? ev.sender_display_name ?? names?.[ev.sender_user_id] ?? null,
+    role: ev.sender?.role,
+    avatar_id: ev.sender?.avatar_id,
+    avatar_variant: ev.sender?.avatar_variant,
+  };
+}
+
+function liveMessage(ev: LiveMessageEvent, current?: Message, names?: SenderNames): Message {
+  const cards = ev.task_cards === undefined ? current?.task_cards : ev.task_cards;
+  const proposals = ev.event_source_proposals === undefined ? current?.event_source_proposals : ev.event_source_proposals;
+  const common = {
+    id: ev.message_id,
+    conversation_id: ev.conversation_id,
+    sender: liveMessageSender(ev, names),
+    sender_user_id: ev.sender_user_id,
+    sender_type: ev.sender_type,
+    content: ev.content,
+    interactive: ev.interactive,
+    interaction_reply: ev.interaction_reply,
+    reply_to: ev.reply_to,
+    thread_root_message_id: ev.type === "message.created" ? ev.thread_root_message_id : ev.thread_root_message_id ?? current?.thread_root_message_id,
+    pa_agent_id: ev.pa_agent_id,
+    attachments: ev.type === "message.created" ? ev.attachments ?? [] : ev.attachments,
+    ...(cards || (ev.type === "message.reconciled" && ev.task_cards !== undefined) ? { task_cards: cards } : {}),
+    ...(proposals || (ev.type === "message.reconciled" && ev.event_source_proposals !== undefined) ? { event_source_proposals: proposals } : {}),
+    delivery_status: ev.delivery_status,
+    created_at: ev.created_at,
+    tool_calls: ev.tool_calls,
+    thinking: ev.thinking,
+    background_returns: ev.background_returns,
+    reply_process: ev.reply_process,
+    token_usage: ev.token_usage,
+  };
+  if (ev.type === "message.created") {
+    return { ...common, permission_requests: [], system_notice: ev.system_notice, delegation: ev.delegation };
+  }
+  return {
+    ...common,
+    elapsed_ms: ev.elapsed_ms,
+    kernel_message_id: ev.kernel_message_id,
+    system_notice: ev.system_notice,
+    delegation: ev.delegation,
+    permission_requests: ev.permission_requests ?? current?.permission_requests ?? [],
+  };
+}
+
 export function applyWsEvent(
   state: ConversationState,
   ev: WsEvent,
-  opts?: { sendersById?: Record<string, string | undefined> }
+  opts?: { sendersById?: SenderNames }
 ): ConversationState {
   // Reducer is scoped to one conversation at a time; events for a different
   // conversation_id bypass entirely so the active view never gets contaminated.
@@ -188,111 +246,15 @@ export function applyWsEvent(
   }
 
   switch (ev.type) {
+    case "message.created":
     case "message.reconciled": {
+      // A relay mirror and an optimistic echo must not become extra bubbles.
+      if (ev.type === "message.created" && ev.message_id.includes(":relay:")) return state;
       const current = state.messages.find((message) => message.id === ev.message_id);
-      const reconciled: Message = {
-        id: ev.message_id,
-        conversation_id: ev.conversation_id,
-        sender: ev.sender ?? {
-          type: ev.sender_type === "agent" ? "agent" : ev.sender_type === "system" ? "system" : "user",
-          id: ev.sender_user_id.replace(/^(agent|user):/, ""),
-          display_name: ev.sender_display_name ?? null
-        },
-        sender_user_id: ev.sender_user_id,
-        sender_type: ev.sender_type,
-        content: ev.content,
-        interactive: ev.interactive,
-        interaction_reply: ev.interaction_reply,
-        reply_to: ev.reply_to,
-        thread_root_message_id: ev.thread_root_message_id ?? current?.thread_root_message_id,
-        pa_agent_id: ev.pa_agent_id,
-        attachments: ev.attachments,
-        ...(ev.task_cards !== undefined ? { task_cards: ev.task_cards } : current?.task_cards ? { task_cards: current.task_cards } : {}),
-        delivery_status: ev.delivery_status,
-        created_at: ev.created_at,
-        tool_calls: ev.tool_calls,
-        thinking: ev.thinking,
-        background_returns: ev.background_returns,
-        reply_process: ev.reply_process,
-        token_usage: ev.token_usage,
-        elapsed_ms: ev.elapsed_ms,
-        kernel_message_id: ev.kernel_message_id,
-        system_notice: ev.system_notice,
-        delegation: ev.delegation,
-        permission_requests: ev.permission_requests ?? current?.permission_requests ?? [],
-        ...(ev.event_source_proposals !== undefined
-          ? { event_source_proposals: ev.event_source_proposals }
-          : current?.event_source_proposals
-            ? { event_source_proposals: current.event_source_proposals }
-            : {}),
-      };
-      if (current) {
-        return patchMessage(state, ev.message_id, () => reconciled);
-      }
-      return withTimeline(
-        state,
-        mergeTimelineItems(stateTimeline(state), [{ type: "message", message: reconciled }])
-      );
-    }
-    case "message.created": {
-      // M17/R8-1 defensive: synthetic relay-mirror ids must never enter the
-      // workspace cache as standalone bubbles (backend dedup is the primary
-      // defence, this is the belt-and-braces frontend filter).
-      if (ev.message_id.includes(":relay:")) return state;
-      // Backend echoes the user's own POST through the WS feed; dedupe so the
-      // optimistic insert (from createMessage) doesn't get doubled.
-      if (state.messages.some((m) => m.id === ev.message_id)) return state;
-      // M17/R8-2: WS payload only carries sender_user_id (UUID). The workspace
-      // passes the agents-by-user-id map so the bubble can show the right
-      // display_name immediately, instead of rendering the raw UUID until the
-      // next history refetch.
-      const resolvedDisplayName =
-        ev.sender?.display_name ??
-        ev.sender_display_name ??
-        opts?.sendersById?.[ev.sender_user_id] ??
-        null;
-      const senderId = ev.sender?.id ?? ev.sender_user_id.replace(/^(agent|user):/, "");
-      const created: Message = {
-        id: ev.message_id,
-        conversation_id: ev.conversation_id,
-        sender: {
-          type: ev.sender_type === "agent" ? "agent" : ev.sender_type === "system" ? "system" : "user",
-          id: senderId,
-          display_name: resolvedDisplayName,
-          role: ev.sender?.role,
-          avatar_id: ev.sender?.avatar_id,
-          avatar_variant: ev.sender?.avatar_variant
-        },
-        sender_user_id: ev.sender_user_id,
-        sender_type: ev.sender_type,
-        content: ev.content,
-        interactive: ev.interactive,
-        interaction_reply: ev.interaction_reply,
-        reply_to: ev.reply_to,
-        thread_root_message_id: ev.thread_root_message_id,
-        pa_agent_id: ev.pa_agent_id,
-        attachments: ev.attachments ?? [],
-        ...(ev.task_cards ? { task_cards: ev.task_cards } : {}),
-        delivery_status: ev.delivery_status,
-        created_at: ev.created_at,
-        tool_calls: ev.tool_calls,
-        // feat-439-M2: 历史回放 / 建泡时还原已持久化的思考过程项。
-        thinking: ev.thinking,
-        background_returns: ev.background_returns,
-        reply_process: ev.reply_process,
-        token_usage: ev.token_usage,
-        permission_requests: [],
-        ...(ev.event_source_proposals ? { event_source_proposals: ev.event_source_proposals } : {}),
-        system_notice: ev.system_notice,
-        delegation: ev.delegation,
-      };
-      // bugfix-419: sort by created_at so WS arrival order does not dictate
-      // render order. The tie-break on id makes ordering deterministic when two
-      // messages share the same timestamp (e.g. optimistic insert + WS echo).
-      return withTimeline(
-        state,
-        mergeTimelineItems(stateTimeline(state), [{ type: "message", message: created }])
-      );
+      if (ev.type === "message.created" && current) return state;
+      const message = liveMessage(ev, current, opts?.sendersById);
+      if (current) return patchMessage(state, ev.message_id, () => message);
+      return withTimeline(state, mergeTimelineItems(stateTimeline(state), [{ type: "message", message }]));
     }
     case "agent.config.changed": {
       return withTimeline(

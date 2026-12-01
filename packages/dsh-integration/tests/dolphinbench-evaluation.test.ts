@@ -3,9 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { builtinSkillsRoot } from '@nano/personal-assistant';
 import type { EvaluationLimits } from '@nano/product-contracts';
-import { expect, it } from 'vitest';
+import { once } from 'node:events';
+import type { Context } from '@deepseek-ai/cordis';
+import { expect, it, onTestFinished } from 'vitest';
+import { connectEvaluationControl } from '../lib/evaluation/control.js';
+import { apply as applyEvaluation } from '../lib/evaluation/dolphinbench-runtime.js';
 import { createNanoProduct } from '../../../evals/memory/nano-product.js';
 import { NanoDolphinBenchController } from '../lib/evaluation.js';
+import { fixtureCompletionModels } from './helpers/fixture-completion-models.js';
 
 const testLimits: EvaluationLimits = {
   timeoutMs: 45_000,
@@ -19,12 +24,18 @@ async function createMockMcpServerScript(root: string): Promise<{ scriptPath: st
   await writeFile(scriptPath, `import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
+appendFileSync(process.env.MOCK_MCP_LOG + '.pids', process.pid + '\\n');
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 for await (const line of rl) {
   if (!line.trim()) continue;
   const msg = JSON.parse(line);
   if (msg.id === undefined) continue;
   if (msg.method === 'initialize') {
+    if (process.env.MOCK_REJECT_HANDSHAKE) {
+      setInterval(() => {}, 60_000);
+      process.stdout.write(JSON.stringify({jsonrpc: '2.0', id: msg.id, error: {code: -32603, message: 'handshake rejected'}}) + '\\n');
+      continue;
+    }
     process.stdout.write(JSON.stringify({
       jsonrpc: '2.0',
       id: msg.id,
@@ -163,19 +174,7 @@ it('ingests chronological sessions with MCP tools, rolls windows, dreams at 03:0
     saveRawRequests: true,
     environment: { NANO_TEST_KEY: 'fixture' },
     providerPatch: [
-      {
-        id: 'llm-pi-ai',
-        config: {
-          providers: {
-            fixture: {
-              api: 'openai-completions',
-              baseURL: 'http://127.0.0.1:9',
-              apiKeyEnv: 'NANO_TEST_KEY',
-              models: [{ id: 'test' }],
-            },
-          },
-        },
-      },
+      fixtureCompletionModels([{ id: 'test' }]),
       { insert: [{ id: 'dolphinbench-fixture', name: pluginPath }] },
     ],
     createProduct: createNanoProduct,
@@ -268,19 +267,7 @@ it('persists dreamMinIntervalDays watermark across runtime recycle/resume and ba
     dreamMinIntervalDays: 3,
     environment: { NANO_TEST_KEY: 'fixture' },
     providerPatch: [
-      {
-        id: 'llm-pi-ai',
-        config: {
-          providers: {
-            fixture: {
-              api: 'openai-completions',
-              baseURL: 'http://127.0.0.1:9',
-              apiKeyEnv: 'NANO_TEST_KEY',
-              models: [{ id: 'test' }],
-            },
-          },
-        },
-      },
+      fixtureCompletionModels([{ id: 'test' }]),
       { insert: [{ id: 'dolphinbench-fixture', name: pluginPath }] },
     ],
     createProduct: createNanoProduct,
@@ -332,3 +319,53 @@ it('persists dreamMinIntervalDays watermark across runtime recycle/resume and ba
     await rm(root, { recursive: true, force: true });
   }
 }, 90_000);
+
+it('rolls back partial MCP registration and shares mount, replacement and disposal across live control peers', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ndb-control-'));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  const { scriptPath, callsLogPath } = await createMockMcpServerScript(dir);
+  const app = { command: process.execPath, args: [scriptPath], env: { MOCK_MCP_LOG: callsLogPath } };
+  const socket = join(dir, 'control');
+  const registered = new Set<string>();
+  let fail = true;
+  const disposers: Array<() => unknown> = [];
+  const stop = async () => { await Promise.all(disposers.splice(0).map(dispose => dispose())); };
+  onTestFinished(stop);
+  applyEvaluation({
+    on() {}, effect: (start: () => () => unknown) => disposers.push(start()), nanoKnowledge: { dreaming: {} },
+    tools: { guard() {}, register(tool: { name: string }) {
+      if (fail && tool.name === 'place_coffee_order') throw Error('registration failed');
+      if (registered.has(tool.name)) throw Error('duplicate registration');
+      registered.add(tool.name);
+      return () => registered.delete(tool.name);
+    } },
+  } as unknown as Context, {
+    socket, workspace: dir, audit: dir, builtinSkillsRoot: dir, stage: 'test', agentId: 'agent', ownerId: 'owner',
+    rootSessionId: 'root', conversationId: 'chat', limits: testLimits, startTime: 0, allowConversationSearch: false, saveRawRequests: false,
+  });
+  const first = await connectEvaluationControl(socket, 5000);
+  const second = await connectEvaluationControl(socket, 5000);
+  const pids = async () => (await readFile(callsLogPath + '.pids', 'utf8')).trim().split('\n').map(Number);
+  const exited = (pid: number) => expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+  const rejected = { ...app, env: { ...app.env, MOCK_REJECT_HANDSHAKE: '1' } };
+  await expect(first.peer.request('mountApps', rejected)).rejects.toThrow('handshake rejected');
+  exited((await pids())[0]!);
+  await expect(first.peer.request('mountApps', app)).rejects.toThrow('registration failed');
+  expect([...registered]).toEqual([]);
+  exited((await pids())[1]!);
+
+  fail = false;
+  const tools = ['list_coffee_shops', 'place_coffee_order'];
+  expect(await Promise.all([first, second].map(({peer}) => peer.request('mountApps', app)))).toEqual([{tools}, {tools}]);
+  expect([...registered]).toEqual(tools);
+  await second.peer.request('unmountApps', {});
+  expect([...registered]).toEqual([]);
+  for (const pid of await pids()) exited(pid);
+
+  await first.peer.request('mountApps', app);
+  const disconnected = Promise.all([first, second].map(control => once(control.socket, 'close')));
+  await stop();
+  await disconnected;
+  expect([...registered]).toEqual([]);
+  for (const pid of await pids()) exited(pid);
+});

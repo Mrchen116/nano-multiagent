@@ -7,17 +7,18 @@ import {AgentOverviewPanel, AgentSessionsPanel} from "./agent-summary-panels";
 import {
   effectiveCapabilityFeatures,
   effectiveSelectedTools,
-  sanitizeStaticToolAllowlist,
   type CapabilityCatalog,
 } from "@nano/product-contracts/capabilities";
-import { capabilityCatalog, useCapabilityEditor } from "./capability-editor";
+import { agentToolChoices, capabilityCatalog, useCapabilityEditor } from "./capability-editor";
 import { PersonalAgentSettings } from '../../personal-agent/personal-agent-settings';
-import { ApprovalModeField, type ApprovalMode } from "./approval-mode-field";
+import { AgentFeatureField, CollaborationScopeField } from "./agent-behavior-fields";
+import { PreviewDisclosure, PreviewText, schedulePromptPreview } from "./agent-preview";
+import { ApprovalModeField } from "./approval-mode-field";
 import { tr } from "./agent-work-text";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Label from "@radix-ui/react-label";
 import type { FocusEvent, FormEvent, MouseEvent, ReactNode } from "react";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { useIsMobile } from "../../../hooks/use-is-mobile";
@@ -29,10 +30,9 @@ import { AgentsRailDesktop } from "./agents-rail-desktop";
 import {
   effectiveReasoningModel,
   isStaleReasoningEffort,
-  ModelReasoningField,
-  reasoningEffortAfterModelChange,
 } from "./model-reasoning-field";
-import { fallbacksAfterPrimaryChange, ModelFallbackField } from "./model-fallback-field";
+import { normalizedAgentFields } from "./agent-draft-fields";
+import { AgentModelField } from "./agent-model-field";
 import { AgentPluginsPanel } from "./agent-plugins-panel";
 import { BrowserPairingSection } from "../nodes/browser-pairing-section";
 import { AgentRoleEditor, useAgentRoleEditor } from "./agent-role-editor";
@@ -43,10 +43,12 @@ import { AgentChannelsPanel } from "./agent-channels-panel";
 import { AgentEventSourcesPanel } from "./agent-event-sources-panel";
 import { useAgentSettingsState } from "./use-agent-settings-state";
 import { SettingsReadNotice } from "./settings-read-notice";
+import { validateWorkerPolicyDraft, WorkerPolicyField } from "./worker-policy-field";
 import {
   AgentAllowlistOption,
   AgentConfig,
   AgentFeature,
+  type AgentDetailState,
   type CapabilitySnapshot,
   CronJobSummary,
   ModelOption,
@@ -61,43 +63,18 @@ import {
   deleteAgentCronJob,
   promptPreview,
   isConfigApplyPendingError,
+  refreshNodeWorkers,
   updateAgentConfig
 } from "./im-agent-config-api";
 
 type AgentConfigFormState = AgentConfig;
 
-function normalizeAllowlist(values: string[]) {
-  return Array.from(new Set(values.map((value) => value.trim()).filter(Boolean)));
-}
-
-function normalizeText(value: string) {
-  return value.trim();
-}
-
-function normalizeAgentConfig(
-  config: AgentConfigFormState,
-  capabilities?: CapabilitySnapshot,
-  personal = false,
-): AgentConfigFormState {
-  const defaultModel = normalizeText(config.default_model ?? "") || null;
-  const workspaceNames = (capabilities?.tools ?? [])
-    .filter((tool) => tool.source_group === "workspace")
-    .map((tool) => tool.name);
+function normalizeAgentConfig(config: AgentConfigFormState, capabilities?: CapabilitySnapshot, personal = false): AgentConfigFormState {
   return {
     ...config,
-    display_name: normalizeText(config.display_name),
-    description: normalizeText(config.description),
-    features: config.features ?? {},
-    skills: normalizeAllowlist(config.skills),
-    tool_allowlist: sanitizeStaticToolAllowlist(
-      config.tool_allowlist,
-      config.work_mode,
-      personal ? "personal" : "root",
-      workspaceNames,
-    ),
-    default_model: defaultModel,
-    model_fallbacks: fallbacksAfterPrimaryChange(config.model_fallbacks ?? [], defaultModel),
+    ...normalizedAgentFields(config, capabilities, personal),
     reasoning_effort: config.reasoning_effort,
+    worker_policy: config.work_mode === "single_thread" ? null : (config.worker_policy ?? null),
   };
 }
 
@@ -168,42 +145,13 @@ function formatUpdatedAt(value?: string | null) {
   return new Date(value).toLocaleString();
 }
 
-// Behavior card with independent role editor, feature controls and stable prompt preview.
-// Uses the same checkbox idiom as allowlist-selector.tsx (appearance:none + :checked → --im-accent)
-// and the same collapsible pattern as tool-calls-panel.tsx (aria-expanded + ▸/▾ + class toggle).
-interface BehaviorCardProps {
-  readOnly: boolean;
-  personal?: boolean;
-  savedScope?: "team" | "project" | "owner_only";
-  unknownFeatures?: string[];
-  capabilitiesKnown: boolean;
+function AgentPromptPreview({ agentId, draft, catalog, effectiveFeatures, readOnly }: {
   agentId: string;
-  draft: AgentConfigFormState;
+  draft: AgentConfig;
   catalog: CapabilityCatalog;
-  inheritedRules?: "nano" | "codex" | "dsh" | null;
-  capabilityFeatures: AgentFeature[];
-  onApprovalModeChange: (value: ApprovalMode) => void;
-  roleEditor: ReactNode;
-  onFeatureToggle: (key: string, value: boolean) => void;
-  onScopeChange: (value: "team" | "project" | "owner_only") => void;
-}
-
-function BehaviorCard({
-  readOnly,
-  personal = false,
-  savedScope,
-  unknownFeatures = [],
-  capabilitiesKnown,
-  agentId,
-  draft,
-  catalog,
-  capabilityFeatures,
-  inheritedRules,
-  onApprovalModeChange,
-  roleEditor,
-  onFeatureToggle,
-  onScopeChange
-}: BehaviorCardProps) {
+  effectiveFeatures: Record<string, boolean>;
+  readOnly: boolean;
+}) {
   const { t } = useTranslation();
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewText, setPreviewText] = useState<string | null>(null);
@@ -211,18 +159,10 @@ function BehaviorCard({
   const [previewStale, setPreviewStale] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  // Debounce handle for preview re-fetch on change
-  const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previewAbort = useRef<AbortController | null>(null);
   useEffect(() => { if (readOnly) { previewAbort.current?.abort(); setPreviewLoading(false); setPreviewStale(true); } return () => previewAbort.current?.abort(); }, [readOnly]);
 
-  const effectiveFeatures = useMemo(
-    () => resolveEffectiveFeatures(draft, capabilityFeatures, catalog, capabilitiesKnown),
-    [draft, capabilityFeatures, catalog, capabilitiesKnown]
-  );
-
-  // Fetch preview when opened or when draft changes while open.
-  const fetchPreview = useCallback(async () => {
+  async function fetchPreview() {
     if (readOnly) return;
     previewAbort.current?.abort();
     const controller = new AbortController();
@@ -243,181 +183,36 @@ function BehaviorCard({
     } finally {
       setPreviewLoading(false);
     }
-  }, [readOnly, agentId, effectiveFeatures, catalog, draft]);
+  }
 
-  // Debounce preview re-fetch when draft changes while preview is open.
   useEffect(() => {
-    if (!previewOpen || readOnly) return;
-    if (previewTimer.current) clearTimeout(previewTimer.current);
-    previewTimer.current = setTimeout(() => { void fetchPreview(); }, 600);
-    return () => { if (previewTimer.current) clearTimeout(previewTimer.current); };
+    if (previewOpen && !readOnly) return schedulePromptPreview(fetchPreview);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [readOnly, previewOpen, draft.features, draft.work_mode, draft.tool_allowlist, draft.skills, draft.skills_selection_mode]);
 
-  function handlePreviewToggle() {
-    if (!previewOpen) {
-      setPreviewOpen(true);
-      void fetchPreview();
-    } else {
-      setPreviewOpen(false);
-    }
-  }
-
   return (
-    <section className="im-agent-card">
-      <div>
-        <h3 className="im-agent-card-title">{t("agents.form.behavior.title")}</h3>
-      </div>
-
-      <ApprovalModeField inheritedRules={inheritedRules} disabled={readOnly} value={draft.approval_mode} onChange={onApprovalModeChange} />
-
-      {roleEditor}
-
-      {!capabilitiesKnown && capabilityFeatures.length === 0 && <div className="im-agent-field" data-testid="features-section">
-        <span className="text-[13px] font-semibold text-slate-900">{t("agents.form.behavior.features")}</span>
-        <p className="im-agent-field-help">{t("agents.settings.featureUnknown")}</p>
-      </div>}
-      {/* Features use confirmed defaults only; unknown values stay indeterminate. */}
-      {capabilityFeatures.length > 0 && (
-        <div data-testid="features-section" className="im-agent-field">
-          <span className="text-[13px] font-semibold text-slate-900">{t("agents.form.behavior.features")}</span>
-          <div className="im-settings-features">
-            {capabilityFeatures.map((feat) => {
-              const checked = effectiveFeatures[feat.key] ?? feat.default_on;
-              return (
-                <label
-                  key={feat.key}
-                  className="im-settings-feature"
-                >
-                  <input
-                    type="checkbox"
-                    data-feature-key={feat.key}
-                    aria-labelledby={`feature-${feat.key}-label`}
-                    aria-describedby={`feature-${feat.key}-help${unknownFeatures.includes(feat.key) ? ` feature-${feat.key}-state` : ""}`}
-                    disabled={readOnly}
-                    ref={input => { if (input) input.indeterminate = unknownFeatures.includes(feat.key); }}
-                    checked={checked}
-                    className="im-feature-checkbox mt-[2px] shrink-0"
-                    onChange={(e) => onFeatureToggle(feat.key, e.target.checked)}
-                  />
-                  <div className="min-w-0">
-                    {/* label_i18n / help_i18n are i18n keys provided by the backend registry */}
-                    <p id={`feature-${feat.key}-label`} className="im-settings-feature-name">{t(feat.label_i18n, feat.key)}</p>
-                    <p id={`feature-${feat.key}-help`} className="im-settings-feature-help">{t(feat.key === "proactive_planning" && !personal ? "feature.proactive_planning.globalHelp" : feat.help_i18n, "")}</p>
-                    {feat.key === "dreaming" && feat.missing_tools?.length ? <p className="im-settings-feature-help">{t("feature.dreaming.unavailable", {tools: feat.missing_tools.join(", ")})}</p> : null}
-                    {unknownFeatures.includes(feat.key) && <p id={`feature-${feat.key}-state`} className="im-settings-feature-state">{t("agents.settings.featureUnknown")}</p>}
-                  </div>
-                </label>
-              );
-            })}
-          </div>
-        </div>
+    <PreviewDisclosure
+      title={t("agents.form.behavior.previewToggle")}
+      open={previewOpen}
+      setOpen={setPreviewOpen}
+      onOpen={fetchPreview}
+      disabled={readOnly && previewText === null}
+      loadingText={previewLoading ? t("agents.form.behavior.previewLoading") : undefined}
+    >
+      {!previewLoading && <SettingsReadNotice read={{
+        source: previewText === null ? "unavailable" : previewStale ? "last_known" : "current",
+        captured_at: previewCapturedAt, data: previewText,
+        error: previewError ? {code: "read_failed", message: previewError} : null,
+      }} />}
+      {!previewLoading && previewText !== null && (
+        <>
+          <PreviewText>{previewText}</PreviewText>
+          <p style={{ fontSize: "0.70rem", color: "var(--im-muted, oklch(0.55 0.01 240))", marginTop: 4, marginBottom: 0 }}>
+            {t("agents.form.behavior.previewHelp")}
+          </p>
+        </>
       )}
-
-      {/* Collaboration scope */}
-      <div className="im-agent-field">
-        <Label.Root htmlFor="collaboration-scope">{t("agents.form.behavior.scope")}</Label.Root>
-        <select
-          disabled={readOnly}
-          id="collaboration-scope"
-          className="im-input"
-          value={personal && draft.collaboration_scope === "project" ? "team" : draft.collaboration_scope}
-          onChange={(e) =>
-            onScopeChange(
-              e.target.value === "owner_only"
-                ? "owner_only"
-                : !personal && e.target.value === "project"
-                  ? "project"
-                  : "team",
-            )
-          }
-        >
-          <option value="team">{t("agents.form.behavior.team")}</option>
-          {!personal && <option value="project">{t("agents.form.behavior.project")}</option>}
-          <option value="owner_only">{t("agents.form.behavior.ownerOnly")}</option>
-        </select>
-        <p className="im-settings-feature-help">{t(
-          draft.collaboration_scope === "owner_only"
-            ? (personal ? "agents.form.behavior.ownerOnlyPaHelp" : "agents.form.behavior.ownerOnlyHelp")
-            : draft.collaboration_scope === "project"
-              ? "agents.form.behavior.projectHelp"
-              : "agents.form.behavior.teamHelp",
-        )}</p>
-        {savedScope && savedScope !== "owner_only" && draft.collaboration_scope === "owner_only" && (
-          <p className="im-settings-feature-help" role="status">{t("agents.form.behavior.tightenScopeNotice")}</p>
-        )}
-        {savedScope === "team" && draft.collaboration_scope === "project" && (
-          <p className="im-settings-feature-help" role="status">{t("agents.form.behavior.tightenToProjectNotice")}</p>
-        )}
-      </div>
-
-      {/* Collapsible preview — mirrors tool-calls-panel aria-expanded + ▸/▾ pattern */}
-      <div>
-        <button
-          type="button"
-          className={`im-behavior-preview-toggle ${previewOpen ? "im-behavior-preview-toggle--open" : ""}`}
-          disabled={readOnly && previewText === null}
-          onClick={handlePreviewToggle}
-          aria-expanded={previewOpen}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-            background: "none",
-            border: "none",
-            padding: "6px 0",
-            cursor: "pointer",
-            fontSize: "0.8rem",
-            fontWeight: 600,
-            color: "var(--im-accent, oklch(0.55 0.18 180))"
-          }}
-        >
-          <span aria-hidden="true">{previewOpen ? "▾" : "▸"}</span>
-          <span>{t("agents.form.behavior.previewToggle")}</span>
-        </button>
-
-        {previewOpen && (
-          <div className="im-behavior-preview-panel im-behavior-preview-panel--open" style={{ marginTop: 8 }}>
-            {previewLoading && (
-              <p className="text-[11px] text-slate-500">{t("agents.form.behavior.previewLoading")}</p>
-            )}
-            {!previewLoading && <SettingsReadNotice read={{source: previewText === null ? "unavailable" : previewStale ? "last_known" : "current", captured_at: previewCapturedAt, data: previewText, error: previewError ? {code: "read_failed", message: previewError} : null}} />}
-            {!previewLoading && previewText !== null && (
-              <>
-                <pre
-                  style={{
-                    fontSize: "0.72rem",
-                    lineHeight: 1.5,
-                    color: "var(--im-muted, oklch(0.50 0.01 240))",
-                    whiteSpace: "pre-wrap",
-                    wordBreak: "break-word",
-                    background: "oklch(0.96 0.004 240)",
-                    border: "1px solid var(--im-border)",
-                    borderRadius: 8,
-                    padding: "10px 12px",
-                    maxHeight: 360,
-                    overflowY: "auto",
-                    margin: 0
-                  }}
-                >
-                  {previewText}
-                </pre>
-                <p
-                  style={{
-                    fontSize: "0.70rem",
-                    color: "var(--im-muted, oklch(0.55 0.01 240))",
-                    marginTop: 4,
-                    marginBottom: 0
-                  }}
-                >
-                  {t("agents.form.behavior.previewHelp")}
-                </p>
-              </>
-            )}
-          </div>
-        )}
-      </div>
-    </section>
+    </PreviewDisclosure>
   );
 }
 
@@ -485,27 +280,22 @@ function HeartbeatCard({ readOnly, agentId, draft, onToggle, onEveryChange, onAc
   const hbAbort = useRef<AbortController | null>(null);
   useEffect(() => { if (readOnly) { hbAbort.current?.abort(); setHbMdLoading(false); setHbMdStale(true); } return () => hbAbort.current?.abort(); }, [readOnly]);
 
-  async function handleHbMdToggle() {
-    if (!hbMdOpen) {
-      setHbMdOpen(true);
-      if (readOnly) return;
-      hbAbort.current?.abort();
-      const controller = new AbortController();
-      hbAbort.current = controller;
-      setHbMdLoading(true);
-      setHbMdError(null);
-      try {
-        const resp = await getAgentHeartbeatMd(agentId, controller.signal);
-        if (controller.signal.aborted) return;
-        if (resp.node_online) { setHbMdContent(resp.content); setHbMdCapturedAt(new Date().toISOString()); setHbMdStale(false); }
-        else { setHbMdStale(true); setHbMdError({code: "offline", message: "offline"}); }
-      } catch (error) {
-        if (!controller.signal.aborted) { setHbMdStale(true); setHbMdError({code: "read_failed", message: String(error)}); }
-      } finally {
-        setHbMdLoading(false);
-      }
-    } else {
-      setHbMdOpen(false);
+  async function fetchHeartbeatMd() {
+    if (readOnly) return;
+    hbAbort.current?.abort();
+    const controller = new AbortController();
+    hbAbort.current = controller;
+    setHbMdLoading(true);
+    setHbMdError(null);
+    try {
+      const resp = await getAgentHeartbeatMd(agentId, controller.signal);
+      if (controller.signal.aborted) return;
+      if (resp.node_online) { setHbMdContent(resp.content); setHbMdCapturedAt(new Date().toISOString()); setHbMdStale(false); }
+      else { setHbMdStale(true); setHbMdError({code: "offline", message: "offline"}); }
+    } catch (error) {
+      if (!controller.signal.aborted) { setHbMdStale(true); setHbMdError({code: "read_failed", message: String(error)}); }
+    } finally {
+      setHbMdLoading(false);
     }
   }
 
@@ -610,66 +400,22 @@ function HeartbeatCard({ readOnly, agentId, draft, onToggle, onEveryChange, onAc
             </p>
           </div>
 
-          {/* feat-394-M13: HEARTBEAT.md read-only preview — content fetched from gateway via RPC
-              so IM never directly reads gateway-side workspace files (Decision G). */}
-          <div>
-            <button
-              type="button"
-              className={`im-behavior-preview-toggle ${hbMdOpen ? "im-behavior-preview-toggle--open" : ""}`}
-              onClick={() => { void handleHbMdToggle(); }}
-              aria-expanded={hbMdOpen}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                background: "none",
-                border: "none",
-                padding: "6px 0",
-                cursor: "pointer",
-                fontSize: "0.8rem",
-                fontWeight: 600,
-                color: "var(--im-accent, oklch(0.55 0.18 180))"
-              }}
-            >
-              <span aria-hidden="true">{hbMdOpen ? "▾" : "▸"}</span>
-              <span>{t("agents.form.heartbeat.heartbeatMdToggle", "View HEARTBEAT.md")}</span>
-            </button>
-
-            {hbMdOpen && (
-              <div className="im-behavior-preview-panel im-behavior-preview-panel--open" style={{ marginTop: 8 }}>
-                {hbMdLoading && (
-                  <p className="text-[11px] text-slate-500">{t("agents.form.heartbeat.heartbeatMdLoading", "Loading...")}</p>
-                )}
-                {!hbMdLoading && <SettingsReadNotice read={{source: hbMdContent === null ? "unavailable" : hbMdStale ? "last_known" : "current", captured_at: hbMdCapturedAt, data: hbMdContent, error: hbMdError}} />}
-                {!hbMdLoading && hbMdContent !== null && hbMdContent === "" && (
-                  <p className="text-[11px] text-slate-400 italic">
-                    {t("agents.form.heartbeat.heartbeatMdEmpty", "HEARTBEAT.md not found")}
-                  </p>
-                )}
-                {!hbMdLoading && hbMdContent !== null && hbMdContent !== "" && (
-                  <pre
-                    style={{
-                      fontSize: "0.72rem",
-                      lineHeight: 1.5,
-                      color: "var(--im-muted, oklch(0.50 0.01 240))",
-                      whiteSpace: "pre-wrap",
-                      wordBreak: "break-word",
-                      background: "oklch(0.96 0.004 240)",
-                      border: "1px solid var(--im-border)",
-                      borderRadius: 8,
-                      padding: "10px 12px",
-                      maxHeight: 360,
-                      overflowY: "auto",
-                      margin: 0
-                    }}
-                  >
-                    {hbMdContent}
-                  </pre>
-                )}
-              </div>
+          <PreviewDisclosure
+            title={t("agents.form.heartbeat.heartbeatMdToggle", "View HEARTBEAT.md")}
+            open={hbMdOpen}
+            setOpen={setHbMdOpen}
+            onOpen={fetchHeartbeatMd}
+            loadingText={hbMdLoading ? t("agents.form.heartbeat.heartbeatMdLoading", "Loading...") : undefined}
+          >
+            {!hbMdLoading && <SettingsReadNotice read={{
+              source: hbMdContent === null ? "unavailable" : hbMdStale ? "last_known" : "current",
+              captured_at: hbMdCapturedAt, data: hbMdContent, error: hbMdError,
+            }} />}
+            {!hbMdLoading && hbMdContent === "" && (
+              <p className="text-[11px] text-slate-400 italic">{t("agents.form.heartbeat.heartbeatMdEmpty", "HEARTBEAT.md not found")}</p>
             )}
-          </div>
-
+            {!hbMdLoading && hbMdContent !== null && hbMdContent !== "" && <PreviewText>{hbMdContent}</PreviewText>}
+          </PreviewDisclosure>
         </>
       )}
     </section>
@@ -1357,8 +1103,10 @@ export function AgentDetailPage({ personal = false, inactive = false }: { person
 function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: string; personal: boolean; inactive: boolean }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
   const isMobile = useIsMobile();
+  const [refreshWorkersError, setRefreshWorkersError] = useState<string | null>(null);
   const [draft, setDraft] = useState<AgentConfigFormState | null>(null);
   const [pendingAgent, setPendingAgent] = useState<string | null>(null);
   const baseConfig = useRef<AgentConfigFormState | null>(null);
@@ -1441,7 +1189,6 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
     () => (draft ? effectiveSelectedTools({ ...draft, tool_allowlist: sanitizedAllowlist }, catalog) : []),
     [draft, sanitizedAllowlist, catalog],
   );
-  const draftAllowsPluginManager = effectiveTools.includes("plugin_manager");
   const missingSkills = absent(draft?.skills ?? [], capabilities?.skills ?? []);
   const missingAllowedSkills = (draft?.skills_selection_mode ?? ((draft?.skills.length ?? 0) > 0 ? "explicit_allowlist" : "default_discovery")) === "explicit_allowlist" ? missingSkills : [];
   const catalogCurrent = detailQuery.data?.liveCapabilities === true && !readOnly;
@@ -1466,7 +1213,43 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   }
 
   const [confirmingScopeWiden, setConfirmingScopeWiden] = useState(false);
-  const configSaveBlocked = readOnly || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching || versionConflict || catalogInvalid || hasStaleReasoning;
+  const workerPolicyError = useMemo(
+    () =>
+      validateWorkerPolicyDraft(
+        draft?.worker_policy,
+        capabilities?.worker_runtimes ?? [],
+        draft?.work_mode,
+        zh,
+        detailQuery.data?.display.data?.revoked_runtimes,
+        draft?.default_model ?? platformDefaultModel,
+      ),
+    [draft?.worker_policy, capabilities?.worker_runtimes, draft?.work_mode, zh, detailQuery.data?.display.data?.revoked_runtimes, draft?.default_model, platformDefaultModel],
+  );
+  const activeNodeIdForRefresh = draft?.node_id ?? capabilities?.node_id ?? "";
+  const refreshWorkersMutation = useMutation({
+    mutationFn: () => refreshNodeWorkers(activeNodeIdForRefresh),
+    onSuccess: (res) => {
+      setRefreshWorkersError(null);
+      queryClient.setQueryData<AgentDetailState>(
+        ["settings", "agents", agentId, "detail-state"],
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                capabilities: {
+                  ...prev.capabilities,
+                  worker_runtimes: res.worker_runtimes,
+                },
+              }
+            : prev,
+      );
+      void detailQuery.refetch();
+    },
+    onError: (err) => {
+      setRefreshWorkersError(err instanceof Error ? err.message : "Failed to refresh worker models");
+    },
+  });
+  const configSaveBlocked = readOnly || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching || versionConflict || catalogInvalid || hasStaleReasoning || Boolean(workerPolicyError);
   const mutation = useMutation({
     mutationFn: (next: AgentConfigFormState & { confirm_scope_widen?: boolean }) => {
       if (settings.readOnly || confirmationPending || deleting || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching || versionConflict) throw new Error(t("agents.settings.refreshing"));
@@ -1715,6 +1498,19 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
     else markSaved();
   }
 
+  const features = (capabilities.features ?? []).filter(feature =>
+    personal || (feature.modes
+      ? feature.modes.includes(draft.work_mode === "single_thread" ? "single_thread" : "global")
+      : draft.work_mode === "global" || feature.key !== "proactive_planning"),
+  );
+  const capabilitiesKnown = detailQuery.data?.liveCapabilities === true;
+  const effectiveFeatures = resolveEffectiveFeatures(draft, features, catalog, capabilitiesKnown);
+  const editDraft = (patch: Partial<AgentConfig>) => {
+    setSaved(false);
+    setErrorMessage(null);
+    setDraft({ ...draft, ...patch });
+  };
+
   const detailPanel = (
     <form
       data-testid="agent-detail"
@@ -1858,11 +1654,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
                 aria-invalid={Boolean(shouldShowError("display_name"))}
 
                 onBlur={() => markTouched("display_name")}
-                onChange={(event) => {
-                  setSaved(false);
-                  setErrorMessage(null);
-                  setDraft({ ...draft, display_name: event.target.value });
-                }}
+                onChange={event => editDraft({ display_name: event.target.value })}
               />
               {shouldShowError("display_name") ? (
                 <p className="im-agent-field-error">{validationErrors.display_name}</p>
@@ -1877,126 +1669,82 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
               className="im-input"
               value={draft.description ?? ""}
 
-              onChange={(event) => {
-                setSaved(false);
-                setErrorMessage(null);
-                setDraft({ ...draft, description: event.target.value });
-              }}
+              onChange={event => editDraft({ description: event.target.value })}
             />
           </div>
         </section>
 
         <section className="im-agent-card">
           <div><h3 className="im-agent-card-title">{t("agents.redesign.model")}</h3></div>
-          <div className="im-settings-model-fields">
-          <ModelFallbackField
-            label={t("agents.form.access.model")}
-            labelHtmlFor="default-model"
+          <AgentModelField
+            draft={draft}
             models={availableModels}
-            primary={effectiveReasoningModel(draft.default_model, platformDefaultModel)}
-            value={draft.model_fallbacks ?? []}
+            platformDefaultModel={platformDefaultModel}
+            reasoningModels={modelOptions}
             disabled={readOnly}
-            onChange={(modelFallbacks) => {
-              setSaved(false);
-              setErrorMessage(null);
-              setDraft({ ...draft, model_fallbacks: modelFallbacks });
+            reasoning={{
+              idPrefix: "detail-agent", applyPending, capabilitiesKnown: detailQuery.data?.liveCapabilities === true && !readOnly,
+              lastKnownValue: detailQuery.data?.display.data?.derived_current ? detailQuery.data.display.data.reasoning?.value : null,
             }}
+            catalogNotice={catalogCurrent && missingModels.length > 0 && <p className="im-agent-field-error">{t("agents.settings.catalogUnavailable", {names: missingModels.join(", ")})}</p>}
+            onChange={editDraft}
           >
-            <select
-              id="default-model"
-              className="im-input"
-              value={draft.default_model ?? ""}
-
+            <WorkerPolicyField
+              workMode={draft.work_mode ?? "global"}
+              value={draft.worker_policy ?? null}
+              nodeCatalog={capabilities.worker_runtimes ?? []}
+              dshModelOptions={availableModels}
+              platformDefaultModel={platformDefaultModel}
+              agentDefaultModel={draft.default_model ?? null}
+              serverRevokedRuntimes={detailQuery.data?.display.data?.revoked_runtimes}
               disabled={readOnly}
-              onChange={(event) => {
+              offlineNotice={settings.nodeState === "offline"}
+              onChange={(workerPolicy) => {
                 setSaved(false);
                 setErrorMessage(null);
-                const defaultModel = event.target.value || null;
-                const effectiveModel = effectiveReasoningModel(defaultModel, platformDefaultModel);
-                setDraft({
-                  ...draft,
-                  default_model: defaultModel,
-                  model_fallbacks: fallbacksAfterPrimaryChange(draft.model_fallbacks ?? [], effectiveModel),
-                  reasoning_effort: reasoningEffortAfterModelChange(
-                    modelOptions,
-                    effectiveModel,
-                    draft.reasoning_effort,
-                  ),
-                });
+                setDraft({ ...draft, worker_policy: workerPolicy });
               }}
-            >
-              <option value="">
-                {platformDefaultModel
-                  ? t("agents.form.access.modelPlatformDefault", { model: platformDefaultModel })
-                  : t("agents.form.access.modelPlatformDefaultPlain")}
-              </option>
-              {availableModels.map((model) => {
-                const providerName = model.provider_display_name || model.provider;
-                const providerSuffix = providerName ? ` · ${providerName}` : "";
-                const baseLabel = `${model.display_name || model.name}${providerSuffix}`;
-                return (
-                  <option key={model.name} value={model.name}>
-                    {model.name === platformDefaultModel
-                      ? `${baseLabel} ${t("agents.form.access.modelDefaultSuffix")}`
-                      : baseLabel}
-                  </option>
-                );
-              })}
-            </select>
-          </ModelFallbackField>
-          {catalogCurrent && missingModels.length > 0 && <p className="im-agent-field-error">{t("agents.settings.catalogUnavailable", {names: missingModels.join(", ")})}</p>}
-          <ModelReasoningField
-            idPrefix="detail-agent"
-            disabled={readOnly}
-            capabilitiesKnown={detailQuery.data?.liveCapabilities === true && !readOnly}
-            lastKnownValue={detailQuery.data?.display.data?.derived_current ? detailQuery.data.display.data.reasoning?.value : null}
-            modelOptions={modelOptions}
-            selectedModel={effectiveReasoningModel(draft.default_model, platformDefaultModel)}
-            value={draft.reasoning_effort}
-            applyPending={applyPending}
-            onChange={(reasoningEffort) => {
-              setSaved(false);
-              setErrorMessage(null);
-              setDraft({ ...draft, reasoning_effort: reasoningEffort });
-            }}
-          />
-          </div>
+              onRefreshWorkers={activeNodeIdForRefresh ? () => refreshWorkersMutation.mutateAsync() : undefined}
+              refreshing={refreshWorkersMutation.isPending}
+              refreshError={refreshWorkersError}
+            />
+          </AgentModelField>
         </section>
 
         {personal && <PersonalAgentSettings agentId={agentId} readOnly={settings.connectionReadOnly} />}
 
-        {/* feat-379-M3: Behavior card replaced with BehaviorCard component */}
         {capabilityEditor.toast}
-        <BehaviorCard
-          agentId={agentId}
-          personal={personal}
-          savedScope={detailQuery.data?.config.collaboration_scope ?? "team"}
-          draft={draft}
-          catalog={catalog}
-          roleEditor={canManageRole && <AgentRoleEditor editor={roleEditor} />}
-          inheritedRules={capabilities.inherited_approval_rules}
-          capabilityFeatures={(capabilities.features ?? []).filter(feat =>
-            personal || (feat.modes ? feat.modes.includes(draft.work_mode === "single_thread" ? "single_thread" : "global") : (draft.work_mode === "global" || feat.key !== "proactive_planning")),
-          )}
-          capabilitiesKnown={detailQuery.data?.liveCapabilities === true}
-          readOnly={readOnly}
-          unknownFeatures={detailQuery.data?.display.data?.features.filter(feature => feature.enabled === null).map(feature => feature.key)}
-          onApprovalModeChange={(value) => {
-            setSaved(false);
-            setErrorMessage(null);
-            setDraft({ ...draft, approval_mode: value });
-          }}
-          onFeatureToggle={(key, value) => {
-            setErrorMessage(null);
-            setSaved(false);
-            void capabilityEditor.apply([{ kind: "feature", name: key, enabled: value }]);
-          }}
-          onScopeChange={(value) => {
-            setSaved(false);
-            setErrorMessage(null);
-            setDraft({ ...draft, collaboration_scope: value });
-          }}
-        />
+        <section className="im-agent-card">
+          <div><h3 className="im-agent-card-title">{t("agents.form.behavior.title")}</h3></div>
+          <ApprovalModeField
+            inheritedRules={capabilities.inherited_approval_rules}
+            disabled={readOnly}
+            value={draft.approval_mode}
+            onChange={approval_mode => editDraft({ approval_mode })}
+          />
+          {canManageRole && <AgentRoleEditor editor={roleEditor} />}
+          <AgentFeatureField
+            features={features}
+            enabled={effectiveFeatures}
+            personal={personal}
+            readOnly={readOnly}
+            capabilitiesKnown={capabilitiesKnown}
+            unknownFeatures={detailQuery.data?.display.data?.features.filter(feature => feature.enabled === null).map(feature => feature.key)}
+            onToggle={(key, value) => {
+              setErrorMessage(null);
+              setSaved(false);
+              void capabilityEditor.apply([{ kind: "feature", name: key, enabled: value }]);
+            }}
+          />
+          <CollaborationScopeField
+            value={draft.collaboration_scope}
+            savedScope={detailQuery.data?.config.collaboration_scope ?? "team"}
+            personal={personal}
+            readOnly={readOnly}
+            onChange={collaboration_scope => editDraft({ collaboration_scope })}
+          />
+          <AgentPromptPreview agentId={agentId} draft={draft} catalog={catalog} effectiveFeatures={effectiveFeatures} readOnly={readOnly} />
+        </section>
 
         {/* feat-394 M9 R6: HeartbeatCard — show cadence/activeHours config panel.
             When heartbeat is in capabilityFeatures (M9+), enable is controlled by
@@ -2112,26 +1860,13 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
                   <span aria-hidden="true">→</span>
                 </button>
               }
-              selected={[...new Set([...effectiveTools, ...fixedTools])].filter(name => name !== 'memory')}
-              fixed={fixedTools}
-              options={[
-                ...capabilities.tools.map((tool) =>
-                  tool.source_group === "workspace"
-                    ? { ...tool, enabled: fixedTools.includes(tool.name) || (draftAllowsPluginManager && tool.enabled !== false) }
-                    : tool,
-                ),
-                ...[...missingTools, ...fixedTools.filter(name => !capabilities.tools.some(tool => tool.name === name))].map(name => ({name})),
-              ]}
+              {...agentToolChoices(capabilities.tools, effectiveTools, fixedTools, missingTools)}
               isLoading={detailQuery.isLoading}
               errorMessage={detailQuery.isError ? queryErrorDetail : null}
               onRetry={() => void detailQuery.refetch()}
               onToggleOption={(option, nextEnabled) => {
                 setSaved(false);
                 capabilityEditor.toggleTool(option.name, nextEnabled);
-              }}
-              onChange={(toolAllowlist) => {
-                setSaved(false);
-                capabilityEditor.tools([...toolAllowlist, ...draft.tool_allowlist.filter(name => name === 'memory')]);
               }}
             />
             {effectiveTools.includes("computer_use") && displayedNodeId && (

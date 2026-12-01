@@ -1,3 +1,5 @@
+import { createExternalChannels, wechatConnection, wechatDirectText } from './external-channel-fixture.js';
+import { createSingleThread } from './agent-test-ports.js';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,9 +8,8 @@ import { expect, it } from 'vitest';
 import { ChannelKey, type ProtocolFrame } from '@nano/channels';
 import type { AgentConfiguration, RelayInput, RuntimePort } from '@nano/product-contracts';
 import { chatDelivery } from '../src/attention.js';
-import { ExternalChannels } from '../src/external.js';
 import { ManagedChannels, type ChannelManifest, type ManagedChannel } from '../src/managed-channels.js';
-import { SingleThread } from '../src/single-thread.js';
+import type { SingleThread } from '../src/single-thread.js';
 import { NodeStore } from '../src/store.js';
 
 it('coexists Feishu and WeChat on the same Agent, awaits async runtime stop before restart, and purges disabled channels on removal', async () => {
@@ -176,9 +177,8 @@ it('routes WeChat shadow sessions, SingleThread source attribution, plain-text r
   };
 
   let singleThread!: SingleThread;
-  const external = new ExternalChannels(':memory:', {
+  const external = createExternalChannels(':memory:', {
     nodeId: 'node-1',
-    ownerId: 'owner-1',
     store,
     runtimeFooter: provider => provider === 'wechat',
     ownerOnly: () => true,
@@ -197,7 +197,6 @@ it('routes WeChat shadow sessions, SingleThread source attribution, plain-text r
     receive: async input => {
       if (input.agent_id === 'writer') await singleThread.receive(input);
     },
-    permission: async () => {},
     onError: err => { throw err; },
   });
 
@@ -211,48 +210,32 @@ it('routes WeChat shadow sessions, SingleThread source attribution, plain-text r
     },
   };
 
-  singleThread = new SingleThread({
+  singleThread = createSingleThread({
     nodeId: 'node-1',
     ownerId: 'owner-1',
     agents: [agentConfig],
     store,
     runtime,
     relay: external,
-    image: async () => '',
-    onError: err => { throw err; },
   });
 
-  external.add('writer', {
-    supportsReactions: false,
-    supportsCards: false,
+  external.add('writer', wechatConnection({
     config: { appId: 'wxbot_1', botOpenId: 'wxbot_1', ownerOpenId: 'wxid_owner' },
     async send(_chatId, text) { wechatSent.push(text); return 'wx_out_1'; },
     async setTyping(_chatId, active) { typingStates.push(active); },
     async reaction() { reactionCalls++; return 'unexpected'; },
-    async image() { return { data: Buffer.alloc(0), mediaType: 'image/png' }; },
-    async updateCard() {},
-  }, 'wechat');
+  }), 'wechat');
 
-  external.add('global-1', {
-    supportsReactions: false,
-    supportsCards: false,
+  external.add('global-1', wechatConnection({
     config: { appId: 'wxbot_g', botOpenId: 'wxbot_g', ownerOpenId: 'wxid_owner' },
     async send() { return 'wx_out_g'; },
     async reaction() { reactionCalls++; return 'unexpected'; },
-    async image() { return { data: Buffer.alloc(0), mediaType: 'image/png' }; },
-    async updateCard() {},
-  }, 'wechat');
+  }), 'wechat');
 
   try {
-    await external.receive('writer', {
-      messageId: 'wx_in_1',
-      chatId: 'wxid_owner',
-      senderId: 'wxid_owner',
-      isGroup: false,
-      mentioned: true,
-      time: String(Date.parse('2026-11-26T10:00:00Z')),
-      parts: [{ type: 'text', text: '帮我总结今天重点' }],
-    }, 'wechat');
+    await external.receive('writer', wechatDirectText('wxid_owner', {
+      messageId: 'wx_in_1', time: String(Date.parse('2026-11-26T10:00:00Z')), text: '帮我总结今天重点',
+    }), 'wechat');
 
     expect(reactionCalls).toBe(0);
     expect(typingStates).toContain(true);
@@ -297,9 +280,8 @@ it('routes WeChat shadow sessions, SingleThread source attribution, plain-text r
     let globalInput: RelayInput | undefined;
     let online = false;
     const imReceiptFrames: Record<string, unknown>[] = [];
-    const globalExternal = new ExternalChannels(':memory:', {
+    const globalExternal = createExternalChannels(':memory:', {
       nodeId: 'node-1',
-      ownerId: 'owner-1',
       store,
       globalAgent: () => true,
       relay: {
@@ -315,27 +297,15 @@ it('routes WeChat shadow sessions, SingleThread source attribution, plain-text r
         return { id: path.endsWith('find-or-create') ? 'shadow_wx_global' : 'im_wx_g_1' };
       },
       receive: async input => { globalInput = input; },
-      permission: async () => {},
-      onError: () => {},
     });
-    globalExternal.add('global-1', {
-      supportsReactions: false,
-      supportsCards: false,
+    globalExternal.add('global-1', wechatConnection({
       config: { appId: 'wxbot_g', botOpenId: 'wxbot_g', ownerOpenId: 'wxid_owner' },
       async send() { return 'ok'; },
       async reaction() { reactionCalls++; return 'unexpected'; },
-      async image() { return { data: Buffer.alloc(0), mediaType: 'image/png' }; },
-      async updateCard() {},
-    }, 'wechat');
-    await globalExternal.receive('global-1', {
-      messageId: 'wx_g_1',
-      chatId: 'wxid_owner',
-      senderId: 'wxid_owner',
-      isGroup: false,
-      mentioned: true,
-      time: '1700000000000',
-      parts: [{ type: 'text', text: 'hi global' }],
-    }, 'wechat');
+    }), 'wechat');
+    await globalExternal.receive('global-1', wechatDirectText('wxid_owner', {
+      messageId: 'wx_g_1', time: '1700000000000', text: 'hi global',
+    }), 'wechat');
     expect(globalInput?.metadata.agent_receipt).toBe(true);
     expect(reactionCalls).toBe(0);
     expect(chatDelivery(globalInput!, agentConfig, 'owner-1')).not.toBe('skip');

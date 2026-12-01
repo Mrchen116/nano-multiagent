@@ -1,26 +1,16 @@
-import { generateKeyPairSync } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { openChannelNode, provisionWechatNode, bindWechatAssistant, wechatConnection, mentionedDirectText } from './channel-node-fixture.js';
+import { temporaryDirectory } from './server-fixture.js';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { ExternalChannels } from '../../../packages/personal-assistant/src/external.js';
-import { NodeStore } from '../../../packages/personal-assistant/src/store.js';
-import { requestIm } from '../../node/src/im-http.js';
 import { ownerDirect } from '../src/collaboration.js';
 import { ChannelService } from '../src/channels.js';
 import { openDatabase } from '../src/db.js';
 import type { Connection } from '../src/gateway.js';
-import { createServer } from '../src/server.js';
-
-function testPublicKeyBase64(): string {
-  const { publicKey } = generateKeyPairSync('x25519');
-  const jwk = publicKey.export({ format: 'jwk' });
-  return Buffer.from(jwk.x!, 'base64url').toString('base64');
-}
 
 it('enforces interactive WeChat setup, seals bot_token without browser echo, and upgrades existing owner_direct_agent_messages view for PA', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'nano-im-wechat-'));
+  const dir = temporaryDirectory('nano-im-wechat-');
   const dbPath = join(dir, 'im.sqlite3');
 
   // Simulate an existing pre-feat-794 database with a legacy Feishu-only owner_direct_agent_messages view!
@@ -37,71 +27,50 @@ it('enforces interactive WeChat setup, seals bot_token without browser echo, and
   `);
   preDb.close();
 
-  const app = await createServer({
-    dbPath,
-    uploadDir: join(dir, 'uploads'),
-    publicUrl: 'http://127.0.0.1',
-    jwtSecret: 'isolated-wechat-im-test-secret',
-  });
-  const store = new NodeStore(join(dir, 'node.sqlite3'), 'owner');
+  const { app, store, connect, listen, close } = await openChannelNode(dir, 'isolated-wechat-im-test-secret');
   let external: ExternalChannels | undefined;
 
   try {
     const { db } = app.im;
     const now = new Date().toISOString();
-    db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at,membership_status,personal_space_enabled) VALUES('owner','owner','Owner','owner',?,'active',1)").run(now);
-    db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES('node','owner','Node','online')").run();
-    db.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('node','owner',1)").run();
-    db.prepare("INSERT INTO node_credential_keys(node_id,owner_id,key_id,algorithm,public_key,updated_at) VALUES('node','owner','key-1','X25519-HKDF-SHA256-AES-256-GCM',?,?)").run(testPublicKeyBase64(), now);
+    provisionWechatNode(db, now);
     db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,collaboration_scope,space_id,created_at,updated_at) VALUES('pa_main','owner','node','Personal Assistant','/pa','global','owner_only','personal:owner',?,?)").run(now, now);
-    db.prepare("INSERT INTO conversations(id,title,type,owner_id,space_id,config_agent_id,created_at) VALUES('owner-chat','PA','direct','owner','personal:owner','pa_main',?)").run(now);
-    db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('owner-chat','owner')").run();
-    db.prepare("INSERT INTO personal_agent_bindings VALUES('binding','owner','owner','pa_main','node',1,'owner-chat','PA','create','active',NULL,?)").run(now);
-    db.prepare("INSERT INTO pa_policies(binding_id) VALUES('binding')").run();
+    bindWechatAssistant(db, now);
 
     const sentFrames: { type: string; payload: Record<string, unknown> }[] = [];
-    const fakeConn = {
-      node_id: 'node',
-      owner_id: 'owner',
-      node_epoch: 1,
-      token: 'gateway-token',
-      socket: {
-        readyState: 1,
-        send(raw: string) {
-          const frame = JSON.parse(raw) as { type: string; payload: Record<string, unknown> };
-          sentFrames.push(frame);
-          if (frame.type === 'node.wechat.setup.request') {
-            const reqId = frame.payload.request_id;
-            const action = frame.payload.action;
-            const rpc = (app.im.gateway as unknown as { rpc: { accept(c: Connection, t: string, p: unknown): boolean } }).rpc;
-            queueMicrotask(() => {
-              if (action === 'start') {
-                rpc.accept(fakeConn, 'node.wechat.setup.result', {
-                  request_id: reqId,
-                  setup_id: 'setup_1',
-                  state: 'waiting_scan',
-                  qr_svg: '<svg>qr</svg>',
-                });
-              } else if (action === 'verify_code') {
-                rpc.accept(fakeConn, 'node.wechat.setup.result', {
-                  request_id: reqId,
-                  setup_id: 'setup_1',
-                  state: 'confirmed',
-                  binding: {
-                    bot_token: 'super_secret_wechat_bot_token',
-                    bot_id: 'wxbot_pa_1',
-                    owner_user_id: 'wxid_owner_real',
-                    base_url: 'https://ilinkai.weixin.qq.com',
-                  },
-                });
-              }
-            });
-          }
-        },
-        close() {},
+    const fakeConn = connect({
+      send(raw: string) {
+        const frame = JSON.parse(raw) as { type: string; payload: Record<string, unknown> };
+        sentFrames.push(frame);
+        if (frame.type === 'node.wechat.setup.request') {
+          const reqId = frame.payload.request_id;
+          const action = frame.payload.action;
+          const rpc = (app.im.gateway as unknown as { rpc: { accept(c: Connection, t: string, p: unknown): boolean } }).rpc;
+          queueMicrotask(() => {
+            if (action === 'start') {
+              rpc.accept(fakeConn, 'node.wechat.setup.result', {
+                request_id: reqId,
+                setup_id: 'setup_1',
+                state: 'waiting_scan',
+                qr_svg: '<svg>qr</svg>',
+              });
+            } else if (action === 'verify_code') {
+              rpc.accept(fakeConn, 'node.wechat.setup.result', {
+                request_id: reqId,
+                setup_id: 'setup_1',
+                state: 'confirmed',
+                binding: {
+                  bot_token: 'super_secret_wechat_bot_token',
+                  bot_id: 'wxbot_pa_1',
+                  owner_user_id: 'wxid_owner_real',
+                  base_url: 'https://ilinkai.weixin.qq.com',
+                },
+              });
+            }
+          });
+        }
       },
-    } as unknown as Connection;
-    app.im.gateway.nodes.set('node', fakeConn);
+    });
 
     app.im.identity.authenticateRequest = () => app.im.identity.user('owner')!;
     const authHeaders = { 'Content-Type': 'application/json' };
@@ -210,37 +179,23 @@ it('enforces interactive WeChat setup, seals bot_token without browser echo, and
     expect(enablePatch.statusCode).toBe(200);
 
     // 5. Mirror owner WeChat DM into Personal Agent (with collaboration_scope = 'owner_only'!)
-    const baseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+    const nodeHttp = await listen();
     external = new ExternalChannels(join(dir, 'external.sqlite3'), {
       nodeId: 'node',
       ownerId: 'owner',
       store,
       personalAgent: () => true,
       relay: { ready: true, request: async () => ({ type: 'ack', payload: {} }) },
-      im: (path, init) => requestIm(baseUrl, 'gateway-token', path, init),
+      im: nodeHttp,
       receive: async () => {},
       permission: async () => {},
       onError: err => { throw err; },
     });
-    external.add('pa_main', {
-      supportsReactions: false,
-      supportsCards: false,
-      config: { appId: 'wxbot_pa_1', botOpenId: 'wxbot_pa_1', ownerOpenId: 'wxid_owner_real' },
-      send: async () => 'wx_msg_out',
-      reaction: async () => undefined,
-      image: async () => ({ data: Buffer.alloc(0), mediaType: 'image/png' }),
-      updateCard: async () => {},
-    }, 'wechat');
+    external.add('pa_main', wechatConnection('wxbot_pa_1', 'wxid_owner_real', 'wx_msg_out'), 'wechat');
 
-    await external.receive('pa_main', {
-      messageId: 'wx_pa_msg_1',
-      chatId: 'wxid_owner_real',
-      senderId: 'wxid_owner_real',
-      isGroup: false,
-      mentioned: true,
-      time: '1700000005000',
-      parts: [{ type: 'text', text: '提醒我下午三点开会' }],
-    }, 'wechat');
+    await external.receive('pa_main', mentionedDirectText('wxid_owner_real', {
+      messageId: 'wx_pa_msg_1', time: '1700000005000', text: '提醒我下午三点开会',
+    }), 'wechat');
 
     const msgRow = db.prepare("SELECT id, conversation_id FROM messages WHERE caller_idempotency_key=?").get(
       'shadow:external:pa_main:wechat:wxbot_pa_1:wx_pa_msg_1',
@@ -346,8 +301,6 @@ it('enforces interactive WeChat setup, seals bot_token without browser echo, and
     expect(app.im.gateway.tasks.execute({ kind: 'user', id: 'owner' }, 'get', { graph_id: graph.graph_id, view: 'all' }).nodes[0]?.status).toBe('paused');
   } finally {
     await external?.stop();
-    store.close();
-    await app.close();
-    await rm(dir, { recursive: true, force: true });
+    await close();
   }
 });

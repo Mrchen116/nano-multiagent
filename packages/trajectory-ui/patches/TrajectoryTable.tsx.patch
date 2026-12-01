@@ -1,0 +1,120 @@
+Index: TrajectoryTable.tsx
+===================================================================
+--- TrajectoryTable.tsx
++++ TrajectoryTable.tsx
+@@ -2,9 +2,10 @@
+ 
+ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+ import type { CSSProperties, ReactNode } from 'react'
+ import { assertNever, type JsonValue } from '@deepseek-ai/dsh-util-values'
+-import type { WatchToolResult } from './watch-tool-result.ts'
++import type { TrajectoryLaunchCell } from '../navigation-model.ts'
++import type { WatchToolResult } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/watch-tool-result.ts'
+ import { useVirtualizer } from '@tanstack/react-virtual'
+ import {
+   CodeBlock,
+   FileTypeIcon,
+@@ -31,20 +32,20 @@
+   AssistantRequestConfig, ConversationPromptSnapshot, MessageImageLoader,
+ } from '@deepseek-ai/dsh-client-ui-conversation/client'
+ import type {
+   AssistantMetricDetail, TrajectoryCellKind, TrajectoryCellProps, TrajectorySourceBlock,
+-} from './trajectory-record.ts'
+-import { formatElapsedSeconds, trajectoryRecordId } from './trajectory-record.ts'
++} from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-record.ts'
++import { formatElapsedSeconds, trajectoryRecordId } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-record.ts'
+ import {
+   groupTrajectoryVirtualRows, trajectoryVirtualRecordKey,
+-} from './trajectory-virtual-rows.ts'
+-import type { TrajectoryVirtualRow } from './trajectory-virtual-rows.ts'
+-import type { TrajectoryTurnModel } from './layout.ts'
+-import { trajectoryPreviewText } from './trajectory-preview.ts'
+-import type { TrajectoryKey, TrajectoryTranslate } from './locales.ts'
+-import { COMPACTION_INTERRUPTED_ERROR } from './copy-codes.ts'
+-import { codeProgram, PTC_TOOL_NAME, type CodeProgram } from './code-program.ts'
+-import css from './TrajectoryTable.module.css'
++} from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-virtual-rows.ts'
++import type { TrajectoryVirtualRow } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-virtual-rows.ts'
++import type { TrajectoryTurnModel } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/layout.ts'
++import { trajectoryPreviewText } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-preview.ts'
++import type { TrajectoryKey, TrajectoryTranslate } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/locales.ts'
++import { COMPACTION_INTERRUPTED_ERROR } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/copy-codes.ts'
++import { codeProgram, PTC_TOOL_NAME, type CodeProgram } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/code-program.ts'
++import css from '@deepseek-ai/dsh-client-ui-trajectory/src/client/TrajectoryTable.module.css'
+ 
+ const BOTTOM_FOLLOW_THRESHOLD_PX = 2
+ const OLDER_LOAD_THRESHOLD_PX = 48
+ const HISTORY_LOAD_ROW_HEIGHT_PX = 30
+@@ -397,8 +398,10 @@
+ /** Props for the trajectory ledger. */
+ export interface TrajectoryTableProps {
+   /** Observe the selected result while the Result tab is open. */
+   watchToolResult?: WatchToolResult | undefined
++  /** Nano launch actions remain inside the original record row. */
++  renderRecordActions?: (cell: TrajectoryLaunchCell) => ReactNode
+   /** Wrapping control shared by all JSON inspectors. */
+   stringWrapping?: JsonTreeProps['stringWrapping']
+   /** Trajectory locale seat. */
+   t: TrajectoryTranslate
+@@ -2097,8 +2100,9 @@
+   t,
+   stringWrapping,
+   renderSlot,
+   loadImage,
++  renderRecordActions,
+   requestNumbers: sessionRequestNumbers,
+   turns,
+   streamingCells = [],
+   timelineFocusIndexes = null,
+@@ -2783,9 +2787,9 @@
+                         : isRequestOnly
+                           ? t('request.rowAriaCompaction', { request: request ?? '' })
+                           : t('request.rowAria', {
+                             request: request === undefined ? '' : t('request.rowPrefix', { request }),
+-                            kind: t(KIND_LABEL_KEY[record.cell.kind]),
++                            kind: record.cell.recordId?.startsWith('run:') ? '发起' : t(KIND_LABEL_KEY[record.cell.kind]),
+                             content: listDisplayText || t('request.noContent'),
+                           })}
+                       aria-selected={!isCollapsedSummary && !isRequestOnly && selectedIndex === record.cell.index}
+                       data-kind={record.cell.kind}
+@@ -2922,17 +2926,17 @@
+                                 }`}
+                                 data-role-kind={record.cell.kind}
+                               >
+                                 <Tooltip
+-                                  label={t(KIND_LABEL_KEY[record.cell.kind])}
++                                  label={record.cell.recordId?.startsWith('run:') ? '发起' : t(KIND_LABEL_KEY[record.cell.kind])}
+                                   side="right"
+                                 >
+                                   <span className={css.kindTagIcon} aria-hidden="true">
+                                     {KIND_ICON[record.cell.kind]}
+                                   </span>
+                                 </Tooltip>
+                                 <span className={css.kindTagLabel}>
+-                                  {t(KIND_LABEL_KEY[record.cell.kind])}
++                                  {record.cell.recordId?.startsWith('run:') ? '发起' : t(KIND_LABEL_KEY[record.cell.kind])}
+                                 </span>
+                               </span>
+                             </span>
+                           )}
+@@ -2975,8 +2979,9 @@
+                                   </span>
+                                 )}
+                               </span>
+                             )}
++                        {renderRecordActions?.(record.cell)}
+                       </td>
+                     </tr>
+                   )
+                 }}
+@@ -3117,9 +3122,9 @@
+                                   ? css.subtoolAmber
+                                   : css[selected.cell.kind]
+                       }`}
+                       >
+-                        {t(KIND_LABEL_KEY[selected.cell.kind])}
++                        {selected.cell.recordId?.startsWith('run:') ? '发起' : t(KIND_LABEL_KEY[selected.cell.kind])}
+                       </span>
+                       <span className={css.detailsLocation}>
+                         {selected.cell.kind === 'compacted'
+                           ? sectionLabel(selected.turn, t)

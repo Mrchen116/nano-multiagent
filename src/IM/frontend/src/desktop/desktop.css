@@ -612,6 +612,28 @@
 .local-worker-option[aria-checked="true"] {
   border-color: var(--im-accent, #6b43d8);
   background: #faf8ff;
+  box-shadow: 0 0 0 1px rgba(107, 67, 216, 0.14);
+}
+
+.local-worker-check {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1.5px solid #c5cdc7;
+  background: #fff;
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.local-worker-check.checked {
+  border-color: var(--im-accent, #6b43d8);
+  background: var(--im-accent, #6b43d8);
 }
 
 .local-worker-option small {

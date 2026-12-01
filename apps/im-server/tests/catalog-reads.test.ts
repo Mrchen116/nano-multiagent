@@ -1,4 +1,6 @@
+import Fastify from 'fastify';
 import {afterEach, expect, it, vi} from 'vitest';
+import {registerControlRoutes} from '../src/control-routes.js';
 import {inspectionTimeouts} from '@nano/product-contracts';
 import {CatalogReads, catalogReads} from '../src/catalog-reads.js';
 import {readNodeCapabilitiesRaw} from '../src/agent-creation.js';
@@ -13,11 +15,17 @@ it('shares refreshes, preserves capture time on hits and refreshes expired data'
   const reads=new CatalogReads(), pending=deferred<any>();
   const load=vi.fn(()=>pending.promise);
   const first=reads.read(scope,load), second=reads.read(scope,load);
+  expect(reads.peek(scope)).toBeUndefined();
   pending.resolve({models:[],skills:[],tools:[]});
   const [a,b]=await Promise.all([first,second]); expect(a).toBe(b); expect(load).toHaveBeenCalledTimes(1);
+  expect(reads.peek(scope)).toBe(a);
+  expect(reads.peek({...scope, connection:{}})).toBeUndefined();
+  expect(reads.peek({...scope, node_epoch:2})).toBeUndefined();
+  expect(reads.peek({...scope, owner_id:'another-owner'})).toBeUndefined();
   await vi.advanceTimersByTimeAsync(299999);
   expect((await reads.read(scope,load)).captured_at).toBe(a.captured_at);
   await vi.advanceTimersByTimeAsync(1);
+  expect(reads.peek(scope)).toBeUndefined();
   expect((await reads.read(scope,load)).captured_at).not.toBe(a.captured_at); expect(load).toHaveBeenCalledTimes(2);
 });
 
@@ -104,4 +112,28 @@ it.each([false, true])('shares a superseding refresh while respecting the origin
   expect(await later).toMatchObject({tools:[]});
   if (expires) await first;
   else expect(await first).toMatchObject({tools:[]});
+});
+
+it('adds only a confirmed catalog to the requesting owner’s opted-in node directory', async () => {
+  const f = fixture();
+  const connection = connectFixtureGateway(f);
+  const app = Fastify();
+  registerControlRoutes(app, f.ctx);
+  const url = '/im/v1/nodes?include=creation_capabilities';
+  const rpc = vi.spyOn(f.ctx.gateway, 'request');
+  try {
+    expect((await app.inject(url)).json()[0]).not.toHaveProperty('creation_capabilities');
+    await catalogReads(f.ctx).read({owner_id:'o1', node_id:'n', node_epoch:1, connection},
+      async () => ({models:['provider:model'], tools:[], skills:[]}));
+    const live = await app.inject('/im/v1/nodes/n/capabilities');
+    expect(live.statusCode).toBe(200);
+    const directory = await app.inject(url);
+    expect(directory.headers['cache-control']).toBe('private, no-store');
+    expect(directory.json()[0].creation_capabilities).toEqual(live.json());
+    expect((await app.inject('/im/v1/nodes')).json()[0]).not.toHaveProperty('creation_capabilities');
+    expect((await app.inject({url, headers:{'x-user':'u2'}})).json()).toEqual([]);
+    expect(rpc).not.toHaveBeenCalled();
+  } finally {
+    await app.close();
+  }
 });

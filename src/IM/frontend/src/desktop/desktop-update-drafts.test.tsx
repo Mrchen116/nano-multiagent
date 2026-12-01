@@ -2,37 +2,19 @@ import "fake-indexeddb/auto";
 import userEvent from "@testing-library/user-event";
 import { screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { appRoutes } from "../app/router";
 import { AppShell } from "../app/shell/app-shell";
 import { clearDesktopComposerDraftStorage, composerStoreFor, EMPTY_COMPOSER_SNAPSHOT, forgetComposerUser, resetComposerStores, threadDraftKey, writeComposerSnapshot } from "../features/chat/components/composer-draft-store";
-import { setLanguage } from "../i18n";
 import { renderRouter } from "../test/render-router";
 import { setDesktopBootContextForTest } from "./desktop-context";
 import { DesktopNarrowUpdateBanner, DesktopRailUpdatePill } from "./desktop-update-pill";
-import { resetDesktopAttentionReporterForTest, useDesktopUnsavedForm } from "./use-desktop-unsaved-form";
-import { buildReloadTargetUrl, setDesktopUserMenuOpen } from "./use-desktop-updater";
-import { makeSnapshot } from "./desktop-updater-test-fixture";
+import { useDesktopUnsavedForm } from "./use-desktop-unsaved-form";
+import { buildReloadTargetUrl } from "./use-desktop-updater";
+import { makeSnapshot, registerUpdaterEnvironment } from "./desktop-updater-test-fixture";
 
 describe("Desktop draft and unsaved-form preservation", () => {
-  const originalFetch = globalThis.fetch;
-
-  beforeEach(() => {
-    setLanguage("zh");
-    setDesktopUserMenuOpen(false);
-    resetDesktopAttentionReporterForTest();
-    resetComposerStores();
-    localStorage.clear();
-    sessionStorage.clear();
-  });
-
-  afterEach(() => {
-    setDesktopUserMenuOpen(false);
-    setDesktopBootContextForTest(undefined);
-    vi.unstubAllGlobals();
-    globalThis.fetch = originalFetch;
-    vi.restoreAllMocks();
-  });
+  registerUpdaterEnvironment();
 
   it("persists composer drafts, mentions, reply quotes, and thread drafts across hot reload while isolating by server, epoch, and user", () => {
     setDesktopBootContextForTest({
@@ -134,28 +116,16 @@ describe("Desktop draft and unsaved-form preservation", () => {
       const url = String(input);
       if (url === "/desktop/v1/attention" && init?.method === "POST") {
         attentionPayloads.push(JSON.parse(String(init.body ?? "{}")));
-        return new Response(JSON.stringify({ ok: true }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json({ ok: true });
       }
       if (url === "/desktop/v1/updater") {
-        return new Response(JSON.stringify(makeSnapshot()), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json(makeSnapshot());
       }
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
-        return new Response(JSON.stringify({ ownership: "unbound" }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json({ ownership: "unbound" });
       }
-      if (url === "/im/v1/conversations" || url === "/im/v1/nodes") {
-        return new Response(JSON.stringify([]), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+      if (url === "/im/v1/conversations" || url.split("?")[0] === "/im/v1/nodes") {
+        return Response.json([]);
       }
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }) as typeof fetch;
@@ -225,16 +195,10 @@ describe("Desktop draft and unsaved-form preservation", () => {
       const url = String(input);
       if (url === "/desktop/v1/attention" && init?.method === "POST") {
         attentionPayloads.push(JSON.parse(String(init.body ?? "{}")));
-        return new Response(JSON.stringify({ ok: true }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json({ ok: true });
       }
       if (url === "/desktop/v1/updater") {
-        return new Response(JSON.stringify(currentSnap), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json(currentSnap);
       }
       if (url === "/desktop/v1/updater/dismiss" && init?.method === "POST") {
         const body = JSON.parse(String(init.body ?? "{}")) as { kind: string };
@@ -243,46 +207,28 @@ describe("Desktop draft and unsaved-form preservation", () => {
           ...currentSnap,
           capsule_dismissed: body.kind === "capsule",
         };
-        return new Response(JSON.stringify(currentSnap), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json(currentSnap);
       }
       if (url === "/im/v1/onboarding") {
-        return new Response(
-          JSON.stringify({
-            nodes: [{ node_id: "node-1", node_name: "Mac", status: "online", alias: null }],
-            install: { available: true, origin: "https://im.crewden.work", command: "curl" },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return Response.json({
+          nodes: [{ node_id: "node-1", node_name: "Mac", status: "online", alias: null }],
+          install: { available: true, origin: "https://im.crewden.work", command: "curl" },
+        });
       }
       if (url.includes("/im/v1/nodes/node-1/setup")) {
-        return new Response(
-          JSON.stringify({
-            default_model: "gpt-5",
-            models: [{ model: "gpt-5", display_name: "GPT-5" }],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return Response.json({
+          default_model: "gpt-5",
+          models: [{ model: "gpt-5", display_name: "GPT-5" }],
+        });
       }
       if (url === "/im/v1/personal-agent") {
-        return new Response(JSON.stringify({ binding: null, creation: null }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json({ binding: null, creation: null });
       }
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
-        return new Response(JSON.stringify({ ownership: "managed_online", node_id: "node-1", node_name: "Mac" }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json({ ownership: "managed_online", node_id: "node-1", node_name: "Mac" });
       }
-      if (url === "/im/v1/nodes") {
-        return new Response(JSON.stringify([]), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+      if (url.split("?")[0] === "/im/v1/nodes") {
+        return Response.json([]);
       }
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }) as typeof fetch;

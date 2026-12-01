@@ -1,8 +1,7 @@
+import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
 vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: () => () => undefined}));
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {AgentConfigRequestError} from "./im-agent-config-api";
 
@@ -44,6 +43,7 @@ vi.mock("./im-agent-config-api", async (importOriginal) => ({
 
 import { AgentDetailPage } from "./agent-detail-page";
 import type { AgentDetailState } from "./im-agent-config-api";
+import { agentSummary, confirmedSettingsRead, nodeCapabilities } from "../../../test/agent-settings-fixtures";
 
 const HEARTBEAT = {
   key: "heartbeat",
@@ -86,50 +86,24 @@ function agentState(feature: typeof HEARTBEAT | typeof CRON): AgentDetailState {
       updated_at: "2026-03-13T10:00:00Z",
       heartbeat: { every: "1h" },
     },
-    capabilities: {
-      node_id: "node-1",
-      node_name: "MacBook",
-      node_status: "online",
-      capabilities_updated_at: "2026-03-13T10:00:00Z",
-      skills: [],
+    capabilities: nodeCapabilities({
       tools: [{ name: "cron", description: "Cron scheduling", default_on: false }],
-      model_options: [],
-      platform_default_model: null,
       features: [feature],
-    },
-    ready: true, liveCapabilities: true, pendingOperation: null,
-    display: {source: "current", captured_at: null, data: null, error: null},
-    owningNode: null,
+    }),
+    ...confirmedSettingsRead(),
   };
 }
 
 function renderDetail() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
-        <AgentDetailPage />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
+  const queryClient = createTestQueryClient();
+  return render(withMemoryRouter(queryClient, <AgentDetailPage />));
 }
 
 beforeEach(() => {
   apiMocks.getAgentCapabilityUsage.mockResolvedValue({ checked_at: "now", active_tasks: 0, active_schedules: 0, busy: [] });
   apiMocks.listNodes.mockResolvedValue([]);
   apiMocks.listAgentSummaries.mockResolvedValue([
-    {
-      agent_id: "agent-1",
-      display_name: "Settings Agent",
-      owner_id: "owner-1",
-      description: "",
-      profile_version: 1,
-      default_model: null,
-      workspace_root: "",
-      workspace_is_default: false,
-    },
+    agentSummary({ agent_id: "agent-1", display_name: "Settings Agent" }),
   ]);
   apiMocks.listAgents.mockResolvedValue([]);
 });

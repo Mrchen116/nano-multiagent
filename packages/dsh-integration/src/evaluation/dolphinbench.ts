@@ -1,28 +1,23 @@
-import { typedRuntimeRequest } from '@nano/product-contracts/runtime-rpc';
+import { closeEvaluationControl, connectEvaluationControl, type EvaluationControl } from './control.js';
 import { appendFileSync, existsSync } from 'node:fs';
-import { randomUUID, createHash } from 'node:crypto';
-import { Socket } from 'node:net';
-import { mkdir, mkdtemp, readFile, rename, writeFile, cp, lstat, readdir, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rename, writeFile, cp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
-import type { EvaluationLimits, EvaluationQuestion, RuntimePort, AgentConfiguration as ProductConfiguration } from '@nano/product-contracts';
+import type { EvaluationLimits, EvaluationQuestion, AgentConfiguration as ProductConfiguration } from '@nano/product-contracts';
 import { prepareProfile, RuntimeClient } from '../client.js';
-import { RpcPeer } from '../rpc.js';
-import type { AgentConfiguration, SessionBinding } from '../index.js';
+import type { AgentConfiguration } from '../index.js';
 import type { NanoEvaluationProduct } from '../evaluation.js';
 import type { AppServerSpec } from './dolphinbench-runtime.js';
+import {
+  copyPreparedMemory, evaluationDeliveries, evaluationModelAndOwner, evaluationProductPort, evaluationSession,
+  freshEvaluationIdentity, registerEvaluationProduct, type EvaluationIdentity, type EvaluationProductInput,
+} from './product-host.js';
 
 export type DolphinBenchArm = 'product' | 'search-only' | 'memory-only';
 
-export interface DolphinBenchIdentity {
-  nodeId: string;
-  agentId: string;
-  ownerId: string;
-  bindingId: string;
-  conversationId: string;
-  rootSessionId: string;
-}
+export interface DolphinBenchIdentity extends EvaluationIdentity {}
 
 export interface DolphinBenchHostOptions {
   provider: string;
@@ -36,22 +31,11 @@ export interface DolphinBenchHostOptions {
   dreamMinIntervalDays?: number;
   knowledge?: AgentConfiguration['knowledge'];
   environment?: NodeJS.ProcessEnv;
-  createProduct(options: {
-    configuration: ProductConfiguration;
-    binding: SessionBinding;
-    runtime: RuntimePort;
-    directory: string;
-    nodeId: string;
-    startTime: number;
-    chatSnapshot?: string;
-    deliver(text: string): Promise<void>;
-  }): NanoEvaluationProduct;
+  createProduct(options: EvaluationProductInput & { chatSnapshot?: string; deliver(text: string): Promise<void> }): NanoEvaluationProduct;
 }
 
-interface ActiveRuntime {
+interface ActiveRuntime extends EvaluationControl {
   client: RuntimeClient;
-  peer: RpcPeer;
-  socket: Socket;
   socketDir: string;
   dir: string;
   workspace: string;
@@ -81,24 +65,6 @@ async function snapshotSqliteFile(sourcePath: string, checkpointPath: string): P
     db.close();
   }
   await rename(tmpPath, checkpointPath);
-}
-
-async function copyMemoryTree(sourceWorkspace: string, targetWorkspace: string) {
-  const source = join(sourceWorkspace, '.nanoassistant/memory');
-  const check = async (path: string): Promise<void> => {
-    const info = await lstat(path);
-    if (info.isSymbolicLink()) throw new Error('Prepared memory contains a symlink');
-    if (info.isDirectory()) {
-      for (const entry of await readdir(path)) if (entry !== '.git') await check(join(path, entry));
-    }
-  };
-  await check(source);
-  await mkdir(join(targetWorkspace, '.nanoassistant/maintenance'), { recursive: true });
-  await cp(source, join(targetWorkspace, '.nanoassistant/memory'), { recursive: true, filter: p => !p.split('/').includes('.git') });
-  const docsMeta = join(sourceWorkspace, '.nanoassistant/maintenance/documents.json');
-  if (existsSync(docsMeta)) {
-    await cp(docsMeta, join(targetWorkspace, '.nanoassistant/maintenance/documents.json'));
-  }
 }
 
 async function hashDirectory(root: string): Promise<string> {
@@ -131,15 +97,7 @@ export class NanoDolphinBenchController {
     if (existsSync(idPath)) {
       identity = JSON.parse(await readFile(idPath, 'utf8')) as DolphinBenchIdentity;
     } else {
-      const bindingId = randomUUID();
-      identity = {
-        nodeId: randomUUID(),
-        agentId: `pa_${bindingId.replaceAll('-', '').slice(0, 12)}`,
-        ownerId: randomUUID(),
-        bindingId,
-        conversationId: `c_${randomUUID().replaceAll('-', '').slice(0, 12)}`,
-        rootSessionId: randomUUID(),
-      };
+      identity = freshEvaluationIdentity();
       await writeFile(idPath, JSON.stringify(identity, null, 2));
     }
     const savedChat = join(stateDir, 'chat-checkpoint.sqlite');
@@ -255,7 +213,7 @@ export class NanoDolphinBenchController {
     const sealedWorkspace = join(sealedDir, 'workspace');
     await rm(sealedWorkspace, { recursive: true, force: true });
     await mkdir(sealedWorkspace, { recursive: true });
-    await copyMemoryTree(run.workspace, sealedWorkspace);
+    await copyPreparedMemory(run.workspace, sealedWorkspace, 'if-present');
     const memoryDigest = await hashDirectory(join(sealedWorkspace, '.nanoassistant/memory'));
     const checkpoint: SealedCheckpoint = {
       version: 1,
@@ -398,7 +356,7 @@ export class NanoDolphinBenchController {
     await mkdir(workspace, { recursive: true });
     await mkdir(join(workspace, '.nanoassistant/memory'), { recursive: true });
     if (params.preparedWorkspace) {
-      await copyMemoryTree(params.preparedWorkspace, workspace);
+      await copyPreparedMemory(params.preparedWorkspace, workspace, 'if-present');
     }
     // Always recreate fresh runtime.json profile configuration pointing to the new control socket.
     await rm(join(home, 'runtime.json'), { force: true });
@@ -440,30 +398,15 @@ export class NanoDolphinBenchController {
       env,
       onLog: text => appendFileSync(join(dir, 'runtime.log'), text),
     });
-    const binding: SessionBinding = {
-      sessionId: identity.rootSessionId,
-      agentId: identity.agentId,
-      ownerId: identity.ownerId,
-      cwd: workspace,
-      revision: '1',
-    };
-    const deliveries: string[] = [];
+    const binding = evaluationSession(identity, workspace);
+    const { deliveries, deliver } = evaluationDeliveries(dir);
     const configuration: ProductConfiguration = {
       agentId: identity.agentId,
       workspace,
       revision: '1',
       mode: 'global',
       workerRuntime: 'dsh',
-      provider: this.options.provider,
-      model: this.options.model,
-      reasoningEffort: this.options.reasoningEffort,
-      maxTokens: params.limits.maxOutputTokens,
-      personal: {
-        bindingId: identity.bindingId,
-        ownerId: identity.ownerId,
-        conversationId: identity.conversationId,
-        epoch: 1,
-      },
+      ...evaluationModelAndOwner(this.options, params.limits.maxOutputTokens, identity),
       features: {
         dreaming: params.stage === 'ingestion',
         skill_creation: false,
@@ -499,45 +442,19 @@ export class NanoDolphinBenchController {
     const product = this.options.createProduct({
       configuration,
       binding,
-      runtime: {
-        request: typedRuntimeRequest(client.rpc.request.bind(client.rpc)),
-        onNotification: client.rpc.onNotification.bind(client.rpc),
-      },
+      runtime: evaluationProductPort(client.rpc),
       directory: dir,
       nodeId: identity.nodeId,
       startTime: params.startTimeMs,
       chatSnapshot: params.chatSnapshot,
-      deliver: async text => {
-        deliveries.push(text);
-        await writeFile(join(dir, 'deliveries.json'), JSON.stringify(deliveries));
-      },
+      deliver,
     });
-    client.rpc.handle('product.call', value => product.call(value));
-    client.rpc.handle('product.task_context.prepare', value => product.taskContext.prepare(value));
-    client.rpc.handle('product.task_context.commit', value => product.taskContext.commit(value));
-    let connectedSocket: Socket | undefined;
-    let peer: RpcPeer | undefined;
+    registerEvaluationProduct(client.rpc, () => product);
     try {
       await client.rpc.request('initialize', { protocol: 1, agents: [configuration], bindings: [binding] });
-      const deadline = Date.now() + 5000;
-      for (;;) {
-        try {
-          connectedSocket = await new Promise<Socket>((resolveConnect, reject) => {
-            const candidate = new Socket();
-            candidate.once('error', err => { candidate.destroy(); reject(err); });
-            candidate.connect(socketPath, () => { candidate.removeAllListeners('error'); resolveConnect(candidate); });
-          });
-          break;
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== 'ENOENT' || Date.now() >= deadline) throw err;
-          await new Promise(resolveWait => setTimeout(resolveWait, 25));
-        }
-      }
-      peer = new RpcPeer(connectedSocket, connectedSocket);
-      return { client, peer, socket: connectedSocket, socketDir, dir, workspace, identity, product, deliveries };
+      const control = await connectEvaluationControl(socketPath, 5000);
+      return { ...control, client, socketDir, dir, workspace, identity, product, deliveries };
     } catch (error) {
-      if (peer) { try { peer.close(); } catch { /* ignore */ } }
-      if (connectedSocket) { try { connectedSocket.destroy(); } catch { /* ignore */ } }
       try { await product.close(); } catch { /* ignore */ }
       try { await client.shutdown(); } catch { /* ignore */ }
       await rm(socketDir, { recursive: true, force: true }).catch(() => {});
@@ -562,8 +479,7 @@ export class NanoDolphinBenchController {
         catch { this.killProcess(run); await run.client.exited.catch(() => {}); }
         finally { clearTimeout(watchdog); }
       }
-      try { run.peer.close(); } catch { /* ignore */ }
-      try { run.socket.destroy(); } catch { /* ignore */ }
+      try { closeEvaluationControl(run); } catch { /* ignore */ }
       await rm(run.socketDir, { recursive: true, force: true }).catch(() => {});
     })();
     return run.stopping;

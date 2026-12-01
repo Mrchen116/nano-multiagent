@@ -1,5 +1,92 @@
 import Foundation
 
+/// Worker runtime catalog and per-Agent worker policy wire contracts (feat-845).
+struct WorkerModelOption: Codable, Sendable, Equatable, Identifiable {
+    var id: String
+    var display_name: String? = nil
+    var is_default: Bool? = nil
+    var reasoning_efforts: [String]? = nil
+    var default_reasoning_effort: String? = nil
+    var displayLabel: String {
+        if let name = display_name, !name.isEmpty, name != id { return "\(name) (\(id))" }
+        return id
+    }
+}
+
+struct WorkerRuntimeCatalogItem: Codable, Sendable, Equatable, Identifiable {
+    var runtime: String
+    var enabled: Bool
+    var available: Bool
+    var resolved_path: String? = nil
+    var detail: String = ""
+    var model_probe_status: String = "unprobed"
+    var default_model: String? = nil
+    var models: [WorkerModelOption] = []
+    var checked_at: String? = nil
+    var id: String { runtime }
+}
+
+struct WorkerRuntimeModelPolicy: Codable, Sendable, Equatable {
+    var default_model: String? = nil
+    var allowed_models: [String]? = nil
+    var reasoning_effort: String? = nil
+}
+
+struct AgentWorkerPolicy: Codable, Sendable, Equatable {
+    var allowed_runtimes: [String]
+    var default_runtime: String
+    var runtime_models: [String: WorkerRuntimeModelPolicy]? = nil
+}
+
+struct NodeWorkersRefreshResponse: Decodable, Sendable {
+    var node_id: String
+    var worker_runtimes: [WorkerRuntimeCatalogItem]
+}
+
+struct NodeRuntimeSettingsResponse: Decodable, Sendable, Equatable {
+    var node_id: String
+    var worker_runtimes: [WorkerRuntimeCatalogItem]
+    var tool_approval_model: String? = nil
+}
+
+struct NodeRuntimeSettingsDraft: Equatable, Sendable {
+    var worker_runtimes: [String] = ["dsh"]
+    var tool_approval_model: String = ""
+
+    var validationError: String? {
+        if worker_runtimes.isEmpty {
+            return L("至少需要保留 1 个后台执行引擎。", "Keep at least one background execution engine enabled.")
+        }
+        return nil
+    }
+
+    func payload() -> [String: JSONValue] {
+        let ordered = WorkerRuntimeOrder.all.filter { worker_runtimes.contains($0) }
+        let trimmedApproval = tool_approval_model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [
+            "worker_runtimes": .array(ordered.map(JSONValue.string)),
+            "tool_approval_model": trimmedApproval.isEmpty ? .null : .string(trimmedApproval),
+        ]
+    }
+}
+
+enum WorkerRuntimeOrder {
+    static let all = ["dsh", "codex", "claude", "antigravity"]
+    static func defaultRuntime(for allowed: [String]) -> String {
+        if allowed.contains("dsh") { return "dsh" }
+        return allowed.first ?? "dsh"
+    }
+    static func displayName(_ runtime: String) -> String {
+        switch runtime {
+        case "dsh": return L("内置默认引擎", "Built-in default engine")
+        case "codex": return "Codex CLI"
+        case "claude": return "Claude Code"
+        case "antigravity": return "Antigravity CLI"
+        default: return runtime
+        }
+    }
+}
+
 /// Wire contracts for owner configuration and Gateway-reported capabilities.
 struct AgentConfig: Codable, Sendable, Equatable {
     var avatar_variant: Int?
@@ -17,6 +104,7 @@ struct AgentConfig: Codable, Sendable, Equatable {
     var reasoning_effort: String?
     var approval_mode: String?
     var work_mode: String
+    var worker_policy: AgentWorkerPolicy? = nil
     var workspace_root: String?
     var workspace_is_default: Bool?
     var profile_version: Int
@@ -32,6 +120,7 @@ struct AgentConfig: Codable, Sendable, Equatable {
         value.default_model = default_model ?? ""; value.model_fallbacks = model_fallbacks
         value.reasoning_effort = reasoning_effort ?? ""; value.work_mode = work_mode
         value.approval_mode = approval_mode ?? ""
+        value.worker_policy = work_mode == "single_thread" ? nil : worker_policy
         value.workspace_root = workspace_root ?? ""; value.features = features
         if let data = heartbeat_json?.data(using: .utf8), let heartbeat = try? JSONDecoder().decode(AgentHeartbeat.self, from: data) {
             value.heartbeat = heartbeat
@@ -59,6 +148,7 @@ struct AgentDraft: Equatable, Sendable {
     var reasoning_effort = ""
     var approval_mode = ""
     var work_mode = "global"
+    var worker_policy: AgentWorkerPolicy? = nil
     var workspace_root = ""
     var skills: [String] = []
     var skills_selection_mode = "explicit_denylist"
@@ -99,6 +189,13 @@ struct AgentDraft: Equatable, Sendable {
             "features": .object(features.mapValues(JSONValue.bool)),
             "collaboration_scope": .string(collaboration_scope)
         ]
+        if work_mode != "single_thread" || personal {
+            if let worker_policy, let data = try? JSONEncoder().encode(worker_policy), let encoded = try? JSONDecoder().decode(JSONValue.self, from: data) {
+                body["worker_policy"] = encoded
+            } else {
+                body["worker_policy"] = .null
+            }
+        }
         if confirmScopeWiden { body["confirm_scope_widen"] = .bool(true) }
         if let version { body["profile_version"] = .number(Double(version)) }
         if let data = try? JSONEncoder().encode(heartbeat), let value = try? JSONDecoder().decode(JSONValue.self, from: data) { body["heartbeat"] = value }
@@ -110,6 +207,66 @@ struct AgentDraft: Equatable, Sendable {
             body["confirm_existing_workspace"] = .bool(confirmed)
         }
         return body
+    }
+
+    func revokedWorkerRuntimes(capabilities: AgentCapabilities?, serverRevoked: [String] = []) -> [String] {
+        guard let policy = worker_policy else { return [] }
+        let catalog = capabilities?.worker_runtimes ?? []
+        if !catalog.isEmpty {
+            let enabled = Set(catalog.filter(\.enabled).map(\.runtime))
+            return policy.allowed_runtimes.filter { !enabled.contains($0) }
+        }
+        if !serverRevoked.isEmpty {
+            let revokedSet = Set(serverRevoked)
+            return policy.allowed_runtimes.filter { revokedSet.contains($0) }
+        }
+        return []
+    }
+
+    func workerPolicyValidationError(capabilities: AgentCapabilities?, personal: Bool = false, serverRevoked: [String] = []) -> String? {
+        if work_mode == "single_thread" && !personal { return nil }
+        guard let policy = worker_policy else { return nil }
+        if policy.allowed_runtimes.isEmpty {
+            return L("至少需要保留 1 个允许使用的执行引擎。", "At least one background engine must be enabled.")
+        }
+        let revoked = revokedWorkerRuntimes(capabilities: capabilities, serverRevoked: serverRevoked)
+        if !revoked.isEmpty {
+            let names = revoked.map(WorkerRuntimeOrder.displayName).joined(separator: L("、", ", "))
+            return L("以下引擎已被节点停用：\(names)。请先移除已停用引擎后再保存。", "Disabled on node: \(names). Remove them before saving.")
+        }
+        if !policy.allowed_runtimes.contains(policy.default_runtime) {
+            return L("默认执行引擎必须在已勾选的引擎范围内。", "Default engine must be one of the enabled engines.")
+        }
+        let catalog = capabilities?.worker_runtimes ?? []
+        for rt in policy.allowed_runtimes {
+            guard let mp = policy.runtime_models?[rt] else { continue }
+            let catalogEntry = catalog.first(where: { $0.runtime == rt })
+            let agentBaseDshDefault = default_model.isEmpty ? capabilities?.platform_default_model : default_model
+            let entryDefault = rt == "dsh"
+                ? (agentBaseDshDefault ?? catalogEntry?.default_model)
+                : catalogEntry?.default_model
+            let effectiveDefault = mp.default_model ?? entryDefault
+            if let whitelist = mp.allowed_models {
+                if whitelist.isEmpty {
+                    return L("\(WorkerRuntimeOrder.displayName(rt)) 已开启模型白名单，请至少选择或添加 1 个允许模型。", "\(WorkerRuntimeOrder.displayName(rt)) uses an allowlist; add at least one allowed model.")
+                }
+                if let explicit = mp.default_model, !whitelist.contains(explicit) {
+                    return L("\(WorkerRuntimeOrder.displayName(rt)) 的默认模型不在允许白名单内。", "\(WorkerRuntimeOrder.displayName(rt)) default model must be in the allowlist.")
+                }
+                if effectiveDefault == nil || !whitelist.contains(effectiveDefault!) {
+                    return L("\(WorkerRuntimeOrder.displayName(rt)) 的允许白名单不包含引擎默认模型，请在白名单中指定一个默认模型。", "\(WorkerRuntimeOrder.displayName(rt)) allowlist excludes the engine default; pick a default model from the allowlist.")
+                }
+            }
+            if let effort = mp.reasoning_effort, !effort.isEmpty,
+               let catalogEntry, catalogEntry.model_probe_status == "ready" || catalogEntry.model_probe_status == "cached",
+               let effectiveDefault,
+               let targetOpt = catalogEntry.models.first(where: { $0.id == effectiveDefault }),
+               let supported = targetOpt.reasoning_efforts, !supported.isEmpty,
+               !supported.contains(effort) {
+                return L("\(WorkerRuntimeOrder.displayName(rt)) 的推理强度「\(effort)」不被当前模型支持。", "\(WorkerRuntimeOrder.displayName(rt)) reasoning effort \"\(effort)\" is not supported by the selected model.")
+            }
+        }
+        return nil
     }
     func previewPayload(capabilities: AgentCapabilities?, creating: Bool, customWorkspace: Bool, personal: Bool = false) -> [String: JSONValue] {
         let skillIDs = skills_selection_mode == "default_discovery" ? capabilities?.skills.map(\.name) ?? [] : skills
@@ -177,7 +334,8 @@ struct AgentCapabilities: Codable, Sendable {
     var inherited_approval_rules: String? = nil
     var fixed_tools: [String]? = nil
     var node_id: String; var models: [AgentModelOption]; var skills: [AgentOption]; var tools: [AgentOption]
-    var platform_default_model: String?; var default_workspace_template: String?; var features: [AgentFeature]
+    var platform_default_model: String?; var tool_approval_model: String? = nil; var default_workspace_template: String?; var features: [AgentFeature]
+    var worker_runtimes: [WorkerRuntimeCatalogItem]? = nil
     func featuresForMode(mode: String, personal: Bool = false) -> [AgentFeature] {
         let role = personal ? "personal" : "root"
         let effectiveMode = personal ? "global" : (mode == "single_thread" ? "single_thread" : "global")

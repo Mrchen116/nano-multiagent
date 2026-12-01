@@ -3,10 +3,12 @@ export * from './personal-agent.js';
 export * from './agent-lifecycle.js';
 export * from './collaboration.js';
 export * from './agent-deletion.js';
-import type { WorkerRuntime } from './worker-runtimes.js';
+import type { AgentWorkerPolicy, WorkerRuntime } from './worker-runtimes.js';
 export * from './worker-runtimes.js';
 export interface AgentConfiguration {
   workerRuntime?: WorkerRuntime;
+  workerRuntimes?: WorkerRuntime[];
+  workerPolicy?: AgentWorkerPolicy | null;
   agentId: string;
   displayName?: string;
   executionNode?: { id: string; name?: string };
@@ -89,7 +91,7 @@ export interface MessageApprovalContext {
   channel?: string;
 }
 
-export { canonicalAgentConfiguration, agentConfigurationFingerprint, type CanonicalAgentConfiguration } from './configuration.js';
+export { canonicalAgentConfiguration, agentConfigurationFingerprint, type AgentProfileSummary, type CanonicalAgentConfiguration } from './configuration.js';
 export { validateTimeZone, formatLocalTime } from './time.js';
 export { approvalDefaults, type ApprovalConfiguration } from './approval.js';
 export { DESKTOP_SHELL_PROTOCOL, parseReleaseManifest, classifyOriginSecurity, normalizeReleaseBaseUrl,
@@ -187,6 +189,7 @@ export {inspectionTimeouts, parseAgentConfigurationFields} from './configuration
 export * from './work-events.js';
 export {decodeWorkEvent, decodeWorkBatch, WorkEventError, workObject} from './work-event-codec.js';
 export * from './chat.js';
+export * from './attachment-media.js';
 export * from './chat-codec.js';
 export * from './client-parity.js';
 export * from './event-sources.js';

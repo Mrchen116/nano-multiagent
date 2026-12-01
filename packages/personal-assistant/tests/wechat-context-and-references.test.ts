@@ -1,11 +1,10 @@
+import { createExternalChannels, wechatConnection } from './external-channel-fixture.js';
+import { createSingleThread } from './agent-test-ports.js';
+import { agentStores, createGlobalAgent } from './global-agent-fixture.js';
 import type { AgentConfiguration, RelayInput } from '@nano/product-contracts';
 import { expect, it } from 'vitest';
 import { sourceInstant } from '../src/attention.js';
-import { ExternalChannels } from '../src/external.js';
-import { GlobalAgent } from '../src/global-agent.js';
-import { InboxStore } from '../src/inbox.js';
-import { SingleThread } from '../src/single-thread.js';
-import { NodeStore } from '../src/store.js';
+import type { ExternalChannels } from '../src/external.js';
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -13,8 +12,7 @@ const TINY_PNG = Buffer.from(
 );
 
 it('projects <=8-char a_xxxxxx references for external attachments on SingleThread and non-PA Global without leaking raw external keys', async () => {
-  const store = new NodeStore(':memory:', 'owner');
-  const inbox = new InboxStore(':memory:');
+  const { store, inbox } = agentStores();
   const submitted: { content: { type: string; text?: string }[] }[] = [];
 
   const singleCfg: AgentConfiguration = {
@@ -35,13 +33,11 @@ it('projects <=8-char a_xxxxxx references for external attachments on SingleThre
   };
 
   let external!: ExternalChannels;
-  const single = new SingleThread({
+  const single = createSingleThread({
     nodeId: 'n1',
-    ownerId: 'owner',
     agents: [singleCfg],
     store,
     runtime: {
-      onNotification: () => () => {},
       request: async (method, params) => {
         if (method === 'session.submit') {
           submitted.push(params as { content: { type: string; text?: string }[] });
@@ -54,25 +50,20 @@ it('projects <=8-char a_xxxxxx references for external attachments on SingleThre
     },
     relay: { request: (t, p) => external.request(t, p) },
     image: async (url, agentId) => external.image(url, agentId).data.toString('base64'),
-    onError: err => { throw err; },
   });
-  const global = new GlobalAgent({
+  const global = createGlobalAgent({
     nodeId: 'n1',
-    ownerId: 'owner',
     agents: [globalCfg],
     store,
     inbox,
     runtime: {
-      onNotification: () => () => {},
       request: async method => (method === 'session.work.children' ? { children: [] } : { events: [], durable: true, status: 'idle' }),
     },
     relay: { ready: false, request: (t, p) => external.request(t, p) },
     image: async (url, agentId) => external.image(url, agentId).data.toString('base64'),
-    onError: err => { throw err; },
   });
-  external = new ExternalChannels(':memory:', {
+  external = createExternalChannels(':memory:', {
     nodeId: 'n1',
-    ownerId: 'owner',
     store,
     globalAgent: id => id === 'coord',
     relay: { ready: false, request: async type => ({ type: 'ack', payload: { message_type: type } }) },
@@ -81,20 +72,15 @@ it('projects <=8-char a_xxxxxx references for external attachments on SingleThre
       if (input.agent_id === 'coord') await global.receive(input);
       else await single.receive(input);
     },
-    permission: async () => {},
     onError: err => { throw err; },
   });
 
   for (const id of ['writer', 'coord']) {
-    external.add(id, {
-      supportsReactions: false,
-      supportsCards: false,
+    external.add(id, wechatConnection({
       config: { appId: `bot_${id}`, botOpenId: `bot_${id}`, ownerOpenId: 'wxid_owner' },
       send: async () => 'wx_out_1',
-      reaction: async () => undefined,
       image: async () => ({ data: TINY_PNG, mediaType: 'image/png' }),
-      updateCard: async () => {},
-    }, 'wechat');
+    }), 'wechat');
   }
 
   try {

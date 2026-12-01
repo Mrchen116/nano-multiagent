@@ -1,3 +1,4 @@
+import { completedMessage, testConversation } from "../../../test/chat-records";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -27,35 +28,18 @@ vi.mock("react-markdown", async (importOriginal) => {
   };
 });
 
-const CONVERSATION: Conversation = {
-  id: "memo-conversation",
-  title: "Planner",
+const CONVERSATION: Conversation = testConversation("memo-conversation", "Planner", "user-1", {
   participants: [{ type: "agent", id: "planner", display_name: "Planner" }],
   participant_ids: ["planner"],
-  type: "direct",
-  direct_kind: "agent",
-  owner_id: "user-1",
-  creator_id: "user-1",
-  is_pinned: false,
-  is_muted: false,
-  unread_count: 0,
-  last_message_preview: null,
-  last_message_at: null,
-  created_at: "2026-01-01T00:00:00Z",
-};
+});
 
-const MARKDOWN_MESSAGE: Message = {
+const MARKDOWN_MESSAGE: Message = completedMessage({
   id: "markdown-message",
   conversation_id: CONVERSATION.id,
   sender: { type: "agent", id: "planner", display_name: "Planner" },
-  sender_user_id: "planner",
-  sender_type: "agent",
   content: "Historical **Markdown** with `code`.",
-  attachments: [],
-  delivery_status: "completed",
   created_at: "2026-01-01T00:00:01Z",
-  permission_requests: [],
-};
+});
 
 beforeEach(() => {
   markdownRenderSpy.mockClear();

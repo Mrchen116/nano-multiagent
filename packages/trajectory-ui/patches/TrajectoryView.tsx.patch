@@ -1,0 +1,217 @@
+Index: TrajectoryView.tsx
+===================================================================
+--- TrajectoryView.tsx
++++ TrajectoryView.tsx
+@@ -12,24 +12,27 @@
+   TrajectoryTable,
+   type TrajectoryRequestNumber,
+   type TrajectoryUsage,
+ } from './TrajectoryTable.tsx'
+-import type { WatchToolResult } from './watch-tool-result.ts'
+-import { TrajectoryToolbar } from './TrajectoryToolbar.tsx'
++import type { WatchToolResult } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/watch-tool-result.ts'
++import { TrajectoryToolbar } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/TrajectoryToolbar.tsx'
+ import { TrajectoryTimeline } from './TrajectoryTimeline.tsx'
+ import {
+   appendTrajectoryPartialLayout, deriveTrajectoryLayout,
+   type TrajectoryTurnModel,
+-} from './layout.ts'
++} from '@deepseek-ai/dsh-client-ui-trajectory/src/client/layout.ts'
+ import {
+   trajectoryTimelineFocusIndexes,
+   type TrajectoryTimelineMode,
+   type TrajectoryTimeRange,
+-} from './timeline.ts'
+-import { trajectoryRecordId } from './trajectory-record.ts'
+-import { TrajectorySearchIndex } from './trajectory-search-index.ts'
+-import type { TrajectorySnapshot } from './trajectory-contract.ts'
+-import css from './views.module.css'
++} from '@deepseek-ai/dsh-client-ui-trajectory/src/client/timeline.ts'
++import { trajectoryRecordId } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-record.ts'
++import { TrajectorySearchIndex } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-search-index.ts'
++import type { TrajectorySnapshot } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-contract.ts'
++import css from '../views.module.css'
++import { useRunNavigation, type TrajectoryNavigation } from '../use-run-navigation.ts'
++import { coordinateLayout, executionFocus, runTitle, stateText, withLaunches } from '../navigation-model.ts'
++import { RunScope } from '../run-scope.tsx'
+ 
+ const EMPTY_TURN_IDS: ReadonlySet<number> = new Set()
+ const EMPTY_RECORD_IDS: ReadonlySet<string> = new Set()
+ const SEARCH_INDEX_THROTTLE_MS = 3_000
+@@ -75,8 +78,9 @@
+ }
+ 
+ /** Session-bound controls not already supplied by the conversation view slot. */
+ export interface TrajectoryViewInjected {
++  navigation?: TrajectoryNavigation
+   /** Shared wrapping preference read by expansion handlers. */
+   jsonStringWrapping?: Omit<NonNullable<JsonTreeProps['stringWrapping']>, 'label'>
+   hooks: {
+     duration: SnapshotStore<boolean>
+@@ -132,9 +136,9 @@
+ }
+ 
+ export function TrajectoryView({
+   useSession, useTrajectory, useDuration, watchToolResult, loadOlder, loadImage, setActualDuration,
+-  viewRequest, completeViewRequest, renderSlot, t, jsonStringWrapping,
++  viewRequest, completeViewRequest, renderSlot, t, jsonStringWrapping, navigation, sessionId,
+ }: ConvViewProps
+   & Pick<PropsRenderSlots<'conversation.trajectory.images'>, 'renderSlot'>
+   & InjectFace<TrajectoryViewInjected>
+   & PropsLocale<'trajectory'>) {
+@@ -157,8 +161,12 @@
+   const [timelineRecordFocus, setTimelineRecordFocus] = useState<{
+     readonly index: number
+   } | null>(null)
+   const completeInspection = useTrajectory(snapshot => snapshot)
++  const sessionState = useSession(snapshot => snapshot)
++  const navigationState = useRunNavigation(navigation, sessionId, sessionState.openState === 'open')
++  const { run, runs } = navigationState
++  const [autoFocus, setAutoFocus] = useState(true)
+   const latestNodeSeq = completeInspection.eventNodes.at(-1)?.seq
+   const [historyTailSeq, setHistoryTailSeq] = useState(latestNodeSeq)
+   const [historyNodeLimit, setHistoryNodeLimit] = useState(HISTORY_PAGE_NODES)
+   const fixedTailSeq = historyTailSeq ?? latestNodeSeq
+@@ -167,9 +175,9 @@
+     : completeInspection.eventNodes.findLastIndex(node => node.seq <= fixedTailSeq)
+   const historyEndIndex = historyTailIndex < 0 && latestNodeSeq !== undefined
+     ? completeInspection.eventNodes.length
+     : historyTailIndex + 1
+-  const historyStartIndex = Math.max(0, historyEndIndex - historyNodeLimit)
++  const historyStartIndex = navigation?.initialRunId ? 0 : Math.max(0, historyEndIndex - historyNodeLimit)
+   useEffect(() => {
+     if (latestNodeSeq !== undefined && (historyTailSeq === undefined || historyTailIndex < 0)) {
+       setHistoryTailSeq(latestNodeSeq)
+     }
+@@ -326,12 +334,13 @@
+       requests,
+       systemPrompts: inspection.systemPrompts,
+       callSchemas,
+     }, t)
+-    return { turns, lastIndex: lastCellIndex(turns) }
++    const enriched = withLaunches(coordinateLayout(turns, inspection), runs, sessionId, nodes[0]?.seq)
++    return { turns: enriched, lastIndex: lastCellIndex(enriched) }
+   }, [
+     nodes, eventLocations, partialTurn, partialStep,
+-    runningCalls, requests, inspection.systemPrompts, callSchemas, t,
++    runningCalls, requests, inspection, callSchemas, t, runs, sessionId,
+   ])
+   const timelinePartialSignature = partialStructureSignature(partial)
+   const partialStartTime = partial?.timing?.stepStartTime
+   const partialFirstTokenTime = partial?.timing?.firstTokenTime
+@@ -344,10 +353,10 @@
+       ...(partial.timing === undefined ? {} : { timing: partial.timing }),
+     },
+   [partialStep, partialTurn, timelinePartialSignature, partialStartTime, partialFirstTokenTime])
+   const timelineTurns = useMemo(
+-    () => appendTrajectoryPartialLayout(finalized.turns, timelinePartial, finalized.lastIndex, t),
+-    [finalized, timelinePartial, t],
++    () => coordinateLayout(appendTrajectoryPartialLayout(finalized.turns, timelinePartial, finalized.lastIndex, t), inspection),
++    [finalized, timelinePartial, t, inspection],
+   )
+   const timelineMode: TrajectoryTimelineMode = actualDuration
+     ? actualTime ? 'actual' : 'duration'
+     : actualTime ? 'time' : 'sequence'
+@@ -403,27 +412,31 @@
+       }
+     }
+     return indexes
+   }, [searchLayouts, searchMatchRecordIds])
+-  const timelineRange = timelineSelection
++  const execution = useMemo(() => executionFocus(timelineTurns, run, timelineMode), [timelineTurns, run, timelineMode])
++  const timelineRange = autoFocus && execution.range ? execution.range : timelineSelection
+   const timelineFocusIndexes = useMemo(
+-    () => timelineRange === null
++    () => autoFocus && execution.indexes ? execution.indexes : timelineRange === null
+       ? null
+       : trajectoryTimelineFocusIndexes(timelineTurns, timelineRange, timelineMode),
+-    [timelineMode, timelineRange, timelineTurns],
++    [autoFocus, execution.indexes, timelineMode, timelineRange, timelineTurns],
+   )
+   const handleRecordSelect = useCallback((index: number) => {
+     if (
+       timelineFocusIndexes !== null
+       && !timelineFocusIndexes.has(index)
+     ) {
++      setAutoFocus(false)
+       setTimelineSelection(null)
+     }
+   }, [timelineFocusIndexes])
+   const handleTimelineRangeChange = useCallback((range: TrajectoryTimeRange | null) => {
++    setAutoFocus(false)
+     setTimelineSelection(range)
+   }, [])
+   const handleTimelineRecordSelect = useCallback((index: number) => {
++    setAutoFocus(false)
+     setTimelineSelection(null)
+     setTimelineRecordSelection({ index })
+     setSelectedTimelineIndex(index)
+   }, [])
+@@ -540,10 +553,29 @@
+     setHistoryNodeLimit(limit => limit + HISTORY_PAGE_NODES)
+     return true
+   }, [hasResidentOlderHistory, loadOlder])
+ 
++  const locate = (end: boolean) => {
++    const indexes = [...(execution.indexes ?? [])]
++    const index = end ? indexes.at(-1) : indexes[0]
++    if (index === undefined) return
++    setSearchQuery('')
++    setCollapsedTurns(EMPTY_TURN_IDS)
++    setCollapsedAssistants(EMPTY_RECORD_IDS)
++    setCollapsedTools(EMPTY_RECORD_IDS)
++    setAutoFocus(true)
++    setTimelineRecordSelection({ index })
++    setSelectedTimelineIndex(index)
++  }
++  const scope = navigation && <RunScope navigation={navigation} state={navigationState}
++    openError={sessionState.openError} hasIndexes={Boolean(execution.indexes?.size)}
++    autoFocus={autoFocus} locate={locate} refocus={() => { setAutoFocus(true); setTimelineSelection(null) }} />
++  if (navigationState.blocked) {
++    return <div className={css.root} data-conversation-composer-overlay="">{scope}</div>
++  }
+   return (
+     <div className={css.root} data-conversation-composer-overlay="">
++      {scope}
+       <TrajectoryToolbar
+         actualDuration={actualDuration}
+         onActualDurationChange={(nextActualDuration) => {
+           setActualDuration(nextActualDuration)
+@@ -568,8 +600,10 @@
+         t={t}
+         turns={timelineTurns}
+         mode={timelineMode}
+         range={timelineRange}
++        focusIndexes={autoFocus ? execution.indexes : null}
++        openEnd={autoFocus && Boolean(run && run.endSeq === undefined)}
+         hasEarlierRecords={hasOlderHistory}
+         onLoadEarlier={loadEarlierHistory}
+         selectedIndex={selectedTimelineIndex}
+         searchMatchIndexes={searchMatchIndexes}
+@@ -587,8 +621,15 @@
+           }}
+           renderSlot={renderSlot}
+           loadImage={loadImage}
+           requestNumbers={requestNumbers}
++          renderRecordActions={navigation ? cell => {
++            const launches = cell.launchRuns ?? runs.filter(item => item.parentSessionId === sessionId && item.callId && item.callId === cell.callId)
++            return launches.map(item => <div key={item.runId} className={css.launch} onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
++              <span>{!cell.recordId?.startsWith('run:') && <><strong>{runTitle(item)}</strong> · </>}{item.provider === 'fork' ? 'fork' : '普通'} · {item.kind === 'memory' || item.kind === 'skills' ? '后台维护' : item.delegation === 'background' ? '后台执行' : item.delegation === 'foreground' ? '前台执行' : '运行方式未知'} · {navigationState.error ? '上次：' : ''}{stateText[item.state]}{item.launchSeq === undefined ? ' · 发起位置未知' : ''}</span>
++              <button onClick={() => navigation.navigate(item)}>查看本次执行 ↗</button>
++            </div>)
++          } : undefined}
+           turns={timelineTurns}
+           streamingCells={streamingCells}
+           timelineFocusIndexes={timelineFocusIndexes}
+           searchMatchIndexes={searchMatchIndexes}
+@@ -600,9 +641,9 @@
+           olderHistoryLoading={olderHistoryLoading}
+           historyStartSeq={historyBaseSeq}
+           hasOlderRecords={hasOlderHistory}
+           onLoadOlder={loadEarlierHistory}
+-          onClearSelection={() => { setTimelineSelection(null) }}
++          onClearSelection={() => { setAutoFocus(false); setTimelineSelection(null) }}
+           collapsedTurns={collapsedTurns}
+           onToggleTurn={toggleTurn}
+           collapsedAssistants={collapsedAssistants}
+           onToggleAssistant={toggleAssistant}

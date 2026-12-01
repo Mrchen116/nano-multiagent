@@ -519,6 +519,10 @@ fn build_router(state: Arc<HostSharedState>) -> Router {
             "/desktop/v1/local-node/probe-workers",
             post(handle_local_probe_workers),
         )
+        .route(
+            "/desktop/v1/local-node/refresh-workers",
+            post(handle_local_refresh_workers),
+        )
         .route("/desktop/v1/local-node/browser", post(handle_local_browser))
         .route("/desktop/v1/local-node/connect", post(handle_local_connect))
         .route("/desktop/v1/local-node/lifecycle", post(handle_local_lifecycle))
@@ -1178,74 +1182,77 @@ pub(crate) fn set_managed_login(
     result
 }
 
+async fn local_node_caller(
+    state: &HostSharedState,
+    headers: &HeaderMap,
+) -> Result<(String, VerifiedAuthIdentity), Response> {
+    verify_capability_guard(state, headers)?;
+    require_seed_ready(state)?;
+    authenticate_caller(state, headers).await
+}
+
+impl IntoResponse for LocalAdminResult {
+    fn into_response(self) -> Response {
+        let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        (status, Json(self.body)).into_response()
+    }
+}
+
+async fn local_admin_task(
+    operation: impl FnOnce() -> Result<LocalAdminResult, String> + Send + 'static,
+) -> Result<LocalAdminResult, Response> {
+    let result = tokio::task::spawn_blocking(operation)
+        .await
+        .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    result.map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, err))
+}
+
 async fn invoke_local_admin(
     state: Arc<HostSharedState>,
     subcommand: &'static str,
-    owner_id: Option<String>,
+    owner_id: String,
     log_query: Option<String>,
     stdin_payload: Option<Value>,
-) -> Response {
-    if let Err(err) = require_seed_ready(&state) {
-        return err;
-    }
+) -> Result<LocalAdminResult, Response> {
+    require_seed_ready(&state)?;
     let im_origin = state.host_config.read().unwrap().im_origin.clone();
-    let paths = state.paths.clone();
-    let dev_root = state.dev_repo_root.clone();
-    let res = tokio::task::spawn_blocking(move || {
-        let bundle = resolve_active_bundle(&paths, &im_origin, dev_root.as_deref())?;
+    local_admin_task(move || {
+        let bundle = resolve_active_bundle(&state.paths, &im_origin, state.dev_repo_root.as_deref())?;
         run_local_admin_sync(
-            &paths,
+            &state.paths,
             &bundle,
             &im_origin,
             subcommand,
-            owner_id.as_deref(),
+            Some(&owner_id),
             log_query.as_deref(),
             stdin_payload.as_ref(),
         )
     })
-    .await;
-
-    match res {
-        Ok(Ok(out)) => {
-            let status = StatusCode::from_u16(out.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            (status, Json(out.body)).into_response()
-        }
-        Ok(Err(err)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err),
-        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-    }
+    .await
 }
 
 async fn handle_local_inspect(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
     Query(query): Query<InspectQuery>,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    if let Err(err) = require_seed_ready(&state) {
-        return err;
-    }
-    let (_, caller) = match authenticate_caller(&state, &headers).await {
-        Ok(v) => v,
-        Err(err) => return err,
-    };
+) -> Result<Response, Response> {
+    let (_, caller) = local_node_caller(&state, &headers).await?;
     let result = invoke_local_admin(
         state,
         "inspect",
-        Some(caller.owner_id),
+        caller.owner_id,
         query.log_query,
         None,
     )
-    .await;
+    .await.into_response();
     if result.status().is_success() {
-        return result;
+        return Ok(result);
     }
     // Older CLI bundles may echo configuration excerpts to stderr before verifying the owner.
-    (result.status(), Json(json!({
+    Err((result.status(), Json(json!({
         "code": "local_inspect_failed",
         "detail": "Could not read this computer’s local status."
-    }))).into_response()
+    }))).into_response())
 }
 
 #[derive(Deserialize)]
@@ -1258,44 +1265,49 @@ async fn handle_local_probe_workers(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
     Json(body): Json<ProbeWorkersBody>,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    if let Err(err) = require_seed_ready(&state) {
-        return err;
-    }
-    let (_, caller) = match authenticate_caller(&state, &headers).await {
-        Ok(v) => v,
-        Err(err) => return err,
-    };
+) -> Result<LocalAdminResult, Response> {
+    let (_, caller) = local_node_caller(&state, &headers).await?;
     let candidate = body.extra_path.or(body.path);
     invoke_local_admin(
         state,
         "probe-workers",
-        Some(caller.owner_id),
+        caller.owner_id,
         None,
         Some(json!({ "path": candidate })),
     )
     .await
 }
 
+async fn handle_local_refresh_workers(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+) -> Result<LocalAdminResult, Response> {
+    let (_, caller) = local_node_caller(&state, &headers).await?;
+    invoke_local_admin(state, "refresh-workers", caller.owner_id, None, None).await
+}
+
 async fn handle_local_browser(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    if let Err(err) = require_seed_ready(&state) {
-        return err;
-    }
-    let (_, caller) = match authenticate_caller(&state, &headers).await {
-        Ok(v) => v,
-        Err(err) => return err,
-    };
-    invoke_local_admin(state, "browser", Some(caller.owner_id), None, Some(body)).await
+) -> Result<LocalAdminResult, Response> {
+    let (_, caller) = local_node_caller(&state, &headers).await?;
+    invoke_local_admin(state, "browser", caller.owner_id, None, Some(body)).await
+}
+
+// Lifecycle, connect and configuration must select their bundle under the same lock.
+async fn change_local_node(
+    state: Arc<HostSharedState>,
+    operation: impl FnOnce(&HostSharedState, &ActiveBundlePaths, &str) -> Result<LocalAdminResult, String>
+        + Send + 'static,
+) -> Result<LocalAdminResult, Response> {
+    let origin = state.host_config.read().unwrap().im_origin.clone();
+    local_admin_task(move || {
+        let _guard = state.node_lifecycle.lock().unwrap();
+        let bundle = resolve_active_bundle(&state.paths, &origin, state.dev_repo_root.as_deref())?;
+        operation(&state, &bundle, &origin)
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -1307,26 +1319,12 @@ async fn handle_local_connect(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
     Json(body): Json<ConnectBody>,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    if let Err(err) = require_seed_ready(&state) {
-        return err;
-    }
-    let (access_token, caller) = match authenticate_caller(&state, &headers).await {
-        Ok(v) => v,
-        Err(err) => return err,
-    };
-    let im_origin = state.host_config.read().unwrap().im_origin.clone();
-    let paths = state.paths.clone();
-    let dev_root = state.dev_repo_root.clone();
+) -> Result<LocalAdminResult, Response> {
+    let (access_token, caller) = local_node_caller(&state, &headers).await?;
     let confirm = body.confirm_transfer.unwrap_or(false);
-    let owner_id = caller.owner_id.clone();
+    let owner_id = caller.owner_id;
 
-    let res = tokio::task::spawn_blocking(move || {
-        let _guard = state.node_lifecycle.lock().unwrap();
-        let bundle = resolve_active_bundle(&paths, &im_origin, dev_root.as_deref())?;
+    let mut out = change_local_node(state, move |state, bundle, origin| {
         let active_meta = json!({
             "version": bundle.version,
             "sha256": bundle.sha256,
@@ -1334,9 +1332,9 @@ async fn handle_local_connect(
             "ui_root": bundle.version_root.join("ui").to_string_lossy(),
         });
         let connect_out = run_local_admin_sync(
-            &paths,
-            &bundle,
-            &im_origin,
+            &state.paths,
+            bundle,
+            origin,
             "connect",
             Some(&owner_id),
             None,
@@ -1348,27 +1346,19 @@ async fn handle_local_connect(
         )?;
         if connect_out.ok {
             let desired_autostart = connect_out.body["autostart"].as_bool().unwrap_or(true);
-            let registered = register_login(&state, desired_autostart);
-            state.ui_bridge.login_autostart_changed(get_desktop_login_autostart(&paths));
+            let registered = register_login(state, desired_autostart);
+            state.ui_bridge.login_autostart_changed(get_desktop_login_autostart(&state.paths));
             registered.map_err(|error| format!("本机节点已连接。{error}"))?;
         }
-        Ok::<_, String>(connect_out)
+        Ok(connect_out)
     })
-    .await;
-
-    match res {
-        Ok(Ok(mut out)) => {
-            if out.ok {
-                if let Some(obj) = out.body.as_object_mut() {
-                    obj.insert("ownership".to_string(), json!("managed_online"));
-                }
-            }
-            let status = StatusCode::from_u16(out.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            (status, Json(out.body)).into_response()
+    .await?;
+    if out.ok {
+        if let Some(obj) = out.body.as_object_mut() {
+            obj.insert("ownership".to_string(), json!("managed_online"));
         }
-        Ok(Err(err)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err),
-        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     }
+    Ok(out)
 }
 
 #[derive(Deserialize)]
@@ -1381,97 +1371,63 @@ async fn handle_local_lifecycle(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
     Json(body): Json<LifecycleBody>,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    if let Err(err) = require_seed_ready(&state) {
-        return err;
-    }
-    let (_, caller) = match authenticate_caller(&state, &headers).await {
-        Ok(v) => v,
-        Err(err) => return err,
-    };
+) -> Result<LocalAdminResult, Response> {
+    let (_, caller) = local_node_caller(&state, &headers).await?;
 
-    let im_origin = state.host_config.read().unwrap().im_origin.clone();
-    let paths = state.paths.clone();
-    let dev_root = state.dev_repo_root.clone();
-    let owner_id = caller.owner_id.clone();
+    let owner_id = caller.owner_id;
 
-    let res = tokio::task::spawn_blocking(move || {
-        let _guard = state.node_lifecycle.lock().unwrap();
-        let bundle = resolve_active_bundle(&paths, &im_origin, dev_root.as_deref())?;
+    change_local_node(state, move |state, bundle, origin| {
         let out = if body.action == "autostart" {
-            set_managed_login(&state, &bundle, &im_origin, &owner_id, Some(body.enabled.unwrap_or(true)))?
+            set_managed_login(state, bundle, origin, &owner_id, Some(body.enabled.unwrap_or(true)))?
         } else {
             if !matches!(body.action.as_str(), "start" | "stop" | "restart") {
                 return Ok(LocalAdminResult { status: 400, ok: false, body: json!({ "code": "invalid_action", "detail": "Unsupported lifecycle action" }) });
             }
-            run_local_admin_sync(&paths, &bundle, &im_origin, "lifecycle", Some(&owner_id), None,
+            run_local_admin_sync(&state.paths, bundle, origin, "lifecycle", Some(&owner_id), None,
                 Some(&json!({ "action": body.action })))?
         };
         if !out.ok { return Ok(out); }
-        run_local_admin_sync(&paths, &bundle, &im_origin, "inspect", Some(&owner_id), None, None)
+        run_local_admin_sync(&state.paths, bundle, origin, "inspect", Some(&owner_id), None, None)
     })
-    .await;
-
-    match res {
-        Ok(Ok(out)) => {
-            let status = StatusCode::from_u16(out.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            (status, Json(out.body)).into_response()
-        }
-        Ok(Err(err)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err),
-        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-    }
+    .await
 }
 
 async fn handle_local_config(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    if let Err(err) = require_seed_ready(&state) {
-        return err;
-    }
-    let (_, caller) = match authenticate_caller(&state, &headers).await {
-        Ok(v) => v,
-        Err(err) => return err,
-    };
-    let im_origin = state.host_config.read().unwrap().im_origin.clone();
-    let paths = state.paths.clone();
-    let dev_root = state.dev_repo_root.clone();
-    let owner_id = caller.owner_id.clone();
+) -> Result<LocalAdminResult, Response> {
+    let (_, caller) = local_node_caller(&state, &headers).await?;
+    let owner_id = caller.owner_id;
 
-    let res = tokio::task::spawn_blocking(move || {
-        let _guard = state.node_lifecycle.lock().unwrap();
-        let bundle = resolve_active_bundle(&paths, &im_origin, dev_root.as_deref())?;
+    change_local_node(state, move |state, bundle, origin| {
         let cfg_res = run_local_admin_sync(
-            &paths,
-            &bundle,
-            &im_origin,
+            &state.paths,
+            bundle,
+            origin,
             "config",
             Some(&owner_id),
             None,
             Some(&body),
         )?;
         if !cfg_res.ok {
-            return Ok(cfg_res);
+            return Ok::<_, String>(cfg_res);
         }
-        run_local_admin_sync(&paths, &bundle, &im_origin, "inspect", Some(&owner_id), None, None)
+        let restarted = cfg_res
+            .body
+            .get("restarted")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let mut inspect_res =
+            run_local_admin_sync(&state.paths, bundle, origin, "inspect", Some(&owner_id), None, None)?;
+        if inspect_res.ok {
+            if let Some(obj) = inspect_res.body.as_object_mut() {
+                obj.insert("restarted".to_string(), serde_json::Value::Bool(restarted));
+            }
+        }
+        Ok(inspect_res)
     })
-    .await;
-
-    match res {
-        Ok(Ok(out)) => {
-            let status = StatusCode::from_u16(out.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            (status, Json(out.body)).into_response()
-        }
-        Ok(Err(err)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err),
-        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-    }
+    .await
 }
 
 #[derive(Deserialize)]

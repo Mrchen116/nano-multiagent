@@ -1,7 +1,7 @@
+import { createExternalChannels } from './external-channel-fixture.js';
+import { createSingleThread } from './agent-test-ports.js';
 import { expect, it } from 'vitest';
 import type { AgentConfiguration } from '@nano/product-contracts';
-import { ExternalChannels } from '../src/external.js';
-import { SingleThread } from '../src/single-thread.js';
 import { NodeStore } from '../src/store.js';
 import { prepareLocalAttachments } from '../src/screenshot-delivery.js';
 
@@ -22,12 +22,10 @@ it('admits project_allowed SingleThread chats while isolating revokeConversation
   const group1Gate = new Promise<void>(resolve => { releaseGroup1 = resolve; });
   let group1Blocked = true;
 
-  const product = new SingleThread({
+  const product = createSingleThread({
     nodeId: 'n',
-    ownerId: 'owner',
     store,
     agents: [config],
-    onError: error => { throw error; },
     image: async () => 'img',
     relay: {
       async request(type, frame) {
@@ -36,7 +34,6 @@ it('admits project_allowed SingleThread chats while isolating revokeConversation
       },
     },
     runtime: {
-      onNotification: () => () => {},
       async request(method, params) {
         if (method === 'session.ensure' && group1Blocked) {
           group1Blocked = false;
@@ -117,16 +114,12 @@ it('admits project_allowed SingleThread chats while isolating revokeConversation
 it('surfaces Project scope rather than Private in ExternalChannels outbound restriction errors', async () => {
   const store = new NodeStore(':memory:', 'owner');
   let scope: 'team' | 'project' | 'owner_only' = 'project';
-  const external = new ExternalChannels(':memory:', {
+  const external = createExternalChannels(':memory:', {
     nodeId: 'n',
-    ownerId: 'owner',
     store,
     collaborationScope: () => scope,
     relay: { ready: true, request: async () => ({ type: 'ack', payload: {} } as never) },
     im: async () => ({}),
-    receive: async () => {},
-    permission: async () => {},
-    onError: () => {},
   });
   try {
     await expect(

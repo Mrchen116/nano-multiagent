@@ -4,33 +4,108 @@ import type { PromptContentPart } from '@deepseek-ai/dsh-attachment';
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import type {} from './product-bridge.js';
 import type {} from './local-workers/manager.js';
-import { isRasterImageMime, type WorkerRuntime } from '@nano/product-contracts';
+import { isRasterImageMime, workerRuntimes, type WorkerRuntime } from '@nano/product-contracts';
+import type { AgentConfiguration } from './index.js';
 import type {} from './policy/approval.js';
 import { delegatedSourceInstructions, inboxSourceInstructions } from './policy/sources.js';
 import { normalizeMessageArguments, screenshotMessageProperties, screenshotMessageParameters, publicMessageParameters } from './message-arguments.js';
 import type { AttachmentSource } from './trajectory-attachments.js';
+import { formatWorkerRuntimesContext, listWorkerRuntimesCatalog, resolveWorkerDispatch } from './local-workers/policy.js';
 
 export const name = 'nano-global-mode';
 export const inject = ['nanoWorkers', 'nanoProduct', 'tools', 'systemPrompt', 'attachments', 'nanoApproval', 'nanoTrajectoryAttachments'];
 
 /** Mount just the delegation schema so revocation does not replace other Global tools. */
-export const delegation = {name:'nano-global-delegation',inject:['tools','nanoWorkers'],apply(ctx:Context,config:{workerRuntime?:WorkerRuntime;computerUse:boolean}){
+export const delegation = {name:'nano-global-delegation',inject:['tools','nanoWorkers','systemPrompt'],apply(ctx:Context,config:{workerRuntime?:WorkerRuntime;getConfig?:()=>AgentConfiguration;computerUse:boolean}){
+  // Keep delegate_worker parameter schema static across model catalog refreshes to preserve prompt cache prefixes.
+  // Emit dynamic worker availability/models via native systemPrompt.context (runtime-context messages), not systemPrompt.section.
+  ctx.systemPrompt.context({
+    name: 'nano-worker-runtimes',
+    order: 210,
+    interpolate: false,
+    text: () => {
+      const currentConfig = config.getConfig?.();
+      if (!currentConfig || currentConfig.mode !== 'global') return '';
+      return formatWorkerRuntimesContext(
+        currentConfig,
+        ctx.nanoWorkers.getWorkerCatalog(),
+        ctx.nanoWorkers.getRegisteredDshModels(),
+      ) ?? '';
+    },
+  });
   ctx.tools.register({
-    name:'delegate_worker', description:'Delegate a complete matter to a background worker, send follow-up instructions/corrections, or stop it by worker_id. Start returns worker_id, runtime, and state. Use read_worker to list or inspect workers.',
-    parameters:{type:'object',properties:{action:{type:'string',enum:['start','send','stop']},label:{type:'string',description:'Required on start. A short, user-visible task title in the user’s language. Name the action and its target.'},message:{type:'string',description:'The full assignment on start, or the follow-up instructions on send.'},worker_id:{type:'string'},...(config.computerUse ? {computer_request_ref:{type:'string',description:'On start or send, pass the owner Inbox/IM message ID (or current) to grant computer_use for this worker activation when the task may need Chrome browsing, desktop apps, or clipboard.'}} : {})},required:['action'],additionalProperties:false},
+    name:'delegate_worker', description:'Delegate a complete matter to a background worker, send follow-up instructions/corrections, stop a worker by worker_id, or inspect available worker runtimes/models/reasoning efforts on demand with action="list_runtimes". Omit runtime, model, and reasoning_effort on start by default to use the default worker and its default model/effort. Call action="list_runtimes" only when you need to choose a non-default model or reasoning_effort. Use read_worker to list or inspect dispatched workers.',
+    parameters:{type:'object',properties:{action:{type:'string',enum:['start','send','stop','list_runtimes']},label:{type:'string',description:'Required on start. A short, user-visible task title in the user’s language. Name the action and its target.'},message:{type:'string',description:'The full assignment on start, or the follow-up instructions on send.'},runtime:{type:'string',enum:[...workerRuntimes],description:'Optional on start or list_runtimes. On start, omit by default to use this Agent’s default worker runtime; pass another allowed runtime only when the task clearly fits it or the user asks for it. On list_runtimes, optionally filter to one runtime.'},model:{type:'string',description:'Optional on start only. Omit by default so the chosen worker uses its default model. Specify a model only when the task genuinely requires it or the user explicitly requests one.'},reasoning_effort:{type:'string',description:'Optional on start only. Omit by default so the chosen worker uses its default reasoning effort. Specify only when the task genuinely requires a different effort level or the user explicitly requests one.'},search:{type:'string',description:'Optional on list_runtimes only. Case-insensitive substring to search across all available models beyond the curated short list.'},worker_id:{type:'string'},...(config.computerUse ? {computer_request_ref:{type:'string',description:'On start or send, pass the owner Inbox/IM message ID (or current) to grant computer_use for this worker activation when the task may need Chrome browsing, desktop apps, or clipboard.'}} : {})},required:['action'],additionalProperties:false},
     output:{schema:{type:'object',additionalProperties:true},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},
     execute:async(args,exec)=>{
-      const {action,label,message,worker_id,computer_request_ref}=args as {action:string;label?:string;message?:string;worker_id?:string;computer_request_ref?:string};
+      const {action,label,message,runtime,model,reasoning_effort,search,worker_id,computer_request_ref}=args as {action:string;label?:string;message?:string;runtime?:string;model?:string;reasoning_effort?:string;search?:string;worker_id?:string;computer_request_ref?:string};
       if(computer_request_ref !== undefined && (!config.computerUse || (action!=='start' && action!=='send') || !computer_request_ref.trim())) throw new Error('A computer assignment needs an enabled start or send and an original owner message ID');
       const root=exec.agent;
       if(!root || root.session.header.origin==='subagent')throw new Error('Only the Global root can delegate work');
+      if(action==='list_runtimes') {
+        if(label !== undefined || message !== undefined || model !== undefined || reasoning_effort !== undefined || worker_id !== undefined) {
+          throw new Error('list_runtimes accepts only optional runtime and search');
+        }
+        const currentConfig = config.getConfig?.();
+        if (currentConfig) {
+          return listWorkerRuntimesCatalog(
+            currentConfig,
+            ctx.nanoWorkers.getWorkerCatalog(),
+            ctx.nanoWorkers.getRegisteredDshModels(),
+            { runtime, search },
+          );
+        }
+        return listWorkerRuntimesCatalog(
+          { mode: 'global', provider: '', model: '', workerRuntime: config.workerRuntime ?? 'dsh' },
+          ctx.nanoWorkers.getWorkerCatalog(),
+          ctx.nanoWorkers.getRegisteredDshModels(),
+          { runtime, search },
+        );
+      }
+      if(search !== undefined) throw new Error('search is only valid for list_runtimes');
       if(action==='start' && label?.trim() && message?.trim()) {
+        const currentConfig = config.getConfig?.();
+        if (currentConfig) {
+          const decision = resolveWorkerDispatch(
+            currentConfig,
+            ctx.nanoWorkers.getWorkerCatalog(),
+            ctx.nanoWorkers.getRegisteredDshModels(),
+            { runtime, model, reasoningEffort: reasoning_effort, computerRequestRef: computer_request_ref },
+          );
+          if (!decision.ok) {
+            return decision;
+          }
+          const row = await ctx.nanoWorkers.start(
+            root,
+            decision.runtime,
+            label,
+            message,
+            exec,
+            computer_request_ref,
+            {
+              ...(decision.cliModel ? { cliModel: decision.cliModel } : {}),
+              ...(decision.cliReasoningEffort ? { cliReasoningEffort: decision.cliReasoningEffort } : {}),
+              ...(decision.dshRoute ? { dshRoute: decision.dshRoute } : {}),
+              ...(decision.resolvedModel ? { resolvedModel: decision.resolvedModel } : {}),
+              ...(decision.resolvedReasoningEffort ? { resolvedReasoningEffort: decision.resolvedReasoningEffort } : {}),
+            },
+          );
+          const resolvedEffort = row.resolvedReasoningEffort ?? row.requestedReasoningEffort ?? decision.resolvedReasoningEffort;
+          return {
+            ok: true,
+            worker_id: row.workerId,
+            runtime: row.runtime,
+            model: row.resolvedModel ?? row.requestedModel ?? decision.resolvedModel ?? null,
+            ...(resolvedEffort ? { reasoning_effort: resolvedEffort } : {}),
+            state: row.state,
+          };
+        }
         const row=await ctx.nanoWorkers.start(root,config.workerRuntime??'dsh',label,message,exec,computer_request_ref);
-        return {worker_id:row.workerId,runtime:row.runtime,state:row.state};
+        return {ok:true,worker_id:row.workerId,runtime:row.runtime,model:row.resolvedModel??row.requestedModel??null,state:row.state};
       }
       if(worker_id && (action==='stop' || action==='send' && message?.trim()))
         return ctx.nanoWorkers.control(root,worker_id,action,message??'',exec.signal,exec.callId,computer_request_ref);
-      throw new Error('start requires label and message; send requires worker_id and message; stop requires worker_id');
+      throw new Error('start requires label and message; send requires worker_id and message; stop requires worker_id; list_runtimes takes optional runtime and search');
     },
   });
  }};
@@ -43,7 +118,7 @@ export function apply(ctx: Context, config: { mode?: string; personal?: boolean;
     `You are the long-lived Agent defined above. Work toward your assigned responsibilities and goals, using relevant conversations, memory and execution results to decide what needs attention. Within your responsibilities and authority, initiate useful work and follow through on existing work without waiting for a new request. Collaborate with people and other Agents as peers, and remain responsible for your external communication and results.
 
 Internal coordination
-Handle everyday conversation and small direct actions yourself. Delegate each complete matter that requires investigation and produces an analysis, document or implementation to one background, continuable worker using delegate_worker(action="start", label, message). Send a correction or follow-up to the same worker with delegate_worker(action="send", worker_id, message). Use delegate_worker(action="stop", worker_id) when asked to stop that matter. Never use send_message for internal workers; send_message is exclusively for public IM conversations.
+Handle everyday conversation and small direct actions yourself. Delegate each complete matter that requires investigation and produces an analysis, document or implementation to one background, continuable worker using delegate_worker(action="start", label, message). By default, omit runtime, model, and reasoning_effort so the worker runs on your default runtime with its default model and reasoning effort. Specify runtime only when the task clearly fits another allowed worker (for example, heavy repository coding with an allowed CLI worker) or when the user asks for it—and still omit model and reasoning_effort unless the task genuinely needs a specific model/effort or the user explicitly requests one. Call delegate_worker(action="list_runtimes") only when you need to choose a non-default model or reasoning_effort. If delegate_worker returns ok=false with available_workers, choose from the allowed available options or explain the restriction honestly without claiming the rejected runtime, model, or reasoning effort ran. Send a correction or follow-up to the same worker with delegate_worker(action="send", worker_id, message). Use delegate_worker(action="stop", worker_id) when asked to stop that matter. Never use send_message for internal workers; send_message is exclusively for public IM conversations.
 
 Use read_worker(action="list"|"summary"|"read") for read-only inspection of all first-level workers you dispatched (across DSH and external CLI runtimes) without interrupting or waking them.
 - After dispatching or sending follow-up instructions, continue other work or end the turn—never poll running workers with read_worker or send "continue". Workers wake you automatically on completion or actionable questions (and terminal wakeups include turn and token usage).

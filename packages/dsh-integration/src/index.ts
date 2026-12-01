@@ -29,7 +29,11 @@ import { scheduleEvidence } from './schedule-evidence.js';
 import { isHumanSource } from './input-source.js';
 import { CapabilityState, capabilityDraft, needsSchedules, configurationBlocks } from './capability-state.js';
 import {workObject, type ProactiveSyncObservationsResult, type RuntimeEvent} from '@nano/product-contracts';
-import type { RuntimePublicationEvidence, RuntimeWorkCatalog, RuntimeWorkChild, RuntimeWorkPage } from '@nano/product-contracts';
+import type {
+  AgentConfiguration as ProductAgentConfiguration, PersonalAgentIdentity,
+  RuntimePublicationEvidence, RuntimeWorkCatalog, RuntimeWorkChild, RuntimeWorkPage,
+  SessionBinding as ProductSessionBinding,
+} from '@nano/product-contracts';
 import { childToolLaunches, historicalToolLaunches, jsonBytes, workPage, workPageBytes, workPageItems, WorkCatalogPages } from './work-page.js';
 import { definitionsForRole, effectiveFeatures, type CapabilityTarget } from '@nano/product-contracts/capabilities';
 import { createSessionSchedule, CronOwners, deleteSessionSchedule, listSessionSchedules, updateSessionSchedule } from './cron-owners.js';
@@ -69,40 +73,27 @@ import { InterruptedWork } from './interrupted-work.js';
 import { SessionDeletion } from './agent-deletion.js';
 import { ownedLinks, purgeDerived } from './agent-deletion-derived.js';
 
-export interface AgentConfiguration {
+/** Configuration accepted by the runtime, including partial inspection presets. */
+export interface AgentConfiguration extends Pick<ProductAgentConfiguration,
+  | 'agentId' | 'displayName' | 'revision' | 'workerRuntime' | 'workerRuntimes' | 'workerPolicy'
+  | 'provider' | 'model' | 'reasoningEffort' | 'maxTokens' | 'modelFallbacks'
+  | 'features' | 'workflow' | 'toolAllowlist' | 'skillSelection' | 'skillRoots'
+  | 'extensions' | 'approval' | 'collaborationScope'
+> {
+  workspace?: ProductAgentConfiguration['workspace'];
+  mode?: ProductAgentConfiguration['mode'];
+  executionNode?: ProductAgentConfiguration['executionNode'];
+  knowledge?: ProductAgentConfiguration['knowledge'];
+  personal?: Pick<PersonalAgentIdentity, 'bindingId' | 'ownerId' | 'conversationId' | 'epoch'>;
+  modelRouteFrozen?: boolean;
+  /** Distinguishes a pinned first-level DSH worker from a workflow-scoped child in child-role.ts. */
+  pinnedWorkerModel?: boolean;
   /** Transient witness on a disposable inspection's synthetic preset only. */
   freshDefaultWorkspace?: true;
-  workerRuntime?: import('@nano/product-contracts').WorkerRuntime;
-  personal?: {bindingId:string;ownerId:string;conversationId:string;epoch:number};
-  agentId: string;
-  displayName?: string;
-  executionNode?: import('@nano/product-contracts').AgentConfiguration['executionNode'];
-  workspace?: string;
-  revision: string;
-  provider: string;
-  model: string;
-  reasoningEffort?: string;
-  maxTokens?: number;
-  modelRouteFrozen?: boolean;
-  workflow?: { outputTokenTarget?: number; sizeGuideline?: string };
-  modelFallbacks?: { provider: string; model: string; reasoningEffort?: string; maxTokens?: number }[];
-  features?: Record<string, boolean>;
-  toolAllowlist?: string[];
-  skillSelection?: { mode: 'default_discovery' | 'explicit_allowlist' | 'explicit_denylist'; names: string[] };
-  skillRoots?: { path: string; source: string }[];
-  extensions?: { global?: string; workspace?: string };
-  knowledge?: import('@nano/product-contracts').AgentConfiguration['knowledge'];
-  approval?: import('@nano/product-contracts').ApprovalConfiguration;
-  collaborationScope?: 'team' | 'project' | 'owner_only';
-  mode?: 'single_thread' | 'global';
 }
-export interface SessionBinding {
-  sessionId: string;
-  agentId: string;
-  ownerId: string;
-  cwd: string;
-  revision: string;
-}
+
+/** Execution identity carried by the node/runtime connection. */
+export interface SessionBinding extends Pick<ProductSessionBinding, 'sessionId' | 'agentId' | 'ownerId' | 'cwd' | 'revision'> {}
 type Submit = RuntimeInput<'session.submit'>;
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -471,6 +462,17 @@ export default class NanoRuntime {
       const parent = agent.session.header.parentSession && ctx.agents.get(agent.session.header.parentSession);
       const config = await history.configuration(agent, desired, parent ? (await workflow).childConfiguration(scopes.forAgent(parent)!) : undefined);
       config.workerRuntime=desired.workerRuntime;
+      config.workerRuntimes=desired.workerRuntimes;
+      config.workerPolicy=desired.workerPolicy;
+      if (source === 'resume' && agent.session.header.origin === 'subagent' && config.modelRouteFrozen) {
+        const registered = workers.getRegisteredDshModels();
+        if (
+          registered.length > 0 &&
+          !registered.some(item => item.provider === config.provider && (item.model === config.model || item.name === config.model))
+        ) {
+          throw new Error(`Pinned DSH worker model ${config.provider}/${config.model} is no longer registered on this node`);
+        }
+      }
       if (source === 'resume' && agent.session.header.origin === 'subagent'
         && foldSubagentDescriptor(agent.session.snapshotEvents().filter(event => agent.session.isOwnSeq(event.seq)))?.mode === 'continuable') {
         // Historical execution choices survive resume, but approval follows the current owner configuration.
@@ -546,7 +548,23 @@ export default class NanoRuntime {
     });
     handle('initialize', async value => {
       if (this.accepting) throw new RpcError(-32002, 'Runtime is already initialized');
-      const config = value as { inspectionCheckout?: {cwd:string;deadlineAt:number;requestId?:string}; recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; providers?: Parameters<NativeModelSetup['apply']>[0] };
+      const config = value as { inspectionCheckout?: {cwd:string;deadlineAt:number;requestId?:string}; recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; workerCatalog?: import('@nano/product-contracts').WorkerRuntimeCatalogItem[]; registeredDshModels?: import('@nano/product-contracts').RegisteredDshModelDescriptor[]; providers?: Parameters<NativeModelSetup['apply']>[0] };
+      if (Array.isArray(config.workerCatalog) || Array.isArray(config.registeredDshModels)) {
+        workers.setWorkerCatalog(config.workerCatalog ?? [], config.registeredDshModels);
+      }
+      workers.onPinDshModel = async (workerId, root, route) => {
+        const scopes = await configuration;
+        const rootConfig = scopes.forAgent(root) ?? this.configurations.get(`nano:${this.ownerOf(root.id)}`);
+        if (!rootConfig) throw new Error('Missing root configuration for pinned DSH worker model');
+        await history.pinSubagentModel(workerId, rootConfig, route);
+      };
+      workers.onModelsObserved = (runtime, observedModels, defaultModel) => {
+        this.peer.notify('runtime.workers.models.observed', {
+          runtime,
+          models: observedModels,
+          defaultModel,
+        });
+      };
       if (inspection && config.inspectionCheckout) {
         const {cwd,deadlineAt,requestId} = config.inspectionCheckout;
         process.chdir(cwd);
@@ -1256,6 +1274,20 @@ export default class NanoRuntime {
       },
       'runtime.timezone': value => {
         this.ownerTimezone = value.timezone;
+        return { ok: true };
+      },
+      'runtime.workers.catalog.updated': async value => {
+        workers.setWorkerCatalog(
+          value.workerCatalog as import('@nano/product-contracts').WorkerRuntimeCatalogItem[],
+          value.registeredDshModels as import('@nano/product-contracts').RegisteredDshModelDescriptor[] | undefined,
+        );
+        if (value.workerRuntimes) {
+          await (await configuration).updateNodeWorkerRuntimes(value.workerRuntimes);
+        }
+        return { ok: true };
+      },
+      'runtime.approval.reviewer.updated': async value => {
+        (await configuration).updateApprovalReviewer(value.reviewer);
         return { ok: true };
       },
       'runtime.clock.advance': async value => {

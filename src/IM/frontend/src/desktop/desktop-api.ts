@@ -9,6 +9,7 @@ import type {
   DesktopUpdaterSnapshot,
   DesktopWorkerProbeItem,
 } from "@nano/product-contracts/desktop-local";
+import type { WorkerRuntimeCatalogItem } from "@nano/product-contracts/worker-runtimes";
 import { authFetch } from "../features/auth/auth-fetch";
 import { useAuthStore } from "../features/auth/auth-store";
 import { readHttpError } from "../features/auth/http-error";
@@ -120,11 +121,27 @@ export function inspectDesktopLocalNode(logQuery?: string): Promise<DesktopLocal
   return authedDesktopJson<DesktopLocalInspectResponse>(`/desktop/v1/local-node/inspect${suffix}`);
 }
 
-/** Probe DSH / Codex CLI / Claude Code availability against candidate `PATH`. */
+/** Probe DSH / Codex CLI / Claude Code / Antigravity CLI availability against candidate `PATH`. */
 export function probeDesktopWorkers(extraPath?: string): Promise<{ workers: DesktopWorkerProbeItem[] }> {
   return authedDesktopJson<{ workers: DesktopWorkerProbeItem[] }>("/desktop/v1/local-node/probe-workers", {
     method: "POST",
     body: JSON.stringify({ extra_path: extraPath }),
+  });
+}
+
+/** Force zero-token worker model catalog refresh on the local node and persist its cache. */
+export function refreshDesktopWorkers(): Promise<{
+  workers: DesktopWorkerProbeItem[];
+  worker_runtimes: WorkerRuntimeCatalogItem[];
+  delegated_to_daemon?: boolean;
+}> {
+  return authedDesktopJson<{
+    workers: DesktopWorkerProbeItem[];
+    worker_runtimes: WorkerRuntimeCatalogItem[];
+    delegated_to_daemon?: boolean;
+  }>("/desktop/v1/local-node/refresh-workers", {
+    method: "POST",
+    body: JSON.stringify({}),
   });
 }
 
@@ -161,9 +178,11 @@ export function controlDesktopLocalNode(input: {
   });
 }
 
-/** Validate, atomically persist, and restart (with automatic rollback on failure) local node config. */
-export function saveDesktopLocalNodeConfig(input: DesktopLocalConfigInput): Promise<DesktopLocalInspectResponse> {
-  return authedDesktopJson<DesktopLocalInspectResponse>("/desktop/v1/local-node/config", {
+/** Validate, atomically persist, and hot-apply or restart (with automatic rollback on failure) local node config. */
+export function saveDesktopLocalNodeConfig(
+  input: DesktopLocalConfigInput,
+): Promise<DesktopLocalInspectResponse & { restarted?: boolean }> {
+  return authedDesktopJson<DesktopLocalInspectResponse & { restarted?: boolean }>("/desktop/v1/local-node/config", {
     method: "PUT",
     body: JSON.stringify(input),
   });
@@ -176,17 +195,6 @@ export function openDesktopWorkspacePath(input: {
   action: "open" | "reveal";
 }): Promise<{ ok: true; resolved_path: string }> {
   return authedDesktopJson<{ ok: true; resolved_path: string }>("/desktop/v1/workspace/open", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-/** Attempt local direct trajectory preparation; returns `{ mode: "remote" }` when not local. */
-export function prepareDesktopLocalTrajectory(input: {
-  agent_id: string;
-  session_id: string;
-}): Promise<DesktopTrajectoryPrepareResponse> {
-  return authedDesktopJson<DesktopTrajectoryPrepareResponse>("/desktop/v1/trajectory/prepare", {
     method: "POST",
     body: JSON.stringify(input),
   });

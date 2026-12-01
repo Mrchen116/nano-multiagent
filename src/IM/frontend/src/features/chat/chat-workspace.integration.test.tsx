@@ -1,8 +1,11 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { testConversation, messageCreatedEvent } from "../../test/chat-records";
+import { httpFixture, stubHttpOverride } from "../../test/http-fixture";
+import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
+import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, type MemoryRouterProps } from "react-router-dom";
+import { Route, Routes, type MemoryRouterProps } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguage } from "../../i18n";
@@ -12,6 +15,7 @@ import { awaitWatermarkWrite, loadWatermarks, noteDraftFailed, noteDraftSaved, r
 import type { Conversation } from "./chat-types";
 import { composerStoreFor, EMPTY_COMPOSER_SNAPSHOT, forgetComposerUser } from "./components/composer-draft-store";
 import type { UserStreamEvent, UserStreamSync } from "../../realtime/user-stream";
+import { settingsNode } from "../../test/agent-settings-fixtures";
 
 // ─── Mock attachUserConversationStream ──────────────────────────────────────
 // chat-workspace-page 订阅 user-scoped SSE/WS 流（node.status_changed /
@@ -66,31 +70,18 @@ class FakeWebSocket {
 
 const FIXTURES = {
   conversations: [
-    {
-      id: "c1",
-      title: "Planner",
+    testConversation("c1", "Planner", "u-self", {
       participants: [
         { type: "user", id: "u-self", display_name: "You" },
         { type: "agent", id: "a-planner", display_name: "Planner" }
       ],
       participant_ids: ["u-self", "a-planner"],
-      type: "direct",
-      direct_kind: "agent",
-      owner_id: "u-self",
-      creator_id: "u-self",
-      is_pinned: false,
-      is_muted: false,
-      unread_count: 0,
-      last_message_preview: null,
-      last_message_at: null,
       created_at: "2026-05-01T00:00:00Z",
       run_state: "idle",
       source_agent_id: "a-planner",
       source_node_id: "node-prod"
-    },
-    {
-      id: "c2",
-      title: "Research Squad",
+    }),
+    testConversation("c2", "Research Squad", "u-self", {
       participants: [
         { type: "user", id: "u-self", display_name: "You", user_id: "u-self" },
         { type: "agent", id: "a-planner", display_name: "Planner", user_id: "user-uuid-planner" },
@@ -99,39 +90,23 @@ const FIXTURES = {
       participant_ids: ["u-self", "a-planner", "a-writer"],
       type: "group",
       direct_kind: null,
-      owner_id: "u-self",
-      creator_id: "u-self",
-      is_pinned: false,
-      is_muted: false,
-      unread_count: 0,
-      last_message_preview: null,
-      last_message_at: null,
       created_at: "2026-05-01T00:00:00Z",
       run_state: "idle",
       source_agent_id: "a-writer",
       source_node_id: "node-other"
-    },
-    {
-      id: "c3",
-      title: "Empty Group",
+    }),
+    testConversation("c3", "Empty Group", "u-self", {
       participants: [
         { type: "user", id: "u-self", display_name: "You", user_id: "u-self" }
       ],
       participant_ids: ["u-self"],
       type: "group",
       direct_kind: null,
-      owner_id: "u-self",
-      creator_id: "u-self",
-      is_pinned: false,
-      is_muted: false,
-      unread_count: 0,
-      last_message_preview: null,
-      last_message_at: null,
       created_at: "2026-05-01T00:00:00Z",
       run_state: "idle",
       source_agent_id: null,
       source_node_id: null
-    }
+    })
   ] satisfies Conversation[],
   agents: [
     {agent_id:"a-planner",display_name:"Planner",user_id:"user-uuid-planner"},
@@ -197,11 +172,23 @@ function mockFetch(opts: {
   const skillViewDefaultOn = opts.skillViewDefaultOn ?? true;
   const distillPromptError = opts.distillPromptError;
   const uploadOutcomes = [...(opts.uploadOutcomes ?? [])];
-  const sent: { url: string; init?: RequestInit }[] = [];
   const conversations: Conversation[] = [...FIXTURES.conversations];
-  const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === "string" ? input : input.toString();
-    sent.push({ url, init });
+  function addDirectChat(title: string, agentId: string) {
+    const created: Conversation = testConversation(`c-distill-${conversations.length}`, title, "u-self", {
+      participants: [
+        { type: "user", id: "u-self", display_name: "You", user_id: "u-self" },
+        { type: "agent", id: agentId, display_name: agentId === "a-writer" ? "Writer" : "Planner", user_id: `user-uuid-${agentId}` }
+      ],
+      participant_ids: ["u-self", agentId],
+      created_at: "2026-05-01T00:02:00Z",
+      run_state: "idle",
+      source_agent_id: agentId,
+      source_node_id: "node-prod"
+    });
+    conversations.unshift(created);
+    return created;
+  }
+  const fn = httpFixture(async (url, init): Promise<Response> => {
     if (url.includes("/im/v1/contacts?")) return jsonResponse({ items: FIXTURES.agents.map(a => ({ kind:"agent", user_id:a.user_id, agent_id:a.agent_id, display_name:a.display_name, owner_id:"u-self", owner_display_name:"You", node_name:"laptop-prod", status:"online", work_mode:"single_thread" })), next_cursor:null });
     if (url.endsWith("/commands")) { const state = opts.dynamicAgentState?.(); return jsonResponse({items: FIXTURES.agents.filter(a => conversations.find(c => c.id === url.split("/")[4])?.participants.some(p => p.type === "agent" && p.id === a.agent_id)).map(a => ({agent_id:a.agent_id,display_name:a.display_name,status:"available",skills:[],commands:state?.commands ?? []}))}); }
     if (url.endsWith("/read")) { const id=url.split("/")[4]; return jsonResponse(conversations.find(c => c.id===id)); }
@@ -220,29 +207,7 @@ function mockFetch(opts: {
       }
       const body = JSON.parse(String(init.body));
       const agentId = body.execution_agent_id;
-      const created: Conversation = {
-        id: `c-distill-${conversations.length}`,
-        title: "Generate skill",
-        participants: [
-          { type: "user", id: "u-self", display_name: "You", user_id: "u-self" },
-          { type: "agent", id: agentId, display_name: agentId === "a-writer" ? "Writer" : "Planner", user_id: `user-uuid-${agentId}` }
-        ],
-        participant_ids: ["u-self", agentId],
-        type: "direct",
-        direct_kind: "agent",
-        owner_id: "u-self",
-        creator_id: "u-self",
-        is_pinned: false,
-        is_muted: false,
-        unread_count: 0,
-        last_message_preview: null,
-        last_message_at: null,
-        created_at: "2026-05-01T00:02:00Z",
-        run_state: "idle",
-        source_agent_id: agentId,
-        source_node_id: "node-prod"
-      };
-      conversations.unshift(created);
+      const created = addDirectChat("Generate skill", agentId);
       return jsonResponse({
         conversation: created,
         prompt: "/skill:conversation-skill-distiller\\nsource_jsonl_paths:\\n  /gateway-owned/sessions/session.jsonl\\nexecution_agent_id: " + agentId + "\\ntarget_scope: " + body.target_scope,
@@ -252,29 +217,7 @@ function mockFetch(opts: {
       const body = JSON.parse(String(init.body));
       const agent = (body.participants ?? []).find((p: { type?: string }) => p.type === "agent");
       const agentId = agent?.id ?? "a-planner";
-      const created: Conversation = {
-        id: `c-distill-${conversations.length}`,
-        title: body.title,
-        participants: [
-          { type: "user", id: "u-self", display_name: "You", user_id: "u-self" },
-          { type: "agent", id: agentId, display_name: agentId === "a-writer" ? "Writer" : "Planner", user_id: `user-uuid-${agentId}` }
-        ],
-        participant_ids: ["u-self", agentId],
-        type: "direct",
-        direct_kind: "agent",
-        owner_id: "u-self",
-        creator_id: "u-self",
-        is_pinned: false,
-        is_muted: false,
-        unread_count: 0,
-        last_message_preview: null,
-        last_message_at: null,
-        created_at: "2026-05-01T00:02:00Z",
-        run_state: "idle",
-        source_agent_id: agentId,
-        source_node_id: "node-prod"
-      };
-      conversations.unshift(created);
+      const created = addDirectChat(body.title, agentId);
       return jsonResponse(created, { status: 201 });
     }
     if (/\/im\/v1\/conversations\/c1\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
@@ -290,21 +233,16 @@ function mockFetch(opts: {
         { agent_id: "a-reviewer", display_name: "Reviewer", node_id: "node-prod", user_id: "user-uuid-reviewer" }
       ]);
     }
-    if (url.endsWith("/im/v1/nodes")) {
+    if (url.split("?")[0].endsWith("/im/v1/nodes")) {
       return jsonResponse([
-        {
+        settingsNode({
           node_id: "node-prod",
           owner_id: "u-self",
           node_name: "laptop-prod",
-          status: "online",
           last_heartbeat_at: "2026-05-01T00:00:00Z",
           agent_count: 1,
           version: "1.0",
-          relay_enabled: true,
-          reporting_enabled: true,
-          alias: null,
-          last_error: null
-        }
+        })
       ]);
     }
     if (/\/im\/v1\/agents\/[^/]+\/settings$/.test(url)) {
@@ -386,22 +324,21 @@ function mockFetch(opts: {
     }
     return new Response("not found", { status: 404 });
   });
-  (fn as unknown as { sent: typeof sent }).sent = sent;
   return fn;
 }
 
 function renderAtRoute(initial: NonNullable<MemoryRouterProps["initialEntries"]>[number], queryClient?: QueryClient) {
-  const client = queryClient ?? new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = queryClient ?? createTestQueryClient();
   return render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[initial]}>
-        <Routes>
-          <Route path="/settings/agents/a-planner" element={<h1>Planner configuration</h1>} />
-          <Route path="/chat" element={<ChatWorkspacePage />} />
-          <Route path="/chat/:conversationId" element={<ChatWorkspacePage />} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>
+    withMemoryRouter(
+      client,
+      <Routes>
+        <Route path="/settings/agents/a-planner" element={<h1>Planner configuration</h1>} />
+        <Route path="/chat" element={<ChatWorkspacePage />} />
+        <Route path="/chat/:conversationId" element={<ChatWorkspacePage />} />
+      </Routes>,
+      { initialEntries: [initial] },
+    )
   );
 }
 
@@ -419,6 +356,10 @@ function pasteImages(composer: HTMLElement, names: string[]) {
   });
 }
 
+function historyPage(items: unknown[]) {
+  return jsonResponse({ items, next_before_message_id: null });
+}
+
 function deferredResponse() {
   let resolve!: (response: Response) => void;
   const promise = new Promise<Response>((resolvePromise) => {
@@ -430,6 +371,19 @@ function deferredResponse() {
 describe("ChatWorkspacePage — integration", () => {
   let originalWS: typeof WebSocket;
   let fetchSpy: ReturnType<typeof mockFetch>;
+
+  function stubHistoryGet(
+    conversationId: "c1" | "c2",
+    read: () => Response | Promise<Response>,
+    fallback: typeof fetch = (input, init) => mockFetch()(input, init),
+  ) {
+    const path = `/im/v1/conversations/${conversationId}/messages`;
+    fetchSpy = stubHttpOverride(fallback, (url, init) => {
+      if (url.includes(path) && (!init || init.method === undefined || init.method === "GET")) {
+        return read();
+      }
+    });
+  }
 
   beforeEach(() => {
     // Draft handles, failures and leave watermarks are module state shared across renders.
@@ -600,10 +554,8 @@ describe("ChatWorkspacePage — integration", () => {
     const message = historyMessage("process-message", 1, "Answer from the independent history request");
     const process = { tool_count: 0, thinking_count: 1, background_return_count: 0, reply_process_counts: {},
       has_running_tool: false, approval_allow_count: 0, approval_deny_count: 0 };
-    const baseFetch = fetchSpy;
     let detailRequests = 0;
-    const fetchChat = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+    const fetchChat = stubHttpOverride(fetchSpy, url => {
       if (url.endsWith("/im/v1/conversations")) return sidebar.promise.then(response=>response.clone());
       if (url.endsWith("/im/v1/conversations/c1")) return conversation.promise.then(response=>response.clone());
       if (url.includes("/im/v1/conversations/c1/messages?")) {
@@ -614,9 +566,7 @@ describe("ChatWorkspacePage — integration", () => {
         if (++detailRequests === 1) return jsonResponse({ detail: "temporary failure" }, { status: 503 });
         return jsonResponse({ message: { ...message, thinking: [{ seq: 1, text: "Complete historical thinking" }] }, execution_cleanup_revision: 0 });
       }
-      return baseFetch(input, init);
     });
-    vi.stubGlobal("fetch", fetchChat);
 
     const user = userEvent.setup();
     renderAtRoute("/chat/c1");
@@ -669,16 +619,12 @@ describe("ChatWorkspacePage — integration", () => {
   it("keeps an early history response hidden when detail denies access despite a cached sidebar entry", async () => {
     const conversation = deferredResponse();
     const secret = "History from a revoked conversation";
-    const baseFetch = fetchSpy;
-    const fetchChat = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+    const fetchChat = stubHttpOverride(fetchSpy, url => {
       if (url.endsWith("/im/v1/conversations/c1")) return conversation.promise;
       if (url.includes("/im/v1/conversations/c1/messages?")) {
         return jsonResponse({ items: [historyMessage("revoked", 1, secret)], next_before_message_id: null });
       }
-      return baseFetch(input, init);
     });
-    vi.stubGlobal("fetch", fetchChat);
     const client = new QueryClient();
     client.setQueryData(["chat", "conversations"], FIXTURES.conversations);
     renderAtRoute("/chat/c1", client);
@@ -691,14 +637,12 @@ describe("ChatWorkspacePage — integration", () => {
   });
 
   it.each(["initial cached view", "stream recovery"])("keeps %s closed after a transient detail error and lets the user retry", async (phase) => {
-    const baseFetch = fetchSpy;
     let unavailable = phase === "initial cached view";
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input).endsWith("/im/v1/conversations/c1") && unavailable) {
+    stubHttpOverride(fetchSpy, url => {
+      if (url.endsWith("/im/v1/conversations/c1") && unavailable) {
         return jsonResponse({ detail: "temporary failure" }, { status: 503 });
       }
-      return baseFetch(input, init);
-    }));
+    });
     const client = new QueryClient();
     if (unavailable) client.setQueryData(["chat", "conversation-detail", "c1", "u-self"], FIXTURES.conversations.find(chat => chat.id === "c1"));
     renderAtRoute("/chat/c1", client);
@@ -715,12 +659,10 @@ describe("ChatWorkspacePage — integration", () => {
   });
 
   it.each(['active', 'unavailable'])('opens the existing Agent configuration directly for an already-created %s PA', async (status) => {
-    const baseFetch = fetchSpy;
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input).endsWith('/im/v1/personal-agent')) return jsonResponse({binding:{binding_id:'pa',agent_id:'a-planner',owner_id:'u-self',owner_user_id:'u-self',node_id:'node-prod',node_epoch:1,conversation_id:'c1',display_name:'Planner',status},creation:null,policy:{revision:1,excluded_conversation_ids:[]}});
-      if (String(input).endsWith('/im/v1/personal-agent/incidents')) return jsonResponse({items:[]});
-      return baseFetch(input, init);
-    }));
+    stubHttpOverride(fetchSpy, url => {
+      if (url.endsWith('/im/v1/personal-agent')) return jsonResponse({binding:{binding_id:'pa',agent_id:'a-planner',owner_id:'u-self',owner_user_id:'u-self',node_id:'node-prod',node_epoch:1,conversation_id:'c1',display_name:'Planner',status},creation:null,policy:{revision:1,excluded_conversation_ids:[]}});
+      if (url.endsWith('/im/v1/personal-agent/incidents')) return jsonResponse({items:[]});
+    });
     renderAtRoute('/chat/c1');
     await screen.findByText('Hi Planner');
     const user = userEvent.setup();
@@ -731,15 +673,13 @@ describe("ChatWorkspacePage — integration", () => {
   });
 
   it.each(['c1','c2'])('adopts edited text into %s with access checks, explicit replacement and no send', async target => {
-    const baseFetch=fetchSpy;
     let privateState: Record<string,unknown>={'$reply':'Saved reply'};
     let revision=1;
     let writable=false;
     let sourceOpened=false;
     const card={...FIXTURES.messagesC1[0],id:'reply-card',sender:{type:'agent',id:'a-planner',display_name:'Planner'},sender_user_id:'user-uuid-planner',sender_type:'agent',content:'Suggested reply',
       interactive:{format:'openui',catalog_version:'nano-iui-1',source:`$reply = "Initial reply"\nroot = Col([TextArea($reply, null, "Reply draft"), Button("Adopt", @ComposeMessage("${target}", $reply))])`}};
-    const customFetch=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
-      const url=String(input);
+    const customFetch=stubHttpOverride(fetchSpy, (url, init) => {
       if(url.endsWith('/im/v1/personal-agent'))return jsonResponse({binding:{binding_id:'pa',agent_id:'a-planner',owner_id:'u-self',owner_user_id:'u-self',node_id:'node-prod',node_epoch:1,conversation_id:'c1',display_name:'Planner',status:'active'},policy:{revision:1,excluded_conversation_ids:[]}});
       if(url.endsWith('/im/v1/personal-agent/incidents'))return jsonResponse({items:[]});
       if(url.endsWith('/interaction-state')){
@@ -752,9 +692,7 @@ describe("ChatWorkspacePage — integration", () => {
         return jsonResponse({...FIXTURES.conversations.find(c=>c.id==="c1"),can_write:true});
       }
       if(url.endsWith(`/im/v1/conversations/${target}`)) return jsonResponse({...FIXTURES.conversations.find(c=>c.id===target),can_write:writable});
-      return baseFetch(input,init);
     });
-    vi.stubGlobal('fetch',customFetch);
     composerStoreFor('u-self').set(target,{...EMPTY_COMPOSER_SNAPSHOT,draft:'Existing reply',pending:[{url:'/old.png',file_name:'old.png'}]});
     const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
     const view=renderAtRoute('/chat/c1');
@@ -814,9 +752,7 @@ describe("ChatWorkspacePage — integration", () => {
       }),
     });
     vi.stubGlobal("fetch", fetchSpy);
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
+    const queryClient = createTestQueryClient();
 
     renderAtRoute("/chat/c1", queryClient);
     await screen.findByRole("heading", { name: "Planner" });
@@ -848,9 +784,7 @@ describe("ChatWorkspacePage — integration", () => {
   });
 
   it("renders cached route history after client-side navigation without requiring refresh", async () => {
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity } }
-    });
+    const queryClient = createTestQueryClient({ queries: { staleTime: Infinity } });
     queryClient.setQueryData(["chat", "conversations"], FIXTURES.conversations);
     queryClient.setQueryData(["chat", "messages", "c1"], {
       items: FIXTURES.messagesC1,
@@ -894,7 +828,7 @@ describe("ChatWorkspacePage — integration", () => {
   });
 
   it.each(["before leaving", "while away"])("removes a message discarded %s from the cached return page", async phase => {
-    const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
+    const client = createTestQueryClient();
     renderAtRoute("/chat/c1", client);
     await screen.findByText("Hi Planner");
     const discard = () => act(() => emitSharedChatEvent({
@@ -929,27 +863,17 @@ describe("ChatWorkspacePage — integration", () => {
 
   it("merges typed REST boundaries and live agent.config.changed events into the active timeline", async () => {
     const baseFetch = mockFetch();
-    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (/\/im\/v1\/conversations\/c1\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
-        return jsonResponse({
-          items: [
-            {
-              type: "agent_config_changed",
-              id: "rest-config-boundary",
-              conversation_id: "c1",
-              agent_id: "a-planner",
-              before_message_id: "m1",
-              applied_at: "2026-05-01T00:00:00Z"
-            },
-            { type: "message", message: FIXTURES.messagesC1[0] }
-          ],
-          next_before_message_id: null
-        });
-      }
-      return baseFetch(input, init);
-    }) as ReturnType<typeof mockFetch>;
-    vi.stubGlobal("fetch", fetchSpy);
+    stubHistoryGet("c1", () => historyPage([
+      {
+        type: "agent_config_changed",
+        id: "rest-config-boundary",
+        conversation_id: "c1",
+        agent_id: "a-planner",
+        before_message_id: "m1",
+        applied_at: "2026-05-01T00:00:00Z"
+      },
+      { type: "message", message: FIXTURES.messagesC1[0] }
+    ]), baseFetch);
 
     renderAtRoute("/chat/c1");
     const anchor = await screen.findByText("Hi Planner");
@@ -972,9 +896,7 @@ describe("ChatWorkspacePage — integration", () => {
   });
 
   it("does not carry a prior conversation boundary into a reset for another conversation", async () => {
-    const baseFetch = mockFetch();
-    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
+    fetchSpy = stubHttpOverride(mockFetch(), (url, init) => {
       if (/\/im\/v1\/conversations\/c1\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
         return jsonResponse({
           items: [
@@ -999,9 +921,7 @@ describe("ChatWorkspacePage — integration", () => {
           next_before_message_id: null
         });
       }
-      return baseFetch(input, init);
-    }) as ReturnType<typeof mockFetch>;
-    vi.stubGlobal("fetch", fetchSpy);
+    });
 
     const user = userEvent.setup();
     renderAtRoute("/chat/c1");
@@ -1029,7 +949,7 @@ describe("ChatWorkspacePage — integration", () => {
     expect(composer.value).toContain("  /gateway-owned/sessions/session.jsonl");
     expect(composer.value).toContain("execution_agent_id: a-planner");
     expect(composer.value).toContain("target_scope: agent");
-    const distillRequest = (fetchSpy as unknown as { sent: { url: string; init?: RequestInit }[] }).sent.find(
+    const distillRequest = fetchSpy.sent.find(
       (request) => request.url.endsWith("/im/v1/conversations/distill-prompt")
     );
     expect(distillRequest).toBeDefined();
@@ -1093,7 +1013,7 @@ describe("ChatWorkspacePage — integration", () => {
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
 
     expect(await screen.findByText(/Enable conversation-skill-distiller/)).toBeInTheDocument();
-    const postedConversation = (fetchSpy as unknown as { sent: { url: string; init?: RequestInit }[] }).sent.find(
+    const postedConversation = fetchSpy.sent.find(
       (r) => r.url.endsWith("/im/v1/conversations") && r.init?.method === "POST"
     );
     expect(postedConversation).toBeUndefined();
@@ -1112,7 +1032,7 @@ describe("ChatWorkspacePage — integration", () => {
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
 
     expect(await screen.findByText(/Enable conversation-skill-distiller/)).toBeInTheDocument();
-    const request = (fetchSpy as unknown as { sent: { url: string; init?: RequestInit }[] }).sent.find(
+    const request = fetchSpy.sent.find(
       (item) => item.url.endsWith("/im/v1/conversations/distill-prompt") && item.init?.method === "POST"
     );
     expect(request).toBeUndefined();
@@ -1132,7 +1052,7 @@ describe("ChatWorkspacePage — integration", () => {
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
 
     expect(await screen.findByText(/Enable skill/)).toBeInTheDocument();
-    const postedConversation = (fetchSpy as unknown as { sent: { url: string; init?: RequestInit }[] }).sent.find(
+    const postedConversation = fetchSpy.sent.find(
       (r) => r.url.endsWith("/im/v1/conversations") && r.init?.method === "POST"
     );
     expect(postedConversation).toBeUndefined();
@@ -1151,7 +1071,7 @@ describe("ChatWorkspacePage — integration", () => {
     await user.click(screen.getByRole("button", { name: "Start distillation" }));
 
     expect(await screen.findByText(/Enable skill/)).toBeInTheDocument();
-    const postedConversation = (fetchSpy as unknown as { sent: { url: string; init?: RequestInit }[] }).sent.find(
+    const postedConversation = fetchSpy.sent.find(
       (r) => r.url.endsWith("/im/v1/conversations") && r.init?.method === "POST"
     );
     expect(postedConversation).toBeUndefined();
@@ -1172,7 +1092,7 @@ describe("ChatWorkspacePage — integration", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not prepare the selected chats.");
     expect(screen.getByRole("alert")).not.toHaveTextContent("createDistillPrompt");
     expect(screen.getByRole("heading", { name: "Distill conversations" })).toBeInTheDocument();
-    const postedConversation = (fetchSpy as unknown as { sent: { url: string; init?: RequestInit }[] }).sent.find(
+    const postedConversation = fetchSpy.sent.find(
       (request) => request.url.endsWith("/im/v1/conversations") && request.init?.method === "POST"
     );
     expect(postedConversation).toBeUndefined();
@@ -1181,7 +1101,7 @@ describe("ChatWorkspacePage — integration", () => {
   // bugfix-442: 侧边栏会话列表必须随实时消息流 + 读消息刷新，否则未读角标 /
   // preview / 时间 / 排序停在加载时的快照。两条 regression 分别锁住两个触发点。
   function conversationGetCount(spy: ReturnType<typeof mockFetch>): number {
-    const sent = (spy as unknown as { sent: { url: string; init?: RequestInit }[] }).sent;
+    const sent = spy.sent;
     return sent.filter(
       (s) =>
         s.url.endsWith("/im/v1/conversations") &&
@@ -1301,14 +1221,7 @@ describe("ChatWorkspacePage — integration", () => {
 
   it("refreshes the active pane when a same-conversation message.sent event updates the sidebar preview", async () => {
     let c1Messages = FIXTURES.messagesC1;
-    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (/\/im\/v1\/conversations\/c1\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
-        return jsonResponse({ items: c1Messages, next_before_message_id: null });
-      }
-      return mockFetch()(input, init);
-    }) as ReturnType<typeof mockFetch>;
-    vi.stubGlobal("fetch", fetchSpy);
+    stubHistoryGet("c1", () => historyPage(c1Messages));
 
     renderAtRoute("/chat/c1");
     await screen.findByText("Hi Planner");
@@ -1377,14 +1290,7 @@ describe("ChatWorkspacePage — integration", () => {
       permission_requests: []
     };
     let c1Messages = [...FIXTURES.messagesC1, syntheticRelayMirror];
-    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (/\/im\/v1\/conversations\/c1\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
-        return jsonResponse({ items: c1Messages, next_before_message_id: null });
-      }
-      return mockFetch()(input, init);
-    }) as ReturnType<typeof mockFetch>;
-    vi.stubGlobal("fetch", fetchSpy);
+    stubHistoryGet("c1", () => historyPage(c1Messages));
 
     renderAtRoute("/chat/c1");
     await screen.findByText("synthetic relay mirror that should disappear");
@@ -1418,18 +1324,11 @@ describe("ChatWorkspacePage — integration", () => {
     const racedHistoryMessages = FIXTURES.messagesC1.map((message) =>
       message.id === "m1" ? { ...message, content: "Hi Planner after raced reset" } : message
     );
-    let c1MessagesResponse = () => Promise.resolve(
-      jsonResponse({ items: FIXTURES.messagesC1, next_before_message_id: null })
-    );
-    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (/\/im\/v1\/conversations\/c1\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
-        c1MessageRequestCount += 1;
-        return c1MessagesResponse();
-      }
-      return mockFetch()(input, init);
-    }) as ReturnType<typeof mockFetch>;
-    vi.stubGlobal("fetch", fetchSpy);
+    let c1MessagesResponse = () => Promise.resolve(historyPage(FIXTURES.messagesC1));
+    stubHistoryGet("c1", () => {
+      c1MessageRequestCount += 1;
+      return c1MessagesResponse();
+    });
 
     renderAtRoute("/chat/c1");
     await screen.findByText("Hi Planner");
@@ -1441,7 +1340,7 @@ describe("ChatWorkspacePage — integration", () => {
     });
     resolveRefetch = () => {
       for (const resolve of pendingRefetchResolvers.splice(0)) {
-        resolve(jsonResponse({ items: racedHistoryMessages, next_before_message_id: null }));
+        resolve(historyPage(racedHistoryMessages));
       }
     };
     const requestCountBeforeRacedRefetch = c1MessageRequestCount;
@@ -1465,18 +1364,12 @@ describe("ChatWorkspacePage — integration", () => {
     await waitFor(() => expect(c1MessageRequestCount).toBeGreaterThan(requestCountBeforeRacedRefetch));
 
     act(() => {
-      emitSharedChatEvent({
-        type: "message.created",
-        conversation_id: "c1",
+      emitSharedChatEvent(messageCreatedEvent({
         message_id: "m-live-one-reset-only",
         sender_user_id: "user-uuid-planner",
-        sender_type: "agent",
         content: "live row gets one reset grace",
-        tool_calls: [],
-        token_usage: null,
-        delivery_status: "completed",
-        created_at: "2026-05-01T00:03:00Z"
-      }, 48);
+        created_at: "2026-05-01T00:03:00Z",
+      }), 48);
     });
 
     await screen.findByText("live row gets one reset grace");
@@ -1487,9 +1380,7 @@ describe("ChatWorkspacePage — integration", () => {
       expect(screen.getByText("live row gets one reset grace")).toBeInTheDocument();
     });
 
-    c1MessagesResponse = () => Promise.resolve(
-      jsonResponse({ items: FIXTURES.messagesC1, next_before_message_id: null })
-    );
+    c1MessagesResponse = () => Promise.resolve(historyPage(FIXTURES.messagesC1));
     const requestCountBeforeConvergingRefetch = c1MessageRequestCount;
 
     act(() => {
@@ -1528,25 +1419,15 @@ describe("ChatWorkspacePage — integration", () => {
       ),
       staleAgentMessage
     ];
-    let requestCount = 0;
     let resolveRaced!: (response: Response) => void;
-    let deferHistory = false;
-    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (/\/im\/v1\/conversations\/c1\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
-        requestCount += 1;
-        if (deferHistory) return new Promise<Response>((resolve) => { resolveRaced = resolve; });
-        return jsonResponse({ items: initialItems, next_before_message_id: null });
-      }
-      return mockFetch()(input, init);
-    }) as ReturnType<typeof mockFetch>;
-    vi.stubGlobal("fetch", fetchSpy);
+    const readHistory = vi.fn<() => Response | Promise<Response>>(() => historyPage(initialItems));
+    stubHistoryGet("c1", readHistory);
 
     renderAtRoute("/chat/c1");
     await screen.findByText("Hi Planner");
     await waitFor(() => expect(capturedStatusHandler).toBeTruthy());
-    deferHistory = true;
-    const before = requestCount;
+    readHistory.mockImplementation(() => new Promise<Response>((resolve) => { resolveRaced = resolve; }));
+    const before = readHistory.mock.calls.length;
     act(() => {
       capturedStatusHandler!({
         eventType: "message.sent",
@@ -1562,7 +1443,7 @@ describe("ChatWorkspacePage — integration", () => {
         eventId: 60
       });
     });
-    await waitFor(() => expect(requestCount).toBeGreaterThan(before));
+    await waitFor(() => expect(readHistory.mock.calls.length).toBeGreaterThan(before));
 
     act(() => {
       emitSharedChatEvent({
@@ -1583,7 +1464,7 @@ describe("ChatWorkspacePage — integration", () => {
     expect(await screen.findByText("live final content")).toBeInTheDocument();
 
     await act(async () => {
-      resolveRaced(jsonResponse({ items: staleItems, next_before_message_id: null }));
+      resolveRaced(historyPage(staleItems));
       await Promise.resolve();
     });
     await screen.findByText("history response applied marker");
@@ -1599,25 +1480,15 @@ describe("ChatWorkspacePage — integration", () => {
       ),
       discardedMessage
     ];
-    let requestCount = 0;
     let resolveRaced!: (response: Response) => void;
-    let deferHistory = false;
-    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (/\/im\/v1\/conversations\/c1\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
-        requestCount += 1;
-        if (deferHistory) return new Promise<Response>((resolve) => { resolveRaced = resolve; });
-        return jsonResponse({ items: initialItems, next_before_message_id: null });
-      }
-      return mockFetch()(input, init);
-    }) as ReturnType<typeof mockFetch>;
-    vi.stubGlobal("fetch", fetchSpy);
+    const readHistory = vi.fn<() => Response | Promise<Response>>(() => historyPage(initialItems));
+    stubHistoryGet("c1", readHistory);
 
     renderAtRoute("/chat/c1");
     await screen.findByText("discard this live bubble");
     await waitFor(() => expect(capturedStatusHandler).toBeTruthy());
-    deferHistory = true;
-    const before = requestCount;
+    readHistory.mockImplementation(() => new Promise<Response>((resolve) => { resolveRaced = resolve; }));
+    const before = readHistory.mock.calls.length;
     act(() => {
       capturedStatusHandler!({
         eventType: "message.sent",
@@ -1633,7 +1504,7 @@ describe("ChatWorkspacePage — integration", () => {
         eventId: 63
       });
     });
-    await waitFor(() => expect(requestCount).toBeGreaterThan(before));
+    await waitFor(() => expect(readHistory.mock.calls.length).toBeGreaterThan(before));
 
     act(() => {
       emitSharedChatEvent({
@@ -1646,7 +1517,7 @@ describe("ChatWorkspacePage — integration", () => {
     expect(screen.queryByText("discard this live bubble")).not.toBeInTheDocument();
 
     await act(async () => {
-      resolveRaced(jsonResponse({ items: staleItems, next_before_message_id: null }));
+      resolveRaced(historyPage(staleItems));
       await Promise.resolve();
     });
     await screen.findByText("discard race reset marker");
@@ -1658,25 +1529,15 @@ describe("ChatWorkspacePage — integration", () => {
       message.id === "m1" ? { ...message, content: "optimistic race reset marker" } : message
     );
     const baseFetch = mockFetch();
-    let requestCount = 0;
     let resolveRaced!: (response: Response) => void;
-    let deferHistory = false;
-    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (/\/im\/v1\/conversations\/c1\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
-        requestCount += 1;
-        if (deferHistory) return new Promise<Response>((resolve) => { resolveRaced = resolve; });
-        return jsonResponse({ items: FIXTURES.messagesC1, next_before_message_id: null });
-      }
-      return baseFetch(input, init);
-    }) as ReturnType<typeof mockFetch>;
-    vi.stubGlobal("fetch", fetchSpy);
+    const readHistory = vi.fn<() => Response | Promise<Response>>(() => historyPage(FIXTURES.messagesC1));
+    stubHistoryGet("c1", readHistory, baseFetch);
 
     renderAtRoute("/chat/c1");
     await screen.findByText("Hi Planner");
     await waitFor(() => expect(capturedStatusHandler).toBeTruthy());
-    deferHistory = true;
-    const before = requestCount;
+    readHistory.mockImplementation(() => new Promise<Response>((resolve) => { resolveRaced = resolve; }));
+    const before = readHistory.mock.calls.length;
     act(() => {
       capturedStatusHandler!({
         eventType: "message.sent",
@@ -1692,7 +1553,7 @@ describe("ChatWorkspacePage — integration", () => {
         eventId: 65
       });
     });
-    await waitFor(() => expect(requestCount).toBeGreaterThan(before));
+    await waitFor(() => expect(readHistory.mock.calls.length).toBeGreaterThan(before));
 
     const user = userEvent.setup();
     const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
@@ -1701,7 +1562,7 @@ describe("ChatWorkspacePage — integration", () => {
     expect(await screen.findByText("optimistic survives stale history",{selector:"span"})).toBeInTheDocument();
 
     await act(async () => {
-      resolveRaced(jsonResponse({ items: staleItems, next_before_message_id: null }));
+      resolveRaced(historyPage(staleItems));
       await Promise.resolve();
     });
     await screen.findByText("optimistic race reset marker");
@@ -1710,9 +1571,7 @@ describe("ChatWorkspacePage — integration", () => {
 
   it("converges active messages, conversations, agents, and nodes after recovery", async () => {
     let recovered = false;
-    const baseFetch = mockFetch();
-    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
+    fetchSpy = stubHttpOverride(mockFetch(), (url, init) => {
       if (url.endsWith("/im/v1/conversations/c1")) {
         const detail = FIXTURES.conversations.find(item => item.id === "c1");
         return jsonResponse(recovered ? { ...detail, title: "Recovered Planner" } : detail);
@@ -1743,7 +1602,7 @@ describe("ChatWorkspacePage — integration", () => {
           }
         ]);
       }
-      if (url.endsWith("/im/v1/nodes")) {
+      if (url.split("?")[0].endsWith("/im/v1/nodes")) {
         return jsonResponse([
           {
             node_id: recovered ? "node-recovered" : "node-prod",
@@ -1760,9 +1619,7 @@ describe("ChatWorkspacePage — integration", () => {
           }
         ]);
       }
-      return baseFetch(input, init);
-    }) as ReturnType<typeof mockFetch>;
-    vi.stubGlobal("fetch", fetchSpy);
+    });
 
     renderAtRoute("/chat/c1");
     await screen.findByText("Hi Planner");
@@ -1797,18 +1654,13 @@ describe("ChatWorkspacePage — integration", () => {
     await waitFor(() => expect(capturedStatusHandler).toBeTruthy());
 
     act(() => {
-      emitSharedChatEvent({
-        type: "message.created",
-        conversation_id: "c1",
+      emitSharedChatEvent(messageCreatedEvent({
         message_id: "m99",
         sender_user_id: "agent:a-planner",
-        sender_type: "agent",
         content: "",
-        tool_calls: [],
-        token_usage: null,
         delivery_status: "running",
-        created_at: "2026-05-01T00:00:10Z"
-      });
+        created_at: "2026-05-01T00:00:10Z",
+      }));
       emitSharedChatEvent({
         type: "message.delta",
         conversation_id: "c1",
@@ -1840,18 +1692,13 @@ describe("ChatWorkspacePage — integration", () => {
     await waitFor(() => expect(capturedStatusHandler).toBeTruthy());
 
     act(() => {
-      emitSharedChatEvent({
-        type: "message.created",
-        conversation_id: "c1",
+      emitSharedChatEvent(messageCreatedEvent({
         message_id: "m-elapsed",
         sender_user_id: "agent:a-planner",
-        sender_type: "agent",
         content: "",
-        tool_calls: [],
-        token_usage: null,
         delivery_status: "running",
         created_at: new Date(Date.now() - 5000).toISOString(),
-      });
+      }));
       emitSharedChatEvent({
         type: "message.completed",
         conversation_id: "c1",
@@ -1877,7 +1724,7 @@ describe("ChatWorkspacePage — integration", () => {
     await user.type(composer, "hello");
     await user.click(screen.getByRole("button", { name: /Send/i }));
     await waitFor(() => {
-      const sent = (fetchSpy as unknown as { sent: { url: string; init?: RequestInit }[] }).sent;
+      const sent = fetchSpy.sent;
       const posted = sent.find((r) => /messages$/.test(r.url) && r.init?.method === "POST");
       expect(posted).toBeDefined();
     });
@@ -1906,7 +1753,7 @@ describe("ChatWorkspacePage — integration", () => {
     await user.click(screen.getByRole("button", { name: /Send/i }));
 
     await waitFor(() => {
-      const sent = (fetchSpy as unknown as { sent: { url: string; init?: RequestInit }[] }).sent;
+      const sent = fetchSpy.sent;
       const posted = sent.find(
         (r) => /\/conversations\/c1\/messages$/.test(r.url) && r.init?.method === "POST"
       );
@@ -2020,12 +1867,11 @@ describe("ChatWorkspacePage — integration", () => {
     const upload = deferredResponse();
     const send = deferredResponse();
     const fallbackFetch = mockFetch();
-    fetchSpy = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
+    fetchSpy = httpFixture((url, init, input) => {
       if (/\/im\/v1\/uploads/.test(url) && init?.method === "POST") return upload.promise;
       if (/\/im\/v1\/conversations\/c1\/messages$/.test(url) && init?.method === "POST") return send.promise;
       return fallbackFetch(input, init);
-    }) as ReturnType<typeof mockFetch>;
+    }, "throw");
     vi.stubGlobal("fetch", fetchSpy);
     renderAtRoute("/chat/c1");
     await screen.findByText("Hi Planner");
@@ -2071,11 +1917,10 @@ describe("ChatWorkspacePage — integration", () => {
     const user = userEvent.setup();
     const upload = deferredResponse();
     const fallbackFetch = mockFetch();
-    fetchSpy = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
+    fetchSpy = httpFixture((url, init, input) => {
       if (/\/im\/v1\/uploads/.test(url) && init?.method === "POST") return upload.promise;
       return fallbackFetch(input, init);
-    }) as ReturnType<typeof mockFetch>;
+    }, "throw");
     vi.stubGlobal("fetch", fetchSpy);
     renderAtRoute("/chat/c1");
     await screen.findByText("Hi Planner");
@@ -2172,18 +2017,13 @@ describe("ChatWorkspacePage — integration", () => {
     // A late echo for the same message id must not produce a duplicate bubble.
     await waitFor(() => expect(capturedStatusHandler).toBeTruthy());
     act(() => {
-      emitSharedChatEvent({
-        type: "message.created",
-        conversation_id: "c1",
+      emitSharedChatEvent(messageCreatedEvent({
         message_id: "m2",
         sender_user_id: "u-self",
         sender_type: "user",
         content: "Say hello briefly",
-        tool_calls: [],
-        token_usage: null,
-        delivery_status: "completed",
-        created_at: "2026-05-01T00:00:02Z"
-      });
+        created_at: "2026-05-01T00:00:02Z",
+      }));
     });
 
     await waitFor(() => {
@@ -2193,16 +2033,12 @@ describe("ChatWorkspacePage — integration", () => {
   });
 
   it("keeps the update wait from POST when the message echo arrives first", async () => {
-    const baseFetch = mockFetch();
     let finishPost!: (response: Response) => void;
-    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
+    fetchSpy = stubHttpOverride(mockFetch(), (url, init) => {
       if (/\/im\/v1\/conversations\/c1\/messages$/.test(url) && init?.method === "POST") {
         return new Promise<Response>((resolve) => { finishPost = resolve; });
       }
-      return baseFetch(input, init);
-    }) as ReturnType<typeof mockFetch>;
-    vi.stubGlobal("fetch", fetchSpy);
+    });
     const user = userEvent.setup();
     renderAtRoute("/chat/c1");
     await screen.findByText("Hi Planner");
@@ -2247,18 +2083,14 @@ describe("ChatWorkspacePage — integration", () => {
     await waitFor(() => expect(capturedStatusHandler).toBeTruthy());
 
     act(() => {
-      emitSharedChatEvent({
-        type: "message.created",
+      emitSharedChatEvent(messageCreatedEvent({
         conversation_id: "c3",
         message_id: "m-live-1",
         sender_user_id: "user-uuid-planner",
-        sender_type: "agent",
         content: "live reply",
-        tool_calls: [],
-        token_usage: null,
         delivery_status: "running",
-        created_at: "2026-05-01T00:00:09Z"
-      });
+        created_at: "2026-05-01T00:00:09Z",
+      }));
     });
 
     await waitFor(() => expect(screen.getByText(/live reply/)).toBeInTheDocument());
@@ -2271,14 +2103,12 @@ describe("ChatWorkspacePage — integration", () => {
 
   it("clears the queued choice status when the Agent delivery receipt arrives", async () => {
     let delivered = false;
-    const fallback = mockFetch();
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input).includes('/conversations/c1/messages') && !init?.method) return jsonResponse({items:[{
+    stubHttpOverride(mockFetch(), (url, init) => {
+      if (url.includes('/conversations/c1/messages') && !init?.method) return jsonResponse({items:[{
         ...FIXTURES.messagesC1[0], content:'', delivery_status:delivered?'completed':'pending',
         interaction_reply:{source_message_id:'card',source_summary:'行程',agent_id:'a-planner',state:{},fields:[{name:'mode',label:'方式',value:'bike',display_value:'骑行'}]},
       }],next_before_message_id:null});
-      return fallback(input,init);
-    }));
+    });
     renderAtRoute('/chat/c1');
     await screen.findByText(/Saved, waiting for Agent|已保存，等待 Agent 处理/);
     delivered=true;
@@ -2344,18 +2174,12 @@ describe("ChatWorkspacePage — integration", () => {
 
     // Agent reply via WS with created_at BEFORE the user message (01Z < 02Z)
     act(() => {
-      emitSharedChatEvent({
-        type: "message.created",
-        conversation_id: "c1",
+      emitSharedChatEvent(messageCreatedEvent({
         message_id: "m-agent-reply",
         sender_user_id: "user-uuid-planner",
-        sender_type: "agent",
         content: "agent answer",
-        tool_calls: [],
-        token_usage: null,
-        delivery_status: "completed",
-        created_at: "2026-05-01T00:00:01Z"   // earlier than user's 00:00:02Z
-      });
+        created_at: "2026-05-01T00:00:01Z",
+      }));
     });
 
     await waitFor(() => expect(screen.getByText("agent answer")).toBeInTheDocument());
@@ -2373,14 +2197,12 @@ describe("ChatWorkspacePage — integration", () => {
   // ─── feat-438-M1 R4: ⚙ entry dispatch by conversation kind ────────────────
 
   it.each(["stream", "reconnect"] as const)("retires an old execution page after %s and discards its late response", async source => {
-    const baseFetch = fetchSpy;
     let revision = 0;
     let finishOlder: ((response: Response) => void) | undefined;
     let processSignal: AbortSignal | null | undefined;
     const pendingProcess = deferredResponse();
     const latest = historyMessage("anchor", 1, "Published answer stays readable");
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+    stubHttpOverride(fetchSpy, (url, init) => {
       if (url.endsWith("/im/v1/conversations")) {
         return jsonResponse({ items: FIXTURES.conversations.map(chat => chat.id === "c1" ? { ...chat, execution_cleanup_revision: revision } : chat) });
       }
@@ -2397,8 +2219,7 @@ describe("ChatWorkspacePage — integration", () => {
             has_running_tool: false, approval_allow_count: 0, approval_deny_count: 0 }
         } }], next_before_message_id: revision ? null : "anchor" });
       }
-      return baseFetch(input, init);
-    }));
+    });
     renderAtRoute("/chat/c1");
     await screen.findByText(latest.content);
     fireEvent.click(screen.getByRole("button", {name: /Process.*1 thinking/}));
@@ -2435,8 +2256,7 @@ describe("ChatWorkspacePage — integration", () => {
     const olderPage = Array.from({ length: 6 }, (_, idx) => historyMessage(`old-${idx + 1}`, idx, `older ${idx + 1}`));
     const olderReceipt = { recipient_id: "bob", display_name: "Bob", status: "sent" };
     let receiptStatus = "sent";
-    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
+    fetchSpy = stubHttpOverride((input, init) => mockFetch()(input, init), (url, init) => {
       if (/\/im\/v1\/conversations\/c1\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
         if (url.endsWith("/messages/old-1")) {
           return jsonResponse({ message: { ...olderPage[0], receipts: [{ ...olderReceipt, status: "read" }] }, execution_cleanup_revision: 0 });
@@ -2449,18 +2269,8 @@ describe("ChatWorkspacePage — integration", () => {
         })) } : message);
         return jsonResponse({ items, next_before_message_id: "new-1" });
       }
-      return mockFetch()(input, init);
-    }) as ReturnType<typeof mockFetch>;
-    const sent: { url: string; init?: RequestInit }[] = [];
-    const originalImpl = fetchSpy.getMockImplementation()!;
-    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      sent.push({ url, init });
-
-      return originalImpl(input, init);
     });
-    (fetchSpy as unknown as { sent: typeof sent }).sent = sent;
-    vi.stubGlobal("fetch", fetchSpy);
+    const sent = fetchSpy.sent;
 
     renderAtRoute("/chat/c1");
     expect(await screen.findByText("history new-1")).toBeInTheDocument();
@@ -2518,10 +2328,7 @@ describe("ChatWorkspacePage — integration", () => {
     const olderResponse = new Promise<Response>((resolve) => {
       resolveOlder = () => resolve(jsonResponse({ items: olderPage, next_before_message_id: null }));
     });
-    const sent: { url: string; init?: RequestInit }[] = [];
-    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      sent.push({ url, init });
+    fetchSpy = stubHttpOverride((input, init) => mockFetch()(input, init), (url, init) => {
 
       if (/\/im\/v1\/conversations\/c1\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
         if (url.includes("before_message_id=guard-new-1")) {
@@ -2529,10 +2336,8 @@ describe("ChatWorkspacePage — integration", () => {
         }
         return jsonResponse({ items: newestPage, next_before_message_id: "guard-new-1" });
       }
-      return mockFetch()(input, init);
-    }) as ReturnType<typeof mockFetch>;
-    (fetchSpy as unknown as { sent: typeof sent }).sent = sent;
-    vi.stubGlobal("fetch", fetchSpy);
+    });
+    const sent = fetchSpy.sent;
 
     renderAtRoute("/chat/c1");
     expect(await screen.findByText("history guard-new-1")).toBeInTheDocument();
@@ -2568,18 +2373,8 @@ describe("ChatWorkspacePage — integration", () => {
   });
 
   it("does not show no-more history while a newly selected conversation's history metadata is still unknown", async () => {
-    let resolveC2!: () => void;
-    const c2Messages = new Promise<Response>((resolve) => {
-      resolveC2 = () => resolve(jsonResponse({ items: [], next_before_message_id: null }));
-    });
-    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (/\/im\/v1\/conversations\/c2\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
-        return c2Messages;
-      }
-      return mockFetch()(input, init);
-    }) as ReturnType<typeof mockFetch>;
-    vi.stubGlobal("fetch", fetchSpy);
+    const c2Messages = deferredResponse();
+    stubHistoryGet("c2", () => c2Messages.promise);
 
     const user = userEvent.setup();
     renderAtRoute("/chat/c1");
@@ -2588,23 +2383,13 @@ describe("ChatWorkspacePage — integration", () => {
 
     expect(screen.getByRole("heading", { name: "Research Squad" })).toBeInTheDocument();
     expect(screen.queryByText(/No earlier messages/i)).not.toBeInTheDocument();
-    act(() => resolveC2());
+    act(() => c2Messages.resolve(historyPage([])));
     await screen.findByText(/No messages yet/i);
   });
 
   it("does not render the previous conversation messages while the newly selected conversation history is still loading", async () => {
-    let resolveC2!: () => void;
-    const c2Messages = new Promise<Response>((resolve) => {
-      resolveC2 = () => resolve(jsonResponse({ items: [], next_before_message_id: null }));
-    });
-    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (/\/im\/v1\/conversations\/c2\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
-        return c2Messages;
-      }
-      return mockFetch()(input, init);
-    }) as ReturnType<typeof mockFetch>;
-    vi.stubGlobal("fetch", fetchSpy);
+    const c2Messages = deferredResponse();
+    stubHistoryGet("c2", () => c2Messages.promise);
 
     const user = userEvent.setup();
     renderAtRoute("/chat/c1");
@@ -2614,62 +2399,37 @@ describe("ChatWorkspacePage — integration", () => {
 
     expect(screen.getByRole("heading", { name: "Research Squad" })).toBeInTheDocument();
     expect(screen.queryByText("Hi Planner")).not.toBeInTheDocument();
-    act(() => resolveC2());
+    act(() => c2Messages.resolve(historyPage([])));
     await screen.findByText(/No messages yet/i);
   });
 
   it("ignores shared stream chat events for other conversations before the active conversation history seeds the reducer", async () => {
-    let resolveC1!: () => void;
-    const c1Messages = new Promise<Response>((resolve) => {
-      resolveC1 = () => resolve(jsonResponse({ items: FIXTURES.messagesC1, next_before_message_id: null }));
-    });
-    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (/\/im\/v1\/conversations\/c1\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
-        return c1Messages;
-      }
-      return mockFetch()(input, init);
-    }) as ReturnType<typeof mockFetch>;
-    vi.stubGlobal("fetch", fetchSpy);
+    const c1Messages = deferredResponse();
+    stubHistoryGet("c1", () => c1Messages.promise);
 
     renderAtRoute("/chat/c1");
     expect(await screen.findByRole("heading", { name: "Planner" })).toBeInTheDocument();
     await waitFor(() => expect(capturedStatusHandler).toBeTruthy());
 
     act(() => {
-      emitSharedChatEvent({
-        type: "message.created",
+      emitSharedChatEvent(messageCreatedEvent({
         conversation_id: "c2",
         message_id: "m-c2-before-c1-seed",
         sender_user_id: "user-uuid-writer",
-        sender_type: "agent",
         content: "c2 should not seed c1 pane",
-        tool_calls: [],
-        token_usage: null,
-        delivery_status: "completed",
-        created_at: "2026-05-01T00:03:00Z"
-      });
+        created_at: "2026-05-01T00:03:00Z",
+      }));
     });
 
     expect(screen.queryByText("c2 should not seed c1 pane")).not.toBeInTheDocument();
-    act(() => resolveC1());
+    act(() => c1Messages.resolve(historyPage(FIXTURES.messagesC1)));
     await screen.findByText("Hi Planner");
     expect(screen.queryByText("c2 should not seed c1 pane")).not.toBeInTheDocument();
   });
 
   it("keeps an active conversation live message that arrives before the switched conversation history resolves", async () => {
-    let resolveC2!: () => void;
-    const c2Messages = new Promise<Response>((resolve) => {
-      resolveC2 = () => resolve(jsonResponse({ items: [], next_before_message_id: null }));
-    });
-    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (/\/im\/v1\/conversations\/c2\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
-        return c2Messages;
-      }
-      return mockFetch()(input, init);
-    }) as ReturnType<typeof mockFetch>;
-    vi.stubGlobal("fetch", fetchSpy);
+    const c2Messages = deferredResponse();
+    stubHistoryGet("c2", () => c2Messages.promise);
 
     const user = userEvent.setup();
     renderAtRoute("/chat/c1");
@@ -2681,24 +2441,19 @@ describe("ChatWorkspacePage — integration", () => {
     expect(screen.queryByText("Hi Planner")).not.toBeInTheDocument();
 
     act(() => {
-      emitSharedChatEvent({
-        type: "message.created",
+      emitSharedChatEvent(messageCreatedEvent({
         conversation_id: "c2",
         message_id: "m-c2-live-before-history",
         sender_user_id: "user-uuid-writer",
-        sender_type: "agent",
         content: "c2 live before history",
-        tool_calls: [],
-        token_usage: null,
-        delivery_status: "completed",
-        created_at: "2026-05-01T00:04:00Z"
-      });
+        created_at: "2026-05-01T00:04:00Z",
+      }));
     });
 
     await screen.findByText("c2 live before history");
     expect(screen.queryByText("Hi Planner")).not.toBeInTheDocument();
 
-    act(() => resolveC2());
+    act(() => c2Messages.resolve(historyPage([])));
     await waitFor(() => {
       expect(screen.getByText("c2 live before history")).toBeInTheDocument();
     });
@@ -2771,5 +2526,54 @@ describe("ChatWorkspacePage — integration", () => {
       expect(screen.queryByRole("heading", { name: "Planner" })).not.toBeInTheDocument();
     });
     expect(screen.queryByRole("dialog", { name: /Group settings/i })).not.toBeInTheDocument();
+  });
+
+  it("feat-849: returning to a conversation with cached messagesQuery preserves unread_threads jump pill", async () => {
+    const user = userEvent.setup();
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (/\/im\/v1\/conversations\/c2\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "m-c2-tail",
+                conversation_id: "c2",
+                sender_user_id: "user-uuid-planner",
+                sender_type: "agent",
+                sender: { type: "agent", id: "a-planner", display_name: "Planner" },
+                content: "Latest tail message",
+                attachments: [],
+                delivery_status: "completed",
+                created_at: "2026-05-01T00:10:00Z"
+              }
+            ],
+            next_before_message_id: "m-c2-tail",
+            unread_threads: [
+              {
+                root_message_id: "root-offscreen-1",
+                unread_count: 2,
+                root_created_at: "2026-05-01T00:00:00Z",
+                latest_reply_at: "2026-05-01T00:05:00Z"
+              }
+            ]
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return baseFetch(input, init);
+    }));
+
+    renderAtRoute("/chat/c2");
+    expect(await screen.findByTestId("thread-unread-jump-pill")).toHaveTextContent("1 unread thread");
+
+    await user.click(screen.getByRole("button", { name: /Planner/i }));
+    await screen.findByText("Hi Planner");
+    expect(screen.queryByTestId("thread-unread-jump-pill")).not.toBeInTheDocument();
+
+    // Return to c2 while messagesQuery.data is already warm in React Query cache.
+    await user.click(screen.getByRole("button", { name: /Research Squad/i }));
+    expect(await screen.findByTestId("thread-unread-jump-pill")).toHaveTextContent("1 unread thread");
   });
 });

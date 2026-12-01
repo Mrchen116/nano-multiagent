@@ -100,24 +100,66 @@ function newNode(
     updated_by: actor,
   };
 }
-function acyclic(ids: string[], edges: Obj[]) {
-  const pending = new Map(ids.map((id) => [id, 0]));
-  const outgoing = new Map(ids.map((id) => [id, [] as string[]]));
-  for (const edge of edges) {
-    pending.set(edge.to, pending.get(edge.to)! + 1);
-    outgoing.get(edge.from)!.push(edge.to);
+
+function rootDefinition(args: Obj) {
+  const title = text(args.title, "title", 240);
+  const description = text(args.description ?? "", "description", 32000, true);
+  const addsRootChild = Array.isArray(args.operations) &&
+    args.operations.some((op: Obj | null) => op?.op === "add_task" && op.container_id === "n1");
+  return {title, description, mode: args.mode ?? (addsRootChild ? "dag" : "none")};
+}
+
+// Both phases construct the root from the same command, using their own identity and timestamp.
+function initialTaskGraph(
+  args: Obj,
+  root: ReturnType<typeof rootDefinition>,
+  scope: {graph_id: string; owner_id?: string; conversation_id: string},
+  identity: Obj,
+  author: string,
+  at: string,
+): Obj {
+  const node = newNode("n1", null, root.title, author, at, {
+    description: root.description,
+    status: args.status ?? "todo",
+    result: text(args.result ?? "", "result", 32000, true),
+    mode: root.mode,
+    created_by: identity,
+    updated_by_actor: identity,
+    assignee: args.assignee == null ? null : actorRef(args.assignee),
+    ...(args.proposed_for_user_id != null ? {proposed_for_user_id: args.proposed_for_user_id} : {}),
+    ...(args.wait ? {wait: args.wait} : {}),
+  });
+  return {
+    schema_version: 2,
+    ...scope,
+    root_node_id: node.id,
+    revision: 1,
+    nodes: [node],
+    dependencies: [],
+    created_at: at,
+    updated_at: at,
+    updated_by: author,
+  };
+}
+
+function acyclic(edges: Obj[]) {
+  if (!edges.length) return;
+  // An unfinished visit is marked null. Finished vertices no longer need an adjacency list.
+  const outgoing = new Map<string, string[] | null>();
+  for (const {from, to} of edges) {
+    const targets = outgoing.get(from);
+    if (targets) targets.push(to);
+    else outgoing.set(from, [to]);
   }
-  const ready = ids.filter((id) => !pending.get(id));
-  let visited = 0;
-  while (ready.length) {
-    const id = ready.pop()!;
-    visited++;
-    for (const end of outgoing.get(id)!) {
-      pending.set(end, pending.get(end)! - 1);
-      if (!pending.get(end)) ready.push(end);
-    }
+  function reachesCycle(id: string): boolean {
+    const targets = outgoing.get(id);
+    if (!targets) return targets === null;
+    outgoing.set(id, null);
+    if (targets.some(reachesCycle)) return true;
+    outgoing.delete(id);
+    return false;
   }
-  if (visited !== ids.length) invalid("Relationships must not contain a cycle");
+  for (const id of outgoing.keys()) if (reachesCycle(id)) invalid("Relationships must not contain a cycle");
 }
 export function validateDocument(doc: Obj) {
   if (doc.schema_version !== 2) invalid("Unsupported task graph schema_version");
@@ -171,11 +213,9 @@ export function validateDocument(doc: Obj) {
     if (n.id !== root.id) {
       let p = by.get(n.container_id);
       if (!p || p.mode === "none") invalid("Every non-root node must belong to a subdivided scope");
-      const seen = new Set([n.id]);
-      while (true) {
-        if (seen.has(p.id) || seen.size >= 8)
+      for (let depth = 1; ; depth++) {
+        if (depth >= 8)
           invalid("Containment must reach the root within eight levels without a cycle");
-        seen.add(p.id);
         if (p.id === root.id) break;
         p = by.get(p.container_id);
         if (!p) invalid("Containment must reach the root");
@@ -210,8 +250,14 @@ export function validateDocument(doc: Obj) {
     new Set(doc.dependencies.map((e: Obj) => `${e.from}\0${e.to}`)).size !== doc.dependencies.length
   )
     invalid("Dependencies must be unique");
-  acyclic([...by.keys()], doc.dependencies);
-  acyclic([...by.keys()], derivations);
+  // DAG dependencies and exploration derivations cannot share vertices across their scopes.
+  acyclic(derivations.length ? derivations.concat(doc.dependencies) : doc.dependencies);
+}
+// Older documents can lack the next ordinal. Deleted node numbers must never be reused.
+function nextNodeNumber(nodes: Obj[], minimum = nodes.length): number {
+  let last = minimum;
+  for (const node of nodes) if (/^n\d+$/.test(node.id)) last = Math.max(last, Number(node.id.slice(1)));
+  return last + 1;
 }
 const editable = ["title", "description", "mode", "status", "result", "links", "order", "wait", "proposed_for_user_id"];
 export function applyOperations(
@@ -256,12 +302,7 @@ export function applyOperations(
         if (refs[ref] || ref.startsWith("@"))
           invalid("client_ref must be unique within the batch and not start with @");
         const parent = resolve(op.container_id);
-        const ordinal =
-          doc.next_node_number ??
-          Math.max(
-            nodes.size,
-            ...[...nodes.keys()].filter((k) => /^n\d+$/.test(k)).map((k) => Number(k.slice(1))),
-          ) + 1;
+        const ordinal = doc.next_node_number ?? nextNodeNumber(doc.nodes, nodes.size);
         const id = `n${ordinal}`;
         doc.next_node_number = ordinal + 1;
         const fields = Object.fromEntries(editable.filter((k) => k in op).map((k) => [k, op[k]]));
@@ -374,33 +415,82 @@ function actorRef(value: any): Obj {
 function sameActor(a: Obj | null, b: Obj | null): boolean {
   return a?.type === b?.type && a?.id === b?.id;
 }
-function directCounts(doc: Obj, id: string): Obj {
-  const counts: Obj = {proposed:0,todo:0,doing:0,waiting:0,in_review:0,done:0,paused:0,backlog:0,closed:0,total:0};
-  for (const n of doc.nodes) if (n.container_id === id) { counts[n.status] = (counts[n.status] ?? 0) + 1; counts.total++; }
+function graphNode(doc: Obj | null, id: string): Obj | undefined {
+  return doc?.nodes.find((node: Obj) => node.id === id);
+}
+function emptyCounts(): Obj {
+  return {proposed:0,todo:0,doing:0,waiting:0,in_review:0,done:0,paused:0,backlog:0,closed:0,total:0};
+}
+function countStatus(counts: Obj, status: string) {
+  counts[status] = (counts[status] ?? 0) + 1;
+  counts.total++;
+}
+function directCounts(nodes: Obj[], id: string): Obj {
+  const counts = emptyCounts();
+  for (const n of nodes) if (n.container_id === id) countStatus(counts, n.status);
   return counts;
 }
-function rootGoalSummary(root: Obj): string {
-  return String(root.description ?? "").trim().slice(0, 400);
+function compareTaskCards(a: Obj, b: Obj): number {
+  return b.updated_at.localeCompare(a.updated_at)
+    || b.graph_id.localeCompare(a.graph_id)
+    || b.node_id.localeCompare(a.node_id);
 }
-function summary(d: Obj): Obj {
-  const root = d.nodes.find((n: Obj) => n.id === d.root_node_id);
+
+function readCardCursor(value: unknown, identity: Obj, errorMessage: string): Obj | undefined {
+  if (value == null) return;
+  try {
+    const saved = JSON.parse(Buffer.from(text(value, "cursor", 2048), "base64url").toString());
+    if (sortedJsonUtf8(saved.identity) !== sortedJsonUtf8(identity)) throw Error();
+    const after = saved.after;
+    text(after.updated_at, "cursor time");
+    text(after.graph_id, "cursor graph");
+    text(after.node_id, "cursor node");
+    return after;
+  } catch {
+    fail("invalid_arguments", errorMessage);
+  }
+}
+
+function taskCardPage(cards: Obj[], limit: number, identity: Obj, after?: Obj) {
+  // Existing cursors compare raw wire strings, even though cards are sorted with localeCompare.
+  const eligible = after ? cards.filter(card =>
+    card.updated_at < after.updated_at ||
+    (card.updated_at === after.updated_at && (card.graph_id < after.graph_id ||
+      (card.graph_id === after.graph_id && card.node_id < after.node_id)))
+  ) : cards;
+  const items = eligible.slice(0, limit);
+  const last = items.at(-1);
+  const next = last && eligible.length > limit
+    ? Buffer.from(JSON.stringify({
+        identity,
+        after: { updated_at: last.updated_at, graph_id: last.graph_id, node_id: last.node_id },
+      })).toString("base64url")
+    : null;
+  return { items, next };
+}
+
+/** Graph metadata with the root or the requested card as its subject. */
+function summary(d: Obj, card?: Obj): Obj {
+  const root = graphNode(d, d.root_node_id)!;
+  const subject = card ?? root;
   return {
-    ...Object.fromEntries(
-      ["graph_id", "root_node_id", "revision", "created_at", "updated_at", "updated_by"].map(
-        (k) => [k, d[k]],
-      ),
-    ),
-    title: root.title,
+    graph_id: d.graph_id,
+    root_node_id: d.root_node_id,
+    revision: d.revision,
+    created_at: d.created_at,
+    updated_at: card ? card.updated_at : d.updated_at,
+    updated_by: d.updated_by,
+    title: subject.title,
     root_title: root.title,
-    root_goal_summary: rootGoalSummary(root),
-    mode: root.mode,
-    status: root.status,
+    root_goal_summary: String(root.description ?? "").trim().slice(0, 400),
+    mode: subject.mode,
+    status: subject.status,
     ...(root.proposed_for_user_id ? {proposed_for_user_id: root.proposed_for_user_id} : {}),
     ...(root.wait ? {wait:root.wait} : {}),
     ...(root.doing_wake ? {doing_wake: root.doing_wake} : {}),
     created_by: root.created_by,
     assignee: root.assignee,
-    direct_counts: directCounts(d, root.id),
+    direct_counts: directCounts(d.nodes, subject.id),
     relative_url: `/tasks/${d.graph_id}`,
   };
 }
@@ -474,7 +564,7 @@ export class TaskGraphService {
   private canDelete(node: Obj, actor: Obj, user: string): boolean {
     return sameActor(node.created_by, actor) || (actor.type === "user" && !!this.row("SELECT is_company_admin FROM users WHERE id=?", user)?.is_company_admin);
   }
-  private projection(doc: Obj, user: string, actor: Obj): Obj {
+  private projection(doc: Obj, user: string): Obj {
     const c = this.chat(doc.conversation_id, user);
     if (!c) forbidden();
     // Query mode does not revoke mutation rights; shared PA writes still use reviewed delivery.
@@ -494,17 +584,13 @@ export class TaskGraphService {
   private directHumanPeerWithAgent(conversationId: string): string | null {
     const conv = this.row("SELECT type FROM conversations WHERE id=?", conversationId);
     if (conv?.type !== "direct") return null;
-    const members = this.db
-      .prepare(
-        "SELECT u.id, u.username FROM conversation_participants p JOIN users u ON u.id=p.user_id WHERE p.conversation_id=? AND u.username!='system'",
-      )
-      .all(conversationId) as { id: string; username: string }[];
+    const members = this.rows(
+      "SELECT u.id, u.username FROM conversation_participants p JOIN users u ON u.id=p.user_id WHERE p.conversation_id=? AND u.username!='system'",
+      conversationId,
+    );
     if (members.length !== 2) return null;
-    const humans = members.filter((m) => !m.username.startsWith("agent:"));
-    const agents = members.filter((m) => m.username.startsWith("agent:"));
-    if (humans.length !== 1 || agents.length !== 1) return null;
-    const humanId = humans[0]!.id;
-    return qualifiedUser(this.db, humanId) ? humanId : null;
+    const human = members.find(m => !m.username.startsWith("agent:"));
+    return human && members.some(m => m.username.startsWith("agent:")) && qualifiedUser(this.db, human.id) ? human.id : null;
   }
   private validateCommand(action:string,args:Obj):void {
     if (
@@ -548,7 +634,7 @@ export class TaskGraphService {
    */
   async runtimeState(actor:TaskGraphActor,args:Obj):Promise<TaskExecutionState> {
     const graph=this.execute(actor,'get',{graph_id:args.graph_id,view:'all'});
-    const node=graph.nodes.find((node:Obj)=>node.id===args.node_id);
+    const node=graphNode(graph, args.node_id);
     if(!node)forbidden();
     if(node.assignee?.type!=='agent')return {state:'unknown'};
     try{return await this.execution?.runtime?.(node.assignee.id)??{state:'unknown'};}
@@ -586,36 +672,12 @@ export class TaskGraphService {
       next=applyOperations(before!,args.operations,actor.id,nowIso,text(args.change_note,'change_note',8000,true),identity).document;
     } else {
       const chat = text(args.conversation_id, 'conversation_id');
-      const defaultMode = Array.isArray(args.operations) && args.operations.some((op: any) => op?.op === 'add_task' && op?.container_id === 'n1') ? 'dag' : 'none';
-      const draft: Obj = {
-        schema_version: 2,
-        graph_id: 'tg_preview',
-        conversation_id: chat,
-        root_node_id: 'n1',
-        revision: 1,
-        nodes: [
-          newNode('n1', null, text(args.title, 'title', 240), actor.id, nowIso, {
-            description: text(args.description ?? '', 'description', 32000, true),
-            status: args.status ?? 'todo',
-            result: text(args.result ?? '', 'result', 32000, true),
-            mode: args.mode ?? defaultMode,
-            created_by: identity,
-            updated_by_actor: identity,
-            assignee: args.assignee == null ? null : actorRef(args.assignee),
-            ...(args.proposed_for_user_id != null ? {proposed_for_user_id: args.proposed_for_user_id} : {}),
-            ...(args.wait ? {wait: args.wait} : {}),
-          }),
-        ],
-        dependencies: [],
-        created_at: nowIso,
-        updated_at: nowIso,
-        updated_by: actor.id,
-      };
+      const draft = initialTaskGraph(args, rootDefinition(args), {graph_id: 'tg_preview', conversation_id: chat}, identity, actor.id, nowIso);
       next = args.operations !== undefined ? applyOperations(draft, args.operations, actor.id, nowIso, '', identity).document : (validateDocument(draft), draft);
     }
     const checked:CheckedWait[]=[];
     for (const n of next.nodes) {
-      const old=before?.nodes.find((x:Obj)=>x.id===n.id);
+      const old=graphNode(before, n.id);
       if (n.status!=='waiting' || (old?.status==='waiting' && sortedJsonUtf8(old.wait)===sortedJsonUtf8(n.wait))) continue;
       if (n.wait?.schedule_id == null) continue;
       if (n.assignee?.type!=='agent')
@@ -711,14 +773,14 @@ export class TaskGraphService {
         chat,
       )) {
         const d = JSON.parse(row.document_json),
-          n = d.nodes.find((n: Obj) => n.id === row.node_id);
+          n = graphNode(d, row.node_id);
         if (n && this.chat(d.conversation_id, user))
           items.push({
             graph_id: d.graph_id,
             node_id: n.id,
             scope_id: n.container_id,
             title: n.title,
-            root_title: d.nodes.find((x: Obj) => x.id === d.root_node_id).title,
+            root_title: graphNode(d, d.root_node_id)!.title,
             status: n.status,
             updated_at: row.updated_at,
           });
@@ -773,7 +835,7 @@ export class TaskGraphService {
     const chat = args.conversation_id ?? null;
     if (chat !== null) this.writable(text(chat, "conversation_id"), user);
     if (action === "create" && !chat) fail("conversation_required", "Choose a writable conversation for the task");
-    const before = action === "create" ? null : structuredClone(doc);
+    const before = action === "create" ? null : doc;
     const source = actor.source_message_id ? this.source(actor.source_message_id, user) : null;
     if (actor.source_message_id && !source) forbidden();
     const provenance = {
@@ -786,54 +848,23 @@ export class TaskGraphService {
     const persistNotices = () => {
       for (const notice of taskNotices(doc, before, p.display_name, ref => this.identity(ref), uid => !!this.row("SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?", doc.conversation_id, uid) && !!qualifiedUser(this.db, uid), { kind: actor.kind, id: actor.id }))
         notices.push(this.messaging.persistTaskNotice(doc.conversation_id, p.id, notice.content, {...notice.metadata,actor:{type:actor.kind,id:actor.id},
-          ...(actor.kind==='user'&&doc.nodes.some((n:Obj)=>n.id===notice.metadata.node_id&&before?.nodes.find((p:Obj)=>p.id===n.id)?.status!==n.status&&(n.status==='paused'||n.status==='doing'&&n.resume_request?.revision===doc.revision))
-            ?{human_control:{action:doc.nodes.find((n:Obj)=>n.id===notice.metadata.node_id).status==='paused'?'pause':'resume',actor:{type:'user',id:actor.id},task_refs:notice.metadata.task_refs,revision:doc.revision,event_time:doc.updated_at}}:{}),
+          ...(actor.kind==='user'&&doc.nodes.some((n:Obj)=>n.id===notice.metadata.node_id&&graphNode(before, n.id)?.status!==n.status&&(n.status==='paused'||n.status==='doing'&&n.resume_request?.revision===doc.revision))
+            ?{human_control:{action:graphNode(doc, notice.metadata.node_id)!.status==='paused'?'pause':'resume',actor:{type:'user',id:actor.id},task_refs:notice.metadata.task_refs,revision:doc.revision,event_time:doc.updated_at}}:{}),
           ...(delegatedOwner?{authorized_by:delegatedOwner}:{})}));
     };
     const now = new Date().toISOString();
     let changed: string[] = [],
       result: Obj;
     if (action === "create") {
-      const title = text(args.title, "title", 240),
-        description = text(args.description ?? "", "description", 32000, true);
-      const defaultMode =
-        Array.isArray(args.operations) &&
-        args.operations.some((op: any) => op?.op === "add_task" && op?.container_id === "n1")
-          ? "dag"
-          : "none";
-      const rootMode = args.mode ?? defaultMode;
-      if (!isTaskMode(rootMode))
+      const root = rootDefinition(args);
+      if (!isTaskMode(root.mode))
         fail("invalid_arguments", "Root mode must be none, dag or explore");
       let graphId: string;
       do {
         graphId = `tg_${randomUUID().replaceAll("-", "").slice(0, 8)}`;
       } while (this.row("SELECT 1 FROM task_graphs WHERE graph_id=?", graphId));
-      doc = {
-        schema_version: 2,
-        graph_id: graphId,
-        owner_id: p.owner_id,
-        conversation_id: chat,
-        root_node_id: "n1",
-        revision: 1,
-        nodes: [
-          newNode("n1", null, title, actorName, now, {
-            description,
-            status: args.status ?? "todo",
-            result: text(args.result ?? "", "result", 32000, true),
-            mode: rootMode,
-            created_by: identity,
-            updated_by_actor: identity,
-            assignee: args.assignee == null ? null : actorRef(args.assignee),
-            ...(args.proposed_for_user_id != null ? { proposed_for_user_id: args.proposed_for_user_id } : {}),
-            ...(args.wait ? { wait: args.wait } : {}),
-            last_chat_id: chat,
-          }),
-        ],
-        dependencies: [],
-        created_at: now,
-        updated_at: now,
-        updated_by: actorName,
-      };
+      doc = initialTaskGraph(args, root, {graph_id: graphId, owner_id: p.owner_id, conversation_id: chat}, identity, actorName, now);
+      doc.nodes[0].last_chat_id = chat;
       if (args.operations !== undefined) {
         const applied = applyOperations(doc, args.operations, actorName, now, "", identity);
         doc = { ...applied.document, revision: 1 };
@@ -857,14 +888,11 @@ export class TaskGraphService {
         );
       if (action === "delete") {
         const id = args.node_id ?? doc.root_node_id,
-          node = doc.nodes.find((n: Obj) => n.id === id);
+          node = graphNode(doc, id);
         if (!node) fail("invalid_arguments", "node_id is not in this graph");
         if (!this.canDelete(node, identity, user)) forbidden();
-        doc.next_node_number ??=
-          Math.max(
-            doc.nodes.length,
-            ...doc.nodes.filter((n: Obj) => /^n\d+$/.test(n.id)).map((n: Obj) => +n.id.slice(1)),
-          ) + 1;
+        doc = structuredClone(doc);
+        doc.next_node_number ??= nextNodeNumber(doc.nodes);
         const removed = new Set([id]);
         let size;
         do {
@@ -948,7 +976,7 @@ export class TaskGraphService {
         );
     }
     for (const n of doc.nodes) {
-      const old = before?.nodes.find((x:Obj) => x.id === n.id);
+      const old = graphNode(before, n.id);
       if (!old || !sameActor(old.assignee,n.assignee)) this.assignee(n.assignee, doc.conversation_id);
       const frozen=this.row('SELECT 1 FROM task_lifecycle_freezes WHERE graph_id=? AND node_id=?',doc.graph_id,n.id);
       if(n.assignee?.type==='agent'&&['doing','waiting'].includes(n.status)&&(!old||old.status!==n.status||!sameActor(old.assignee,n.assignee))) {
@@ -975,32 +1003,20 @@ export class TaskGraphService {
       }
     }
     for (const n of doc.nodes) if (n.status === 'proposed') {
-      const old = before?.nodes.find((x:Obj)=>x.id===n.id);
+      const old = graphNode(before, n.id);
       if (old?.status === 'proposed' && old.proposed_for_user_id === n.proposed_for_user_id) continue;
       if (n.proposed_for_user_id != null) {
-        const member = this.row(
-          "SELECT u.id FROM conversation_participants p JOIN users u ON u.id=p.user_id WHERE p.conversation_id=? AND u.id=? AND u.username NOT LIKE 'agent:%' AND u.username!='system'",
-          doc.conversation_id,
-          n.proposed_for_user_id,
-        );
-        if (!member || !qualifiedUser(this.db, member.id))
-          fail('invalid_arguments', 'proposed_for_user_id must be a human member of the task conversation');
+        this.requireHumanMember(doc.conversation_id, n.proposed_for_user_id, 'proposed_for_user_id');
       } else if (actor.kind === 'agent') {
         const peer = this.directHumanPeerWithAgent(doc.conversation_id);
         if (peer) n.proposed_for_user_id = peer;
       }
     }
     for (const n of doc.nodes) if (n.status === 'waiting') {
-      const old = before?.nodes.find((x:Obj)=>x.id===n.id);
+      const old = graphNode(before, n.id);
       if (old?.status === 'waiting' && sortedJsonUtf8(old.wait) === sortedJsonUtf8(n.wait)) continue;
       if (n.wait.asked_user_id != null) {
-        const member = this.row(
-          "SELECT u.id FROM conversation_participants p JOIN users u ON u.id=p.user_id WHERE p.conversation_id=? AND u.id=? AND u.username NOT LIKE 'agent:%' AND u.username!='system'",
-          doc.conversation_id,
-          n.wait.asked_user_id,
-        );
-        if (!member || !qualifiedUser(this.db, member.id))
-          fail('invalid_arguments', 'asked_user_id must be a human member of the task conversation');
+        this.requireHumanMember(doc.conversation_id, n.wait.asked_user_id, 'asked_user_id');
       }
       if (n.wait.schedule_id != null) {
         const checked = waits.find(item=>item.node_id===n.id);
@@ -1023,6 +1039,16 @@ export class TaskGraphService {
       const feedback=doc.nodes.filter((n:Obj)=>changed.includes(n.id)&&['waiting','in_review','done'].includes(n.status))
         .map((n:Obj)=>({node_id:n.id,title:n.title,status:n.status,...(n.wait?{wait:n.wait}:{}),result:n.result}));
       if(feedback.length)result.feedback={conversation_id:doc.conversation_id,tasks:feedback};
+    }
+    // Only a create or apply can add an active assignment. The transaction already owns its prior graph.
+    const active = (node: Obj) => node.assignee?.type === 'agent' && ['doing','waiting'].includes(node.status);
+    const existing = new Set((before?.nodes ?? []).filter(active).map((node: Obj) => `${node.id}:${node.assignee.id}`));
+    for (const node of doc.nodes) {
+      if (!active(node) || existing.has(`${node.id}:${node.assignee.id}`)) continue;
+      const operation = this.row("SELECT candidate_json,previous_candidate_json FROM agent_config_operations WHERE agent_id=? AND status IN ('pending','gateway_applied')", node.assignee.id);
+      if (operation && operation.previous_candidate_json && withdrawsTask(JSON.parse(operation.previous_candidate_json), JSON.parse(operation.candidate_json))) {
+        fail('capability_in_use', 'Agent configuration is withdrawing Task capability; retry after configuration completes');
+      }
     }
     this.save(doc);
     persistNotices();
@@ -1205,17 +1231,14 @@ export class TaskGraphService {
       node.wait_health=await check;
     }
   }
+  private requireHumanMember(conversation: string, id: string, field: string): void {
+    const member = this.row(
+      "SELECT u.id FROM conversation_participants p JOIN users u ON u.id=p.user_id WHERE p.conversation_id=? AND u.id=? AND u.username NOT LIKE 'agent:%' AND u.username!='system'", conversation, id,
+    );
+    if (!member || !qualifiedUser(this.db, member.id))
+      fail('invalid_arguments', `${field} must be a human member of the task conversation`);
+  }
   private save(doc: Obj) {
-    const previous = this.row('SELECT document_json FROM task_graphs WHERE graph_id=?', doc.graph_id);
-    const active = (node: Obj) => node.assignee?.type === 'agent' && ['doing','waiting'].includes(node.status);
-    const existing = new Set((previous ? JSON.parse(previous.document_json).nodes : []).filter(active).map((node: Obj) => `${node.id}:${node.assignee.id}`));
-    for (const node of doc.nodes.filter(active)) {
-      if (existing.has(`${node.id}:${node.assignee.id}`)) continue;
-      const operation = this.row("SELECT candidate_json,previous_candidate_json FROM agent_config_operations WHERE agent_id=? AND status IN ('pending','gateway_applied')", node.assignee.id);
-      if (operation && operation.previous_candidate_json && withdrawsTask(JSON.parse(operation.previous_candidate_json), JSON.parse(operation.candidate_json))) {
-        fail('capability_in_use', 'Agent configuration is withdrawing Task capability; retry after configuration completes');
-      }
-    }
     const { owner_id, ...body } = doc;
     const space = this.row("SELECT space_id FROM conversations WHERE id=?", doc.conversation_id)!.space_id;
     this.db
@@ -1225,7 +1248,7 @@ export class TaskGraphService {
       .run(
         doc.graph_id,
         owner_id,
-        summary(doc).title,
+        graphNode(doc, doc.root_node_id)!.title,
         doc.revision,
         JSON.stringify(body),
         doc.created_at,
@@ -1255,43 +1278,34 @@ export class TaskGraphService {
     }
     return ["company:default", `personal:${account.owner_id}`].filter(space=>canActorAccess(this.db,user,space));
   }
-  private projectNodeCard(d: Obj, n: Obj, user: string, actor: Obj, conversation = this.projection(d, user, actor)): Obj {
-    const root = d.nodes.find((x: Obj) => x.id === d.root_node_id)!;
+  private projectNodeCard(d: Obj, n: Obj, user: string, actor: Obj, conversation = this.projection(d, user)): Obj {
     const path: Obj[] = [];
-    for (let p = d.nodes.find((x: Obj) => x.id === n.container_id); p; p = d.nodes.find((x: Obj) => x.id === p.container_id)) {
+    for (let p = graphNode(d, n.container_id); p; p = graphNode(d, p.container_id)) {
       path.unshift({ id: p.id, title: p.title, mode: p.mode });
     }
-    const parent = n.container_id ? d.nodes.find((x: Obj) => x.id === n.container_id) : null;
+    const parent = n.container_id ? path.at(-1) : undefined;
     const blockedByDag =
       parent?.mode === "dag" &&
-      d.dependencies.some((e: Obj) => e.to === n.id && d.nodes.find((x: Obj) => x.id === e.from)?.status !== "done");
+      d.dependencies.some((e: Obj) => e.to === n.id && graphNode(d, e.from)?.status !== "done");
     return {
-      ...summary(d),
+      ...summary(d, n),
       node_id: n.id,
       scope_id: n.container_id,
-      title: n.title,
       description: n.description,
       result: n.result,
-      mode: n.mode,
-      status: n.status,
       ...(n.proposed_for_user_id ? { proposed_for_user_id: n.proposed_for_user_id } : {}),
       wait: n.wait,
       doing_wake: n.doing_wake,
       resume_request: n.resume_request,
       blocked_by_dag: Boolean(blockedByDag),
-      updated_at: n.updated_at,
       created_by: this.identity(n.created_by),
       assignee: this.identity(n.assignee),
-      direct_counts: directCounts(d, n.id),
       conversation,
       parent_path: path,
       can_edit: conversation.can_write,
       can_delete: conversation.can_write && this.canDelete(n, actor, user),
       can_claim: conversation.can_write && (!n.assignee || sameActor(n.assignee, actor)),
       relative_url: `/tasks/${d.graph_id}?scope=${n.container_id ?? d.root_node_id}&node=${n.id}`,
-      root_node_id: d.root_node_id,
-      root_title: root.title,
-      root_goal_summary: rootGoalSummary(root),
     };
   }
   private list(user: string, actor: Obj, args: Obj, all=false) {
@@ -1305,15 +1319,7 @@ export class TaskGraphService {
     const statuses = args.statuses === undefined ? null : [...new Set(text(args.statuses,"statuses",128).split(",").map(value=>value.trim()))].sort();
     if (statuses?.some(status=>!isTaskStatus(status))) fail("invalid_arguments","statuses must contain task status values separated by commas");
     const identity = {user,query,assignee,...(statuses ? {statuses} : {}),...(conversationId ? {conversationId} : {})};
-    let after: Obj | undefined;
-    if (args.cursor != null) {
-      try {
-        const saved = JSON.parse(Buffer.from(text(args.cursor,"cursor",2048),"base64url").toString());
-        if (sortedJsonUtf8(saved.identity) !== sortedJsonUtf8(identity)) throw Error();
-        after = saved.after;
-        text(after!.updated_at,"cursor time"); text(after!.graph_id,"cursor graph"); text(after!.node_id,"cursor node");
-      } catch { fail("invalid_arguments","Invalid cursor for this query"); }
-    }
+    const after = readCardCursor(args.cursor, identity, "Invalid cursor for this query");
     // ACL is applied before json_each: summaries and counts never include inaccessible trees.
     const rows = this.rows(`SELECT g.document_json,n.value AS node_json FROM task_graphs g
       JOIN conversations c ON c.id=g.conversation_id JOIN json_each(g.document_json,'$.nodes') n
@@ -1325,11 +1331,10 @@ export class TaskGraphService {
     const items = rows.filter(r=>!!this.chat(JSON.parse(r.document_json).conversation_id,user)).map((r): Obj => {
       const d = JSON.parse(r.document_json), n = JSON.parse(r.node_json);
       return this.projectNodeCard(d, n, user, actor);
-    }).sort((a,b)=> b.updated_at.localeCompare(a.updated_at) || b.graph_id.localeCompare(a.graph_id) || b.node_id.localeCompare(a.node_id));
-    if(all) return {items,total:items.length,next_cursor:null};
-    const eligible = after ? items.filter(n => n.updated_at < after!.updated_at || (n.updated_at===after!.updated_at && (n.graph_id<after!.graph_id || (n.graph_id===after!.graph_id && n.node_id<after!.node_id)))) : items;
-    const page = eligible.slice(0,limit), last = page.at(-1);
-    return {items:page,total:items.length,next_cursor:eligible.length>limit ? Buffer.from(JSON.stringify({identity,after:{updated_at:last!.updated_at,graph_id:last!.graph_id,node_id:last!.node_id}})).toString('base64url') : null};
+    }).sort(compareTaskCards);
+    if (all) return { items, total: items.length, next_cursor: null };
+    const page = taskCardPage(items, limit, identity, after);
+    return { items: page.items, total: items.length, next_cursor: page.next };
   }
   private focus(user: string, actor: Obj, args: Obj): Obj {
     const account = this.row("SELECT * FROM users WHERE id=?", user)!;
@@ -1360,21 +1365,9 @@ export class TaskGraphService {
       args.section === undefined ? null : text(args.section, "section", 32);
     if (sectionFilter && !["needs_you", "stashed", "active", "goals", "completed"].includes(sectionFilter))
       fail("invalid_arguments", "section must be needs_you, stashed, active, goals or completed");
-    let cursorAfter: Obj | undefined;
     const cursorIdentity = { user, query, scope, targetAssignee, conversationId, section: sectionFilter };
-    if (args.cursor != null) {
-      if (!sectionFilter) fail("invalid_arguments", "section is required when cursor is provided");
-      try {
-        const saved = JSON.parse(Buffer.from(text(args.cursor, "cursor", 2048), "base64url").toString());
-        if (sortedJsonUtf8(saved.identity) !== sortedJsonUtf8(cursorIdentity)) throw Error();
-        cursorAfter = saved.after;
-        text(cursorAfter!.updated_at, "cursor time");
-        text(cursorAfter!.graph_id, "cursor graph");
-        text(cursorAfter!.node_id, "cursor node");
-      } catch {
-        fail("invalid_arguments", "Invalid cursor for focus query");
-      }
-    }
+    if (args.cursor != null && !sectionFilter) fail("invalid_arguments", "section is required when cursor is provided");
+    const after = readCardCursor(args.cursor, cursorIdentity, "Invalid cursor for focus query");
     const personalSpace = `personal:${account.owner_id}`;
     const userActor = { type: "user", id: user };
     const graphRows = this.rows(
@@ -1388,12 +1381,10 @@ export class TaskGraphService {
       this.personalRead?.agentUserId ?? user,
       ...(conversationId ? [conversationId] : []),
     );
-    const needsYou: Obj[] = [];
-    const stashed: Obj[] = [];
-    const active: Obj[] = [];
-    const goals: Obj[] = [];
-    const completed: Obj[] = [];
-    const matchesQuery = (d: Obj, n: Obj, root: Obj) =>
+    const groups: Record<"needs_you" | "active" | "stashed" | "goals" | "completed", Obj[]> = {
+      needs_you: [], stashed: [], active: [], goals: [], completed: [],
+    };
+    const matchesQuery = (n: Obj, root: Obj) =>
       !query ||
       String(n.title ?? "").toLowerCase().includes(query) ||
       String(n.description ?? "").toLowerCase().includes(query) ||
@@ -1402,15 +1393,15 @@ export class TaskGraphService {
     for (const row of graphRows) {
       const d = JSON.parse(row.document_json);
       if (!this.chat(d.conversation_id, user)) continue;
-      const conversation = this.projection(d, user, actor);
+      const conversation = this.projection(d, user);
       const isPersonalChat = row.space_id === personalSpace;
       const isDirectAgentChatForUser = !isPersonalChat && this.directHumanPeerWithAgent(d.conversation_id) === user;
       const isOwnPrivateOrAgentDirect = isPersonalChat || isDirectAgentChatForUser;
-      const root = d.nodes.find((x: Obj) => x.id === d.root_node_id)!;
+      const root = graphNode(d, d.root_node_id)!;
       const isGoalGraph = root.mode !== "none" || d.nodes.length > 1;
       const nodesById = new Map<string, Obj>(d.nodes.map((x: Obj) => [x.id, x]));
 
-      if (!["done", "closed"].includes(root.status) && isGoalGraph && matchesQuery(d, root, root)) {
+      if (!["done", "closed"].includes(root.status) && isGoalGraph && matchesQuery(root, root)) {
         const goalInScope =
           scope === "all"
             ? true
@@ -1427,7 +1418,7 @@ export class TaskGraphService {
           const leafOrDirect = directChildren.length ? directChildren : [root];
           const doneStages = leafOrDirect.filter((c: Obj) => c.status === "done").length;
           const totalStages = leafOrDirect.filter((c: Obj) => c.status !== "closed").length || leafOrDirect.length;
-          goals.push({
+          groups.goals.push({
             ...this.projectNodeCard(d, root, user, actor, conversation),
             relative_url: `/tasks/${d.graph_id}`,
             progress: { done: doneStages, total: totalStages },
@@ -1442,150 +1433,58 @@ export class TaskGraphService {
         }
       }
 
-      for (const n of d.nodes as Obj[]) {
-        const hasChildren = n.mode !== "none" && d.nodes.some((c: Obj) => c.container_id === n.id);
+      const mine = scope === "mine";
+      const isMe = (ref: Obj | null) => sameActor(ref, userActor);
+      const sectionFor = (n: Obj): keyof typeof groups | undefined => {
+        if (scope === "assignee" && !sameActor(n.assignee, targetAssignee)) return;
+        const owned = !mine || isOwnPrivateOrAgentDirect || isMe(n.assignee);
+        const proposedToMe = n.proposed_for_user_id === user;
+        const createdByMe = isMe(n.created_by);
+        if (n.status === "done" || n.status === "closed") {
+          if (owned || proposedToMe || createdByMe) return "completed";
+          return;
+        }
+
         const parent = n.container_id ? nodesById.get(n.container_id) : null;
-        if (["done", "closed"].includes(n.status)) {
-          const completedInScope =
-            scope === "all"
-              ? true
-              : scope === "assignee"
-                ? sameActor(n.assignee, targetAssignee)
-                : isOwnPrivateOrAgentDirect ||
-                  n.proposed_for_user_id === user ||
-                  sameActor(n.assignee, userActor) ||
-                  sameActor(n.created_by, userActor);
-          if (completedInScope && matchesQuery(d, n, root)) {
-            completed.push(this.projectNodeCard(d, n, user, actor, conversation));
-          }
-          continue;
+        const parentIsMine = isMe(parent?.assignee ?? null);
+        if (n.status === "proposed") {
+          if (!mine || isOwnPrivateOrAgentDirect || proposedToMe || (!n.proposed_for_user_id &&
+              (isMe(n.assignee) || parentIsMine || isMe(root.created_by) || isMe(root.assignee)))) return "needs_you";
         }
-        if (!matchesQuery(d, n, root)) continue;
+        if (n.status === "in_review" &&
+            (!mine || isOwnPrivateOrAgentDirect || createdByMe || parentIsMine || isMe(root.assignee))) return "needs_you";
+        if (n.status === "waiting" && (mine ? n.wait?.asked_user_id === user : Boolean(n.wait?.asked_user_id))) return "needs_you";
 
-        let inNeedsYou = false;
-        if (scope === "mine") {
-          inNeedsYou =
-            (n.status === "proposed" &&
-              (isOwnPrivateOrAgentDirect ||
-                n.proposed_for_user_id === user ||
-                (!n.proposed_for_user_id &&
-                  (sameActor(n.assignee, userActor) ||
-                    sameActor(parent?.assignee ?? null, userActor) ||
-                    sameActor(root.created_by, userActor) ||
-                    sameActor(root.assignee, userActor))))) ||
-            (n.status === "waiting" && n.wait?.asked_user_id === user) ||
-            (n.status === "in_review" &&
-              (isOwnPrivateOrAgentDirect ||
-                sameActor(n.created_by, userActor) ||
-                sameActor(parent?.assignee ?? null, userActor) ||
-                sameActor(root.assignee, userActor)));
-        } else if (scope === "assignee") {
-          inNeedsYou =
-            sameActor(n.assignee, targetAssignee) &&
-            (n.status === "proposed" || n.status === "in_review" || (n.status === "waiting" && Boolean(n.wait?.asked_user_id)));
-        } else {
-          inNeedsYou =
-            n.status === "proposed" || n.status === "in_review" || (n.status === "waiting" && Boolean(n.wait?.asked_user_id));
-        }
-
-        if (inNeedsYou) {
-          needsYou.push(this.projectNodeCard(d, n, user, actor, conversation));
-          continue;
-        }
-
+        const myWork = owned || (!n.assignee && createdByMe);
         if (n.status === "backlog" || n.status === "paused") {
-          const stashInScope =
-            scope === "all"
-              ? true
-              : scope === "assignee"
-                ? sameActor(n.assignee, targetAssignee)
-                : isOwnPrivateOrAgentDirect ||
-                  n.proposed_for_user_id === user ||
-                  sameActor(n.assignee, userActor) ||
-                  (!n.assignee && sameActor(n.created_by, userActor));
-          if (stashInScope) stashed.push(this.projectNodeCard(d, n, user, actor, conversation));
-          continue;
+          if (myWork || proposedToMe) return "stashed";
+          return;
         }
-
-        if (["doing", "waiting", "todo"].includes(n.status) && !hasChildren) {
-          const activeInScope =
-            scope === "all"
-              ? true
-              : scope === "assignee"
-                ? sameActor(n.assignee, targetAssignee)
-                : isOwnPrivateOrAgentDirect || sameActor(n.assignee, userActor) || (!n.assignee && sameActor(n.created_by, userActor));
-          if (activeInScope) active.push(this.projectNodeCard(d, n, user, actor, conversation));
+        if (myWork && ["doing", "waiting", "todo"].includes(n.status)) {
+          const hasChildren = n.mode !== "none" && d.nodes.some((child: Obj) => child.container_id === n.id);
+          if (!hasChildren) return "active";
         }
+      };
+      for (const node of d.nodes as Obj[]) {
+        if (!matchesQuery(node, root)) continue;
+        const section = sectionFor(node);
+        if (section) groups[section].push(this.projectNodeCard(d, node, user, actor, conversation));
       }
     }
 
-    const sortCards = (arr: Obj[]) =>
-      arr.sort(
-        (a, b) =>
-          b.updated_at.localeCompare(a.updated_at) ||
-          b.graph_id.localeCompare(a.graph_id) ||
-          b.node_id.localeCompare(a.node_id),
-      );
-    sortCards(needsYou);
-    sortCards(stashed);
-    sortCards(active);
-    sortCards(goals);
-    sortCards(completed);
-    const completedCount = completed.length;
-
-    const paginate = (sectionName: string, arr: Obj[]) => {
-      const filteredArr =
-        sectionFilter === sectionName && cursorAfter
-          ? arr.filter(
-              (n) =>
-                n.updated_at < cursorAfter!.updated_at ||
-                (n.updated_at === cursorAfter!.updated_at &&
-                  (n.graph_id < cursorAfter!.graph_id ||
-                    (n.graph_id === cursorAfter!.graph_id && n.node_id < cursorAfter!.node_id))),
-            )
-          : arr;
-      const page = filteredArr.slice(0, limit);
-      const last = page.at(-1);
-      const next =
-        filteredArr.length > limit && last
-          ? Buffer.from(
-              JSON.stringify({
-                identity: { user, query, scope, targetAssignee, conversationId, section: sectionName },
-                after: { updated_at: last.updated_at, graph_id: last.graph_id, node_id: last.node_id },
-              }),
-            ).toString("base64url")
-          : null;
-      return { page, next };
-    };
-
-    const pNeeds = paginate("needs_you", needsYou);
-    const pStashed = paginate("stashed", stashed);
-    const pActive = paginate("active", active);
-    const pGoals = paginate("goals", goals);
-    const pCompleted = sectionFilter === "completed" ? paginate("completed", completed) : { page: [], next: null };
-
-    return {
-      needs_you: pNeeds.page,
-      stashed: pStashed.page,
-      active: pActive.page,
-      goals: pGoals.page,
-      completed: pCompleted.page,
-      completed_count: completedCount,
-      counts: {
-        needs_you: needsYou.length,
-        stashed: stashed.length,
-        active: active.length,
-        goals: goals.length,
-        completed: completedCount,
-      },
-      next_cursors: {
-        needs_you: pNeeds.next,
-        stashed: pStashed.next,
-        active: pActive.next,
-        goals: pGoals.next,
-        completed: pCompleted.next,
-      },
-    };
+    const pages: Record<string, Obj[]> = {};
+    const counts: Record<string, number> = {};
+    const nextCursors: Record<string, string | null> = {};
+    for (const [section, cards] of Object.entries(groups)) {
+      cards.sort(compareTaskCards);
+      counts[section] = cards.length;
+      const page = section === "completed" && sectionFilter !== section
+        ? { items: [], next: null }
+        : taskCardPage(cards, limit, { ...cursorIdentity, section }, section === sectionFilter ? after : undefined);
+      pages[section] = page.items;
+      nextCursors[section] = page.next;
+    }
+    return { ...pages, completed_count: counts.completed, counts, next_cursors: nextCursors };
   }
   private batchNodes(user: string, actor: Obj, args: Obj): Obj {
     const raw = text(args.refs ?? "", "refs", 4096, true).trim();
@@ -1613,7 +1512,7 @@ export class TaskGraphService {
       }
       const d = docs.get(graphId);
       if (!d) continue;
-      const n = d.nodes.find((x: Obj) => x.id === nodeId);
+      const n = graphNode(d, nodeId);
       if (!n) continue;
       items.push(this.projectNodeCard(d, n, user, actor));
     }
@@ -1621,15 +1520,16 @@ export class TaskGraphService {
   }
   private get(doc: Obj, args: Obj, user: string, actor: Obj) {
     const { owner_id: _owner, ...projected } = doc;
-    projected.conversation = this.projection(doc,user,actor);
+    projected.conversation = this.projection(doc,user);
+    const nodes = new Map<string, Obj>();
     projected.nodes = doc.nodes.map((n: Obj) => {
       const chat = this.chat(n.last_chat_id, user),
         provenance = n.provenance ?? {};
-      return {
+      const projectedNode = {
         ...n,
         created_by:this.identity(n.created_by),assignee:this.identity(n.assignee),
         updated_by_actor:this.identity(n.updated_by_actor ?? n.created_by),
-        direct_counts:directCounts(doc,n.id),
+        direct_counts:emptyCounts(),
         can_edit:projected.conversation.can_write,
         can_delete:projected.conversation.can_write && this.canDelete(n,actor,user),
         can_claim:projected.conversation.can_write && (!n.assignee || sameActor(n.assignee,actor)),
@@ -1649,15 +1549,28 @@ export class TaskGraphService {
         last_chat_id: chat?.id ?? null,
         last_chat_title: chat?.title ?? null,
       };
+      nodes.set(n.id, projectedNode);
+      return projectedNode;
     });
+    for (const node of projected.nodes) {
+      const parent = nodes.get(node.container_id);
+      if (parent) countStatus(parent.direct_counts, node.status);
+    }
+    // A full read retains each occurrence of a legacy duplicate, with its own counts.
+    if (nodes.size !== projected.nodes.length) for (const node of projected.nodes) {
+      const last = nodes.get(node.id)!;
+      if (node !== last) Object.assign(node.direct_counts, last.direct_counts);
+    }
     if (!["scope", "all"].includes(args.view ?? "scope"))
       fail("invalid_arguments", "view must be scope or all");
-    const nodes = new Map<string, Obj>(projected.nodes.map((n: Obj) => [n.id, n])),
-      scope = nodes.get(text(args.scope_id ?? doc.root_node_id, "scope_id"));
+    const scope = nodes.get(text(args.scope_id ?? doc.root_node_id, "scope_id"));
     if (!scope) fail("invalid_arguments", "scope_id is not a node in this graph");
-    if (args.view === "all") return { ...projected, relative_url: `/tasks/${doc.graph_id}` };
-    const children = [...nodes.values()]
-      .filter((n) => n.container_id === scope.id)
+    if (args.view === "all") {
+      projected.relative_url = `/tasks/${doc.graph_id}`;
+      return projected;
+    }
+    const uniqueNodes: Obj[] = nodes.size === projected.nodes.length ? projected.nodes : [...nodes.values()];
+    const children = uniqueNodes.filter(node => node.container_id === scope.id)
       .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
     const breadcrumbs = [];
     for (let n: Obj | undefined = scope; n; n = nodes.get(n.container_id)) breadcrumbs.unshift(n);
@@ -1670,7 +1583,7 @@ export class TaskGraphService {
       breadcrumbs,
       children: children.map((n) => ({
         ...n,
-        child_count: [...nodes.values()].filter((c) => c.container_id === n.id).length,
+        child_count: uniqueNodes.reduce((count, child) => count + Number(child.container_id === n.id), 0),
       })),
       dependencies: doc.dependencies.filter((e: Obj) => children.some((n) => n.id === e.from)),
       derivations: children

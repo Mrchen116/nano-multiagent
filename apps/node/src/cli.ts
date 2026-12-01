@@ -62,6 +62,13 @@ if (values.help) {
             throw new LocalAdminHttpError(403, "foreign_owner", "This computer belongs to another account");
           }
           payload = { workers: await probeDesktopWorkers(typeof input.path === "string" ? input.path : undefined) };
+        } else if (subcommand === "refresh-workers") {
+          const {refreshLocalNodeWorkers} = await import("./local-admin.js");
+          payload = await refreshLocalNodeWorkers({
+            origin,
+            ownerId: values["owner-id"] ?? "",
+            configPath: values.config,
+          });
         } else if (subcommand === "browser") {
           const {manageLocalNodeBrowser} = await import("./local-admin.js");
           const input = await readStdinJson();

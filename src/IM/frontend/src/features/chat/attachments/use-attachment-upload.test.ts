@@ -16,14 +16,11 @@ describe("uploadOneAttachment", () => {
   test("posts raw body with file_name query and Content-Type header, returns Attachment", async () => {
     const file = makeFile("hello.png", "image/png", 8);
     const fetchSpy = vi.fn(async (_url: string, _init?: RequestInit) =>
-      new Response(
-        JSON.stringify({
-          url: "http://im.local/im/uploads/abc.png",
-          content_type: "image/png",
-          file_name: "hello.png"
-        }),
-        { status: 201, headers: { "Content-Type": "application/json" } }
-      )
+      Response.json({
+        url: "http://im.local/im/uploads/abc.png",
+        content_type: "image/png",
+        file_name: "hello.png"
+      }, { status: 201 })
     );
     vi.stubGlobal("fetch", fetchSpy);
 

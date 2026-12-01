@@ -72,7 +72,7 @@ final class AppLocalBootstrapTests: XCTestCase {
     }
 
     func testLogoutWhileBootstrapOpensCannotPublishTheStoredAccountAfterward() async throws {
-        let gate = BootstrapOpenGate()
+        let gate = ChatReadGate()
         let (model, _) = try await makeModel(openGate: gate)
         let bootstrap = Task { await model.bootstrapLocal() }
         await gate.waitUntilEntered()
@@ -160,7 +160,7 @@ final class AppLocalBootstrapTests: XCTestCase {
         try await reopened.close()
     }
 
-    private func makeModel(openGate: BootstrapOpenGate? = nil, enabled: Bool = true) async throws -> (AppModel, BootstrapTransport) {
+    private func makeModel(openGate: ChatReadGate? = nil, enabled: Bool = true) async throws -> (AppModel, BootstrapTransport) {
         let base = try XCTUnwrap(root)
         let user = AuthUser(id: "alice", username: "alice", display_name: "Alice", owner_id: "alice", locale: "en",
                             membership_status: enabled ? "active" : "inactive", is_company_admin: false, owned_node_ids: [], created_at: "now")
@@ -176,7 +176,7 @@ final class AppLocalBootstrapTests: XCTestCase {
         try await repository.close()
         let transport = BootstrapTransport(user: user)
         let session = Session(baseURL: origin, transport: transport,
-                              credentials: BootstrapCredentials(StoredSession(refresh_token: "test", user: user)),
+                              credentials: LockedMemoryCredentials(StoredSession(refresh_token: "test", user: user)),
                               sendAttempts: SendAttemptStore(directory: base.appendingPathComponent("legacy")))
         let client = IMClient(baseURL: origin, session: session)
         let controller = ChatStorageController(client: client, opener: { partition, location in
@@ -187,34 +187,6 @@ final class AppLocalBootstrapTests: XCTestCase {
         models.append(model)
         return (model, transport)
     }
-}
-
-private actor BootstrapOpenGate {
-    private var entered = false
-    private var released = false
-    private var observer: CheckedContinuation<Void, Never>?
-    private var opener: CheckedContinuation<Void, Never>?
-    func enter() async {
-        entered = true
-        observer?.resume(); observer = nil
-        if !released { await withCheckedContinuation { opener = $0 } }
-    }
-    func waitUntilEntered() async {
-        if !entered { await withCheckedContinuation { observer = $0 } }
-    }
-    func release() {
-        released = true
-        opener?.resume(); opener = nil
-    }
-}
-
-private final class BootstrapCredentials: CredentialStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: StoredSession?
-    init(_ value: StoredSession?) { self.value = value }
-    func load() throws -> StoredSession? { lock.lock(); defer { lock.unlock() }; return value }
-    func save(_ session: StoredSession) throws { lock.lock(); defer { lock.unlock() }; value = session }
-    func remove() throws { lock.lock(); defer { lock.unlock() }; value = nil }
 }
 
 private actor BootstrapTransport: HTTPTransport {

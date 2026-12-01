@@ -1,7 +1,8 @@
+import { externalTaskCardText } from './external-task-cards.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import type { ExternalDelivery } from './external.js';
 import { randomUUID } from 'node:crypto';
-import { chatTaskCards, interactiveResponse, TASK_STATUS_BADGE_LABELS, workObject, type AgentConfiguration, type RelayInput, type RuntimePort, type SessionBinding, type TaskCardRef, type TaskStatus } from '@nano/product-contracts';
+import { chatTaskCards, interactiveResponse, workObject, type AgentConfiguration, type RelayInput, type RuntimePort, type SessionBinding } from '@nano/product-contracts';
 import { RelayDeliveryError, type ProtocolFrame } from '@nano/channels';
 import type { ProductCall } from './global-agent.js';
 import { prepareLocalAttachments, unknownScreenshotReceipt, type AttachmentUploader, type ScreenshotUploader } from './screenshot-delivery.js';
@@ -547,7 +548,7 @@ export class PersonalAssistant {
             return held;
           }
         }
-        const externalText = taskCards?.length ? await this.formatExternalTaskCardsText(config.agentId, text, taskCards) : text;
+        const externalText = taskCards?.length ? await externalTaskCardText(this.options, config.agentId, text, taskCards) : text;
         inbox.settlePublication(operationId, 'sending');
         const response=await this.options.relay.request('agent.message',{node_id:this.options.nodeId,to:`conversation:${deliveryTarget}`,text:externalText,
           ...(extAttachments?.length ? {attachments: extAttachments} : {}),
@@ -747,26 +748,4 @@ export class PersonalAssistant {
     }
     return resolved.replace(/^conversation:/,'');
   }
-  private async formatExternalTaskCardsText(agentId: string, baseText: string, taskCards: TaskCardRef[]): Promise<string> {
-    const refs = taskCards.map(card => `${card.graph_id}:${card.node_id}`).join(',');
-    let lines: string[];
-    try {
-      const res = await this.options.relay.request('task_graph.command', {
-        node_id: this.options.nodeId, agent_id: agentId, request_id: randomUUID(), action: 'nodes', source_message_id: null, args: { refs },
-      });
-      const items = res.payload.ok ? ((res.payload.result as { items?: { graph_id: string; node_id: string; title: string; status: string }[] })?.items ?? []) : [];
-      const byKey = new Map(items.map(item => [`${item.graph_id}:${item.node_id}`, item]));
-      lines = taskCards.map(card => {
-        const hit = byKey.get(`${card.graph_id}:${card.node_id}`);
-        if (!hit) return `- ${card.graph_id}/${card.node_id}`;
-        const label = TASK_STATUS_BADGE_LABELS[hit.status as TaskStatus] ?? hit.status;
-        return `- [${label}] ${hit.title}`;
-      });
-    } catch {
-      lines = taskCards.map(card => `- ${card.graph_id}/${card.node_id}`);
-    }
-    const summary = `关联事项：\n${lines.join('\n')}`;
-    return baseText.trim() ? `${baseText.trimEnd()}\n\n${summary}` : summary;
-  }
-
 }

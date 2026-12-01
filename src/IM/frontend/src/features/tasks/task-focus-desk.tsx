@@ -13,6 +13,7 @@ import {
   isTaskPrereqBlocked,
   taskGraphUrl,
   useTaskFocus,
+  applyTaskOperations,
   writeTaskGraph,
   type TaskFocusGoalItem,
   type TaskFocusScope,
@@ -20,6 +21,7 @@ import {
   type TaskGraphSummary,
 } from "./task-graphs-api";
 import { actorName, plainTaskSnippet } from "./task-progress";
+import { TaskProposalActions } from "./task-proposal-actions";
 import { TaskStatusBadge, TaskStatusHelpDialog } from "./task-status-badge";
 import { TaskAssigneeInline } from "./task-wait";
 import type { TaskEditTarget } from "./task-editor";
@@ -223,12 +225,7 @@ export function TaskFocusDesk({
     const key = `${item.graph_id}:${item.node_id ?? item.root_node_id}`;
     setBusyCardKey(key);
     try {
-      await writeTaskGraph(`/${encodeURIComponent(item.graph_id)}/apply`, {
-        base_revision: item.revision,
-        request_key: randomUuid(),
-        change_note: "",
-        operations,
-      });
+      await applyTaskOperations(item, operations);
       await client.invalidateQueries({ queryKey: ["task-graphs"] });
       showToast(toastMsg);
       after?.();
@@ -341,55 +338,20 @@ export function TaskFocusDesk({
 
         <div className="tasks-card-actions" onClick={e => e.stopPropagation()}>
           {isProposal && canEdit && (
-            <>
-              <button
-                type="button"
-                className="tasks-pill-btn tasks-pill-btn--primary"
-                disabled={cardBusy}
-                onClick={() =>
-                  void runCardAction(
-                    item,
-                    [{ op: "approve_task", node_id: nodeId }],
-                    t(
-                      prereqBlocked
-                        ? "tasks.focus.toastApprovedQueue"
-                        : "tasks.focus.toastApprovedStart",
-                      { title: item.title },
-                    ),
-                  )
-                }
-              >
-                {t(prereqBlocked ? "tasks.focus.approveQueue" : "tasks.focus.approveStart")}
-              </button>
-              <button
-                type="button"
-                className="tasks-pill-btn tasks-pill-btn--stash"
-                disabled={cardBusy}
-                onClick={() =>
-                  void runCardAction(
-                    item,
-                    [{ op: "update_task", node_id: nodeId, patch: { status: "backlog" } }],
-                    t("tasks.focus.toastStashed", { title: item.title }),
-                  )
-                }
-              >
-                {t("tasks.focus.stashAction")}
-              </button>
-              <button
-                type="button"
-                className="tasks-pill-btn tasks-pill-btn--ghost"
-                disabled={cardBusy}
-                onClick={() =>
-                  void runCardAction(
-                    item,
-                    [{ op: "update_task", node_id: nodeId, patch: { status: "closed" } }],
-                    t("tasks.focus.toastClosed", { title: item.title }),
-                  )
-                }
-              >
-                {t("tasks.focus.closeAction")}
-              </button>
-            </>
+            <TaskProposalActions
+              nodeId={nodeId}
+              disabled={cardBusy}
+              prereqBlocked={prereqBlocked}
+              t={t}
+              onAction={(operation, action) => {
+                const toast = {
+                  approve: prereqBlocked ? "tasks.focus.toastApprovedQueue" : "tasks.focus.toastApprovedStart",
+                  stash: "tasks.focus.toastStashed",
+                  close: "tasks.focus.toastClosed",
+                }[action];
+                void runCardAction(item, [operation], t(toast, { title: item.title }));
+              }}
+            />
           )}
 
           {item.status === "in_review" && canEdit && (
