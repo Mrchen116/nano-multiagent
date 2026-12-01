@@ -474,7 +474,6 @@ function enrichCapabilitySnapshot(
 }
 
 export interface NodeCreateState {
-  node: NodeSummary | null;
   capabilities: NodeCapabilities;
 }
 
@@ -713,9 +712,8 @@ export function getNodeApprovalRules(nodeId: string, workspaceRoot: string) {
 }
 
 export async function getNodeCreateState(nodeId: string): Promise<NodeCreateState> {
-  const [capabilities, nodes] = await Promise.all([getNodeCapabilities(nodeId), listNodes()]);
-  const node = nodes.find((item) => item.node_id === nodeId) ?? null;
-  return { node, capabilities: toCapabilitySnapshot(capabilities, node) };
+  const capabilities = await getNodeCapabilities(nodeId);
+  return { capabilities: toCapabilitySnapshot(capabilities, null) };
 }
 
 export async function updateAgentConfig(agentId: string, next: UpdateAgentConfigRequest): Promise<AgentConfig> {

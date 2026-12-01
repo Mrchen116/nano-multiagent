@@ -54,7 +54,6 @@ export function NodesPage() {
       client.setQueryData<NodeSettingsProfile[]>(['settings', 'nodes'], rows => rows?.map(n => n.node_id === saved.node_id ? { ...n, alias: saved.alias } : n));
       await Promise.all([
         client.invalidateQueries({ queryKey: ['settings', 'nodes'] }),
-        client.invalidateQueries({ queryKey: ['settings', 'agents', 'nodes-status'] }),
         client.invalidateQueries({ queryKey: ['chat', 'nodes'] }),
         client.invalidateQueries({ queryKey: ['contacts'] })
       ]);

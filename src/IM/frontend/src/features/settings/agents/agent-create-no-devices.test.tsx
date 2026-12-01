@@ -1,12 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "../../../i18n";
 import { AgentCreatePage } from "./agent-create-page";
 
-const api = vi.hoisted(() => ({ listNodes: vi.fn(), getNodeCreateState: vi.fn() }));
+const api = vi.hoisted(() => ({ listNodes: vi.fn(), getNodeCreateState: vi.fn(), createNodeAgent: vi.fn() }));
 vi.mock("./im-agent-config-api", async importOriginal => ({
   ...await importOriginal<typeof import("./im-agent-config-api")>(),
   ...api,
@@ -44,15 +44,28 @@ describe("Agent creation without a preselected device", () => {
     expect(await screen.findByText("Device management")).toBeVisible();
   });
 
-  it("still selects an available device and loads its creation form", async () => {
+  it("keeps the identity editable while the directory and selected catalog load", async () => {
     const node = { node_id: "node-1", node_name: "MacBook", status: "online" };
-    api.listNodes.mockResolvedValue([node]);
-    api.getNodeCreateState.mockResolvedValue({ node, capabilities: {
-      ...node, node_status: "online", skills: [], tools: [], model_options: [],
-    } });
+    const state = { capabilities: { ...node, skills: [], tools: [], model_options: [] } };
+    let finishDirectory!: (nodes: typeof node[]) => void;
+    let finishCatalog!: (value: typeof state) => void;
+    api.listNodes.mockReturnValue(new Promise(resolve => { finishDirectory = resolve; }));
+    api.getNodeCreateState.mockReturnValue(new Promise(resolve => { finishCatalog = resolve; }));
     renderCreate();
-    expect(await screen.findByRole("heading", { name: "New agent" })).toBeVisible();
+    await userEvent.type(screen.getByLabelText(/^Agent ID/), "my_agent");
+    await userEvent.type(screen.getByLabelText(/^Display Name/), "My agent");
+    const submit = screen.getByRole("button", { name: /^Create agent$/i });
+    expect(submit).toBeDisabled();
+    await act(async () => finishDirectory([node]));
     expect(api.getNodeCreateState).toHaveBeenCalledWith("node-1");
-    expect(screen.queryByText("Bind a device before creating an Agent")).toBeNull();
+    expect(submit).toBeDisabled();
+    fireEvent.submit(screen.getByTestId("agent-create"));
+    expect(api.createNodeAgent).not.toHaveBeenCalled();
+
+    await act(async () => finishCatalog(state));
+    expect(await screen.findByLabelText(/^Default model/i)).toBeVisible();
+    expect(screen.getByLabelText(/^Agent ID/)).toHaveValue("my_agent");
+    expect(screen.getByLabelText(/^Display Name/)).toHaveValue("My agent");
+    expect(submit).toBeEnabled();
   });
 });
