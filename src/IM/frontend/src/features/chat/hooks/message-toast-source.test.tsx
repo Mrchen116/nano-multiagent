@@ -121,18 +121,8 @@ it.each<DesktopPlatformId | null>(["darwin-arm64", "win32-x64", null])(
 
     act(() => onEvent({ eventType: "agent.work.updated",
       payload: { agent_id: "pa-main" },
-      notificationHint: {
-        eligible: true, is_muted: false, mentions_viewer: false,
-        kind: "work_permission", dedupe_key: "work-perm:pa-main:s1:t1",
-        agent_id: "pa-main", sender_name: "PA Main", target_route: "/settings/agents/pa-main?view=work",
-      }
     }));
-    if (platform) {
-      expect(screen.queryByText(/Tool approval needed|等待工具授权/)).not.toBeInTheDocument();
-    } else {
-      expect(screen.getByText(/Tool approval needed|等待工具授权/)).toBeInTheDocument();
-      expect(screen.getByRole("link", { name: "View message" })).toHaveAttribute("href", "/settings/agents/pa-main?view=work");
-    }
+    expect(screen.queryByText(/Tool approval needed|等待工具授权/)).not.toBeInTheDocument();
     client.clear();
   }
 );

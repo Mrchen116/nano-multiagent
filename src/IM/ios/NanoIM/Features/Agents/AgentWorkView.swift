@@ -599,7 +599,7 @@ struct AgentWorkItemView: View {
     private var otherActivity: some View {
         VStack(alignment: .leading, spacing: 8) {
             if item.kind == "permission" {
-                AgentWorkPermissionView(client: client, agentID: agentID, payload: p, enabled: online && canManage)
+                AgentWorkPermissionView(payload: p)
             } else if ["message", "message_delta", "text_delta", "assistant_message", "thinking", "thinking_delta", "reasoning"].contains(item.kind) {
                 if !text("reasoning_content").isEmpty { DisclosureGroup(L("思考", "Reasoning")) { Text(text("reasoning_content")).textSelection(.enabled) } }
                 let body = [text("text"), text("content"), text("delta")].first { !$0.isEmpty } ?? ""
@@ -788,44 +788,15 @@ func agentWorkStatus(_ status: String) -> String {
 }
 
 struct AgentWorkPermissionView: View {
-    let client: IMClient; let agentID: String; let payload: [String: JSONValue]; let enabled: Bool
-    @State private var reason = ""
-    @State private var submitting = false
-    @State private var submitted = false
-    @State private var chosen = ""
-    @State private var error: String?
+    let payload: [String: JSONValue]
     private var status: String { payload["status"]?.agentString ?? "pending" }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label(payload["tool_name"]?.agentString ?? L("权限请求", "Permission request"), systemImage: "lock.shield")
             if let input = payload["tool_input"] { JSONDetailView(value: input) }
             if status == "resolved" { Text(L("已确认：", "Confirmed: ") + (payload["decision"]?.agentString ?? "")) }
-            else if submitted || status == "submitted" { Text(L("已提交，等待确认；决定可能已经生效。", "Submitted, awaiting confirmation; the decision may already be effective.")); Text(chosen) }
-            else {
-                TextField(L("拒绝理由（可选）", "Reason for denial (optional)"), text: $reason, axis: .vertical)
-                ForEach(Array((payload["options"]?.agentArray ?? []).enumerated()), id: \.offset) { _, value in
-                    let option = value.agentObject
-                    let id = option["id"]?.agentString ?? ""
-                    Button(optionLabel(id, fallback: option["label"]?.agentString ?? id)) { Task { await decide(id) } }.disabled(!enabled || submitting || id.isEmpty)
-                }
-                if !enabled { Text(L("仅在线节点的管理者可处理。", "Only the owner can act while the node is online.")).font(.caption) }
-            }
-            if let error { ErrorNotice(message: error) }
-        }
-    }
-    private func optionLabel(_ id: String, fallback: String) -> String {
-        switch id { case "allow_once": return L("允许一次", "Allow once"); case "allow_session": return L("本会话内允许", "Allow for session"); case "allow_always": return L("总是允许", "Always allow"); case "deny": return L("拒绝", "Deny"); default: return fallback }
-    }
-    private func decide(_ decision: String) async {
-        submitting = true; chosen = optionLabel(decision, fallback: decision); error = nil; defer { submitting = false }
-        do {
-            let body = ["decision": decision, "reason": decision == "deny" ? reason.trimmingCharacters(in: .whitespacesAndNewlines) : ""]
-            let _: JSONValue = try await client.send(agentPath(agentID) + "/work/permissions/" + agentSegment(payload["request_id"]?.agentString ?? ""), body: body)
-            submitted = true
-        } catch {
-            // An unconfirmed decision may already be effective; never offer a second approval.
-            if (error as? APIError)?.detail.contains("decision_unconfirmed") == true || (error as? APIError)?.detail.contains("request_in_progress") == true || !(error is APIError) { submitted = true }
-            self.error = agentError(error)
+            else if status == "submitted" { Text(L("已提交，等待确认；决定可能已经生效。", "Submitted, awaiting confirmation; the decision may already be effective.")) }
+            else { Text(L("历史权限记录（只读）", "Historical permission record (read-only)")).font(.caption).foregroundStyle(NanoTheme.muted) }
         }
     }
 }

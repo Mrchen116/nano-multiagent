@@ -371,8 +371,6 @@ private struct RootTabs: View {
                             chat.pendingThreadTarget = nil
                         }
                         openChat(id)
-                    case .agentWork(let agentID, let title):
-                        agentWorkLink = NativeAgentWorkLink(id: agentID, title: title)
                     }
                 } label: {
                     HStack(spacing: 10) {

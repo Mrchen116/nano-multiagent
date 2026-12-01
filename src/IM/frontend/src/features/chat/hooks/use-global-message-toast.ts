@@ -242,7 +242,6 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
   const queryClient = useQueryClient();
   const location = useLocation();
   const pathnameRef = useRef(location.pathname);
-  const searchRef = useRef(location.search);
   const selfUserId = useAuthStore((s) => s.user?.id ?? null);
   const selfUserIdRef = useRef<string | null>(selfUserId);
   /** 按会话记录已处理 event_id，避免重复 toast。 */
@@ -253,12 +252,11 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
 
   useEffect(() => {
     pathnameRef.current = location.pathname;
-    searchRef.current = location.search;
     const viewedConversationId = location.pathname.startsWith("/chat/")
       ? location.pathname.slice("/chat/".length)
       : null;
     if (viewedConversationId) clearLocalUnreadFeedback(viewedConversationId);
-  }, [location.pathname, location.search]);
+  }, [location.pathname]);
 
   useEffect(() => {
     selfUserIdRef.current = selfUserId;
@@ -300,45 +298,6 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
                 : item
             )
           );
-          return;
-        }
-
-        if (event.eventType === "agent.work.updated") {
-          const hint = event.notificationHint;
-          if (!hint || !hint.eligible || hint.replayed || hint.kind !== "work_permission") return;
-          if (
-            hint.agent_id &&
-            pathnameRef.current === `/settings/agents/${hint.agent_id}` &&
-            searchRef.current.includes("view=work")
-          ) {
-            return;
-          }
-          if (globalNotifiedKeysRef.current.has(hint.dedupe_key)) return;
-          globalNotifiedKeysRef.current.add(hint.dedupe_key);
-          const agentTitle = hint.sender_name || hint.agent_id || i18n.t("chat.toast.agent");
-          const preview = i18n.language.startsWith("en")
-            ? "Tool approval needed — click to open Agent Work"
-            : "等待工具授权，点击打开助手 Work 处理";
-          if (!isDesktopClient()) {
-            setToast({
-              id: hint.dedupe_key,
-              conversationId: "",
-              targetRoute: hint.target_route,
-              senderName: agentTitle,
-              preview,
-              titleOverride: agentTitle,
-              isGroupOverride: false
-            });
-          }
-          setAgentCompletionCandidate({
-            conversationId: "",
-            senderUserId: hint.agent_id ? `agent:${hint.agent_id}` : "agent",
-            senderName: agentTitle,
-            messageKey: hint.dedupe_key,
-            messageId: hint.dedupe_key,
-            preview,
-            targetRoute: hint.target_route
-          });
           return;
         }
 
