@@ -176,6 +176,11 @@ export function openDatabase(path: string): DatabaseSync {
       }
       db.prepare("INSERT INTO schema_migrations VALUES('user-avatar-v1')").run();
     }
+    if (!db.prepare("SELECT 1 FROM schema_migrations WHERE version='agent-worker-policy-v1'").get()) {
+      if (!db.prepare('PRAGMA table_info(agent_profiles)').all().some(column => column.name === 'worker_policy_json'))
+        db.exec('ALTER TABLE agent_profiles ADD COLUMN worker_policy_json TEXT');
+      db.prepare("INSERT INTO schema_migrations VALUES('agent-worker-policy-v1')").run();
+    }
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -195,7 +200,7 @@ export function openDatabase(path: string): DatabaseSync {
           "skills_json", "skills_selection_mode", "tool_allowlist_json", "collaboration_scope", "default_model",
           "model_fallbacks_json", "reasoning_effort", "approval_mode", "work_mode", "workspace_root",
           "workspace_is_default", "registration_seed", "pending_create_operation_id", "profile_version",
-          "created_at", "updated_at", "is_stale", "staled_at", "features_json", "heartbeat_json",
+          "created_at", "updated_at", "is_stale", "staled_at", "features_json", "heartbeat_json", "worker_policy_json",
         ];
         const existingCols = new Set((db.prepare("PRAGMA table_info(agent_profiles)").all() as { name: string }[]).map((c) => c.name));
         const copyCols = targetCols.filter((c) => existingCols.has(c)).join(",");
@@ -230,7 +235,8 @@ export function openDatabase(path: string): DatabaseSync {
             is_stale INTEGER NOT NULL DEFAULT 0,
             staled_at TEXT,
             features_json TEXT NOT NULL DEFAULT '{}',
-            heartbeat_json TEXT
+            heartbeat_json TEXT,
+            worker_policy_json TEXT
           );
           INSERT INTO agent_profiles_v2(${copyCols}) SELECT ${copyCols} FROM agent_profiles;
           DROP TABLE agent_profiles;

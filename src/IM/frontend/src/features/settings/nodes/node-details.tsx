@@ -8,6 +8,7 @@ import { getOnboarding } from '../../onboarding/onboarding-api';
 import type { NodeSettingsProfile } from '../im-settings-api';
 import { computerName, computerVersion, NodeStatus } from './node-display';
 import { BrowserPairingSection } from './browser-pairing-section';
+import { NodeRuntimeSettingsSection } from './node-runtime-settings-section';
 import { NodeIcon } from './node-surface';
 import { nodeUpdateNeedsRecovery, nodeUpdateSwitching } from './node-update-panel';
 
@@ -54,6 +55,11 @@ export function NodeDetails({ node, pending, error, save, resetError, defaultPai
         defaultExpanded={defaultPairBrowserOpen}
       />
     )}
+    <NodeRuntimeSettingsSection
+      nodeId={node.node_id}
+      canManage={canManage}
+      offline={node.status !== 'online' && !nodeUpdateSwitching(node.update) && !nodeUpdateNeedsRecovery(node.update)}
+    />
     <h4 className="node-section-title">{t('computers.assistantsHere')}</h4>
     {query.isPending ? <p className="node-muted">{t('common.loading')}</p> : query.isError ? <div className="node-inline-error"><p>{t('computers.assistantsFailed')}</p><button className="node-button" onClick={() => void query.refetch()}>{t('common.retry')}</button></div>
       : agents.length ? agents.map(agent => <div className="node-detail-row" key={agent.agent_id}><span className="node-assistant"><Avatar id={agentAvatarId(agent.agent_id)} size={30} />{agent.display_name}</span></div>)

@@ -3,10 +3,12 @@ export * from './personal-agent.js';
 export * from './agent-lifecycle.js';
 export * from './collaboration.js';
 export * from './agent-deletion.js';
-import type { WorkerRuntime } from './worker-runtimes.js';
+import type { AgentWorkerPolicy, WorkerRuntime } from './worker-runtimes.js';
 export * from './worker-runtimes.js';
 export interface AgentConfiguration {
   workerRuntime?: WorkerRuntime;
+  workerRuntimes?: WorkerRuntime[];
+  workerPolicy?: AgentWorkerPolicy | null;
   agentId: string;
   displayName?: string;
   executionNode?: { id: string; name?: string };

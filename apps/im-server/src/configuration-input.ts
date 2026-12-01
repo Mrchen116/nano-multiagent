@@ -1,4 +1,4 @@
-import {parseAgentConfigurationFields, type AgentConfigurationFields} from '@nano/product-contracts';
+import {normalizeAgentWorkerPolicy, parseAgentConfigurationFields, type AgentConfigurationFields} from '@nano/product-contracts';
 import {fail} from './context.js';
 import {isRecord} from './node-rpc-values.js';
 
@@ -57,6 +57,13 @@ export function parseConfigurationInput(value: unknown, create = false): CreateC
   }
   if (p.approval_mode != null && p.approval_mode !== 'cc' && p.approval_mode !== 'codex') fail(422, 'invalid approval_mode');
   if (p.work_mode != null && p.work_mode !== 'single_thread' && p.work_mode !== 'global') fail(422, 'invalid work_mode');
+  if ('worker_policy' in p) {
+    let normalizedPolicy: ReturnType<typeof normalizeAgentWorkerPolicy>;
+    try { normalizedPolicy = normalizeAgentWorkerPolicy(p.worker_policy); }
+    catch { fail(422, 'invalid worker_policy'); }
+    const effectiveMode = create ? (p.work_mode ?? 'global') : p.work_mode;
+    if (effectiveMode === 'single_thread' && normalizedPolicy !== null) fail(422, 'invalid worker_policy');
+  }
   if (p.skills_selection_mode != null && !['default_discovery','explicit_allowlist','explicit_denylist'].includes(String(p.skills_selection_mode))) fail(422, 'invalid skills_selection_mode');
   if (!create && (typeof p.profile_version !== 'number' || !Number.isInteger(p.profile_version) || p.profile_version < 1)) fail(422, 'invalid profile_version');
   if (p.description != null && typeof p.description !== 'string') fail(422, 'description must be text');

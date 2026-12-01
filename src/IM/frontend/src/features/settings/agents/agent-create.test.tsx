@@ -302,6 +302,7 @@ describe("agent create page", () => {
         reasoning_effort: "max",
         approval_mode: "cc",
         work_mode: workMode,
+        worker_policy: null,
         workspace_root: null,
         confirm_existing_workspace: false
       });

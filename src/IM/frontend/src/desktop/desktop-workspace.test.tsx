@@ -139,6 +139,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
 
     let autostart = true;
     const probePayloads: Record<string, unknown>[] = [];
+    const refreshCalls: number[] = [];
     const savedConfigPayloads: Record<string, unknown>[] = [];
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -155,16 +156,28 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
             version: "2.4.0",
             autostart,
             worker_runtime: "dsh",
+            worker_runtimes: ["dsh"],
             workers: [
               {
                 runtime: "dsh",
                 available: true,
                 resolved_path: "C:\\Users\\alice\\AppData\\Local\\CrewdenDesktop\\runtime\\node.exe",
                 detail: "内置受管 DSH 运行时已就绪",
+                model_probe_status: "ready",
+                default_model: "deepseek:deepseek-chat",
+                models: [{ id: "deepseek:deepseek-chat", is_default: true }],
               },
-              { runtime: "codex", available: true, resolved_path: "/opt/homebrew/bin/codex", detail: "Found" },
-              { runtime: "claude", available: false, resolved_path: null, detail: "Not found" },
-              { runtime: "antigravity", available: true, resolved_path: "/opt/homebrew/bin/agy", detail: "Found" },
+              {
+                runtime: "codex",
+                available: true,
+                resolved_path: "/opt/homebrew/bin/codex",
+                detail: "Found",
+                model_probe_status: "ready",
+                default_model: "gpt-5.4",
+                models: [{ id: "gpt-5.4", is_default: true }, { id: "o4-mini" }],
+              },
+              { runtime: "claude", available: false, resolved_path: null, detail: "Not found", model_probe_status: "unavailable", default_model: null, models: [] },
+              { runtime: "antigravity", available: true, resolved_path: "/opt/homebrew/bin/agy", detail: "Found", model_probe_status: "unprobed", default_model: null, models: [] },
             ],
             proxy: { enabled: true, url: "http://127.0.0.1:7890", no_proxy: "localhost,127.0.0.1,::1" },
             tool_approval_model: null,
@@ -172,6 +185,21 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
             environment: [{ key: "SEARXNG_URL", value: "http://127.0.0.1:8888" }],
             agents: [{ agent_id: "local-agent", display_name: "研发助手 E1", workspace_root: "/tmp/ws" }],
             logs: ["[10:00:00] INFO gateway ready", "[10:01:00] WARN proxy retry"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/desktop/v1/local-node/refresh-workers") {
+        refreshCalls.push(1);
+        return new Response(
+          JSON.stringify({
+            workers: [
+              { runtime: "dsh", available: true, resolved_path: null, detail: "Ready", model_probe_status: "ready", default_model: "deepseek:deepseek-chat", models: [{ id: "deepseek:deepseek-chat", is_default: true }] },
+              { runtime: "codex", available: true, resolved_path: "/opt/homebrew/bin/codex", detail: "Found", model_probe_status: "ready", default_model: "gpt-5.4", models: [{ id: "gpt-5.4", is_default: true }, { id: "o4-mini" }, { id: "gpt-5.4-mini" }] },
+              { runtime: "claude", available: false, resolved_path: null, detail: "Not found", model_probe_status: "unavailable", default_model: null, models: [] },
+              { runtime: "antigravity", available: true, resolved_path: "/opt/homebrew/bin/agy", detail: "Found", model_probe_status: "ready", default_model: "gemini-3-pro", models: [{ id: "gemini-3-pro", is_default: true }] },
+            ],
+            worker_runtimes: [],
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
@@ -198,12 +226,39 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       if (url === "/desktop/v1/local-node/config") {
         const body = JSON.parse(String(init?.body ?? "{}"));
         savedConfigPayloads.push(body);
+        if (String(body.proxy?.url ?? "").startsWith("socks")) {
+          return new Response(
+            JSON.stringify({
+              error: "invalid_proxy_scheme",
+              detail: "Only http:// and https:// proxies are supported; socks:// is not supported",
+            }),
+            { status: 422, headers: { "Content-Type": "application/json" } },
+          );
+        }
         return new Response(
           JSON.stringify({
-            error: "invalid_proxy_scheme",
-            detail: "Only http:// and https:// proxies are supported; socks:// is not supported",
+            ownership: "managed_online",
+            node_id: "local-1",
+            node_name: "Air-Studio",
+            running: true,
+            ready: true,
+            active_tasks: 1,
+            autostart,
+            restarted: false,
+            worker_runtime: body.worker_runtime ?? "dsh",
+            worker_runtimes: body.worker_runtimes ?? ["dsh"],
+            workers: [
+              { runtime: "dsh", available: true, resolved_path: null, detail: "Ready", model_probe_status: "ready", default_model: "deepseek:deepseek-chat", models: [{ id: "deepseek:deepseek-chat", is_default: true }] },
+              { runtime: "codex", available: true, resolved_path: "/opt/homebrew/bin/codex", detail: "Found", model_probe_status: "ready", default_model: "gpt-5.4", models: [{ id: "gpt-5.4", is_default: true }, { id: "o4-mini" }] },
+              { runtime: "claude", available: false, resolved_path: null, detail: "Not found", model_probe_status: "unavailable", default_model: null, models: [] },
+              { runtime: "antigravity", available: true, resolved_path: "/opt/homebrew/bin/agy", detail: "Found", model_probe_status: "ready", default_model: "gemini-3-pro", models: [{ id: "gemini-3-pro", is_default: true }] },
+            ],
+            tool_approval_model: body.tool_approval_model ?? null,
+            registered_models: [{ name: "deepseek:deepseek-chat", display_name: "DeepSeek Chat" }],
+            proxy: body.proxy ?? { enabled: true, url: "http://127.0.0.1:7890", no_proxy: "localhost,127.0.0.1" },
+            environment: body.environment ?? [],
           }),
-          { status: 422, headers: { "Content-Type": "application/json" } },
+          { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
       if (url === "/im/v1/nodes") {
@@ -238,23 +293,58 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
     await waitFor(() => expect(autostartSwitch).toHaveAttribute("aria-checked", "true"));
 
     await user.click(within(localCard).getByText(/高级运行设置/));
-    expect(within(localCard).getByText("外部编程工具接入")).toBeInTheDocument();
+    expect(within(localCard).getByText("开放的后台执行引擎")).toBeInTheDocument();
     expect(within(localCard).getByText("内置默认引擎（开箱即用）")).toBeInTheDocument();
     expect(within(localCard).getByText("随客户端内置 · 无需额外安装")).toBeInTheDocument();
     expect(within(localCard).queryByText(/node\.exe|DSH/)).toBeNull();
     expect(within(localCard).getByLabelText("安全审核模型")).toBeInTheDocument();
     expect(within(localCard).getByText(/Antigravity/)).toBeInTheDocument();
+    expect(within(localCard).getByText(/已发现 2 个模型/)).toBeInTheDocument();
+    // Uninstalled CLI must NOT claim engine default still works (FE-W2) and checkbox renders explicit checkmark (FE-W1)
+    expect(within(localCard).queryByText(/仍可使用该引擎默认模型/)).toBeNull();
+    expect(within(localCard).getByText("安装后自动探测可用模型")).toBeInTheDocument();
+    const dshCheckIndicator = within(localCard).getByRole("checkbox", { name: /内置默认引擎/ }).querySelector(".local-worker-check");
+    expect(dshCheckIndicator).toHaveClass("checked");
+    expect(dshCheckIndicator).toHaveTextContent("✓");
+    // Refresh models button calls /desktop/v1/local-node/refresh-workers
+    await user.click(within(localCard).getByRole("button", { name: "刷新可用模型" }));
+    await waitFor(() => expect(refreshCalls).toHaveLength(1));
+    expect(await within(localCard).findByText(/已发现 3 个模型/)).toBeInTheDocument();
+    // Zero-selection guard disables save and shows alert
+    const dshCheckbox = within(localCard).getByRole("checkbox", { name: /内置默认引擎/ });
+    const codexCheckbox = within(localCard).getByRole("checkbox", { name: /Codex CLI/ });
+    expect(dshCheckbox).toHaveAttribute("aria-checked", "true");
+    await user.click(dshCheckbox);
+    expect(within(localCard).getByRole("alert")).toHaveTextContent(/至少需要勾选 1 个/);
+    expect(within(localCard).getByRole("button", { name: "保存设置" })).toBeDisabled();
+    // Multi-select dsh + codex without changing proxy/env hot-applies directly even when active_tasks > 0 (no restart modal!)
+    await user.click(dshCheckbox);
+    await user.click(codexCheckbox);
+    expect(dshCheckbox).toHaveAttribute("aria-checked", "true");
+    expect(codexCheckbox).toHaveAttribute("aria-checked", "true");
+    await user.click(within(localCard).getByRole("button", { name: "保存设置" }));
+    expect(within(localCard).queryByRole("button", { name: "确认立即保存并重启" })).toBeNull();
+    expect(await within(localCard).findByText(/已免重启热更新生效/)).toBeInTheDocument();
+    expect(savedConfigPayloads[0]).toMatchObject({
+      worker_runtimes: ["dsh", "codex"],
+      worker_runtime: "dsh",
+    });
+
     const proxyInput = within(localCard).getByLabelText("代理地址");
     expect(proxyInput).toBeEnabled();
     await user.clear(proxyInput);
     await user.type(proxyInput, "socks5://127.0.0.1:1080");
     await waitFor(() => expect(probePayloads).toContainEqual({}));
     await user.click(within(localCard).getByRole("button", { name: "保存并重启生效" }));
-    // Active tasks > 0 requires explicit confirmation before restarting the local node!
-    expect(savedConfigPayloads).toHaveLength(0);
+    // Active tasks > 0 requires explicit confirmation before restarting the local node when proxy/env changed!
+    expect(savedConfigPayloads).toHaveLength(1);
     await user.click(within(localCard).getByRole("button", { name: "确认立即保存并重启" }));
     expect(await within(localCard).findByRole("alert")).toHaveTextContent(/不支持 socks:\/\//);
-    expect(savedConfigPayloads[0]).toMatchObject({ confirm_restart: true });
+    expect(savedConfigPayloads[1]).toMatchObject({
+      confirm_restart: true,
+      worker_runtimes: ["dsh", "codex"],
+      worker_runtime: "dsh",
+    });
     expect(proxyInput).toHaveValue("socks5://127.0.0.1:1080");
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });

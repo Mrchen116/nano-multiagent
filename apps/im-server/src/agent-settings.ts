@@ -86,6 +86,15 @@ export function configurationDisplay(profile: Row, capabilities: Row, derivedCur
   const level = profile.reasoning_effort ?? (derivedCurrent && mainModel?.reasoning?.kind === 'selectable' ? mainModel.reasoning.default : null);
   const selectedSkills = mode === 'explicit_allowlist' ? configuredSkills
     : [...new Set([...skills.filter(skill => mode === 'explicit_denylist' || skill.enabled !== false).map(skill => skill.name), ...configuredSkills])];
+  const rawWorkerPolicy = profile.worker_policy_json ? JSON.parse(profile.worker_policy_json) as { allowed_runtimes?: string[] } : null;
+  const nodeWorkerRuntimes: Row[] = Array.isArray(capabilities.worker_runtimes) ? capabilities.worker_runtimes : [];
+  const enabledNodeRuntimes = new Set(
+    nodeWorkerRuntimes.filter(item => item && item.enabled === true && typeof item.runtime === 'string').map(item => String(item.runtime)),
+  );
+  const revokedRuntimes =
+    derivedCurrent && rawWorkerPolicy && Array.isArray(rawWorkerPolicy.allowed_runtimes) && nodeWorkerRuntimes.length > 0
+      ? rawWorkerPolicy.allowed_runtimes.filter(rt => !enabledNodeRuntimes.has(rt))
+      : [];
   return {
     profile_version: profile.profile_version,
     derived_current: derivedCurrent,
@@ -102,6 +111,8 @@ export function configurationDisplay(profile: Row, capabilities: Row, derivedCur
     skills_selection_mode:mode,
     approval_mode:profile.approval_mode ?? null,
     inherited_approval_rules:derivedCurrent ? capabilities.inherited_approval_rules ?? null : null,
+    worker_policy: rawWorkerPolicy,
+    revoked_runtimes: revokedRuntimes,
   };
 }
 
