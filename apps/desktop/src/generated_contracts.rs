@@ -308,8 +308,6 @@ pub enum UserNotificationKindContract {
     MessageCompleted,
     #[serde(rename = "chat_permission")]
     ChatPermission,
-    #[serde(rename = "work_permission")]
-    WorkPermission,
 }
 
 impl UserNotificationKindContract {
@@ -319,7 +317,6 @@ impl UserNotificationKindContract {
             Self::Mention => "mention",
             Self::MessageCompleted => "message_completed",
             Self::ChatPermission => "chat_permission",
-            Self::WorkPermission => "work_permission",
         }
     }
 
@@ -329,7 +326,6 @@ impl UserNotificationKindContract {
             "mention" => Some(Self::Mention),
             "message_completed" => Some(Self::MessageCompleted),
             "chat_permission" => Some(Self::ChatPermission),
-            "work_permission" => Some(Self::WorkPermission),
             _ => None,
         }
     }

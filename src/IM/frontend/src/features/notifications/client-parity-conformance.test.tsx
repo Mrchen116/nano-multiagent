@@ -298,25 +298,41 @@ describe("Web multi-platform parity conformance", () => {
       conversationTitle: "Muted Room"
     });
 
-    // 3) Work permission notification routes to `/settings/agents/:id?view=work` in both Toast and Notifier
+    // 3) Chat permission notification routes to `/chat/:id` in both Toast and Notifier;
+    //    `agent.work.updated` never triggers toast or browser notifications
     act(() => {
       streamOnEvent!({
         eventType: "agent.work.updated",
-        payload: { agent_id: "pa_main", revision: 5 },
+        payload: { agent_id: "pa_main", revision: 5 }
+      });
+    });
+    expect(result.current.toast?.targetRoute).toBe("/chat/muted-grp?thread=root-7");
+
+    act(() => {
+      streamOnEvent!({
+        eventId: 12,
+        eventType: "permission.request",
+        payload: { conversation_id: "open-grp", message_id: "perm-msg-1", sender_type: "agent", sender_user_id: "agent:pa_main" },
         notificationHint: {
           eligible: true,
-          kind: "work_permission",
-          dedupe_key: "work-perm:pa_main:s1:t1",
+          kind: "chat_permission",
+          dedupe_key: "perm:req-1",
           is_muted: false,
           mentions_viewer: false,
+          conversation_id: "open-grp",
+          conversation_type: "group",
+          conversation_title: "Open Room",
+          conversation_unread: 3,
           agent_id: "pa_main",
           sender_name: "PA Assistant",
-          target_route: "/settings/agents/pa_main?view=work"
+          tool_name: "bash",
+          preview_text: "Allow running bash?",
+          target_route: "/chat/open-grp"
         }
       });
     });
-    expect(result.current.toast?.targetRoute).toBe("/settings/agents/pa_main?view=work");
-    expect(result.current.agentCompletionCandidate?.targetRoute).toBe("/settings/agents/pa_main?view=work");
+    expect(result.current.toast?.targetRoute).toBe("/chat/open-grp");
+    expect(result.current.agentCompletionCandidate?.targetRoute).toBe("/chat/open-grp");
 
     render(
       <Harness>
@@ -332,7 +348,7 @@ describe("Web multi-platform parity conformance", () => {
     );
     expect(screen.getByRole("link", { name: "View message" })).toHaveAttribute(
       "href",
-      "/settings/agents/pa_main?view=work"
+      "/chat/open-grp"
     );
     expect(showAgentNotificationMock).toHaveBeenCalledTimes(1);
 

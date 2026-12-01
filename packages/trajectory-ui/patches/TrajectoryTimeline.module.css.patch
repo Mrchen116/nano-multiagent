@@ -1,0 +1,13 @@
+Index: TrajectoryTimeline.module.css
+===================================================================
+--- TrajectoryTimeline.module.css
++++ TrajectoryTimeline.module.css
+@@ -326,4 +326,8 @@
+     var(--dsw-alias-state-business-primary) 18%,
+     transparent
+   );
+ }
++
++.selectionEdges[data-open-end]::after {
++  background: repeating-linear-gradient(to bottom, var(--dsw-alias-state-business-primary) 0 4px, transparent 4px 8px);
++}

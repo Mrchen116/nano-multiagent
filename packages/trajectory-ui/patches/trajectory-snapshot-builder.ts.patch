@@ -1,0 +1,40 @@
+Index: trajectory-snapshot-builder.ts
+===================================================================
+--- trajectory-snapshot-builder.ts
++++ trajectory-snapshot-builder.ts
+@@ -2,14 +2,21 @@
+ import type {
+   AssistantMessageNode, ConversationNode, ConversationPromptSnapshot, ConversationViewBuilder,
+   ConversationViewDefinition, RequestPromptChange, RequestView, ToolCallBlock,
+ } from '@deepseek-ai/dsh-client-ui-conversation/client'
+-import { COMPACTION_INTERRUPTED_ERROR } from './copy-codes.ts'
++import { COMPACTION_INTERRUPTED_ERROR } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/copy-codes.ts'
+ import type {
+-  TrajectoryConversationViewNode, TrajectoryRequestHeaderState,
+-  TrajectorySnapshot,
+-} from './trajectory-contract.ts'
++  TrajectoryContribution as PublishedContribution, TrajectoryConversationViewNode as PublishedNode,
++  TrajectoryRequestHeaderState, TrajectorySnapshot,
++} from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-contract.ts'
+ 
++/** History can retain an already published node after its visible contribution disappears. */
++export type TrajectoryContribution = PublishedContribution | { readonly kind: 'hidden' }
++
++export interface TrajectoryConversationViewNode extends Omit<PublishedNode, 'data'> {
++  readonly data: TrajectoryContribution
++}
++
+ const EMPTY_LIST: readonly never[] = []
+ type AssistantRequest = Extract<RequestView, { purpose: 'assistant' }>
+ type ToolSchema = ConversationPromptSnapshot['tools'][number]
+ 
+@@ -220,8 +227,9 @@
+     const runningCalls: TrajectorySnapshot['runningCalls'][number][] = []
+ 
+     for (const contribution of this.contributions) {
+       const data = contribution.data
++      if (data.kind === 'hidden') continue
+       if (data.kind === 'system-prompt') {
+         if (!representedPrompts.has(data.prompt.seq)) systemPrompts.push(data.prompt)
+         continue
+       }

@@ -1,9 +1,18 @@
 /** Execution facts enrich the native projection without mutating its shared target. */
 import type { TrajectoryRun } from '@nano/product-contracts'
-import type { TrajectorySnapshot } from './trajectory-contract.ts'
-import type { TrajectoryTurnModel } from './layout.ts'
-import type { TrajectoryCellProps } from './trajectory-record.ts'
-import { deriveTrajectoryTimeline, type TrajectoryTimelineMode } from './timeline.ts'
+import type { TrajectorySnapshot } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-contract.ts'
+import type { TrajectoryGroupModel, TrajectoryTurnModel } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/layout.ts'
+import type { TrajectoryCellProps } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-record.ts'
+import { deriveTrajectoryTimeline, type TrajectoryTimelineMode } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/timeline.ts'
+
+/** Native record decorated with the child executions launched here. */
+export interface TrajectoryLaunchCell extends TrajectoryCellProps {
+  launchRuns?: readonly TrajectoryRun[]
+}
+
+interface LaunchGroup extends TrajectoryGroupModel {
+  cells: TrajectoryLaunchCell[]
+}
 
 export const stateText: Record<TrajectoryRun['state'], string> = {
   running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消', unknown: '结束未知',
@@ -52,8 +61,8 @@ export function coordinateLayout(turns: readonly TrajectoryTurnModel[], snapshot
 }
 
 /** Decorate actual tool records, inserting unmatched launches into the same native ledger. */
-export function withLaunches(turns: readonly TrajectoryTurnModel[], runs: readonly TrajectoryRun[], sessionId: string, firstSeq: number | undefined): TrajectoryTurnModel[] {
-  const result = turns.map(turn => ({...turn, groups: turn.groups.map(group => ({...group, cells: [...group.cells]}))}))
+export function withLaunches(turns: readonly TrajectoryTurnModel[], runs: readonly TrajectoryRun[], sessionId: string, firstSeq: number | undefined) {
+  const result = turns.map(turn => ({...turn, groups: turn.groups.map((group): LaunchGroup => ({...group, cells: [...group.cells]}))}))
   for (const run of runs.filter(run => run.parentSessionId === sessionId)) {
     const groups = result.flatMap(turn => turn.groups)
     const owner = run.callId ? groups.find(group => group.cells.some(cell => cell.callId === run.callId)) : undefined
@@ -62,7 +71,7 @@ export function withLaunches(turns: readonly TrajectoryTurnModel[], runs: readon
       continue
     }
     if (run.launchSeq !== undefined && (firstSeq === undefined || run.launchSeq < firstSeq)) continue
-    const cell: TrajectoryCellProps = {index:0, recordId:`run:${run.runId}`, kind:'context', sourceSeq:run.launchSeq,
+    const cell: TrajectoryLaunchCell = {index:0, recordId:`run:${run.runId}`, kind:'context', sourceSeq:run.launchSeq,
       text:runTitle(run), timeSeconds:null, startedAt:run.startedAt, launchRuns:[run],
       inputDetail:JSON.stringify(run,null,2), messageSource:{type:'nano-run',runId:run.runId}}
     let group = groups.find(group => group.cells.some(item => item.sourceSeq !== undefined && item.sourceSeq >= (run.launchSeq ?? Infinity)))
