@@ -248,7 +248,9 @@ jobs:
       - name: Test native authentication against IM
         run: cargo test --manifest-path apps/desktop/Cargo.toml --test im_auth -- --ignored
       - name: Test native IPC, CLI, WebView boot and IM node updates
-        run: cargo test --manifest-path apps/desktop/Cargo.toml --lib -- --ignored
+        shell: bash
+        # The source-mode Desktop host launches its own Node process for local-admin requests.
+        run: CREWDEN_NODE_BIN="$(node -p 'process.execPath')" cargo test --manifest-path apps/desktop/Cargo.toml --lib -- --ignored
 
   frontend:
     name: Frontend checks

@@ -28,8 +28,7 @@ async fn desktop_node_cli_pipe_and_web_boot_roundtrip() {
     })
     .unwrap();
     let origin = "http://127.0.0.1:1";
-    let mut bundle = resolve_active_bundle(&paths, origin, Some(&repo)).unwrap();
-    bundle.node_bin = PathBuf::from("node");
+    let bundle = resolve_active_bundle(&paths, origin, Some(&repo)).unwrap();
     let inspect = run_local_admin_sync(
         &paths,
         &bundle,
