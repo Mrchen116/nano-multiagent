@@ -1,3 +1,5 @@
+import type { ChatResult, HttpPermission } from '@nano/product-contracts/im-chat-http';
+
 // New chat data contracts (M4 rewrite).
 //
 // These types model the wire shape returned by the IM HTTP API + the WS event
@@ -13,39 +15,11 @@ export type ConversationKind =
 
 export type DeliveryStatus = "pending" | "sent" | "running" | "completed" | "failed";
 
-interface MessageReceipt {
-  recipient?: Actor;
-  recipient_id: string;
-  display_name: string;
-  status: "sent" | "received" | "read";
-}
-
 export type ToolCallStatus = "running" | "completed" | "failed";
 
-export interface Actor {
-  avatar_id?: string;
-  type: "user" | "agent" | "system";
-  id: string;
-  display_name?: string | null;
-  /**
-   * feat-438 决策 5: stable IM user UUID. For agent participants `id` is the
-   * logical agent_id (used to navigate to the agent config page) while `user_id`
-   * is the UUID the remove endpoint (`DELETE /participants/{user_id}`) keys on.
-   * Absent for messages persisted before feat-438 / non-participant actors.
-   */
-  user_id?: string | null;
-  is_stale?: boolean | null;
-  is_deleted?: boolean;
-  role?: "personal";
-  avatar_variant?: number | null;
-  avatar_version?: string | null;
-}
-
-export interface Attachment {
-  url: string;
-  content_type?: string | null;
-  file_name?: string | null;
-}
+/** The actor's user_id is the stable IM participant UUID, distinct from an Agent's id. */
+export type Actor = ChatResult<'createMessage'>['sender'];
+export type Attachment = ChatResult<'createMessage'>['attachments'][number];
 
 export interface TaskCardRef {
   graph_id: string;
@@ -231,100 +205,11 @@ export interface MessageThreadSummary {
   participants?: { id: string; display_name: string }[];
 }
 
-export interface Message {
-  reply_to?: ReplyReference;
-  thread_root_message_id?: string;
-  thread?: MessageThreadSummary;
-  interactive?: MessageInteractive;
-  interaction_reply?: InteractionSnapshot;
-  id: string;
-  conversation_id: string;
-  sender: Actor;
-  work_record_deleted?: true;
-  sender_user_id: string;
-  sender_type: string;
-  content: string;
-  attachments: Attachment[];
-  task_cards?: TaskCardRef[];
-  delivery_status: DeliveryStatus;
-  update_wait?: 'updating' | 'recovery_required' | null;
-  receipts_requested?: true;
-  receipts?: MessageReceipt[];
-  created_at: string;
-  tool_calls?: ToolCall[];
-  process_summary?: ChatProcessSummary;
-  /** feat-439-M2: 整轮多段思考（过程时间线）。undefined = 无思考 / 旧行（不留空壳）。 */
-  thinking?: ThinkingSegment[];
-  /** feat-517: terminal background task returns displayed as process items. */
-  background_returns?: BackgroundReturn[]; reply_process?: ReplyProcessItem[];
-  token_usage?: TokenUsage | null;
-  /** feat-414: 本轮 agent 处理墙钟（毫秒）。用户消息及旧行为 undefined / null。 */
-  elapsed_ms?: number | null;
-  /**
-   * feat-445-M1: 产出该气泡的 kernel assistant 消息 id（fork 锚点）。仅 relay 落库的 agent
-   * 气泡有值；用户/系统消息及本特性上线前的旧气泡为 undefined/null → fork 入口对其禁用。
-   */
-  kernel_message_id?: string | null;
-  /**
-   * bugfix-367: 同一 message 上所有 ask 按时间顺序保留 (允许 / 拒绝 / 当前 pending)。
-   * 渲染时按 `request_id` 做 React key,新请求自然 mount 成新卡,旧 resolved 卡
-   * 保留在原位 —— 用户能回看"按了多少次同意"。
-   */
-  permission_requests: PermissionRequest[];
-  system_notice?: SystemNotice | null;
-  pa_agent_id?: string;
-  delegation?: PersonalDelegation | null;
-}
-
-/** One durable entry in a conversation timeline. Configuration boundaries remain
- * outside the message domain so they cannot be mistaken for model context. */
-export type TimelineItem =
-  | { type: "message"; message: Message }
-  | {
-      type: "agent_config_changed";
-      id: string;
-      conversation_id: string;
-      agent_id: string;
-      before_message_id: string;
-      applied_at: string;
-    };
-
-export interface Conversation {
-  execution_cleanup_revision?: number;
-  visibility?: "public" | "private";
-  dissolved_at?: string | null;
-  is_member?: boolean;
-  can_write?: boolean;
-  write_blocked_reason?: string | null;
-  is_observer?: boolean;
-  can_change_visibility?: boolean;
-  id: string;
-  title: string;
-  participants: Actor[];
-  participant_ids: string[];
-  type: string;
-  direct_kind: string | null;
-  owner_id: string;
-  creator_id: string;
-  is_pinned: boolean;
-  is_muted: boolean;
-  unread_count: number;
-  last_message_preview: string | null;
-  last_message_sender_name?: string | null;
-  last_message_card?: { title: string | null } | null;
-  last_message_system_notice?: SystemNotice | null;
-  last_message_at: string | null;
-  created_at: string;
-  /** feat-446-M3: derived from active agent delivery rows; hidden unless distill selection mode is active. */
-  run_state?: "idle" | "running";
-  /** Canonical source Agent that owns the Gateway-local session binding. */
-  source_agent_id?: string | null;
-  /** Gateway that owns the source Agent's local session binding. */
-  source_node_id?: string | null;
-  /** Existing REST identity for a conversation mirrored from an external channel. */
-  external_source?: string | null;
-  external_chat_id?: string | null;
-}
+/** HTTP projections keep historical optional process fields and legacy messages without a fork anchor. */
+export type Message = ChatResult<'createMessage'>;
+/** Configuration boundaries remain outside messages so they cannot be mistaken for model context. */
+export type TimelineItem = ChatResult<'listMessages'>['items'][number];
+export type Conversation = ChatResult<'getConversation'>;
 
 /**
  * Derived "kind" used purely for UI categorisation + badges. The backend stores
@@ -396,19 +281,7 @@ export interface PermissionOption {
   description: string;
 }
 
-export interface PermissionRequest {
-  request_id: string;
-  tool_name: string;
-  tool_input: Record<string, unknown>;
-  question: string;
-  options: PermissionOption[];
-  /** "pending" until the user has responded; "resolved" once a decision is recorded. */
-  status: "pending" | "submitted" | "resolved";
-  decided_by?: string;
-  agent_id?: string;
-  /** Populated when status === "resolved" (from permission_resolved WS event). */
-  decision?: string;
-}
+export type PermissionRequest = HttpPermission;
 
 /** The Message type extended with the list of embedded permission requests. */
 export interface MessagePermissionData {

@@ -52,11 +52,15 @@ const tool = z.object({
   output:string.optional(),reason:string.optional(),emoji:string.optional(),approval:string.optional(),seq:number.optional(),
   detail:z.object({truncated:bool.optional(),error:z.union([string,z.object({message:string.optional()})]).nullish()}).optional(),
 });
-const permission = z.object({
+const fullPermission = z.object({
   request_id:string,tool_name:string,tool_input:record,question:string,
   options:z.array(z.object({id:string,label:string,description:string})),
   status:z.enum(['pending','submitted','resolved']),decided_by:string.optional(),agent_id:string.optional(),decision:string.optional(),
 });
+// The terminal summary deliberately omits the resolved card's question, options and tool input.
+const resolvedPermission = fullPermission.partial().extend({request_id:string, status:z.literal('resolved'),decision:text,decided_by:text});
+const permission = z.union([fullPermission,resolvedPermission]);
+export type HttpPermission = z.output<typeof permission>;
 const processItem = z.object({
   item_id:string,kind:z.enum(['draft','revalidation','segment_handoff']),run_id:string,seq:number,text,source:text,draft_id:text,
   tool_call_id:text,source_messages:z.array(z.object({message_id:string,sender:string,timestamp:string})).optional(),
@@ -108,6 +112,18 @@ function endpoint<P extends Path, M extends (typeof imHttpRoutes)[NoInfer<P>]['m
 ) { return {route:{url,method},response,body,query}; }
 
 const none = z.undefined(), empty = z.strictObject({});
+// LEFT JOINs leave node_name and owner_display_name nullable for unbound or retired agent nodes.
+const contactKind = z.enum(['human','agent']);
+const contactBase = z.object({
+  user_id:string,display_name:string,username:string.optional(),agent_id:string.optional(),
+  role:z.literal('personal').optional(),lifecycle_disabled:bool.optional(),avatar_variant:number.nullish(),avatar_version:text,
+  owner_id:string.optional(),owner_user_id:string.optional(),space_id:string.optional(),owner_display_name:text,node_name:text,
+  status:z.enum(['online','offline']).optional(),work_mode:z.enum(['global','single_thread']).optional(),
+  collaboration_scope:z.enum(['team','project','owner_only']).optional(),
+});
+const contact = z.discriminatedUnion('kind',[
+  contactBase.extend({kind:z.literal('human'),username:string}), contactBase.extend({kind:z.literal('agent'),agent_id:string}),
+]);
 const conversations = '/im/v1/conversations';
 const details = '/im/v1/conversations/:conversation_id';
 const messages = '/im/v1/conversations/:conversation_id/messages';
@@ -115,6 +131,8 @@ const state = '/im/v1/conversations/:conversation_id/messages/:message_id/intera
 
 /** Chat operations used by the Web client and mounted by IM. Other principals retain their domain-specific authorization paths. */
 export const chatHttp = {
+  listContacts:endpoint('/im/v1/contacts','GET',z.object({items:z.array(contact),next_cursor:string.nullable()}),none,z.object({q:string,kind:contactKind.optional(),cursor:string.optional()})),
+  getContact:endpoint('/im/v1/contacts/:user_id','GET',contact,none,none),
   listConversations:endpoint(conversations,'GET',z.object({items:z.array(conversation)}),none,z.object({scope:z.enum(['joined','public']).optional()})),
   getConversation:endpoint(details,'GET',conversation,none,none),
   createConversation:endpoint(conversations,'POST',conversation,z.object({
@@ -135,12 +153,13 @@ export const chatHttp = {
   listMessages:endpoint(messages,'GET',historyPage,none,z.object({limit:number.optional(),before_message_id:string.optional(),view:z.literal('summary').optional()})),
   getMessageDetail:endpoint('/im/v1/conversations/:conversation_id/messages/:message_id','GET',z.object({message,execution_cleanup_revision:number}),none,none),
   createMessage:endpoint(messages,'POST',message,z.object({
-    sender:actor,content:string,attachments:z.array(attachment),timezone:string,reply_to_message_id:string.optional(),
+    sender:z.object({type:z.literal('user'),id:string}),content:string,
+    attachments:z.array(attachment.extend({content_type:string.optional(),file_name:string.optional()})),timezone:string,reply_to_message_id:string.optional(),
     thread_root_message_id:string.optional(),interaction_reply:interactionReply.optional(),
   }),none),
   lookupMessageAttempt:endpoint('/im/v1/conversations/:conversation_id/message-attempts/:key','GET',message,none,none),
   readInteractionDraft:endpoint(state,'GET',draft,none,none),
-  saveInteractionDraft:endpoint(state,'PUT',draft,z.object({expected_draft_revision:number,state:record}),none),
+  saveInteractionDraft:endpoint(state,'PUT',draft,z.object({expected_draft_revision:number.int().nonnegative(),state:record}),none),
   discardInteractionBackground:endpoint('/im/v1/conversations/:conversation_id/interaction-background/discard','POST',
     z.object({discarded_through:string.nullable()}),z.object({through:string}),none),
 };
@@ -166,7 +185,13 @@ export interface ChatRequest<T> {
 export function chatRequest<K extends ChatOperation>(name:K, input:Input<NoInfer<K>>, options?: Pick<RequestInit,'signal'|'headers'>): ChatRequest<ChatResult<K>>;
 export function chatRequest(name:ChatOperation, input:{params?:Record<string,string>; query?:object; body?:object}, options?:Pick<RequestInit,'signal'|'headers'>): ChatRequest<unknown> {
   const op = chatHttp[name];
-  const path = op.route.url.replace(/:(\w+)/g, (_, key:string) => encodeURIComponent(input.params![key]));
+  op.body.parse(input.body);
+  op.query.parse(input.query);
+  const path = op.route.url.replace(/:(\w+)/g, (_, key:string) => {
+    const value = input.params?.[key];
+    if (typeof value !== 'string' || !value) throw new TypeError(`${name} requires ${key}`);
+    return encodeURIComponent(value);
+  });
   const query = new URLSearchParams();
   if (input.query) for (const [key,value] of Object.entries(input.query)) if (value !== undefined) query.set(key,String(value));
   const init: RequestInit = {method:op.route.method,...options};
@@ -178,7 +203,8 @@ export function chatRequest(name:ChatOperation, input:{params?:Record<string,str
   }
   return {path:query.size ? path+'?'+query : path,init,decode(value) {
     // The Web reader also forwards extensions from stored messages; retain values and property order.
-    op.response.parse(value);
+    const decoded = op.response.safeParse(value);
+    if (!decoded.success) throw new TypeError(`${op.route.method} ${op.route.url} returned invalid ${decoded.error.issues[0]?.path.join('.') || 'response'}`);
     return value;
   }};
 }

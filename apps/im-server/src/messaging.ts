@@ -1,3 +1,5 @@
+import { chatHttp } from '@nano/product-contracts/im-chat-http';
+import { chatRoute } from './chat-http.js';
 import {
   chatAllowed,
   canAgentAccessConversation,
@@ -444,8 +446,8 @@ export class Messaging {
     return result;
   }
   createConversation(p: Row, b: Row, force = false, inheritedSpace?: string): Row {
-    if (!b.title?.trim() || !["direct", "group"].includes(b.type))
-      fail(422, "title and valid type required");
+    if (!chatHttp.createConversation.body.shape.title.safeParse(b.title).success || !b.title.trim()
+        || !chatHttp.createConversation.body.shape.type.safeParse(b.type).success) fail(422, "title and valid type required");
     const ids = this.resolveParticipants(
       p,
       b.participants ?? [],
@@ -1191,11 +1193,11 @@ export class Messaging {
 export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
   const s = ctx.messaging,
     db = ctx.db;
-  app.get('/im/v1/messages/search', req => {
+  app.route({ ...chatRoute('searchMessages'), handler: req => {
     const user = ctx.identity.authenticateRequest(req), q = query(req);
     if (typeof q.q !== 'string' || !q.q.trim()) fail(400, 'search_query_required');
     const kind = q.kind ?? 'all', limit = q.limit === undefined ? 20 : Number(q.limit);
-    if (!['all','direct-user','direct-agent','group','agent-network'].includes(kind) || !Number.isInteger(limit) || limit < 1 || limit > 50) fail(400, 'invalid_arguments');
+    if (!chatHttp.searchMessages.query.shape.kind.safeParse(kind).success || !Number.isInteger(limit) || limit < 1 || limit > 50) fail(400, 'invalid_arguments');
     let cursor: {created_at:string; id:string} | undefined;
     if (q.cursor) {
       try {
@@ -1226,24 +1228,24 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     });
     const last = matches[limit-1];
     return {messages, ...(matches.length > limit && last ? {next_cursor:Buffer.from(JSON.stringify({created_at:last.created_at,id:last.id})).toString('base64url')} : {})};
-  });
-  app.get("/im/v1/contacts", (req) => {
+  } });
+  app.route({ ...chatRoute('listContacts'), handler: (req) => {
     const viewer = ctx.identity.authenticateRequest(req), q = query(req);
-    if (q.kind && !["human", "agent"].includes(q.kind)) fail(400, "invalid kind");
+    if (q.kind && !chatHttp.listContacts.query.shape.kind.safeParse(q.kind).success) fail(400, "invalid kind");
     return contactPage(db, viewer, q);
-  });
-  app.get("/im/v1/contacts/:user_id", (req) => {
+  } });
+  app.route({ ...chatRoute('getContact'), handler: (req) => {
     const viewer = ctx.identity.authenticateRequest(req);
     const contact = contactDetail(db, viewer, params(req).user_id);
     if (!contact) fail(404, "contact not found");
     return contact;
-  });
-  app.post("/im/v1/conversations", (req, reply) => {
+  } });
+  app.route({ ...chatRoute('createConversation'), handler: (req, reply) => {
     const p = ctx.identity.authenticateRequest(req);
     reply.code(201);
     return attachHumanAvatars(db, s.createConversation(p, body(req)));
-  });
-  app.get("/im/v1/conversations", (req) => {
+  } });
+  app.route({ ...chatRoute('listConversations'), handler: (req) => {
     const p = s.principal(req);
     const uid = p.kind === "gateway" ? s.agentUser(query(req).agent_id).id : p.id;
     if (p.kind === "gateway") {
@@ -1252,7 +1254,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     }
     const res = { items: s.conversations(uid,query(req).scope ?? "joined") };
     return p.kind === "gateway" ? res : attachHumanAvatars(db, res);
-  });
+  } });
   app.get("/im/v1/sync", (req) => {
     const p = ctx.identity.authenticateRequest(req);
     const cursorOnly = query(req).view === "cursor";
@@ -1262,18 +1264,18 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const snapshot = {max_event_id,...(cleanup.length ? {execution_cleanup_revisions:Object.fromEntries(cleanup.map(row=>[row.conversation_id,row.revision]))} : {})};
     return cursorOnly ? snapshot : attachHumanAvatars(db, {items:s.conversations(p.id),...snapshot});
   });
-  app.get("/im/v1/conversations/:conversation_id", (req) => {
+  app.route({ ...chatRoute('getConversation'), handler: (req) => {
     const p = s.principal(req),
       id = params(req).conversation_id;
     s.access(p, id, query(req).agent_id);
     const conv = s.conversation(id, p.id ?? s.agentUser(query(req).agent_id).id);
     return p.kind === "gateway" ? conv : attachHumanAvatars(db, conv);
-  });
-  app.post("/im/v1/conversations/:conversation_id/join",req=>{
+  } });
+  app.route({ ...chatRoute('joinConversation'), handler: req=>{
     const p=ctx.identity.authenticateRequest(req);
     return attachHumanAvatars(db, s.joinConversation(p.id,params(req).conversation_id));
-  });
-  app.patch("/im/v1/conversations/:conversation_id", (req) => {
+  } });
+  app.route({ ...chatRoute('updateConversation'), handler: (req) => {
     const p = ctx.identity.authenticateRequest(req),
       id = params(req).conversation_id,
       b = body(req);
@@ -1281,7 +1283,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const c = s.access(p, id, undefined, prefsOnly ? "read" : "write");
     if (prefsOnly && (!c.is_member || c.dissolved_at)) fail(404, "conversation_id not found");
     if (b.visibility !== undefined) {
-      if (!["public","private"].includes(b.visibility)) fail(400,"invalid visibility");
+      if (!chatHttp.updateConversation.body.shape.visibility.safeParse(b.visibility).success) fail(400,"invalid visibility");
       if (b.visibility === "public" && groupHasPrivateAgent(db, id)) {
         fail(409, { code: "private_agent_in_group", message: "Groups containing a private assistant cannot be made public." });
       }
@@ -1327,8 +1329,8 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       });
     }
     return attachHumanAvatars(db, updated);
-  });
-  app.delete("/im/v1/conversations/:conversation_id", (req, reply) => {
+  } });
+  app.route({ ...chatRoute('deleteConversation'), handler: (req, reply) => {
     const p = ctx.identity.authenticateRequest(req),
       id = params(req).conversation_id;
     const readable = s.access(p, id, undefined, "read");
@@ -1341,8 +1343,8 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     else s.deleteDirectConversation(p.id,id);
     s.membership(id, recipients);
     reply.code(204).send();
-  });
-  app.post("/im/v1/conversations/:conversation_id/participants", (req) => {
+  } });
+  app.route({ ...chatRoute('addParticipants'), handler: (req) => {
     const p = ctx.identity.authenticateRequest(req),
       id = params(req).conversation_id,
       reqBody = body(req),
@@ -1424,8 +1426,8 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       broadcastRestoredProjectDirects(db, id, s);
     }
     return attachHumanAvatars(db, s.conversation(id, p.id));
-  });
-  app.delete("/im/v1/conversations/:conversation_id/participants/:user_id", (req, reply) => {
+  } });
+  app.route({ ...chatRoute('removeParticipant'), handler: (req, reply) => {
     const p = ctx.identity.authenticateRequest(req),
       { conversation_id: id, user_id: uid } = params(req),
       c = s.access(p, id, undefined, "write");
@@ -1456,20 +1458,22 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     ctx.gateway?.trajectory?.check();
     s.membership(id, recipients);
     reply.code(204).send();
-  });
-  app.post("/im/v1/conversations/:conversation_id/read", (req) => {
+  } });
+  app.route({ ...chatRoute('markConversationRead'), handler: (req) => {
     const p = ctx.identity.authenticateRequest(req),
       id = params(req).conversation_id;
     s.access(p, id);
+    const boundary = chatHttp.markConversationRead.body.safeParse(body(req));
+    if (!boundary.success) fail(400, "message not found");
+    const lastRead = boundary.data.last_read_message_id;
     const m = one(
       db,
       "SELECT rowid,thread_root_id FROM messages WHERE id=? AND conversation_id=?",
-      body(req).last_read_message_id, id,
+      lastRead, id,
     );
     if (!m) fail(400, "message not found");
     const grouped = one(db,'SELECT type FROM conversations WHERE id=?',id)?.type==='group';
     const topic = grouped ? m.thread_root_id : null;
-    const lastRead = body(req).last_read_message_id;
     const changed = transaction(db, () => {
       if(topic) markThreadRead(db,id,topic,p.id,lastRead,m.rowid);
       else db.prepare(`UPDATE conversation_participants SET last_read_message_id=?,unread_count=?
@@ -1494,7 +1498,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       },
     });
     return attachHumanAvatars(db, updated);
-  });
+  } });
   app.post('/im/v1/message-receipts', req => {
     const p = ctx.identity.authenticateRequest(req);
     const ids: unknown = body(req).message_ids;
@@ -1510,15 +1514,15 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     for (const id of conversations) if (id) s.event(id,null,'message.receipts_changed',{});
     return {ok:true};
   });
-  app.post("/im/v1/conversations/:conversation_id/messages", async (req, reply) => {
+  app.route({ ...chatRoute('createMessage'), handler: async (req, reply) => {
     reply.code(201);
     const principal = s.principal(req);
     const message = await s.sendMessage(req,principal);
     return principal.kind==='gateway' ? message : attachHumanAvatars(db, s.records.senderView(message,principal.id));
-  });
-  app.get('/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state', req => s.interactions.readDraft(req));
-  app.put('/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state', req => s.interactions.writeDraft(req));
-  app.post('/im/v1/conversations/:conversation_id/interaction-background/discard', (req, reply) => {
+  } });
+  app.route({ ...chatRoute('readInteractionDraft'), handler: req => s.interactions.readDraft(req) });
+  app.route({ ...chatRoute('saveInteractionDraft'), handler: req => s.interactions.writeDraft(req) });
+  app.route({ ...chatRoute('discardInteractionBackground'), handler: (req, reply) => {
     const p = s.principal(req), cid = params(req).conversation_id;
     if (p.kind === 'gateway' || p.username?.startsWith('agent:')) fail(403, 'Human viewer required');
     s.access(p, cid, undefined, 'write');
@@ -1527,14 +1531,14 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const result = s.background.discard(p, cid, body(req).through);
     if (!result.applied) { reply.code(204).send(); return; }
     return {discarded_through: result.discarded_through};
-  });
-  app.get('/im/v1/conversations/:conversation_id/messages/:message_id', req => {
+  } });
+  app.route({ ...chatRoute('getMessageDetail'), handler: req => {
     const {conversation_id, message_id}=params(req);
     const principal = s.principal(req);
     s.access(principal,conversation_id,query(req).agent_id);
     const res = {message:s.records.senderView(s.records.conversationMessage(conversation_id,message_id),principal.id),execution_cleanup_revision:executionCleanupRevision(ctx,conversation_id)};
     return principal.kind === 'gateway' ? res : attachHumanAvatars(db, res);
-  });
+  } });
   app.get('/im/v1/conversations/:conversation_id/threads/:root_id', (req) => {
     const p = s.principal(req), id = params(req).conversation_id, root = params(req).root_id;
     s.access(p, id, query(req).agent_id);
@@ -1555,7 +1559,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       ON CONFLICT(conversation_id,root_message_id,user_id) DO UPDATE SET following=excluded.following`).run(id, root, p.id, follow ? 1 : 0);
     return {following: follow};
   });
-  app.get("/im/v1/conversations/:conversation_id/messages", (req) => {
+  app.route({ ...chatRoute('listMessages'), handler: (req) => {
     const p = s.principal(req),
       id = params(req).conversation_id,
       q = query(req);
@@ -1601,5 +1605,5 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     }
     const res = { items, ...(directReadThrough ? {direct_read_through_message_id:directReadThrough} : {}), next_before_message_id: more ? page[0]!.id : null, execution_cleanup_revision:executionCleanupRevision(ctx,id) };
     return p.kind === "gateway" ? res : attachHumanAvatars(db, res);
-  });
+  } });
 }

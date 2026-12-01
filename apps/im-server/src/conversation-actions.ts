@@ -1,3 +1,5 @@
+import { chatHttp } from '@nano/product-contracts/im-chat-http';
+import { chatRoute } from './chat-http.js';
 import {isRecord} from './node-rpc-values.js';
 import { requireLifecycle } from './agent-lifecycle.js';
 import { canAgentAccessConversation } from "./collaboration.js";
@@ -133,7 +135,7 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
       return result;
     },
   );
-  app.get("/im/v1/conversations/:conversation_id/commands", async (req) => {
+  app.route({ ...chatRoute('getConversationCommands'), handler: async (req) => {
     const p = ctx.identity.authenticateRequest(req),
       id = params(req).conversation_id;
     s.access(p, id);
@@ -195,14 +197,14 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
     s.access(ctx.identity.authenticateRequest(req), id);
     const current = new Set(s.members(id).map((u) => u.username));
     return { items: items.filter((x) => current.has(`agent:${x.agent_id}`)) };
-  });
-  app.post("/im/v1/conversations/distill-prompt", async (req, reply) => {
+  } });
+  app.route({ ...chatRoute('createDistillPrompt'), handler: async (req, reply) => {
     const p = ctx.identity.authenticateRequest(req),
       b = body(req);
     if (
       !Array.isArray(b.sources) ||
       !b.sources.length ||
-      !["agent", "global"].includes(b.target_scope)
+      !chatHttp.createDistillPrompt.body.shape.target_scope.safeParse(b.target_scope).success
     )
       fail(422, "invalid distill sources");
     let node: string | undefined;
@@ -261,8 +263,8 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
     db.prepare("UPDATE conversations SET target_node_id=? WHERE id=?").run(node!, c.id);
     reply.code(201);
     return { conversation: attachHumanAvatars(db, s.conversation(c.id, fresh.id)), prompt: r.prompt };
-  });
-  app.post("/im/v1/conversations/:conversation_id/fork", async (req, reply) => {
+  } });
+  app.route({ ...chatRoute('forkConversation'), handler: async (req, reply) => {
     const p = ctx.identity.authenticateRequest(req),
       id = params(req).conversation_id;
     s.access(p, id);
@@ -277,8 +279,10 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
     }
     const agent = c.participants.find((x: Row) => x.type === "agent"),
       a = one(db, "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0", agent.id)!;
+    const input = chatHttp.forkConversation.body.safeParse(body(req));
+    if (!input.success) fail(400, "this message does not support fork");
     const history = all(db, "SELECT * FROM messages WHERE conversation_id=? AND thread_root_id IS NULL AND NOT EXISTS (SELECT 1 FROM worker_permission_cards WHERE message_id=messages.id) ORDER BY rowid", id),
-      index = history.findIndex((m) => m.id === body(req).fork_message_id),
+      index = history.findIndex((m) => m.id === input.data.fork_message_id),
       anchor = history[index];
     if (
       !anchor ||
@@ -415,7 +419,7 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
         db.prepare("DELETE FROM conversations WHERE id=?").run(branch.id);
       throw e;
     }
-  });
+  } });
   app.post("/im/v1/conversations/:conversation_id/permissions/:request_id", (req) => {
     const user = ctx.identity.authenticateRequest(req),
       r = params(req),

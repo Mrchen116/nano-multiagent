@@ -48,6 +48,13 @@ describe("chat-api", () => {
     return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   }
 
+  function savedMessage() {
+    return {
+      id:"saved-message", conversation_id:"c1", sender:{type:"user",id:"user-1"}, sender_user_id:"user-1",
+      sender_type:"user", content:"hello", attachments:[], delivery_status:"sent", created_at:"2026-01-01T00:00:02Z", permission_requests:[],
+    };
+  }
+
   it("listConversations sends Bearer and parses items envelope", async () => {
     const f = fetch as unknown as ReturnType<typeof vi.fn>;
     f.mockResolvedValueOnce(jsonResponse({ items: [{
@@ -75,7 +82,7 @@ describe("chat-api", () => {
     expect(out.items).toHaveLength(1);
     expect(out.items[0]).toMatchObject({ type: "message", message: { content: "hi" } });
     expect((f.mock.calls[0]![0] as string)).not.toContain("mark_as_read");
-    f.mockResolvedValueOnce(jsonResponse({ id: "c1", unread_count: 1 }));
+    f.mockResolvedValueOnce(jsonResponse({ ...groupBody(), id: "c1", unread_count: 1 }));
     await markConversationRead("c1", "m1");
     expect(f.mock.calls[1]![0]).toBe("/im/v1/conversations/c1/read");
     expect(JSON.parse((f.mock.calls[1]![1] as RequestInit).body as string)).toEqual({ last_read_message_id: "m1" });
@@ -101,7 +108,7 @@ describe("chat-api", () => {
     const f = fetch as unknown as ReturnType<typeof vi.fn>;
     f.mockResolvedValueOnce(jsonResponse({
       id: "m2", conversation_id: "c1", sender: { type: "user", id: "user-1" }, sender_user_id: "user:user-1",
-      sender_type: "user", content: "hello", attachments: [], delivery_status: "sent", created_at: "2026-01-01T00:00:02Z"
+      sender_type: "user", content: "hello", attachments: [], permission_requests: [], delivery_status: "sent", created_at: "2026-01-01T00:00:02Z"
     }, 201));
 
     await createMessage({ conversationId: "c1", content: "hello" });
@@ -121,9 +128,16 @@ describe("chat-api", () => {
     expect(init.body as string).not.toMatch(/context/i);
   });
 
+  it("omits unavailable attachment metadata when encoding a display attachment for IM", async () => {
+    const f = vi.mocked(fetch);
+    f.mockResolvedValueOnce(jsonResponse(savedMessage(),201));
+    await createMessage({conversationId:'c1',content:'hi',attachments:[{url:'/file',content_type:null,file_name:null}]});
+    expect(JSON.parse(String(f.mock.calls[0]?.[1]?.body)).attachments).toEqual([{url:'/file'}]);
+  });
+
   it("finds the committed message when its POST response is lost", async () => {
     const f = fetch as unknown as ReturnType<typeof vi.fn>;
-    const message = { id: "saved-message", conversation_id: "c1", content: "hello" };
+    const message = savedMessage();
     f.mockRejectedValueOnce(new TypeError("connection closed"));
     f.mockResolvedValueOnce(jsonResponse(message));
 
@@ -138,7 +152,7 @@ describe("chat-api", () => {
     const f = fetch as unknown as ReturnType<typeof vi.fn>;
     f.mockResolvedValueOnce(jsonResponse({ detail: "unknown" }, 503));
     f.mockResolvedValueOnce(jsonResponse({ detail: "not found" }, 404));
-    f.mockResolvedValueOnce(jsonResponse({ id: "saved-message" }, 201));
+    f.mockResolvedValueOnce(jsonResponse(savedMessage(), 201));
     await createMessage({ conversationId: "c1", content: "hello", idempotencyKey: "attempt-1" });
 
     const posts = f.mock.calls.filter(call => (call[1] as RequestInit)?.method === "POST");
@@ -177,8 +191,8 @@ describe("chat-api", () => {
 
   it("accepts a token refresh for the same continuously signed-in sender", async () => {
     const f = fetch as unknown as ReturnType<typeof vi.fn>;
-    f.mockImplementationOnce(async () => { seedAuth(); return jsonResponse({id:"saved-message"}); });
-    await expect(createMessage({conversationId:"c1",content:"hello",idempotencyKey:"refresh"})).resolves.toEqual({id:"saved-message"});
+    f.mockImplementationOnce(async () => { seedAuth(); return jsonResponse(savedMessage()); });
+    await expect(createMessage({conversationId:"c1",content:"hello",idempotencyKey:"refresh"})).resolves.toEqual(savedMessage());
   });
 
   it("createConversation builds participants with agent and user actors", async () => {
@@ -204,7 +218,7 @@ describe("chat-api", () => {
 
   it("creates a human direct chat with explicit type and stable user actor", async () => {
     const f = fetch as unknown as ReturnType<typeof vi.fn>;
-    f.mockResolvedValueOnce(jsonResponse({ id: "human-dm" }));
+    f.mockResolvedValueOnce(jsonResponse({ ...groupBody(), id:"human-dm", type:"direct", direct_kind:"user-user" }));
     await createConversation({ title: "Bo", type: "direct", participants: [{ type: "user", id: "user-bo" }] });
     expect(JSON.parse((f.mock.calls[0]![1] as RequestInit).body as string)).toEqual({
       title: "Bo", type: "direct", participants: [{ type: "user", id: "user-1" }, { type: "user", id: "user-bo" }]

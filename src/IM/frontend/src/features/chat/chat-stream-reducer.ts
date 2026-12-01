@@ -360,12 +360,11 @@ export function applyWsEvent(
         const current = m.permission_requests ?? [];
         const idx = current.findIndex((r) => r.request_id === ev.request_id);
         if (idx < 0) return m;
-        const updated = {
-          ...current[idx]!,
-          status: ev.type === "permission.resolved" ? "resolved" as const : "submitted" as const,
-          decision: ev.decision,
-          ...(ev.type === "permission.submitted" ? { decided_by: ev.decided_by } : {})
-        };
+        const prior = current[idx]!;
+        // A stale submission cannot reopen a resolved summary that omits the actionable card fields.
+        const updated = ev.type === "permission.resolved"
+          ? {...prior,status:"resolved" as const,decision:ev.decision}
+          : prior.status === "resolved" ? prior : {...prior,status:"submitted" as const,decision:ev.decision,decided_by:ev.decided_by};
         const next = current.map((r, i) => (i === idx ? updated : r));
         return { ...m, permission_requests: next };
       });
