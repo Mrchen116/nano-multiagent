@@ -361,10 +361,11 @@ export async function createServer(options: ServerOptions = {}) {
         const publicInstallJson = JSON.stringify(installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, { allowPrivateHttp: ctx.allowPrivateHttp, releaseBaseUrl: ctx.releaseBaseUrl })).replace(/</g, '\\u003c');
         const publicInstallScript = `<script id="nano-public-install" type="application/json">${publicInstallJson}</script>`;
         const agentPage = /^\/settings\/agents\/([^/]+)$/.exec(path);
-        const createEntry = path === '/settings/agents' || path === '/settings/agents/new';
+        const directoryEntry = path === '/' || path === '/chat' || path.startsWith('/chat/')
+          || path === '/settings/agents' || path === '/settings/agents/new';
         const cookiePrefix = `${browserSessionCookieName(publicUrl!)}=`;
         const cookie = req.headers.cookie?.split(';').map(value=>value.trim()).find(value=>value.startsWith(cookiePrefix))?.slice(cookiePrefix.length);
-        if ((agentPage || createEntry) && cookie) {
+        if ((agentPage || directoryEntry) && cookie) {
           try {
             const session = ctx.identity.browserSession(cookie);
             const data: Row = {};
@@ -374,7 +375,7 @@ export async function createServer(options: ServerOptions = {}) {
                 if (response.statusCode === 200) data[url] = response.json();
               }));
             };
-            if (createEntry) {
+            if (directoryEntry) {
               await includeReads(['/im/v1/nodes?include=creation_capabilities']);
             } else if (agentPage) {
               const base = `/im/v1/agents/${agentPage[1]}`;

@@ -56,7 +56,7 @@ it.each([
     expect(bootstrap.data).not.toHaveProperty('/im/v1/agents/missing/settings?view=saved');
     expect((await app.inject({url:'/im/v1/auth/me',headers:{authorization:`Bearer ${bootstrap.session.access_token}`}})).statusCode).toBe(200);
     expect((await app.inject({url:'/settings/agents/missing'})).body).not.toContain('nano-page-bootstrap');
-    for (const url of ['/settings/agents', '/settings/agents/new']) {
+    for (const url of ['/', '/chat', '/chat/example', '/settings/agents', '/settings/agents/new']) {
       const entry = await app.inject({url, headers:{cookie}});
       const seed = JSON.parse(entry.body.match(/<script id="nano-page-bootstrap" type="application\/json">(.*?)<\/script>/)![1]!);
       expect(seed.data).toEqual({'/im/v1/nodes?include=creation_capabilities': []});
