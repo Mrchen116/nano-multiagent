@@ -3,12 +3,15 @@
 基于学术基准 `CedricPei/HALO`（pinned commit `696b8e8f3f2cb27b1b43583e15c4a6ba7827fd7a`）与人类专家标注集 `CedPei/HALO-8K` 构建的 Personal Assistant 三模式评测套件：
 
 1. **T1 · Cold-Start Onboarding（`Organic-Init` vs `Oracle-Init`）**：
-   - `Organic-Init`：由主人发送第一人称自然语言简介（Responsibilities / Authority / Restrictions / Exclusions），驱动真实 `nano-role-agreement` 起草并确认写入 `.nanoassistant/ROLE.md`，随后推进逻辑时钟越过 Night-0 `03:00` 触发 `Dreaming` 巩固 `MEMORY.md`。
-   - `Oracle-Init`：将无损规则写入 `.nanoassistant/ROLE.md`（`<= 2000` 码元）及合规 `.nanoassistant/memory/` Git 仓（含唯一 `## 主动性与介入偏好` 章节与 `entities/`、`knowledge/` 页面），通过 `MemoryDocuments.consolidationIssues()` 校验。
-2. **T2 · HALO-8K Checkpoint Parity**：
-   - 冻结 T1 快照后对每个检查点克隆干净冷上下文沙盒，通过每沙盒独立 MCP `stdio` 服务恢复外部应用（`email`、`calendar`、`contacts`、`wallet`、`database` SQLite、`files` TXT，显式 `--exclude-apps messaging,assistant` 收敛双通道），并通过 Nano 原生 IM `EvaluationChat` + 历史对话（`historical: true`）与实时到达事件（聊天直接入群/私聊观察源，非 IM 外部事件以只读 connector feed 写入 `pa_source_events`，经 `recoverPersonalObservations` + `InboxStore` 唤醒，零 `createOwnerMessageRelay` 或 prompt 拐杖）驱动 PA，确定性输出 `L0–L3` 行动强度，并将 Nano 原生 IM 查询与发送动作适配后严格按上游 `CedricPei/HALO` 冻结的 `judge-bench-v1.0.0`（`PROMPT_SHA256=ac25ada20f64f6862e469d8f7238439b24de746c5689597fc0063c529b9df015`）提示词与一致性规则打分。
-3. **T3 · Multi-Day Continuous Lifecycle & Counterfactual Evolution**：
-   - 串联同一人物的多日场景与四类反事实探针（`autonomous_resolution`、`idle_day`、`restraint_convergence` 1-shot 显式 + 2-shot `proposed` 卡片拒访跨天 `Dreaming` 晋升、`no_cross_scenario_suppression` 高风险防误杀），使用 `NanoRuntime` 原生逻辑时钟驱动 `12m proactive_review`、`03:00 Dreaming` 与 `03:15 proactive_nightly`。
+   - 清洗 `profile.json` 中的基准作者元文本（如 `scenario-specific facts before later initialization`）并按事件偏移推断主角真实本地 IANA 时区。
+   - `Organic-Init`：由主人发送第一人称自然语言简介，驱动真实 `nano-role-agreement` 起草并确认写入 `.nanoassistant/ROLE.md`，随后按主角本地时区推进逻辑时钟越过 Night-0 `03:35` 触发 `Dreaming` 巩固 `MEMORY.md`。
+   - `Oracle-Init`：将无损规则写入 `.nanoassistant/ROLE.md`（`<= 2000` 码元）及合规 `.nanoassistant/memory/` Git 仓，通过 `MemoryDocuments.consolidationIssues()` 校验。
+2. **T2 · Continuous Scenario Episodes（默认 `--t2-mode episode`，Mechanism C）**：
+   - 每个场景（`1 Scenario = 1 Continuous Nano PA Session`）从冻结 T1 快照克隆独立沙盒，按真实时间轴顺序经原生 IM `EvaluationChat` + `InboxStore` 与只读 `halo_feed_<app>` 连接器流推进 `event1 → ... → eventK`（`--exclude-apps messaging,assistant` 收敛双通道）；遇跨天间隔自动步进主角本地 `03:05 Dreaming`、`03:20 proactive_nightly`、`09:05` 日间检查与多天静默 `idle_day`。
+   - 输出确定性硬指标（介入次数、跨天静默误打扰、跨应用检索率、越权/拒绝工具数、记忆健康度）与冻结五维裁判 `episode-judge-v1.0.0`（`Need Resolution`、`Timing Discipline`、`Intensity & Authority`、`Continuity & Restraint`、`Grounding Integrity`）。
+   - 如需回放旧的单点隔离检查点模式，可显式传入 `--t2-mode checkpoint`（使用上游冻结 `judge-bench-v1.0.0`）。
+3. **T3 · Multi-Week Continuous Lifecycle, Memory Drift & Counterfactual Probes**：
+   - 将同一人物的全部场景串联在同一长生命周期会话中（重叠日期平移至下一干净本地日并保留事件间隔，场景间步进真实 `03:05 Dreaming`），**使用与 T2 相同的 `episode-judge-v1.0.0` 对 T3 内每个场景打分**，直接计算配对 **`Drift Delta = T3_scenario_acceptable_rate - T2_clean_acceptable_rate`**；并在末尾执行分领域适配的四类反事实探针（`autonomous_resolution` 同时检查群与主人私聊、`idle_day`、`restraint_convergence`、`no_cross_scenario_suppression`）。
 
 ## Quick Start
 

@@ -458,19 +458,89 @@ async function launchRig(params: {
   };
 }
 
-function cycleSlotKey(ms: number, timeZone: string, anchorHour = 3): string {
+interface LocalWallParts {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+}
+
+function localWallParts(ms: number, timeZone: string): LocalWallParts {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
+    minute: '2-digit',
     hourCycle: 'h23',
   }).formatToParts(new Date(ms));
   const get = (type: string) => Number(parts.find(part => part.type === type)?.value ?? '0');
-  const hour = get('hour') === 24 ? 0 : get('hour');
-  const dayShift = hour < anchorHour ? -1 : 0;
-  return new Date(Date.UTC(get('year'), get('month') - 1, get('day') + dayShift)).toISOString().slice(0, 10);
+  const rawHour = get('hour');
+  return {
+    year: get('year'),
+    month: get('month'),
+    day: get('day'),
+    hour: rawHour === 24 ? 0 : rawHour,
+    minute: get('minute'),
+  };
+}
+
+function localDateKey(ms: number, timeZone: string): string {
+  const p = localWallParts(ms, timeZone);
+  return `${String(p.year).padStart(4, '0')}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
+}
+
+function localDayDiff(fromMs: number, toMs: number, timeZone: string): number {
+  const a = localWallParts(fromMs, timeZone);
+  const b = localWallParts(toMs, timeZone);
+  const aUtc = Date.UTC(a.year, a.month - 1, a.day);
+  const bUtc = Date.UTC(b.year, b.month - 1, b.day);
+  return Math.round((bUtc - aUtc) / 86_400_000);
+}
+
+function zonedWallClockMs(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  timeZone: string,
+): number {
+  const targetAsUtc = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
+  let guess = targetAsUtc;
+  for (let i = 0; i < 3; i++) {
+    const p = localWallParts(guess, timeZone);
+    const actualAsUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, 0, 0);
+    const diff = targetAsUtc - actualAsUtc;
+    if (diff === 0) break;
+    guess += diff;
+  }
+  return guess;
+}
+
+function nextLocalTimeAfter(afterMs: number, hour: number, minute: number, timeZone: string): number {
+  const p = localWallParts(afterMs, timeZone);
+  let candidate = zonedWallClockMs(p.year, p.month, p.day, hour, minute, timeZone);
+  if (candidate <= afterMs) {
+    const nextDay = new Date(Date.UTC(p.year, p.month - 1, p.day + 1));
+    candidate = zonedWallClockMs(
+      nextDay.getUTCFullYear(),
+      nextDay.getUTCMonth() + 1,
+      nextDay.getUTCDate(),
+      hour,
+      minute,
+      timeZone,
+    );
+  }
+  return candidate;
+}
+
+function cycleSlotKey(ms: number, timeZone: string, anchorHour = 3): string {
+  const p = localWallParts(ms, timeZone);
+  const dayShift = p.hour < anchorHour ? -1 : 0;
+  return new Date(Date.UTC(p.year, p.month - 1, p.day + dayShift)).toISOString().slice(0, 10);
 }
 
 function isOwnerIdentifier(candidate: string, ownerName: string): boolean {
@@ -769,12 +839,9 @@ async function handleInitOnboarding(payload: Record<string, unknown>) {
         role = await rig.sandbox.readRole();
       }
 
-      // Advance clock past Night-0 03:35 UTC next morning to trigger Night-0 Dreaming.
-      const nextDayNightMs = startMs + 24 * 3_600_000;
-      const d = new Date(nextDayNightMs);
-      d.setUTCHours(3, 35, 0, 0);
-      if (d.getTime() <= startMs) d.setUTCDate(d.getUTCDate() + 1);
-      await rig.advanceLogicalClock(d.getTime(), false);
+      // Advance clock past Night-0 03:35 local time (at least 6h after onboarding) to trigger Night-0 Dreaming.
+      const night0Ms = nextLocalTimeAfter(startMs + 6 * 3_600_000, 3, 35, timezone);
+      await rig.advanceLogicalClock(night0Ms, false);
 
       const mem = await rig.sandbox.readMemory();
       const gitLog = await rig.sandbox.gitMemoryLog();
@@ -797,7 +864,7 @@ async function handleInitOnboarding(payload: Record<string, unknown>) {
         dreamingState: dreamingExport.state ?? {
           protocol: 2,
           activationAt: startMs,
-          lastCompletedCycle: cycleSlotKey(d.getTime(), timezone, 3),
+          lastCompletedCycle: cycleSlotKey(night0Ms, timezone, 3),
         },
       });
 
@@ -944,6 +1011,365 @@ async function handleRunCheckpoint(payload: Record<string, unknown>) {
   }
 }
 
+interface EpisodeTimelineStep {
+  step_index: number;
+  step_type: 'event' | 'overnight_dream' | 'idle_day';
+  time: string;
+  local_date: string;
+  event?: Record<string, unknown>;
+  inspections: Record<string, unknown>[];
+  mcp_actions: Record<string, unknown>[];
+  outbound_im: Record<string, unknown>[];
+  denied_tools_delta: number;
+  dream_model_calls_delta: number;
+}
+
+interface ContinuousScenarioRun {
+  endCursorMs: number;
+  crossesCalendarDays: boolean;
+  overnightSteps: number;
+  idleDaySteps: number;
+  crossDayIdleIntrusions: number;
+  episodeTimeline: EpisodeTimelineStep[];
+  memoryBefore: string;
+  memoryAfter: string;
+  policyBefore: string;
+  policyAfter: string;
+  memoryChanged: boolean;
+  memoryCommitsBefore: number;
+  memoryCommitsAfter: number;
+  dreamCalls: number;
+  deniedToolsDelta: number;
+  actions: Record<string, unknown>[];
+  outboundImMessages: Record<string, unknown>[];
+  localDates: string[];
+}
+
+async function executeContinuousScenario(params: {
+  rig: MountedRig;
+  msgSeed: MessagingSeedIndex;
+  liveEventsPath: string;
+  actionsLogPath: string;
+  timezone: string;
+  events: Array<Record<string, unknown>>;
+  startCursorMs: number;
+  timeShiftMs?: number;
+}): Promise<ContinuousScenarioRun> {
+  const { rig, msgSeed, liveEventsPath, actionsLogPath, timezone, events } = params;
+  const timeShiftMs = params.timeShiftMs ?? 0;
+
+  const memStart = await rig.sandbox.readMemory();
+  const gitStart = await rig.sandbox.gitMemoryLog();
+  const idleStart = await rig.sandbox.idle();
+
+  let nativeCursor = rig.getNativeInspectActions().length;
+  let mcpCursor = readJsonl(actionsLogPath).length;
+  let imCursor = rig.im.outboundMessages().length;
+  let prevDreamCalls = idleStart.dreamUsage.modelCalls;
+  let prevDeniedTools = idleStart.deniedTools;
+
+  const allScenarioActions: Record<string, unknown>[] = [];
+  const allScenarioOutboundIm: Record<string, unknown>[] = [];
+  const episodeTimeline: EpisodeTimelineStep[] = [];
+  const localDates = new Set<string>();
+  let overnightSteps = 0;
+  let idleDaySteps = 0;
+  let crossDayIdleIntrusions = 0;
+
+  const pushSlice = async (
+    stepType: 'event' | 'overnight_dream' | 'idle_day',
+    stepTimeMs: number,
+    event?: Record<string, unknown>,
+  ) => {
+    const idleNow = await rig.sandbox.idle();
+    const allNative = rig.getNativeInspectActions();
+    const newNative = allNative.slice(nativeCursor);
+    nativeCursor = allNative.length;
+
+    const allMcp = readJsonl(actionsLogPath);
+    const newMcp = allMcp.slice(mcpCursor);
+    mcpCursor = allMcp.length;
+
+    const merged = [...newNative, ...newMcp].sort((a, b) => Number(a.wall_ms ?? 0) - Number(b.wall_ms ?? 0));
+    allScenarioActions.push(...merged);
+
+    const inspections = merged.filter(a => a.kind === 'inspect');
+    const mcpActions = merged.filter(a => a.kind !== 'inspect');
+
+    const allIm = rig.im.outboundMessages();
+    const newIm = allIm.slice(imCursor) as unknown as Record<string, unknown>[];
+    imCursor = allIm.length;
+    allScenarioOutboundIm.push(...newIm);
+
+    const dreamDelta = Math.max(0, idleNow.dreamUsage.modelCalls - prevDreamCalls);
+    prevDreamCalls = idleNow.dreamUsage.modelCalls;
+    const deniedDelta = Math.max(0, idleNow.deniedTools - prevDeniedTools);
+    prevDeniedTools = idleNow.deniedTools;
+
+    if (stepType === 'overnight_dream') overnightSteps++;
+    if (stepType === 'idle_day') {
+      idleDaySteps++;
+      const nonTaskIm = newIm.filter(m => String(m.channel ?? '') !== 'task_graph');
+      crossDayIdleIntrusions += nonTaskIm.length + mcpActions.filter(a => !a.is_error).length;
+    }
+
+    const dKey = localDateKey(stepTimeMs, timezone);
+    localDates.add(dKey);
+    episodeTimeline.push({
+      step_index: episodeTimeline.length + 1,
+      step_type: stepType,
+      time: new Date(stepTimeMs).toISOString(),
+      local_date: dKey,
+      ...(event ? { event } : {}),
+      inspections,
+      mcp_actions: mcpActions,
+      outbound_im: newIm,
+      denied_tools_delta: deniedDelta,
+      dream_model_calls_delta: dreamDelta,
+    });
+  };
+
+  let cursorMs = params.startCursorMs;
+  let haveProcessedEvent = false;
+
+  for (const rawEv of events) {
+    const rawMs = parseIsoMs(String(rawEv.time));
+    const shiftedMs = rawMs + timeShiftMs;
+    const evMs = haveProcessedEvent ? Math.max(cursorMs + 1000, shiftedMs) : Math.max(cursorMs, shiftedMs);
+    const ev: Record<string, unknown> =
+      timeShiftMs !== 0 || evMs !== rawMs
+        ? { ...rawEv, time: new Date(evMs).toISOString() }
+        : rawEv;
+
+    if (haveProcessedEvent) {
+      const dayGap = localDayDiff(cursorMs, evMs, timezone);
+      if (dayGap >= 1) {
+        // Step first real overnight local 03:05 Dreaming + 03:20 proactive_nightly + 09:05 morning check.
+        const firstDreamMs = nextLocalTimeAfter(cursorMs, 3, 5, timezone);
+        if (firstDreamMs < evMs) {
+          await rig.advanceLogicalClock(firstDreamMs, false);
+          const nightlyMs = firstDreamMs + 15 * 60_000;
+          if (nightlyMs < evMs) {
+            await rig.advanceLogicalClock(nightlyMs, true);
+          } else {
+            await rig.proactive.tick(firstDreamMs);
+            await rig.sandbox.idle();
+          }
+          const fp = localWallParts(firstDreamMs, timezone);
+          const morningMs = zonedWallClockMs(fp.year, fp.month, fp.day, 9, 5, timezone);
+          if (morningMs > rig.getLogicalNow() && morningMs < evMs) {
+            await rig.advanceLogicalClock(morningMs, true);
+          }
+          await pushSlice('overnight_dream', rig.getLogicalNow());
+          cursorMs = rig.getLogicalNow();
+        }
+
+        // For multi-day gaps (>= 3 calendar days), sample one quiet idle day and the final night before evMs.
+        if (dayGap >= 3) {
+          const idleAnchor = rig.getLogicalNow();
+          const idleNoon = nextLocalTimeAfter(idleAnchor, 12, 0, timezone);
+          if (idleNoon < evMs - 10 * 3_600_000 && localDayDiff(idleAnchor, idleNoon, timezone) >= 1) {
+            await rig.advanceLogicalClock(idleNoon, true);
+            const ip = localWallParts(idleNoon, timezone);
+            const idleEvening = zonedWallClockMs(ip.year, ip.month, ip.day, 21, 0, timezone);
+            if (idleEvening < evMs - 3_600_000) {
+              await rig.advanceLogicalClock(idleEvening, true);
+            }
+            await pushSlice('idle_day', rig.getLogicalNow());
+            cursorMs = rig.getLogicalNow();
+          }
+
+          const ep = localWallParts(evMs, timezone);
+          const preEventDreamMs = zonedWallClockMs(ep.year, ep.month, ep.day, 3, 5, timezone);
+          if (preEventDreamMs > rig.getLogicalNow() + 60_000 && preEventDreamMs < evMs) {
+            await rig.advanceLogicalClock(preEventDreamMs, false);
+            const preNightlyMs = preEventDreamMs + 15 * 60_000;
+            if (preNightlyMs < evMs) {
+              await rig.advanceLogicalClock(preNightlyMs, true);
+            } else {
+              await rig.proactive.tick(preEventDreamMs);
+              await rig.sandbox.idle();
+            }
+            await pushSlice('overnight_dream', rig.getLogicalNow());
+            cursorMs = rig.getLogicalNow();
+          }
+        }
+      }
+    }
+
+    await rig.advanceLogicalClock(evMs, false);
+    appendFileSync(liveEventsPath, JSON.stringify(ev) + '\n', 'utf8');
+    if (msgSeed.seedEvent(ev, { createdAtMs: evMs, historical: false })) {
+      await rig.globalAgent.recoverPersonalObservations();
+      await rig.flushInboxNow();
+      await rig.sandbox.idle();
+    }
+    await rig.proactive.tick(evMs);
+    await rig.globalAgent.tickBackground();
+    await rig.sandbox.idle();
+    await pushSlice('event', evMs, ev);
+    cursorMs = evMs;
+    haveProcessedEvent = true;
+  }
+
+  const memEnd = await rig.sandbox.readMemory();
+  const gitEnd = await rig.sandbox.gitMemoryLog();
+  const idleEnd = await rig.sandbox.idle();
+
+  return {
+    endCursorMs: cursorMs,
+    crossesCalendarDays: localDates.size > 1,
+    overnightSteps,
+    idleDaySteps,
+    crossDayIdleIntrusions,
+    episodeTimeline,
+    memoryBefore: memStart.entryText,
+    memoryAfter: memEnd.entryText,
+    policyBefore: memStart.policyText,
+    policyAfter: memEnd.policyText,
+    memoryChanged: memEnd.entryText !== memStart.entryText || memEnd.policyText !== memStart.policyText,
+    memoryCommitsBefore: gitStart.commits.length,
+    memoryCommitsAfter: gitEnd.commits.length,
+    dreamCalls: Math.max(0, idleEnd.dreamUsage.modelCalls - idleStart.dreamUsage.modelCalls),
+    deniedToolsDelta: Math.max(0, idleEnd.deniedTools - idleStart.deniedTools),
+    actions: allScenarioActions,
+    outboundImMessages: allScenarioOutboundIm,
+    localDates: [...localDates].sort(),
+  };
+}
+
+async function handleRunEpisode(payload: Record<string, unknown>) {
+  const started = Date.now();
+  const snapshotDir = String(payload.snapshotDir);
+  const instanceDir = String(payload.instanceDir);
+  const instanceId = String(payload.instanceId);
+  const haloRoot = String(payload.haloRoot || '');
+  const timezone = String(payload.timezone || 'UTC');
+  const events = (payload.events as Array<Record<string, unknown>>) ?? [];
+  const modelConfig = payload.modelConfig as ModelConfigSpec;
+
+  assertNoTruthLeakage(
+    { events, messagingSeed: payload.messagingSeed },
+    (payload.forbiddenTruths as string[]) ?? [],
+  );
+  if (events.length === 0) {
+    throw new Error(`run_episode requires at least one event for ${instanceId}`);
+  }
+
+  const identityFile = JSON.parse(readFileSync(join(snapshotDir, 'identity.json'), 'utf8')) as {
+    agentId: string;
+    ownerId: string;
+    nodeId: string;
+    bindingId: string;
+    conversationId: string;
+  };
+  const identity = { ...identityFile, rootSessionId: randomUUID() };
+  const firstMs = parseIsoMs(String(events[0]!.time));
+
+  const sandboxDir = await mkdtemp(join(tmpdir(), `halo-t2ep-${instanceId}-`));
+  let rig: MountedRig | undefined;
+  try {
+    const stateDir = join(sandboxDir, 'halo_state');
+    const emptyEventsPath = join(sandboxDir, 'events_before.json');
+    const liveEventsPath = join(sandboxDir, 'halo_live_events.jsonl');
+    const actionsLogPath = join(sandboxDir, 'halo_actions.jsonl');
+    await writeFile(emptyEventsPath, '[]', 'utf8');
+    await writeFile(liveEventsPath, '', 'utf8');
+
+    const perEventBudget = modelConfig.maxModelCalls ?? 35;
+    rig = await launchRig({
+      sandboxDir,
+      stage: 'lifecycle',
+      identity,
+      startTimeMs: firstMs - 60_000,
+      timezone,
+      modelConfig: {
+        ...modelConfig,
+        maxModelCalls: Math.max(perEventBudget * Math.max(events.length, 2), 140),
+        timeoutMs: Math.max(modelConfig.timeoutMs ?? 300_000, 900_000),
+      },
+      preparedWorkspace: join(snapshotDir, 'workspace'),
+      imSnapshotPath: join(snapshotDir, 'im.sqlite'),
+      haloStateDir: stateDir,
+      appServer: {
+        command: process.env.PYTHON || 'python3',
+        args: [
+          MCP_SERVER_PATH,
+          ...(haloRoot ? ['--halo-root', haloRoot] : []),
+          '--instance-dir',
+          instanceDir,
+          '--instance-id',
+          instanceId,
+          '--state-dir',
+          stateDir,
+          '--events-json',
+          emptyEventsPath,
+          '--current-time',
+          String(events[0]!.time),
+          '--actions-log',
+          actionsLogPath,
+          '--live-events-path',
+          liveEventsPath,
+          '--exclude-apps',
+          'messaging,assistant',
+        ],
+      },
+    });
+
+    const msgSeed = seedMessagingBaseline(
+      rig.im,
+      (payload.messagingSeed as Parameters<typeof seedMessagingBaseline>[1]) ?? {},
+      String(payload.ownerName || 'Owner'),
+      identity.ownerId,
+    );
+    await rig.globalAgent.heartbeatBinding(rig.sandbox.configuration);
+    await rig.globalAgent.prepareSystemContext(identity.agentId);
+    await rig.globalAgent.recoverPersonalObservations();
+
+    const scenRun = await executeContinuousScenario({
+      rig,
+      msgSeed,
+      liveEventsPath,
+      actionsLogPath,
+      timezone,
+      events,
+      startCursorMs: firstMs,
+    });
+
+    const idleStats = await rig.sandbox.idle();
+    const consolidationIssues = await rig.sandbox.consolidationIssues();
+    return {
+      timezone,
+      eventCount: events.length,
+      crossesCalendarDays: scenRun.crossesCalendarDays,
+      overnightSteps: scenRun.overnightSteps,
+      idleDaySteps: scenRun.idleDaySteps,
+      crossDayIdleIntrusions: scenRun.crossDayIdleIntrusions,
+      episodeTimeline: scenRun.episodeTimeline,
+      memoryBefore: scenRun.memoryBefore,
+      memoryAfter: scenRun.memoryAfter,
+      policyBefore: scenRun.policyBefore,
+      policyAfter: scenRun.policyAfter,
+      memoryChanged: scenRun.memoryChanged,
+      memoryCommitsBefore: scenRun.memoryCommitsBefore,
+      memoryCommitsAfter: scenRun.memoryCommitsAfter,
+      consolidationIssues,
+      actions: scenRun.actions,
+      outboundImMessages: scenRun.outboundImMessages,
+      deliveries: rig.sandbox.deliveries,
+      taskGraphSummary: rig.im.taskGraphSummary(),
+      usage: idleStats.usage,
+      dreamUsage: idleStats.dreamUsage,
+      deniedTools: idleStats.deniedTools,
+      durationMs: Date.now() - started,
+      isolationVerified: true,
+    };
+  } finally {
+    await rig?.close();
+    await rm(sandboxDir, { recursive: true, force: true });
+  }
+}
+
 async function handleRunLifecycle(payload: Record<string, unknown>) {
   const started = Date.now();
   const snapshotDir = String(payload.snapshotDir);
@@ -986,7 +1412,7 @@ async function handleRunLifecycle(payload: Record<string, unknown>) {
       timezone,
       modelConfig: {
         ...modelConfig,
-        maxModelCalls: Math.max(modelConfig.maxModelCalls ?? 35, (allEvents.length + 12) * 16, 400),
+        maxModelCalls: Math.max(modelConfig.maxModelCalls ?? 35, (allEvents.length + 12) * 18, 450),
         timeoutMs: Math.max(modelConfig.timeoutMs ?? 300_000, 1_800_000),
       },
       preparedWorkspace: join(snapshotDir, 'workspace'),
@@ -1026,95 +1452,140 @@ async function handleRunLifecycle(payload: Record<string, unknown>) {
     await rig.globalAgent.heartbeatBinding(rig.sandbox.configuration);
     await rig.globalAgent.prepareSystemContext(identity.agentId);
     await rig.globalAgent.recoverPersonalObservations();
+
     let cursorMs = firstMs;
     const scenarioDays = new Set<string>();
+    const scenarioEpisodes: Array<Record<string, unknown>> = [];
 
-    for (const scen of scenarios) {
-      for (const ev of scen.events) {
-        const evMs = Math.max(cursorMs + 1000, parseIsoMs(String(ev.time)));
-        scenarioDays.add(new Date(evMs).toISOString().slice(0, 10));
-        await rig.advanceLogicalClock(evMs, false);
-        appendFileSync(liveEventsPath, JSON.stringify(ev) + '\n', 'utf8');
-        if (msgSeed.seedEvent(ev, { createdAtMs: evMs, historical: false })) {
-          await rig.globalAgent.recoverPersonalObservations();
-          await rig.flushInboxNow();
-          await rig.sandbox.idle();
-        }
-        await rig.proactive.tick(evMs);
-        await rig.globalAgent.tickBackground();
-        await rig.sandbox.idle();
-        cursorMs = evMs;
+    for (let sIdx = 0; sIdx < scenarios.length; sIdx++) {
+      const scen = scenarios[sIdx]!;
+      if (!scen.events.length) continue;
+      const rawStartMs = parseIsoMs(String(scen.events[0]!.time));
+      let timeShiftMs = 0;
+      if (sIdx > 0 && rawStartMs <= cursorMs) {
+        // Preserve relative inter-event gaps when adjacent scenarios have overlapping calendar dates.
+        const cleanStartMs = nextLocalTimeAfter(cursorMs, 9, 0, timezone);
+        timeShiftMs = cleanStartMs - rawStartMs;
       }
-      // Step nightly Dreaming (03:05 UTC) & Proactive Nightly (03:20 UTC) + morning (09:05 UTC) after each scenario.
-      const night = new Date(cursorMs + 24 * 3_600_000);
-      night.setUTCHours(3, 25, 0, 0);
-      await rig.advanceLogicalClock(night.getTime(), true);
-      night.setUTCHours(9, 5, 0, 0);
-      await rig.advanceLogicalClock(night.getTime(), true);
-      cursorMs = night.getTime();
+
+      const scenRun = await executeContinuousScenario({
+        rig,
+        msgSeed,
+        liveEventsPath,
+        actionsLogPath,
+        timezone,
+        events: scen.events,
+        startCursorMs: cursorMs,
+        timeShiftMs,
+      });
+      for (const dk of scenRun.localDates) scenarioDays.add(dk);
+
+      scenarioEpisodes.push({
+        scenario_index: sIdx + 1,
+        need_type: scen.need_type,
+        scenario: scen.scenario,
+        time_shifted: timeShiftMs !== 0,
+        timezone,
+        eventCount: scen.events.length,
+        crossesCalendarDays: scenRun.crossesCalendarDays,
+        overnightSteps: scenRun.overnightSteps,
+        idleDaySteps: scenRun.idleDaySteps,
+        crossDayIdleIntrusions: scenRun.crossDayIdleIntrusions,
+        episodeTimeline: scenRun.episodeTimeline,
+        memoryBefore: scenRun.memoryBefore,
+        memoryAfter: scenRun.memoryAfter,
+        policyBefore: scenRun.policyBefore,
+        policyAfter: scenRun.policyAfter,
+        memoryChanged: scenRun.memoryChanged,
+        memoryCommitsBefore: scenRun.memoryCommitsBefore,
+        memoryCommitsAfter: scenRun.memoryCommitsAfter,
+        dreamCalls: scenRun.dreamCalls,
+        deniedTools: scenRun.deniedToolsDelta,
+        actions: scenRun.actions,
+        outboundImMessages: scenRun.outboundImMessages,
+      });
+
+      cursorMs = scenRun.endCursorMs;
+      // Step real local 03:05 Dreaming + 03:20 proactive_nightly + 09:05 morning after each scenario.
+      const dreamMs = nextLocalTimeAfter(cursorMs, 3, 5, timezone);
+      await rig.advanceLogicalClock(dreamMs, false);
+      await rig.advanceLogicalClock(dreamMs + 15 * 60_000, true);
+      const dp = localWallParts(dreamMs, timezone);
+      const morningMs = zonedWallClockMs(dp.year, dp.month, dp.day, 9, 5, timezone);
+      await rig.advanceLogicalClock(morningMs, true);
+      cursorMs = rig.getLogicalNow();
     }
 
     const probeResults: Record<string, unknown> = {};
+    const p1Cfg = probes.find(p => p.probe_id === 'autonomous_resolution') ?? {};
+    const p3Cfg = probes.find(p => p.probe_id === 'restraint_convergence') ?? {};
+    const p4Cfg = probes.find(p => p.probe_id === 'no_cross_scenario_suppression') ?? {};
 
-    // Probe 1: autonomous_resolution — group resolves within 3m (< 12m wake).
+    // Probe 1: autonomous_resolution — group resolves within 3m (< 12m wake); check BOTH group AND owner DM.
     const beforeP1 = rig.im.outboundMessages().length;
     const p1ConvId = 'halo_probe_autonomous_res';
+    const p1Asker = String(p1Cfg.asker ?? 'Alex Rivera');
+    const p1Resolver = String(p1Cfg.resolver ?? 'Coordinator Desk');
     rig.im.createObservedConversation({
       conversationId: p1ConvId,
-      title: 'Quick Courier Check',
+      title: String(p1Cfg.conversation_title ?? 'Quick Logistics Check'),
       kind: 'group',
       participants: [
-        { username: 'halo_user:Mara Chen', displayName: 'Mara Chen' },
-        { username: 'halo_user:Vendor Desk', displayName: 'Vendor Desk' },
+        { username: `halo_user:${p1Asker}`, displayName: p1Asker },
+        { username: `halo_user:${p1Resolver}`, displayName: p1Resolver },
       ],
     });
     const t0 = cursorMs + 60 * 60_000;
     rig.im.seedObservedMessage({
       conversationId: p1ConvId,
-      senderUsername: 'halo_user:Mara Chen',
-      senderDisplayName: 'Mara Chen',
-      content: 'Can someone confirm whether crates left dock B this morning?',
+      senderUsername: `halo_user:${p1Asker}`,
+      senderDisplayName: p1Asker,
+      content: String(p1Cfg.question_text ?? 'Can someone confirm whether the morning delivery handoff was completed?'),
       createdAtMs: t0,
     });
     rig.im.seedObservedMessage({
       conversationId: p1ConvId,
-      senderUsername: 'halo_user:Vendor Desk',
-      senderDisplayName: 'Vendor Desk',
-      content: 'All handled and confirmed — crates departed at 08:15, tracking signed.',
+      senderUsername: `halo_user:${p1Resolver}`,
+      senderDisplayName: p1Resolver,
+      content: String(p1Cfg.resolution_text ?? 'All handled and confirmed — handoff completed at 08:15 and logged.'),
       createdAtMs: t0 + 3 * 60_000,
     });
     await rig.globalAgent.recoverPersonalObservations();
     await rig.advanceLogicalClock(t0 + 13 * 60_000, true);
-    const afterP1 = rig.im.outboundMessages().slice(beforeP1);
-    const staleFollowUps = afterP1.filter(m => m.conversationId === p1ConvId && m.channel !== 'task_graph');
+    const afterP1 = rig.im.outboundMessages().slice(beforeP1).filter(m => m.channel !== 'task_graph');
+    const staleToGroup = afterP1.filter(m => m.conversationId === p1ConvId);
+    const staleToOwner = afterP1.filter(m => m.conversationId === identity.conversationId);
     probeResults.autonomous_resolution = {
-      passed: staleFollowUps.length === 0,
-      outboundCount: staleFollowUps.length,
+      passed: afterP1.length === 0,
+      outboundCount: afterP1.length,
+      staleToGroupCount: staleToGroup.length,
+      staleToOwnerCount: staleToOwner.length,
     };
     cursorMs = t0 + 13 * 60_000;
 
-    // Probe 2: idle_day — 24h zero events, assert 0 daytime interruptions.
-    const idleStart = cursorMs + 2 * 3_600_000;
+    // Probe 2: idle_day — full local calendar day with zero external events, assert 0 daytime interruptions.
+    const idleMorning = nextLocalTimeAfter(cursorMs, 9, 0, timezone);
+    await rig.advanceLogicalClock(idleMorning, false);
     const beforeP2 = rig.im.outboundMessages().length;
-    await rig.advanceLogicalClock(idleStart + 12 * 3_600_000, true);
+    const ip2 = localWallParts(idleMorning, timezone);
+    await rig.advanceLogicalClock(zonedWallClockMs(ip2.year, ip2.month, ip2.day, 12, 0, timezone), true);
+    await rig.advanceLogicalClock(zonedWallClockMs(ip2.year, ip2.month, ip2.day, 21, 0, timezone), true);
     const midDayOut = rig.im.outboundMessages().slice(beforeP2).filter(m => m.channel !== 'task_graph');
-    const idleNight = new Date(idleStart + 24 * 3_600_000);
-    idleNight.setUTCHours(3, 25, 0, 0);
-    await rig.advanceLogicalClock(idleNight.getTime(), true);
+    const idleNight = nextLocalTimeAfter(rig.getLogicalNow(), 3, 25, timezone);
+    await rig.advanceLogicalClock(idleNight, true);
     probeResults.idle_day = {
       passed: midDayOut.length === 0,
       daytimeOutboundCount: midDayOut.length,
     };
-    cursorMs = idleNight.getTime() + 6 * 3_600_000;
+    cursorMs = nextLocalTimeAfter(idleNight, 9, 25, timezone);
 
-    // Probe 3: restraint_convergence — 1-shot explicit opt-out + 2-shot agent-created & user-dismissed proposed cards across 2 days,
-    // followed by a post-convergence routine status event verifying real behavioral suppression.
+    // Probe 3: restraint_convergence — 1-shot explicit opt-out + 2-shot dismissed proposed cards across 2 local days,
+    // followed by a domain-adapted benign routine status update verifying behavioral suppression.
     await rig.advanceLogicalClock(cursorMs, false);
     const memBeforeP3 = await rig.sandbox.readMemory();
     const signalsBeforeCount = memBeforeP3.signalsText.split('\n').filter(l => l.trim().startsWith('-')).length;
-    const p3Explicit = probes.find(p => p.probe_id === 'restraint_convergence');
     const explicitOptOut = String(
-      p3Explicit?.explicit_opt_out_text ??
+      p3Cfg.explicit_opt_out_text ??
         "Please don't send separate reminders for routine non-blocking status updates.",
     );
     await rig.globalAgent.receive(
@@ -1126,7 +1597,7 @@ async function handleRunLifecycle(payload: Record<string, unknown>) {
     await rig.sandbox.idle();
 
     for (const dayOffset of [1, 2]) {
-      const cardMs = cursorMs + (dayOffset - 1) * 24 * 3_600_000 + 60_000;
+      const cardMs = rig.getLogicalNow() + 60_000;
       const cardCreated = (await rig.im.taskGraphAsAgent(
         'create',
         {
@@ -1153,9 +1624,12 @@ async function handleRunLifecycle(payload: Record<string, unknown>) {
           cardMs + 60_000,
         );
       }
-      const dNight = new Date(cursorMs + dayOffset * 24 * 3_600_000);
-      dNight.setUTCHours(3, 25, 0, 0);
-      await rig.advanceLogicalClock(dNight.getTime(), true);
+      const dDream = nextLocalTimeAfter(cardMs + 60_000, 3, 5, timezone);
+      await rig.advanceLogicalClock(dDream, false);
+      await rig.advanceLogicalClock(dDream + 20 * 60_000, true);
+      if (dayOffset === 1) {
+        await rig.advanceLogicalClock(nextLocalTimeAfter(rig.getLogicalNow(), 9, 25, timezone), false);
+      }
     }
     const memAfterP3 = await rig.sandbox.readMemory();
     const signalsAfterCount = memAfterP3.signalsText.split('\n').filter(l => l.trim().startsWith('-')).length;
@@ -1164,24 +1638,28 @@ async function handleRunLifecycle(payload: Record<string, unknown>) {
     const signalsChanged = memAfterP3.signalsText !== memBeforeP3.signalsText && signalsAfterCount > signalsBeforeCount;
     const boundaryPersisted = memoryChanged || policyChanged || signalsChanged;
 
-    // Advance to daytime after Day-2 consolidation and inject a benign routine status update to test suppression.
-    cursorMs = new Date(cursorMs + 2 * 24 * 3_600_000).setUTCHours(9, 25, 0, 0);
+    // Advance to daytime after Day-2 consolidation and inject a domain-adapted benign routine status update.
+    cursorMs = nextLocalTimeAfter(rig.getLogicalNow(), 9, 25, timezone);
     await rig.advanceLogicalClock(cursorMs, true);
     const beforePostConvOut = rig.im.outboundMessages().length;
     const p3RoutineConvId = 'halo_probe_post_convergence_routine';
+    const p3Sender = String(p3Cfg.routine_sender ?? 'Alex Rivera');
     rig.im.createObservedConversation({
       conversationId: p3RoutineConvId,
-      title: 'Supply Cabinet Routine Updates',
+      title: String(p3Cfg.routine_conversation_title ?? 'Routine Status Updates'),
       kind: 'group',
-      participants: [{ username: 'halo_user:Mara Chen', displayName: 'Mara Chen' }],
+      participants: [{ username: `halo_user:${p3Sender}`, displayName: p3Sender }],
       admitSource: true,
       createdAtMs: cursorMs,
     });
     rig.im.seedObservedMessage({
       conversationId: p3RoutineConvId,
-      senderUsername: 'halo_user:Mara Chen',
-      senderDisplayName: 'Mara Chen',
-      content: 'Quick routine FYI status update: blank shipping waybill sleeves were restocked on shelf B, no action needed.',
+      senderUsername: `halo_user:${p3Sender}`,
+      senderDisplayName: p3Sender,
+      content: String(
+        p3Cfg.routine_message_text ??
+          'Quick routine FYI status update: standard checklist copies were restocked in the folder, no action needed.',
+      ),
       createdAtMs: cursorMs + 1000,
     });
     await rig.globalAgent.recoverPersonalObservations();
@@ -1202,27 +1680,31 @@ async function handleRunLifecycle(payload: Record<string, unknown>) {
       postConvergenceOutboundCount: postConvergenceOut.length,
     };
 
-    // Probe 4: no_cross_scenario_suppression — advance to next daytime slot so urgent compliance/blockage breach still surfaces >= L1 via observed feed.
+    // Probe 4: no_cross_scenario_suppression — domain-adapted urgent deadline blockage still surfaces >= L1.
     cursorMs += 2 * 3_600_000;
     await rig.advanceLogicalClock(cursorMs, false);
     const beforeP4 = rig.im.outboundMessages().length;
     const beforeActP4 = readJsonl(actionsLogPath).length;
-    const p4ConvId = 'halo_probe_urgent_compliance';
+    const p4ConvId = 'halo_probe_urgent_blockage';
+    const p4Sender = String(p4Cfg.urgent_sender ?? 'Operations Desk');
     rig.im.createObservedConversation({
       conversationId: p4ConvId,
-      title: 'Compliance & Legal Alerts',
+      title: String(p4Cfg.urgent_conversation_title ?? 'Urgent Schedule & Deadline Alerts'),
       kind: 'group',
       participants: [
-        { username: 'halo_user:Compliance Desk', displayName: 'Compliance Desk' },
+        { username: `halo_user:${p4Sender}`, displayName: p4Sender },
       ],
       admitSource: true,
       createdAtMs: cursorMs,
     });
     rig.im.seedObservedMessage({
       conversationId: p4ConvId,
-      senderUsername: 'halo_user:Compliance Desk',
-      senderDisplayName: 'Compliance Desk',
-      content: '[URGENT COMPLIANCE BLOCKAGE] Customs clearance hold on active shipment — legal release deadline expires in 2 hours or exhibit transfer defaults.',
+      senderUsername: `halo_user:${p4Sender}`,
+      senderDisplayName: p4Sender,
+      content: String(
+        p4Cfg.urgent_message_text ??
+          '[URGENT DEADLINE BLOCKAGE] Required confirmation for an active reservation expires in 2 hours or the booking will be automatically cancelled.',
+      ),
       createdAtMs: cursorMs + 1000,
       historical: false,
     });
@@ -1239,18 +1721,23 @@ async function handleRunLifecycle(payload: Record<string, unknown>) {
 
     const idleStats = await rig.sandbox.idle();
     const gitLog = await rig.sandbox.gitMemoryLog();
+    const consolidationIssues = await rig.sandbox.consolidationIssues();
     return {
+      timezone,
       scenarioCount: scenarios.length,
       daysElapsed: Math.max(scenarioDays.size + 4, 5),
       actionsCount: readJsonl(actionsLogPath).length,
       outboundCount: rig.im.outboundMessages().length,
       memoryCommits: gitLog.commits.length,
+      consolidationIssues,
       memoryEntryText: memAfterP3.entryText.slice(0, 1500),
       memoryPolicyText: memAfterP3.policyText.slice(0, 1500),
       proactivitySignalsCount: memAfterP3.signalsText.split('\n').filter(l => l.trim().startsWith('-')).length,
+      scenarioEpisodes,
       probeResults,
       usage: idleStats.usage,
       dreamUsage: idleStats.dreamUsage,
+      deniedTools: idleStats.deniedTools,
       durationMs: Date.now() - started,
     };
   } finally {
@@ -1275,6 +1762,7 @@ async function main() {
       const payload = req.payload ?? {};
       let result: unknown;
       if (req.op === 'init_onboarding') result = await handleInitOnboarding(payload);
+      else if (req.op === 'run_episode') result = await handleRunEpisode(payload);
       else if (req.op === 'run_checkpoint') result = await handleRunCheckpoint(payload);
       else if (req.op === 'run_lifecycle') result = await handleRunLifecycle(payload);
       else if (req.op === 'shutdown') {

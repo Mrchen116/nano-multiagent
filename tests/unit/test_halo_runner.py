@@ -209,9 +209,31 @@ def test_plan_only_is_deterministic_and_fail_closed_on_missing_8k(
     m2 = json.loads((out2 / "manifest.json").read_text())
     assert m1["halo_commit"] == HALO_COMMIT
     assert m1["plan_sha256"] == m2["plan_sha256"]
+    assert m1["t2_mode"] == "episode"
     assert m1["counts"]["t1_tasks"] == 2
-    assert m1["counts"]["t2_tasks"] == 6
+    assert m1["counts"]["t2_tasks"] == 4
     assert m1["counts"]["t3_tasks"] == 2
+
+    out_ckpt = tmp_path / "run_ckpt"
+    assert (
+        halo_cli_main(
+            [
+                "--plan-only",
+                "--t2-mode",
+                "checkpoint",
+                "--halo-root",
+                str(halo_root),
+                "--halo8k-path",
+                str(h8k_path),
+                "--output-dir",
+                str(out_ckpt),
+            ]
+        )
+        == 0
+    )
+    m_ckpt = json.loads((out_ckpt / "manifest.json").read_text())
+    assert m_ckpt["t2_mode"] == "checkpoint"
+    assert m_ckpt["counts"]["t2_tasks"] == 6
 
     with pytest.raises(FileNotFoundError):
         ensure_halo_dataset(
@@ -253,8 +275,8 @@ def test_per_domain_and_t3_arm_plan_filtering(tmp_path: Path) -> None:
     assert manifest["counts"] == {
         "instances": 1,
         "t1_tasks": 2,
-        "t2_tasks": 6,
+        "t2_tasks": 4,
         "t3_tasks": 1,
-        "total_tasks": 9,
+        "total_tasks": 7,
     }
     assert [t["init_arm"] for t in manifest["tasks"]["t3"]] == ["organic"]
