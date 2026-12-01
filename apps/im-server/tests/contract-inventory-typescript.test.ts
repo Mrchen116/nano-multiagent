@@ -72,12 +72,32 @@ it('finds both ends of actual HTML/iOS bridges, socket registration, local IPC a
     contains(files[0],'provider','host-bridge',id);
     contains(reader,'consumer','host-bridge',id);
   }
-  contains(files[4],'consumer','host-bridge','ready');
-  contains(files[4],'provider','host-bridge','nanoSetStatus');
-  contains(files[5],'consumer','host-bridge','iui-html-view-height');
+  contains(files[4],'consumer','window-protocol','wk ready');
+  contains(files[4],'provider','window-protocol','nanoSetStatus');
+  contains(files[5],'consumer','window-protocol','iui-html-view-height');
   contains(files[6],'provider','runtime-rpc','trajectory.prepare');
   contains(files[7],'consumer','runtime-rpc','trajectory.prepare');
   contains(files[8],'provider','websocket','/im/ws/gateway');
   contains(files[9],'provider','desktop-local-ipc','local.ping');
   contains(files[10],'consumer','desktop-local-ipc','local.ping');
 }, 120_000); // Resolves real producer and consumer symbols through their installed dependency trees.
+
+it('checks imports against the published module declarations and the built JavaScript', async () => {
+  const {unresolvedPublicImports} = await import('../../../scripts/contract-inventory/package-exports.js');
+  const root = mkdtempSync(join(tmpdir(),'nano-exports-'));
+  try {
+    const file = 'apps/node/src/using.ts';
+    const files = {
+      'packages/transport/package.json':JSON.stringify({name:'@nano/transport',exports:{'.':{types:'./lib/index.d.ts',default:'./lib/index.js'}}}),
+      'packages/transport/lib/index.d.ts':'export declare function connect():void; export type Ticket = string;',
+      'packages/transport/lib/index.js':'export const other = true;',
+      [file]:"import {connect, type Ticket, missing as renamed} from '@nano/transport'; connect();",
+    };
+    for (const [name,source] of Object.entries(files)) {
+      mkdirSync(dirname(join(root,name)),{recursive:true});
+      writeFileSync(join(root,name),source);
+    }
+    const errors = unresolvedPublicImports(discoverTypeScript(root,[file]));
+    expect(errors.map(error=>error.operation).sort()).toEqual(['@nano/transport#connect missing from built JS','@nano/transport#missing']);
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});

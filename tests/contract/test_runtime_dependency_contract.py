@@ -18,6 +18,7 @@ ALLOWED = {
         "@nano/product-contracts/im-device-http",
         "@nano/product-contracts",
         "@nano/product-contracts/node-rpc",
+        "@nano/product-contracts/im-chat-http",
     },
     "packages/personal-assistant": {
         "@nano/product-contracts/im-control-http",
@@ -29,6 +30,7 @@ ALLOWED = {
         "@nano/product-contracts",
         "@nano/product-contracts/serialization",
         "@nano/channels",
+        "@nano/product-contracts/im-chat-http",
     },
     "packages/dsh-integration": {
         "@nano/product-contracts/runtime-rpc",
@@ -44,6 +46,7 @@ ALLOWED = {
     },
     "packages/trajectory-ui": {"@nano/product-contracts"},
     "src/IM/frontend": {
+        "@nano/product-contracts/task-graphs",
         "@nano/product-contracts/window-bridge",
         "@nano/product-contracts/im-trajectory-http",
         "@nano/product-contracts/im-bootstrap",
@@ -69,6 +72,7 @@ ALLOWED = {
         "@nano/product-contracts/capabilities",
         "@nano/product-contracts/agent-lifecycle",
         "@nano/product-contracts/worker-runtimes",
+        "@nano/product-contracts/node-update",
     },
     "apps/desktop": {
         "@nano/product-contracts",
@@ -101,7 +105,9 @@ ALLOWED = {
         "@nano/product-contracts/capabilities",
     },
     "apps/node": {
+        "@nano/product-contracts/im-chat-http",
         "@nano/product-contracts/window-bridge",
+        "@nano/product-contracts/im-identity-http",
         "@nano/product-contracts/im-trajectory-http",
         "@nano/product-contracts/im-device-http",
         "@nano/product-contracts/im-http-wire",

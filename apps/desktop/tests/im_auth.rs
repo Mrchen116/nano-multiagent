@@ -10,7 +10,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 #[tokio::test]
-#[ignore = "desktop-candidate runs this after building the same checkout's IM server"]
+#[ignore = "CI runs this with the IM server built from the same checkout"]
 async fn real_im_register_login_refresh_and_logout() {
     let tmp = tempfile::tempdir().unwrap();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/identity-im-fixture.mjs");

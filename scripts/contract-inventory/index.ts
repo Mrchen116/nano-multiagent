@@ -3,9 +3,16 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { nodeCommands } from '@nano/product-contracts/node-rpc';
 import { runtimeMethods } from '@nano/product-contracts/runtime-rpc';
+import { unresolvedPublicImports } from './package-exports.js';
+import { compareImDomains } from './im-domains.js';
 import { compareImRoutes, inventoryImRoutes, type ImRequest } from './im-routes.js';
 import { discoverNative } from './native.js';
 import { discoverTypeScript } from './typescript.js';
+import { findFetchBypasses } from './http-boundary.js';
+import { compareWindowBridgeSources } from './window-bridge.js';
+import { compareExternalBoundaries } from './external.js';
+import { compareDesktopLocalSources } from './desktop-local.js';
+import { compareDesktopHttpRoutes } from './desktop-http.js';
 
 const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
 const paths = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
@@ -37,18 +44,31 @@ for (const finding of findings) {
 }
 const { routes, probes } = await inventoryImRoutes([...requests.values()]);
 const imRegistration = compareImRoutes(routes);
+const fetchBypasses = findFetchBypasses(findings);
+const missingJsonBodies = findings.filter(row => row.boundary === 'missing-json-body');
+const desktopRegistration = compareDesktopHttpRoutes(findings);
 const mountedProfiles: Record<string, number> = {};
 for (const route of routes) {
   for (const profile of route.profiles) mountedProfiles[profile] = (mountedProfiles[profile] ?? 0) + 1;
 }
 const declaredRpcOperations = { node: Object.keys(nodeCommands).sort(), runtime: [...runtimeMethods].sort() };
 const summary = {
-  stage: 'discovery',
+  stage: 'current-source',
   sourceRevision: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
+  workingTreeDirty: Boolean(execFileSync('git',['status','--porcelain'],{cwd:root,encoding:'utf8'}).trim()),
   filesConsidered: sources.length,
   imMethodPathPairs: routes.length,
   mountedProfiles,
   imRegistration,
+  imDomainOperations: compareImDomains(routes),
+  desktopRegistration,
+  externalBoundaries:compareExternalBoundaries(root,sources,findings),
+  windowBridgeErrors:compareWindowBridgeSources(findings),
+  publicExportErrors: unresolvedPublicImports(findings),
+  desktopLocalErrors: compareDesktopLocalSources(findings),
+  fetchBypasses,
+  unboundImRequests: findings.filter(row => row.boundary === 'unbound-im-request'),
+  missingJsonBodies,
   declaredRpcCounts: { node: declaredRpcOperations.node.length, runtime: declaredRpcOperations.runtime.length },
   sourceObservations: findings.length,
   observationsByBoundary: byBoundary,
@@ -59,4 +79,12 @@ const report = process.argv.includes('--json')
   ? { summary, mountedImRoutes: routes, concreteImRequests: probes, declaredRpcOperations, sourceFindings: findings }
   : summary;
 console.log(JSON.stringify(report, null, 2));
-if (imRegistration.missingFromServer.length || imRegistration.missingFromContract.length) process.exitCode = 1;
+const failures = [
+  imRegistration.missingFromServer, imRegistration.missingFromContract,
+  desktopRegistration.missingFromHost, desktopRegistration.unexpectedInHost,
+  summary.imDomainOperations.missing, summary.imDomainOperations.unmounted,
+  summary.externalBoundaries.unmapped, summary.externalBoundaries.missing,
+  summary.windowBridgeErrors, summary.publicExportErrors, summary.desktopLocalErrors,
+  summary.unboundImRequests, fetchBypasses, missingJsonBodies, summary.unmountedConcreteImRequests,
+];
+if (failures.some(group => group.length > 0)) process.exitCode = 1;

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import ts from 'typescript';
+import { browserModuleExports } from './browser-module.js';
 import type { SourceFinding } from './source.js';
 
 export interface PublicEntry {
@@ -8,6 +9,7 @@ export interface PublicEntry {
   manifest: string;
   types: string;
   runtime: string;
+  browserModule?: string;
 }
 
 /** Published workspace packages declare their individual public modules and build targets. */
@@ -19,7 +21,7 @@ export function workspaceExports(root:string): PublicEntry[] {
       const manifest = join(base,dir.name,'package.json');
       if (!dir.isDirectory() || !existsSync(join(root,manifest))) continue;
       const pkg = JSON.parse(readFileSync(join(root,manifest),'utf8')) as {
-        name:string; exports?: Record<string,string | {types?:string; default?:string; import?:string}>;
+        name:string; dsh?:{client?:unknown}; exports?: Record<string,string | {types?:string; default?:string; import?:string}>;
       };
       for (const [key,target] of Object.entries(pkg.exports ?? {})) {
         const runtime = typeof target === 'string' ? target : target.default ?? target.import;
@@ -28,7 +30,8 @@ export function workspaceExports(root:string): PublicEntry[] {
         const inferred = existsSync(resolve(root,base,dir.name,declaration)) ? declaration : runtime;
         const types = typeof target !== 'string' && target.types ? target.types : inferred;
         entries.push({specifier:pkg.name + (key === '.' ? '' : key.slice(1)), manifest,
-          types:resolve(root,base,dir.name,types),runtime:resolve(root,base,dir.name,runtime)});
+          types:resolve(root,base,dir.name,types),runtime:resolve(root,base,dir.name,runtime),
+          browserModule:pkg.dsh?.client && key === './client' ? pkg.name : undefined});
       }
     }
   }
@@ -53,7 +56,15 @@ export function publicProviders(program:ts.Program, entries:readonly PublicEntry
       continue;
     }
     findings.push({...base,boundary:'package-export',operation:entry.specifier});
+    const runtimeFile = program.getSourceFile(entry.runtime);
+    const runtimeModule = runtimeFile && checker.getSymbolAtLocation(runtimeFile);
+    const runtimeNames = entry.browserModule ? browserModuleExports(entry.runtime,entry.browserModule) : new Set(runtimeModule ? checker.getExportsOfModule(runtimeModule).map(symbol => symbol.name) : []);
     for (const name of checker.getExportsOfModule(module)) {
+      const value = name.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(name) : name;
+      const typeExport = name.declarations?.some(decl => ts.isExportSpecifier(decl) && (decl.isTypeOnly || decl.parent.parent.isTypeOnly));
+      if (!typeExport && (value.flags & ts.SymbolFlags.Value) && !runtimeNames.has(name.name)) {
+        findings.push({...base,boundary:'package-export-error',operation:entry.specifier + '#' + name.name + ' missing from built JS'});
+      }
       findings.push({...base,boundary:'package-export',operation:entry.specifier + '#' + name.name});
     }
   }

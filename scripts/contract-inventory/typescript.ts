@@ -60,7 +60,7 @@ function declarationOwner(decl: ts.Declaration | undefined): string {
 export function discoverTypeScript(root: string, files: readonly string[]): SourceFinding[] {
   const names = files.filter(f => /\.[cm]?[jt]sx?$/i.test(f) && !/\.d\.[cm]?ts$/.test(f)).map(f => resolve(root, f));
   const entries = workspaceExports(root);
-  const program = ts.createProgram([...names, ...entries.map(entry => entry.types)], {
+  const program = ts.createProgram([...names, ...entries.flatMap(entry => [entry.types,entry.runtime])], {
     allowJs: true, jsx: ts.JsxEmit.Preserve, module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler, target: ts.ScriptTarget.Latest, types: [], noEmit: true,
   });
@@ -223,7 +223,9 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
   function observe(call: Call, wire: Transport) {
     const args = call.arguments ?? [];
     const target = args[wire.argument];
-    const routes = wire.message ? [messageType(target)] : routeVariants(target);
+    const declaredSocket = wire.boundary === 'websocket' && wire.role === 'provider' && target && checker.getTypeAtLocation(target);
+    const routes = wire.message ? [messageType(target)]
+      : declaredSocket && declaredSocket.isStringLiteral() ? [declaredSocket.value] : routeVariants(target);
     const route = routes[0];
     let boundary = wire.boundary;
     let method: ReturnType<typeof methodValue> | undefined;

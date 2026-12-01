@@ -67,8 +67,6 @@ jobs:
           npm --prefix src/IM/frontend ci
           npm --prefix src/IM/frontend run build
           cargo test --manifest-path apps/desktop/Cargo.toml
-          cargo test --manifest-path apps/desktop/Cargo.toml --test im_auth -- --ignored
-          cargo test --manifest-path apps/desktop/Cargo.toml --lib desktop_node_cli_pipe_and_web_boot_roundtrip -- --ignored
           cargo build --manifest-path apps/desktop/Cargo.toml --release
       - name: Install Mac disk image builder
         if: hashFiles('packaging/desktop/macos/requirements.txt') != ''
@@ -160,9 +158,6 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm.cmd --prefix src/IM/frontend run build
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Exercise the host and Node named pipe with the WebView boot reader
-        working-directory: src
-        run: cargo test --manifest-path apps/desktop/Cargo.toml --lib desktop_node_cli_pipe_and_web_boot_roundtrip -- --ignored
       - name: Build private installer for overwrite regression
         if: github.event_name == 'pull_request'
         working-directory: src
