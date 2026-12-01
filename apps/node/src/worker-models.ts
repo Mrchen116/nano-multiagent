@@ -251,6 +251,15 @@ async function probeCodexModels(
     const collected: WorkerModelOption[] = [];
     let defaultModel: string | null = null;
     let cursor: string | undefined;
+    // Query user's local Codex effective config (model & model_reasoning_effort) in parallel with model/list.
+    // Bounded with a short timeout so older Codex versions or stubs without config/read never stall discovery.
+    const configPromise = Promise.race([
+      request('config/read', {}).catch(() => null),
+      new Promise<null>(resolve => {
+        const t = setTimeout(() => resolve(null), 500);
+        t.unref();
+      }),
+    ]);
     for (let page = 0; page < 10; page++) {
       const response = await request('model/list', cursor ? { cursor } : {});
       const items = Array.isArray(response.data)
@@ -307,7 +316,38 @@ async function probeCodexModels(
     }
     const models = cleanModelOptions(collected);
     if (!models.length) return null;
-    return { default_model: defaultModel ?? models[0]!.id, models };
+    const configReply = await configPromise;
+    const rawConfig = configReply?.config && typeof configReply.config === 'object'
+      ? (configReply.config as Record<string, unknown>)
+      : configReply;
+    const configuredModel = typeof rawConfig?.model === 'string' && rawConfig.model.trim()
+      ? rawConfig.model.trim()
+      : null;
+    const configuredEffort = typeof rawConfig?.model_reasoning_effort === 'string' && rawConfig.model_reasoning_effort.trim()
+      ? rawConfig.model_reasoning_effort.trim()
+      : null;
+    const resolvedDefaultModel = (configuredModel && models.some(m => m.id === configuredModel) ? configuredModel : null)
+      ?? defaultModel
+      ?? models[0]!.id;
+    const adjustedModels: WorkerModelOption[] = models.map(m => {
+      const isDefault = m.id === resolvedDefaultModel;
+      const appliesConfigEffort = Boolean(
+        configuredEffort && m.reasoning_efforts && m.reasoning_efforts.includes(configuredEffort),
+      );
+      const next: WorkerModelOption = {
+        id: m.id,
+        ...(m.display_name ? { display_name: m.display_name } : {}),
+        ...(isDefault ? { is_default: true } : {}),
+        ...(m.reasoning_efforts ? { reasoning_efforts: m.reasoning_efforts } : {}),
+        ...(appliesConfigEffort
+          ? { default_reasoning_effort: configuredEffort! }
+          : m.default_reasoning_effort
+            ? { default_reasoning_effort: m.default_reasoning_effort }
+            : {}),
+      };
+      return next;
+    });
+    return { default_model: resolvedDefaultModel, models: adjustedModels };
   });
 }
 

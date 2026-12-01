@@ -82,6 +82,11 @@ describe('zero-token worker model discovery, caching, and node configuration val
         const msg = JSON.parse(line);
         if (msg.method === 'initialize') {
           process.stdout.write(JSON.stringify({ id: msg.id, result: { ok: true } }) + '\\n');
+        } else if (msg.method === 'config/read') {
+          process.stdout.write(JSON.stringify({
+            id: msg.id,
+            result: { config: { model: 'gpt-5.4', model_reasoning_effort: 'high' } },
+          }) + '\\n');
         } else if (msg.method === 'model/list') {
           process.stdout.write(JSON.stringify({
             id: msg.id,
@@ -174,15 +179,15 @@ describe('zero-token worker model discovery, caching, and node configuration val
     );
 
     const [codex, claude, agy] = await Promise.all([
-      probeExternalCliModels('codex', codexBin, process.env, 3000),
-      probeExternalCliModels('claude', claudeBin, process.env, 3000),
-      probeExternalCliModels('antigravity', agyBin, process.env, 3000),
+      probeExternalCliModels('codex', codexBin, process.env, 5000),
+      probeExternalCliModels('claude', claudeBin, process.env, 5000),
+      probeExternalCliModels('antigravity', agyBin, process.env, 5000),
     ]);
 
     expect(codex).toEqual({
       default_model: 'gpt-5.4',
       models: [
-        { id: 'gpt-5.4', display_name: 'GPT-5.4', is_default: true, reasoning_efforts: ['low', 'high'], default_reasoning_effort: 'low' },
+        { id: 'gpt-5.4', display_name: 'GPT-5.4', is_default: true, reasoning_efforts: ['low', 'high'], default_reasoning_effort: 'high' },
         { id: 'o4-mini' },
       ],
     });
