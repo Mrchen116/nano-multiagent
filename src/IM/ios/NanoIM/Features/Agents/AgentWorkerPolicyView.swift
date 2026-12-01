@@ -250,7 +250,10 @@ struct AgentWorkerPolicyDetailView: View {
         let status = entry?.model_probe_status ?? (runtime == "dsh" ? "ready" : "unprobed")
         if status == "ready" || status == "cached" {
             let count = runtime == "dsh" ? max(entry?.models.count ?? 0, capabilities?.models.count ?? 0) : (entry?.models.count ?? 0)
-            let def = entry?.default_model ?? (runtime == "dsh" ? capabilities?.platform_default_model : nil)
+            let dshBase = draft.default_model.isEmpty ? nil : draft.default_model
+            let def = runtime == "dsh"
+                ? (dshBase ?? capabilities?.platform_default_model ?? entry?.default_model)
+                : entry?.default_model
             return L("已发现 \(count) 个模型", "\(count) models discovered") + (def.map { L(" · 默认 \($0)", " · default \($0)") } ?? "")
         }
         return L("暂无法列出模型（仍可使用引擎默认模型）", "Model list unavailable (engine default still works)")

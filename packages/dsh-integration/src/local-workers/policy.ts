@@ -369,6 +369,10 @@ export function formatWorkerRuntimesContext(
   registeredDshModels: readonly RegisteredDshModelDescriptor[],
 ): string | null {
   const allowed = effectiveAllowedRuntimes(config, catalog);
+  const effectiveDefault = config.workerPolicy
+    ? config.workerPolicy.default_runtime
+    : defaultWorkerRuntimeFor(allowed);
+  const configuredDefaultDisabled = Boolean(config.workerPolicy && !allowed.includes(effectiveDefault));
   const hasModelCustomization = Boolean(
     config.workerPolicy?.runtime_models && Object.keys(config.workerPolicy.runtime_models).length > 0,
   );
@@ -376,18 +380,16 @@ export function formatWorkerRuntimesContext(
     const entry = catalogEntryFor(rt, config, catalog, registeredDshModels);
     return entry.available && entry.models.length > 0;
   });
-  if (allowed.length <= 1 && !hasModelCustomization && !anyCatalogModels) return null;
-
-  const effectiveDefault = config.workerPolicy
-    ? config.workerPolicy.default_runtime
-    : defaultWorkerRuntimeFor(allowed);
-  const configuredDefaultDisabled = Boolean(config.workerPolicy && !allowed.includes(effectiveDefault));
+  if (!configuredDefaultDisabled && allowed.length <= 1 && !hasModelCustomization && !anyCatalogModels) return null;
 
   const lines: string[] = [
     configuredDefaultDisabled
       ? `Available background worker runtimes (configured default "${effectiveDefault}" is currently disabled on this node; pass an explicit runtime from the list below and omit model by default):`
       : 'Available background worker runtimes (omit runtime & model by default):',
   ];
+  if (allowed.length === 0) {
+    lines.push('- (none enabled on this node)');
+  }
   for (const runtime of allowed) {
     const entry = catalogEntryFor(runtime, config, catalog, registeredDshModels);
     const tag = runtime === effectiveDefault ? `${runtime} [default]` : runtime;
