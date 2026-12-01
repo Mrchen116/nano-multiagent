@@ -46,7 +46,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
           ? { ownership: "managed_stopped", node_id: "win", node_name: "Windows", running: false, logs: ["Error: startup database unavailable"] }
           : { ownership: "unbound", node_name: "Windows" });
       }
-      if (path === "/im/v1/nodes") return Response.json([]);
+      if (path.split("?")[0] === "/im/v1/nodes") return Response.json([]);
       return Response.json({items: [], max_event_id: 0});
     }) as typeof fetch;
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes"] });
@@ -69,7 +69,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       if (path === "/desktop/v1/local-node/inspect") {
         return bound ? Response.json({code: "local_inspect_failed"}, {status: 500}) : Response.json({ownership: "unbound", node_name: "Windows"});
       }
-      if (path === "/im/v1/nodes") return Response.json([]);
+      if (path.split("?")[0] === "/im/v1/nodes") return Response.json([]);
       return Response.json({items: [], max_event_id: 0});
     }) as typeof fetch;
     renderRouter({routes: appRoutes, initialEntries: ["/settings/nodes"]});
@@ -90,7 +90,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       if (path.startsWith("/desktop/v1/local-node/inspect")) {
         return Response.json({ ownership: "managed_online", node_id: "win", node_name: "Windows", running: true, ready, connected });
       }
-      if (path === "/im/v1/nodes") {
+      if (path.split("?")[0] === "/im/v1/nodes") {
         return Response.json([{ node_id: "win", node_name: "Windows", owner_id: TEST_AUTH_USER.owner_id, status: remote }]);
       }
       return Response.json({ items: [], max_event_id: 0 });
@@ -261,7 +261,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
-      if (url === "/im/v1/nodes") {
+      if (url.split("?")[0] === "/im/v1/nodes") {
         return new Response(JSON.stringify([localNode, remoteNode]), {
           status: 200,
           headers: { "Content-Type": "application/json" },

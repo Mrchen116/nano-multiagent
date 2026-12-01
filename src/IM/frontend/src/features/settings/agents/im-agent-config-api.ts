@@ -504,7 +504,6 @@ function enrichCapabilitySnapshot(
 }
 
 export interface NodeCreateState {
-  node: NodeSummary | null;
   capabilities: NodeCapabilities;
 }
 
@@ -676,8 +675,14 @@ export async function getAgentCapabilities(agentId: string) {
   return requestJson<AgentCapabilitiesWire>(`/im/v1/agents/${agentId}/capabilities`);
 }
 
-export async function listNodes() {
-  return requestJson<NodeSummary[]>("/im/v1/nodes");
+export async function listNodes(onCatalog: (state: NodeCreateState) => void, signal: AbortSignal) {
+  const nodes = await requestJson<(NodeSummary & {creation_capabilities?: NodeCapabilitiesWire})[]>(
+    "/im/v1/nodes?include=creation_capabilities", {signal},
+  );
+  return nodes.map(({creation_capabilities, ...node}) => {
+    if (creation_capabilities && !signal.aborted) onCatalog({capabilities: toCapabilitySnapshot(creation_capabilities, node)});
+    return node;
+  });
 }
 
 export async function getNodeCapabilities(nodeId: string) {
@@ -770,9 +775,8 @@ export function getNodeApprovalRules(nodeId: string, workspaceRoot: string) {
 }
 
 export async function getNodeCreateState(nodeId: string): Promise<NodeCreateState> {
-  const [capabilities, nodes] = await Promise.all([getNodeCapabilities(nodeId), listNodes()]);
-  const node = nodes.find((item) => item.node_id === nodeId) ?? null;
-  return { node, capabilities: toCapabilitySnapshot(capabilities, node) };
+  const capabilities = await getNodeCapabilities(nodeId);
+  return { capabilities: toCapabilitySnapshot(capabilities, null) };
 }
 
 export async function updateAgentConfig(agentId: string, next: UpdateAgentConfigRequest): Promise<AgentConfig> {

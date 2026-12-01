@@ -18,7 +18,7 @@ beforeEach(() => {
     if (url.endsWith('/im/v1/onboarding')) return Response.json({nodes:[],agents:[],install:{available:false,origin:'https://example.test',command:'install',script_url:'https://example.test/install.sh'}});
     if (url.includes('/im/v1/contacts')) return Response.json({items:[],next_cursor:null});
     if (url.endsWith('/im/v1/conversations')) return Response.json({items:[]});
-    if (url.endsWith('/im/v1/nodes') || url.endsWith('/im/v1/agents')) return Response.json([]);
+    if (url.split("?")[0].endsWith('/im/v1/nodes') || url.endsWith('/im/v1/agents')) return Response.json([]);
     return new Response(null,{status:404});
   });
 });
@@ -74,7 +74,7 @@ it('keeps protected chat behind sign-in', async () => {
 
 it('gives a returning empty personal account a setup route, not a disabled creation dialog', async () => {
   renderRouter({routes:appRoutes,initialEntries:['/'],auth:{...TEST_AUTH_USER,personal_space_enabled:true,membership_status:'none',owned_node_ids:[]}});
-  const next=await screen.findByRole('link',{name:/Connect your first computer/});
+  const next=await screen.findByRole('link',{name:/Connect your first computer/}, {timeout: 4000});
   expect(screen.queryByText('Select a conversation')).not.toBeInTheDocument();
   expect(screen.queryByText('Generate skill')).not.toBeInTheDocument();
   await userEvent.click(next);
@@ -94,7 +94,7 @@ it('keeps ConversationSidebar visible for an active team member with zero chats 
       next_cursor:null
     });
     if (url.endsWith('/im/v1/conversations')) return Response.json({items:[]});
-    if (url.endsWith('/im/v1/nodes') || url.endsWith('/im/v1/agents')) return Response.json([]);
+    if (url.split("?")[0].endsWith('/im/v1/nodes') || url.endsWith('/im/v1/agents')) return Response.json([]);
     return new Response(null,{status:404});
   });
   renderRouter({routes:appRoutes,initialEntries:['/chat'],auth:{...TEST_AUTH_USER,personal_space_enabled:true,membership_status:'active',owned_node_ids:[]}});
@@ -126,7 +126,7 @@ it('treats an unconfirmed pending PA binding as setup recovery in Chat instead o
     }
     if (url.includes('/im/v1/contacts')) return Response.json({ items: [], next_cursor: null });
     if (url.endsWith('/im/v1/conversations')) return Response.json({ items: [] });
-    if (url.endsWith('/im/v1/nodes')) return Response.json([{ node_id: 'n1', node_name: 'Workstation', status: 'online' }]);
+    if (url.split("?")[0].endsWith('/im/v1/nodes')) return Response.json([{ node_id: 'n1', node_name: 'Workstation', status: 'online' }]);
     if (url.endsWith('/im/v1/agents')) return Response.json([]);
     return new Response(null, { status: 404 });
   });

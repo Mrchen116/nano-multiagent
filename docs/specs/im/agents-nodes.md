@@ -291,6 +291,12 @@ operation id、已持久化 root/provenance/display identity 时，才能原子�
 认领后 operation 与待认领标记都清除。普通 `node.register` 首见 profile、预配置 Agent 和任意
 operation-id 广告都不是可认领证据；任意一次正常 profile 更新也会清除未认领标记。
 
+#### Scenario: 打开 Web 创建页时即可填写身份
+- **WHEN** 用户从 Agent 列表打开创建页，节点列表或所选节点的能力目录仍在加载
+- **THEN** 用户可以填写 Agent ID、显示名与描述；配置加载完成或失败后重试，已输入的身份信息保留
+- **AND** 页面在确认可用节点与配置后开放提交；无绑定设备时提供设备管理入口
+- **AND** 浏览器可用 `GET /im/v1/nodes?include=creation_capabilities` 随列表取得默认在线节点已确认的创建配置。仅同一所有者与当前有效连接的缓存可被附带；未命中时字段缺省，再按所选节点读取能力。
+
 #### Scenario: 切换创建节点保留已选工作模式
 - **GIVEN** 用户已在创建页选择工作模式
 - **WHEN** 用户切换到另一个可创建 Agent 的节点

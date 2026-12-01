@@ -48,7 +48,7 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.endsWith("/im/v1/nodes")) {
+      if (url.split("?")[0].endsWith("/im/v1/nodes")) {
         return new Response(
           JSON.stringify([
             {
@@ -207,7 +207,7 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
   it("lands on the computer list without guessing when multiple online computers exist on /settings/nodes?pair_browser=1", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.endsWith("/im/v1/nodes")) {
+      if (url.split("?")[0].endsWith("/im/v1/nodes")) {
         return new Response(
           JSON.stringify([
             {
