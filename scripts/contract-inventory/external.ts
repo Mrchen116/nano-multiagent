@@ -104,18 +104,35 @@ function endpoint(arg?: ts.Expression): string {
   return value(arg);
 }
 
+function fetchMethods(method?: ts.Expression): string[] {
+  const bound = method && ts.isIdentifier(method) ? binding(method) : method;
+  if (bound && ts.isConditionalExpression(bound)) return [value(bound.whenTrue), value(bound.whenFalse)];
+  return [method ? value(bound ?? method) : 'GET'];
+}
+
 function inspectAdapter(file: string, source: string, report: Report) {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const botPost = file === wechat + 'ilink.ts' && tree.statements.find(
+    (n): n is ts.FunctionDeclaration => ts.isFunctionDeclaration(n) && n.name?.text === 'botPost',
+  );
+  const botCalls: {line: number; name: string}[] = [];
+  const botRoutes: {method: string; prefix: string; suffix: string}[] = [];
   function visit(node: ts.Node) {
     if (ts.isCallExpression(node)) {
       const op = node.expression.getText();
       const [arg, options] = node.arguments;
       const add = (s: string) => report(tree.getLineAndCharacterOfPosition(node.getStart()).line + 1, s);
       if (/^(?:(?:globalThis|window)\.)?fetch$|^proxyFetch$/.test(op)) {
-        const method = prop(options, 'method');
-        add(op + ' ' + (method ? value(method) : 'GET') + ' ' + endpoint(arg));
+        for (const method of fetchMethods(prop(options, 'method'))) add(op + ' ' + method + ' ' + endpoint(arg));
+      } else if (botPost && op === 'botPost') {
+        botCalls.push({line: tree.getLineAndCharacterOfPosition(node.getStart()).line + 1, name: endpoint(options)});
       } else if (/^wechat(?:Post|Get)$/.test(op)) {
-        add((op === 'wechatGet' ? 'GET ' : 'POST ') + endpoint(prop(arg, 'endpoint')));
+        const method = op === 'wechatGet' ? 'GET' : 'POST';
+        const path = prop(arg, 'endpoint');
+        if (botPost && node.pos > botPost.pos && node.end <= botPost.end && path && ts.isTemplateExpression(path)
+            && path.templateSpans.length === 1 && path.templateSpans[0].expression.getText() === botPost.parameters[1]?.name.getText()) {
+          botRoutes.push({method, prefix:path.head.text, suffix:path.templateSpans[0].literal.text});
+        } else add(method + ' ' + endpoint(path));
       } else if ((file === web && ['get', 'postJson'].includes(op)) || (file === resource + 'wiki.ts' && op === 'get')) {
         add((op === 'postJson' ? 'POST ' : 'GET ') + endpoint(arg));
       } else if (file === resource + 'image-search.ts' && op === 'query') {
@@ -141,6 +158,11 @@ function inspectAdapter(file: string, source: string, report: Report) {
     ts.forEachChild(node, visit);
   }
   visit(tree);
+  // Each concrete bot call must still match the upstream catalog after expanding the adapter's actual URL.
+  for (const call of botCalls) {
+    if (!botRoutes.length) report(call.line, 'unresolved botPost ' + call.name);
+    for (const route of botRoutes) report(call.line, route.method + ' ' + route.prefix + call.name + route.suffix);
+  }
 }
 
 function curlMethod(args: string[]) {

@@ -225,7 +225,7 @@ final class ChatStateTests: XCTestCase {
         let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"direct","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
         let latest = Data(#"{"items":[{"type":"message","message":{"id":"m1","conversation_id":"chat","sender":{"type":"agent","id":"agent"},"sender_user_id":"agent-user","sender_type":"agent","content":"","attachments":[],"delivery_status":"running","created_at":"now","permission_requests":[],"thinking":[{"seq":7,"text":"Observed thought"}],"reply_process":[{"item_id":"draft-wire","kind":"draft","run_id":"run","text":"Unpublished draft"},{"item_id":"handoff","kind":"segment_handoff","run_id":"next","successor_message_id":"m2"},{"item_id":"revalidation","kind":"revalidation","run_id":"next","source_messages":[],"predecessor_message_id":"m1","status":"running"}]}}],"next_before_message_id":null}"#.utf8)
         let transport = HistoryTransport(pair: pair, latest: latest, bridge: latest, list: list)
-        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: ChatTestCredentials(), sendAttempts: attemptStore)
+        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: DiscardingCredentials(), sendAttempts: attemptStore)
         _ = try await session.login(username: "user", password: "test")
         let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
         defer { store.stop() }

@@ -18,7 +18,9 @@ it('locates SDK, iLink, upstream, curl and CLI drift at discovered consumption s
     const release = 'scripts/publish-desktop-release.py', resources = 'apps/im-server/src/open-intelligent-resources/wiki.ts';
     const bypass = 'apps/node/src/new-feishu-client.ts';
     const mutations = {
-      [ilink]: read(ilink).replace("endpoint: 'ilink/bot/sendmessage'", "endpoint: 'ilink/bot/unmapped'"),
+      [ilink]: read(ilink)
+        .replace("botPost(params, 'sendmessage'", "botPost(params, 'unmapped'")
+        .replace("post ? 'POST' : 'GET'", "post ? 'PATCH' : 'GET'"),
       [sdk]: read(sdk).replace('this.client.im.v1.message.patch(', 'this.client.im.v1.message.newMethod('),
       [installer]: read(installer).replace('setup --im-service-url', 'setup --wrong-url').replace('fetch() { curl ', 'fetch() { curl -X POST '),
       [release]: read(release).replace('/install/candidates/{token}/{MANIFEST}', '/install/candidates/typo/{token}/{MANIFEST}'),
@@ -33,6 +35,7 @@ it('locates SDK, iLink, upstream, curl and CLI drift at discovered consumption s
     const { unmapped, missing } = compareExternalBoundaries(work, files, discoverNative(work, files));
     expect(unmapped).toEqual(expect.arrayContaining([
       expect.stringMatching(/ilink\.ts:\d+ POST ilink\/bot\/unmapped/),
+      expect.stringMatching(/ilink\.ts:\d+ fetch PATCH url/),
       expect.stringMatching(/feishu\.ts:\d+ im\.v1\.message\.newMethod/),
       expect.stringMatching(/install\.sh:\d+ node setup --wrong-url/),
       expect.stringMatching(/install\.sh:\d+ curl POST/),
@@ -42,6 +45,7 @@ it('locates SDK, iLink, upstream, curl and CLI drift at discovered consumption s
       expect.stringMatching(/new-feishu-client\.ts:1 unowned upstream transport import/),
     ]));
     expect(missing).toContain(ilink + ' POST ilink/bot/sendmessage');
+    expect(missing).toContain(ilink + ' fetch POST url');
     expect(missing).toContain(sdk + ' im.v1.message.patch');
   } finally {
     rmSync(work, { recursive: true, force: true });
