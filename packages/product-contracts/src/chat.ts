@@ -1,6 +1,7 @@
 import type { InteractionSnapshot, MessageInteractive } from './interactive-types.js';
 import type { WorkerRuntime } from './worker-runtimes.js';
 import type { TaskCardRef } from './task-graphs.js';
+import type { ChatEventSourceProposal } from './event-sources.js';
 
 /** Stable chat presentation fields; provider/tool-specific contents remain opaque. */
 export interface ChatAttachment {url?: string; content_type?: string; file_name?: string; attachment_id?: string; local_path?: string; [field: string]: unknown}
@@ -166,7 +167,7 @@ export interface ChatMessage {
     participants?: {id: string; display_name: string; actor?: ChatActor}[];
   };
   attachments: ChatAttachment[]; task_cards?: TaskCardRef[]; tool_calls: ChatToolCall[]; thinking: ChatThinking[]; background_returns: unknown[];
-  reply_process: ChatProcessItem[]; permission_requests: ChatPermission[]; token_usage: ChatUsage | null;
+  reply_process: ChatProcessItem[]; permission_requests: ChatPermission[]; event_source_proposals?: ChatEventSourceProposal[]; token_usage: ChatUsage | null;
   system_notice: unknown; interaction_reply: InteractionSnapshot | null; interactive?: MessageInteractive;
   update_wait?: 'updating' | 'recovery_required' | null;
   receipts_requested?: true;
@@ -197,5 +198,6 @@ export type ChatEvent =
   | {type: 'thinking.segment'; data: ChatThinking & {segment: ChatThinking}}
   | {type: 'tool_call.upserted' | 'tool_call.completed'; data: {tool_call: ChatToolCall}}
   | {type: 'permission.request' | 'permission.resolved'; data: ChatPermission & {permission_request: ChatPermission}}
+  | {type: 'event_source.proposal.resolved'; data: {proposal: ChatEventSourceProposal; message_id: string; conversation_id: string}}
   | {type: 'reply_process.upserted'; data: {item: ChatProcessItem}}
   | {type: 'run.heartbeat'; data: {source?: string}};

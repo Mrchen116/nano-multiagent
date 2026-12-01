@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type { ChatActor, ChatAttachment, ChatEvent, ChatHistoryMessage, ChatMessage, ChatPermission, ChatProcessItem, ChatProcessSummary, ChatStreamFact, ChatThinking, ChatToolCall, InteractionSnapshot, MessageInteractive, TaskCardRef } from '@nano/product-contracts';
+import type { ChatActor, ChatAttachment, ChatEvent, ChatEventSourceProposal, ChatHistoryMessage, ChatMessage, ChatPermission, ChatProcessItem, ChatProcessSummary, ChatStreamFact, ChatThinking, ChatToolCall, InteractionSnapshot, MessageInteractive, TaskCardRef } from '@nano/product-contracts';
 import { externalAvatarId } from './identity.js';
 import { lifecycle } from './agent-lifecycle.js';
 import { fail, now, transaction } from './context.js';
@@ -330,6 +330,30 @@ export class MessageRecords {
     };
     if (m.sender_type === 'user' && this.db.prepare('SELECT 1 FROM message_receipts WHERE message_id=?').get(id))
       result.receipts_requested = true;
+    const proposals = this.db.prepare(
+      `SELECT proposal_id,agent_id,action,target_source_id,source_type,display_name,summary_items_json,status,expires_at,resolved_at,created_source_id
+       FROM event_source_proposals WHERE message_id=? ORDER BY rowid ASC`,
+    ).all(id) as unknown as Array<{
+      proposal_id: string; agent_id: string; action: ChatEventSourceProposal['action'];
+      target_source_id: string | null; source_type: ChatEventSourceProposal['source_type'];
+      display_name: string; summary_items_json: string; status: ChatEventSourceProposal['status'];
+      expires_at: string; resolved_at: string | null; created_source_id: string | null;
+    }>;
+    if (proposals.length) {
+      result.event_source_proposals = proposals.map(row => ({
+        proposal_id: row.proposal_id,
+        agent_id: row.agent_id,
+        action: row.action,
+        target_source_id: row.target_source_id,
+        source_type: row.source_type,
+        display_name: row.display_name,
+        summary_items: JSON.parse(row.summary_items_json || '[]'),
+        status: row.status,
+        expires_at: row.expires_at,
+        resolved_at: row.resolved_at,
+        created_source_id: row.created_source_id,
+      }));
+    }
     const interactive=this.ports.interactions.message(id);if(interactive)result.interactive=interactive;
     Object.defineProperties(result,{awaiting_permission_at:{value:m.awaiting_permission_at},sender_source_id:{value:m.sender_source_id}});
     return result;

@@ -219,7 +219,12 @@ export function applyWsEvent(
         kernel_message_id: ev.kernel_message_id,
         system_notice: ev.system_notice,
         delegation: ev.delegation,
-        permission_requests: ev.permission_requests ?? current?.permission_requests ?? []
+        permission_requests: ev.permission_requests ?? current?.permission_requests ?? [],
+        ...(ev.event_source_proposals !== undefined
+          ? { event_source_proposals: ev.event_source_proposals }
+          : current?.event_source_proposals
+            ? { event_source_proposals: current.event_source_proposals }
+            : {}),
       };
       if (current) {
         return patchMessage(state, ev.message_id, () => reconciled);
@@ -277,6 +282,7 @@ export function applyWsEvent(
         reply_process: ev.reply_process,
         token_usage: ev.token_usage,
         permission_requests: [],
+        ...(ev.event_source_proposals ? { event_source_proposals: ev.event_source_proposals } : {}),
         system_notice: ev.system_notice,
         delegation: ev.delegation,
       };
@@ -309,6 +315,7 @@ export function applyWsEvent(
         ...m,
         content: ev.content,
         ...(ev.task_cards ? { task_cards: ev.task_cards } : {}),
+        ...(ev.event_source_proposals !== undefined ? { event_source_proposals: ev.event_source_proposals } : {}),
         reply_process: m.reply_process?.map(item => item.kind === "revalidation" && item.status === "running" ? {...item, status: ev.delivery_status === "failed" ? "failed" : "completed"} : item),
         delivery_status: ev.delivery_status === "failed" ? "failed" : "completed",
         token_usage: ev.token_usage,
@@ -368,6 +375,16 @@ export function applyWsEvent(
         };
         const next = current.map((r, i) => (i === idx ? updated : r));
         return { ...m, permission_requests: next };
+      });
+    }
+    case "event_source.proposal.resolved": {
+      return patchMessage(state, ev.message_id, (m) => {
+        const current = m.event_source_proposals ?? [];
+        const idx = current.findIndex((p) => p.proposal_id === ev.proposal.proposal_id);
+        const next = idx >= 0
+          ? current.map((p, i) => (i === idx ? ev.proposal : p))
+          : [...current, ev.proposal];
+        return { ...m, event_source_proposals: next };
       });
     }
     default:

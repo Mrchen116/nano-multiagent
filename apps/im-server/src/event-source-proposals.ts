@@ -1,0 +1,522 @@
+import { randomUUID } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import {
+  EVENT_SOURCE_PROPOSAL_ACTIONS,
+  EVENT_SOURCE_TYPES,
+  gmailConfigSchema,
+  localPluginConfigSchema,
+  webhookConfigSchema,
+  type ChatEventSourceProposal,
+  type EventSourceProposalAction,
+  type EventSourceProposalCreateFrame,
+  type EventSourceProposalDraft,
+  type EventSourceType,
+} from '@nano/product-contracts';
+import { lifecycle } from './agent-lifecycle.js';
+import { requireSettingsNodeOnline } from './agent-settings.js';
+import { all, fail, now, one, params, transaction, type ImContext, type Row } from './context.js';
+import type { EventSourceService } from './event-sources.js';
+import { agentAvailable, canAccessSpace, ownerAccount } from './identity.js';
+
+const FORBIDDEN_CREDENTIAL_KEYS = new Set([
+  'secret',
+  'secrets',
+  'env',
+  'token',
+  'password',
+  'passwd',
+  'api_key',
+  'apikey',
+  'access_token',
+  'refresh_token',
+  'client_secret',
+  'private_key',
+]);
+
+function assertNoCredentialFields(obj: unknown): void {
+  if (!obj || typeof obj !== 'object') return;
+  if (Array.isArray(obj)) {
+    for (const item of obj) assertNoCredentialFields(item);
+    return;
+  }
+  for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
+    if (FORBIDDEN_CREDENTIAL_KEYS.has(key.trim().toLowerCase())) {
+      fail(422, {
+        code: 'proposal_credentials_not_allowed',
+        message: '聊天确认卡片不支持直接收集凭据字段，请前往事件源设置页配置凭据或在本地配置后注册。',
+      });
+    }
+    if (value && typeof value === 'object') assertNoCredentialFields(value);
+  }
+}
+
+function sourceTypeLabel(type: EventSourceType): string {
+  if (type === 'gmail') return 'Gmail 邮箱';
+  if (type === 'webhook') return '通用外部推送 (Webhook)';
+  return '节点本地监听 (Local Plugin)';
+}
+
+function actionLeadText(action: EventSourceProposalAction, displayName: string): string {
+  if (action === 'create') return `我已准备好新增外部事件源「${displayName}」，请确认后生效：`;
+  if (action === 'update') return `我已准备好更新外部事件源「${displayName}」，请确认后生效：`;
+  if (action === 'disable') return `我建议停用外部事件源「${displayName}」，请确认：`;
+  return `我建议删除外部事件源「${displayName}」，请确认：`;
+}
+
+/** Deterministically project verified draft fields into host-rendered summary items. */
+function buildSummaryItems(
+  action: EventSourceProposalAction,
+  draft: EventSourceProposalDraft,
+): { label: string; value: string }[] {
+  const items: { label: string; value: string }[] = [
+    { label: '类型', value: sourceTypeLabel(draft.source_type) },
+    { label: '名称', value: draft.display_name },
+  ];
+  if (action === 'disable' || action === 'delete') {
+    items.push({ label: '操作', value: action === 'disable' ? '停用事件源' : '永久删除事件源' });
+    if (draft.summary_note) items.push({ label: '说明', value: draft.summary_note });
+    return items;
+  }
+  if (draft.source_type === 'local_plugin' && draft.local_plugin) {
+    items.push({ label: '启动命令', value: draft.local_plugin.command });
+    if (draft.local_plugin.args?.length) {
+      items.push({ label: '启动参数', value: draft.local_plugin.args.join(' ') });
+    }
+    if (draft.local_plugin.cwd) {
+      items.push({ label: '工作目录', value: draft.local_plugin.cwd });
+    }
+    if (draft.local_plugin.summary_note || draft.summary_note) {
+      items.push({ label: '说明', value: draft.local_plugin.summary_note || draft.summary_note || '' });
+    }
+  } else if (draft.source_type === 'webhook') {
+    const cfg = draft.webhook ?? { default_delivery: 'silent_inbox' };
+    items.push({
+      label: '默认投递方式',
+      value: cfg.default_delivery === 'immediate_wake' ? '及时唤醒' : '静默入箱',
+    });
+    if (cfg.override_delivery) {
+      items.push({
+        label: '强制覆写',
+        value: cfg.override_delivery === 'immediate_wake' ? '全部及时唤醒' : '全部静默入箱',
+      });
+    }
+    if (cfg.note || draft.summary_note) {
+      items.push({ label: '说明', value: cfg.note || draft.summary_note || '' });
+    }
+  } else if (draft.source_type === 'gmail') {
+    const cfg = draft.gmail ?? {};
+    items.push({ label: '检查间隔', value: `${cfg.poll_interval_seconds ?? 60} 秒` });
+    if (cfg.wake_keywords?.length) {
+      items.push({ label: '唤醒关键词', value: cfg.wake_keywords.join('、') });
+    }
+    if (cfg.wake_senders?.length) {
+      items.push({ label: '唤醒发件人', value: cfg.wake_senders.join('、') });
+    }
+    if (draft.summary_note) items.push({ label: '说明', value: draft.summary_note });
+  }
+  return items;
+}
+
+/**
+ * Manages host-controlled conversational event source proposals strictly in the
+ * owner's 1-on-1 native DM, verified by owner-authored `source_message_id`.
+ */
+export class EventSourceProposals {
+  constructor(
+    private readonly ctx: ImContext,
+    private readonly sources: EventSourceService,
+  ) {}
+
+  private destination(agentId: string, nodeId: string, epoch: number, create: boolean) {
+    const { db, messaging } = this.ctx;
+    const profile = one(db, 'SELECT * FROM agent_profiles WHERE agent_id=? AND node_id=?', agentId, nodeId);
+    if (!profile || !agentAvailable(db, profile)) fail(409, 'proposal_agent_unavailable');
+    if (profile.work_mode !== 'global') fail(409, 'event_sources_require_global_mode');
+    const binding = one(db, 'SELECT * FROM personal_agent_bindings WHERE agent_id=?', agentId);
+    if (binding && (binding.status !== 'active' || binding.owner_id !== profile.owner_id || binding.node_id !== nodeId || binding.node_epoch !== epoch)) {
+      fail(409, 'personal_binding_not_authorized');
+    }
+    const owner = binding?.owner_user_id ?? ownerAccount(db, profile.owner_id)?.id;
+    if (!owner) fail(409, 'proposal_owner_unavailable');
+    const target = `user:${owner}`;
+    const cid = binding?.conversation_id ?? (create ? messaging.resolveTarget(agentId, target) : messaging.resolveTarget(agentId, target, false));
+    const sender = messaging.agentUser(agentId).id;
+    if (
+      !cid ||
+      !one(
+        db,
+        `SELECT 1 FROM conversations c WHERE id=? AND type='direct' AND external_source IS NULL AND space_id=?
+         AND (SELECT COUNT(*) FROM conversation_participants WHERE conversation_id=c.id)=2
+         AND (SELECT COUNT(*) FROM conversation_participants WHERE conversation_id=c.id AND user_id IN (?,?))=2`,
+        cid,
+        profile.space_id,
+        sender,
+        owner,
+      )
+    ) {
+      fail(409, 'proposal_owner_chat_unavailable');
+    }
+    return { profile, cid, owner, sender };
+  }
+
+  private toView(row: Row): ChatEventSourceProposal {
+    return {
+      proposal_id: row.proposal_id,
+      agent_id: row.agent_id,
+      action: row.action,
+      target_source_id: row.target_source_id ?? null,
+      source_type: row.source_type,
+      display_name: row.display_name,
+      summary_items: JSON.parse(row.summary_items_json || '[]'),
+      status: row.status,
+      expires_at: row.expires_at,
+      resolved_at: row.resolved_at ?? null,
+      created_source_id: row.created_source_id ?? null,
+    };
+  }
+
+  /** Create or replay a host-controlled event source proposal card in owner's 1-on-1 native DM. */
+  create(
+    conn: { node_id: string; node_epoch: number },
+    input: EventSourceProposalCreateFrame,
+  ): { proposal_id: string; message_id: string; conversation_id: string; status: string } {
+    if (!EVENT_SOURCE_PROPOSAL_ACTIONS.includes(input.action)) fail(422, 'invalid_proposal_action');
+    if (!input.request_key || typeof input.request_key !== 'string') fail(422, 'request_key_required');
+    if (!input.source_message_id || typeof input.source_message_id !== 'string') fail(422, 'source_message_id_required');
+    if (!input.draft || typeof input.draft !== 'object') fail(422, 'draft_required');
+    assertNoCredentialFields(input.draft);
+
+    const sourceType = input.draft.source_type as EventSourceType;
+    if (!EVENT_SOURCE_TYPES.includes(sourceType)) fail(422, 'unsupported_event_source_type');
+    const displayName = typeof input.draft.display_name === 'string' ? input.draft.display_name.trim() : '';
+    if (!displayName || displayName.length > 80) fail(422, 'invalid_display_name');
+
+    // Validate typed config cleanly before persisting.
+    const validatedDraft: EventSourceProposalDraft = {
+      source_type: sourceType,
+      display_name: displayName,
+      ...(typeof input.draft.summary_note === 'string' ? { summary_note: input.draft.summary_note.trim().slice(0, 500) } : {}),
+    };
+    if (input.action === 'create' || input.action === 'update') {
+      if (sourceType === 'local_plugin') {
+        const parsed = localPluginConfigSchema.safeParse(input.draft.local_plugin ?? {});
+        if (!parsed.success) fail(422, { code: 'invalid_event_source_config', message: parsed.error.issues[0]?.message ?? 'Invalid local_plugin draft' });
+        validatedDraft.local_plugin = parsed.data;
+      } else if (sourceType === 'webhook') {
+        const parsed = webhookConfigSchema.safeParse(input.draft.webhook ?? {});
+        if (!parsed.success) fail(422, { code: 'invalid_event_source_config', message: parsed.error.issues[0]?.message ?? 'Invalid webhook draft' });
+        validatedDraft.webhook = parsed.data;
+      } else if (sourceType === 'gmail') {
+        const parsed = gmailConfigSchema.safeParse(input.draft.gmail ?? {});
+        if (!parsed.success) fail(422, { code: 'invalid_event_source_config', message: parsed.error.issues[0]?.message ?? 'Invalid gmail draft' });
+        validatedDraft.gmail = parsed.data;
+      }
+    }
+
+    const { db, messaging } = this.ctx;
+    const result = transaction(db, () => {
+      const { profile, cid, owner, sender } = this.destination(input.agent_id, conn.node_id, conn.node_epoch, true);
+      if (lifecycle(db, input.agent_id).desired !== 'enabled') fail(409, 'agent_lifecycle_revoked');
+
+      const previous = one(db, 'SELECT * FROM event_source_proposals WHERE request_key=?', input.request_key);
+      if (previous) {
+        if (previous.agent_id !== input.agent_id || previous.conversation_id !== cid) {
+          fail(409, 'proposal_request_key_conflict');
+        }
+        return {
+          proposal_id: String(previous.proposal_id),
+          message_id: String(previous.message_id),
+          conversation_id: String(previous.conversation_id),
+          status: String(previous.status),
+        };
+      }
+
+      // Verify provenance: source_message_id must be authored directly by the owner user.
+      const sourceMsg = one(
+        db,
+        `SELECT m.id, m.sender_user_id, m.sender_type, m.conversation_id, c.space_id
+         FROM messages m JOIN conversations c ON c.id=m.conversation_id
+         WHERE m.id=?`,
+        input.source_message_id,
+      );
+      if (!sourceMsg || sourceMsg.sender_type !== 'user' || sourceMsg.sender_user_id !== owner) {
+        fail(403, { code: 'proposal_owner_message_required', message: '事件源提案必须由主人直接发送的消息触发。' });
+      }
+      if (sourceMsg.space_id !== profile.space_id) {
+        fail(403, 'proposal_space_mismatch');
+      }
+
+      if (input.action !== 'create') {
+        if (!input.target_source_id) fail(422, 'target_source_id_required');
+        const target = one(
+          db,
+          'SELECT source_id, source_type FROM agent_event_sources WHERE source_id=? AND agent_id=? AND owner_id=?',
+          input.target_source_id,
+          input.agent_id,
+          profile.owner_id,
+        );
+        if (!target) fail(404, 'event_source_not_found');
+        if (target.source_type !== sourceType) fail(422, 'source_type_immutable');
+      }
+
+      const expiresMs = typeof input.expires_at === 'number' && input.expires_at > Date.now()
+        ? Math.min(input.expires_at, Date.now() + 24 * 60 * 60_000)
+        : Date.now() + 30 * 60_000;
+      const expiresAt = new Date(expiresMs).toISOString();
+      const proposalId = `esp_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
+      const summaryItems = buildSummaryItems(input.action, validatedDraft);
+      const at = now();
+
+      const message = messaging.records.insert(
+        cid,
+        sender,
+        'agent',
+        actionLeadText(input.action, displayName),
+        [],
+        null,
+        'completed',
+        { publish: false },
+      );
+
+      db.prepare(
+        `INSERT INTO event_source_proposals(
+          proposal_id, owner_id, agent_id, node_id, node_epoch, request_key, source_message_id,
+          conversation_id, message_id, action, target_source_id, source_type, display_name,
+          draft_json, summary_items_json, status, expires_at, created_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?)`,
+      ).run(
+        proposalId,
+        profile.owner_id,
+        input.agent_id,
+        conn.node_id,
+        conn.node_epoch,
+        input.request_key,
+        input.source_message_id,
+        cid,
+        message.id,
+        input.action,
+        input.target_source_id ?? null,
+        sourceType,
+        displayName,
+        JSON.stringify(validatedDraft),
+        JSON.stringify(summaryItems),
+        expiresAt,
+        at,
+      );
+
+      const hydrated = messaging.message(message.id);
+      const frame = messaging.records.chatEvent(cid, message.id, { type: 'message.completed', data: hydrated }, 'completed', false);
+      return {
+        proposal_id: proposalId,
+        message_id: message.id,
+        conversation_id: cid,
+        status: 'pending',
+        message: hydrated,
+        frame,
+      };
+    });
+
+    if ('frame' in result && result.frame && result.message) {
+      messaging.publishMessages([result.message], { deferDelivery: true });
+      messaging.publishCommitted(result.frame);
+    }
+    return {
+      proposal_id: result.proposal_id,
+      message_id: result.message_id,
+      conversation_id: result.conversation_id,
+      status: result.status,
+    };
+  }
+
+  private authorizeProposal(proposalId: string, user: Row): { row: Row; profile: Row } {
+    const row = one(this.ctx.db, 'SELECT * FROM event_source_proposals WHERE proposal_id=?', proposalId);
+    if (!row) fail(404, 'event_source_proposal_not_found');
+    const profile = one(this.ctx.db, 'SELECT * FROM agent_profiles WHERE agent_id=?', row.agent_id);
+    if (!profile || !agentAvailable(this.ctx.db, profile) || user.owner_id !== profile.owner_id || !canAccessSpace(user, profile.space_id)) {
+      fail(404, 'event_source_proposal_not_found');
+    }
+    if (user.username.startsWith('agent:') || user.owner_id !== row.owner_id) {
+      fail(403, 'agent_owner_required');
+    }
+    return { row, profile };
+  }
+
+  private publishResolved(row: Row): void {
+    const proposal = this.toView(row);
+    const hydrated = this.ctx.messaging.message(row.message_id);
+    const frames = [
+      this.ctx.messaging.records.chatEvent(
+        row.conversation_id,
+        row.message_id,
+        {
+          type: 'event_source.proposal.resolved',
+          data: {
+            conversation_id: row.conversation_id,
+            message_id: row.message_id,
+            proposal,
+          },
+        },
+        'completed',
+        false,
+      ),
+      this.ctx.messaging.records.chatEvent(
+        row.conversation_id,
+        row.message_id,
+        { type: 'message.completed', data: hydrated },
+        'completed',
+        false,
+      ),
+    ];
+    for (const frame of frames) this.ctx.messaging.publishCommitted(frame);
+  }
+
+  confirm(
+    proposalId: string,
+    user: Row,
+    origin?: string,
+  ): {
+    proposal: ChatEventSourceProposal;
+    source?: unknown;
+    webhook_token?: string;
+    oauth_start_url?: string;
+    oauth_not_configured?: boolean;
+  } {
+    const { row, profile } = this.authorizeProposal(proposalId, user);
+    if (row.status !== 'pending') {
+      fail(409, { code: 'proposal_already_resolved', status: row.status });
+    }
+    if (new Date(row.expires_at).getTime() <= Date.now()) {
+      const expired = transaction(this.ctx.db, () => {
+        this.ctx.db
+          .prepare("UPDATE event_source_proposals SET status='expired', resolved_at=? WHERE proposal_id=? AND status='pending'")
+          .run(now(), proposalId);
+        return one(this.ctx.db, 'SELECT * FROM event_source_proposals WHERE proposal_id=?', proposalId)!;
+      });
+      this.publishResolved(expired);
+      fail(409, { code: 'proposal_expired', message: '该确认卡片已过期，请让助手重新发起。' });
+    }
+    if (one(this.ctx.db, 'SELECT 1 FROM agent_deletions WHERE agent_id=?', profile.agent_id)) {
+      fail(409, 'agent_deletion_requested');
+    }
+    requireSettingsNodeOnline(this.ctx, profile);
+
+    const draft = JSON.parse(row.draft_json) as EventSourceProposalDraft;
+    const action = row.action as EventSourceProposalAction;
+    let sourceResult: unknown;
+    let webhookToken: string | undefined;
+    let oauthStartUrl: string | undefined;
+    let oauthNotConfigured: boolean | undefined;
+    let createdSourceId: string | null = row.target_source_id ?? null;
+
+    if (action === 'create') {
+      const cfg = draft.source_type === 'local_plugin'
+        ? draft.local_plugin
+        : draft.source_type === 'webhook'
+          ? draft.webhook
+          : draft.gmail;
+      const created = this.sources.create(profile, {
+        source_type: draft.source_type,
+        display_name: draft.display_name,
+        config: cfg ?? {},
+      });
+      sourceResult = created.source;
+      webhookToken = created.webhook_token;
+      createdSourceId = created.source.source_id;
+      if (draft.source_type === 'gmail') {
+        try {
+          const started = this.sources.startGmailOAuth(profile, created.source.source_id, origin);
+          oauthStartUrl = started.authorize_url;
+        } catch (err) {
+          const code = (err as { detail?: { code?: string } })?.detail?.code;
+          if (code === 'gmail_oauth_not_configured') oauthNotConfigured = true;
+          else throw err;
+        }
+      }
+    } else if (action === 'update') {
+      const cfg = draft.source_type === 'local_plugin'
+        ? draft.local_plugin
+        : draft.source_type === 'webhook'
+          ? draft.webhook
+          : draft.gmail;
+      const updated = this.sources.update(profile, row.target_source_id, {
+        display_name: draft.display_name,
+        config: cfg,
+        secret_mode: 'keep',
+      });
+      sourceResult = updated.source;
+    } else if (action === 'disable') {
+      const updated = this.sources.update(profile, row.target_source_id, { enabled: false });
+      sourceResult = updated.source;
+    } else if (action === 'delete') {
+      sourceResult = this.sources.remove(profile, row.target_source_id);
+    }
+
+    const updatedRow = transaction(this.ctx.db, () => {
+      this.ctx.db
+        .prepare("UPDATE event_source_proposals SET status='confirmed', resolved_at=?, created_source_id=? WHERE proposal_id=?")
+        .run(now(), createdSourceId, proposalId);
+      return one(this.ctx.db, 'SELECT * FROM event_source_proposals WHERE proposal_id=?', proposalId)!;
+    });
+    this.publishResolved(updatedRow);
+    return {
+      proposal: this.toView(updatedRow),
+      ...(sourceResult !== undefined ? { source: sourceResult } : {}),
+      ...(webhookToken ? { webhook_token: webhookToken } : {}),
+      ...(oauthStartUrl ? { oauth_start_url: oauthStartUrl } : {}),
+      ...(oauthNotConfigured ? { oauth_not_configured: true } : {}),
+    };
+  }
+
+  cancel(proposalId: string, user: Row): { proposal: ChatEventSourceProposal } {
+    const { row } = this.authorizeProposal(proposalId, user);
+    if (row.status !== 'pending') {
+      fail(409, { code: 'proposal_already_resolved', status: row.status });
+    }
+    const updatedRow = transaction(this.ctx.db, () => {
+      this.ctx.db
+        .prepare("UPDATE event_source_proposals SET status='cancelled', resolved_at=? WHERE proposal_id=?")
+        .run(now(), proposalId);
+      return one(this.ctx.db, 'SELECT * FROM event_source_proposals WHERE proposal_id=?', proposalId)!;
+    });
+    this.publishResolved(updatedRow);
+    return { proposal: this.toView(updatedRow) };
+  }
+
+  /** Expire overdue pending proposals cleanly across restarts. */
+  expire(): void {
+    const overdue = all(
+      this.ctx.db,
+      "SELECT proposal_id FROM event_source_proposals WHERE status='pending' AND expires_at<=?",
+      now(),
+    );
+    for (const item of overdue) {
+      const updated = transaction(this.ctx.db, () => {
+        const changed = this.ctx.db
+          .prepare("UPDATE event_source_proposals SET status='expired', resolved_at=? WHERE proposal_id=? AND status='pending'")
+          .run(now(), item.proposal_id).changes;
+        return changed ? one(this.ctx.db, 'SELECT * FROM event_source_proposals WHERE proposal_id=?', item.proposal_id) : undefined;
+      });
+      if (updated) this.publishResolved(updated);
+    }
+  }
+}
+
+/** Register owner-only confirmation & cancellation routes for chat event source proposals. */
+export function registerEventSourceProposalRoutes(
+  app: FastifyInstance,
+  ctx: ImContext,
+  proposals: EventSourceProposals,
+): void {
+  app.post('/im/v1/event-source-proposals/:proposal_id/confirm', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const user = ctx.identity.authenticateRequest(req);
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    return proposals.confirm(params(req).proposal_id, user, origin);
+  });
+
+  app.post('/im/v1/event-source-proposals/:proposal_id/cancel', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const user = ctx.identity.authenticateRequest(req);
+    return proposals.cancel(params(req).proposal_id, user);
+  });
+}

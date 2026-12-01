@@ -1,0 +1,473 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { ChannelKey } from '@nano/channels';
+import type {
+  AgentConfiguration,
+  EventSourceManifest,
+  GmailEventSourceConfig,
+  RuntimePort,
+} from '@nano/product-contracts';
+import {
+  EventInboxStore,
+  GmailEventSourceDriver,
+  Heartbeat,
+  InboxStore,
+  ManagedEventSources,
+  NodeStore,
+  ProactiveCoordinator,
+  classifyGmailMessage,
+} from '../src/index.js';
+
+describe('EventInboxStore', () => {
+  it('ingests idempotently, summarizes unread, tracks nightly cycles, and clears on disable/purge', () => {
+    const store = new EventInboxStore(':memory:');
+    try {
+      const first = store.ingest({
+        agent_id: 'pa',
+        source_id: 'es-1',
+        source_type: 'webhook',
+        source_name: '快捷指令',
+        external_event_id: 'evt-1',
+        delivery_mode: 'silent_inbox',
+        title: '电费账单已出',
+        summary: '本月电费 128 元',
+        payload: { amount: 128 },
+        occurred_at: '2026-12-01T10:00:00Z',
+      });
+      expect(first.deduped).toBe(false);
+
+      const dup = store.ingest({
+        agent_id: 'pa',
+        source_id: 'es-1',
+        source_type: 'webhook',
+        source_name: '快捷指令',
+        external_event_id: 'evt-1',
+        delivery_mode: 'silent_inbox',
+        title: 'duplicate',
+        summary: '',
+        occurred_at: '2026-12-01T10:00:00Z',
+      });
+      expect(dup.deduped).toBe(true);
+
+      const wake = store.ingest({
+        agent_id: 'pa',
+        source_id: 'es-2',
+        source_type: 'gmail',
+        source_name: 'Gmail',
+        external_event_id: 'msg-1',
+        delivery_mode: 'immediate_wake',
+        title: '航班改签通知',
+        summary: 'CA1234 改签至 18:30',
+        occurred_at: '2026-12-01T10:05:00Z',
+      });
+      expect(wake.deduped).toBe(false);
+
+      const summary = store.unreadSummary('pa');
+      expect(summary.total).toBe(2);
+      expect(summary.by_source).toHaveLength(2);
+      expect(store.hasUnreviewedNightlyEvents('pa', '2026-12-01')).toBe(true);
+
+      const listed = store.list('pa', { status: 'unread' });
+      expect(listed.events).toHaveLength(2);
+      const read = store.read('pa', { event_id: first.event.event_id });
+      expect(read.events[0]?.payload).toEqual({ amount: 128 });
+
+      expect(store.pendingWakeEvents('pa')).toHaveLength(1);
+      store.advanceWakeWatermark('pa', wake.event.seq);
+      expect(store.pendingWakeEvents('pa')).toHaveLength(0);
+
+      const acked = store.ack('pa', [first.event.event_id, wake.event.event_id]);
+      expect(acked.acknowledged).toHaveLength(2);
+      expect(acked.unread_total).toBe(0);
+
+      store.ingest({
+        agent_id: 'pa',
+        source_id: 'es-1',
+        source_type: 'webhook',
+        source_name: '快捷指令',
+        external_event_id: 'evt-2',
+        delivery_mode: 'immediate_wake',
+        title: '待唤醒事件',
+        summary: '将在停用时清理',
+        occurred_at: '2026-12-01T11:00:00Z',
+      });
+      store.clearOnDisable('pa');
+      expect(store.pendingWakeEvents('pa')).toHaveLength(0);
+      expect(store.unreadSummary('pa').total).toBe(0);
+
+      store.ingest({
+        agent_id: 'pa',
+        source_id: 'es-1',
+        source_type: 'webhook',
+        source_name: '快捷指令',
+        external_event_id: 'evt-3',
+        delivery_mode: 'silent_inbox',
+        title: '删除源前事件',
+        summary: '将被 purgeSource 删除',
+        occurred_at: '2026-12-01T11:05:00Z',
+      });
+      expect(store.unreadSummary('pa').total).toBe(1);
+      store.purgeSource('pa', 'es-1');
+      expect(store.unreadSummary('pa').total).toBe(0);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe('ManagedEventSources', () => {
+  it('reconciles sealed credentials, restarts autonomously offline from cache, and flushes outbox on reconnect', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nano-managed-es-'));
+    try {
+      const key = await ChannelKey.load(join(dir, 'key.pem'));
+      const sent: { type: string; payload: Record<string, unknown> }[] = [];
+      let relayReady = true;
+      const relay = {
+        get ready() { return relayReady; },
+        async request(type: string, payload: Record<string, unknown>) {
+          sent.push({ type, payload });
+          return { type: `${type}.result`, payload: { ok: true } };
+        },
+      };
+
+      const startedSecrets: Record<string, string>[] = [];
+      let stoppedCount = 0;
+      const dbPath = join(dir, 'event-sources.sqlite3');
+
+      const manager1 = new ManagedEventSources(dbPath, {
+        nodeId: 'node-1',
+        ownerId: 'owner-1',
+        key,
+        relay,
+        hasAgent: id => id === 'pa',
+        isAgentEnabled: () => true,
+        onError: () => {},
+        onEvent: async () => 'inbox',
+        create: (_source, secret, callbacks) => ({
+          async start() {
+            startedSecrets.push(secret);
+            callbacks.status({ state: 'running', lastActivityAt: '2026-12-01T12:00:00Z' });
+          },
+          async stop() {
+            stoppedCount++;
+          },
+        }),
+      });
+
+      await manager1.start();
+      const envelope = key.sealEventSource(
+        { API_KEY: 'super-secret-value' },
+        {
+          owner_id: 'owner-1',
+          node_id: 'node-1',
+          agent_id: 'pa',
+          source_id: 'es-local-1',
+          source_type: 'local_plugin',
+          secret_revision: 1,
+        },
+      );
+      const manifest: EventSourceManifest = {
+        request_id: 'req-1',
+        node_id: 'node-1',
+        owner_id: 'owner-1',
+        manifest_revision: 1,
+        sources: [{
+          source_id: 'es-local-1',
+          node_id: 'node-1',
+          agent_id: 'pa',
+          source_type: 'local_plugin',
+          display_name: '本地监听',
+          enabled: true,
+          config: { command: 'node', args: ['watch.js'] },
+          secret_key_id: key.registration.credential_key_id,
+          secret_envelope: envelope,
+          secret_revision: 1,
+          source_revision: 1,
+        }],
+        removals: [],
+      };
+
+      await manager1.reconcile(manifest);
+      expect(startedSecrets).toEqual([{ API_KEY: 'super-secret-value' }]);
+      const diagnostics = manager1.listAgentSources('pa');
+      expect(diagnostics).toHaveLength(1);
+      expect(JSON.stringify(diagnostics)).not.toContain('super-secret-value');
+      await manager1.stop();
+      expect(stoppedCount).toBe(1);
+
+      // Restart offline: must boot directly from encrypted cache without IM!
+      relayReady = false;
+      sent.length = 0;
+      const manager2 = new ManagedEventSources(dbPath, {
+        nodeId: 'node-1',
+        ownerId: 'owner-1',
+        key,
+        relay,
+        hasAgent: id => id === 'pa',
+        isAgentEnabled: () => true,
+        onError: () => {},
+        onEvent: async () => 'inbox',
+        create: (_source, secret, callbacks) => ({
+          async start() {
+            startedSecrets.push(secret);
+            callbacks.status({ state: 'running', lastActivityAt: '2026-12-01T12:05:00Z' });
+          },
+          async stop() { stoppedCount++; },
+        }),
+      });
+      await manager2.start();
+      expect(startedSecrets).toHaveLength(2);
+      expect(startedSecrets[1]).toEqual({ API_KEY: 'super-secret-value' });
+      expect(sent).toHaveLength(0);
+
+      // Reconnect flushes buffered status frame.
+      relayReady = true;
+      await manager2.flush();
+      expect(sent.some(frame => frame.type === 'event_source.status')).toBe(true);
+      await manager2.stop();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('GmailEventSourceDriver', () => {
+  it('classifies Gmail messages into ignore, silent_inbox, and immediate_wake', () => {
+    const cfg: GmailEventSourceConfig = {
+      poll_interval_seconds: 60,
+      wake_keywords: ['航班', '异常登录'],
+      wake_senders: ['alerts@bank.com'],
+      ignore_categories: ['CATEGORY_PROMOTIONS', 'SPAM', 'TRASH'],
+    };
+    expect(classifyGmailMessage({ id: '1', labelIds: ['INBOX', 'CATEGORY_PROMOTIONS'], payload: { headers: [{ name: 'Subject', value: '航班促销' }] } }, cfg)).toEqual({ action: 'ignore' });
+    expect(classifyGmailMessage({ id: '2', labelIds: ['INBOX'], payload: { headers: [{ name: 'Subject', value: '周报汇总' }, { name: 'From', value: 'team@co.com' }] } }, cfg)).toMatchObject({ action: 'emit', delivery: 'silent_inbox' });
+    expect(classifyGmailMessage({ id: '3', labelIds: ['INBOX'], payload: { headers: [{ name: 'Subject', value: '您的航班已改签' }, { name: 'From', value: 'air@airline.com' }] } }, cfg)).toMatchObject({ action: 'emit', delivery: 'immediate_wake' });
+    expect(classifyGmailMessage({ id: '4', labelIds: ['INBOX'], payload: { headers: [{ name: 'Subject', value: 'Transaction notice' }, { name: 'From', value: 'Bank <alerts@bank.com>' }] } }, cfg)).toMatchObject({ action: 'emit', delivery: 'immediate_wake' });
+  });
+
+  it('bootstraps historyId, syncs incremental messages, resets on 404, and stops on invalid_grant', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nano-gmail-driver-'));
+    let mode: 'normal' | '404' | 'invalid_grant' = 'normal';
+    let historyCalls = 0;
+
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (url.pathname === '/token') {
+        if (mode === 'invalid_grant') {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'invalid_grant', error_description: 'Token has been revoked.' }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ access_token: 'mock-access-token', expires_in: 3600 }));
+        return;
+      }
+      if (url.pathname === '/gmail/v1/users/me/profile') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ emailAddress: 'alice@gmail.com', historyId: mode === '404' ? '200' : '100' }));
+        return;
+      }
+      if (url.pathname === '/gmail/v1/users/me/history') {
+        historyCalls++;
+        if (mode === '404') {
+          res.writeHead(404, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 404, message: 'Start historyId too old' } }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          historyId: '105',
+          history: [{ messagesAdded: [{ message: { id: 'm-urgent' } }, { message: { id: 'm-promo' } }] }],
+        }));
+        return;
+      }
+      if (url.pathname === '/gmail/v1/users/me/messages/m-urgent') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          id: 'm-urgent',
+          labelIds: ['INBOX'],
+          snippet: '您的航班 CA1234 延误 2 小时',
+          internalDate: String(Date.parse('2026-12-01T12:00:00Z')),
+          payload: { headers: [{ name: 'Subject', value: '航班延误提醒' }, { name: 'From', value: 'air@airline.com' }] },
+        }));
+        return;
+      }
+      if (url.pathname === '/gmail/v1/users/me/messages/m-promo') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          id: 'm-promo',
+          labelIds: ['INBOX', 'CATEGORY_PROMOTIONS'],
+          snippet: '双十二大促',
+          payload: { headers: [{ name: 'Subject', value: '促销广告' }, { name: 'From', value: 'ads@shop.com' }] },
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const statuses: { state: string; code?: string | null; accountEmail?: string | null }[] = [];
+    const emitted: { external_event_id: string; delivery: string; title: string }[] = [];
+
+    try {
+      const driver = new GmailEventSourceDriver({
+        sourceId: 'es-gmail-1',
+        stateDir: dir,
+        config: { poll_interval_seconds: 3600, wake_keywords: ['航班'] },
+        secret: { refresh_token: 'mock-refresh', client_id: 'cid', client_secret: 'csec' },
+        oauthTokenUrl: `http://127.0.0.1:${port}/token`,
+        gmailApiBaseUrl: `http://127.0.0.1:${port}/gmail/v1`,
+        onStatus: report => statuses.push({ state: report.state, code: report.code, accountEmail: report.accountEmail }),
+        onEmit: async ev => { emitted.push({ external_event_id: ev.external_event_id, delivery: ev.delivery, title: ev.title }); },
+      });
+
+      // First start bootstraps baseline historyId without emitting historical inbox mail.
+      await driver.start();
+      expect(emitted).toHaveLength(0);
+      expect(statuses.some(s => s.state === 'running' && s.accountEmail === 'alice@gmail.com')).toBe(true);
+
+      // Next incremental sync pulls m-urgent (immediate_wake) and ignores m-promo.
+      await driver.triggerSyncNow();
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0]).toMatchObject({ external_event_id: 'gmail:m-urgent', delivery: 'immediate_wake', title: '航班延误提醒' });
+
+      // Simulate 404 expired historyId -> baseline resets cleanly without crashing.
+      mode = '404';
+      await driver.triggerSyncNow();
+      expect(historyCalls).toBeGreaterThanOrEqual(2);
+      driver.stop();
+
+      // Simulate invalid_grant on a fresh driver -> transitions immediately to auth_expired and stops.
+      mode = 'invalid_grant';
+      statuses.length = 0;
+      const driver2 = new GmailEventSourceDriver({
+        sourceId: 'es-gmail-2',
+        stateDir: join(dir, 'd2'),
+        config: { poll_interval_seconds: 3600 },
+        secret: { refresh_token: 'revoked-token', client_id: 'cid', client_secret: 'csec' },
+        oauthTokenUrl: `http://127.0.0.1:${port}/token`,
+        gmailApiBaseUrl: `http://127.0.0.1:${port}/gmail/v1`,
+        onStatus: report => statuses.push({ state: report.state, code: report.code }),
+        onEmit: async () => {},
+      });
+      await driver2.start();
+      expect(statuses.some(s => s.state === 'auth_expired' && s.code === 'invalid_grant')).toBe(true);
+      driver2.stop();
+    } finally {
+      server.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('ProactiveCoordinator and Heartbeat unread external event hints', () => {
+  it('triggers PA nightly review on zero-chat day when unread external events exist and injects 1-line summary into Heartbeat', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nano-hb-events-'));
+    const opsWorkspace = join(dir, 'ops');
+    await mkdir(join(opsWorkspace, '.nanoassistant'), { recursive: true });
+    await writeFile(join(opsWorkspace, '.nanoassistant', 'HEARTBEAT.md'), '- Check monitoring status every 1m\n');
+    const store = new NodeStore(':memory:', 'owner');
+    const inbox = new InboxStore(':memory:');
+    const eventInbox = new EventInboxStore(':memory:');
+    store.setOwnerTimezone('Asia/Shanghai');
+
+    const pa: AgentConfiguration = {
+      agentId: 'pa',
+      mode: 'global',
+      workspace: join(dir, 'pa'),
+      revision: '1',
+      provider: 'fixture',
+      model: 'fixture',
+      personal: { bindingId: 'b1', ownerId: 'owner', conversationId: 'dm-owner', epoch: 1 },
+      features: { task_graph: true, proactive_planning: true, dreaming: false, heartbeat: true },
+    };
+    const ordinaryGlobal: AgentConfiguration = {
+      agentId: 'ops-bot',
+      mode: 'global',
+      workspace: opsWorkspace,
+      revision: '1',
+      provider: 'fixture',
+      model: 'fixture',
+      features: { heartbeat: true },
+    };
+
+    eventInbox.ingest({
+      agent_id: 'pa',
+      source_id: 'es-gmail',
+      source_type: 'gmail',
+      source_name: '个人 Gmail',
+      external_event_id: 'e-1',
+      delivery_mode: 'silent_inbox',
+      title: '水电账单',
+      summary: '本月账单已生成',
+      occurred_at: '2027-03-16T01:00:00Z',
+    });
+    eventInbox.ingest({
+      agent_id: 'ops-bot',
+      source_id: 'es-hook',
+      source_type: 'webhook',
+      source_name: '监控告警',
+      external_event_id: 'e-2',
+      delivery_mode: 'silent_inbox',
+      title: '磁盘使用率 78%',
+      summary: 'node-a',
+      occurred_at: '2027-03-16T01:00:00Z',
+    });
+
+    const submitted: { agentId: string; channel: string; text: string }[] = [];
+    const runtime: RuntimePort = {
+      onNotification: () => () => {},
+      async request(method, value) {
+        if (method === 'session.lookup') return { accepted: false };
+        if (method === 'session.submit') {
+          const input = value as { sessionId: string; content: { text: string }[]; source: { channel: string } };
+          submitted.push({ agentId: input.sessionId, channel: input.source.channel, text: input.content[0]?.text ?? '' });
+          return { accepted: true };
+        }
+        return {};
+      },
+    };
+
+    const nightlyMs = Date.parse('2027-03-16T03:30:00+08:00');
+    const coordinator = new ProactiveCoordinator({
+      ownerId: 'owner',
+      agents: [pa],
+      store,
+      inbox,
+      eventInbox,
+      runtime,
+      binding: agent => ({ agentId: agent.agentId, sessionId: `root:${agent.agentId}`, conversationId: `global:${agent.agentId}`, ownerId: 'owner', cwd: agent.workspace, revision: '1' }),
+      available: () => true,
+      onError: err => { throw err; },
+    });
+    coordinator.useClock(() => nightlyMs);
+    await coordinator.tick(nightlyMs);
+    expect(submitted.some(item => item.channel === 'proactive_nightly' && item.text.includes('未读外部事件：1 条（个人 Gmail 1 条）'))).toBe(true);
+
+    const hb = new Heartbeat(':memory:', {
+      agents: [ordinaryGlobal],
+      runtime,
+      lifecycle: store.lifecycle,
+      settings: () => ({ every: '1m', timezone: 'Asia/Shanghai' }),
+      binding: agent => ({ agentId: agent.agentId, sessionId: `root:${agent.agentId}`, conversationId: `global:${agent.agentId}`, ownerId: 'owner', cwd: agent.workspace, revision: '1' }),
+      unreadEventSummary: agentId => eventInbox.unreadSummary(agentId),
+      available: () => true,
+      onError: err => { throw err; },
+    });
+    hb.subscription('ops-bot', true);
+    await hb.tick('ops-bot', true, nightlyMs);
+    expect(submitted.some(item => item.channel === 'heartbeat' && item.text.includes('未读外部事件：1 条（监控告警 1 条）'))).toBe(true);
+
+    hb.stop();
+    coordinator.stop();
+    eventInbox.close();
+    inbox.close();
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+});

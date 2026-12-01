@@ -259,7 +259,7 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
         ? (capabilities.skills ?? []).filter(isRecord).filter(s => s.default_on).map(s => s.name).filter((name): name is string => typeof name === 'string')
         : undefined;
       if ((b.work_mode ?? 'global') === 'single_thread' && Array.isArray(skills)) {
-        skills = skills.filter(name => name !== 'nano-proactive-care');
+        skills = skills.filter(name => name !== 'nano-proactive-care' && name !== 'nano-event-source-development');
       }
     }
     const c: ConfigurationCandidate = {

@@ -27,9 +27,10 @@ import { NodeTrajectory } from './trajectory.js';
 import { LocalNodeBridge } from './local-bridge.js';
 import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
-import { WorkSync, NodeStore, TaskExecution, TaskContext, ScheduleDeletions, SingleThread, WorkerApprovals, GlobalAgent, InboxStore, ConfigurationOperations, Heartbeat, ProactiveCoordinator, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, installBuiltinSkills, needsAttention, type HeartbeatSettings, type ProductCall } from '@nano/personal-assistant';
-import {inspectionTimeouts, type AgentConfiguration, type AgentDeletionIntent, type AgentLifecycleSnapshot, type ProactiveSyncObservationsInput, type RelayInput} from '@nano/product-contracts';
+import { WorkSync, NodeStore, TaskExecution, TaskContext, ScheduleDeletions, SingleThread, WorkerApprovals, GlobalAgent, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, ProactiveCoordinator, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, installBuiltinSkills, needsAttention, type HeartbeatSettings, type ProductCall } from '@nano/personal-assistant';
+import {inspectionTimeouts, type AgentConfiguration, type AgentDeletionIntent, type AgentLifecycleSnapshot, type EventDeliveryFrame, type EventSourceManifest, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type RelayInput} from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector } from '@nano/dsh-integration/client';
+import { LocalEventPluginRuntime } from './event-plugin-host.js';
 import { LogicalClockController } from './logical-clock.js';
 
 const configIndex = process.argv.indexOf('--config');
@@ -78,6 +79,7 @@ const agents: AgentConfiguration[] = config.agents.map(agent => configuration.ru
 const store = new NodeStore(join(home, 'node.sqlite3'), config.node.user_id);
 const inbox = new InboxStore(join(home, 'global.sqlite3'));
 inbox.attachToolReferences(store.toolReferences);
+const eventInbox = new EventInboxStore(join(home, 'event-inbox.sqlite3'));
 let agentLifecycle: NodeAgentLifecycle;
 let lifecycleSync: Promise<void> = Promise.resolve();
 const supervisors = new Map<string, RuntimeSupervisor>();
@@ -92,6 +94,7 @@ let proactiveCoordinator: ProactiveCoordinator;
 let logicalClock: LogicalClockController | undefined;
 let external: ExternalChannels;
 let managed: ManagedChannels;
+let managedEventSources: ManagedEventSources;
 const knowledgeByPartition = new Map<string, KnowledgeUpdates>();
 const knowledge = { get busy() { return [...knowledgeByPartition.values()].some(item => item.busy); },
   recover: () => settlePartitions([...knowledgeByPartition].filter(([key]) => runtime.partitions.get(key)?.runtime.available).map(([, item]) => item.recover())),
@@ -336,6 +339,65 @@ const relay = new WebRelayConnection({
     if (frame.type === 'trajectory.prepare') { trajectory.prepare(payload.scope as Parameters<NodeTrajectory['prepare']>[0], String(payload.ticket)); return; }
     if (frame.type === 'trajectory.close') { trajectory.close(String(payload.observer_id)); return; }
     if (['channels.bootstrap.request', 'channel.reconcile', 'channel.reconnect'].includes(frame.type)) await managed.handle(frame);
+    if (frame.type === 'event_source.reconcile') {
+      await managedEventSources.reconcile(payload as unknown as EventSourceManifest);
+      return;
+    }
+    if (frame.type === 'event.delivery') {
+      const delivery = payload as unknown as EventDeliveryFrame;
+      const state = store.lifecycle.snapshot(delivery.agent_id);
+      const allowed = Boolean(
+        agents.some(agent => agent.agentId === delivery.agent_id && agent.mode === 'global') &&
+        store.lifecycle.allowed(delivery.agent_id) &&
+        state &&
+        delivery.lifecycle_revision > (state.disabled_through_revision ?? 0),
+      );
+      if (!allowed) {
+        await relay.request('event.delivery.ack', {
+          node_id: config.node.node_id,
+          delivery_id: delivery.delivery_id,
+          source_id: delivery.source_id,
+          agent_id: delivery.agent_id,
+          external_event_id: delivery.external_event_id,
+          outcome: 'dropped_disabled',
+        });
+        return;
+      }
+      const sourceMeta = managedEventSources.sourceById(delivery.source_id);
+      const outcome = await globalProduct.ingestExternalEvent({
+        agent_id: delivery.agent_id,
+        source_id: delivery.source_id,
+        source_type: sourceMeta?.source_type ?? 'webhook',
+        source_name: sourceMeta?.display_name ?? 'Webhook',
+        external_event_id: delivery.external_event_id,
+        delivery_mode: delivery.delivery_mode,
+        title: delivery.title,
+        summary: delivery.summary ?? '',
+        payload: delivery.payload,
+        occurred_at: delivery.occurred_at,
+      });
+      if (outcome === 'inbox' || outcome === 'woken') {
+        managedEventSources.reportRecent({
+          source_id: delivery.source_id,
+          agent_id: delivery.agent_id,
+          external_event_id: delivery.external_event_id,
+          delivery_mode: delivery.delivery_mode,
+          title: delivery.title,
+          summary: delivery.summary,
+          outcome,
+          occurred_at: delivery.occurred_at,
+        });
+      }
+      await relay.request('event.delivery.ack', {
+        node_id: config.node.node_id,
+        delivery_id: delivery.delivery_id,
+        source_id: delivery.source_id,
+        agent_id: delivery.agent_id,
+        external_event_id: delivery.external_event_id,
+        outcome: outcome === 'deduped' ? 'deduped' : outcome === 'dropped_disabled' ? 'dropped_disabled' : 'accepted',
+      });
+      return;
+    }
     if (frame.type === 'heartbeat.trigger') await heartbeat.tick(String(payload.agent_id), true);
     if (frame.type === 'relay.message') {
       const input = frame.payload as unknown as RelayInput;
@@ -353,7 +415,7 @@ const relay = new WebRelayConnection({
       capabilityRequests.cancelAll();
       await lifecycle.connected(false);
       trajectory?.closeAll();
-      if (state === 'revoked') { workAvailable=false; await managed.revoke(); }
+      if (state === 'revoked') { workAvailable=false; await managed.revoke(); await managedEventSources.revoke(); }
       return;
     }
     const registration = relay.registration;
@@ -393,6 +455,7 @@ const relay = new WebRelayConnection({
         recoverAfterReady('relay-registration',String(generation),current,async()=>{
           for(const partition of runtime.partitions.values())await reportPersonalAvailability(partition,partition.runtime.available);
           if(current())await managed.flush();
+          if(current())await managedEventSources.flush();
         });
         if (current()) await lifecycle.connected(true);
       } catch (error) {
@@ -507,6 +570,7 @@ const handlers:NodeHandlers = {
     return nodeCommands['task.execution.state'].result.parse(result);
   },
   'task.wait.validate':input=>tasks.inspect(input).catch(error=>({error:String(error)})),
+  'node.event_source.retry':input=>managedEventSources.retry(input.agent_id,input.source_id),
 };
 function dispatch(command:keyof NodeHandlers,payload:Record<string,unknown>):Promise<void> {
   return dispatchNodeCommand(command,payload,handlers,config.node.node_id,(type,result)=>relay.request(type,result));
@@ -591,6 +655,59 @@ managed = new ManagedChannels(join(home, 'channels.sqlite3'), { nodeId: config.n
     external.add(channel.agent_id, connection, 'feishu'); return connection;
   },
 });
+const eventSourceStateRoot = join(home, 'event-source-state');
+managedEventSources = new ManagedEventSources(join(home, 'event-sources.sqlite3'), {
+  nodeId: config.node.node_id,
+  ownerId: config.node.user_id,
+  key: channelKey,
+  relay,
+  hasAgent: id => agents.some(agent => agent.agentId === id && agent.mode === 'global') && !deletionLedger.read(id),
+  isAgentEnabled: id => store.lifecycle.allowed(id),
+  onError: reportError,
+  purgeSource: async ({ agentId, sourceId }) => {
+    eventInbox.purgeSource(agentId, sourceId);
+    await rm(join(eventSourceStateRoot, sourceId), { recursive: true, force: true });
+  },
+  onEvent: async (source, event) => globalProduct.ingestExternalEvent({
+    agent_id: source.agent_id,
+    source_id: source.source_id,
+    source_type: source.source_type,
+    source_name: source.display_name,
+    external_event_id: event.external_event_id,
+    delivery_mode: event.delivery,
+    title: event.title,
+    summary: event.summary ?? '',
+    payload: event.payload,
+    occurred_at: event.occurred_at ?? new Date().toISOString(),
+  }),
+  create: (source, secret, callbacks) => {
+    const stateDir = join(eventSourceStateRoot, source.source_id);
+    if (source.source_type === 'local_plugin') {
+      return new LocalEventPluginRuntime({
+        source,
+        secret,
+        stateDir,
+        baseEnv: { ...process.env, ...env },
+        onEmit: callbacks.emit,
+        onStatus: callbacks.status,
+        onError: reportError,
+      });
+    }
+    if (source.source_type === 'gmail') {
+      return new GmailEventSourceDriver({
+        sourceId: source.source_id,
+        stateDir,
+        config: source.config as GmailEventSourceConfig,
+        secret,
+        oauthTokenUrl: process.env.NANO_GOOGLE_OAUTH_TOKEN_URL || env.NANO_GOOGLE_OAUTH_TOKEN_URL,
+        gmailApiBaseUrl: process.env.NANO_GMAIL_API_BASE_URL || env.NANO_GMAIL_API_BASE_URL,
+        onStatus: callbacks.status,
+        onEmit: callbacks.emit,
+      });
+    }
+    return null;
+  },
+});
 wechatLogin = new WeChatLoginCoordinator({
   env: { ...process.env, ...env },
   resolveLocalCredentials: (channelId, agentId) => {
@@ -671,6 +788,7 @@ const scheduleDeletions=new ScheduleDeletions({ownerId:config.node.user_id,agent
  }});
 const taskContext=new TaskContext({nodeId:config.node.node_id,ownerId:config.node.user_id,agents,store,inbox,runtime: runtime.product,relay,refreshSources:agentId=>globalProduct.prepareSystemContext(agentId),settlePersonalInputs:(agentId,sessionId)=>globalProduct.settleSyncedTaskContext(agentId,sessionId)});
 globalProduct.attachTaskContext(taskContext);
+globalProduct.attachEventSources(eventInbox, managedEventSources);
 runtime.handle('product.task_context.prepare',value=>taskContext.prepare(value as Parameters<TaskContext['prepare']>[0]));
 runtime.handle('product.task_context.commit',value=>taskContext.commit(value as Parameters<TaskContext['commit']>[0]));
 runtime.handle('product.task_execution.snapshot', value=>tasks.snapshot(value as Parameters<TaskExecution['snapshot']>[0]));
@@ -766,6 +884,7 @@ heartbeat = new Heartbeat(join(home, 'heartbeat.sqlite3'), { agents, runtime: ru
   settings: agentId => ({ ...(config.agents.find(agent => agent.agent_id === agentId)?.heartbeat ?? {}), timezone: store.ownerTimezone }) as HeartbeatSettings,
   binding: agent => agent.mode === 'global' ? globalProduct.heartbeatBinding(agent) : product.heartbeatBinding(agent),
   beforeAdmit: (agent, binding) => globalProduct.syncProactiveObservations(agent, binding),
+  unreadEventSummary: agentId => eventInbox.unreadSummary(agentId),
   available: agentId => !updateHolding && runtime.availableFor(agentId) && (relay.ready || external.available(agentId) && (agents.find(agent => agent.agentId === agentId)?.mode === 'global' || store.canonical(agentId)?.conversationId.startsWith('external:') === true)),
 });
 proactiveCoordinator = new ProactiveCoordinator({
@@ -773,6 +892,7 @@ proactiveCoordinator = new ProactiveCoordinator({
   agents,
   store,
   inbox,
+  eventInbox,
   runtime: runtime.product,
   binding: agent => globalProduct.heartbeatBinding(agent),
   available: agentId => !updateHolding && runtime.availableFor(agentId) && relay.ready,
@@ -852,6 +972,8 @@ const deletions = new NodeAgentDeletions(deletionLedger,{
     inbox.purgeAgent(agentId,plan.sessionIds);
     workSync.redacted();
     await managed.purgeAgent(agentId);
+    await managedEventSources.purgeAgent(agentId);
+    eventInbox.purgeAgent(agentId);
     external.purgeAgent(agentId);
     heartbeat.purgeAgent(agentId);
     operations.purgeAgent(agentId);
@@ -897,8 +1019,9 @@ agentLifecycle = new NodeAgentLifecycle({
       await product.recover(!relay.ready, [agentId]);
     });
     await agentLifecycle.ready(agentId, supervisor.processInstanceId!);
+    void managedEventSources.resumeAgent(agentId).catch(reportError);
   },
-  cancel: agentId => { store.cancelAgent(agentId); inbox.cancelAgent(agentId); external.cancelAgent(agentId); workerApprovals.cancelAgent(agentId); product.cancelAgent(agentId); globalProduct.cancelAgent(agentId); },
+  cancel: agentId => { store.cancelAgent(agentId); inbox.cancelAgent(agentId); eventInbox.clearOnDisable(agentId); void managedEventSources.pauseAgent(agentId).catch(reportError); external.cancelAgent(agentId); workerApprovals.cancelAgent(agentId); product.cancelAgent(agentId); globalProduct.cancelAgent(agentId); },
   resetHeartbeat: agentId => heartbeat.resetAgent(agentId),
   report: async report => { await relay.request('agent.lifecycle.report', {...report}, {priority:'control'}); },
 });
@@ -928,6 +1051,7 @@ const localBridge = new LocalNodeBridge({
 await localBridge.start();
 await updater.start();
 await managed.start();
+await managedEventSources.start();
 workSync.start();
 // Empty nodes have no execution intent to reconcile, but still expose the
 // management host while the center is unreachable.
@@ -953,7 +1077,7 @@ async function stop() {
   };
   for (const close of [
     ()=>logicalClock?.close(), ()=>capabilityRequests.cancelAll(), ()=>deletions.close(), ()=>inspector.close(),
-    ()=>workSync.stop(), ()=>updater.close(), ()=>wechatLogin?.stop(), ()=>modelSetup.stop(), ()=>managed.stop(),
+    ()=>workSync.stop(), ()=>updater.close(), ()=>wechatLogin?.stop(), ()=>modelSetup.stop(), ()=>managed.stop(), ()=>managedEventSources.stop(),
     ()=>proactiveCoordinator.stop(), ()=>heartbeat.stop(), ()=>knowledge.stop(), ()=>workflows.stop(),
     ()=>runtime.shutdown(), ()=>workerApprovals.stop(),
   ]) await finish(close);
@@ -963,7 +1087,7 @@ async function stop() {
   }
   for (const close of [
     ()=>relay.stop(), ()=>product.stop(), ()=>globalProduct.stop(), ()=>Promise.allSettled(readyRecoveryTasks),
-    ()=>operations.close(), ()=>external.stop(), ()=>inbox.close(), ()=>store.close(),
+    ()=>operations.close(), ()=>external.stop(), ()=>inbox.close(), ()=>eventInbox.close(), ()=>store.close(),
   ]) await finish(close);
   // A failed tree termination can leave an execution owner alive. Releasing the
   // foreground lock before its exit would admit another Gateway for this home.

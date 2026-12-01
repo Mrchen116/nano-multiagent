@@ -83,6 +83,17 @@ function purgeCenterExecution(ctx: ImContext, id: string): string[] {
   // Keep the normal removal acknowledgement until a later manifest can cover it.
   db.prepare(`UPDATE agent_channel_removals SET display_config_json='{}',apply_state='applied',apply_error_code=NULL,
     apply_error_message=NULL,applied_at=COALESCE(applied_at,datetime('now')) WHERE agent_id=?`).run(id);
+  db.prepare(`UPDATE event_source_manifest_heads SET manifest_revision=manifest_revision+1
+    WHERE node_id IN (SELECT node_id FROM agent_event_sources WHERE agent_id=?)`).run(id);
+  db.prepare(`DELETE FROM agent_event_source_status WHERE source_id IN (
+    SELECT source_id FROM agent_event_sources WHERE agent_id=? UNION SELECT source_id FROM agent_event_source_removals WHERE agent_id=?)`).run(id,id);
+  db.prepare('DELETE FROM agent_event_deliveries WHERE agent_id=?').run(id);
+  db.prepare('DELETE FROM agent_event_recent WHERE agent_id=?').run(id);
+  db.prepare('DELETE FROM oauth_pending_states WHERE agent_id=?').run(id);
+  db.prepare("UPDATE event_source_proposals SET status='expired',resolved_at=COALESCE(resolved_at,datetime('now')) WHERE agent_id=? AND status='pending'").run(id);
+  db.prepare('DELETE FROM agent_event_sources WHERE agent_id=?').run(id);
+  db.prepare(`UPDATE agent_event_source_removals SET apply_state='applied',apply_error_code=NULL,
+    apply_error_message=NULL,applied_at=COALESCE(applied_at,datetime('now')) WHERE agent_id=?`).run(id);
   db.prepare(`UPDATE agent_profiles SET is_stale=1,staled_at=datetime('now'),description='',workspace_root=NULL,
     workspace_is_default=NULL,default_model=NULL,model_fallbacks_json='[]',reasoning_effort=NULL,approval_mode=NULL,
     features_json='{}',skills_json='[]',skills_selection_mode=NULL,tool_allowlist_json='[]',heartbeat_json=NULL

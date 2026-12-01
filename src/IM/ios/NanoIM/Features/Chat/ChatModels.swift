@@ -168,6 +168,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
         return ChatReply(message_id: id, sender: sender, content: String(content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(180)), attachments: attachments)
     }
     var permission_requests: [ChatPermission]?
+    var event_source_proposals: [ChatEventSourceProposal]?
     var token_usage: JSONValue?
     var elapsed_ms: Double?
     var kernel_message_id: String?
@@ -186,6 +187,21 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     }
 }
 struct ThreadParticipant: Codable, Sendable { var actor: ActorRef?; var id: String; var display_name: String }
+struct ChatEventSourceProposalItem: Codable, Sendable { var label: String; var value: String }
+struct ChatEventSourceProposal: Codable, Sendable, Identifiable {
+    var proposal_id: String
+    var agent_id: String
+    var action: String
+    var target_source_id: String?
+    var source_type: String
+    var display_name: String
+    var summary_items: [ChatEventSourceProposalItem]
+    var status: String
+    var expires_at: String
+    var resolved_at: String?
+    var created_source_id: String?
+    var id: String { proposal_id }
+}
 struct ThreadSummary: Codable, Sendable { var reply_count: Int; var latest_preview: String?; var latest_at: String?; var participants: [ThreadParticipant]? }
 struct TimelineItem: Codable, Sendable, Identifiable {
     var type: String

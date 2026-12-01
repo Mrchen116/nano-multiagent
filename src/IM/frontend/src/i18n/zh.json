@@ -425,6 +425,7 @@
         "overview": "概览",
         "config": "配置",
         "channels": "通道",
+        "events": "事件源",
         "skills": "技能",
         "sessions": "会话",
         "overviewPlaceholder": "本期不设计概览页。保持空态，后续单独设计。",

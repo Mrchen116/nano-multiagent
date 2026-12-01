@@ -411,7 +411,7 @@ struct AgentEditorFields: View {
                 Text(L("新技能默认启用；取消勾选的技能保持禁用。", "New skills are enabled by default; unchecked skills stay disabled.")).font(.caption).foregroundStyle(.secondary)
                 if let capabilities {
                     let availableSkills = capabilities.skills.filter {
-                        $0.name != "skill-creator" && ($0.name != "nano-proactive-care" || personal || draft.work_mode == "global")
+                        $0.name != "skill-creator" && ((($0.name != "nano-proactive-care" && $0.name != "nano-event-source-development") || personal || draft.work_mode == "global"))
                     }
                     let candidateNames = availableSkills.map(\.name)
                     ForEach(["workspace", "global", "compatibility"], id: \.self) { group in
@@ -432,7 +432,7 @@ struct AgentEditorFields: View {
                         }
                     }
                 }
-                ForEach(draft.skills.filter { skill in skill != "skill-creator" && (skill != "nano-proactive-care" || personal || draft.work_mode == "global") && !(capabilities?.skills.contains { $0.name == skill } ?? false) }, id: \.self) { Text($0 + L(" · 已保存，目录未报告", " · Stored; not reported in catalog")) }
+                ForEach(draft.skills.filter { skill in skill != "skill-creator" && ((skill != "nano-proactive-care" && skill != "nano-event-source-development") || personal || draft.work_mode == "global") && !(capabilities?.skills.contains { $0.name == skill } ?? false) }, id: \.self) { Text($0 + L(" · 已保存，目录未报告", " · Stored; not reported in catalog")) }
             }
         }
         Section {

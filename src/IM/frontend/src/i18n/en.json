@@ -425,6 +425,7 @@
         "overview": "Overview",
         "config": "Config",
         "channels": "Channels",
+        "events": "Event sources",
         "skills": "Skills",
         "sessions": "Sessions",
         "overviewPlaceholder": "The overview page is not included in this release. It will be designed separately.",
