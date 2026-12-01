@@ -475,11 +475,11 @@ it("loads a newly available process page, refreshes its tools and restores it af
   expect(await screen.findByText("Later page message")).toBeVisible();
 });
 
-it("lets the online Gateway validate an unresolved permission after IM recovery", async () => {
+it("keeps historical Work permission items read-only even when the node is online", async () => {
   view = {...view,main_execution:"unknown",turns:[{...view.turns[0],status:"unknown",items:[{item_id:"permission:p",seq:1,kind:"permission",payload:{request_id:"p",tool_name:"bash",tool_input:{command:"pwd"},question:"Allow execution?",status:"pending",options:[{id:"allow_once",label:"Allow",description:""}]}}]}]};
   renderWork();
   fireEvent.click(await screen.findByText("Inbox 唤醒"));
-  expect(screen.getByRole("button",{name:"允许"})).toBeEnabled();
+  expect(screen.getByRole("button",{name:"允许"})).toBeDisabled();
 });
 
 it("shows repeated reasoning from one model output once while retaining its body and tool", async () => {

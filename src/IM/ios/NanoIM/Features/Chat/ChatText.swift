@@ -3,7 +3,6 @@ import Foundation
 struct ChatBanner: Identifiable, Equatable {
     enum Destination: Equatable {
         case conversation(id: String, threadRootID: String?)
-        case agentWork(agentID: String, title: String?)
     }
 
     let id = UUID()
@@ -17,30 +16,15 @@ struct ChatBanner: Identifiable, Equatable {
         self.fallbackTitle = fallbackTitle
     }
 
-    init(agentID: String, title: String? = nil, kind: UserNotificationKindContract = .workPermission) {
-        self.destination = .agentWork(agentID: agentID, title: title)
-        self.kind = kind
-        self.fallbackTitle = title
-    }
-
     var conversationID: String? {
         switch destination {
         case .conversation(let id, _): return id
-        case .agentWork: return nil
         }
     }
 
     var threadRootID: String? {
         switch destination {
         case .conversation(_, let root): return root
-        case .agentWork: return nil
-        }
-    }
-
-    var agentID: String? {
-        switch destination {
-        case .conversation: return nil
-        case .agentWork(let id, _): return id
         }
     }
 
@@ -51,7 +35,7 @@ struct ChatBanner: Identifiable, Equatable {
         case .humanMessage: return L("新消息", "New message")
         case .mention: return L("有人提及你", "Mentioned you")
         case .messageCompleted: return L("回复已完成", "Reply ready")
-        case .chatPermission, .workPermission: return L("待确认权限", "Approval needed")
+        case .chatPermission: return L("待确认权限", "Approval needed")
         }
     }
 }

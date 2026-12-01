@@ -725,7 +725,7 @@ function Turn({turn, agentId, online, sessions, expanded, expand, onChild, refre
             </details> : label}
           </li>;
         }
-        if (item.kind === "permission") return <li ref={detailRef} key={item.item_id}>{eventTime}<PermissionCard request={p as unknown as PermissionRequest} endpoint={`${workBase(agentId)}/permissions/${encodeURIComponent(str(p.request_id))}`} disabled={!online} onResolved={refresh} /></li>;
+        if (item.kind === "permission") return <li ref={detailRef} key={item.item_id}>{eventTime}<PermissionCard request={p as unknown as PermissionRequest} endpoint={`${workBase(agentId)}/permissions/${encodeURIComponent(str(p.request_id))}`} disabled onResolved={refresh} /></li>;
         if (["message", "message_delta", "text_delta", "assistant_message"].includes(item.kind)) {
           const originLabel = ["worker-report", "subagent-settled"].includes(str(p.source_kind)) ? "子执行返回"
             : p.source_kind === "agent-message" ? "Agent 消息" : turn.scope === "worker" && p.role === "user" ? "任务输入"
