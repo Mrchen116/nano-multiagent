@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { appRoutes } from "../../../app/router";
 import { renderRouter } from "../../../test/render-router";
+import { settingsNode } from "../../../test/agent-settings-fixtures";
 
 const fetchMock = vi.fn();
 globalThis.fetch = fetchMock as typeof fetch;
@@ -30,32 +31,21 @@ describe("nodes page", () => {
   it("offers creation only on online nodes and saves an alias through the node API", async () => {
     const user = userEvent.setup();
     const nodes: import("../im-settings-api").NodeSettingsProfile[] = [
-      {
+      settingsNode({
         node_id: "node-app-01",
-        owner_id: "owner-1",
         node_name: "node-app-01",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
         agent_count: 4,
         version: "1.8.2",
-        relay_enabled: true,
-        reporting_enabled: true,
-        alias: null,
-        last_error: null
-      },
-      {
+      }),
+      settingsNode({
         node_id: "node-app-02",
-        owner_id: "owner-1",
         node_name: "node-app-02",
         status: "offline",
         last_heartbeat_at: "2026-03-13T09:00:00Z",
         agent_count: 1,
         version: "1.8.2",
-        relay_enabled: true,
-        reporting_enabled: true,
-        alias: null,
-        last_error: "gateway disconnected"
-      }
+        last_error: "gateway disconnected",
+      })
     ];
     const patchedNode = { ...nodes[0], alias: "node-app-01-prod" };
     let patchCall: RequestInit | undefined;

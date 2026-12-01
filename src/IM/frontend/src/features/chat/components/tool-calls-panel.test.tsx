@@ -1,5 +1,6 @@
+import { withQueryClient } from "../../../test/query-providers";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -11,6 +12,22 @@ const SAMPLE: ToolCall[] = [
   { id: "t1", name: "list_files", status: "completed", input: { path: "/" }, output: "ok", duration_ms: 48 },
   { id: "t2", name: "str_replace_edit", status: "running", input: { file: "a" } }
 ];
+
+function renderSingle(call: ToolCall) {
+  return render(<ToolCallsPanel toolCalls={[call]} />);
+}
+
+function renderToolDetail(
+  id: string, name: string, output: string, detail: ToolCall["detail"], status: ToolCall["status"] = "completed"
+) {
+  return renderSingle({ id, name, status, input: {}, output, detail });
+}
+
+async function expandToolRow(panelName = /过程|process/i) {
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: panelName }));
+  await user.click(document.querySelector<HTMLButtonElement>(".chat-tool-call-row")!);
+}
 
 describe("ToolCallsPanel", () => {
   it("shows the running indicator when at least one tool call is in flight", () => {
@@ -35,9 +52,10 @@ describe("ToolCallsPanel", () => {
     const historyDetail = { key: ["history"], load };
     const summary = { tool_count: 0, thinking_count: 1, background_return_count: 0, reply_process_counts: {},
       has_running_tool: false, approval_allow_count: 0, approval_deny_count: 0 };
-    const panel = (summarized: boolean) => <QueryClientProvider client={client}>
-      <ToolCallsPanel toolCalls={[]} thinking={thinking} historyDetail={historyDetail} summary={summarized ? summary : undefined} />
-    </QueryClientProvider>;
+    const panel = (summarized: boolean) => withQueryClient(
+      client,
+      <ToolCallsPanel toolCalls={[]} thinking={thinking} historyDetail={historyDetail} summary={summarized ? summary : undefined} />,
+    );
     const { rerender } = render(panel(false));
     fireEvent.click(screen.getByRole("button", { name: /过程|process/i }));
     fireEvent.click(screen.getByTestId("process-thinking-toggle"));
@@ -396,25 +414,12 @@ describe("ToolCallsPanel · skill_view rows (feat-446-M4 R3)", () => {
 // DIY tools fall back to a generic structured key/value card (NOT raw JSON);
 // rows without detail degrade to the output string.
 describe("ToolCallsPanel · expanded body (R2)", () => {
-  function renderSingle(call: ToolCall) {
-    return render(<ToolCallsPanel toolCalls={[call]} />);
-  }
-  async function open() {
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: /过程|process/i }));
-    await user.click(document.querySelector<HTMLButtonElement>(".chat-tool-call-row")!);
-  }
-
   it("renders bash as a terminal block with command + stdout", async () => {
-    const { container } = renderSingle({
-      id: "b1",
-      name: "bash",
-      status: "completed",
-      input: {},
-      output: "run tests",
-      detail: { command: "pytest -x", exit_code: 0, duration_ms: 120, stdout: "12 passed", stderr: "", truncated: false }
-    });
-    await open();
+    const { container } = renderToolDetail(
+      "b1", "bash", "run tests",
+      { command: "pytest -x", exit_code: 0, duration_ms: 120, stdout: "12 passed", stderr: "", truncated: false }
+    );
+    await expandToolRow();
     expect(container.querySelector(".chat-tool-detail-term")).not.toBeNull();
     expect(screen.getByText("pytest -x")).toBeInTheDocument();
     expect(screen.getByText(/12 passed/)).toBeInTheDocument();
@@ -422,15 +427,11 @@ describe("ToolCallsPanel · expanded body (R2)", () => {
 
   it("renders read success as a term single line with path + line count", async () => {
     // feat-409 protoalign: read 展开态对齐原型 .term 单行 `<path> · N 行`。
-    const { container } = renderSingle({
-      id: "r1",
-      name: "read",
-      status: "completed",
-      input: {},
-      output: "src/app.py · 120 行",
-      detail: { path: "src/app.py", total_lines: 120, offset: 1, limit: null, truncated: false }
-    });
-    await open();
+    const { container } = renderToolDetail(
+      "r1", "read", "src/app.py · 120 行",
+      { path: "src/app.py", total_lines: 120, offset: 1, limit: null, truncated: false }
+    );
+    await expandToolRow();
     const term = container.querySelector(".chat-tool-detail-term .chat-tool-detail-term-out");
     expect(term).not.toBeNull();
     expect(term?.textContent).toContain("src/app.py");
@@ -439,15 +440,11 @@ describe("ToolCallsPanel · expanded body (R2)", () => {
 
   it("renders read failure with path + error in the failed style", async () => {
     // feat-409 readfix: 失败态必须显示读的是哪个文件 + 错误,走失败样式。
-    const { container } = renderSingle({
-      id: "r2",
-      name: "read",
-      status: "failed",
-      input: {},
-      output: "missing.py: file does not exist",
-      detail: { path: "missing.py", error: { message: "file does not exist" } }
-    });
-    await open();
+    const { container } = renderToolDetail(
+      "r2", "read", "missing.py: file does not exist",
+      { path: "missing.py", error: { message: "file does not exist" } }, "failed"
+    );
+    await expandToolRow();
     const card = container.querySelector(".chat-tool-detail-info--failed");
     expect(card).not.toBeNull();
     expect(card?.textContent).toContain("missing.py");
@@ -455,50 +452,38 @@ describe("ToolCallsPanel · expanded body (R2)", () => {
   });
 
   it("renders edit as a colourised diff", async () => {
-    const { container } = renderSingle({
-      id: "e1",
-      name: "edit",
-      status: "completed",
-      input: {},
-      output: "updated (line 14)",
-      detail: {
+    const { container } = renderToolDetail(
+      "e1", "edit", "updated (line 14)",
+      {
         path: "src/state.py",
         diff: "--- src/state.py\n+++ src/state.py\n-old line\n+new line\n",
         firstChangedLine: 14,
         truncated: false
       }
-    });
-    await open();
+    );
+    await expandToolRow();
     expect(container.querySelector(".chat-tool-detail-diff")).not.toBeNull();
     expect(container.querySelector(".chat-tool-detail-diff-add")?.textContent).toContain("new line");
     expect(container.querySelector(".chat-tool-detail-diff-del")?.textContent).toContain("old line");
   });
 
   it("renders write content", async () => {
-    renderSingle({
-      id: "w1",
-      name: "write",
-      status: "completed",
-      input: {},
-      output: "created (28 bytes)",
-      detail: { path: "docs/x.md", content: "# Title\nbody text", bytes: 28, truncated: false }
-    });
-    await open();
+    renderToolDetail(
+      "w1", "write", "created (28 bytes)",
+      { path: "docs/x.md", content: "# Title\nbody text", bytes: 28, truncated: false }
+    );
+    await expandToolRow();
     expect(screen.getByText("docs/x.md")).toBeInTheDocument();
     expect(screen.getByText(/body text/)).toBeInTheDocument();
   });
 
   it("renders web_fetch as a card with url + status + non-empty content", async () => {
     // feat-425 决策 4: 去掉恒空的 title;展开卡显 URL + 状态 + 抓到的正文(非空)。
-    const { container } = renderSingle({
-      id: "wf1",
-      name: "web_fetch",
-      status: "completed",
-      input: {},
-      output: "https://uvicorn.org/lifespan/",
-      detail: { url: "https://uvicorn.org/lifespan/", final_url: "https://uvicorn.org/lifespan/", status: 200, content: "The lifespan protocol …", truncated: false }
-    });
-    await open();
+    const { container } = renderToolDetail(
+      "wf1", "web_fetch", "https://uvicorn.org/lifespan/",
+      { url: "https://uvicorn.org/lifespan/", final_url: "https://uvicorn.org/lifespan/", status: 200, content: "The lifespan protocol …", truncated: false }
+    );
+    await expandToolRow();
     expect(container.querySelector(".chat-tool-detail-web")).not.toBeNull();
     expect(container.querySelector(".chat-tool-detail-web-url")?.textContent).toContain(
       "uvicorn.org/lifespan"
@@ -509,13 +494,9 @@ describe("ToolCallsPanel · expanded body (R2)", () => {
 
   it("renders web_search as a card listing result entries", async () => {
     // feat-425 决策 5: 展开按条目列出标题/网址/摘要,不是一坨原始字符串。
-    const { container } = renderSingle({
-      id: "ws1",
-      name: "web_search",
-      status: "completed",
-      input: {},
-      output: "nano 架构",
-      detail: {
+    const { container } = renderToolDetail(
+      "ws1", "web_search", "nano 架构",
+      {
         query: "nano 架构",
         provider: "duckduckgo",
         count: 2,
@@ -524,8 +505,8 @@ describe("ToolCallsPanel · expanded body (R2)", () => {
           { title: "结果二", url: "https://b.example", snippet: "摘要二" }
         ]
       }
-    });
-    await open();
+    );
+    await expandToolRow();
     expect(container.querySelector(".chat-tool-detail-search")).not.toBeNull();
     expect(screen.getByText("结果一")).toBeInTheDocument();
     expect(screen.getByText("结果二")).toBeInTheDocument();
@@ -534,42 +515,30 @@ describe("ToolCallsPanel · expanded body (R2)", () => {
   });
 
   it("renders web_search empty state when there are no results", async () => {
-    renderSingle({
-      id: "ws2",
-      name: "web_search",
-      status: "completed",
-      input: {},
-      output: "无命中查询",
-      detail: { query: "无命中查询", provider: "searxng", count: 0, results: [] }
-    });
-    await open();
+    renderToolDetail(
+      "ws2", "web_search", "无命中查询",
+      { query: "无命中查询", provider: "searxng", count: 0, results: [] }
+    );
+    await expandToolRow();
     // 明确"无结果"空态文案,而非空白或原始字符串。
     expect(screen.getByText(/无结果|没有结果|no results/i)).toBeInTheDocument();
   });
 
   it("routes a web_search failure to the error card (provider error)", async () => {
     // 失败态:detail 只带 error → 走 ErrorCard(isErrorOnly),展开看到出错原因。
-    const { container } = renderSingle({
-      id: "ws3",
-      name: "web_search",
-      status: "failed",
-      input: {},
-      output: "kw",
-      detail: { error: { message: "Unknown provider: bogus" } }
-    });
-    await open();
+    const { container } = renderToolDetail(
+      "ws3", "web_search", "kw",
+      { error: { message: "Unknown provider: bogus" } }, "failed"
+    );
+    await expandToolRow();
     expect(container.querySelector(".chat-tool-detail-error")).not.toBeNull();
     expect(screen.getByText(/Unknown provider: bogus/)).toBeInTheDocument();
   });
 
   it("renders agent with the full prompt BEFORE the result", async () => {
-    const { container } = renderSingle({
-      id: "a1",
-      name: "agent",
-      status: "completed",
-      input: {},
-      output: "清理 30 天前的日志",
-      detail: {
+    const { container } = renderToolDetail(
+      "a1", "agent", "清理 30 天前的日志",
+      {
         description: "清理 30 天前的日志",
         prompt: "扫描 logs 目录删除超过 30 天的文件",
         subagent_type: "explore",
@@ -579,8 +548,8 @@ describe("ToolCallsPanel · expanded body (R2)", () => {
         output_file: "",
         error: null
       }
-    });
-    await open();
+    );
+    await expandToolRow();
     const promptEl = screen.getByText(/扫描 logs 目录删除超过 30 天的文件/);
     const resultEl = screen.getByText(/删除了 142 个文件释放 380MB/);
     expect(promptEl).toBeInTheDocument();
@@ -592,41 +561,29 @@ describe("ToolCallsPanel · expanded body (R2)", () => {
   });
 
   it("renders memory as a card surfacing target + content", async () => {
-    renderSingle({
-      id: "m1",
-      name: "memory",
-      status: "completed",
-      input: {},
-      output: "saved",
-      detail: { action: "add", target: "project", content: "heartbeat 状态文件迁移到 ~/.nano-assistant/", message: "saved", success: true }
-    });
-    await open();
+    renderToolDetail(
+      "m1", "memory", "saved",
+      { action: "add", target: "project", content: "heartbeat 状态文件迁移到 ~/.nano-assistant/", message: "saved", success: true }
+    );
+    await expandToolRow();
     expect(screen.getByText(/heartbeat 状态文件迁移/)).toBeInTheDocument();
   });
 
   it("renders skill_manage as a card surfacing the message", async () => {
-    renderSingle({
-      id: "s1",
-      name: "skill_manage",
-      status: "completed",
-      input: {},
-      output: "created log-cleanup",
-      detail: { action: "create", name: "log-cleanup", message: "created skills/log-cleanup/SKILL.md", path: "skills/log-cleanup", content: "", success: true }
-    });
-    await open();
+    renderToolDetail(
+      "s1", "skill_manage", "created log-cleanup",
+      { action: "create", name: "log-cleanup", message: "created skills/log-cleanup/SKILL.md", path: "skills/log-cleanup", content: "", success: true }
+    );
+    await expandToolRow();
     expect(screen.getByText(/created skills\/log-cleanup/)).toBeInTheDocument();
   });
 
   it("renders task_stop as a card surfacing status + task_id", async () => {
-    const { container } = renderSingle({
-      id: "ts1",
-      name: "task_stop",
-      status: "completed",
-      input: {},
-      output: "killed bash-21c9",
-      detail: { task_id: "bash-21c9", status: "killed" }
-    });
-    await open();
+    const { container } = renderToolDetail(
+      "ts1", "task_stop", "killed bash-21c9",
+      { task_id: "bash-21c9", status: "killed" }
+    );
+    await expandToolRow();
     // Scope to the body card so the assertion isn't satisfied by the collapsed
     // summary (which mirrors output) — the bespoke card must surface these.
     const card = container.querySelector(".chat-tool-detail-info");
@@ -635,15 +592,11 @@ describe("ToolCallsPanel · expanded body (R2)", () => {
   });
 
   it("renders an unknown / DIY tool as a generic key/value card (not raw JSON)", async () => {
-    const { container } = renderSingle({
-      id: "x1",
-      name: "my_custom_tool",
-      status: "completed",
-      input: {},
-      output: "done",
-      detail: { region: "ap-southeast-1", instances: 3, dry_run: false }
-    });
-    await open();
+    const { container } = renderToolDetail(
+      "x1", "my_custom_tool", "done",
+      { region: "ap-southeast-1", instances: 3, dry_run: false }
+    );
+    await expandToolRow();
     const card = container.querySelector(".chat-tool-detail-generic");
     expect(card).not.toBeNull();
     // Keys rendered as structured rows, not a single JSON blob.
@@ -653,45 +606,33 @@ describe("ToolCallsPanel · expanded body (R2)", () => {
   });
 
   it("running web_search renders the query without the empty-results state", async () => {
-    const { container } = renderSingle({
-      id: "ws-running",
-      name: "web_search",
-      status: "running",
-      input: {},
-      output: "nano 架构",
-      detail: { query: "nano 架构" }
-    });
-    await open();
+    const { container } = renderToolDetail(
+      "ws-running", "web_search", "nano 架构",
+      { query: "nano 架构" }, "running"
+    );
+    await expandToolRow();
     const detail = container.querySelector(".chat-tool-detail-search");
     expect(detail?.textContent).toContain("nano 架构");
     expect(screen.queryByText(/无结果|没有结果|no results/i)).not.toBeInTheDocument();
   });
 
   it("running agent renders the prompt without a completed marker", async () => {
-    const { container } = renderSingle({
-      id: "a-running",
-      name: "agent",
-      status: "running",
-      input: {},
-      output: "派子任务",
-      detail: { description: "派子任务", prompt: "检查工具展示", subagent_type: "explore" }
-    });
-    await open();
+    const { container } = renderToolDetail(
+      "a-running", "agent", "派子任务",
+      { description: "派子任务", prompt: "检查工具展示", subagent_type: "explore" }, "running"
+    );
+    await expandToolRow();
     expect(screen.getByText("检查工具展示")).toBeInTheDocument();
     expect(container.querySelector(".chat-tool-detail-agent-result")).toBeNull();
     expect(container.textContent).not.toMatch(/✓\s*completed/i);
   });
 
   it("renders a failed call's error message in the expanded body", async () => {
-    renderSingle({
-      id: "b1",
-      name: "bash",
-      status: "failed",
-      input: {},
-      output: "failed: boom",
-      detail: { error: { message: "boom: command not found" } }
-    });
-    await open();
+    renderToolDetail(
+      "b1", "bash", "failed: boom",
+      { error: { message: "boom: command not found" } }, "failed"
+    );
+    await expandToolRow();
     expect(screen.getByText(/boom: command not found/)).toBeInTheDocument();
   });
 
@@ -703,7 +644,7 @@ describe("ToolCallsPanel · expanded body (R2)", () => {
       input: { command: "ls" },
       output: "exit=0 elapsed=152ms"
     });
-    await open();
+    await expandToolRow();
     // No bespoke card; the raw output is shown in the body as a fallback.
     expect(container.querySelector(".chat-tool-detail-term")).toBeNull();
     const body = container.querySelector(".chat-tool-call-body-inner");
@@ -717,15 +658,6 @@ describe("ToolCallsPanel · expanded body (R2)", () => {
 // kernel already tail-truncated at the 256KB cap (detail.truncated === true) a
 // "truncated at source" note appears.
 describe("ToolCallsPanel · long output (R3)", () => {
-  function renderSingle(call: ToolCall) {
-    return render(<ToolCallsPanel toolCalls={[call]} />);
-  }
-  async function open() {
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: /过程|process/i }));
-    await user.click(document.querySelector<HTMLButtonElement>(".chat-tool-call-row")!);
-  }
-
   const LONG_STDOUT = Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join("\n");
 
   // The long stdout is a single text node inside a <pre>; assert via textContent
@@ -735,15 +667,11 @@ describe("ToolCallsPanel · long output (R3)", () => {
   }
 
   it("truncates a long bash stdout and offers an expand-all toggle", async () => {
-    const { container } = renderSingle({
-      id: "b1",
-      name: "bash",
-      status: "completed",
-      input: {},
-      output: "run",
-      detail: { command: "seq 200", exit_code: 0, stdout: LONG_STDOUT, stderr: "", truncated: false }
-    });
-    await open();
+    const { container } = renderToolDetail(
+      "b1", "bash", "run",
+      { command: "seq 200", exit_code: 0, stdout: LONG_STDOUT, stderr: "", truncated: false }
+    );
+    await expandToolRow();
     // Far-down line is hidden in the truncated preview until expanded.
     expect(termOut(container)).toContain("line 1");
     expect(termOut(container)).not.toContain("line 200");
@@ -754,15 +682,11 @@ describe("ToolCallsPanel · long output (R3)", () => {
 
   it("reveals the full content and switches to collapse after expanding", async () => {
     const user = userEvent.setup();
-    const { container } = renderSingle({
-      id: "b1",
-      name: "bash",
-      status: "completed",
-      input: {},
-      output: "run",
-      detail: { command: "seq 200", exit_code: 0, stdout: LONG_STDOUT, stderr: "", truncated: false }
-    });
-    await open();
+    const { container } = renderToolDetail(
+      "b1", "bash", "run",
+      { command: "seq 200", exit_code: 0, stdout: LONG_STDOUT, stderr: "", truncated: false }
+    );
+    await expandToolRow();
     await user.click(screen.getByText(/expand all/i));
     expect(termOut(container)).toContain("line 200");
     expect(screen.getByText(/collapse/i)).toBeInTheDocument();
@@ -770,15 +694,11 @@ describe("ToolCallsPanel · long output (R3)", () => {
 
   it("collapses back to the truncated view", async () => {
     const user = userEvent.setup();
-    const { container } = renderSingle({
-      id: "b1",
-      name: "bash",
-      status: "completed",
-      input: {},
-      output: "run",
-      detail: { command: "seq 200", exit_code: 0, stdout: LONG_STDOUT, stderr: "", truncated: false }
-    });
-    await open();
+    const { container } = renderToolDetail(
+      "b1", "bash", "run",
+      { command: "seq 200", exit_code: 0, stdout: LONG_STDOUT, stderr: "", truncated: false }
+    );
+    await expandToolRow();
     await user.click(screen.getByText(/expand all/i));
     await user.click(screen.getByText(/collapse/i));
     expect(termOut(container)).not.toContain("line 200");
@@ -786,29 +706,21 @@ describe("ToolCallsPanel · long output (R3)", () => {
   });
 
   it("does not show an expand toggle for short output", async () => {
-    renderSingle({
-      id: "b1",
-      name: "bash",
-      status: "completed",
-      input: {},
-      output: "run",
-      detail: { command: "echo hi", exit_code: 0, stdout: "hi", stderr: "", truncated: false }
-    });
-    await open();
+    renderToolDetail(
+      "b1", "bash", "run",
+      { command: "echo hi", exit_code: 0, stdout: "hi", stderr: "", truncated: false }
+    );
+    await expandToolRow();
     expect(screen.queryByText(/expand all/i)).not.toBeInTheDocument();
     expect(screen.getByText("hi")).toBeInTheDocument();
   });
 
   it("marks output that was truncated at the kernel source", async () => {
-    renderSingle({
-      id: "b1",
-      name: "bash",
-      status: "completed",
-      input: {},
-      output: "run",
-      detail: { command: "huge", exit_code: 0, stdout: LONG_STDOUT, stderr: "", truncated: true }
-    });
-    await open();
+    renderToolDetail(
+      "b1", "bash", "run",
+      { command: "huge", exit_code: 0, stdout: LONG_STDOUT, stderr: "", truncated: true }
+    );
+    await expandToolRow();
     expect(screen.getByText(/truncated at source|源头截断/i)).toBeInTheDocument();
   });
 });
@@ -820,25 +732,10 @@ describe("ToolCallsPanel · long output (R3)", () => {
 // fallback only for error-only details (bash/edit/web out-of-band failures
 // whose detail is just {error:{message}}).
 describe("ToolCallsPanel · bespoke failure routing (Round-1 fix)", () => {
-  function renderSingle(call: ToolCall) {
-    return render(<ToolCallsPanel toolCalls={[call]} />);
-  }
-  async function open() {
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: /过程|process/i }));
-    await user.click(document.querySelector<HTMLButtonElement>(".chat-tool-call-row")!);
-  }
-
   it("renders an agent in-band failure via AgentCard with prompt + error text (not an empty ErrorCard)", async () => {
-    const { container } = renderSingle({
-      id: "a1",
-      name: "agent",
-      status: "failed",
-      input: {},
-      output: "failed: subagent blew up",
-      // in-band failure: result.error is None, output={status:failed, error:<str>}
-      // → presenter detail carries full prompt + status + plain-string error.
-      detail: {
+    const { container } = renderToolDetail(
+      "a1", "agent", "failed: subagent blew up",
+      {
         description: "清理 30 天前的日志",
         prompt: "扫描 logs 目录删除超过 30 天的文件，统计释放空间。",
         subagent_type: "explore",
@@ -847,9 +744,9 @@ describe("ToolCallsPanel · bespoke failure routing (Round-1 fix)", () => {
         content: "",
         output_file: "",
         error: "FileNotFoundError: logs 目录不存在"
-      }
-    });
-    await open();
+      }, "failed"
+    );
+    await expandToolRow();
     // Routed to AgentCard, not the generic ErrorCard.
     expect(container.querySelector(".chat-tool-detail-agent")).not.toBeNull();
     expect(container.querySelector(".chat-tool-detail-error")).toBeNull();
@@ -862,31 +759,22 @@ describe("ToolCallsPanel · bespoke failure routing (Round-1 fix)", () => {
   });
 
   it("still routes a bash out-of-band failure (error-only detail) to ErrorCard", async () => {
-    const { container } = renderSingle({
-      id: "b1",
-      name: "bash",
-      status: "failed",
-      input: {},
-      output: "failed: boom",
-      detail: { error: { message: "boom: command not found" } }
-    });
-    await open();
+    const { container } = renderToolDetail(
+      "b1", "bash", "failed: boom",
+      { error: { message: "boom: command not found" } }, "failed"
+    );
+    await expandToolRow();
     expect(container.querySelector(".chat-tool-detail-error")).not.toBeNull();
     expect(container.querySelector(".chat-tool-detail-term")).toBeNull();
     expect(screen.getByText(/boom: command not found/)).toBeInTheDocument();
   });
 
   it("ErrorCard tolerates a plain-string error (no .message wrapper)", async () => {
-    const { container } = renderSingle({
-      id: "x1",
-      name: "my_unknown_tool",
-      status: "failed",
-      input: {},
-      output: "failed",
-      // error-only detail but the error is a bare string, not {message}.
-      detail: { error: "raw failure string" }
-    });
-    await open();
+    const { container } = renderToolDetail(
+      "x1", "my_unknown_tool", "failed",
+      { error: "raw failure string" }, "failed"
+    );
+    await expandToolRow();
     expect(container.querySelector(".chat-tool-detail-error")).not.toBeNull();
     expect(screen.getByText(/raw failure string/)).toBeInTheDocument();
   });
@@ -899,15 +787,6 @@ describe("ToolCallsPanel · bespoke failure routing (Round-1 fix)", () => {
 // is completed since kernel reported no result.error). Failure must derive from
 // detail.success===false, not call.status alone.
 describe("ToolCallsPanel · success-false failure (Round-3 fix)", () => {
-  function renderSingle(call: ToolCall) {
-    return render(<ToolCallsPanel toolCalls={[call]} />);
-  }
-  async function open() {
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: /过程|process/i }));
-    await user.click(document.querySelector<HTMLButtonElement>(".chat-tool-call-row")!);
-  }
-
   it("renders a memory success=false detail as a failure (✕ + error text, not ✓)", async () => {
     const { container } = renderSingle({
       id: "m1",
@@ -923,7 +802,7 @@ describe("ToolCallsPanel · success-false failure (Round-3 fix)", () => {
         success: false
       }
     });
-    await open();
+    await expandToolRow();
     const card = container.querySelector(".chat-tool-detail-info");
     expect(card?.textContent).toContain("add action requires content");
     // Must NOT show the success check.
@@ -941,7 +820,7 @@ describe("ToolCallsPanel · success-false failure (Round-3 fix)", () => {
       input: {},
       detail: { action: "edit", name: "log-cleanup", message: "skill not found", path: "", success: false }
     });
-    await open();
+    await expandToolRow();
     const card = container.querySelector(".chat-tool-detail-info");
     expect(card?.textContent).toContain("skill not found");
     expect(card?.textContent).not.toContain("✓");
@@ -957,7 +836,7 @@ describe("ToolCallsPanel · success-false failure (Round-3 fix)", () => {
       input: {},
       detail: { action: "add", target: "project", content: "", message: "add action requires content", success: false }
     });
-    await open();
+    await expandToolRow();
     const row = container.querySelector(".chat-tool-call-row");
     // Failure styling derived from detail.success, not call.status.
     expect(row?.className).toContain("chat-tool-call-row--failed");
@@ -979,7 +858,7 @@ describe("ToolCallsPanel · success-false failure (Round-3 fix)", () => {
         success: true
       }
     });
-    await open();
+    await expandToolRow();
     const card = container.querySelector(".chat-tool-detail-info");
     expect(card?.textContent).toContain("✓");
     // minor: written content is surfaced clearly (target + content).
@@ -997,7 +876,7 @@ describe("ToolCallsPanel · success-false failure (Round-3 fix)", () => {
       input: {},
       detail: { action: "create", name: "log-cleanup", message: "created skills/log-cleanup/SKILL.md", path: "skills/log-cleanup", content: "", success: true }
     });
-    await open();
+    await expandToolRow();
     const card = container.querySelector(".chat-tool-detail-info");
     expect(card?.textContent).toContain("log-cleanup");
     expect(card?.textContent).toContain("create");
@@ -1005,16 +884,6 @@ describe("ToolCallsPanel · success-false failure (Round-3 fix)", () => {
 });
 
 describe("ToolCallsPanel · failed calls with start-side detail", () => {
-  function renderSingle(call: ToolCall) {
-    return render(<ToolCallsPanel toolCalls={[call]} />);
-  }
-
-  async function open() {
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: /过程|process|tool call/i }));
-    await user.click(document.querySelector<HTMLButtonElement>(".chat-tool-call-row")!);
-  }
-
   it("keeps an interrupted agent prompt visible without rendering the completed result body", async () => {
     const { container } = renderSingle({
       id: "a-failed-start-detail",
@@ -1024,7 +893,7 @@ describe("ToolCallsPanel · failed calls with start-side detail", () => {
       input: {},
       detail: { description: "派子任务", prompt: "检查工具展示", subagent_type: "explore" }
     });
-    await open();
+    await expandToolRow(/过程|process|tool call/i);
     expect(screen.getByText("检查工具展示")).toBeInTheDocument();
     expect(container.querySelector(".chat-tool-detail-agent-result")).toBeNull();
     expect(container.textContent).not.toMatch(/✓\s*completed/i);
@@ -1039,7 +908,7 @@ describe("ToolCallsPanel · failed calls with start-side detail", () => {
       input: {},
       detail: { action: "add", target: "project", content: "记住偏好" }
     });
-    await open();
+    await expandToolRow(/过程|process|tool call/i);
     const card = container.querySelector(".chat-tool-detail-info");
     expect(card?.textContent).toContain("add · project");
     expect(card?.textContent).toContain("记住偏好");

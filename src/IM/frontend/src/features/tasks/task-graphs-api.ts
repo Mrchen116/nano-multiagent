@@ -1,24 +1,16 @@
 import { useEffect } from "react";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
+import * as taskContract from "@nano/product-contracts/task-graphs";
+
+import { randomUuid } from "../../random-uuid";
 import { authFetch } from "../auth/auth-fetch";
 import { useAuthStore } from "../auth/auth-store";
 
-export const TASK_MODES = ["none", "dag", "explore"] as const;
-export type TaskMode = (typeof TASK_MODES)[number];
-
-export const TASK_STATUSES = [
-  "proposed",
-  "todo",
-  "doing",
-  "waiting",
-  "in_review",
-  "done",
-  "paused",
-  "backlog",
-  "closed",
-] as const;
-export type TaskStatus = (typeof TASK_STATUSES)[number];
+export const TASK_MODES = [...taskContract.TASK_MODES] as const;
+export const TASK_STATUSES = [...taskContract.TASK_STATUSES] as const;
+export type TaskMode = taskContract.TaskMode;
+export type TaskStatus = taskContract.TaskStatus;
 
 export function isKnownTaskStatus(value: string): value is TaskStatus {
   return (TASK_STATUSES as readonly string[]).includes(value);
@@ -43,14 +35,7 @@ export type TaskConversation = {
   can_write: boolean;
 };
 
-export type TaskWait = {
-  reason: string;
-  schedule_id?: string | null;
-  owner_agent_id?: string | null;
-  session_id?: string | null;
-  next_check_at?: string | null;
-  asked_user_id?: string | null;
-};
+export type TaskWait = Pick<taskContract.TaskWait, keyof taskContract.TaskWait>;
 
 export type TaskWaitHealth = {
   state: "valid" | "invalid" | "unknown";
@@ -58,10 +43,7 @@ export type TaskWaitHealth = {
   reason_code?: string;
 };
 
-export type TaskCardRef = {
-  graph_id: string;
-  node_id: string;
-};
+export type TaskCardRef = Pick<taskContract.TaskCardRef, "graph_id" | "node_id">;
 
 export type TaskNode = {
   proposed_for_user_id?: string | null;
@@ -223,35 +205,6 @@ async function read<T>(path: string, signal?: AbortSignal): Promise<T | null> {
   return response.json() as Promise<T>;
 }
 
-export type TaskListOptions = {
-  query?: string;
-  cursor?: string;
-  limit?: number;
-  assignee_type?: string;
-  assignee_id?: string;
-  statuses?: TaskStatus[];
-  conversation_id?: string;
-};
-
-export async function listTaskGraphs(options: TaskListOptions, signal?: AbortSignal) {
-  const params = new URLSearchParams();
-  if (options.assignee_type && options.assignee_id) {
-    params.set("assignee_type", options.assignee_type);
-    params.set("assignee_id", options.assignee_id);
-  }
-  if (options.statuses?.length) params.set("statuses", options.statuses.join(","));
-  if (options.conversation_id) params.set("conversation_id", options.conversation_id);
-  if (options.query) params.set("query", options.query);
-  if (options.cursor) params.set("cursor", options.cursor);
-  params.set("limit", String(options.limit ?? 20));
-  const data = await read<TaskGraphList>(`/im/v1/task-graphs?${params}`, signal);
-  if (!data) return null;
-  return {
-    ...data,
-    items: (data.items ?? []).map(normalizeCard),
-  };
-}
-
 export type TaskFocusOptions = {
   scope?: TaskFocusScope;
   assignee_type?: string;
@@ -380,41 +333,6 @@ export function useTaskCardNodes(refs: TaskCardRef[] | undefined) {
   });
 }
 
-export function useTaskGraphList(options: { query?: string; cursor?: string; limit?: number; assignee_type?: string; assignee_id?: string }) {
-  const userId = useAuthStore(state => state.user?.id);
-  const client = useQueryClient();
-  useTaskGraphStreamInvalidation();
-  return useQuery({
-    queryKey: ["task-graphs", userId, "list", options],
-    queryFn: async ({ signal }) => {
-      const list = await listTaskGraphs(options, signal);
-      if (list === null) client.setQueriesData({ queryKey: ["task-graphs", userId] }, null);
-      return list;
-    },
-    ...refreshOptions,
-  });
-}
-
-/** Keeps active columns' pages while polling; filters restart after leaving a column. */
-export function useTaskGraphColumn(options: TaskListOptions, enabled = true) {
-  const userId = useAuthStore(state => state.user?.id);
-  const client = useQueryClient();
-  useTaskGraphStreamInvalidation();
-  return useInfiniteQuery({
-    queryKey: ["task-graphs", userId, "column", options],
-    enabled,
-    gcTime: 0,
-    initialPageParam: undefined as string | undefined,
-    queryFn: async ({ signal, pageParam }) => {
-      const list = await listTaskGraphs({ ...options, cursor: pageParam }, signal);
-      if (list === null) client.setQueriesData({ queryKey: ["task-graphs", userId] }, null);
-      return list;
-    },
-    getNextPageParam: page => page?.next_cursor ?? undefined,
-    ...refreshOptions,
-  });
-}
-
 export function useTaskGraph(graphId: string | undefined) {
   const userId = useAuthStore(state => state.user?.id);
   const client = useQueryClient();
@@ -464,6 +382,16 @@ export function useTaskActivity(conversationId: string) {
     queryFn: ({ signal }) =>
       read<{ items: TaskActivity[] }>(`/im/v1/conversations/${encodeURIComponent(conversationId)}/task-activity`, signal),
     ...refreshOptions,
+  });
+}
+
+/** Submit immediate operations against the revision shown by a graph or its summary. */
+export function applyTaskOperations(graph: Pick<TaskGraph, "graph_id" | "revision">, operations: Record<string, unknown>[]) {
+  return writeTaskGraph(`/${encodeURIComponent(graph.graph_id)}/apply`, {
+    base_revision: graph.revision,
+    request_key: randomUuid(),
+    change_note: "",
+    operations,
   });
 }
 

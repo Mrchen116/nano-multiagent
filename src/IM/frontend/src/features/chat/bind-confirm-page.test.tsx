@@ -1,7 +1,6 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 const fetch = vi.hoisted(() => vi.fn());
 vi.mock("../auth/auth-fetch", () => ({ authFetch: fetch }));
@@ -10,7 +9,7 @@ import { bindingTargetKey } from "../onboarding/binding-target";
 import { TEST_AUTH_USER } from "../../test/render-router";
 import { useAuthStore } from "../auth/auth-store";
 function page(url: string) {
-  return render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><MemoryRouter initialEntries={[url]}><BindConfirmPage /></MemoryRouter></QueryClientProvider>);
+  return render(withMemoryRouter(createTestQueryClient(), <BindConfirmPage />, { initialEntries: [url] }));
 }
 describe("local device acceptance", () => {
   it("uses the fragment in POST and waits for terminal confirmation", async () => {

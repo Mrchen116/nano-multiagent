@@ -3,6 +3,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
+import { bindAnchoredPopover } from "./bind-anchored-popover";
 import { useTranslation } from "../../../i18n";
 import type { Contact } from "../contacts-api";
 import { Avatar } from "./avatar";
@@ -21,6 +22,20 @@ export interface PersonPopoverProps {
   onMessage(contact: Contact): Promise<void> | void;
   onMention?(contact: Contact): void;
   onClose(): void;
+}
+
+function swallowBackdropClick(target: EventTarget | null) {
+  // Swallow a backdrop/scrim click that only meant to dismiss this popover
+  // so GroupSettings drawer stays open underneath.
+  if (target instanceof HTMLElement && (target.classList.contains("group-settings-scrim") || target.classList.contains("chat-modal-backdrop"))) {
+    const swallowClick = (clickEvent: MouseEvent) => {
+      clickEvent.stopPropagation();
+      clickEvent.preventDefault();
+      document.removeEventListener("click", swallowClick, true);
+    };
+    document.addEventListener("click", swallowClick, true);
+    window.setTimeout(() => document.removeEventListener("click", swallowClick, true), 250);
+  }
 }
 
 /**
@@ -52,62 +67,15 @@ export function PersonPopover({
     };
   }, [contacts, contact.user_id]);
 
-  useLayoutEffect(() => {
-    const position = () => {
-      if (!anchor.element.isConnected) return;
-      const rect = anchor.element.getBoundingClientRect();
-      const panel = card.current;
-      if (!panel) return;
-      const gap = 8;
-      const rightSide = rect.right + gap + panel.offsetWidth <= window.innerWidth - gap;
-      const leftSide = rect.left - panel.offsetWidth - gap >= gap;
-      const side = rightSide || leftSide;
-      const left = rightSide ? rect.right + gap : leftSide ? rect.left - panel.offsetWidth - gap : rect.left;
-      const top = side ? rect.top : rect.bottom + gap;
-      panel.style.left = `${Math.max(gap, Math.min(left, window.innerWidth - panel.offsetWidth - gap))}px`;
-      panel.style.top = `${Math.max(gap, Math.min(top, window.innerHeight - panel.offsetHeight - gap))}px`;
-    };
-    const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(position) : null;
-    if (card.current && resize) resize.observe(card.current);
-    position();
-    card.current?.focus({ preventScroll: true });
-
-    const dismissOutside = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Node)) return;
-      if (card.current?.contains(target) || anchor.element.contains(target)) return;
-      // Swallow a backdrop/scrim click that only meant to dismiss this popover
-      // so GroupSettings drawer stays open underneath.
-      if (target instanceof HTMLElement && (target.classList.contains("group-settings-scrim") || target.classList.contains("chat-modal-backdrop"))) {
-        const swallowClick = (clickEvent: MouseEvent) => {
-          clickEvent.stopPropagation();
-          clickEvent.preventDefault();
-          document.removeEventListener("click", swallowClick, true);
-        };
-        document.addEventListener("click", swallowClick, true);
-        window.setTimeout(() => document.removeEventListener("click", swallowClick, true), 250);
-      }
+  useLayoutEffect(() => bindAnchoredPopover(
+    card,
+    anchor.element,
+    event => {
+      if (event.type === "pointerdown") swallowBackdropClick(event.target);
       onClose();
-    };
-    const dismissKeyboard = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    document.addEventListener("pointerdown", dismissOutside);
-    document.addEventListener("keydown", dismissKeyboard, true);
-    window.addEventListener("resize", position);
-    window.addEventListener("scroll", position, true);
-    return () => {
-      resize?.disconnect();
-      document.removeEventListener("pointerdown", dismissOutside);
-      document.removeEventListener("keydown", dismissKeyboard, true);
-      window.removeEventListener("resize", position);
-      window.removeEventListener("scroll", position, true);
-    };
-  }, [anchor, onClose]);
+    },
+    () => anchor.element.isConnected ? anchor.element.getBoundingClientRect() : undefined,
+  ), [anchor, onClose]);
 
   async function handleStartChat(target: Contact) {
     if (busyId) return;

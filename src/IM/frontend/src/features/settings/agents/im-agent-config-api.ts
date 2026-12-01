@@ -1,3 +1,4 @@
+import type { AgentProfileSummary } from "@nano/product-contracts";
 import type { CapabilityBlock } from "@nano/product-contracts/capabilities";
 import type {
   AgentWorkerPolicy,
@@ -23,21 +24,17 @@ function normalizeItemsEnvelope<T>(payload: { items: T[] } | T[]): T[] {
   return Array.isArray(payload) ? payload : payload.items;
 }
 
-export interface AgentSummary {
+type ProfileFields = Pick<AgentProfileSummary, "agent_id" | "owner_id" | "display_name" | "description" |
+  "profile_version" | "default_model" | "workspace_root" | "workspace_is_default">;
+interface AgentRow extends ProfileFields {
   avatar_variant?: number;
-  agent_id: string;
-  owner_id: string;
-  display_name: string;
-  description: string;
-  profile_version: number;
-  default_model: string | null;
-  workspace_root: string | null;
-  workspace_is_default: boolean | null;
   node_id?: string | null;
   node_name?: string | null;
   node_status?: string | null;
   updated_at?: string | null;
 }
+
+export interface AgentSummary extends AgentRow {}
 
 // feat-394 M9-E decision 5: heartbeat cadence config — enable lives in features["heartbeat"].
 export interface HeartbeatConfig {
@@ -51,12 +48,7 @@ export interface HeartbeatConfig {
 
 // feat-394 M9-E: CronConfig removed — cron has no per-agent config; enable lives in features["cron_scheduling"].
 
-export interface AgentConfig {
-  avatar_variant?: number;
-  agent_id: string;
-  owner_id: string;
-  display_name: string;
-  description: string;
+export interface AgentConfig extends AgentRow {
   // feat-379-M3: per-agent feature flags (key → bool); absent in old IM responses → treat as {}
   features?: Record<string, boolean>;
   // feat-379-M3: user custom instructions appended as pa.user_custom segment
@@ -67,19 +59,11 @@ export interface AgentConfig {
   skills_selection_mode?: "default_discovery" | "explicit_allowlist" | "explicit_denylist";
   tool_allowlist: string[];
   collaboration_scope: "team" | "project" | "owner_only";
-  default_model: string | null;
   model_fallbacks: string[];
   reasoning_effort: string | null;
   approval_mode?: "cc" | "codex" | null;
   work_mode?: "single_thread" | "global";
   worker_policy?: AgentWorkerPolicy | null;
-  workspace_root: string | null;
-  workspace_is_default: boolean | null;
-  profile_version: number;
-  node_id?: string | null;
-  node_name?: string | null;
-  node_status?: string | null;
-  updated_at?: string | null;
 }
 
 export interface AgentAllowlistOption {
@@ -483,26 +467,6 @@ function toCapabilitySnapshot(
   };
 }
 
-function toAllowlistOptions(values: string[]): AgentAllowlistOption[] {
-  return values.map((name) => ({ name, description: "" }));
-}
-
-function enrichCapabilitySnapshot(
-  raw: { node_id: string; skills: string[]; tools: string[]; models: Array<string | ModelOptionWire> },
-  node: NodeSummary | null
-): CapabilitySnapshot {
-  return {
-    node_id: raw.node_id,
-    node_name: node?.node_name ?? raw.node_id,
-    node_status: node?.status ?? "unknown",
-    capabilities_updated_at: node?.last_heartbeat_at ?? null,
-    skills: toAllowlistOptions(raw.skills ?? []),
-    tools: toAllowlistOptions(raw.tools ?? []),
-    model_options: normalizeModelOptions(raw),
-    platform_default_model: null,
-  };
-}
-
 export interface NodeCreateState {
   capabilities: NodeCapabilities;
 }
@@ -870,61 +834,40 @@ export {
   type WeChatSetupState,
 } from "./wechat-channel-setup-api";
 
-// feat-379-M3: preview assembled system prompt for an agent with given feature flags and custom text.
-// Calls POST /im/v1/agents/{id}/prompt-preview (IM proxies to Gateway → agent core assembler).
-// scenario is fixed to "direct" — group/heartbeat runtime segments are excluded from previews.
-// feat-379-M6 (ISSUE-3): tool_ids must be forwarded so the assembler's has_tool() gate works.
-// Without tool_ids, features like memory_curation that require a tool are never active.
-export async function promptPreview(
-  agentId: string,
-  body: {
-    features: Record<string, boolean>;
-    tool_ids?: string[];
-    work_mode?: "single_thread" | "global";
-    skill_ids?: string[];
-    skills_selection_mode?: "default_discovery" | "explicit_allowlist" | "explicit_denylist";
-  },
-  signal?: AbortSignal,
-): Promise<string> {
+interface PromptPreviewOptions {
+  features: Record<string, boolean>;
+  tool_ids?: string[];
+  work_mode?: "single_thread" | "global";
+  skill_ids?: string[];
+  skills_selection_mode?: AgentConfig["skills_selection_mode"];
+}
+
+function promptPreviewBody(options: PromptPreviewOptions) {
+  return JSON.stringify({
+    ...options,
+    scenario: "direct",
+    tool_ids: options.tool_ids ?? [],
+    skill_ids: options.skill_ids ?? [],
+    skills_selection_mode: options.skills_selection_mode ?? "explicit_allowlist",
+  });
+}
+
+/** Preview the existing Agent's direct-message prompt with its selected capabilities. */
+export async function promptPreview(agentId: string, body: PromptPreviewOptions, signal?: AbortSignal): Promise<string> {
   const result = await requestJson<{ prompt: string }>(`/im/v1/agents/${agentId}/prompt-preview`, {
-    signal,
-    method: "POST",
-    body: JSON.stringify({
-      ...body,
-      scenario: "direct",
-      tool_ids: body.tool_ids ?? [],
-      skill_ids: body.skill_ids ?? [],
-      skills_selection_mode: body.skills_selection_mode ?? "explicit_allowlist",
-    }),
+    signal, method: "POST", body: promptPreviewBody(body),
   });
   return result.prompt;
 }
 
-// feat-379-M9 (決策 11): node-level prompt-preview — used by agent-create page before
-// the agent exists.  No agent_id needed; Gateway uses its default kernel to assemble.
-// feat-383-M1: skill_ids and agent_id_hint added so kernel can resolve real skills and workspace.
-export async function nodePromptPreview(
-  nodeId: string,
-  body: {
-    features: Record<string, boolean>;
-    tool_ids?: string[];
-    work_mode?: "single_thread" | "global";
-    skill_ids?: string[];
-    skills_selection_mode?: "default_discovery" | "explicit_allowlist" | "explicit_denylist";
-    agent_id_hint?: string;
-    workspace_mode?: "default" | "custom";
-    workspace_root?: string | null;
-  }
-): Promise<string> {
+/** Ask the selected node to preview a new Agent with the creation draft's workspace. */
+export async function nodePromptPreview(nodeId: string, body: PromptPreviewOptions & {
+  agent_id_hint?: string;
+  workspace_mode?: "default" | "custom";
+  workspace_root?: string | null;
+}): Promise<string> {
   const result = await requestJson<{ prompt: string }>(`/im/v1/nodes/${nodeId}/prompt-preview`, {
-    method: "POST",
-    body: JSON.stringify({
-      ...body,
-      scenario: "direct",
-      tool_ids: body.tool_ids ?? [],
-      skill_ids: body.skill_ids ?? [],
-      skills_selection_mode: body.skills_selection_mode ?? "explicit_allowlist",
-    }),
+    method: "POST", body: promptPreviewBody(body),
   });
   return result.prompt;
 }

@@ -52,6 +52,20 @@ struct ChatStorageLocation: Sendable {
 
     var directoryURL: URL { databaseURL.deletingLastPathComponent() }
 
+    static func isMissing(_ error: Error) -> Bool {
+        let error = error as NSError
+        if error.domain == NSPOSIXErrorDomain {
+            return error.code == Int(POSIXErrorCode.ENOENT.rawValue)
+        }
+        // Cocoa can map ENOTDIR to the same high-level code as ENOENT. A file blocking
+        // an ancestor is an IO failure, not permission to treat policy as absent.
+        if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError {
+            return isMissing(underlying)
+        }
+        return error.domain == NSCocoaErrorDomain
+            && (error.code == NSFileReadNoSuchFileError || error.code == NSFileNoSuchFileError)
+    }
+
     /// Create the directory and apply the protection/backup attributes that must hold for
     /// every file inside it. Failures are reported, not swallowed: a caller that cannot
     /// protect the directory must decide whether to degrade.

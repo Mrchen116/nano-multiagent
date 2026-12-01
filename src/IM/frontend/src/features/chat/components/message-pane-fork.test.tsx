@@ -1,3 +1,4 @@
+import { testConversation } from "../../../test/chat-records";
 /**
  * feat-445-M1 R5 + feat-484-M1: Branch (fork) button visibility gates on the canonical MessageBubble.
  *
@@ -11,28 +12,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import "../../../i18n";
 import type { Conversation, Message } from "../chat-types";
-import { MessagePane } from "./message-pane";
+import { pane } from "./message-pane-test-fixture";
 
 function conv(): Conversation {
-  return {
-    id: "c1",
-    title: "Assistant",
+  return testConversation("c1", "Assistant", "user-1", {
     participants: [
       { type: "user", id: "user-1" },
       { type: "agent", id: "agent-a", display_name: "Assistant", user_id: "agent-uid" },
     ],
     participant_ids: ["user-1", "agent-uid"],
-    type: "direct",
     direct_kind: "user-agent",
-    owner_id: "user-1",
-    creator_id: "user-1",
-    is_pinned: false,
-    is_muted: false,
-    unread_count: 0,
-    last_message_preview: null,
-    last_message_at: null,
-    created_at: "2026-01-01T00:00:00Z",
-  };
+  });
 }
 
 function msg(over: Partial<Message>): Message {
@@ -52,18 +42,13 @@ function msg(over: Partial<Message>): Message {
 }
 
 function renderPane(messages: Message[], opts: { isDirectChat?: boolean; agentOnline?: boolean; onFork?: (id: string) => void; forkPending?: boolean } = {}) {
-  return render(
-    <MessagePane
-      conversation={conv()}
-      messages={messages}
-      mentionCandidates={[]}
-      onSend={() => {}}
-      isDirectChat={opts.isDirectChat ?? true}
-      agentOnline={opts.agentOnline ?? true}
-      onFork={opts.onFork}
-      forkPending={opts.forkPending ?? false}
-    />
-  );
+  return render(pane(conv(), {
+    messages,
+    isDirectChat: opts.isDirectChat ?? true,
+    agentOnline: opts.agentOnline ?? true,
+    onFork: opts.onFork,
+    forkPending: opts.forkPending ?? false,
+  }));
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -131,18 +116,13 @@ describe("MessageBubble fork button gating", () => {
 
   it("shows private-assistant read-only banner, hides Branch and composer, and keeps pin/mute menu on agent_private chats", () => {
     const onPref = vi.fn().mockResolvedValue(undefined);
-    render(
-      <MessagePane
-        conversation={{ ...conv(), can_write: false, write_blocked_reason: "agent_private", is_member: true }}
-        messages={[msg({ id: "ro1", kernel_message_id: "kmsg-ro1" })]}
-        mentionCandidates={[]}
-        onSend={() => {}}
-        isDirectChat
-        agentOnline
-        onFork={vi.fn()}
-        onPreferenceChange={onPref}
-      />,
-    );
+    render(pane({ ...conv(), can_write: false, write_blocked_reason: "agent_private", is_member: true }, {
+      messages: [msg({ id: "ro1", kernel_message_id: "kmsg-ro1" })],
+      isDirectChat: true,
+      agentOnline: true,
+      onFork: vi.fn(),
+      onPreferenceChange: onPref,
+    }));
     expect(screen.getByText("This assistant is currently private and unavailable for external messages.")).toBeTruthy();
     expect(screen.queryByTestId("message-branch-ro1")).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
@@ -151,18 +131,13 @@ describe("MessageBubble fork button gating", () => {
 
   it("shows project-restricted read-only banner, hides Branch and composer, and keeps pin/mute menu on agent_project_restricted chats", () => {
     const onPref = vi.fn().mockResolvedValue(undefined);
-    render(
-      <MessagePane
-        conversation={{ ...conv(), can_write: false, write_blocked_reason: "agent_project_restricted", is_member: true }}
-        messages={[msg({ id: "ro-proj", kernel_message_id: "kmsg-ro-proj" })]}
-        mentionCandidates={[]}
-        onSend={() => {}}
-        isDirectChat
-        agentOnline
-        onFork={vi.fn()}
-        onPreferenceChange={onPref}
-      />,
-    );
+    render(pane({ ...conv(), can_write: false, write_blocked_reason: "agent_project_restricted", is_member: true }, {
+      messages: [msg({ id: "ro-proj", kernel_message_id: "kmsg-ro-proj" })],
+      isDirectChat: true,
+      agentOnline: true,
+      onFork: vi.fn(),
+      onPreferenceChange: onPref,
+    }));
     expect(
       screen.getByText("This assistant is open only to members sharing an active private project group and is currently read-only."),
     ).toBeTruthy();

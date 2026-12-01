@@ -5,7 +5,22 @@ import { defineConfig } from "vite";
 const IM_PROXY_TARGET = process.env.VITE_IM_PROXY_TARGET ?? "http://127.0.0.1:8021";
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), {
+    name: "keep-card-icons-eager",
+    apply: "build",
+    async moduleParsed(card) {
+      if (!card.id.endsWith("/chat/interactive/interactive-card.tsx")) return;
+      // Lucide marks its modules side-effect-free. Keep only the card's explicit eager imports.
+      for (const id of card.importedIds) {
+        if (id.includes("/lucide-react/dist/esm/icons/")) {
+          const icon = await this.load({ id });
+          icon.moduleSideEffects = true;
+        }
+      }
+    },
+  }],
+  // The published ThemeProvider entry uses extensionless relative imports that Vite resolves for SSR.
+  ssr: { noExternal: [/^@openuidev\/react-ui\/ThemeProvider$/, /\/@openuidev\/react-ui\/dist\/components\/ThemeProvider\//] },
   server: {
     proxy: {
       "/im": {

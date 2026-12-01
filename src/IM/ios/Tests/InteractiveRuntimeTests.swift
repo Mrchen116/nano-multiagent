@@ -545,7 +545,7 @@ final class InteractiveRuntimeTests: XCTestCase {
         let transport = InteractiveTestTransport(pair: try JSONEncoder().encode(pair))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
-        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: InteractiveTestCredentials(), sendAttempts: SendAttemptStore(directory: directory))
+        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: LocalMemoryCredentials(), sendAttempts: SendAttemptStore(directory: directory))
         _ = try await session.login(username: "viewer", password: "test")
         let client = IMClient(baseURL: session.baseURL, session: session)
         let chat = ChatStore(client: client, user: user)
@@ -554,13 +554,6 @@ final class InteractiveRuntimeTests: XCTestCase {
         message.interactive = MessageInteractive(format: "openui", catalog_version: catalog, source: override ?? source)
         return (InteractiveRuntime(client: client, message: message, chat: chat, readOnly: readOnly), transport)
     }
-}
-
-private final class InteractiveTestCredentials: CredentialStore, @unchecked Sendable {
-    private var value: StoredSession?
-    func load() throws -> StoredSession? { value }
-    func save(_ value: StoredSession) throws { self.value = value }
-    func remove() throws { value = nil }
 }
 
 private actor InteractiveTestTransport: HTTPTransport {

@@ -1,7 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
+import { testAuthUser } from "../../test/auth-user";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguage } from "../../i18n";
@@ -13,19 +14,19 @@ function jsonResponse(data: unknown, status = 200) {
 }
 
 function renderPeoplePage() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = createTestQueryClient();
   return render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={["/people"]}>
-        <Routes>
-          <Route path="/people" element={<PeopleDirectoryPage />} />
-          <Route path="/chat/:conversationId" element={<div>Opened DM</div>} />
-          <Route path="/settings/agents/:agentId" element={<div>Opened Agent Profile</div>} />
-          <Route path="/settings/company" element={<div>Company Admin</div>} />
-          <Route path="/settings/account" element={<div>Account Settings</div>} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>
+    withMemoryRouter(
+      client,
+      <Routes>
+        <Route path="/people" element={<PeopleDirectoryPage />} />
+        <Route path="/chat/:conversationId" element={<div>Opened DM</div>} />
+        <Route path="/settings/agents/:agentId" element={<div>Opened Agent Profile</div>} />
+        <Route path="/settings/company" element={<div>Company Admin</div>} />
+        <Route path="/settings/account" element={<div>Account Settings</div>} />
+      </Routes>,
+      { initialEntries: ["/people"] },
+    )
   );
 }
 
@@ -34,18 +35,7 @@ describe("PeopleDirectoryPage", () => {
     await act(async () => setLanguage("en"));
     useAuthStore.getState().setSession({
       access_token: "token",
-      user: {
-        id: "u-self",
-        username: "alex",
-        display_name: "Alex Chen",
-        owner_id: "o-self",
-        locale: "en",
-        default_entry_node_id: null,
-        membership_status: "active",
-        is_company_admin: true,
-        owned_node_ids: [],
-        created_at: ""
-      }
+      user: testAuthUser("u-self", "alex", "Alex Chen", { owner_id: "o-self" })
     });
   });
 
@@ -150,18 +140,11 @@ describe("PeopleDirectoryPage", () => {
   it("shows calm team-membership guidance when the account is in personal space only", async () => {
     useAuthStore.getState().setSession({
       access_token: "token",
-      user: {
-        id: "u-solo",
-        username: "solo",
-        display_name: "Solo User",
+      user: testAuthUser("u-solo", "solo", "Solo User", {
         owner_id: "o-solo",
-        locale: "en",
-        default_entry_node_id: null,
         membership_status: "none",
         is_company_admin: false,
-        owned_node_ids: [],
-        created_at: ""
-      }
+      })
     });
     vi.stubGlobal(
       "fetch",

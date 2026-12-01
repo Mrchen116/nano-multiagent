@@ -1,3 +1,4 @@
+import { testConversation } from "../../../test/chat-records";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -5,11 +6,9 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { i18n } from "../../../i18n";
 import type { Conversation, Message } from "../chat-types";
-import { MessagePane } from "./message-pane";
+import { pane } from "./message-pane-test-fixture";
 
-const conversation: Conversation = {
-  id: "group-1",
-  title: "SpecLab",
+const conversation: Conversation = testConversation("group-1", "SpecLab", "user-1", {
   participants: [
     { type: "user", id: "user-1" },
     { type: "agent", id: "product", display_name: "Renamed Product" },
@@ -17,15 +16,7 @@ const conversation: Conversation = {
   participant_ids: ["user-1", "product"],
   type: "group",
   direct_kind: null,
-  owner_id: "user-1",
-  creator_id: "user-1",
-  is_pinned: false,
-  is_muted: false,
-  unread_count: 0,
-  last_message_preview: null,
-  last_message_at: null,
-  created_at: "2026-01-01T00:00:00Z",
-};
+});
 
 function notice(overrides: Partial<Message> = {}): Message {
   return {
@@ -52,14 +43,7 @@ function notice(overrides: Partial<Message> = {}): Message {
 function renderNotice(message: Message, isDirectChat = false) {
   return render(
     <MemoryRouter>
-      <MessagePane
-        conversation={conversation}
-        messages={[message]}
-        mentionCandidates={[]}
-        onSend={() => {}}
-        isDirectChat={isDirectChat}
-        selfUserId="user-1"
-      />
+      {pane(conversation, { messages: [message], isDirectChat, selfUserId: "user-1" })}
     </MemoryRouter>,
   );
 }
@@ -172,9 +156,8 @@ describe("structured system notice", () => {
     };
     const view = render(
       <MemoryRouter>
-        <MessagePane
-          conversation={richConversation}
-          messages={[
+        {pane(richConversation, {
+          messages: [
             notice({
               id: "task-notice-1",
               content:
@@ -187,11 +170,9 @@ describe("structured system notice", () => {
                 scope_id: "n1",
               },
             }),
-          ]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-          selfUserId="u_5mguhd"
-        />
+          ],
+          selfUserId: "u_5mguhd",
+        })}
       </MemoryRouter>,
     );
 

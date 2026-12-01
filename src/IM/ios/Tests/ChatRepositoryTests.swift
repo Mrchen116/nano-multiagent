@@ -124,9 +124,7 @@ final class ChatRepositoryTests: XCTestCase {
     }
 
     func testOrdinaryPartialFirstPageRetainsHistoryBoundaryAcrossReopen() async throws {
-        let repo = try open()
-        let context = try await repo.writeContext()
-        _ = try await repo.applyConversation(conversation("a"), members: [], write: context)
+        let (repo, context) = try await openConversation("a")
         let newest = try (61...120).map { item(try message($0)) }
         _ = try await repo.applyPage("a", items: newest, hasEarlierMessages: true, write: context)
         // A sparse send/delivery correction is not authority for history completeness.
@@ -281,9 +279,7 @@ final class ChatRepositoryTests: XCTestCase {
     }
 
     func testDiscardDeletesMessageAndBoundaryAndBlocksOlderPageAfterReopen() async throws {
-        let repo = try open()
-        let context = try await repo.writeContext()
-        _ = try await repo.applyConversation(conversation("a"), members: [], write: context)
+        let (repo, context) = try await openConversation("a")
         let boundary = TimelineItem(type: "boundary", boundaryID: "b2", conversation_id: "a",
                                     agent_id: "agent", before_message_id: "m2", applied_at: "now")
         let page = [item(try message(1)), item(try message(2)), boundary]
@@ -335,9 +331,7 @@ final class ChatRepositoryTests: XCTestCase {
     // MARK: - Timeline
 
     func testTrimKeepsWindowAndDropsAnchoredBoundary() async throws {
-        let repo = try open()
-        let context = try await repo.writeContext()
-        _ = try await repo.applyConversation(conversation("a"), members: [], write: context)
+        let (repo, context) = try await openConversation("a")
         let first = try (1...300).map { item(try message($0)) }
         let boundary = TimelineItem(type: "boundary", boundaryID: "b-old", conversation_id: "a",
                                     agent_id: "agent", before_message_id: "m10", applied_at: "2026-11-01T00:00:00Z")
@@ -356,9 +350,7 @@ final class ChatRepositoryTests: XCTestCase {
     }
 
     func testTimelineOrderingMatchesTimelineMerge() async throws {
-        let repo = try open()
-        let context = try await repo.writeContext()
-        _ = try await repo.applyConversation(conversation("a"), members: [], write: context)
+        let (repo, context) = try await openConversation("a")
         let sameSecond = "2026-11-01T00:00:00Z"
         let items = [item(try message(2, createdAt: sameSecond)), item(try message(1, createdAt: sameSecond)),
                      item(try message(3, createdAt: "2026-11-01T00:00:01Z"))]
@@ -393,9 +385,7 @@ final class ChatRepositoryTests: XCTestCase {
     }
 
     func testDraftFlushKeepsLatestSnapshot() async throws {
-        let repo = try open()
-        let context = try await repo.writeContext()
-        _ = try await repo.applyConversation(conversation("a"), members: [], write: context)
+        let (repo, _) = try await openConversation("a")
         try await repo.setDraft("a", body: "first")
         try await repo.setDraft("a", body: "second")
         let actual = try await repo.draft("a")
@@ -406,9 +396,7 @@ final class ChatRepositoryTests: XCTestCase {
     }
 
     func testPendingTransactionOnlyConsumesItsMatchingOrdinaryComposerDraft() async throws {
-        let repo = try open()
-        let context = try await repo.writeContext()
-        _ = try await repo.applyConversation(conversation("a"), members: [], write: context)
+        let (repo, context) = try await openConversation("a")
         let ordinary = SendAttempt(conversationID: "a", sourceMessageID: nil,
                                    draft: PendingSend(key: "frozen", content: "sent text", attachments: [], requestBody: Data("{}".utf8)))
         try await repo.setDraft("a", body: "later edit")
@@ -458,9 +446,7 @@ final class ChatRepositoryTests: XCTestCase {
     }
 
     func testPolicyCommittedBeforeSQLRollbackIsAppliedBeforeTheNextRead() async throws {
-        let repo = try open()
-        let context = try await repo.writeContext()
-        _ = try await repo.applyConversation(conversation("a"), members: [], write: context)
+        let (repo, context) = try await openConversation("a")
         let fixture = try DatabaseQueue(path: repo.location.databaseURL.path)
         try await fixture.write { db in
             try db.execute(sql: "CREATE TRIGGER fail_cleanup BEFORE DELETE ON conversations BEGIN SELECT RAISE(ABORT, 'isolated cleanup failure'); END")
@@ -613,9 +599,7 @@ final class ChatRepositoryTests: XCTestCase {
     func testCommittedDiscardIntentBeforeDBCleanupPreservesReadableHistoryAndDraft() async throws {
         let legacy = SendAttemptStore(directory: legacyRoot)
         try legacy.save(attempt("a", "legacy"), origin: origin, userID: partition.userID)
-        let repo = try open()
-        let context = try await repo.writeContext()
-        _ = try await repo.applyConversation(conversation("a"), members: [], write: context)
+        let (repo, context) = try await openConversation("a")
         _ = try await repo.applyPage("a", items: [item(try message(1))], write: context)
         try await repo.setDraft("a", body: "still editable local text")
         try await repo.close()
@@ -636,9 +620,7 @@ final class ChatRepositoryTests: XCTestCase {
     }
 
     func testCommittedAccessRevocationBeforeDBCleanupRemovesAllReadableContent() async throws {
-        let repo = try open()
-        let context = try await repo.writeContext()
-        _ = try await repo.applyConversation(conversation("a"), members: [], write: context)
+        let (repo, context) = try await openConversation("a")
         _ = try await repo.applyPage("a", items: [item(try message(1))], write: context)
         try await repo.setDraft("a", body: "private")
         try await repo.upsertPending(attempt("a", "pending"), write: context)
@@ -749,6 +731,13 @@ final class ChatRepositoryTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    func openConversation(_ id: String) async throws -> (ChatRepository, ChatWriteContext) {
+        let repository = try open()
+        let context = try await repository.writeContext()
+        _ = try await repository.applyConversation(conversation(id), members: [], write: context)
+        return (repository, context)
+    }
 
     func open(_ location: ChatStorageLocation? = nil) throws -> ChatRepository {
         try ChatRepository.open(partition, location: location ?? ChatStorageLocation.directory(root.appendingPathComponent("db", isDirectory: true)),

@@ -300,7 +300,7 @@ final class InteractionDraftLifecycleTests: XCTestCase {
         let transport = DraftLifecycleTransport(pair: try JSONEncoder().encode(TokenPair(access_token: "t", refresh_token: "r", user: user)))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
-        let session = Session(baseURL: URL(string: "https://draft.example.test")!, transport: wrap?(transport) ?? transport, credentials: DraftLifecycleCredentials(), sendAttempts: SendAttemptStore(directory: directory))
+        let session = Session(baseURL: URL(string: "https://draft.example.test")!, transport: wrap?(transport) ?? transport, credentials: LocalMemoryCredentials(), sendAttempts: SendAttemptStore(directory: directory))
         _ = try await session.login(username: "viewer", password: "test")
         let client = IMClient(baseURL: session.baseURL, session: session), chat = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
         await chat.loadConversations(); chat.selectedID = "chat"
@@ -311,13 +311,6 @@ final class InteractionDraftLifecycleTests: XCTestCase {
         await runtime.load()
         return (runtime, transport)
     }
-}
-
-private final class DraftLifecycleCredentials: CredentialStore, @unchecked Sendable {
-    private var stored: StoredSession?
-    func load() throws -> StoredSession? { stored }
-    func save(_ value: StoredSession) throws { stored = value }
-    func remove() throws { stored = nil }
 }
 
 actor DraftLifecycleTransport: HTTPTransport {

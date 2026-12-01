@@ -1,3 +1,5 @@
+import { createTestQueryClient } from "../../test/query-providers";
+import { testAuthUser } from "../../test/auth-user";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentCompletionCandidate } from "./agent-completion-accumulator";
@@ -14,7 +16,7 @@ const completedAgent: AgentCompletionCandidate = {
 // ── Integration: coordinator candidate + real preference + fake Notification ──
 import { render, act } from "@testing-library/react";
 import { MemoryRouter, Routes, Route, useLocation } from "react-router-dom";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import { setNotificationPreference, NOTIFICATION_PREFERENCE_STORAGE_KEY } from "./notification-preference";
@@ -53,7 +55,7 @@ function LocationCapture({ onChange }: { onChange: (path: string) => void }) {
 }
 
 function renderHarness() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = createTestQueryClient();
   client.setQueryData(["chat", "conversations"], [
     {
       id: "conv-1",
@@ -95,10 +97,7 @@ beforeEach(() => {
   sessionStorage.clear();
   useAuthStore.getState().setSession({
     access_token: "token-a",
-    user: {
-      id: "user-a", username: "alice", display_name: "Alice", owner_id: "user-a", locale: "en",
-      default_entry_node_id: null, membership_status: "active" as const, is_company_admin: true, owned_node_ids: [], created_at: ""
-    }
+    user: testAuthUser("user-a", "alice", "Alice")
   });
 });
 

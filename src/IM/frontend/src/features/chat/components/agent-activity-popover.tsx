@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
+import { bindAnchoredPopover } from "./bind-anchored-popover";
 import { useTranslation } from "../../../i18n";
 import { subscribeUserStream } from "../../../realtime/user-stream";
 import { hasSessionRecords, workerRuntimeNames, refreshReadyWork, workBase, workRequest, type WorkActivity } from "../../settings/agents/agent-work-api";
@@ -70,46 +71,9 @@ export function AgentActivityPopover({anchor, nodeName, canConfigure, fallbackRu
       unsubscribe();
     };
   }, [anchor.agentId, client, refresh]);
-  useLayoutEffect(() => {
-    const position = () => {
-      const rect = anchor.element.getBoundingClientRect();
-      const panel = card.current;
-      if (!panel) return;
-      const gap = 8;
-      const rightSide = rect.right + gap + panel.offsetWidth <= window.innerWidth - gap;
-      const leftSide = rect.left - panel.offsetWidth - gap >= gap;
-      const side = rightSide || leftSide;
-      const left = rightSide ? rect.right + gap : leftSide ? rect.left - panel.offsetWidth - gap : rect.left;
-      const top = side ? rect.top : rect.bottom + gap;
-      panel.style.left = `${Math.max(gap, Math.min(left, window.innerWidth - panel.offsetWidth - gap))}px`;
-      panel.style.top = `${Math.max(gap, Math.min(top, window.innerHeight - panel.offsetHeight - gap))}px`;
-    };
-    const resize = new ResizeObserver(position);
-    if (card.current) resize.observe(card.current);
-    position();
-    card.current?.focus({preventScroll: true});
-    const dismissOutside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !card.current?.contains(event.target) && !anchor.element.contains(event.target)) onClose();
-    };
-    const dismissKeyboard = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    document.addEventListener("pointerdown", dismissOutside);
-    document.addEventListener("keydown", dismissKeyboard, true);
-    window.addEventListener("resize", position);
-    window.addEventListener("scroll", position, true);
-    return () => {
-      resize.disconnect();
-      document.removeEventListener("pointerdown", dismissOutside);
-      document.removeEventListener("keydown", dismissKeyboard, true);
-      window.removeEventListener("resize", position);
-      window.removeEventListener("scroll", position, true);
-    };
-  }, [anchor, onClose]);
+  useLayoutEffect(() => bindAnchoredPopover(
+    card, anchor.element, () => onClose(), undefined, reposition => new ResizeObserver(reposition),
+  ), [anchor, onClose]);
 
   const data = activity.data;
   const online = data?.node_connection_state === "online";

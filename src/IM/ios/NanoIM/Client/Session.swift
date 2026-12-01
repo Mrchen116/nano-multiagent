@@ -101,12 +101,8 @@ actor Session {
                     policy.conversationCleanups[$0.conversationID] == nil
                 }
             }
-            let existing = Set(attempts.map { ChatRepository.itemKey(conversationID: $0.conversationID,
-                                                                     sourceMessageID: $0.sourceMessageID, attemptKey: $0.draft.key) })
-            attempts += try persistence.loadHandoffs().map(\.attempt).filter {
-                !existing.contains(ChatRepository.itemKey(conversationID: $0.conversationID,
-                                                          sourceMessageID: $0.sourceMessageID, attemptKey: $0.draft.key))
-            }
+            let existing = Set(attempts.map(\.storageKey))
+            attempts += try persistence.loadHandoffs().map(\.attempt).filter { !existing.contains($0.storageKey) }
             return attempts
         }
     }

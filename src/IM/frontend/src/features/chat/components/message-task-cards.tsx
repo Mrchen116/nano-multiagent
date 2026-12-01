@@ -1,4 +1,3 @@
-import { randomUuid } from "../../../random-uuid";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -8,11 +7,12 @@ import {
   isTaskPrereqBlocked,
   taskGraphUrl,
   useTaskCardNodes,
-  writeTaskGraph,
+  applyTaskOperations,
   type TaskCardRef,
   type TaskGraphSummary,
 } from "../../tasks/task-graphs-api";
 import { plainTaskSnippet } from "../../tasks/task-progress";
+import { TaskProposalActions } from "../../tasks/task-proposal-actions";
 import { TaskStatusBadge } from "../../tasks/task-status-badge";
 import "../../tasks/task-graphs.css";
 
@@ -46,12 +46,7 @@ export function MessageTaskCards({
     setPendingKey(key);
     setErrorMessage(null);
     try {
-      await writeTaskGraph(`/${encodeURIComponent(card.graph_id)}/apply`, {
-        base_revision: card.revision,
-        request_key: randomUuid(),
-        change_note: "",
-        operations: [operation],
-      });
+      await applyTaskOperations(card, [operation]);
       await queryClient.invalidateQueries({ queryKey: ["task-graphs"] });
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : t("tasks.writeFailed"));
@@ -161,47 +156,17 @@ export function MessageTaskCards({
             <div className="chat-embed-task-actions">
               {card.status === "proposed" && editable ? (
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  <button
-                    type="button"
-                    className="tasks-pill-btn tasks-pill-btn--primary tasks-pill-btn--sm"
+                  <TaskProposalActions
+                    nodeId={nodeId}
                     disabled={pendingKey !== null}
-                    onClick={event => {
+                    prereqBlocked={prereqBlocked}
+                    t={t}
+                    appearance="chat"
+                    onAction={(operation, action, event) => {
                       event.stopPropagation();
-                      void applyCardOperation(card, { op: "approve_task", node_id: nodeId }, `${refKey}:approve`);
+                      void applyCardOperation(card, operation, `${refKey}:${action}`);
                     }}
-                  >
-                    {prereqBlocked ? t("tasks.focus.approveQueue") : t("tasks.focus.approveStart")}
-                  </button>
-                  <button
-                    type="button"
-                    className="tasks-pill-btn tasks-pill-btn--sm"
-                    disabled={pendingKey !== null}
-                    onClick={event => {
-                      event.stopPropagation();
-                      void applyCardOperation(
-                        card,
-                        { op: "update_task", node_id: nodeId, patch: { status: "backlog" } },
-                        `${refKey}:stash`,
-                      );
-                    }}
-                  >
-                    {t("tasks.focus.stashAction")}
-                  </button>
-                  <button
-                    type="button"
-                    className="tasks-pill-btn tasks-pill-btn--ghost tasks-pill-btn--sm"
-                    disabled={pendingKey !== null}
-                    onClick={event => {
-                      event.stopPropagation();
-                      void applyCardOperation(
-                        card,
-                        { op: "update_task", node_id: nodeId, patch: { status: "closed" } },
-                        `${refKey}:close`,
-                      );
-                    }}
-                  >
-                    {t("tasks.focus.closeAction")}
-                  </button>
+                  />
                 </div>
               ) : (
                 <span style={{ fontSize: 11.5, color: "var(--im-text-muted)" }}>{statusNote}</span>

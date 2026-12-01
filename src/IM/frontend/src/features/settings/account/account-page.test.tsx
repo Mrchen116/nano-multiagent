@@ -1,9 +1,5 @@
-import { MemoryRouter } from "react-router-dom";
-import {
-  QueryClient,
-  QueryClientProvider,
-  focusManager,
-} from "@tanstack/react-query";
+import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
+import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +9,7 @@ import { appRoutes } from "../../../app/router";
 import { setLanguage } from "../../../i18n";
 import { renderRouter } from "../../../test/render-router";
 import { useAuthStore } from "../../auth/auth-store";
+import { settingsNode } from "../../../test/agent-settings-fixtures";
 
 const fetchMock = vi.fn();
 globalThis.fetch = fetchMock as typeof fetch;
@@ -50,32 +47,16 @@ function meBody(
 
 function nodesBody() {
   return [
-    {
-      node_id: "node-app-01",
-      owner_id: "user-1",
-      node_name: "MacBook",
-      status: "online",
-      last_heartbeat_at: "2026-03-13T10:00:00Z",
-      agent_count: 2,
-      version: "1.0.0",
-      relay_enabled: true,
-      reporting_enabled: true,
-      alias: "MacBook",
-      last_error: null,
-    },
-    {
+    settingsNode({ node_id: "node-app-01", owner_id: "user-1", agent_count: 2, alias: "MacBook" }),
+    settingsNode({
       node_id: "node-app-02",
       owner_id: "user-1",
       node_name: "Mini",
-      status: "online",
       last_heartbeat_at: "2026-03-13T10:01:00Z",
       agent_count: 1,
       version: "1.0.1",
-      relay_enabled: true,
-      reporting_enabled: true,
       alias: "Mini",
-      last_error: null,
-    },
+    }),
   ];
 }
 
@@ -264,16 +245,8 @@ describe("account settings", () => {
         });
       return api(input, init);
     });
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    render(
-      <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <AccountPage />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    const client = createTestQueryClient();
+    render(withMemoryRouter(client, <AccountPage />));
     const user = userEvent.setup();
     const field = await screen.findByLabelText(/display name/i);
     await user.clear(field);

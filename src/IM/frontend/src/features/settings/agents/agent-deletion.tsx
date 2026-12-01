@@ -1,3 +1,4 @@
+import type { AgentDeletionView } from "@nano/product-contracts";
 import { randomUuid } from "../../../random-uuid";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -8,18 +9,11 @@ import { authFetchJson } from "../../auth/auth-fetch";
 import { useAuthStore } from "../../auth/auth-store";
 
 interface Workspace { path: string; witness: string }
-interface DeletionOperation {
-  operation_id: string;
-  state: "waiting_node" | "deleting" | "failed" | "deleted";
-  error_detail?: string;
-  delete_workspace: boolean;
+interface DeletionOperation extends Pick<NonNullable<AgentDeletionView["operation"]>,
+  "operation_id" | "error_detail" | "delete_workspace"> {
+  state: NonNullable<AgentDeletionView["operation"]>["state"];
 }
-interface DeletionView {
-  agent_id: string;
-  eligible: boolean;
-  reason?: string;
-  revision: number;
-  profile_version: number;
+interface DeletionView extends Pick<AgentDeletionView, "agent_id" | "eligible" | "reason" | "revision" | "profile_version"> {
   workspace?: Workspace;
   operation?: DeletionOperation;
 }

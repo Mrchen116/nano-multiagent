@@ -34,6 +34,7 @@ import {
 import {
   setupWeChatChannel,
   type WeChatSetupState,
+  type WeChatChannelSetupResponse,
 } from "./wechat-channel-setup-api";
 
 export { CHANNEL_PROVIDERS } from "./channel-provider-registry";
@@ -460,6 +461,13 @@ interface ChannelDialogProps {
   onWeChatConfirmed(channel: AgentChannel): void;
 }
 
+interface WeChatSession {
+  id: string | null;
+  state: "loading" | WeChatSetupState;
+  qr?: string;
+  error?: string;
+}
+
 function ChannelDialog({
   agentId,
   providers,
@@ -494,13 +502,11 @@ function ChannelDialog({
   const [errors, setErrors] = useState<Record<string, ChannelText>>({});
 
   // Interactive WeChat QR + numeric PIN setup state
-  const [wechatSetupId, setWechatSetupId] = useState<string | null>(null);
-  const [wechatState, setWechatState] = useState<"loading" | WeChatSetupState>("loading");
-  const [wechatQrSvg, setWechatQrSvg] = useState<string | undefined>(undefined);
+  const [wechatSession, setWechatSession] = useState<WeChatSession>({id: null, state: "loading"});
+  const {id: wechatSetupId, state: wechatState, qr: wechatQrSvg, error: wechatFatalError} = wechatSession;
   const [wechatPin, setWechatPin] = useState("");
   const [wechatPinError, setWechatPinError] = useState<string | null>(null);
   const [wechatPinSubmitting, setWechatPinSubmitting] = useState(false);
-  const [wechatFatalError, setWechatFatalError] = useState<string | null>(null);
   const activeWechatSetupRef = useRef<{ id: string | null; state: string }>({ id: null, state: "loading" });
   activeWechatSetupRef.current = { id: wechatSetupId, state: wechatState };
   const startSeqRef = useRef(0);
@@ -509,9 +515,31 @@ function ChannelDialog({
   const secretFields = provider?.fields.filter((field) => field.source === "credentials") ?? [];
   const secretRequired = editing === null || form?.credentialMode === "replace";
 
-  function cancelActiveWeChatSetup(targetId?: string | null, targetState?: string) {
-    const id = targetId ?? activeWechatSetupRef.current.id;
-    const state = targetState ?? activeWechatSetupRef.current.state;
+  function updateSession(patch: Partial<WeChatSession>) {
+    setWechatSession(current => {
+      const next = {...current, ...patch};
+      return next.id === current.id && next.state === current.state && next.qr === current.qr && next.error === current.error ? current : next;
+    });
+  }
+
+  function failureText(result: WeChatChannelSetupResponse) {
+    return result.message || result.error_message || result.error_code || t("agents.channels.status.unknownFailure");
+  }
+
+  function acceptConfirmation(result: WeChatChannelSetupResponse) {
+    if (result.state !== "confirmed" || !result.channel) return false;
+    activeWechatSetupRef.current = {id: null, state: "confirmed"};
+    updateSession({state: "confirmed"});
+    onWeChatConfirmed(result.channel);
+    return true;
+  }
+
+  function applyPhase(result: WeChatChannelSetupResponse, scan?: Pick<Partial<WeChatSession>, "id" | "qr">) {
+    updateSession({state: result.state, ...scan, ...(result.state === "failed" && {error: failureText(result)})});
+  }
+
+  function cancelActiveWeChatSetup() {
+    const {id, state} = activeWechatSetupRef.current;
     activeWechatSetupRef.current = { id: null, state: "cancelled" };
     if (id && (state === "waiting_scan" || state === "scanned" || state === "need_verify_code")) {
       void setupWeChatChannel(agentId, { action: "cancel", setup_id: id }).catch(() => undefined);
@@ -525,33 +553,19 @@ function ChannelDialog({
       cancelActiveWeChatSetup();
     }
     const seq = ++startSeqRef.current;
-    setWechatState("loading");
-    setWechatSetupId(null);
+    updateSession({state: "loading", id: null, error: undefined});
     setWechatPin("");
     setWechatPinError(null);
-    setWechatFatalError(null);
     try {
       const result = await setupWeChatChannel(agentId, {
         action: "start",
         ...(editing ? { editing_channel_id: editing.channel_id, channel_revision: editing.channel_revision } : {}),
       });
-      if (startSeqRef.current !== seq) return;
-      if (result.state === "confirmed" && result.channel) {
-        activeWechatSetupRef.current = { id: null, state: "confirmed" };
-        setWechatState("confirmed");
-        onWeChatConfirmed(result.channel);
-        return;
-      }
-      setWechatSetupId(result.setup_id);
-      setWechatState(result.state);
-      if (result.qr_svg) setWechatQrSvg(result.qr_svg);
-      if (result.state === "failed") {
-        setWechatFatalError(result.message || result.error_message || result.error_code || t("agents.channels.status.unknownFailure"));
-      }
+      if (startSeqRef.current !== seq || acceptConfirmation(result)) return;
+      applyPhase(result, {id: result.setup_id, ...(result.qr_svg && {qr: result.qr_svg})});
     } catch (error) {
       if (startSeqRef.current !== seq) return;
-      setWechatState("failed");
-      setWechatFatalError(errorDetail(error));
+      updateSession({state: "failed", error: errorDetail(error)});
     }
   }
 
@@ -582,26 +596,15 @@ function ChannelDialog({
           action: "status",
           setup_id: wechatSetupId,
         });
-        if (result.state === "confirmed" && result.channel) {
-          activeWechatSetupRef.current = { id: null, state: "confirmed" };
-          setWechatState("confirmed");
-          onWeChatConfirmed(result.channel);
-          return;
-        }
-        if (cancelled) return;
-        if (result.qr_svg) setWechatQrSvg(result.qr_svg);
-        setWechatState(result.state);
-        if (result.state === "failed") {
-          setWechatFatalError(result.message || result.error_message || result.error_code || t("agents.channels.status.unknownFailure"));
-          return;
-        }
+        // A confirmation commits the channel even when this polling view was closed.
+        if (acceptConfirmation(result) || cancelled) return;
+        applyPhase(result, result.qr_svg ? {qr: result.qr_svg} : undefined);
         if (result.state === "waiting_scan" || result.state === "scanned") {
           timer = setTimeout(() => { void poll(); }, 800);
         }
       } catch (error) {
         if (cancelled) return;
-        setWechatState("failed");
-        setWechatFatalError(errorDetail(error));
+        updateSession({state: "failed", error: errorDetail(error)});
       }
     };
     timer = setTimeout(() => { void poll(); }, 800);
@@ -622,22 +625,12 @@ function ChannelDialog({
         setup_id: wechatSetupId,
         code: trimmed,
       });
-      if (result.state === "confirmed" && result.channel) {
-        activeWechatSetupRef.current = { id: null, state: "confirmed" };
-        setWechatState("confirmed");
-        onWeChatConfirmed(result.channel);
-        return;
-      }
+      if (acceptConfirmation(result)) return;
       if (result.state === "need_verify_code") {
-        setWechatPinError(
-          result.message || result.error_message || result.error_code || t("agents.channels.status.unknownFailure"),
-        );
+        setWechatPinError(failureText(result));
         return;
       }
-      setWechatState(result.state);
-      if (result.state === "failed") {
-        setWechatFatalError(result.message || result.error_message || result.error_code || t("agents.channels.status.unknownFailure"));
-      }
+      applyPhase(result);
     } catch (error) {
       setWechatPinError(errorDetail(error));
     } finally {
@@ -654,7 +647,7 @@ function ChannelDialog({
 
   function handleBackToProviders() {
     cancelActiveWeChatSetup();
-    setWechatSetupId(null);
+    updateSession({id: null});
     setStep("provider");
   }
 
@@ -683,6 +676,30 @@ function ChannelDialog({
         values: { ...current.values, [name]: value },
       };
     });
+  }
+
+  function renderField(field: ChannelProviderDescriptor["fields"][number]) {
+    const secret = field.source === "credentials";
+    return (
+      <div className="im-agent-field" key={field.name}>
+        <label className="text-xs font-semibold" htmlFor={`${fieldId}-${field.name}`}>
+          {t(textKey(field.label))}
+        </label>
+        <input
+          id={`${fieldId}-${field.name}`}
+          className="im-input"
+          type={secret ? field.inputType ?? "password" : undefined}
+          disabled={readOnly || pending}
+          autoComplete={secret ? "new-password" : "off"}
+          value={form?.values[field.name] ?? ""}
+          onChange={(event) => setFieldValue(field.name, event.target.value)}
+        />
+        {secret && field.help ? <span className="im-agent-field-help">{t(textKey(field.help))}</span> : null}
+        {errors[field.name] ? (
+          <span className="im-agent-field-error">{t(textKey(errors[field.name]))}</span>
+        ) : null}
+      </div>
+    );
   }
 
   function submit() {
@@ -830,24 +847,7 @@ function ChannelDialog({
                 </a>
               </div>
             ) : null}
-            {configFields.map((field) => (
-              <div className="im-agent-field" key={field.name}>
-                <label className="text-xs font-semibold" htmlFor={`${fieldId}-${field.name}`}>
-                  {t(textKey(field.label))}
-                </label>
-                <input
-                  id={`${fieldId}-${field.name}`}
-                  className="im-input"
-                  disabled={readOnly || pending}
-                  autoComplete="off"
-                  value={form.values[field.name] ?? ""}
-                  onChange={(event) => setFieldValue(field.name, event.target.value)}
-                />
-                {errors[field.name] ? (
-                  <span className="im-agent-field-error">{t(textKey(errors[field.name]))}</span>
-                ) : null}
-              </div>
-            ))}
+            {configFields.map(renderField)}
             {editing && secretFields.length > 0 ? (
               <fieldset className="grid gap-2 border-0 p-0">
                 <legend className="mb-1 text-xs font-semibold">
@@ -877,28 +877,7 @@ function ChannelDialog({
                 ))}
               </fieldset>
             ) : null}
-            {secretRequired ? secretFields.map((field) => (
-              <div className="im-agent-field" key={field.name}>
-                <label className="text-xs font-semibold" htmlFor={`${fieldId}-${field.name}`}>
-                  {t(textKey(field.label))}
-                </label>
-                <input
-                  id={`${fieldId}-${field.name}`}
-                  className="im-input"
-                  type={field.inputType ?? "password"}
-                  disabled={readOnly || pending}
-                  autoComplete="new-password"
-                  value={form.values[field.name] ?? ""}
-                  onChange={(event) => setFieldValue(field.name, event.target.value)}
-                />
-                {field.help ? (
-                  <span className="im-agent-field-help">{t(textKey(field.help))}</span>
-                ) : null}
-                {errors[field.name] ? (
-                  <span className="im-agent-field-error">{t(textKey(errors[field.name]))}</span>
-                ) : null}
-              </div>
-            )) : null}
+            {secretRequired ? secretFields.map(renderField) : null}
             {requestError ? <p className="m-0 text-xs font-semibold text-rose-700" role="alert">{requestError}</p> : null}
             {!editing && occupiedProviderIds.has(provider.id) ? <p className="m-0 text-xs font-semibold text-rose-700" role="alert">{t("agents.channels.provider.added")}</p> : null}
           </div>

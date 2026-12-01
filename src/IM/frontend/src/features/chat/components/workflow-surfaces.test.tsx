@@ -1,10 +1,11 @@
+import { completedMessage, testConversation } from "../../../test/chat-records";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import "../../../i18n";
 import type { Conversation, Message, ToolCall } from "../chat-types";
-import { MessagePane } from "./message-pane";
+import { pane } from "./message-pane-test-fixture";
 import { ToolCallsPanel } from "./tool-calls-panel";
 
 async function openProcess() {
@@ -287,45 +288,26 @@ describe("background return process item", () => {
     expect(body).toHaveTextContent("/background-tasks/agent-task-1.output");
   });
 
-  it("keeps an empty assistant message visible when it only carries a background return", () => {
-    const conversation: Conversation = {
-      id: "c1",
-      title: "Reviewer",
+  function backgroundReplyPane(id: string, content: string) {
+    const conversation: Conversation = testConversation("c1", "Reviewer", "user-1", {
       participants: [{ type: "agent", id: "reviewer", display_name: "Reviewer" }],
       participant_ids: ["reviewer"],
-      type: "direct",
-      direct_kind: "agent",
-      owner_id: "user-1",
-      creator_id: "user-1",
-      is_pinned: false,
-      is_muted: false,
-      unread_count: 0,
-      last_message_preview: null,
-      last_message_at: null,
       created_at: "2026-08-10T00:00:00Z",
-    };
-    const message = {
-      id: "m-background-only",
+    });
+    const message: Message = completedMessage({
+      id,
       conversation_id: "c1",
       sender: { type: "agent", id: "reviewer", display_name: "Reviewer" },
       sender_user_id: "agent:reviewer",
-      sender_type: "agent",
-      content: "",
-      attachments: [],
-      delivery_status: "completed",
+      content,
       created_at: "2026-08-10T00:00:01Z",
-      permission_requests: [],
       background_returns: [workflowReturn],
-    } as Message;
+    });
+    return pane(conversation, { messages: [message] });
+  }
 
-    render(
-      <MessagePane
-        conversation={conversation}
-        messages={[message]}
-        mentionCandidates={[]}
-        onSend={() => {}}
-      />
-    );
+  it("keeps an empty assistant message visible when it only carries a background return", () => {
+    render(backgroundReplyPane("m-background-only", ""));
 
     expect(screen.getByTestId("message-bubble-m-background-only")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /过程|process/i })).toHaveTextContent(
@@ -334,44 +316,7 @@ describe("background return process item", () => {
   });
 
   it("keeps the main Agent summary before its background-return process block", () => {
-    const conversation: Conversation = {
-      id: "c1",
-      title: "Reviewer",
-      participants: [{ type: "agent", id: "reviewer", display_name: "Reviewer" }],
-      participant_ids: ["reviewer"],
-      type: "direct",
-      direct_kind: "agent",
-      owner_id: "user-1",
-      creator_id: "user-1",
-      is_pinned: false,
-      is_muted: false,
-      unread_count: 0,
-      last_message_preview: null,
-      last_message_at: null,
-      created_at: "2026-08-10T00:00:00Z",
-    };
-    const message = {
-      id: "m-summary",
-      conversation_id: "c1",
-      sender: { type: "agent", id: "reviewer", display_name: "Reviewer" },
-      sender_user_id: "agent:reviewer",
-      sender_type: "agent",
-      content: "Main Agent synthesis",
-      attachments: [],
-      delivery_status: "completed",
-      created_at: "2026-08-10T00:00:01Z",
-      permission_requests: [],
-      background_returns: [workflowReturn],
-    } as Message;
-
-    const { container } = render(
-      <MessagePane
-        conversation={conversation}
-        messages={[message]}
-        mentionCandidates={[]}
-        onSend={() => {}}
-      />
-    );
+    const { container } = render(backgroundReplyPane("m-summary", "Main Agent synthesis"));
     const summary = screen.getByText("Main Agent synthesis");
     const process = container.querySelector(".chat-tool-calls")!;
     expect(summary.compareDocumentPosition(process) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
