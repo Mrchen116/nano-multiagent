@@ -1,7 +1,7 @@
+import { createSingleThread } from './agent-test-ports.js';
 import {expect, it} from 'vitest';
 import {RelayDeliveryError} from '@nano/channels';
 import type {AgentConfiguration, RelayInput, SessionBinding} from '@nano/product-contracts';
-import {SingleThread} from '../src/single-thread.js';
 import {NodeStore} from '../src/store.js';
 
 const agent: AgentConfiguration = {agentId: 'a', mode: 'single_thread', provider: 'p', model: 'm', revision: '1', workspace: '/tmp'};
@@ -14,9 +14,7 @@ const input = (id: string): RelayInput => ({agent_id: 'a', conversation_id: 'del
 it('selects a terminal delivery with an unconfirmed receipt while skipping verified cold history', async () => {
   const store = new NodeStore(':memory:', 'owner');
   const calls: string[] = [], receipts: unknown[] = [];
-  const product = new SingleThread({store, agents: [agent], nodeId: 'node', ownerId: 'owner',
-    recoveryGeneration: () => 'new-runtime', image: async () => '', onError: error => { throw error; },
-    runtime: {onNotification: () => () => {}, async request(method) {
+  const product = createSingleThread({store, agents: [agent], recoveryGeneration: () => 'new-runtime', runtime: {async request(method) {
       calls.push(method);
       if (method === 'session.recovery.probe') return {live: false, unseen: true};
       return {durable: true, events: []};
@@ -53,9 +51,7 @@ it.each([
   const store = new NodeStore(':memory:', 'owner');
   const attempts: unknown[] = [];
   let retry = false;
-  const product = new SingleThread({store, agents: [agent], nodeId: 'node', ownerId: 'owner',
-    recoveryGeneration: () => 'boot', image: async () => '', onError: error => { throw error; },
-    runtime: {onNotification: () => () => {}, async request(method) {
+  const product = createSingleThread({store, agents: [agent], recoveryGeneration: () => 'boot', runtime: {async request(method) {
       if (method === 'session.recovery.probe') return {live: true, unseen: false};
       expect(method).toBe('session.observe');
       return {durable: true, events: []};
@@ -94,9 +90,7 @@ it.each([
 it('propagates a missing relay task while acknowledging admission', async () => {
   const store = new NodeStore(':memory:', 'owner');
   const missing = new RelayDeliveryError('missing', 'rejected', 'relay task not found');
-  const product = new SingleThread({store, agents: [agent], nodeId: 'node', ownerId: 'owner',
-    image: async () => '', onError: error => { throw error; },
-    runtime: {onNotification: () => () => {}, async request() { return {accepted: true}; }},
+  const product = createSingleThread({store, agents: [agent], runtime: {async request() { return {accepted: true}; }},
     relay: {async request(type, payload) {
       expect(type).toBe('node.delivery_receipt');
       expect(payload.delivery_status).toBe('sent');
@@ -113,9 +107,7 @@ it('retains failed probes and cannot clear a new writable generation from an old
   const store = new NodeStore(':memory:', 'owner');
   const calls: string[] = [];
   let fails = true;
-  const product = new SingleThread({store, agents: [agent], nodeId: 'node', ownerId: 'owner',
-    recoveryGeneration: () => 'new-runtime', image: async () => '', onError: error => { throw error; },
-    runtime: {onNotification: () => () => {}, async request(method) {
+  const product = createSingleThread({store, agents: [agent], recoveryGeneration: () => 'new-runtime', runtime: {async request(method) {
       calls.push(method);
       if (fails) throw new Error('Native history unreadable');
       store.markSessionWritable('web', 'new-runtime');
@@ -151,9 +143,7 @@ it.each([
   const waiting = new Promise<void>(resolve => { release = resolve; });
   let connected = true;
   const calls: string[] = [];
-  const product = new SingleThread({store, agents: [agent], nodeId: 'node', ownerId: 'owner',
-    recoveryGeneration: () => connected ? 'runtime' : undefined, image: async () => '', onError: error => { throw error; },
-    runtime: {onNotification: () => () => {}, async request(method) {
+  const product = createSingleThread({store, agents: [agent], recoveryGeneration: () => connected ? 'runtime' : undefined, runtime: {async request(method) {
       calls.push(method);
       if (method === waitAt) await waiting;
       return method === 'session.recovery.probe' ? {live:false,unseen:false} : {accepted:false};

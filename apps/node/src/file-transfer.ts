@@ -3,7 +3,7 @@ import { constants, createWriteStream, existsSync, unlinkSync } from 'node:fs';
 import { mkdir, open, rename } from 'node:fs/promises';
 import { once } from 'node:events';
 import { basename, extname, isAbsolute, join, resolve } from 'node:path';
-import { chatAttachments, isRasterImageMime, type ChatAttachment } from '@nano/product-contracts';
+import { chatAttachments, isRasterImageMime, nativeAttachmentMimeType, type ChatAttachment } from '@nano/product-contracts';
 import type { ImRequestOptions } from './im-http.js';
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -11,52 +11,22 @@ const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const TRANSFER_TIMEOUT_MS = 60_000;
 const NATIVE_ATTACHMENT_URL_RE = /^\/im\/v1\/conversations\/([^/]+)\/(images|attachments)\/([\w-]+)$/;
 
+interface UploadInput {
+  agentId: string;
+  conversationId: string;
+  operationId: string;
+  index: number;
+  path: string;
+  lifecycleRevision: number;
+  signal: AbortSignal;
+}
+
 type ImRequest = (path: string, options?: ImRequestOptions) => Promise<unknown>;
 
-const EXTENSION_MIME_MAP: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-  '.svg': 'image/svg+xml',
-  '.pdf': 'application/pdf',
-  '.txt': 'text/plain',
-  '.log': 'text/plain',
-  '.md': 'text/markdown',
-  '.markdown': 'text/markdown',
-  '.json': 'application/json',
-  '.csv': 'text/csv',
-  '.tsv': 'text/tab-separated-values',
-  '.yaml': 'text/yaml',
-  '.yml': 'text/yaml',
-  '.xml': 'application/xml',
-  '.html': 'text/html',
-  '.htm': 'text/html',
-  '.zip': 'application/zip',
-  '.gz': 'application/gzip',
-  '.tgz': 'application/gzip',
-  '.tar': 'application/x-tar',
-  '.patch': 'text/plain',
-  '.diff': 'text/plain',
-  '.py': 'text/plain',
-  '.ts': 'text/plain',
-  '.tsx': 'text/plain',
-  '.js': 'text/javascript',
-  '.mjs': 'text/javascript',
-  '.sh': 'text/plain',
-  '.sql': 'text/plain',
-  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav',
-  '.mp4': 'video/mp4',
-  '.webm': 'video/webm',
-};
-
-function inferMimeType(fileName: string): string {
-  return EXTENSION_MIME_MAP[extname(fileName).toLowerCase()] ?? 'application/octet-stream';
+function screenshotMimeType(name: string): string {
+  if (/\.jpe?g$/i.test(name)) return 'image/jpeg';
+  if (/\.webp$/i.test(name)) return 'image/webp';
+  return 'image/png';
 }
 
 function sanitizeDownloadFilename(rawName: string): string {
@@ -88,14 +58,63 @@ function filenameFromDisposition(header: string | null): string | undefined {
  * Returns:
  *   The conversation-scoped attachment descriptor returned by IM.
  */
-export async function uploadAttachment(im: ImRequest, input: {
-  agentId: string; conversationId: string; operationId: string; index: number;
-  path: string; lifecycleRevision: number; signal: AbortSignal;
-}): Promise<ChatAttachment> {
-  if (!isAbsolute(input.path)) throw new Error('Use an absolute local file path');
-  const endpoint = `/im/v1/conversations/${encodeURIComponent(input.conversationId)}/attachments`;
+export function uploadAttachment(im: ImRequest, input: UploadInput): Promise<ChatAttachment> {
+  return uploadLocalMedia(im, input, 'file', async () => {
+    const name = basename(input.path);
+    const mime = nativeAttachmentMimeType(extname(name));
+    const limit = isRasterImageMime(mime) ? MAX_IMAGE_BYTES : MAX_FILE_BYTES;
+    const bytes = await readLocalMedia(input.path, limit, 'file');
+    return { name, mime, bytes };
+  });
+}
+
+/** Recover an existing screenshot receipt before reading or uploading its original file.
+ *
+ * Args:
+ *   im: Authenticated node request to the IM media service.
+ *   input: Trusted publication identity, authorized local path, and upload ordinal.
+ * Returns:
+ *   The conversation-scoped attachment returned by IM.
+ */
+export function uploadScreenshot(im: ImRequest, input: UploadInput): Promise<ChatAttachment> {
+  return uploadLocalMedia(im, input, 'screenshot', async () => {
+    const bytes = await readLocalMedia(input.path, MAX_IMAGE_BYTES, 'screenshot');
+    const name = basename(input.path);
+    return { name, mime: screenshotMimeType(name), bytes };
+  });
+}
+
+async function readLocalMedia(path: string, maxBytes: number, kind: 'file' | 'screenshot') {
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || !stat.size || stat.size > maxBytes) {
+      if (kind === 'screenshot') throw new Error('Use a non-empty regular image file up to 10 MiB');
+      throw new Error(`Use a non-empty regular file up to ${Math.round(maxBytes / (1024 * 1024))} MiB`);
+    }
+    const bytes = new Uint8Array(stat.size + 1);
+    const { bytesRead } = await file.read(bytes);
+    if (bytesRead !== stat.size) throw new Error(`The ${kind} changed while reading it`);
+    return bytes.subarray(0, bytesRead);
+  } finally {
+    await file.close();
+  }
+}
+
+async function uploadLocalMedia(
+  im: ImRequest,
+  input: UploadInput,
+  kind: 'file' | 'screenshot',
+  read: () => Promise<{ name: string; mime: string; bytes: Uint8Array<ArrayBuffer> }>,
+) {
+  const screenshot = kind === 'screenshot';
+  if (!isAbsolute(input.path)) {
+    throw new Error(screenshot ? 'Use an absolute local image path' : 'Use an absolute local file path');
+  }
+  const collection = screenshot ? 'images' : 'attachments';
+  const endpoint = `/im/v1/conversations/${encodeURIComponent(input.conversationId)}/${collection}`;
   const query = new URLSearchParams({ agent_id: input.agentId, lifecycle_revision: String(input.lifecycleRevision) });
-  const key = `${input.operationId}:file:${input.index}`;
+  const key = screenshot ? `${input.operationId}:${input.index}` : `${input.operationId}:file:${input.index}`;
   const recover = async () => {
     const result = await im(`${endpoint}?${query}&upload_key=${encodeURIComponent(key)}`, { signal: input.signal }) as { attachment: unknown };
     return result.attachment == null ? undefined : chatAttachments([result.attachment])[0];
@@ -103,26 +122,9 @@ export async function uploadAttachment(im: ImRequest, input: {
   const existing = await recover();
   if (existing) return existing;
 
-  const name = basename(input.path);
-  const mime = inferMimeType(name);
-  const maxBytes = isRasterImageMime(mime) ? MAX_IMAGE_BYTES : MAX_FILE_BYTES;
-  const file = await open(input.path, constants.O_RDONLY | constants.O_NONBLOCK);
-  let bytes: Uint8Array<ArrayBuffer>;
-  try {
-    const stat = await file.stat();
-    if (!stat.isFile() || !stat.size || stat.size > maxBytes) {
-      throw new Error(`Use a non-empty regular file up to ${Math.round(maxBytes / (1024 * 1024))} MiB`);
-    }
-    bytes = new Uint8Array(stat.size + 1);
-    const { bytesRead } = await file.read(bytes);
-    if (bytesRead !== stat.size) throw new Error('The file changed while reading it');
-    bytes = bytes.subarray(0, bytesRead);
-  } finally {
-    await file.close();
-  }
-
+  const { name, mime, bytes } = await read();
   query.set('file_name', name);
-  query.set('file', '1');
+  query.set(kind, '1');
   try {
     const result = await im(`${endpoint}?${query}`, {
       method: 'POST',
@@ -140,14 +142,6 @@ export async function uploadAttachment(im: ImRequest, input: {
   }
 }
 
-/** Stream-download one authorized native IM attachment into the Agent's managed download folder.
- *
- * Args:
- *   config: Authenticated IM base URL, token provider, and node home fallback.
- *   input: Short attachment reference, resolved canonical IM URL, and Agent workspace context.
- * Returns:
- *   Saved local path and verified transfer metadata.
- */
 const MIME_EXTENSION_MAP: Record<string, string> = {
   'image/png': '.png',
   'image/jpeg': '.jpg',
@@ -179,6 +173,15 @@ function appendFallbackExtension(name: string, contentType: string): string {
   return fallback ? `${name}${fallback}` : name;
 }
 
+/** Stream-download one authorized native IM attachment into the Agent's managed download folder.
+ *
+ * Args:
+ *   config: Authenticated IM base URL, token provider, and node home fallback.
+ *   input: Short attachment reference, resolved canonical IM URL, and Agent workspace context.
+ * Returns:
+ *   Saved local path and verified transfer metadata.
+ */
+
 export async function downloadAttachment(config: {
   baseUrl: string;
   token: () => string;
@@ -199,16 +202,8 @@ export async function downloadAttachment(config: {
   byte_size: number;
   sha256: string;
 }> {
-  if (input.url.startsWith('external:')) {
-    if (!config.resolveExternalAttachment) {
-      throw new Error('Only native Nano IM attachments can be downloaded with download_attachment');
-    }
-    const local = config.resolveExternalAttachment(input.url, input.agentId);
-    if (local.data.byteLength > MAX_FILE_BYTES) {
-      throw new Error('Attachment exceeds maximum downloadable size (25 MiB)');
-    }
-    const contentType = (local.mediaType || 'application/octet-stream').split(';')[0]!.trim().toLowerCase() || 'application/octet-stream';
-    const safeName = appendFallbackExtension(sanitizeDownloadFilename(local.fileName ?? input.fileName ?? 'attachment'), contentType);
+  async function downloadDestination(rawName: string, contentType: string) {
+    const safeName = appendFallbackExtension(sanitizeDownloadFilename(rawName), contentType);
     const safeId = input.attachmentId.replace(/[^a-zA-Z0-9_-]/g, '');
     if (!safeId) throw new Error('Invalid attachment_id');
 
@@ -218,6 +213,20 @@ export async function downloadAttachment(config: {
     if (!destination.startsWith(`${destDir}/`) && !destination.startsWith(`${destDir}\\`)) {
       throw new Error('Attachment download path escapes managed download directory');
     }
+    return { safeName, safeId, destDir, destination };
+  }
+
+  if (input.url.startsWith('external:')) {
+    if (!config.resolveExternalAttachment) {
+      throw new Error('Only native Nano IM attachments can be downloaded with download_attachment');
+    }
+    const local = config.resolveExternalAttachment(input.url, input.agentId);
+    if (local.data.byteLength > MAX_FILE_BYTES) {
+      throw new Error('Attachment exceeds maximum downloadable size (25 MiB)');
+    }
+    const contentType = (local.mediaType || 'application/octet-stream').split(';')[0]!.trim().toLowerCase() || 'application/octet-stream';
+    const rawName = local.fileName ?? input.fileName ?? 'attachment';
+    const { safeName, safeId, destDir, destination } = await downloadDestination(rawName, contentType);
     const sha256 = createHash('sha256').update(local.data).digest('hex');
     const temporary = join(destDir, `.${safeId}-${randomUUID()}.tmp`);
     const handle = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
@@ -269,16 +278,7 @@ export async function downloadAttachment(config: {
 
   const contentType = (response.headers.get('content-type') ?? 'application/octet-stream').split(';')[0]!.trim().toLowerCase() || 'application/octet-stream';
   const rawName = filenameFromDisposition(response.headers.get('content-disposition')) ?? input.fileName ?? basename(target.pathname);
-  const safeName = appendFallbackExtension(sanitizeDownloadFilename(rawName), contentType);
-  const safeId = input.attachmentId.replace(/[^a-zA-Z0-9_-]/g, '');
-  if (!safeId) throw new Error('Invalid attachment_id');
-
-  const destDir = resolve(input.workspace ? join(input.workspace, '.nano-downloads') : join(config.nodeHome, 'downloads', input.agentId));
-  await mkdir(destDir, { recursive: true });
-  const destination = resolve(destDir, `${safeId}-${safeName}`);
-  if (!destination.startsWith(`${destDir}/`) && !destination.startsWith(`${destDir}\\`)) {
-    throw new Error('Attachment download path escapes managed download directory');
-  }
+  const { safeName, safeId, destDir, destination } = await downloadDestination(rawName, contentType);
   const temporary = join(destDir, `.${safeId}-${randomUUID()}.tmp`);
   const output = createWriteStream(temporary, { flags: 'wx', mode: 0o600 });
   const hash = createHash('sha256');

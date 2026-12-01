@@ -1,3 +1,4 @@
+import type {PersonalAgentIdentity} from '@nano/product-contracts';
 import type {DatabaseSync} from 'node:sqlite';
 
 /** SQLite representation: JSON columns and integer flags never double as HTTP fields. */
@@ -46,13 +47,6 @@ export interface ConfigOperationRecord {
   expected_profile_version: number | null;
   gateway_result_json: string | null;
 }
-interface PersonalBindingRecord {
-  binding_id: string;
-  owner_id: string;
-  conversation_id: string;
-  node_epoch: number;
-}
-
 // These assertions belong to fixed SQL queries over the center-owned schema.
 // Callers cannot choose a result type or claim arbitrary SQL has that shape.
 /** Read the durable profile; an owner filter also excludes stale registrations. */
@@ -71,7 +65,8 @@ export function readConfigOperation(db: DatabaseSync, id: string): ConfigOperati
   return db.prepare('SELECT * FROM agent_config_operations WHERE operation_id=?').get(id) as ConfigOperationRecord | undefined;
 }
 /** Resolve only the server-issued personal identity attached to this candidate. */
-export function configurationPersonalBinding(db: DatabaseSync, agent: string, owner: string, node: string): PersonalBindingRecord | undefined {
-  return db.prepare('SELECT binding_id,owner_id,conversation_id,node_epoch FROM personal_agent_bindings WHERE agent_id=? AND owner_id=? AND node_id=?')
-    .get(agent, owner, node) as PersonalBindingRecord | undefined;
+export function configurationPersonalBinding(db: DatabaseSync, agent: string, owner: string, node: string): PersonalAgentIdentity | undefined {
+  const row = db.prepare('SELECT binding_id AS bindingId,owner_id AS ownerId,conversation_id AS conversationId,node_epoch AS epoch FROM personal_agent_bindings WHERE agent_id=? AND owner_id=? AND node_id=?')
+    .get(agent, owner, node) as PersonalAgentIdentity | undefined;
+  return row && {...row};
 }

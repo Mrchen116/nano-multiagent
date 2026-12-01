@@ -237,10 +237,7 @@ export class PersonalActions {
   }
   prepare(principal:Row,args:Row,images:Row[]=[]) {
     const b=this.pa.authority(principal,args);
-    if(args.reply_draft!==undefined)fail(422,'reply_draft is retired; use ComposeMessage');
-    if(args.network) fail(422,'unsupported_disclosure_kind');
-    if(args.representation!==undefined&&!['self','owner'].includes(args.representation))fail(422,'invalid_representation');
-    if(args.representation==='owner'&&(args.task||args.transport||args.incident_ref))fail(422,'invalid_owner_representation');
+    this.assertProposalShape(args);
     if(args.task) {
       const command=args.task;
       if(!['create','apply','delete'].includes(command.action)||!command.arguments||typeof command.arguments!=='object')fail(422,'invalid_task_proposal');
@@ -252,16 +249,7 @@ export class PersonalActions {
       if(destination===b.conversation_id)return {owner_private:true,conversation_id:destination};
       args={...args,conversation_id:destination,content:'Shared task change',task:{action:command.action,arguments:command.arguments,...(command.source_message_id?{source_message_id:command.source_message_id}:{})}};
     }
-    let taskCards: TaskCardRef[] | undefined;
-    if (args.task_cards != null) {
-      try { taskCards = chatTaskCards(args.task_cards); } catch (error) { fail(422, (error as Error).message); }
-      for (const ref of taskCards!) {
-        const graph = one(this.db, 'SELECT conversation_id, document_json FROM task_graphs WHERE graph_id=?', ref.graph_id);
-        if (!graph || !this.pa.sourceAllowed(b, graph.conversation_id, 'read')) fail(403, 'task_card_source_not_accessible');
-        const doc = JSON.parse(graph.document_json);
-        if (!Array.isArray(doc.nodes) || !doc.nodes.some((n: Row) => n.id === ref.node_id)) fail(404, 'task_card_node_not_found');
-      }
-    }
+    const taskCards = this.authorizedTaskCards(b,args.task_cards);
     if(typeof args.request_key!=='string'||!args.request_key||typeof args.content!=='string'||!args.content.trim()&&args.interactive===undefined&&!taskCards?.length&&!(args.transport&&this.pa.ownerConversation(b,args.conversation_id)&&Array.isArray(args.attachments)&&args.attachments.length>0))fail(422,'concrete_proposal_required');
     this.requireWritableScope(b,args.conversation_id);
     if(!this.pa.sourceAllowed(b,args.conversation_id,'write'))fail(403,'destination_not_accessible');
@@ -275,42 +263,7 @@ export class PersonalActions {
       return {owner_private:true,conversation_id:args.conversation_id};
     }
     if(args.transport&&args.attachments?.length)fail(409,'external_attachment_adapter_unavailable');
-    let interactive;try{interactive=interactiveResponse(args.interactive);}catch(error){fail(422,(error as Error).message);}
-    if(interactive?.source_mode==='patch') {
-      const original=this.pa.ctx.messaging.interactions.source(interactive.supersedes_message_id!,args.conversation_id);
-      if(original.executor_agent_id!==b.agent_id)fail(403,'interactive_source_not_accessible');
-      const {source_mode,...publication}=interactive;
-      interactive={...publication,source:mergeStatements(original.source,interactive.source)};
-    }
-    if(args.incident_ref&&(interactive||args.attachments?.length||args.task||taskCards?.length))fail(403,'invalid_security_notice');
-    const attachments=this.attachments(b,args.conversation_id,args.attachments??[],args.content+(interactive?.source??''),images);
-    const securityNotice=args.incident_ref?this.securityNotice(b,args.incident_ref,args.conversation_id,args.content):undefined;
-    if(args.transport && args.in_thread_of!==undefined)fail(422,'external_thread_unavailable');
-    if(args.transport&&args.reply_to_message_id!==undefined)fail(422,'external_quoted_reply_unavailable');
-    const previous=one(this.db,'SELECT * FROM pa_operations WHERE binding_id=? AND request_key=?',b.binding_id,args.request_key);
-    const oldPayload=previous ? JSON.parse(previous.payload_json) : undefined;
-    if(previous && (previous.conversation_id!==args.conversation_id || oldPayload.in_thread_of!==args.in_thread_of || oldPayload.reply_to?.message_id!==args.reply_to_message_id))
-      fail(409,'operation_key_content_conflict');
-    const replyTo=previous ? oldPayload.reply_to : this.pa.ctx.messaging.replyReference(args.conversation_id,args.reply_to_message_id);
-    const threadRoot=previous ? oldPayload.in_thread_of : threadRootOrFail(this.db,args.conversation_id,args.in_thread_of);
-    assertThreadQuote(this.db,args.conversation_id,threadRoot,replyTo?.message_id);
-    const taskCardSummaries = taskCards?.map(ref => {
-      const row = one(this.db, 'SELECT conversation_id, revision, document_json FROM task_graphs WHERE graph_id=?', ref.graph_id)!;
-      const doc = JSON.parse(row.document_json);
-      const node = doc.nodes.find((n: Row) => n.id === ref.node_id)!;
-      return {
-        ...ref,
-        conversation_id: row.conversation_id,
-        graph_revision: row.revision,
-        title: node.title,
-        status: node.status,
-        ...(node.description ? { description: node.description } : {}),
-        ...(node.result ? { result: node.result } : {}),
-        ...(node.proposed_for_user_id ? { proposed_for_user_id: node.proposed_for_user_id } : {}),
-        ...(node.wait ? { wait: node.wait } : {}),
-      };
-    });
-    const payload={...(threadRoot?{in_thread_of:threadRoot}:{}),...(replyTo?{reply_to:replyTo}:{}),representation:args.representation??'self',content:args.content,attachments:attachments.items,attachment_snapshots:attachments.snapshots,...(taskCards?.length?{task_cards:taskCards,task_card_summaries:taskCardSummaries}:{}),...(args.task?{task:args.task}:{}),...(interactive?{interactive}:{}),...(securityNotice?{incident_ref:securityNotice.id}:{}),...(args.transport?{transport:this.transport(b,args.conversation_id,args.transport)}:{})}, hash=digest(payload);
+    const {payload, previous, oldPayload, hash, securityNotice} = this.freezePublication(b, args, taskCards, images);
     if(payload.transport && this.pa.ownerConversation(b,args.conversation_id))return {owner_private:true,conversation_id:args.conversation_id};
     this.destination(b,args.conversation_id,payload);
     if(previous) {
@@ -325,7 +278,7 @@ export class PersonalActions {
     // The runtime supplies actual read bodies. IM contributes only current access facts.
     const sourceIds = new Set<string>([
       ...all(this.db,'SELECT DISTINCT conversation_id FROM pa_source_reads WHERE binding_id=? ORDER BY conversation_id',b.binding_id).map(r => String(r.conversation_id)),
-      ...(taskCardSummaries?.map(s => String(s.conversation_id)) ?? []),
+      ...(payload.task_card_summaries?.map(s => String(s.conversation_id)) ?? []),
     ]);
     const sources = [...sourceIds].sort().map(conversation_id => ({ conversation_id, allowed: this.pa.sourceAllowed(b, conversation_id) }));
     const chat=one(this.db,'SELECT id,title,type,external_source,space_id,visibility FROM conversations WHERE id=?',args.conversation_id)!;
@@ -352,6 +305,114 @@ export class PersonalActions {
     this.db.prepare(`INSERT INTO pa_operations(operation_id,binding_id,request_key,policy_revision,disclosure_revision,conversation_id,audience_json,payload_json,payload_digest,evidence_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(id,b.binding_id,args.request_key,policy.revision,0,args.conversation_id,JSON.stringify(evidence.recipient_ids),JSON.stringify(payload),hash,JSON.stringify(evidence),now());
     return this.project(this.operation(b,id));
   }
+  private assertProposalShape(args: Row): void {
+    if(args.reply_draft!==undefined)fail(422,'reply_draft is retired; use ComposeMessage');
+    if(args.network)fail(422,'unsupported_disclosure_kind');
+    if(args.representation!==undefined&&!['self','owner'].includes(args.representation))fail(422,'invalid_representation');
+    if(args.representation==='owner'&&(args.task||args.transport||args.incident_ref))fail(422,'invalid_owner_representation');
+  }
+
+  private authorizedTaskCards(b: Row, value: unknown): TaskCardRef[] | undefined {
+    if (value == null) return;
+    let refs;
+    try { refs = chatTaskCards(value); } catch (error) { fail(422, (error as Error).message); }
+    for (const ref of refs!) {
+      const graph = one(this.db, 'SELECT conversation_id, document_json FROM task_graphs WHERE graph_id=?', ref.graph_id);
+      if (!graph || !this.pa.sourceAllowed(b, graph.conversation_id, 'read')) fail(403, 'task_card_source_not_accessible');
+      const doc = JSON.parse(graph.document_json);
+      if (!Array.isArray(doc.nodes) || !doc.nodes.some((node: Row) => node.id === ref.node_id)) fail(404, 'task_card_node_not_found');
+    }
+    return refs;
+  }
+
+  private freezePublication(b: Row, args: Row, taskCards: TaskCardRef[] | undefined, images: Row[], options?: {pureOwnerPrivate?: boolean}) {
+    const destination = args.conversation_id;
+    let interactive;
+    try { interactive = interactiveResponse(args.interactive); } catch (error) { fail(422, (error as Error).message); }
+    if (interactive?.source_mode === 'patch') {
+      const original = this.pa.ctx.messaging.interactions.source(interactive.supersedes_message_id!, destination);
+      if (original.executor_agent_id !== b.agent_id) fail(403, 'interactive_source_not_accessible');
+      const {source_mode, ...publication} = interactive;
+      interactive = {...publication, source: mergeStatements(original.source, interactive.source)};
+    }
+    if (args.incident_ref && (interactive || args.attachments?.length || args.task || taskCards?.length)) fail(403, 'invalid_security_notice');
+    const attachments = this.attachments(b, destination, args.attachments ?? [], args.content + (interactive?.source ?? ''), images, options);
+    const securityNotice = args.incident_ref ? this.securityNotice(b, args.incident_ref, destination, args.content) : undefined;
+    const previous = one(this.db, 'SELECT * FROM pa_operations WHERE binding_id=? AND request_key=?', b.binding_id, args.request_key);
+    const oldPayload = previous ? JSON.parse(previous.payload_json) : undefined;
+    if (previous && (previous.conversation_id !== destination || oldPayload.in_thread_of !== args.in_thread_of || oldPayload.reply_to?.message_id !== args.reply_to_message_id))
+      fail(409, 'operation_key_content_conflict');
+    const replyTo = previous ? oldPayload.reply_to : this.pa.ctx.messaging.replyReference(destination, args.reply_to_message_id);
+    const threadRoot = previous ? oldPayload.in_thread_of : threadRootOrFail(this.db, destination, args.in_thread_of);
+    assertThreadQuote(this.db, destination, threadRoot, replyTo?.message_id);
+    const summaries = taskCards?.map(ref => {
+      const row = one(this.db, 'SELECT conversation_id, revision, document_json FROM task_graphs WHERE graph_id=?', ref.graph_id)!;
+      const node = JSON.parse(row.document_json).nodes.find((n: Row) => n.id === ref.node_id)!;
+      return {
+        ...ref, conversation_id: row.conversation_id, graph_revision: row.revision,
+        title: node.title, status: node.status,
+        ...(node.description ? {description: node.description} : {}),
+        ...(node.result ? {result: node.result} : {}),
+        ...(node.proposed_for_user_id ? {proposed_for_user_id: node.proposed_for_user_id} : {}),
+        ...(node.wait ? {wait: node.wait} : {}),
+      };
+    });
+    // JSON field order participates in the digest stored with the operation.
+    const payload = {
+      ...(threadRoot ? {in_thread_of: threadRoot} : {}),
+      ...(replyTo ? {reply_to: replyTo} : {}),
+      representation: args.representation ?? 'self',
+      content: args.content,
+      attachments: attachments.items,
+      attachment_snapshots: attachments.snapshots,
+      ...(taskCards?.length ? {task_cards: taskCards, task_card_summaries: summaries} : {}),
+      ...(args.task ? {task: args.task} : {}),
+      ...(interactive ? {interactive} : {}),
+      ...(securityNotice ? {incident_ref: securityNotice.id} : {}),
+      ...(args.transport ? {transport: this.transport(b, destination, args.transport)} : {}),
+    };
+    return {payload, previous, oldPayload, hash: digest(payload), securityNotice};
+  }
+
+  private persistLocalPublication(b: Row, destination: string, operationId: string, payload: Row, snapshots: (Row & {bytes: Buffer})[]) {
+    const messaging = this.pa.ctx.messaging;
+    const copies = new Map<string, string>();
+    for (const snapshot of snapshots) {
+      const id = randomUUID().replaceAll('-', '');
+      const storage = `pa-${id}`;
+      writeFileSync(join(dirname(this.pa.ctx.dbPath!), 'message-images', storage), snapshot.bytes, {flag: 'wx'});
+      this.db.prepare('INSERT INTO message_images VALUES(?,?,?,?,?,?,?,?)').run(
+        id, destination, `pa:${operationId}:${snapshot.resource_id}`, snapshot.sha256,
+        snapshot.content_type, snapshot.file_name, snapshot.byte_size, storage,
+      );
+      const kind = snapshot.url.includes('/images/') ? 'images' : 'attachments';
+      copies.set(snapshot.url, `/im/v1/conversations/${destination}/${kind}/${id}`);
+    }
+    const rewrite = (value: string) => value.replace(/\/im\/v1\/conversations\/([^/\s]+)\/(images|attachments)\/([\w-]+)/g, url => copies.get(url) ?? url);
+    const owner = payload.representation === 'owner';
+    const interactive = payload.interactive ? {...payload.interactive, source: rewrite(payload.interactive.source)} : undefined;
+    const message = messaging.insertMessage(
+      destination, owner ? b.owner_user_id : messaging.agentUser(b.agent_id).id, owner ? 'user' : 'agent',
+      rewrite(payload.content), payload.attachments.map((a: Row) => ({...a, url: rewrite(a.url)})),
+      `pa:${operationId}`, 'completed', {
+        publish: false, interactive,
+        ...(payload.task_cards ? {task_cards: payload.task_cards} : {}),
+        thread_root_id: threadRootOrFail(this.db, destination, payload.in_thread_of),
+        ...(payload.reply_to ? {reply_to: payload.reply_to} : {}),
+        ...(destination !== b.conversation_id ? {personal_source: {
+          binding_id: b.binding_id, agent_id: b.agent_id, owner_user_id: b.owner_user_id,
+          display_name: b.display_name, operation_id: owner ? operationId : null,
+        }} : {}),
+      },
+    );
+    if (owner) messaging.queueRepresentedRelays(message, b.agent_id);
+    else {
+      messaging.queueDirectAgentRelays(message);
+      this.pa.ctx.gateway.groupReply?.(message.id, {deferDelivery: true});
+    }
+    return message;
+  }
+
   private snapshotBytes(snapshot:Row):Buffer {
     const resource=one(this.db,'SELECT * FROM message_images WHERE conversation_id=? AND image_id=?',snapshot.conversation_id,snapshot.resource_id);
     if(!resource||!this.pa.ctx.dbPath)fail(409,'attachment_snapshot_unavailable');
@@ -360,10 +421,7 @@ export class PersonalActions {
     return bytes;
   }
   private async preparePureOwnerPrivate(b:Row,args:Row):Promise<Row|undefined> {
-    if(args.reply_draft!==undefined)fail(422,'reply_draft is retired; use ComposeMessage');
-    if(args.network)fail(422,'unsupported_disclosure_kind');
-    if(args.representation!==undefined&&!['self','owner'].includes(args.representation))fail(422,'invalid_representation');
-    if(args.representation==='owner'&&(args.task||args.transport||args.incident_ref))fail(422,'invalid_owner_representation');
+    this.assertProposalShape(args);
     if(args.transport)return undefined;
     if(args.task) {
       const command=args.task;
@@ -412,99 +470,25 @@ export class PersonalActions {
     const destination=args.conversation_id;
     if(typeof destination!=='string' || !destination || destination===b.conversation_id || !isPureOwnerPrivateConversation(this.db,destination,b.owner_id,b.agent_id))return undefined;
     if(args.lifecycle_revision!==undefined)requireLifecycle(this.db,b.agent_id,args.lifecycle_revision);
-    let taskCards:TaskCardRef[]|undefined;
-    if(args.task_cards!=null) {
-      try { taskCards=chatTaskCards(args.task_cards); } catch (error) { fail(422,(error as Error).message); }
-      for(const ref of taskCards!) {
-        const graph=one(this.db,'SELECT conversation_id, document_json FROM task_graphs WHERE graph_id=?',ref.graph_id);
-        if(!graph||!this.pa.sourceAllowed(b,graph.conversation_id,'read'))fail(403,'task_card_source_not_accessible');
-        const doc=JSON.parse(graph.document_json);
-        if(!Array.isArray(doc.nodes)||!doc.nodes.some((n:Row)=>n.id===ref.node_id))fail(404,'task_card_node_not_found');
-      }
-    }
+    const taskCards = this.authorizedTaskCards(b,args.task_cards);
     if(typeof args.request_key!=='string'||!args.request_key||typeof args.content!=='string'||(!args.content.trim()&&args.interactive===undefined&&!taskCards?.length))fail(422,'concrete_proposal_required');
     this.requireWritableScope(b,destination);
     if(!this.pa.sourceAllowed(b,destination,'write'))fail(403,'destination_not_accessible');
-    let interactive;try{interactive=interactiveResponse(args.interactive);}catch(error){fail(422,(error as Error).message);}
-    if(interactive?.source_mode==='patch') {
-      const original=this.pa.ctx.messaging.interactions.source(interactive.supersedes_message_id!,destination);
-      if(original.executor_agent_id!==b.agent_id)fail(403,'interactive_source_not_accessible');
-      const {source_mode,...publication}=interactive;
-      interactive={...publication,source:mergeStatements(original.source,interactive.source)};
-    }
-    if(args.incident_ref&&(interactive||args.attachments?.length||taskCards?.length))fail(403,'invalid_security_notice');
-    const attachments=this.attachments(b,destination,args.attachments??[],args.content+(interactive?.source??''),[],{pureOwnerPrivate:true});
-    const securityNotice=args.incident_ref?this.securityNotice(b,args.incident_ref,destination,args.content):undefined;
-    const previous=one(this.db,'SELECT * FROM pa_operations WHERE binding_id=? AND request_key=?',b.binding_id,args.request_key);
-    const oldPayload=previous?JSON.parse(previous.payload_json):undefined;
-    if(previous&&(previous.conversation_id!==destination||oldPayload.in_thread_of!==args.in_thread_of||oldPayload.reply_to?.message_id!==args.reply_to_message_id))
-      fail(409,'operation_key_content_conflict');
-    const replyTo=previous?oldPayload.reply_to:this.pa.ctx.messaging.replyReference(destination,args.reply_to_message_id);
-    const threadRoot=previous?oldPayload.in_thread_of:threadRootOrFail(this.db,destination,args.in_thread_of);
-    assertThreadQuote(this.db,destination,threadRoot,replyTo?.message_id);
-    const taskCardSummaries=taskCards?.map(ref=>{
-      const row=one(this.db,'SELECT conversation_id, revision, document_json FROM task_graphs WHERE graph_id=?',ref.graph_id)!;
-      const doc=JSON.parse(row.document_json);
-      const node=doc.nodes.find((n:Row)=>n.id===ref.node_id)!;
-      return {
-        ...ref,
-        conversation_id:row.conversation_id,
-        graph_revision:row.revision,
-        title:node.title,
-        status:node.status,
-        ...(node.description?{description:node.description}:{}),
-        ...(node.result?{result:node.result}:{}),
-        ...(node.proposed_for_user_id?{proposed_for_user_id:node.proposed_for_user_id}:{}),
-        ...(node.wait?{wait:node.wait}:{}),
-      };
-    });
-    const payload={
-      ...(threadRoot?{in_thread_of:threadRoot}:{}),
-      ...(replyTo?{reply_to:replyTo}:{}),
-      representation:args.representation??'self',
-      content:args.content,
-      attachments:attachments.items,
-      attachment_snapshots:attachments.snapshots,
-      ...(taskCards?.length?{task_cards:taskCards,task_card_summaries:taskCardSummaries}:{}),
-      ...(interactive?{interactive}:{}),
-      ...(securityNotice?{incident_ref:securityNotice.id}:{}),
-    };
-    const hash=digest(payload);
+    const {payload, previous, oldPayload, hash} = this.freezePublication(b, args, taskCards, [], {pureOwnerPrivate: true});
     this.destination(b,destination,payload);
     if(previous) {
       const samePayload=previous.payload_digest===hash || oldPayload.representation===undefined && digest({representation:'self',...oldPayload})===hash;
       if(!samePayload)fail(409,'operation_key_content_conflict');
       if(previous.state==='confirmed')return {state:'confirmed',message_id:previous.message_id,conversation_id:previous.conversation_id};
     }
-    const snapshotsWithBytes: Array<Row & { bytes: Buffer }> = attachments.snapshots.map((snapshot: Row) => ({ ...snapshot, bytes: this.snapshotBytes(snapshot) }));
+    const snapshotsWithBytes: Array<Row & { bytes: Buffer }> = payload.attachment_snapshots.map((snapshot: Row) => ({ ...snapshot, bytes: this.snapshotBytes(snapshot) }));
     const committed=transaction(this.db,()=>{
       if(!isPureOwnerPrivateConversation(this.db,destination,b.owner_id,b.agent_id))return undefined;
       if(args.lifecycle_revision!==undefined)requireLifecycle(this.db,b.agent_id,args.lifecycle_revision);
       this.destination(b,destination,payload);
       const policy=one(this.db,'SELECT * FROM pa_policies WHERE binding_id=?',b.binding_id)!;
       const opId=previous?.operation_id ?? randomUUID();
-      const s=this.pa.ctx.messaging;
-      const copies=new Map<string,string>();
-      for(const snapshot of snapshotsWithBytes) {
-        const id=randomUUID().replaceAll('-',''),storage=`pa-${id}`;
-        writeFileSync(join(dirname(this.pa.ctx.dbPath!),'message-images',storage),snapshot.bytes,{flag:'wx'});
-        this.db.prepare('INSERT INTO message_images VALUES(?,?,?,?,?,?,?,?)').run(id,destination,`pa:${opId}:${snapshot.resource_id}`,snapshot.sha256,snapshot.content_type,snapshot.file_name,snapshot.byte_size,storage);
-        const kind=snapshot.url.includes('/images/')?'images':'attachments';
-        copies.set(snapshot.url,`/im/v1/conversations/${destination}/${kind}/${id}`);
-      }
-      const rewrite=(value:string)=>value.replace(/\/im\/v1\/conversations\/([^/\s]+)\/(images|attachments)\/([\w-]+)/g,(url:string)=>copies.get(url)??url);
-      const owner=payload.representation==='owner';
-      const rewrittenInteractive=payload.interactive?{...payload.interactive,source:rewrite(payload.interactive.source)}:undefined;
-      const message=s.insertMessage(destination,owner?b.owner_user_id:s.agentUser(b.agent_id).id,owner?'user':'agent',rewrite(payload.content),payload.attachments.map((a:Row)=>({...a,url:rewrite(a.url)})),`pa:${opId}`,'completed',{
-        publish:false,
-        interactive:rewrittenInteractive,
-        ...(payload.task_cards?{task_cards:payload.task_cards}:{}),
-        thread_root_id:threadRootOrFail(this.db,destination,payload.in_thread_of),
-        ...(payload.reply_to?{reply_to:payload.reply_to}:{}),
-        personal_source:{binding_id:b.binding_id,agent_id:b.agent_id,owner_user_id:b.owner_user_id,display_name:b.display_name,operation_id:owner?opId:null},
-      });
-      if(owner)s.queueRepresentedRelays(message,b.agent_id);
-      else {s.queueDirectAgentRelays(message);this.pa.ctx.gateway.groupReply?.(message.id,{deferDelivery:true});}
+      const message=this.persistLocalPublication(b,destination,opId,payload,snapshotsWithBytes);
       if(previous) {
         this.db.prepare("UPDATE pa_operations SET policy_revision=?,audience_json=?,payload_json=?,payload_digest=?,state='confirmed',message_id=?,verdict_ref=NULL WHERE operation_id=?")
           .run(policy.revision,JSON.stringify(this.audience(destination)),JSON.stringify(payload),hash,message.id,opId);
@@ -574,7 +558,7 @@ export class PersonalActions {
     const result=transaction(this.db,()=>{
       const op=this.operation(b,args.proposal_ref);const snapshots=this.validate(b,op);
       if(op.state!=='allowed'||!op.verdict_ref||op.verdict_ref!==args.verdict_ref)fail(403,'independent_review_required');
-      const payload=JSON.parse(op.payload_json),s=this.pa.ctx.messaging;
+      const payload=JSON.parse(op.payload_json);
       if(payload.task) {
         const task=payload.task;
         const result=this.pa.ctx.gateway.tasks.executeDelegated({kind:'agent',id:b.agent_id,node_id:b.node_id,source_message_id:task.source_message_id,lifecycle_revision:args.lifecycle_revision},b.owner_user_id,task.action,task.arguments,notices,waits);
@@ -585,21 +569,7 @@ export class PersonalActions {
         this.db.prepare("UPDATE pa_operations SET state='sending',verdict_ref=NULL WHERE operation_id=?").run(op.operation_id);
         return {state:'sending',conversation_id:op.conversation_id,payload};
       }
-      const copies=new Map<string,string>();
-      for(const snapshot of snapshots) {
-        const id=randomUUID().replaceAll('-',''),storage=`pa-${id}`;
-        writeFileSync(join(dirname(this.pa.ctx.dbPath!),'message-images',storage),snapshot.bytes,{flag:'wx'});
-        this.db.prepare('INSERT INTO message_images VALUES(?,?,?,?,?,?,?,?)').run(id,op.conversation_id,`pa:${op.operation_id}:${snapshot.resource_id}`,snapshot.sha256,snapshot.content_type,snapshot.file_name,snapshot.byte_size,storage);
-        const kind=snapshot.url.includes('/images/')?'images':'attachments';
-        copies.set(snapshot.url,`/im/v1/conversations/${op.conversation_id}/${kind}/${id}`);
-      }
-      const rewrite=(value:string)=>value.replace(/\/im\/v1\/conversations\/([^/\s]+)\/(images|attachments)\/([\w-]+)/g,(url:string)=>copies.get(url)??url);
-      const owner=payload.representation==='owner';
-      const interactive=payload.interactive?{...payload.interactive,source:rewrite(payload.interactive.source)}:undefined;
-      const message=s.insertMessage(op.conversation_id,owner?b.owner_user_id:s.agentUser(b.agent_id).id,owner?'user':'agent',rewrite(payload.content),payload.attachments.map((a:Row)=>({...a,url:rewrite(a.url)})),`pa:${op.operation_id}`,'completed',{publish:false,interactive,...(payload.task_cards?{task_cards:payload.task_cards}:{}),thread_root_id:threadRootOrFail(this.db,op.conversation_id,payload.in_thread_of),...(payload.reply_to?{reply_to:payload.reply_to}:{}),
-        ...(op.conversation_id!==b.conversation_id?{personal_source:{binding_id:b.binding_id,agent_id:b.agent_id,owner_user_id:b.owner_user_id,display_name:b.display_name,operation_id:owner?op.operation_id:null}}:{})});
-      if(owner)s.queueRepresentedRelays(message,b.agent_id);
-      else {s.queueDirectAgentRelays(message);this.pa.ctx.gateway.groupReply?.(message.id,{deferDelivery:true});}
+      const message=this.persistLocalPublication(b,op.conversation_id,op.operation_id,payload,snapshots);
       this.db.prepare("UPDATE pa_operations SET state='confirmed',message_id=?,verdict_ref=NULL WHERE operation_id=?").run(message.id,op.operation_id);
       if(payload.incident_ref)this.db.prepare('UPDATE pa_incidents SET peer_notice_message_id=? WHERE id=?').run(message.id,payload.incident_ref);
       return {state:'confirmed',message_id:message.id,conversation_id:op.conversation_id};

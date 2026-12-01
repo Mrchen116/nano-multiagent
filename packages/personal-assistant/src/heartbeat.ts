@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { writeTransaction } from './sqlite.js';
 import type { AgentConfiguration, RuntimePort, SessionBinding } from '@nano/product-contracts';
 import { heartbeatDue, heartbeatTasks, withinActiveHours, type HeartbeatSettings } from './heartbeat-policy.js';
 import { formatLocalTime } from '@nano/product-contracts';
@@ -128,11 +129,10 @@ export class Heartbeat {
     }
     if(!this.valid(intent.agentId,intent.generation??0,intent.lifecycle_revision))return;
     // Busy is a skipped boundary, never a delayed low-priority wake behind human work.
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       this.db.prepare('INSERT INTO due VALUES(?,?,?) ON CONFLICT(agent,task) DO UPDATE SET time=excluded.time').run(intent.agentId, intent.task, intent.due);
-      this.db.prepare('DELETE FROM pending WHERE agent=?').run(intent.agentId); this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      this.db.prepare('DELETE FROM pending WHERE agent=?').run(intent.agentId);
+    });
     } finally { this.admitting.delete(intent.agentId); }
   }
   async stop(): Promise<void> { this.running = false; clearTimeout(this.timer); await this.active; this.db.close(); }

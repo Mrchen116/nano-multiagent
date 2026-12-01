@@ -1,10 +1,10 @@
+import { createSingleThread } from './agent-test-ports.js';
 import {StatementSync} from 'node:sqlite';
 import {expect,it,vi} from 'vitest';
 import type {AgentConfiguration,RelayInput} from '@nano/product-contracts';
 import {NodeStore} from '../src/store.js';
 import {InboxStore} from '../src/inbox.js';
 import {TaskContext} from '../src/task-context.js';
-import {SingleThread} from '../src/single-thread.js';
 const agent:AgentConfiguration={agentId:'a',mode:'global',workspace:'/tmp',revision:'1',provider:'p',model:'m'};
 const original=(id:string):RelayInput=>({agent_id:'a',conversation_id:'chat',idempotency_key:id,relay_task_id:id,message:{id,content:'Original '+id,sender_type:'system',sender_user_id:'human',attachments:[],system_notice:{kind:'task_graph',attention_actor_ids:['a']}},metadata:{task_context:true}});
 const runtime={request:async()=>({}),onNotification:()=>()=>{}};
@@ -56,7 +56,7 @@ it('returns explicit unavailable while retaining pending originals, then recover
 });
 it('does not submit a second SingleThread identity or wake for a passive indexed Task notice',async()=>{
  const store=new NodeStore(':memory:','owner'),receipts:unknown[]=[];
- const product=new SingleThread({nodeId:'node',ownerId:'owner',agents:[{...agent,mode:'single_thread'}],store,runtime:{...runtime,request:async()=>{throw new Error('unexpected native wake');}},relay:{request:async(type,args)=>{receipts.push({type,args});return {type:'result',payload:{ok:true}};}},image:async()=>'',onError:error=>{throw error;}});
+ const product=createSingleThread({agents:[{...agent,mode:'single_thread'}],store,runtime:{...runtime,request:async()=>{throw new Error('unexpected native wake');}},relay:{request:async(type,args)=>{receipts.push({type,args});return {type:'result',payload:{ok:true}};}}});
  try{await product.receive(original('original'));expect(receipts).toHaveLength(1);expect(store.bindings()).toHaveLength(0);}finally{await product.stop();store.close();}
 });
 

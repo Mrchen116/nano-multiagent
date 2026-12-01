@@ -8,8 +8,8 @@ import {
   ownerDirect,
   providerFacts,
   publishCollaborationScopeTransitionEffects,
-  reconcileProjectGroupLossInTx,
-  snapshotProjectGroupDirects,
+  changeGroupMembership,
+  projectGroupDirects,
   storedProviderFacts,
 } from './collaboration.js';
 import { matchesExternalChannel } from './channels.js';
@@ -80,6 +80,7 @@ function assertProjectAgentCrossGroupShare(
   if (!globalProjectAgents.length) return;
   const conflictingAgentIds: string[] = [];
   for (const projAgent of globalProjectAgents) {
+    if (confirmed && projAgent.agent_owner_id === callerOwnerId) continue;
     const targetExt = new Set(
       finalMemberRows
         .filter(
@@ -118,11 +119,7 @@ function assertProjectAgentCrossGroupShare(
       if (!otherExt.size) return false;
       return otherExt.size !== targetExt.size || [...targetExt].some(uid => !otherExt.has(uid));
     });
-    if (hasDifferentExternalGroup) {
-      if (projAgent.agent_owner_id !== callerOwnerId || !confirmed) {
-        conflictingAgentIds.push(String(projAgent.agent_id));
-      }
-    }
+    if (hasDifferentExternalGroup) conflictingAgentIds.push(String(projAgent.agent_id));
   }
   if (conflictingAgentIds.length) {
     fail(409, {
@@ -135,25 +132,8 @@ function assertProjectAgentCrossGroupShare(
 }
 
 function broadcastRestoredProjectDirects(db: ImContext['db'], groupId: string, s: Messaging): void {
-  const projectAgents = all(
-    db,
-    `SELECT ap.*, u.id AS agent_user_id FROM conversation_participants cp
-     JOIN users u ON u.id=cp.user_id
-     JOIN agent_profiles ap ON u.username='agent:'||ap.agent_id
-     WHERE cp.conversation_id=? AND ap.is_stale=0 AND ap.collaboration_scope='project'`,
-    groupId,
-  );
-  for (const agent of projectAgents) {
-    const directs = all(
-      db,
-      `SELECT c.* FROM conversations c
-       JOIN conversation_participants p ON p.conversation_id=c.id
-       WHERE p.user_id=? AND c.type='direct' AND c.external_source IS NULL AND c.dissolved_at IS NULL`,
-      agent.agent_user_id,
-    ).filter(c => !isOwnerInternalConversation(db, c.id, agent.owner_id) && canAgentAccessConversation(db, agent, c));
-    for (const d of directs) {
-      s.membership(d.id, s.members(d.id).map(u => u.id));
-    }
+  for (const [, directs] of projectGroupDirects(db, groupId)) {
+    for (const id of directs) s.membership(id, s.members(id).map(u => u.id));
   }
 }
 export class Messaging {
@@ -1049,19 +1029,11 @@ export class Messaging {
     const c = conversationAccess(this.db,id,userId);
     if (!c?.can_write) fail(404,"conversation_id not found");
     if (c.creator_id !== userId) fail(403,"only creator can delete group");
-    let notices: ChatMessage[] = [];
-    let projectEffects = new Map<string, import('./collaboration.js').ScopeTransitionEffects>();
-    const graphIds = transaction(this.db,()=>{
-      const projSnap = c.visibility === 'private' ? snapshotProjectGroupDirects(this.db, id) : undefined;
-      const before=captureTaskContextAccess(this.db,{conversationIds:[id, ...(projSnap?.allDirectConversationIds ?? [])]});
+    const {value: graphIds, effects: projectEffects, notices} = changeGroupMembership(this.db, c, userId, undefined, () => {
       const at = now();
       this.db.prepare("UPDATE conversations SET dissolved_at=? WHERE id=?").run(at,id);
       const graphIds = this.ctx.gateway.tasks.closeForConversationDissolution(id,userId,at);
       this.db.prepare("UPDATE relay_tasks SET status='cancelled',updated_at=? WHERE conversation_id=? AND status IN ('queued','sent','accepted')").run(at,id);
-      if (projSnap) {
-        projectEffects = reconcileProjectGroupLossInTx(this.db, id, projSnap);
-      }
-      notices = revokeLostTaskContextAccess(this.db,before,userId);
       return graphIds;
     });
     for (const graphId of graphIds) this.ctx.gateway.tasks.notifyChange(undefined,graphId);
@@ -1438,21 +1410,9 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const recipients = s.members(id).map((u) => u.id);
     const removedUser = one(db, "SELECT username FROM users WHERE id=?", uid);
     const removedAgentId = removedUser?.username?.startsWith("agent:") ? String(removedUser.username).slice(6) : undefined;
-    let projectEffects = new Map<string, import('./collaboration.js').ScopeTransitionEffects>();
-    const notices = transaction(db, () => {
-      const projSnap = c.visibility === "private" ? snapshotProjectGroupDirects(db, id) : undefined;
-      const before = captureTaskContextAccess(db, { conversationIds: [id, ...(projSnap?.allDirectConversationIds ?? [])] });
+    const {effects: projectEffects, notices} = changeGroupMembership(db, c, p.id, removedAgentId, () => {
       db.prepare("DELETE FROM conversation_participants WHERE conversation_id=? AND user_id=?").run(id, uid);
       db.prepare("DELETE FROM thread_follows WHERE conversation_id=? AND user_id=?").run(id, uid);
-      if (projSnap || removedAgentId) {
-        projectEffects = reconcileProjectGroupLossInTx(
-          db,
-          id,
-          projSnap ?? { projectAgentIds: [], accessibleDirectsByAgent: new Map(), allDirectConversationIds: [] },
-          removedAgentId,
-        );
-      }
-      return revokeLostTaskContextAccess(db, before, p.id);
     });
     s.publishMessages(notices);
     for (const [agentId, effects] of projectEffects) {

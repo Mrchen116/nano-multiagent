@@ -7,7 +7,7 @@ use crate::config::{
 };
 use crate::host_server::{refresh_stored_session_serialized, HostSharedState};
 use crate::local_node::{
-    configure_hidden_command, extract_tar_gz, file_sha256, launch_verified_installer,
+    extract_tar_gz, file_sha256, launch_verified_installer, run_bundle_layout, RuntimeArchive,
     publish_seed_directory, resolve_active_bundle, resolve_active_ui_bundle,
     standalone_node_rel_path, verify_ready_ui_version_root,
 };
@@ -19,7 +19,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -700,47 +699,7 @@ fn unpack_staged_hot_bundle_blocking(
     }
 
     let final_runtime_root = runtimes_dir.join(runtime_sha);
-    if !final_runtime_root.join(".ready").is_file() {
-        let backing = tempfile::Builder::new()
-            .prefix("ota-rt-")
-            .tempdir_in(&runtimes_dir)
-            .map_err(|e| e.to_string())?;
-        let stage = backing.path();
-        extract_tar_gz(cached_rt, stage)?;
-        let node_bin = stage.join(standalone_node_rel_path());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if node_bin.is_file() {
-                let _ = fs::set_permissions(&node_bin, fs::Permissions::from_mode(0o755));
-            }
-        }
-        let layout = stage.join("layout.mjs");
-        if layout.is_file() {
-            let mut cmd = Command::new(&node_bin);
-            configure_hidden_command(&mut cmd);
-            let out = cmd
-                .arg(&layout)
-                .arg("runtime")
-                .arg(stage)
-                .arg(&final_runtime_root)
-                .output()
-                .map_err(|e| e.to_string())?;
-            if !out.status.success() {
-                return Err(format!("runtime layout.mjs failed: {}", String::from_utf8_lossy(&out.stderr)));
-            }
-        }
-        fs::write(stage.join(".ready"), b"").map_err(|e| e.to_string())?;
-        if !final_runtime_root.join(".ready").is_file() {
-            #[cfg(windows)]
-            {
-                crate::local_node::publish_seed_runtime(stage, &final_runtime_root)?;
-                let _ = backing.keep();
-            }
-            #[cfg(not(windows))]
-            publish_seed_directory(stage, &final_runtime_root)?;
-        }
-    }
+    RuntimeArchive::HotUpdate.install(cached_rt, &runtimes_dir, &final_runtime_root)?;
 
     let node_bin = final_runtime_root.join(standalone_node_rel_path());
     let layout = final_runtime_root.join("layout.mjs");
@@ -753,17 +712,10 @@ fn unpack_staged_hot_bundle_blocking(
     let unpack_res = (|| -> Result<(), String> {
         extract_tar_gz(cached_app, &app_extract)?;
         if layout.is_file() {
-            let mut cmd = Command::new(&node_bin);
-            configure_hidden_command(&mut cmd);
-            let out = cmd
-                .arg(&layout)
-                .arg("version")
-                .arg(&version_stage)
-                .arg(&final_version_root)
-                .arg(&final_runtime_root)
-                .arg(&app_extract)
-                .output()
-                .map_err(|e| e.to_string())?;
+            let out = run_bundle_layout(
+                &node_bin, &layout, "version",
+                &[&version_stage, &final_version_root, &final_runtime_root, &app_extract],
+            ).map_err(|e| e.to_string())?;
             if !out.status.success() {
                 return Err(format!("version layout.mjs failed: {}", String::from_utf8_lossy(&out.stderr)));
             }
@@ -806,13 +758,7 @@ fn unpack_staged_hot_bundle_blocking(
         }
         if !final_version_root.join(".ready").is_file() {
             if layout.is_file() && final_version_root.join("workspaces.json").is_file() {
-                let mut verify_cmd = Command::new(&node_bin);
-                configure_hidden_command(&mut verify_cmd);
-                let out = verify_cmd
-                    .arg(&layout)
-                    .arg("verify")
-                    .arg(&final_version_root)
-                    .output()
+                let out = run_bundle_layout(&node_bin, &layout, "verify", &[&final_version_root])
                     .map_err(|e| {
                         let _ = fs::remove_dir_all(&final_version_root);
                         e.to_string()
@@ -1458,6 +1404,48 @@ pub fn on_internal_reload_assets(state: &HostSharedState, expected_origin: &str)
     notify_ui_updater_changed(state, &im_origin);
 }
 
+fn finish_update_check(
+    state: &HostSharedState,
+    origin: &str,
+    update: impl FnOnce(&mut OriginUpdaterRuntime),
+) -> DesktopUpdaterSnapshot {
+    {
+        let mut map = state.updater.by_origin.lock().unwrap();
+        let rt = map.entry(origin.to_owned()).or_default();
+        update(rt);
+        rt.last_checked_at = Some(now_iso_string());
+    }
+    notify_ui_updater_changed(state, origin);
+    build_updater_snapshot(state)
+}
+
+fn finish_hot_bundle_stage(
+    state: &HostSharedState,
+    origin: &str,
+    result: Result<PathBuf, (String, &'static str)>,
+    source: &str,
+) -> bool {
+    let staged = result.is_ok();
+    let (phase, error) = match result {
+        Ok(_) => ("ready_to_switch", None),
+        Err((_, "cancelled")) => ("available", None),
+        Err((detail, code)) => {
+            append_host_log(Some(&state.paths), "WARN", &format!("{source} stage failed: {detail}"));
+            ("failed", Some(code))
+        }
+    };
+    if let Some(rt) = state.updater.by_origin.lock().unwrap().get_mut(origin) {
+        rt.phase = phase.to_owned();
+        rt.progress = None;
+        rt.cancel_tx = None;
+        if let Some(code) = error {
+            rt.error_code = Some(code.to_owned());
+        }
+    }
+    notify_ui_updater_changed(state, origin);
+    staged
+}
+
 pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> DesktopUpdaterSnapshot {
     if !state.is_seed_ready() || !manual && !read_updater_prefs(&state.paths).auto_update {
         return build_updater_snapshot(&state);
@@ -1470,13 +1458,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
         return build_updater_snapshot(&state);
     };
     if current_bundle.version == "source" && state.seed_archives_dir.is_none() {
-        let mut map = state.updater.by_origin.lock().unwrap();
-        let rt = map.entry(im_origin.clone()).or_default();
-        rt.phase = "source_mode".to_string();
-        rt.last_checked_at = Some(now_iso_string());
-        drop(map);
-        notify_ui_updater_changed(&state, &im_origin);
-        return build_updater_snapshot(&state);
+        return finish_update_check(&state, &im_origin, |rt| rt.phase = "source_mode".to_owned());
     }
 
     // Avoid clobbering an active download/switch unless user explicitly clicked Retry on a failed state.
@@ -1509,116 +1491,61 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
         }
     }
 
-    let response = match res {
-        Ok(r) => r,
-        Err(err) => {
-            append_host_log(Some(&state.paths), "WARN", &format!("Update check failed ({}): {}", manifest_url, err));
-            let mut map = state.updater.by_origin.lock().unwrap();
-            let rt = map.entry(im_origin.clone()).or_default();
-            if manual || rt.phase.is_empty() || rt.phase == "checking" {
-                rt.phase = "failed".to_string();
-                rt.error_code = Some("network_unreachable".to_string());
+    let network_failure = |include_empty_phase: bool| {
+        finish_update_check(&state, &im_origin, |rt| {
+            if manual || rt.phase == "checking" || (include_empty_phase && rt.phase.is_empty()) {
+                rt.phase = "failed".to_owned();
+                rt.error_code = Some("network_unreachable".to_owned());
             }
-            rt.last_checked_at = Some(now_iso_string());
-            drop(map);
-            notify_ui_updater_changed(&state, &im_origin);
-            return build_updater_snapshot(&state);
-        }
+        })
     };
-
-    let status_code = response.status().as_u16();
-    if status_code == 404 {
-        let _ = fs::remove_file(advertised_manifest_path(&state.paths, &im_origin));
-        let mut map = state.updater.by_origin.lock().unwrap();
-        let rt = map.entry(im_origin.clone()).or_default();
-        rt.phase = "unpublished".to_string();
-        rt.mode = None;
-        rt.target = None;
-        rt.progress = None;
-        rt.error_code = None;
-        rt.last_checked_at = Some(now_iso_string());
-        drop(map);
-        notify_ui_updater_changed(&state, &im_origin);
-        return build_updater_snapshot(&state);
-    }
-
-    if status_code == 503 {
-        let body_text = response.text().await.unwrap_or_default();
-        if body_text.to_ascii_lowercase().contains("not published") {
-            let _ = fs::remove_file(advertised_manifest_path(&state.paths, &im_origin));
-            let mut map = state.updater.by_origin.lock().unwrap();
-            let rt = map.entry(im_origin.clone()).or_default();
-            rt.phase = "unpublished".to_string();
+    let no_target = |phase: &str| {
+        finish_update_check(&state, &im_origin, |rt| {
+            rt.phase = phase.to_owned();
             rt.mode = None;
             rt.target = None;
             rt.progress = None;
             rt.error_code = None;
-            rt.last_checked_at = Some(now_iso_string());
-            drop(map);
-            notify_ui_updater_changed(&state, &im_origin);
-            return build_updater_snapshot(&state);
-        }
-        let mut map = state.updater.by_origin.lock().unwrap();
-        let rt = map.entry(im_origin.clone()).or_default();
-        if manual || rt.phase.is_empty() || rt.phase == "checking" {
-            rt.phase = "failed".to_string();
-            rt.error_code = Some("network_unreachable".to_string());
-        }
-        rt.last_checked_at = Some(now_iso_string());
-        drop(map);
-        notify_ui_updater_changed(&state, &im_origin);
-        return build_updater_snapshot(&state);
-    }
-
-    if !response.status().is_success() {
-        let mut map = state.updater.by_origin.lock().unwrap();
-        let rt = map.entry(im_origin.clone()).or_default();
-        if manual || rt.phase == "checking" {
-            rt.phase = "failed".to_string();
-            rt.error_code = Some("network_unreachable".to_string());
-        }
-        rt.last_checked_at = Some(now_iso_string());
-        drop(map);
-        notify_ui_updater_changed(&state, &im_origin);
-        return build_updater_snapshot(&state);
-    }
-
-    let Ok(raw_json) = response.json::<Value>().await else {
-        let mut map = state.updater.by_origin.lock().unwrap();
-        let rt = map.entry(im_origin.clone()).or_default();
-        rt.phase = "failed".to_string();
-        rt.error_code = Some("manifest_verification_failed".to_string());
-        rt.last_checked_at = Some(now_iso_string());
-        drop(map);
-        notify_ui_updater_changed(&state, &im_origin);
-        return build_updater_snapshot(&state);
+        })
     };
+    let response = match res {
+        Ok(r) => r,
+        Err(err) => {
+            append_host_log(Some(&state.paths), "WARN", &format!("Update check failed ({}): {}", manifest_url, err));
+            return network_failure(true);
+        }
+    };
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        let unpublished = match status {
+            404 => true,
+            503 => response.text().await.unwrap_or_default().to_ascii_lowercase().contains("not published"),
+            _ => false,
+        };
+        if unpublished {
+            let _ = fs::remove_file(advertised_manifest_path(&state.paths, &im_origin));
+            return no_target("unpublished");
+        }
+        return network_failure(status == 503);
+    }
 
+    let invalid_manifest = || {
+        finish_update_check(&state, &im_origin, |rt| {
+            rt.phase = "failed".to_owned();
+            rt.error_code = Some("manifest_verification_failed".to_owned());
+        })
+    };
+    let Ok(raw_json) = response.json::<Value>().await else {
+        return invalid_manifest();
+    };
     let trusted = load_trusted_release_config(&state.paths, Some(&current_bundle.version_root));
     let Some(manifest) = parse_desktop_release_manifest(&raw_json, &expected_platform, &trusted) else {
-        let mut map = state.updater.by_origin.lock().unwrap();
-        let rt = map.entry(im_origin.clone()).or_default();
-        rt.phase = "failed".to_string();
-        rt.error_code = Some("manifest_verification_failed".to_string());
-        rt.last_checked_at = Some(now_iso_string());
-        drop(map);
-        notify_ui_updater_changed(&state, &im_origin);
-        return build_updater_snapshot(&state);
+        return invalid_manifest();
     };
 
     let _ = write_private_json(&advertised_manifest_path(&state.paths, &im_origin), &raw_json);
     let Some(mode) = classify_target_release(&current_bundle.version, current_bundle.sha256.as_deref(), &manifest) else {
-        let mut map = state.updater.by_origin.lock().unwrap();
-        let rt = map.entry(im_origin.clone()).or_default();
-        rt.phase = "up_to_date".to_string();
-        rt.mode = None;
-        rt.target = None;
-        rt.progress = None;
-        rt.error_code = None;
-        rt.last_checked_at = Some(now_iso_string());
-        drop(map);
-        notify_ui_updater_changed(&state, &im_origin);
-        return build_updater_snapshot(&state);
+        return no_target("up_to_date");
     };
 
     let prefs = read_updater_prefs(&state.paths);
@@ -1670,43 +1597,9 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
                 let manifest_bg = manifest.clone();
                 tokio::spawn(async move {
                     let _guard = state_bg.updater.task_lock.lock().await;
-                    match stage_hot_bundle(state_bg.clone(), origin_bg.clone(), context_epoch, manifest_bg, cancel_rx).await {
-                        Ok(_) => {
-                            {
-                                let mut map = state_bg.updater.by_origin.lock().unwrap();
-                                if let Some(rt) = map.get_mut(&origin_bg) {
-                                    rt.phase = "ready_to_switch".to_string();
-                                    rt.progress = None;
-                                    rt.cancel_tx = None;
-                                }
-                            }
-                            notify_ui_updater_changed(&state_bg, &origin_bg);
-                            maybe_auto_apply_when_hidden(&state_bg);
-                        }
-                        Err((_, "cancelled")) => {
-                            {
-                                let mut map = state_bg.updater.by_origin.lock().unwrap();
-                                if let Some(rt) = map.get_mut(&origin_bg) {
-                                    rt.phase = "available".to_string();
-                                    rt.progress = None;
-                                    rt.cancel_tx = None;
-                                }
-                            }
-                            notify_ui_updater_changed(&state_bg, &origin_bg);
-                        }
-                        Err((detail, code)) => {
-                            append_host_log(Some(&state_bg.paths), "WARN", &format!("Background stage failed: {}", detail));
-                            {
-                                let mut map = state_bg.updater.by_origin.lock().unwrap();
-                                if let Some(rt) = map.get_mut(&origin_bg) {
-                                    rt.phase = "failed".to_string();
-                                    rt.error_code = Some(code.to_string());
-                                    rt.progress = None;
-                                    rt.cancel_tx = None;
-                                }
-                            }
-                            notify_ui_updater_changed(&state_bg, &origin_bg);
-                        }
+                    let result = stage_hot_bundle(state_bg.clone(), origin_bg.clone(), context_epoch, manifest_bg, cancel_rx).await;
+                    if finish_hot_bundle_stage(&state_bg, &origin_bg, result, "Background") {
+                        maybe_auto_apply_when_hidden(&state_bg);
                     }
                 });
             }
@@ -1948,36 +1841,10 @@ async fn apply_desktop_update_internal(
         }
         notify_ui_updater_changed(&state, &im_origin);
         let _guard = state.updater.task_lock.lock().await;
-        if let Err((detail, code)) = stage_hot_bundle(state.clone(), im_origin.clone(), context_epoch, target.clone(), rx).await {
-            if code == "cancelled" {
-                let mut map = state.updater.by_origin.lock().unwrap();
-                if let Some(rt) = map.get_mut(&im_origin) {
-                    rt.phase = "available".to_string();
-                    rt.progress = None;
-                    rt.cancel_tx = None;
-                }
-            } else {
-                append_host_log(Some(&state.paths), "WARN", &format!("On-demand stage failed: {}", detail));
-                let mut map = state.updater.by_origin.lock().unwrap();
-                if let Some(rt) = map.get_mut(&im_origin) {
-                    rt.phase = "failed".to_string();
-                    rt.error_code = Some(code.to_string());
-                    rt.progress = None;
-                    rt.cancel_tx = None;
-                }
-            }
-            notify_ui_updater_changed(&state, &im_origin);
+        let result = stage_hot_bundle(state.clone(), im_origin.clone(), context_epoch, target.clone(), rx).await;
+        if !finish_hot_bundle_stage(&state, &im_origin, result, "On-demand") {
             return Ok(build_updater_snapshot(&state));
         }
-        {
-            let mut map = state.updater.by_origin.lock().unwrap();
-            if let Some(rt) = map.get_mut(&im_origin) {
-                rt.phase = "ready_to_switch".to_string();
-                rt.progress = None;
-                rt.cancel_tx = None;
-            }
-        }
-        notify_ui_updater_changed(&state, &im_origin);
     }
 
     // Re-verify server did not switch during staging.

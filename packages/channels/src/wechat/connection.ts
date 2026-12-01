@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   WeChatItemType,
   WeChatMessageType,
+  type WeChatMessageItem,
   getWeChatConfig,
   getWeChatUpdates,
   resolveWeChatBaseUrl,
@@ -222,6 +223,15 @@ export class WeChatConnection {
     this.options.status?.('stopped');
   }
 
+  private botSession(abortSignal?: AbortSignal) {
+    return {
+      baseUrl: this.config.baseUrl,
+      token: this.wechatConfig.botToken,
+      env: this.env,
+      abortSignal,
+    };
+  }
+
   /** Sends sanitized, fence-safe chunked text (and optional pre-staged images) to the bound WeChat owner. */
   async send(
     chatId: string,
@@ -239,61 +249,56 @@ export class WeChatConnection {
     const chunks = chunkWeChatText(filtered);
     let lastMessageId = '';
 
+    const sendItem = (clientId: string, item: WeChatMessageItem) => sendWeChatItem({
+      ...this.botSession(this.abortController?.signal),
+      toUserId: targetUser,
+      contextToken,
+      clientId,
+      item,
+    });
+    const rememberSent = (clientId: string, messageId: string | undefined, quote: string) => {
+      lastMessageId = messageId || clientId;
+      if (messageId) this.rememberOutboundQuote(messageId, quote);
+    };
+
     for (const [index, chunk] of chunks.entries()) {
       const clientId = this.deterministicClientId(operationId, 'text', index);
-      const resp = await sendWeChatItem({
-        baseUrl: this.config.baseUrl,
-        token: this.wechatConfig.botToken,
-        toUserId: targetUser,
-        contextToken,
-        clientId,
-        item: { type: WeChatItemType.TEXT, text_item: { text: chunk } },
-        abortSignal: this.abortController?.signal,
-        env: this.env,
-      });
-      lastMessageId = resp.message_id || clientId;
-      if (resp.message_id) {
-        this.rememberOutboundQuote(resp.message_id, chunk);
-      }
+      const sent = await sendItem(clientId, { type: WeChatItemType.TEXT, text_item: { text: chunk } });
+      rememberSent(clientId, sent.message_id, chunk);
     }
 
     for (const [index, img] of (images ?? []).entries()) {
       const uploaded = await uploadWeChatOutboundImage({
         data: img.data,
         toUserId: targetUser,
-        baseUrl: this.config.baseUrl,
-        token: this.wechatConfig.botToken,
-        abortSignal: this.abortController?.signal,
-        env: this.env,
+        ...this.botSession(this.abortController?.signal),
       });
       const clientId = this.deterministicClientId(operationId, 'image', index);
-      const resp = await sendWeChatItem({
-        baseUrl: this.config.baseUrl,
-        token: this.wechatConfig.botToken,
-        toUserId: targetUser,
-        contextToken,
-        clientId,
-        item: {
-          type: WeChatItemType.IMAGE,
-          image_item: {
-            media: {
-              encrypt_query_param: uploaded.encryptQueryParam,
-              aes_key: uploaded.aesKeyBase64,
-              encrypt_type: 1,
-            },
-            mid_size: uploaded.ciphertextSize,
+      const sent = await sendItem(clientId, {
+        type: WeChatItemType.IMAGE,
+        image_item: {
+          media: {
+            encrypt_query_param: uploaded.encryptQueryParam,
+            aes_key: uploaded.aesKeyBase64,
+            encrypt_type: 1,
           },
+          mid_size: uploaded.ciphertextSize,
         },
-        abortSignal: this.abortController?.signal,
-        env: this.env,
       });
-      lastMessageId = resp.message_id || clientId;
-      if (resp.message_id) {
-        this.rememberOutboundQuote(resp.message_id, '[图片]');
-      }
+      rememberSent(clientId, sent.message_id, '[图片]');
     }
 
     return lastMessageId || this.deterministicClientId(operationId, 'empty', 0);
+  }
+
+  private sendTyping(ticket: string, status: 1 | 2): Promise<void> {
+    return sendWeChatTyping({
+      ...this.botSession(status === 1 ? this.abortController?.signal : undefined),
+      ilinkUserId: this.wechatConfig.ownerUserId,
+      typingTicket: ticket,
+      status,
+      timeoutMs: status === 2 ? 4_000 : undefined,
+    }).catch(() => {});
   }
 
   /** Toggles WeChat's "对方正在输入…" indicator with automatic 4-second renewal and guaranteed teardown. */
@@ -307,15 +312,7 @@ export class WeChatConnection {
       const ticket = this.typingTicket ?? this.getKv('typing_ticket');
       this.typingStartedAt = 0;
       if (ticket && contextToken) {
-        await sendWeChatTyping({
-          baseUrl: this.config.baseUrl,
-          token: this.wechatConfig.botToken,
-          ilinkUserId: this.wechatConfig.ownerUserId,
-          typingTicket: ticket,
-          status: 2,
-          timeoutMs: 4_000,
-          env: this.env,
-        }).catch(() => {});
+        await this.sendTyping(ticket, 2);
       }
       return;
     }
@@ -324,12 +321,9 @@ export class WeChatConnection {
     let ticket = this.typingTicket ?? this.getKv('typing_ticket');
     if (!ticket) {
       const cfg = await getWeChatConfig({
-        baseUrl: this.config.baseUrl,
-        token: this.wechatConfig.botToken,
+        ...this.botSession(this.abortController?.signal),
         ilinkUserId: this.wechatConfig.ownerUserId,
         contextToken,
-        abortSignal: this.abortController?.signal,
-        env: this.env,
       }).catch(() => undefined);
       ticket = cfg?.typing_ticket?.trim();
       if (ticket) {
@@ -339,15 +333,7 @@ export class WeChatConnection {
     }
     if (!ticket) return;
 
-    await sendWeChatTyping({
-      baseUrl: this.config.baseUrl,
-      token: this.wechatConfig.botToken,
-      ilinkUserId: this.wechatConfig.ownerUserId,
-      typingTicket: ticket,
-      status: 1,
-      abortSignal: this.abortController?.signal,
-      env: this.env,
-    }).catch(() => {});
+    await this.sendTyping(ticket, 1);
 
     this.typingStartedAt = Date.now();
     if (!this.typingTimer) {
@@ -357,15 +343,7 @@ export class WeChatConnection {
           void this.setTyping(this.wechatConfig.ownerUserId, false);
           return;
         }
-        void sendWeChatTyping({
-          baseUrl: this.config.baseUrl,
-          token: this.wechatConfig.botToken,
-          ilinkUserId: this.wechatConfig.ownerUserId,
-          typingTicket: this.typingTicket,
-          status: 1,
-          abortSignal: this.abortController?.signal,
-          env: this.env,
-        }).catch(() => {});
+        void this.sendTyping(this.typingTicket, 1);
       }, intervalMs);
       this.typingTimer.unref?.();
     }
@@ -396,12 +374,9 @@ export class WeChatConnection {
         }
         const cursor = this.getKv('cursor') ?? '';
         const resp = await getWeChatUpdates({
-          baseUrl: this.config.baseUrl,
-          token: this.wechatConfig.botToken,
+          ...this.botSession(signal),
           cursor,
           timeoutMs: nextTimeoutMs,
-          abortSignal: signal,
-          env: this.env,
         });
         if (signal.aborted) break;
 
@@ -492,14 +467,11 @@ export class WeChatConnection {
 
     if (parsed.preprocessNotice && wire.context_token?.trim()) {
       await sendWeChatItem({
-        baseUrl: this.config.baseUrl,
-        token: this.wechatConfig.botToken,
+        ...this.botSession(signal),
         toUserId: senderId,
         contextToken: wire.context_token.trim(),
         clientId: this.deterministicClientId(`notice:${msgId}`, 'text', 0),
         item: { type: WeChatItemType.TEXT, text_item: { text: parsed.preprocessNotice } },
-        abortSignal: signal,
-        env: this.env,
       }).catch(err => this.options.onError(err instanceof Error ? err : new Error(String(err))));
     }
     if (signal.aborted) return;
@@ -518,8 +490,7 @@ export class WeChatConnection {
       if (now - ts >= STRANGER_NOTICE_GAP_MS) this.strangerRepliedAt.delete(peer);
     }
     await sendWeChatItem({
-      baseUrl: this.config.baseUrl,
-      token: this.wechatConfig.botToken,
+      ...this.botSession(signal),
       toUserId: strangerId,
       contextToken: contextToken.trim(),
       clientId: this.deterministicClientId(`stranger:${strangerId}:${now}`, 'text', 0),
@@ -527,8 +498,6 @@ export class WeChatConnection {
         type: WeChatItemType.TEXT,
         text_item: { text: '该个人微信助手仅限扫码绑定者本人私聊使用。' },
       },
-      abortSignal: signal,
-      env: this.env,
     }).catch(() => {});
   }
 

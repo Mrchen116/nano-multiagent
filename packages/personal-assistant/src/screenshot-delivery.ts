@@ -44,33 +44,26 @@ export async function prepareLocalAttachments(
     throw new Error('Use at most five attachments with absolute local paths');
   }
   const prepared: Array<ChatAttachment & { local_path?: string }> = [...attachments];
-  const uploadedImages = new Map<string, ChatAttachment & { local_path?: string }>();
-  for (const [index, path] of images.entries()) {
-    request.signal.throwIfAborted();
-    let image = uploadedImages.get(path);
-    if (!image) {
-      try {
-        const uploaded = await uploadImage!({ ...request, path, index });
-        image = options?.includeLocalPath ? { ...uploaded, local_path: path } : uploaded;
+  const groups = [
+    { paths: images, upload: uploadImage, label: 'Screenshot' },
+    { paths: files, upload: uploadFile, label: 'File' },
+  ];
+  for (const { paths, upload, label } of groups) {
+    const byPath = new Map<string, ChatAttachment & { local_path?: string }>();
+    for (const [index, path] of paths.entries()) {
+      request.signal.throwIfAborted();
+      let attachment = byPath.get(path);
+      if (!attachment) {
+        try {
+          const uploaded = await upload!({ ...request, path, index });
+          attachment = options?.includeLocalPath ? { ...uploaded, local_path: path } : uploaded;
+        } catch (error) {
+          throw new Error(`${label} ${index + 1} (${path}) was not uploaded: ${(error as Error).message}`);
+        }
+        byPath.set(path, attachment);
       }
-      catch (error) { throw new Error(`Screenshot ${index + 1} (${path}) was not uploaded: ${(error as Error).message}`); }
-      uploadedImages.set(path, image);
+      prepared.push(attachment);
     }
-    prepared.push(image);
-  }
-  const uploadedFiles = new Map<string, ChatAttachment & { local_path?: string }>();
-  for (const [index, path] of files.entries()) {
-    request.signal.throwIfAborted();
-    let file = uploadedFiles.get(path);
-    if (!file) {
-      try {
-        const uploaded = await uploadFile!({ ...request, path, index });
-        file = options?.includeLocalPath ? { ...uploaded, local_path: path } : uploaded;
-      }
-      catch (error) { throw new Error(`File ${index + 1} (${path}) was not uploaded: ${(error as Error).message}`); }
-      uploadedFiles.set(path, file);
-    }
-    prepared.push(file);
   }
   return prepared;
 }
