@@ -876,8 +876,15 @@ export function MessagePane({
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (isMobile && e.key === "Enter") {
-      // Preserve the keyboard's native newline/IME action, including with pickers open.
+    // An IME confirmation can arrive after compositionend, with isComposing false but keyCode 229.
+    if (e.key === "Enter" && (isMobile || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)) {
+      // Keep the native action without letting the app's pickers claim this Enter.
+      e.stopPropagation();
+      return;
+    }
+    if (e.key === "Enter" && !e.shiftKey && e.repeat) {
+      // A held confirmation key is not a second press after the IME finishes.
+      e.preventDefault();
       e.stopPropagation();
       return;
     }
@@ -889,12 +896,12 @@ export function MessagePane({
     // feat-430: while the slash picker is open it owns Arrow/Enter/Tab/Esc (its own
     // window keydown handler). Here we only stop Enter from sending the raw `/...` text.
     if (slashMatch !== null) {
-      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
       }
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === "Enter" && !e.shiftKey) {
       if (mentionQuery !== null) return;
       e.preventDefault();
       void commit(draft);
