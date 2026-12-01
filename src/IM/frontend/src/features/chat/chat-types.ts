@@ -225,10 +225,18 @@ export interface ReplyReference {message_id:string;sender:Actor;content:string;a
 
 export interface MessageThreadSummary {
   reply_count: number;
+  unread_count?: number;
   recent_replies?: { id: string; sender_user_id: string; display_name: string; preview: string }[];
   latest_preview?: string;
   latest_at?: string;
   participants?: { id: string; display_name: string }[];
+}
+
+export interface UnreadThreadSummary {
+  root_message_id: string;
+  unread_count: number;
+  root_created_at: string;
+  latest_reply_at: string;
 }
 
 export interface Message {
@@ -309,6 +317,8 @@ export interface Conversation {
   is_pinned: boolean;
   is_muted: boolean;
   unread_count: number;
+  main_unread_count?: number;
+  unread_thread_count?: number;
   last_message_preview: string | null;
   last_message_sender_name?: string | null;
   last_message_card?: { title: string | null } | null;

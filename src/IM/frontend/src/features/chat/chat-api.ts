@@ -46,7 +46,16 @@ export interface ListMessagesResult {
   direct_read_through_message_id?: string;
   execution_cleanup_revision?: number;
   items: TimelineItem[];
+  unread_threads?: import("./chat-types").UnreadThreadSummary[];
   next_before_message_id: string | null;
+}
+
+export function listUnreadThreads(conversationId: string, signal?: AbortSignal) {
+  return authFetchJson<{ unread_threads: import("./chat-types").UnreadThreadSummary[] }>(
+    `/im/v1/conversations/${encodeURIComponent(conversationId)}/unread-threads`,
+    signal ? { signal } : undefined,
+    "listUnreadThreads"
+  );
 }
 
 export async function listMessages(
