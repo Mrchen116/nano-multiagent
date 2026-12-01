@@ -325,8 +325,10 @@ export function ChatWorkspacePage() {
   const { conversationId } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const explicitLocator = new URLSearchParams(location.search).get("message_id");
-  const threadLocator = new URLSearchParams(location.search).get("thread");
+  const routeParams = new URLSearchParams(location.search);
+  const explicitLocator = routeParams.get("message_id");
+  const threadLocator = routeParams.get("thread");
+  const fromWorkSource = routeParams.get("work_source") === "1";
   const stateReturnAnchor = typeof location.state?.returnAnchorMessageId === "string" ? location.state.returnAnchorMessageId : null;
   const [cleanupAnchor, setCleanupAnchor] = useState<{conversationId: string; messageId: string} | null>(null);
   const workReturnUrl = typeof location.state?.workReturnUrl === "string" ? location.state.workReturnUrl : null;
@@ -675,8 +677,8 @@ export function ChatWorkspacePage() {
   );
   // Work records can predate thread-aware links. A reply is never in main history,
   // so resolve its location by identity before starting main-timeline pagination.
-  const needsWorkSource = Boolean(workReturnUrl && explicitLocator && !threadLocator &&
-    !(streamState.conversation_id === conversationId && streamState.messages.some(message => message.id === explicitLocator)));
+  const needsWorkSource = Boolean((fromWorkSource || workReturnUrl) && explicitLocator && !threadLocator &&
+    !(streamState.conversation_id === conversationId && streamState.messages.some(message => message.id === explicitLocator && !message.thread_root_message_id)));
   const workSource = useQuery({
     queryKey: ["chat", "work-source", selfUserId, conversationId, explicitLocator, location.key, cleanupRevision],
     enabled: needsWorkSource && Boolean(selfUserId && activeConversation),

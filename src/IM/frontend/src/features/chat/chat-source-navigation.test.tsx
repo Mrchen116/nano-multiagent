@@ -3,11 +3,16 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { setLanguage } from "../../i18n";
+import type { UserStreamSubscriber } from "../../realtime/user-stream";
 import { useAuthStore } from "../auth/auth-store";
 import { ChatWorkspacePage } from "./chat-workspace-page";
 import { WorkNavigationContext, WorkThreadLink } from "./components/work-thread-link";
 
-vi.mock("../../realtime/user-stream", () => ({ subscribeUserStream: () => () => {} }));
+const userStream = vi.hoisted(() => new Set<UserStreamSubscriber>());
+vi.mock("../../realtime/user-stream", () => ({ subscribeUserStream: (subscriber: UserStreamSubscriber) => {
+  userStream.add(subscriber);
+  return () => userStream.delete(subscriber);
+} }));
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -46,7 +51,7 @@ it("moves the original-message highlight when another work source opens in the s
   client.clear();
 });
 
-async function openWorkSource(reply: string, getSource: () => Response | Promise<Response>) {
+async function openWorkSource(reply: string, getSource: () => Response | Promise<Response>, {pastMainPage = false, newTab = false} = {}) {
   await signIn();
   const url = "/settings/agents/agent?section=work";
   const beforeLeave = vi.fn();
@@ -55,7 +60,8 @@ async function openWorkSource(reply: string, getSource: () => Response | Promise
     const path = String(input);
     if (path.endsWith(`/room/messages/${reply}`)) return getSource();
     if (path.endsWith("/room/threads/root")) return response({root, following:false, items:timeline(message("other",root.id), message(reply,root.id)).items});
-    if (path.includes("/room/messages?")) return response(timeline(message("main")));
+    if (path.includes("before_message_id=")) return response(timeline(message(reply)));
+    if (path.includes("/room/messages?")) return response({...timeline(message("main")), next_before_message_id:pastMainPage ? "main" : null});
     if (path.endsWith("/conversations")) return response({items:[conversation]});
     if (path.endsWith("/conversations/room")) return response(conversation);
     return response([]);
@@ -69,13 +75,27 @@ async function openWorkSource(reply: string, getSource: () => Response | Promise
     {path:"/chat/:conversationId",element:<ChatWorkspacePage />},
   ], {initialEntries:[url]});
   const view = render(<QueryClientProvider client={client}><RouterProvider router={router}/></QueryClientProvider>);
-  fireEvent.click(screen.getByRole("link", {name:"Open original"}));
+  const link = screen.getByRole("link", {name:"Open original"});
+  if (newTab) await act(async () => { await router.navigate(link.getAttribute("href")!); });
+  else fireEvent.click(link);
   return {router, view, beforeLeave, fetchSource, client};
 }
 
 it("opens an old Work link at the exact reply, even when the root is absent from the main timeline", async () => {
-  const {router, view, beforeLeave, client} = await openWorkSource("reply", () => response({message:message("reply","root")}));
-  const thread = await screen.findByRole("complementary", {name:"Thread"});
+  let resolve!: (value: Response) => void;
+  const pending = new Promise<Response>(done => { resolve = done; });
+  const {router, view, beforeLeave, client, fetchSource} = await openWorkSource("reply", () => pending);
+  await screen.findByText("Message main", {}, {timeout:5000});
+  await waitFor(() => expect(fetchSource.mock.calls.some(([url]) => String(url).endsWith("/room/messages/reply"))).toBe(true));
+  // A late WS echo may enter the conversation store but must not count as a main-line hit.
+  act(() => {
+    for (const subscriber of userStream) subscriber.onEvent?.({
+      eventType:"message.created", eventId:42,
+      payload:{...message("reply","root"), message_id:"reply"},
+    });
+  });
+  await act(async () => { resolve(response({message:message("reply","root")})); });
+  const thread = await screen.findByRole("complementary", {name:"Thread"}, {timeout:5000});
   await waitFor(() => expect(thread.querySelector(".im-work-message-target")).toHaveAttribute("id", "thread-message-reply"));
   expect(within(thread).getByText("Message root")).toBeVisible();
   expect(new URLSearchParams(router.state.location.search).get("thread")).toBe("root");
@@ -94,6 +114,24 @@ it("retains the source chat and return link when only the source message is miss
   expect(screen.getByRole("button", {name:/back to work/i})).toBeVisible();
   expect(screen.queryByRole("complementary", {name:"Thread"})).not.toBeInTheDocument();
   expect(router.state.location.pathname).toBe("/chat/room");
+  view.unmount();
+  client.clear();
+});
+
+it("opens a Work thread link from its href without router return state", async () => {
+  const {view, client} = await openWorkSource("reply", () => response({message:message("reply","root")}), {newTab:true});
+  const thread = await screen.findByRole("complementary", {name:"Thread"}, {timeout:5000});
+  await waitFor(() => expect(thread.querySelector(".im-work-message-target")).toHaveAttribute("id", "thread-message-reply"));
+  view.unmount();
+  client.clear();
+});
+
+it("still pages to an older mainline source and returns to Work", async () => {
+  const {view, client} = await openWorkSource("earlier", () => response({message:message("earlier")}), {pastMainPage:true});
+  await waitFor(() => expect(view.container.querySelector(".im-work-message-target")).toHaveAttribute("data-message-id", "earlier"), {timeout:5000});
+  expect(screen.queryByRole("complementary", {name:"Thread"})).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", {name:/back to work/i}));
+  expect(await screen.findByRole("link", {name:"Open original"})).toBeVisible();
   view.unmount();
   client.clear();
 });
