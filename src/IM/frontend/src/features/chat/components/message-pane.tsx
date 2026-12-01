@@ -1429,9 +1429,29 @@ export function MessagePane({
     ? messages.find((m) => m.id === activeSurface.messageId)
     : null;
 
+  function closeThread() {
+    if (!openThreadId) return;
+    const origin = document.getElementById(`chat-message-${openThreadId}`);
+    setOpenThreadId(null);
+    if (initialThreadId) onCloseLocatedThread?.();
+    requestAnimationFrame(() => {
+      const target = origin?.querySelector<HTMLElement>(".chat-thread-entry")
+        ?? origin?.querySelector<HTMLElement>(".chat-bubble-card");
+      target?.focus({ preventScroll: true });
+      if (isMobile) target?.scrollIntoView?.({block: "nearest"});
+    });
+  }
+
   return (
     <AvatarIdentities actors={chatActors}>
-    <section className={["chat-pane", activeSurface ? "chat-pane--message-actions-open" : "", openThreadId ? "chat-pane--with-thread" : ""].filter(Boolean).join(" ")} aria-label={conversation.title}>
+    <section className={["chat-pane", activeSurface ? "chat-pane--message-actions-open" : "", openThreadId ? "chat-pane--with-thread" : ""].filter(Boolean).join(" ")} aria-label={conversation.title}
+      onKeyDown={event => {
+        if (!openThreadId || conversation.external_source || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        // The window-level slash picker handles Escape in the main composer.
+        if (slashOpen && event.target === composerRef.current) return;
+        event.preventDefault();
+        closeThread();
+      }}>
       <div className="chat-pane-main">
       <header className="chat-pane-header">
         {onBack && (
@@ -1745,17 +1765,7 @@ export function MessagePane({
             onMentionClick={conversation.external_source || !onStartDirectChat ? undefined : handleMentionChipClick} />}
           renderReceipt={message => message.sender_user_id === selfUserId && Boolean(message.receipts?.length) &&
               <MessageReceipt receipts={message.receipts ?? []} load={historyProcess && (signal => historyProcess.load(message.id,signal))} />}
-          onClose={() => {
-            const origin = document.getElementById(`chat-message-${openThreadId}`);
-            setOpenThreadId(null);
-            if (initialThreadId) onCloseLocatedThread?.();
-            requestAnimationFrame(() => {
-              const target = origin?.querySelector<HTMLElement>(".chat-thread-entry")
-                ?? origin?.querySelector<HTMLElement>(".chat-bubble-card");
-              target?.focus({ preventScroll: true });
-              if (isMobile) target?.scrollIntoView?.({block: "nearest"});
-            });
-          }}
+          onClose={closeThread}
           onSent={message => onRecoveredRef.current?.(message)} />
       )}
     </section>

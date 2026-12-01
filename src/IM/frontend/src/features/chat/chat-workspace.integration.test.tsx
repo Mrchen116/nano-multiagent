@@ -467,7 +467,7 @@ describe("ChatWorkspacePage — integration", () => {
     forgetComposerUser("u-self");
   });
 
-  function mockThreads() {
+  function mockThreads({readOnly = false} = {}) {
     const roots = ["topic-a", "topic-b", "topic-c"].map((id, index) => ({
       ...historyMessage(id, index * 2 + 1, `Root ${id}`),
       conversation_id: "c2",
@@ -475,6 +475,9 @@ describe("ChatWorkspacePage — integration", () => {
     }));
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (readOnly && url.endsWith("/conversations/c2")) {
+        return jsonResponse({...FIXTURES.conversations[1], can_write: false});
+      }
       if (url.includes("/conversations/c2/messages?")) return jsonResponse({ items: roots });
       const root = roots.find(message => url.endsWith(`/conversations/c2/threads/${message.id}`));
       if (root) return jsonResponse({ root, following: true, items: [{ message: {
@@ -528,6 +531,23 @@ describe("ChatWorkspacePage — integration", () => {
     expect(screen.queryByRole("complementary", { name: "Thread" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /back to work/i }));
     expect(screen.getByRole("heading", { name: "Planner configuration" })).toBeVisible();
+  });
+
+  it("closes a read-only thread on Escape when focus stays on the timeline", async () => {
+    mockThreads({readOnly: true});
+    const user = userEvent.setup();
+    renderAtRoute("/chat/c2");
+    await user.click(await screen.findByTestId("thread-entry-topic-a"));
+    const nextEntry = screen.getByTestId("thread-entry-topic-b");
+    await user.click(nextEntry);
+    const thread = screen.getByRole("complementary", { name: "Thread" });
+    await within(thread).findByText("Reply topic-b");
+    expect(within(thread).queryByRole("textbox")).not.toBeInTheDocument();
+    expect(nextEntry).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+
+    expect(thread).not.toBeInTheDocument();
   });
 
   it.each([false, true])("returns from a thread to the mobile chat (direct link: %s)", async directLink => {

@@ -238,12 +238,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, menti
   }
   const actors = data ? [data.root, ...data.items.map(item => item.message)]
     .map(message => ({ ...message.sender, user_id: message.sender_user_id })) : [];
-  return <AvatarIdentities actors={actors}><aside className="chat-thread-column" onKeyDown={event => {
-    if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      onClose();
-    }
-  }} aria-label={t("chat.messagePane.threadTitle")}>
+  return <AvatarIdentities actors={actors}><aside className="chat-thread-column" aria-label={t("chat.messagePane.threadTitle")}>
     <header className="chat-pane-header">
       {isMobile && <button type="button" className="chat-pane-back" onClick={onClose} aria-label={t("common.back", "Back")}><ArrowLeft size={20}/></button>}
       <div className="chat-pane-header-body"><h2 className="chat-pane-title"><PanelRight size={14} aria-hidden="true" />{t("chat.messagePane.threadTitle")}</h2>
