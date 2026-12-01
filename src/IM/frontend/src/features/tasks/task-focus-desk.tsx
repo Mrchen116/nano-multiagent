@@ -1,3 +1,4 @@
+import type { TaskGraphOperation } from '@nano/product-contracts/im-task-http';
 import { randomUuid } from "../../random-uuid";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -13,7 +14,7 @@ import {
   isTaskPrereqBlocked,
   taskGraphUrl,
   useTaskFocus,
-  writeTaskGraph,
+  createTaskGraph, applyTaskGraph,
   type TaskFocusGoalItem,
   type TaskFocusScope,
   type TaskFocusSection,
@@ -194,7 +195,7 @@ export function TaskFocusDesk({
     if (!trimmed || !targetChatId) return;
     setBusyCardKey("quick-capture");
     try {
-      await writeTaskGraph("", {
+      await createTaskGraph({
         title: trimmed,
         conversation_id: targetChatId,
         mode: "none",
@@ -216,14 +217,14 @@ export function TaskFocusDesk({
 
   async function runCardAction(
     item: TaskGraphSummary,
-    operations: Record<string, unknown>[],
+    operations: TaskGraphOperation[],
     toastMsg: string,
     after?: () => void,
   ) {
     const key = `${item.graph_id}:${item.node_id ?? item.root_node_id}`;
     setBusyCardKey(key);
     try {
-      await writeTaskGraph(`/${encodeURIComponent(item.graph_id)}/apply`, {
+      await applyTaskGraph(item.graph_id, {
         base_revision: item.revision,
         request_key: randomUuid(),
         change_note: "",

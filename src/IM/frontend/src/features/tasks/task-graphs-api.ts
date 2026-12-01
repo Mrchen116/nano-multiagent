@@ -4,176 +4,15 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import { authFetch } from "../auth/auth-fetch";
 import { useAuthStore } from "../auth/auth-store";
 
-export const TASK_MODES = ["none", "dag", "explore"] as const;
-export type TaskMode = (typeof TASK_MODES)[number];
-
-export const TASK_STATUSES = [
-  "proposed",
-  "todo",
-  "doing",
-  "waiting",
-  "in_review",
-  "done",
-  "paused",
-  "backlog",
-  "closed",
-] as const;
-export type TaskStatus = (typeof TASK_STATUSES)[number];
-
-export function isKnownTaskStatus(value: string): value is TaskStatus {
-  return (TASK_STATUSES as readonly string[]).includes(value);
-}
-
-export type TaskActor = {
-  type: "user" | "agent";
-  id: string;
-  display_name?: string | null;
-  user_id?: string | null;
-  avatar_version?: string | null;
-};
-
-export type DirectCounts = Partial<Record<TaskStatus, number>> & { total?: number; done?: number };
-
-export type TaskConversation = {
-  id: string;
-  title: string;
-  visibility: "public" | "private";
-  dissolved_at: string | null;
-  is_member: boolean;
-  can_write: boolean;
-};
-
-export type TaskWait = {
-  reason: string;
-  schedule_id?: string | null;
-  owner_agent_id?: string | null;
-  session_id?: string | null;
-  next_check_at?: string | null;
-  asked_user_id?: string | null;
-};
-
-export type TaskWaitHealth = {
-  state: "valid" | "invalid" | "unknown";
-  checked_at: string;
-  reason_code?: string;
-};
-
-export type TaskCardRef = {
-  graph_id: string;
-  node_id: string;
-};
-
-export type TaskNode = {
-  proposed_for_user_id?: string | null;
-  wait?: TaskWait;
-  wait_health?: TaskWaitHealth;
-  prereq_blocked?: boolean;
-  blocked_by_dag?: boolean;
-  root_title?: string;
-  root_goal_summary?: string;
-  created_by?: TaskActor;
-  assignee?: TaskActor | null;
-  updated_by_actor?: TaskActor;
-  can_edit?: boolean;
-  can_delete?: boolean;
-  can_claim?: boolean;
-  direct_counts?: DirectCounts;
-  id: string;
-  container_id: string | null;
-  title: string;
-  description: string;
-  mode: TaskMode;
-  status: TaskStatus;
-  result: string;
-  change_note?: string;
-  derived_from_id: string | null;
-  selected_candidate_id: string | null;
-  selection_reason: string;
-  links: string[];
-  order: number;
-  created_at: string;
-  updated_at: string;
-  updated_by: string;
-  last_chat_id: string | null;
-  last_chat_title: string | null;
-};
-
-export type TaskDependency = { from: string; to: string };
-
-export type TaskGraph = {
-  schema_version: 2;
-  conversation?: TaskConversation;
-  graph_id: string;
-  root_node_id: string;
-  revision: number;
-  nodes: TaskNode[];
-  dependencies: TaskDependency[];
-  created_at: string;
-  updated_at: string;
-  updated_by: string;
-  relative_url: string;
-};
-
-export type TaskGraphSummary = Pick<
-  TaskGraph,
-  "graph_id" | "root_node_id" | "revision" | "updated_at" | "updated_by" | "relative_url"
-> &
-  Pick<TaskNode, "wait" | "wait_health" | "proposed_for_user_id"> & {
-    title: string;
-    description?: string;
-    result?: string;
-    mode: TaskMode;
-    status: TaskStatus;
-    prereq_blocked?: boolean;
-    blocked_by_dag?: boolean;
-    root_title?: string;
-    root_goal_summary?: string;
-    created_by?: TaskActor;
-    assignee?: TaskActor | null;
-    direct_counts?: DirectCounts;
-    conversation?: TaskConversation;
-    node_id?: string;
-    scope_id?: string | null;
-    parent_path?: { id: string; title: string; mode?: TaskMode }[];
-    can_edit?: boolean;
-    can_delete?: boolean;
-    can_claim?: boolean;
-  };
-
-export type TaskGoalStageSummary = {
-  id: string;
-  title: string;
-  status: TaskStatus;
-  mode: TaskMode;
-  child_count: number;
-};
-
-export type TaskFocusGoalItem = TaskGraphSummary & {
-  progress?: { done: number; total: number };
-  stage_nodes?: TaskGoalStageSummary[];
-};
-
-export type TaskFocusSection = "needs_you" | "stashed" | "active" | "goals" | "completed";
-export type TaskFocusScope = "mine" | "assignee" | "all";
-
-export type TaskFocusResponse = {
-  needs_you: TaskGraphSummary[];
-  stashed: TaskGraphSummary[];
-  active: TaskGraphSummary[];
-  goals: TaskFocusGoalItem[];
-  completed?: TaskGraphSummary[];
-  completed_count: number;
-  counts: {
-    needs_you: number;
-    stashed: number;
-    active: number;
-    goals: number;
-    completed: number;
-  };
-  next_cursors: Record<TaskFocusSection, string | null>;
-};
-
-export type TaskGraphList = { items: TaskGraphSummary[]; next_cursor: string | null; total: number };
+import { fullTaskGraph, taskHttp, type TaskFocusSection, type TaskFocusResponse, type TaskGraph, type TaskGraphSummary } from '@nano/product-contracts/im-task-http';
+import type { TaskCardRef, TaskStatus } from '@nano/product-contracts/task-graphs';
+export { TASK_MODES, TASK_STATUSES, isTaskStatus as isKnownTaskStatus } from '@nano/product-contracts/task-graphs';
+export type { TaskMode, TaskStatus, TaskWait, TaskCardRef } from '@nano/product-contracts/task-graphs';
+export type {
+  DirectCounts, TaskActivity, TaskActor, TaskConversation, TaskDependency, TaskFocusGoalItem, TaskFocusResponse, TaskFocusSection,
+  TaskGoalStageSummary, TaskGraph, TaskGraphList, TaskGraphOperation, TaskGraphSummary, TaskNode, TaskWaitHealth,
+} from '@nano/product-contracts/im-task-http';
+export type TaskFocusScope = 'mine' | 'assignee' | 'all';
 
 export class TaskGraphReadError extends Error {
   constructor(public status: number, public code: string, message: string) {
@@ -208,8 +47,10 @@ function normalizeCard<T extends TaskGraphSummary>(item: T): T {
   };
 }
 
-async function read<T>(path: string, signal?: AbortSignal): Promise<T | null> {
-  const response = await authFetch(path, { signal });
+type TaskRequest<T> = {path: string; init: RequestInit; decode(value: unknown): T};
+
+async function read<T>(request: TaskRequest<T>, signal?: AbortSignal): Promise<T | null> {
+  const response = await authFetch(request.path, { ...request.init, signal });
   // A revoked resource must replace previously cached content, unlike transient errors.
   if (response.status === 403 || response.status === 404) return null;
   if (!response.ok) {
@@ -220,7 +61,7 @@ async function read<T>(path: string, signal?: AbortSignal): Promise<T | null> {
       body?.detail?.message ?? response.statusText,
     );
   }
-  return response.json() as Promise<T>;
+  return request.decode(await response.json());
 }
 
 export type TaskListOptions = {
@@ -244,7 +85,7 @@ export async function listTaskGraphs(options: TaskListOptions, signal?: AbortSig
   if (options.query) params.set("query", options.query);
   if (options.cursor) params.set("cursor", options.cursor);
   params.set("limit", String(options.limit ?? 20));
-  const data = await read<TaskGraphList>(`/im/v1/task-graphs?${params}`, signal);
+  const data = await read(taskHttp.list.request({query:params}), signal);
   if (!data) return null;
   return {
     ...data,
@@ -276,7 +117,7 @@ export async function getTaskFocus(options: TaskFocusOptions, signal?: AbortSign
   if (options.section) params.set("section", options.section);
   if (options.cursor) params.set("cursor", options.cursor);
   if (options.limit !== undefined) params.set("limit", String(options.limit));
-  const raw = await read<Partial<TaskFocusResponse>>(`/im/v1/task-graphs/focus?${params}`, signal);
+  const raw = await read(taskHttp.focus.request({query:params}), signal);
   if (!raw) return null;
   const needsYou = (raw.needs_you ?? []).map(normalizeCard);
   const stashed = (raw.stashed ?? []).map(normalizeCard);
@@ -312,17 +153,19 @@ export async function getTaskCardNodes(refs: TaskCardRef[], signal?: AbortSignal
   const unique = [...new Set(refs.filter(r => r.graph_id && r.node_id).map(r => `${r.graph_id}:${r.node_id}`))].slice(0, 50);
   if (!unique.length) return { items: [] };
   const params = new URLSearchParams({ refs: unique.join(",") });
-  const raw = await read<{ items?: TaskGraphSummary[] }>(`/im/v1/task-graphs/nodes?${params}`, signal);
+  const raw = await read(taskHttp.nodes.request({query:params}), signal);
   if (!raw) return null;
   return { items: (raw.items ?? []).map(normalizeCard) };
 }
 
 export async function getTaskGraph(graphId: string, signal?: AbortSignal) {
-  const graph = await read<TaskGraph>(`/im/v1/task-graphs/${encodeURIComponent(graphId)}?view=all`, signal);
-  if (graph && graph.schema_version !== 2) {
-    throw new TaskGraphReadError(400, "unsupported_schema", "Unsupported task graph schema");
-  }
-  return graph;
+  const request = taskHttp.get.request({params:{graph_id:graphId}, query:new URLSearchParams({view:'all'})});
+  return read({...request, decode(value: unknown) {
+    if ((value as {schema_version?: unknown} | null)?.schema_version !== 2) {
+      throw new TaskGraphReadError(400, "unsupported_schema", "Unsupported task graph schema");
+    }
+    return fullTaskGraph.parse(value);
+  }}, signal);
 }
 
 const refreshOptions = {
@@ -446,29 +289,19 @@ export function taskGraphUrl(
   return `/tasks/${encodeURIComponent(graphId)}${params.size ? `?${params}` : ""}`;
 }
 
-export type TaskActivity = {
-  graph_id: string;
-  node_id: string;
-  scope_id: string | null;
-  title: string;
-  root_title: string;
-  status: TaskStatus;
-  updated_at: string;
-};
-
 export function useTaskActivity(conversationId: string) {
   const userId = useAuthStore(state => state.user?.id);
   useTaskGraphStreamInvalidation();
   return useQuery({
     queryKey: ["task-graphs", userId, "activity", conversationId],
     queryFn: ({ signal }) =>
-      read<{ items: TaskActivity[] }>(`/im/v1/conversations/${encodeURIComponent(conversationId)}/task-activity`, signal),
+      read(taskHttp.activity.request({params:{conversation_id:conversationId}}), signal),
     ...refreshOptions,
   });
 }
 
-export async function writeTaskGraph(path: string, body: Record<string, unknown>, method = "POST"): Promise<{ graph_id: string; status?: TaskStatus }> {
-  const response = await authFetch(`/im/v1/task-graphs${path}`, { method, body: JSON.stringify(body) });
+async function write<T>(request: TaskRequest<T>): Promise<T> {
+  const response = await authFetch(request.path, request.init);
   const data = await response.json();
   if (!response.ok) {
     throw new TaskGraphReadError(
@@ -477,10 +310,14 @@ export async function writeTaskGraph(path: string, body: Record<string, unknown>
       data?.detail?.message ?? response.statusText,
     );
   }
-  return data;
+  return request.decode(data);
 }
 
+export const createTaskGraph = (body: Parameters<typeof taskHttp.create.request>[0]['body']) =>
+  write(taskHttp.create.request({body}));
+export const applyTaskGraph = (graphId: string, body: Parameters<typeof taskHttp.apply.request>[0]['body']) =>
+  write(taskHttp.apply.request({params:{graph_id:graphId}, body}));
+export const deleteTaskGraph = (graphId: string, body: Parameters<typeof taskHttp.delete.request>[0]['body']) =>
+  write(taskHttp.delete.request({params:{graph_id:graphId}, body}));
 export const getTaskRuntime = (graphId: string, nodeId: string) =>
-  read<{ state: "running" | "idle" | "offline" | "unknown" }>(
-    `/im/v1/task-graphs/${encodeURIComponent(graphId)}/runtime?node_id=${encodeURIComponent(nodeId)}`,
-  );
+  read(taskHttp.runtime.request({params:{graph_id:graphId},query:new URLSearchParams({node_id:nodeId})}));

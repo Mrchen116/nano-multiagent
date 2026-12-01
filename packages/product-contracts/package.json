@@ -4,6 +4,30 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./desktop-local-wire": {
+      "types": "./lib/desktop-local-wire.d.ts",
+      "default": "./lib/desktop-local-wire.js"
+    },
+    "./im-device-http": {
+      "types": "./lib/im-device-http.d.ts",
+      "default": "./lib/im-device-http.js"
+    },
+    "./im-work-http": {
+      "types": "./lib/im-work-http.d.ts",
+      "default": "./lib/im-work-http.js"
+    },
+    "./im-task-http": {
+      "types": "./lib/im-task-http.d.ts",
+      "default": "./lib/im-task-http.js"
+    },
+    "./im-control-http": {
+      "types": "./lib/im-control-http.d.ts",
+      "default": "./lib/im-control-http.js"
+    },
+    "./im-onboarding-http": {
+      "types": "./lib/im-onboarding-http.d.ts",
+      "default": "./lib/im-onboarding-http.js"
+    },
     "./im-personal-http": {
       "types": "./lib/im-personal-http.d.ts",
       "default": "./lib/im-personal-http.js"

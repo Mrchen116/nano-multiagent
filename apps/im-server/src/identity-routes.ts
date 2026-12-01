@@ -1,3 +1,5 @@
+import { deviceHttp } from '@nano/product-contracts/im-device-http';
+import { jsonRouteOptions } from './json-response.js';
 import { browserSessionHeader, identityHttp, type IdentityBodySchema } from '@nano/product-contracts/im-identity-http';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { isIP } from "node:net";
@@ -236,7 +238,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     }
     return identityHttp.changeMember.response.parse(user);
   } });
-  app.post("/im/v1/device-binding/start", async (request) => {
+  app.route({...jsonRouteOptions(deviceHttp.start), handler: async (request) => {
     const payload = body(request);
     const result = identity.deviceStart({
       node_id: string(payload, "node_id", 1, 128),
@@ -248,15 +250,15 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       ...result,
       bind_url: ctx.publicUrl.replace(/\/$/, "") + "/bind/confirm#token=" + result.browser_token,
     };
-  });
+  } });
   for (const action of ["inspect", "accept", "decline"] as const)
-    app.post("/im/v1/device-binding/" + action, async (request) =>
+    app.route({...jsonRouteOptions(deviceHttp[action]), handler: async (request) =>
       identity.deviceBrowser(
         action,
         string(body(request), "browser_token", 0, 128),
         identity.authenticateRequest(request).id,
       ),
-    );
+    });
   for (const action of [
     "prove",
     "prepare",
@@ -265,7 +267,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     "recover-device",
     "cancel",
   ] as const)
-    app.post("/im/v1/device-binding/" + action, async (request) => {
+    app.route({...jsonRouteOptions(deviceHttp[action]), handler: async (request) => {
       const payload = body(request),
         id = string(payload, "operation_id", 0, 128),
         token = string(payload, "operation_token", 0, 128);
@@ -283,5 +285,5 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
           : identity.deviceRecoverDevice(id, token);
       await ctx.gateway.revokeNode(identity.deviceRecover(id, token).node_id);
       return result;
-    });
+    } });
 }

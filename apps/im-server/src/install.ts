@@ -1,3 +1,5 @@
+import { onboardingHttp } from '@nano/product-contracts/im-onboarding-http';
+import { jsonRouteOptions } from './json-response.js';
 import type { FastifyInstance } from 'fastify';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -143,9 +145,9 @@ export function installMaterials(
  */
 export function registerInstallRoutes(app: FastifyInstance, ctx: ImContext, directory: string, iosDownloadUrl?: string) {
   const opts: InstallReleaseOptions = { allowPrivateHttp: ctx.allowPrivateHttp, releaseBaseUrl: ctx.releaseBaseUrl };
-  app.get('/im/v1/public/install', (_req, reply) => {
+  app.route({ ...jsonRouteOptions(onboardingHttp.install), handler: (_req, reply) => {
     return reply.header('Cache-Control', 'no-store').send(installMaterials(ctx.publicUrl, directory, iosDownloadUrl, opts));
-  });
+  } });
   app.get('/install.sh', (_req, reply) => {
     const originUrl = new URL(ctx.publicUrl);
     if (!isUnixScriptInstallSupported(originUrl, directory, opts)) fail(503, 'Computer installer is not published yet');

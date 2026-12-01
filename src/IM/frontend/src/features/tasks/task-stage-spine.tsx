@@ -1,8 +1,9 @@
+import type { TaskGraphOperation } from '@nano/product-contracts/im-task-http';
 import { randomUuid } from "../../random-uuid";
 import { useMemo, useState } from "react";
 import { useTranslation } from "../../i18n";
 import { layoutTaskScope } from "./task-graph-layout";
-import { isTaskPrereqBlocked, writeTaskGraph, type TaskGraph, type TaskNode } from "./task-graphs-api";
+import { isTaskPrereqBlocked, applyTaskGraph, type TaskGraph, type TaskNode } from "./task-graphs-api";
 import { actorName } from "./task-progress";
 import { plainTaskSnippet } from "./task-progress";
 import { TaskStatusBadge } from "./task-status-badge";
@@ -57,9 +58,9 @@ export function TaskStageSpine({
   const childCountFor = (nodeId: string) =>
     graph.nodes.filter(candidate => candidate.container_id === nodeId).length;
 
-  const applyNodeOp = (operations: Record<string, unknown>[]) =>
+  const applyNodeOp = (operations: TaskGraphOperation[]) =>
     onAct(() =>
-      writeTaskGraph(`/${encodeURIComponent(graph.graph_id)}/apply`, {
+      applyTaskGraph(graph.graph_id, {
         base_revision: graph.revision,
         request_key: randomUuid(),
         change_note: "",

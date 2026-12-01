@@ -1,3 +1,4 @@
+import { deviceHttp } from '@nano/product-contracts/im-device-http';
 import { Avatar } from "./components/avatar";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -12,8 +13,6 @@ import "./bind-confirm.css";
 import { useTranslation } from "../../i18n";
 import { bindingTargetKey } from "../onboarding/binding-target";
 
-type Binding = { node_id: string; node_name: string; agents: string[]; state: string; is_transfer?: boolean; history_transferred?: boolean };
-
 export function BindConfirmPage() {
   const { t } = useTranslation();
   const location = useLocation();
@@ -21,16 +20,15 @@ export function BindConfirmPage() {
   const queryClient = useQueryClient();
   const [token] = useState(() => new URLSearchParams(location.hash.slice(1)).get("token") ?? "");
   const user = useAuthStore((state) => state.user);
-  async function request(action: string): Promise<Binding> {
-    const response = await authFetch(`/im/v1/device-binding/${action}`, {
-      method: "POST", body: JSON.stringify({ browser_token: token })
-    });
+  async function request<T>(binding: {path:string; init:RequestInit; decode:(value:unknown)=>T}) {
+    const response = await authFetch(binding.path, binding.init);
     if (!response.ok) throw new Error(t("company.bind.error"));
-    return response.json();
+    return binding.decode(await response.json());
   }
-  const preview = useQuery({queryKey:["device-binding",token],queryFn:()=>request("inspect"),enabled:!!token,retry:false,refetchInterval:(query)=>query.state.data?.state === "awaiting_local_confirmation" ? 2000 : false});
-  const accept = useMutation({mutationFn:()=>request("accept"),onSuccess:()=>{void preview.refetch();}});
-  const cancel = useMutation({mutationFn:()=>request("decline"),onSuccess:()=>navigate("/chat")});
+  const body = {browser_token:token};
+  const preview = useQuery({queryKey:["device-binding",token],queryFn:()=>request(deviceHttp.inspect.request({body})),enabled:!!token,retry:false,refetchInterval:(query)=>query.state.data?.state === "awaiting_local_confirmation" ? 2000 : false});
+  const accept = useMutation({mutationFn:()=>request(deviceHttp.accept.request({body})),onSuccess:()=>{void preview.refetch();}});
+  const cancel = useMutation({mutationFn:()=>request(deviceHttp.decline.request({body})),onSuccess:()=>navigate("/chat")});
   const binding = preview.data;
   const accepted = binding?.state === "awaiting_local_confirmation" || accept.isSuccess;
   const committed = binding?.state === "committed";

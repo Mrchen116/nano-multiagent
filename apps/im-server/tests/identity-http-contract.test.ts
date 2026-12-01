@@ -78,6 +78,12 @@ it('sends the browser identity and membership operations over HTTP and enforces 
 
     const input = {username:'member',password:'member-password',display_name:'New member'};
     const member = await register(input);
+    const legacyBind = await nativeFetch(new URL('/im/v1/bind',base), {
+      method:'POST', headers:{authorization:`Bearer ${member.access_token}`,'content-type':'application/json'},
+      body:JSON.stringify({action:'confirm',bind_token:'fixture'}),
+    });
+    expect(legacyBind.status).toBe(400);
+    expect(await legacyBind.json()).toMatchObject({detail:'device proof required; use local Gateway binding'});
     const renewed = await refreshTokens();
     expect(renewed.user.id).toBe(member.user.id);
     expect((await asUser(identityRequests.me(), renewed.access_token)).membership_status).toBe('none');

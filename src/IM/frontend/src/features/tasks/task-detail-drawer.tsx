@@ -1,3 +1,4 @@
+import type { TaskGraphOperation } from '@nano/product-contracts/im-task-http';
 import { randomUuid } from "../../random-uuid";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Link2, MoreHorizontal, Pencil, Trash2, X } from "lucide-react";
@@ -10,7 +11,7 @@ import { useTranslation } from "../../i18n";
 import { TaskGraphLink } from "./task-graph-link";
 import {
   isTaskPrereqBlocked,
-  writeTaskGraph,
+  applyTaskGraph, deleteTaskGraph,
   type TaskGraph,
   type TaskNode,
   type TaskStatus,
@@ -195,9 +196,9 @@ function TaskDetailDrawerContent({
     ? graph.nodes.find(candidate => candidate.id === node.selected_candidate_id)
     : undefined;
 
-  const applyOp = (operations: Record<string, unknown>[]) =>
+  const applyOp = (operations: TaskGraphOperation[]) =>
     onAct(() =>
-      writeTaskGraph(`/${encodeURIComponent(graph.graph_id)}/apply`, {
+      applyTaskGraph(graph.graph_id, {
         base_revision: graph.revision,
         request_key: randomUuid(),
         change_note: "",
@@ -351,15 +352,11 @@ function TaskDetailDrawerContent({
                 disabled={busy}
                 onClick={() =>
                   void onAct(async () => {
-                    await writeTaskGraph(
-                      `/${encodeURIComponent(graph.graph_id)}`,
-                      {
+                    await deleteTaskGraph(graph.graph_id, {
                         base_revision: graph.revision,
                         request_key: randomUuid(),
                         node_id: node.id,
-                      },
-                      "DELETE",
-                    );
+                      });
                     onClose();
                     if (node.id === graph.root_node_id) onDeletedRoot?.();
                   })
@@ -585,7 +582,7 @@ function TaskDetailDrawerContent({
                   disabled={busy}
                   onClick={() =>
                     void onAct(async () => {
-                      await writeTaskGraph(`/${encodeURIComponent(graph.graph_id)}/apply`, {
+                      await applyTaskGraph(graph.graph_id, {
                         base_revision: graph.revision,
                         request_key: randomUuid(),
                         change_note: "",

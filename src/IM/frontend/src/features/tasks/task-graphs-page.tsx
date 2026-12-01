@@ -1,3 +1,4 @@
+import type { TaskGraphOperation } from '@nano/product-contracts/im-task-http';
 import { randomUuid } from "../../random-uuid";
 import { useEffect, useId, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -20,7 +21,7 @@ import {
   isTaskPrereqBlocked,
   taskGraphUrl,
   useTaskGraph,
-  writeTaskGraph,
+  applyTaskGraph,
   type TaskGraph,
   type TaskGraphSummary,
   type TaskNode,
@@ -73,9 +74,9 @@ function TaskGraphCanvas({
   const derive = scope.mode === "explore";
   const selectedCandidate = graph.nodes.find(node => node.id === scope.selected_candidate_id);
 
-  const applySproutOp = (operations: Record<string, unknown>[]) =>
+  const applySproutOp = (operations: TaskGraphOperation[]) =>
     onAct(() =>
-      writeTaskGraph(`/${encodeURIComponent(graph.graph_id)}/apply`, {
+      applyTaskGraph(graph.graph_id, {
         base_revision: graph.revision,
         request_key: randomUuid(),
         change_note: "",

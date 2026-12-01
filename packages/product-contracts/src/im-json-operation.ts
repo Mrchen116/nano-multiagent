@@ -5,12 +5,16 @@ type Params<P extends string> = P extends `${string}/:${infer Key}/${infer Tail}
   : P extends `${string}/:${infer Key}` ? Key : never;
 type PathArgs<P extends string> = [Params<P>] extends [never] ? { params?: never } : { params: Record<Params<P>, string> };
 type BodyArgs<B> = B extends z.ZodType ? { body: z.input<B> } : { body?: never };
+type Bodies<P extends ImHttpRouteTemplate> = (typeof imHttpRoutes)[P]['requestBodies'];
+type SchemaArgs<Mode, B> = Mode extends 'json' ? [bodySchema: B & z.ZodType]
+  : Mode extends 'none' ? [] : Mode extends 'optional-json' ? [bodySchema?: B] : [unsupported: never];
 
 /** Bind a domain's request encoder and success decoder to one registered HTTP operation. */
 export function imJsonOperation<
   const P extends ImHttpRouteTemplate, const M extends (typeof imHttpRoutes)[NoInfer<P>]['methods'][number],
   R extends z.ZodType, B extends z.ZodType | undefined = undefined,
->(url: P, method: M, response: R, bodySchema?: B) {
+>(url: P, method: M, response: R, ...schemas: SchemaArgs<Bodies<P>[M & keyof Bodies<P>], B>) {
+  const bodySchema = schemas[0] as B;
   return {
     route: { method, url }, response, bodySchema,
     request(options: PathArgs<P> & BodyArgs<B> & { query?: URLSearchParams }) {
