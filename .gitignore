@@ -284,6 +284,7 @@ node_modules/
 .dsh-runtime/
 *.tsbuildinfo
 /packages/*/lib/
+/packages/trajectory-ui/src/client/generated/
 /apps/*/lib/
 /data/
 /channel-credentials-v1.pem
