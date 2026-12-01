@@ -2,6 +2,17 @@ import type { NodeConfigurationFile } from "./configuration.js";
 type Model =
   NodeConfigurationFile["llm"]["providers"][number]["models"][number];
 
+/** Return supported reasoning effort levels for a node-configured model when declared. */
+export function supportedReasoningLevels(model: Model): string[] | undefined {
+  const levels =
+    typeof model.reasoning === "object"
+      ? model.reasoning.levels
+      : model.extra_request_body?.thinking
+        ? ["high"]
+        : undefined;
+  return levels?.length ? [...levels] : undefined;
+}
+
 /** Select an explicit native effort for the existing static adaptive request. */
 export function defaultReasoning(model: Model): string | undefined {
   return typeof model.reasoning === "object"

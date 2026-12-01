@@ -519,6 +519,10 @@ fn build_router(state: Arc<HostSharedState>) -> Router {
             "/desktop/v1/local-node/probe-workers",
             post(handle_local_probe_workers),
         )
+        .route(
+            "/desktop/v1/local-node/refresh-workers",
+            post(handle_local_refresh_workers),
+        )
         .route("/desktop/v1/local-node/browser", post(handle_local_browser))
         .route("/desktop/v1/local-node/connect", post(handle_local_connect))
         .route("/desktop/v1/local-node/lifecycle", post(handle_local_lifecycle))
@@ -1280,6 +1284,23 @@ async fn handle_local_probe_workers(
     .await
 }
 
+async fn handle_local_refresh_workers(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    if let Err(err) = require_seed_ready(&state) {
+        return err;
+    }
+    let (_, caller) = match authenticate_caller(&state, &headers).await {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    invoke_local_admin(state, "refresh-workers", Some(caller.owner_id), None, None).await
+}
+
 async fn handle_local_browser(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
@@ -1458,9 +1479,21 @@ async fn handle_local_config(
             Some(&body),
         )?;
         if !cfg_res.ok {
-            return Ok(cfg_res);
+            return Ok::<_, String>(cfg_res);
         }
-        run_local_admin_sync(&paths, &bundle, &im_origin, "inspect", Some(&owner_id), None, None)
+        let restarted = cfg_res
+            .body
+            .get("restarted")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let mut inspect_res =
+            run_local_admin_sync(&paths, &bundle, &im_origin, "inspect", Some(&owner_id), None, None)?;
+        if inspect_res.ok {
+            if let Some(obj) = inspect_res.body.as_object_mut() {
+                obj.insert("restarted".to_string(), serde_json::Value::Bool(restarted));
+            }
+        }
+        Ok(inspect_res)
     })
     .await;
 

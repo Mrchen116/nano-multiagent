@@ -14,6 +14,7 @@ import {
   DesktopApiError,
   inspectDesktopLocalNode,
   probeDesktopWorkers,
+  refreshDesktopWorkers,
   saveDesktopLocalNodeConfig,
 } from "./desktop-api";
 import { getDesktopBootContext, isDesktopClient } from "./desktop-context";
@@ -42,6 +43,16 @@ function localizeConfigSaveError(err: unknown, zh: boolean): string {
     return zh
       ? "环境变量名称或取值格式不合法（请使用字母/下划线开头且不重复，代理变量请在上方代理区设置）。"
       : "Invalid or duplicate environment variable name/value.";
+  }
+  if (code === "invalid_worker_runtimes" || raw.includes("worker runtime")) {
+    return zh
+      ? "至少需要保留一个开放的后台执行引擎，请勾选至少一项后再保存。"
+      : "At least one background engine must remain enabled before saving.";
+  }
+  if (code === "node_updating") {
+    return zh
+      ? "本机服务正在升级切换中，请稍候完成后再保存。"
+      : "The local service is currently updating; please try again once it finishes.";
   }
   if (code === "restart_rolled_back" || raw.includes("rolled back")) {
     return zh
@@ -101,7 +112,7 @@ export function DesktopLocalComputerCard({
   const [renameDraft, setRenameDraft] = useState("");
   const [renameEmpty, setRenameEmpty] = useState(false);
 
-  const [workerRuntime, setWorkerRuntime] = useState<WorkerRuntime>("dsh");
+  const [selectedWorkerRuntimes, setSelectedWorkerRuntimes] = useState<WorkerRuntime[]>(["dsh"]);
   const [proxyEnabled, setProxyEnabled] = useState(false);
   const [proxyUrl, setProxyUrl] = useState("");
   const [noProxy, setNoProxy] = useState(DEFAULT_DESKTOP_NO_PROXY);
@@ -111,8 +122,10 @@ export function DesktopLocalComputerCard({
   const [dirty, setDirty] = useState(false);
   useDesktopUnsavedForm(dirty || renaming);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [confirmBusyCount, setConfirmBusyCount] = useState<number | null>(null);
   const [liveWorkers, setLiveWorkers] = useState<DesktopWorkerProbeItem[] | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
 
   const [logQuery, setLogQuery] = useState("");
   const [logCopied, setLogCopied] = useState(false);
@@ -120,7 +133,10 @@ export function DesktopLocalComputerCard({
   const [logsOpen, setLogsOpen] = useState(false);
 
   function syncDraftFromInspect(data: DesktopLocalInspectResponse) {
-    setWorkerRuntime(data.worker_runtime ?? "dsh");
+    const initialRuntimes = data.worker_runtimes && data.worker_runtimes.length > 0
+      ? data.worker_runtimes
+      : [data.worker_runtime ?? "dsh"];
+    setSelectedWorkerRuntimes(initialRuntimes);
     setProxyEnabled(Boolean(data.proxy?.enabled));
     setProxyUrl(data.proxy?.url ?? "");
     setNoProxy(data.proxy?.no_proxy ?? DEFAULT_DESKTOP_NO_PROXY);
@@ -130,6 +146,7 @@ export function DesktopLocalComputerCard({
     setCustomApprovalModel(isKnown ? "" : currentApproval);
     setEnvVars((data.environment ?? []).map((item) => ({ ...item })));
     setLiveWorkers(null);
+    setRefreshError(null);
     setDirty(false);
   }
 
@@ -168,20 +185,44 @@ export function DesktopLocalComputerCard({
     },
   });
 
-  const configMutation = useMutation({
-    mutationFn: saveDesktopLocalNodeConfig,
-    onSuccess: async (next) => {
-      setSaveError(null);
-      setConfirmBusyCount(null);
-      client.setQueryData(["desktop", "local-node", userId], next);
-      syncDraftFromInspect(next);
-      await Promise.all([
-        client.invalidateQueries({ queryKey: ["settings", "nodes"] }),
-        client.invalidateQueries({ queryKey: ["onboarding"] }),
-      ]);
+  const refreshWorkersMutation = useMutation({
+    mutationFn: () => refreshDesktopWorkers(),
+    onSuccess: async (res) => {
+      setRefreshError(null);
+      setLiveWorkers(res.workers);
+      client.setQueryData<DesktopLocalInspectResponse>(
+        ["desktop", "local-node", userId],
+        (prev) => (prev ? { ...prev, workers: res.workers } : prev),
+      );
+      await client.invalidateQueries({ queryKey: ["settings", "nodes"] });
     },
     onError: (err) => {
-      if (err instanceof DesktopApiError && (err.code === "active_tasks_running" || err.status === 409)) {
+      setRefreshError(err instanceof Error ? err.message : text("刷新模型目录失败", "Failed to refresh worker models"));
+    },
+  });
+
+  const configMutation = useMutation({
+    mutationFn: saveDesktopLocalNodeConfig,
+    onSuccess: (next) => {
+      setSaveError(null);
+      setConfirmBusyCount(null);
+      setSaveNotice(
+        next.restarted === true
+          ? text("已保存并重启本机服务生效。", "Saved and restarted the local service.")
+          : next.running
+            ? text("已免重启热更新生效。", "Saved and applied immediately without restart.")
+            : text("已保存本机设置，下次启动即生效。", "Saved local settings for the next start."),
+      );
+      client.setQueryData(["desktop", "local-node", userId], next);
+      syncDraftFromInspect(next);
+      void client.invalidateQueries({ queryKey: ["settings", "nodes"] });
+      void client.invalidateQueries({ queryKey: ["settings", "node-capabilities"] });
+      void client.invalidateQueries({ queryKey: ["settings", "agents"] });
+      void client.invalidateQueries({ queryKey: ["onboarding"] });
+    },
+    onError: (err) => {
+      setSaveNotice(null);
+      if (err instanceof DesktopApiError && err.code === "active_tasks_running") {
         const match = err.message.match(/(\d+)/);
         setConfirmBusyCount(match ? Math.max(1, Number(match[1])) : Math.max(1, inspect?.active_tasks ?? 1));
         setSaveError(null);
@@ -204,6 +245,20 @@ export function DesktopLocalComputerCard({
 
   const displayName = matchedNode ? computerName(matchedNode, inspect.node_name) : inspect.node_name;
   const running = Boolean(inspect.running);
+  const envChanged = (() => {
+    if (Boolean(inspect.proxy?.enabled) !== proxyEnabled) return true;
+    if ((inspect.proxy?.url ?? "").trim() !== proxyUrl.trim()) return true;
+    if ((inspect.proxy?.no_proxy ?? DEFAULT_DESKTOP_NO_PROXY).trim() !== noProxy.trim()) return true;
+    const savedEnv = (inspect.environment ?? [])
+      .map((item) => ({ key: item.key.trim(), value: item.value }))
+      .filter((item) => item.key !== "");
+    const draftEnv = envVars
+      .map((item) => ({ key: item.key.trim(), value: item.value }))
+      .filter((item) => item.key !== "" || item.value.trim() !== "");
+    if (savedEnv.length !== draftEnv.length) return true;
+    return savedEnv.some((item, idx) => item.key !== draftEnv[idx]?.key || item.value !== draftEnv[idx]?.value);
+  })();
+  const requiresRestart = running && envChanged;
   const online = running && inspect.ready && inspect.connected && matchedNode?.status === "online";
   const localStatusLabel = !running ? text("已停止运行", "Stopped")
     : !inspect.ready ? text("正在启动运行环境", "Starting runtime")
@@ -412,17 +467,48 @@ export function DesktopLocalComputerCard({
         </summary>
         <div className="local-sections-grid">
           <div className="local-panel-box">
-            <h3>{text("外部编程工具接入", "External coding tools")}</h3>
+            <h3>
+              <span>{text("开放的后台执行引擎", "Enabled background engines")}</span>
+              <button
+                type="button"
+                className="desktop-btn subtle compact"
+                disabled={refreshWorkersMutation.isPending}
+                onClick={() => refreshWorkersMutation.mutate()}
+              >
+                {refreshWorkersMutation.isPending
+                  ? text("刷新中…", "Refreshing…")
+                  : text("刷新可用模型", "Refresh available models")}
+              </button>
+            </h3>
             <p className="hint">
               {text(
-                "选择助手处理编程与复杂电脑任务时使用的引擎；电脑上装好的工具会自动识别。",
-                "Choose the engine assistants use for coding and complex tasks; installed CLI tools are detected automatically.",
+                "勾选允许本机助手调用的执行引擎（至少保留 1 项）；未勾选的引擎不会出现在助手配置中。",
+                "Select the background engines assistants on this computer may use (keep at least one enabled).",
               )}
             </p>
-            <div className="local-worker-options" role="radiogroup" aria-label={text("外部编程工具接入", "External coding tools")}>
+            {refreshError && (
+              <p className="node-form-error" role="alert" style={{ margin: "0 0 8px" }}>
+                {refreshError}
+              </p>
+            )}
+            <div className="local-worker-options" role="group" aria-label={text("开放的后台执行引擎", "Enabled background engines")}>
               {workerRuntimes.map((rt) => {
                 const probe = workers.find((w) => w.runtime === rt);
                 const available = rt === "dsh" ? true : Boolean(probe?.available);
+                const checked = selectedWorkerRuntimes.includes(rt);
+                const modelCount = probe?.models?.length ?? 0;
+                const modelSummary = !available
+                  ? text("安装后自动探测可用模型", "Models auto-discovered once installed")
+                  : probe?.model_probe_status === "ready" || probe?.model_probe_status === "cached"
+                    ? text(
+                        `已发现 ${modelCount} 个模型${probe.default_model ? ` · 默认 ${probe.default_model}` : ""}`,
+                        `${modelCount} models discovered${probe.default_model ? ` · default ${probe.default_model}` : ""}`,
+                      )
+                    : probe?.model_probe_status === "unavailable"
+                      ? text("暂无法列出模型（仍可使用该引擎默认模型）", "Model list unavailable (engine default still works)")
+                      : probe?.model_probe_status === "unprobed"
+                        ? text("尚未探测模型（点击右上角刷新）", "Models not probed yet (click Refresh)")
+                        : null;
                 const detailText =
                   rt === "dsh"
                     ? text("随客户端内置 · 无需额外安装", "Built into Crewden · No extra install needed")
@@ -437,17 +523,25 @@ export function DesktopLocalComputerCard({
                     key={rt}
                     type="button"
                     className="local-worker-option"
-                    role="radio"
-                    aria-checked={workerRuntime === rt}
+                    role="checkbox"
+                    aria-checked={checked}
                     onClick={() => {
-                      setWorkerRuntime(rt);
+                      setSelectedWorkerRuntimes((prev) =>
+                        prev.includes(rt)
+                          ? prev.filter((item) => item !== rt)
+                          : workerRuntimes.filter((item) => item === rt || prev.includes(item)),
+                      );
                       setDirty(true);
                       setSaveError(null);
                     }}
                   >
+                    <span className={`local-worker-check${checked ? " checked" : ""}`} aria-hidden="true">
+                      {checked ? "✓" : ""}
+                    </span>
                     <div>
                       <strong style={{ fontSize: 13 }}>{zh ? WORKER_LABELS[rt].zh : WORKER_LABELS[rt].en}</strong>
                       <small>{detailText}</small>
+                      {modelSummary && <small>{modelSummary}</small>}
                     </div>
                     <span className={`desktop-chip ${available ? "online" : "warn"}`}>
                       {available ? text("可用", "Ready") : text("未安装", "Not found")}
@@ -456,6 +550,11 @@ export function DesktopLocalComputerCard({
                 );
               })}
             </div>
+            {selectedWorkerRuntimes.length === 0 && (
+              <p className="node-form-error" role="alert" style={{ margin: "8px 0 0" }}>
+                {text("至少需要勾选 1 个开放的后台执行引擎才能保存。", "Select at least one background engine before saving.")}
+              </p>
+            )}
           </div>
 
           <div className="local-panel-box">
@@ -524,7 +623,7 @@ export function DesktopLocalComputerCard({
                   setSaveError(null);
                 }}
               >
-                <option value="">{text("跟随各助手自身模型（默认）", "Follow each assistant's model (Default)")}</option>
+                <option value="">{text("跟随各助手自身模型（默认）", "Follow each assistant's own model (default)")}</option>
                 {(inspect.registered_models ?? []).map((m) => (
                   <option key={m.name} value={m.name}>
                     {m.name}（{m.display_name || text("已添加", "Added")}）
@@ -633,15 +732,20 @@ export function DesktopLocalComputerCard({
                   {saveError}
                 </>
               ) : dirty ? (
-                running ? (
+                requiresRestart ? (
                   <>
                     <strong>{text("待重启生效：", "Restart required: ")}</strong>
                     {(inspect.active_tasks ?? 0) > 0
                       ? text(
-                          `当前有 ${inspect.active_tasks} 项本机任务正在执行；点击保存时会再次向你确认重启时机。`,
-                          `${inspect.active_tasks} task(s) currently running; you will be asked to confirm before restarting.`,
+                          `当前有 ${inspect.active_tasks} 项本机任务正在执行；修改了代理或环境变量，点击保存时会再次向你确认重启时机。`,
+                          `${inspect.active_tasks} task(s) currently running; proxy/environment edits require confirming restart.`,
                         )
-                      : text("保存后将自动平滑重启本机服务以应用新设置。", "Saving smoothly restarts the local service to apply changes.")}
+                      : text("修改了代理或环境变量，保存后将自动平滑重启本机服务以应用新设置。", "Proxy/environment edits smoothly restart the local service when saved.")}
+                  </>
+                ) : running ? (
+                  <>
+                    <strong>{text("免重启热生效：", "Hot-apply without restart: ")}</strong>
+                    {text("仅修改了执行引擎或审批模型，保存后立即生效，不会中断正在运行的任务。", "Only execution engines or approval model changed; saving applies immediately without restarting.")}
                   </>
                 ) : (
                   <>
@@ -649,6 +753,8 @@ export function DesktopLocalComputerCard({
                     {text("保存后将写入本机设置，下次启动即生效。", "Saving updates local settings for the next start.")}
                   </>
                 )
+              ) : saveNotice ? (
+                <span style={{ color: "#286744", fontWeight: 600 }}>{saveNotice}</span>
               ) : (
                 <span style={{ color: "var(--im-text-muted)" }}>
                   {text("当前显示的是这台电脑正在生效的设置。", "Showing the active settings on this computer.")}
@@ -669,10 +775,11 @@ export function DesktopLocalComputerCard({
                   <button
                     type="button"
                     className="desktop-btn primary compact"
-                    disabled={configMutation.isPending}
+                    disabled={configMutation.isPending || selectedWorkerRuntimes.length === 0}
                     onClick={() =>
                       configMutation.mutate({
-                        worker_runtime: workerRuntime,
+                        worker_runtimes: selectedWorkerRuntimes,
+                        worker_runtime: selectedWorkerRuntimes[0],
                         proxy: {
                           enabled: proxyEnabled,
                           url: proxyUrl,
@@ -708,14 +815,16 @@ export function DesktopLocalComputerCard({
                   <button
                     type="button"
                     className="desktop-btn primary compact"
-                    disabled={(!dirty && !saveError) || configMutation.isPending}
+                    disabled={(!dirty && !saveError) || configMutation.isPending || selectedWorkerRuntimes.length === 0}
                     onClick={() => {
-                      if (running && (inspect.active_tasks ?? 0) > 0) {
+                      if (selectedWorkerRuntimes.length === 0) return;
+                      if (requiresRestart && (inspect.active_tasks ?? 0) > 0) {
                         setConfirmBusyCount(inspect.active_tasks ?? 1);
                         return;
                       }
                       configMutation.mutate({
-                        worker_runtime: workerRuntime,
+                        worker_runtimes: selectedWorkerRuntimes,
+                        worker_runtime: selectedWorkerRuntimes[0],
                         proxy: {
                           enabled: proxyEnabled,
                           url: proxyUrl,
@@ -728,7 +837,7 @@ export function DesktopLocalComputerCard({
                   >
                     {configMutation.isPending
                       ? text("正在保存…", "Saving…")
-                      : running
+                      : requiresRestart
                         ? text("保存并重启生效", "Save & restart to apply")
                         : text("保存设置", "Save settings")}
                   </button>

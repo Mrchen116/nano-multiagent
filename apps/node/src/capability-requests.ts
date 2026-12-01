@@ -1,5 +1,5 @@
 /** Transient capability reads do not wait behind execution or lifecycle recovery. */
-import {inspectionTimeouts} from '@nano/product-contracts';
+import {inspectionTimeouts, type WorkerRuntimeCatalogItem} from '@nano/product-contracts';
 import type {NodeParams,NodeReply,NodeRequestContext} from '@nano/product-contracts/node-rpc';
 import {mkdir} from 'node:fs/promises';
 import {ConfigurationInspector, InspectionError} from '@nano/dsh-integration/client';
@@ -12,6 +12,7 @@ interface Options {
   configuration:NodeConfiguration;
   inspector:ConfigurationInspector;
   packageManager:ReturnType<typeof installedPackageManager>;
+  workerCatalogSnapshot?:()=>Promise<WorkerRuntimeCatalogItem[]>;
 }
 type Preview = NodeParams<'node.prompt.preview.request'> & {agent_id?:string};
 type Target = {agent_id?:string;workspace_root?:string|null;agent_id_hint?:string|null};
@@ -48,8 +49,11 @@ export class CapabilityRequests {
           packageManager:this.options.packageManager,requestId:context.requestId,deadlineAt,
           ...(nodeDefaults && allocated ? {freshDefaultWorkspace:true as const} : {})},signal) as typeof catalog;
       }
+      const workerRuntimesCatalog = this.options.workerCatalogSnapshot
+        ? await this.options.workerCatalogSnapshot().catch(() => undefined)
+        : undefined;
       return {...(agent?{agent_id:input.agent_id,workspace_root:workspace}:{}),capabilities:{
-        ...projectCapabilities(catalog,config,agent?candidate:undefined),inherited_approval_rules:this.options.configuration.inheritedApproval(workspace).rules,
+        ...projectCapabilities(catalog,config,agent?candidate:undefined,workerRuntimesCatalog),inherited_approval_rules:this.options.configuration.inheritedApproval(workspace).rules,
         ...(!agent?{default_workspace_template:this.options.configuration.defaultWorkspace('{agent_id}')}:{})}};
     });
   }

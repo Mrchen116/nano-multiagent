@@ -1,6 +1,23 @@
 import type { CapabilityBlock } from "@nano/product-contracts/capabilities";
+import type {
+  AgentWorkerPolicy,
+  WorkerModelOption,
+  WorkerModelProbeStatus,
+  WorkerRuntime,
+  WorkerRuntimeCatalogItem,
+  WorkerRuntimeModelPolicy,
+} from "@nano/product-contracts/worker-runtimes";
 import { authFetch } from "../../auth/auth-fetch";
 import { readHttpError } from "../../auth/http-error";
+
+export type {
+  AgentWorkerPolicy,
+  WorkerModelOption,
+  WorkerModelProbeStatus,
+  WorkerRuntime,
+  WorkerRuntimeCatalogItem,
+  WorkerRuntimeModelPolicy,
+};
 
 function normalizeItemsEnvelope<T>(payload: { items: T[] } | T[]): T[] {
   return Array.isArray(payload) ? payload : payload.items;
@@ -55,6 +72,7 @@ export interface AgentConfig {
   reasoning_effort: string | null;
   approval_mode?: "cc" | "codex" | null;
   work_mode?: "single_thread" | "global";
+  worker_policy?: AgentWorkerPolicy | null;
   workspace_root: string | null;
   workspace_is_default: boolean | null;
   profile_version: number;
@@ -129,9 +147,11 @@ export interface CapabilitySnapshot {
   tools: AgentAllowlistOption[];
   model_options: ModelOption[];
   platform_default_model: string | null;
+  tool_approval_model?: string | null;
   default_workspace_template?: string | null;
   // feat-379-M3: feature toggle list; absent from older Gateway versions → treat as []
   features?: AgentFeature[];
+  worker_runtimes?: WorkerRuntimeCatalogItem[];
 }
 
 export interface NodeCapabilities extends CapabilitySnapshot {}
@@ -179,6 +199,7 @@ export interface NodeAgentCreateRequest {
   reasoning_effort: string | null;
   approval_mode?: "cc" | "codex" | null;
   work_mode?: "single_thread" | "global";
+  worker_policy?: AgentWorkerPolicy | null;
   workspace_root: string | null;
   confirm_existing_workspace?: boolean;
 }
@@ -206,6 +227,7 @@ export interface UpdateAgentConfigRequest {
   reasoning_effort: string | null;
   approval_mode?: "cc" | "codex" | null;
   work_mode?: "single_thread" | "global";
+  worker_policy?: AgentWorkerPolicy | null;
 }
 
 export interface AgentDetailState {
@@ -237,6 +259,8 @@ export interface ConfigurationDisplay {
   skills: (Omit<AgentAllowlistOption, "enabled"> & {enabled: boolean | null})[];
   skills_selection_mode: AgentConfig["skills_selection_mode"];
   approval_mode: string | null;
+  worker_policy?: AgentWorkerPolicy | null;
+  revoked_runtimes?: WorkerRuntime[];
 }
 
 export interface ChannelDiagnosticCheck {
@@ -335,8 +359,10 @@ interface AgentCapabilitiesWire {
   tools: Array<string | AgentAllowlistOption>;
   commands?: AgentCommandOption[];
   platform_default_model?: string | null;
+  tool_approval_model?: string | null;
   // feat-379-M3: feature toggle projection from FEATURE_REGISTRY
   features?: AgentFeature[];
+  worker_runtimes?: WorkerRuntimeCatalogItem[];
 }
 
 interface NodeCapabilitiesWire {
@@ -351,10 +377,12 @@ interface NodeCapabilitiesWire {
   skills: Array<string | AgentAllowlistOption>;
   tools: Array<string | AgentAllowlistOption>;
   platform_default_model?: string | null;
+  tool_approval_model?: string | null;
   default_workspace_template?: string | null;
   // feat-379-M7 (ISSUE-1): node capabilities now carry FEATURE_REGISTRY projection
   // so the agent-create page can render feature toggles without a per-agent context.
   features?: AgentFeature[];
+  worker_runtimes?: WorkerRuntimeCatalogItem[];
 }
 
 export function normalizeAllowlistOptions(values: Array<string | AgentAllowlistOption> | undefined): AgentAllowlistOption[] {
@@ -446,10 +474,12 @@ function toCapabilitySnapshot(
     model_options: normalizeModelOptions(raw),
     inherited_approval_rules: raw.inherited_approval_rules ?? null,
     platform_default_model: raw.platform_default_model ?? null,
+    tool_approval_model: raw.tool_approval_model ?? null,
     default_workspace_template:
       "default_workspace_template" in raw ? raw.default_workspace_template ?? null : null,
     features: "features" in raw && Array.isArray(raw.features) ? raw.features.filter(feature => !['memory_curation', 'skill_creation'].includes(feature.key)) : [],
     fixed_tools: raw.fixed_tools ?? [],
+    worker_runtimes: Array.isArray(raw.worker_runtimes) ? raw.worker_runtimes : [],
   };
 }
 
@@ -610,6 +640,7 @@ export function normalizeAgentConfigResponse(raw: Record<string, unknown>): Agen
             : "default_discovery",
     heartbeat,
     approval_mode: config.approval_mode === "cc" || config.approval_mode === "codex" ? config.approval_mode : null,
+    worker_policy: config.worker_policy ?? null,
     model_fallbacks: Array.isArray(config.model_fallbacks)
       ? config.model_fallbacks.filter((item): item is string => typeof item === "string" && Boolean(item.trim()))
       : [],
@@ -656,6 +687,32 @@ export async function listNodes(onCatalog: (state: NodeCreateState) => void, sig
 
 export async function getNodeCapabilities(nodeId: string) {
   return requestJson<NodeCapabilitiesWire>(`/im/v1/nodes/${nodeId}/capabilities`);
+}
+
+/** Force zero-token worker model catalog refresh on a connected node via IM. */
+export async function refreshNodeWorkers(nodeId: string) {
+  return requestJson<{ node_id: string; worker_runtimes: WorkerRuntimeCatalogItem[] }>(
+    `/im/v1/nodes/${encodeURIComponent(nodeId)}/workers/refresh`,
+    { method: "POST" },
+  );
+}
+
+/** Hot-update node-level allowed worker runtimes and/or tool approval model without restarting the node. */
+export async function updateNodeRuntimeSettings(
+  nodeId: string,
+  payload: {
+    worker_runtimes?: WorkerRuntimeCatalogItem["runtime"][];
+    tool_approval_model?: string | null;
+  },
+) {
+  return requestJson<{
+    node_id: string;
+    worker_runtimes: WorkerRuntimeCatalogItem[];
+    tool_approval_model: string | null;
+  }>(`/im/v1/nodes/${encodeURIComponent(nodeId)}/runtime-settings`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function createNodeAgent(nodeId: string, next: NodeAgentCreateRequest) {
@@ -744,6 +801,7 @@ export async function updateAgentConfig(agentId: string, next: UpdateAgentConfig
       model_fallbacks: next.model_fallbacks ?? [],
       reasoning_effort: next.reasoning_effort,
       ...(next.approval_mode !== undefined ? { approval_mode: next.approval_mode } : {}),
+      ...(next.worker_policy !== undefined ? { worker_policy: next.worker_policy } : {}),
     }),
   });
   return normalizeAgentConfigResponse(raw);

@@ -24,6 +24,7 @@ interface Snapshot {
 interface Override {
   config: AgentConfiguration;
   baseRevision: string;
+  pinnedModelRoute?: ModelRoute;
 }
 interface ExportJob {
   task: Promise<void>;
@@ -45,9 +46,16 @@ interface HistoryDomain extends DomainSpec {
   };
 }
 const configSchema = z.custom<AgentConfiguration>();
+const pinnedRouteSchema = z.object({
+  provider: z.string(),
+  model: z.string(),
+  reasoningEffort: z.string().optional(),
+  maxTokens: z.number().optional(),
+});
 const overrideSchema = z.object({
   config: configSchema,
   baseRevision: z.string(),
+  pinnedModelRoute: pinnedRouteSchema.optional(),
 });
 export const historyDomain: HistoryDomain = defineDomain({
   name: "nano_history",
@@ -104,6 +112,24 @@ export class NativeHistory {
   async childConfiguration(sessionId: string): Promise<AgentConfiguration | undefined> {
     return (await this.state).table("overrides").get(key(sessionId))?.config;
   }
+  /** Persist an explicit model route for a DSH worker independently of parent revision updates. */
+  async pinSubagentModel(sessionId: string, base: AgentConfiguration, route: ModelRoute): Promise<void> {
+    const state = await this.state;
+    const pinned: AgentConfiguration = {
+      ...copy(base),
+      provider: route.provider,
+      model: route.model,
+      reasoningEffort: route.reasoningEffort,
+      modelFallbacks: [],
+      modelRouteFrozen: true,
+      pinnedWorkerModel: true,
+    };
+    await state.table("overrides").put(key(sessionId), {
+      config: pinned,
+      baseRevision: base.revision,
+      pinnedModelRoute: { ...route },
+    });
+  }
   async configuration(
     agent: Agent,
     desired: AgentConfiguration,
@@ -122,6 +148,19 @@ export class NativeHistory {
       return copy(creating.fork.override.config);
     }
     const saved = state.table("overrides").get(key(agent.id));
+    if (agent.session.header.origin === "subagent" && saved?.pinnedModelRoute) {
+      // Pinned worker model routes survive parent configuration revisions and avoid inheriting fallbacks.
+      const base = copy(parent ?? saved.config);
+      return {
+        ...base,
+        provider: saved.pinnedModelRoute.provider,
+        model: saved.pinnedModelRoute.model,
+        reasoningEffort: saved.pinnedModelRoute.reasoningEffort,
+        modelFallbacks: [],
+        modelRouteFrozen: true,
+        pinnedWorkerModel: true,
+      };
+    }
     if (saved?.baseRevision === desired.revision) return copy(saved.config);
     if (agent.session.header.origin === "subagent" && parent) {
       await state

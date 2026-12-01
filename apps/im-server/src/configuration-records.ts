@@ -14,6 +14,7 @@ export interface AgentProfileRecord {
   reasoning_effort: string | null;
   approval_mode: 'cc' | 'codex' | null;
   work_mode: string;
+  worker_policy_json: string | null;
   workspace_root: string | null;
   workspace_is_default: number | null;
   profile_version: number;

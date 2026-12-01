@@ -32,10 +32,12 @@ import { fallbacksAfterPrimaryChange, ModelFallbackField } from "./model-fallbac
 import { PillSelector } from "./pill-selector";
 import { SkillSourceSelector } from "./skill-source-selector";
 import { BrowserPairingSection } from "../nodes/browser-pairing-section";
+import { validateWorkerPolicyDraft, WorkerPolicyField } from "./worker-policy-field";
 import {
   AgentFeature,
   AgentSummary,
   type CapabilitySnapshot,
+  type NodeCreateState,
   createNodeAgent,
   getNodeApprovalRules,
   getAgentConfigRequestDetail,
@@ -43,7 +45,8 @@ import {
   isConfigApplyPendingError,
   ModelOption,
   NodeAgentCreateRequest,
-  nodePromptPreview
+  nodePromptPreview,
+  refreshNodeWorkers,
 } from "./im-agent-config-api";
 
 type CreateAgentFormState = NodeAgentCreateRequest;
@@ -90,6 +93,7 @@ function normalizeDraft(draft: CreateAgentFormState, modelOptions: ModelOption[]
     default_model: defaultModel,
     model_fallbacks: fallbacksAfterPrimaryChange(draft.model_fallbacks ?? [], defaultModel),
     reasoning_effort: normalizeReasoningEffort(modelOptions, defaultModel, draft.reasoning_effort),
+    worker_policy: draft.work_mode === "single_thread" ? null : (draft.worker_policy ?? null),
     workspace_root: normalizeText(draft.workspace_root ?? "") || null,
     confirm_existing_workspace: draft.confirm_existing_workspace ?? false
   };
@@ -131,6 +135,7 @@ const EMPTY_DRAFT: CreateAgentFormState = {
   model_fallbacks: [],
   reasoning_effort: null,
   approval_mode: null,
+  worker_policy: null,
   workspace_root: null,
   confirm_existing_workspace: false
 };
@@ -383,8 +388,10 @@ export function AgentCreatePage() {
   const { nodeId = "" } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
   const isMobile = useIsMobile();
+  const [refreshWorkersError, setRefreshWorkersError] = useState<string | null>(null);
   const [draft, setDraft] = useState<CreateAgentFormState>(() => ({...EMPTY_DRAFT,avatar_variant:avatarVariantFor(randomUuid())}));
   const [selectedNodeId, setSelectedNodeId] = useState(nodeId);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("default");
@@ -427,7 +434,9 @@ export function AgentCreatePage() {
       default_model: null,
       model_fallbacks: [],
       reasoning_effort: null,
+      worker_policy: null,
     }));
+    setRefreshWorkersError(null);
     setWorkspaceError(null);
     setExistingConfirmationRequired(false);
     setExistingConfirmed(false);
@@ -462,6 +471,32 @@ export function AgentCreatePage() {
     effectiveReasoningModel(draft.default_model, platformDefaultModel),
     draft.reasoning_effort,
   );
+  const workerPolicyError = useMemo(
+    () =>
+      validateWorkerPolicyDraft(
+        draft.worker_policy,
+        capabilities?.worker_runtimes ?? [],
+        draft.work_mode,
+        zh,
+        undefined,
+        draft.default_model ?? platformDefaultModel,
+      ),
+    [draft.worker_policy, capabilities?.worker_runtimes, draft.work_mode, zh, draft.default_model, platformDefaultModel],
+  );
+  const refreshWorkersMutation = useMutation({
+    mutationFn: () => refreshNodeWorkers(selectedNodeId),
+    onSuccess: (res) => {
+      setRefreshWorkersError(null);
+      queryClient.setQueryData(
+        ["settings", "nodes", selectedNodeId, "create-state"],
+        (prev: NodeCreateState | undefined) =>
+          prev ? { ...prev, capabilities: { ...prev.capabilities, worker_runtimes: res.worker_runtimes } } : prev,
+      );
+    },
+    onError: (err) => {
+      setRefreshWorkersError(err instanceof Error ? err.message : "Failed to refresh worker models");
+    },
+  });
   const availableModels = capabilities?.model_options ?? [];
   const nodes = nodesQuery.data ?? [];
   const selectedNode = nodes.find((item) => item.node_id === selectedNodeId);
@@ -692,7 +727,7 @@ export function AgentCreatePage() {
         event.preventDefault();
         setHasSubmitted(true);
         setErrorMessage(null);
-        if (hasValidationErrors || hasStaleReasoning || applyPending || !canCreate || !selectedNodeId) return;
+        if (hasValidationErrors || hasStaleReasoning || Boolean(workerPolicyError) || applyPending || !canCreate || !selectedNodeId) return;
         if (workspaceMode === "custom") {
           const workspaceRoot = normalizedDraft.workspace_root;
           if (!workspaceRoot) {
@@ -814,7 +849,11 @@ export function AgentCreatePage() {
                 checked={(draft.work_mode ?? "global") === mode}
                 onChange={() => {
                   setDraft((current) => {
-                    let next = { ...current, work_mode: mode };
+                    let next = {
+                      ...current,
+                      work_mode: mode,
+                      ...(mode === "single_thread" ? { worker_policy: null } : {}),
+                    };
                     if (mode === "single_thread" && next.features && "proactive_planning" in next.features) {
                       const { proactive_planning: _ignored, ...restFeatures } = next.features;
                       next = { ...next, features: restFeatures };
@@ -918,6 +957,24 @@ export function AgentCreatePage() {
                 setIsDirty(true);
                 setDraft({ ...draft, reasoning_effort: reasoningEffort });
               }}
+            />
+            <WorkerPolicyField
+              workMode={draft.work_mode ?? "global"}
+              value={draft.worker_policy ?? null}
+              nodeCatalog={capabilities.worker_runtimes ?? []}
+              dshModelOptions={availableModels}
+              platformDefaultModel={platformDefaultModel}
+              agentDefaultModel={draft.default_model ?? null}
+              disabled={!isNodeOnline}
+              offlineNotice={!isNodeOnline}
+              onChange={(workerPolicy) => {
+                setErrorMessage(null);
+                setIsDirty(true);
+                setDraft((current) => ({ ...current, worker_policy: workerPolicy }));
+              }}
+              onRefreshWorkers={selectedNodeId ? () => refreshWorkersMutation.mutateAsync() : undefined}
+              refreshing={refreshWorkersMutation.isPending}
+              refreshError={refreshWorkersError}
             />
           </div>
         </section>
@@ -1127,7 +1184,7 @@ export function AgentCreatePage() {
         {footerStatusText && <p className={footerStatusClass} role={footerStatusClass.includes("error") ? "alert" : "status"}>{footerStatusText}</p>}
         <div className="im-create-actions">
           <Link className="im-settings-action" to="/settings/agents">{t("agents.create.cancel")}</Link>
-          <button className="im-settings-action im-settings-action-primary" type="submit" disabled={mutation.isPending || applyPending || hasStaleReasoning || !canCreate}>
+          <button className="im-settings-action im-settings-action-primary" type="submit" disabled={mutation.isPending || applyPending || hasStaleReasoning || Boolean(workerPolicyError) || !canCreate}>
             {mutation.isPending ? t("agents.redesign.creating") : t("agents.create.submit")}
           </button>
         </div>

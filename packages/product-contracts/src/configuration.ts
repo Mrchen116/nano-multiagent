@@ -2,6 +2,7 @@ import { isCollaborationScope } from './collaboration.js';
 import { sortedJsonAscii } from './serialization.js';
 import { createHash } from 'node:crypto';
 import type { PersonalAgentIdentity } from './index.js';
+import { normalizeAgentWorkerPolicy } from './worker-runtimes.js';
 
 const text = (value: unknown): string | null => typeof value === 'string' && value.trim() ? value.trim() : null;
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.flatMap(item => text(item) ? [text(item)!] : []) : [];
@@ -33,12 +34,18 @@ export function canonicalAgentConfiguration(payload: Record<string, unknown>) {
     if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) throw new Error('heartbeat_json must encode an object');
     heartbeatJson = sortedJsonAscii(decoded);
   }
+  const workMode = text(payload.work_mode) ?? 'single_thread';
+  const workerPolicy = normalizeAgentWorkerPolicy(payload.worker_policy);
+  if (workMode === 'single_thread' && workerPolicy !== null) {
+    throw new Error('Invalid worker_policy: single_thread agents do not support worker_policy');
+  }
   return {
     ...(personal ? { personal_agent: personal } : {}),
     // A record without a mode is a pre-existing one: keep normalizing it to
     // single_thread so stored fingerprints and legacy receipts stay stable.
     // New Agent creation resolves its own default to global before this point.
-    agent_id: agentId, approval_mode: approvalMode as 'cc' | 'codex' | null, work_mode: text(payload.work_mode) ?? 'single_thread',
+    agent_id: agentId, approval_mode: approvalMode as 'cc' | 'codex' | null, work_mode: workMode,
+    worker_policy: workerPolicy,
     display_name: text(payload.display_name) ?? agentId, skills, skills_selection_mode: mode,
     tool_allowlist: strings(payload.tool_allowlist), collaboration_scope: scope,
     default_model: text(payload.default_model), model_fallbacks: strings(payload.model_fallbacks), reasoning_effort: text(payload.reasoning_effort),
@@ -52,7 +59,9 @@ export type CanonicalAgentConfiguration = ReturnType<typeof canonicalAgentConfig
 export function agentConfigurationFingerprint(payload: Record<string, unknown>): string {
   const canonical = canonicalAgentConfiguration(payload);
   if (canonical.heartbeat_json === '{}') canonical.heartbeat_json = null;
-  // Inherited mode preserves fingerprints stored in pre-strategy operation receipts.
-  const { approval_mode, ...legacy } = canonical;
-  return createHash('sha256').update(sortedJsonAscii(approval_mode === null ? legacy : canonical)).digest('hex');
+  // Inherited mode and inherited worker_policy preserve fingerprints stored in legacy operation receipts.
+  const hashObject: Record<string, unknown> = { ...canonical };
+  if (canonical.approval_mode === null) delete hashObject.approval_mode;
+  if (canonical.worker_policy === null) delete hashObject.worker_policy;
+  return createHash('sha256').update(sortedJsonAscii(hashObject)).digest('hex');
 }

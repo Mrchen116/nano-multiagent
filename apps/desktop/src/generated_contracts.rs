@@ -233,6 +233,40 @@ impl WorkerRuntimeContract {
     }
 }
 
+/// Freshness state of a worker runtime discovered model catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WorkerModelProbeStatusContract {
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "cached")]
+    Cached,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(rename = "unprobed")]
+    Unprobed,
+}
+
+impl WorkerModelProbeStatusContract {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Cached => "cached",
+            Self::Unavailable => "unavailable",
+            Self::Unprobed => "unprobed",
+        }
+    }
+
+    pub fn from_wire_str(raw: &str) -> Option<Self> {
+        match raw {
+            "ready" => Some(Self::Ready),
+            "cached" => Some(Self::Cached),
+            "unavailable" => Some(Self::Unavailable),
+            "unprobed" => Some(Self::Unprobed),
+            _ => None,
+        }
+    }
+}
+
 /// Confirmed per-recipient message delivery/read progress.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MessageReceiptStatusContract {
