@@ -209,7 +209,10 @@ struct AgentMessageWorkView: View {
         }.toolbar(.hidden, for: .tabBar)
     }
     private func resolve() async {
-        struct Reply: Decodable { let focus: AgentWorkFocus? }
+        struct Reply: Decodable, IMHTTPReply {
+            static let imReplies: Set<IMNativeOperation> = [.workFocus]
+            let focus: AgentWorkFocus?
+        }
         do {
             let response: Reply = try await client.get(agentPath(agentID) + "/work/focus", query: [
                 .init(name: "message_id", value: messageID), .init(name: "catalog", value: "separate")

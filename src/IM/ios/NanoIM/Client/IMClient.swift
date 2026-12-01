@@ -35,21 +35,35 @@ actor IMClient {
     /// Report each foreground activation because another device may have updated the account.
     func syncTimeZone() async throws {
         let timezone = TimeZone.autoupdatingCurrent.identifier
-        struct Result: Decodable, Sendable { let timezone: String }
+        struct Result: Decodable, Sendable, IMHTTPReply {
+            static let imReplies: Set<IMNativeOperation> = [.settingsTimezone]
+            let timezone: String
+        }
         let _: Result = try await send("/im/v1/me/timezone", method: "PATCH", body: ["timezone": timezone])
     }
-    func get<T: Decodable & Sendable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
-        try await request(path, query: query)
+    func get<T: IMHTTPReply>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
+        try await decode(path, query: query)
     }
-    func send<T: Decodable & Sendable, B: Encodable & Sendable>(_ path: String, method: String = "POST", body: B) async throws -> T {
-        try await request(path, method: method, body: .json(try JSONEncoder().encode(body)))
+    func send<T: IMHTTPReply, B: IMHTTPBody>(_ path: String, method: String = "POST", body: B) async throws -> T {
+        try await decode(path, method: method, body: .json(try JSONEncoder().encode(body)), requests: B.imRequests)
     }
-    func delete<T: Decodable & Sendable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
-        try await request(path, method: "DELETE", query: query)
+    func delete<T: IMHTTPReply>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
+        try await decode(path, method: "DELETE", query: query)
     }
-    func request<T: Decodable & Sendable>(_ path: String, method: String = "GET", body: IMHTTPPayload = .none,
-                                         query: [URLQueryItem] = [], idempotencyKey: String? = nil) async throws -> T {
-        let (data, _) = try await session.request(path: path, method: method, body: body, query: query, idempotencyKey: idempotencyKey)
+    /// Persisted message bytes and binary uploads use their specific wire operation on replay.
+    func encodedRequest<T: IMHTTPReply>(_ operation: IMNativeOperation, _ path: String, body: IMHTTPPayload,
+                                        query: [URLQueryItem] = [], idempotencyKey: String? = nil) async throws -> T {
+        try await decode(path, method: operation.method, body: body, query: query,
+                         idempotencyKey: idempotencyKey, requests: [operation])
+    }
+    private func decode<T: IMHTTPReply>(_ path: String, method: String = "GET", body: IMHTTPPayload = .none,
+                                         query: [URLQueryItem] = [], idempotencyKey: String? = nil, requests: Set<IMNativeOperation>? = nil) async throws -> T {
+        let projections = requests.map(T.imReplies.intersection) ?? T.imReplies
+        let (data, _) = try await session.request(path: path, method: method, body: body, query: query,
+                                                  idempotencyKey: idempotencyKey, operations: projections)
+        if T.self is any IMHTTPCheckedReply.Type {
+            try IMHTTPRoute.validateReply(data, path: path, method: method, operations: projections)
+        }
         return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data)
     }
     func contacts(kind: String? = nil, search: String = "") async throws -> [Contact] {
@@ -72,7 +86,8 @@ actor IMClient {
     }
     func protectedResource(_ source: String) async throws -> (Data, String) {
         let url = try ServerOrigin.resource(source, base: baseURL)
-        let (data, response) = try await session.request(path: url.path(percentEncoded: true) + (url.query(percentEncoded: true).map { "?" + $0 } ?? ""))
+        let path = url.path(percentEncoded: true) + (url.query(percentEncoded: true).map { "?" + $0 } ?? "")
+        let (data, response) = try await session.request(path: path, operations: [.mediaReadAvatar, .mediaReadImage, .mediaReadFile])
         return (data, response.mimeType ?? "application/octet-stream")
     }
 }

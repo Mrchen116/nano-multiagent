@@ -1,6 +1,7 @@
 import SwiftUI
 
-private struct AgentConfigSnapshot: Decodable, Sendable {
+private struct AgentConfigSnapshot: Decodable, Sendable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.controlSettings]
     let config: AgentConfig
     let display: AgentSettingsRead<JSONValue>
     let live_capabilities: AgentCapabilities?

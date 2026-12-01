@@ -1,3 +1,4 @@
+import { domains } from './im-domains.js';
 import {nativeWindowRows} from './window-bridge.js';
 import {wkHandler} from '../../packages/product-contracts/src/window-bridge.js';
 import {desktopBootGlobal, rustAdminCommands, rustBridgeMethods} from './desktop-local.js';
@@ -82,17 +83,29 @@ function swiftPaths(arg: string, before: string): string[] {
   return choice ? choice.slice(1).map(action => target.replace(choice[0], action)) : [target];
 }
 
+const nativeOperations = new Map(Object.entries(domains).flatMap(([domain, group]) =>
+  Object.entries(group).map(([name, declaration]) => {
+    const route = 'route' in declaration ? declaration.route : declaration;
+    const symbol = domain + name.split(/[-_]/).map(part => part[0].toUpperCase() + part.slice(1)).join('');
+    return [symbol, route] as const;
+  })));
+
 function discoverSwift(doc: Document, add: RecordSite) {
   const { syntax, source } = doc;
   for (const r of nativeWindowRows(syntax,true)) add(r.index,'window-protocol',r.role,r.operation,r.symbol);
   const clientScope = /\b(?:extension|actor)\s+(?:IMClient|Session)\b/.test(syntax);
-  for (const call of syntax.matchAll(/\b(get|send|delete|request|makeRequest)\s*\(/g)) {
+  for (const call of syntax.matchAll(/\b(get|send|delete|request|makeRequest|authRequest|encodedRequest)\s*\(/g)) {
     const before = source.slice(0, call.index);
     const qualified = /\b(?:client|session)\s*\.\s*$/.test(before);
     if (!qualified && !(clientScope && /\btry\??\s+(?:await\s+)?$/.test(before))) continue;
     const args = argumentsAt(doc, call.index + call[0].length - 1);
     if (!args[0]) continue;
     const name = call[1];
+    if (name === 'authRequest' || name === 'encodedRequest') {
+      const route = nativeOperations.get(args[0].replace(/^\./, ''));
+      add(call.index, 'im-http', 'consumer', route ? route.method + ' ' + route.url : dynamic(args[0]), name);
+      continue;
+    }
     const methodArg = args.find(arg => /^method\s*:/.test(arg))?.replace(/^method\s*:\s*/, '');
     const defaultMethod = name === 'send' ? 'POST' : name === 'delete' ? 'DELETE' : 'GET';
     const method = methodArg ? literal(methodArg) ?? dynamic(methodArg) : defaultMethod;

@@ -733,7 +733,10 @@ extension IMClient {
 
     func taskNodes(_ refs: [TaskCardRef]) async throws -> [TaskCardNodeSummary] {
         guard !refs.isEmpty else { return [] }
-        struct Response: Decodable, Sendable { let items: [TaskCardNodeSummary] }
+        struct Response: Decodable, Sendable, IMHTTPReply {
+            static let imReplies: Set<IMNativeOperation> = [.tasksNodes]
+            let items: [TaskCardNodeSummary]
+        }
         let joined = refs.prefix(50).map(\.cardKey).joined(separator: ",")
         let response: Response = try await get("/im/v1/task-graphs/nodes", query: [.init(name: "refs", value: joined)])
         return response.items

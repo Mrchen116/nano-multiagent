@@ -159,12 +159,15 @@ actor Session {
         let expected = generation
         stored = nil; access = nil; termination = nil
         try credentials.remove()
-        var fields = ["username": username, "password": password]
-        if let displayName { fields["display_name"] = displayName; fields["locale"] = locale }
-        let path = displayName == nil ? "/im/v1/auth/login" : "/im/v1/auth/register"
-        let request = try makeRequest(path: path, method: "POST", body: .json(try JSONEncoder().encode(fields)))
+        let request: URLRequest
+        if let displayName {
+            let body = IMRegistrationBody(username: username, password: password, display_name: displayName, locale: locale)
+            request = try authRequest(.identityRegister, body: body)
+        } else {
+            request = try authRequest(.identityLogin, body: IMLoginBody(username: username, password: password))
+        }
         let (data, _) = try await tracked(request, expected: expected)
-        let pair = try JSONDecoder().decode(TokenPair.self, from: data)
+        let pair = try TokenPair.decode(data, for: displayName == nil ? .identityLogin : .identityRegister)
         try install(pair, expected: expected)
         return pair.user
     }
@@ -185,15 +188,16 @@ actor Session {
         let rotated = try? await flight?.value
         guard let refresh = rotated?.refresh_token ?? old else { return removed }
         do {
-            let request = try makeRequest(path: "/im/v1/auth/logout", method: "POST", body: .json(try JSONEncoder().encode(["refresh_token": refresh])))
-            _ = try await Self.perform(request, transport: transport)
-            return removed
+            let request = try authRequest(.identityLogout, body: IMRefreshCredential(refresh_token: refresh))
+            let (data, _) = try await Self.perform(request, transport: transport)
+            try IMHTTPRoute.validateReply(data, path: IMNativeOperation.identityLogout.template, method: "POST", operations: IMLogoutReceipt.imReplies)
+            return try JSONDecoder().decode(IMLogoutReceipt.self, from: data).ok && removed
         } catch { return false }
     }
 
     func updateUser() async throws -> AuthUser {
         let expected = generation
-        let (data, _) = try await request(path: "/im/v1/auth/me")
+        let (data, _) = try await request(path: "/im/v1/auth/me", operations: AuthUser.imReplies.intersection([.identityMe]))
         let user = try JSONDecoder().decode(AuthUser.self, from: data)
         guard expected == generation, let previous = stored, user.id == previous.user.id else { throw CancellationError() }
         let next = StoredSession(refresh_token: previous.refresh_token, user: user)
@@ -206,11 +210,11 @@ actor Session {
     }
 
     func request(path: String, method: String = "GET", body: IMHTTPPayload = .none,
-                 query: [URLQueryItem] = [], idempotencyKey: String? = nil) async throws -> (Data, HTTPURLResponse) {
+                 query: [URLQueryItem] = [], idempotencyKey: String? = nil, operations: Set<IMNativeOperation>? = nil) async throws -> (Data, HTTPURLResponse) {
         let expected = generation
         if stored == nil { stored = try credentials.load() }
         guard stored != nil else { throw APIError(status: 401, detail: L("请重新登录。", "Please sign in again.")) }
-        var request = try makeRequest(path: path, method: method, body: body, query: query)
+        var request = try makeRequest(path: path, method: method, body: body, query: query, operations: operations)
         if access == nil { _ = try await refresh() }
         guard generation == expected else { throw CancellationError() }
         if let idempotencyKey { request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key") }
@@ -230,11 +234,11 @@ actor Session {
         let flight: (id: UUID, task: Task<TokenPair, Error>)
         if let existing = refreshFlight { flight = existing }
         else {
-            let request = try makeRequest(path: "/im/v1/auth/refresh", method: "POST", body: .json(try JSONEncoder().encode(["refresh_token": stored.refresh_token])))
+            let request = try authRequest(.identityRefresh, body: IMRefreshCredential(refresh_token: stored.refresh_token))
             let transport = self.transport
             flight = (UUID(), Task {
                 let (data, _) = try await Self.perform(request, transport: transport)
-                return try JSONDecoder().decode(TokenPair.self, from: data)
+                return try TokenPair.decode(data, for: .identityRefresh)
             })
             refreshFlight = flight
         }
@@ -281,7 +285,12 @@ actor Session {
         guard expected == generation else { throw CancellationError() }
         return result
     }
-    private func makeRequest(path: String, method: String, body: IMHTTPPayload, query: [URLQueryItem] = []) throws -> URLRequest {
+    private func authRequest<B: IMHTTPBody>(_ operation: IMNativeOperation, body: B) throws -> URLRequest {
+        try makeRequest(path: operation.template, method: operation.method, body: .json(JSONEncoder().encode(body)),
+                        operations: B.imRequests.intersection([operation]))
+    }
+
+    private func makeRequest(path: String, method: String, body: IMHTTPPayload, query: [URLQueryItem] = [], operations: Set<IMNativeOperation>? = nil) throws -> URLRequest {
         guard path.hasPrefix("/im/"), !path.hasPrefix("//"),
               var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
         // Feature paths are composed from server IDs; preserve explicit query strings for resource URLs.
@@ -294,7 +303,7 @@ actor Session {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        try IMHTTPRoute.encode(body, into: &request)
+        try IMHTTPRoute.encode(body, into: &request, operations: operations)
         return request
     }
     private static func perform(_ request: URLRequest, transport: any HTTPTransport) async throws -> (Data, HTTPURLResponse) {

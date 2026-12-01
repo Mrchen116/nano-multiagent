@@ -352,7 +352,10 @@ struct ChatInfoView: View {
     private func addMember(confirmProjectContextShare: Bool = false) async {
         let members = contacts.filter { selected.contains($0.id) }
         guard !members.isEmpty else { return }
-        struct Body: Encodable, Sendable { let participants: [ActorRef]; let confirm_project_context_share: Bool? }
+        struct Body: Encodable, Sendable, IMHTTPBody {
+            static let imRequests: Set<IMNativeOperation> = [.chatAddParticipants]
+            let participants: [ActorRef]; let confirm_project_context_share: Bool?
+        }
         busy = true; defer { busy = false }
         do {
             let _: Conversation = try await store.client.send("/im/v1/conversations/\(conversationID.pathComponent)/participants", body: Body(participants: members.map(\.actor), confirm_project_context_share: confirmProjectContextShare ? true : nil))

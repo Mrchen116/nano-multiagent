@@ -418,7 +418,10 @@ struct AgentWorkTurnView: View {
         .task(id: previewLatest ? delivery : nil) {
             preview = nil
             guard previewLatest, let delivery else { return }
-            struct Reply: Decodable { let message: ChatMessage }
+            struct Reply: Decodable, IMHTTPReply {
+                static let imReplies: Set<IMNativeOperation> = [.chatGetMessageDetail]
+                let message: ChatMessage
+            }
             let reply: Reply? = try? await client.get("/im/v1/conversations/" + agentSegment(delivery.conversation) + "/messages/" + agentSegment(delivery.message))
             guard !Task.isCancelled else { return }
             preview = reply?.message.availableReply?.preview(participants: [])

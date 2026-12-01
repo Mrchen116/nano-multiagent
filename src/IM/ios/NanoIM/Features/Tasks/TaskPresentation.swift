@@ -50,7 +50,10 @@ struct TaskWaitView: View {
     }
 }
 
-private struct TaskRuntimeState: Decodable { let state: String }
+private struct TaskRuntimeState: Decodable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.tasksRuntime]
+    let state: String
+}
 
 struct TaskAgentRuntimeView: View {
     let client: IMClient

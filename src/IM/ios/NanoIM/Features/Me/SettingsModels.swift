@@ -142,7 +142,7 @@ extension IMClient {
         try await send("/im/v1/me", method: "PATCH", body: account)
     }
     func uploadSettingsAvatar(_ data: Data, mimeType: String) async throws -> SettingsAccount {
-        try await request("/im/v1/me/avatar", method: "PUT", body: .binary(data, contentType: mimeType))
+        try await encodedRequest(.mediaSetAvatar, "/im/v1/me/avatar", body: .binary(data, contentType: mimeType))
     }
     func deleteSettingsAvatar() async throws -> SettingsAccount {
         try await delete("/im/v1/me/avatar")

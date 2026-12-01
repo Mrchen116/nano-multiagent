@@ -1,6 +1,7 @@
 import SwiftUI
 
-private struct PluginCatalog: Decodable, Sendable {
+struct PluginCatalog: Decodable, Sendable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.controlManagePlugins]
     struct Entry: Decodable, Sendable, Identifiable {
         struct Row: Decodable, Sendable, Identifiable { let id: String; let name: JSONValue }
         let name: String, display_name: JSONValue, description: JSONValue, version: String?

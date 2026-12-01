@@ -1,0 +1,47 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+@main struct NativeHTTPFixture {
+    static func rejects(_ action: () throws -> Void) throws {
+        do { try action() } catch is IMHTTPContractError { return }
+        throw NSError(domain: "unexpectedly accepted native projection", code: 1)
+    }
+
+    static func main() throws {
+        let input = try JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as! [String: Any]
+        func data(_ key: String) throws -> Data { try JSONSerialization.data(withJSONObject: input[key]!) }
+        let program = try JSONDecoder().decode(TokenPair.self, from: data("program"))
+        precondition(program.refresh_token == "r" && program.user.id == "person")
+        let browser = try data("browser")
+        precondition((try? JSONDecoder().decode(TokenPair.self, from: browser)) == nil)
+        try IMHTTPRoute.validateReply(data("program"), path: "/im/v1/auth/refresh", method: "POST", operations: TokenPair.imReplies)
+        try rejects { try IMHTTPRoute.validateReply(browser, path: "/im/v1/auth/refresh", method: "POST", operations: TokenPair.imReplies) }
+        let permissionPath = "/im/v1/conversations/chat/permissions/request"
+        try IMHTTPRoute.validateReply(data("permission"), path: permissionPath, method: "POST", operations: [.chatRelayPermission])
+        try rejects { try IMHTTPRoute.validateReply(Data("{}".utf8), path: permissionPath, method: "POST", operations: [.chatRelayPermission]) }
+        try IMHTTPRoute.validateReply(Data(), path: "/im/v1/conversations/chat", method: "DELETE", operations: [.chatDeleteConversation])
+        try rejects { try IMHTTPRoute.validateReply(Data("{}".utf8), path: "/im/v1/conversations/chat", method: "DELETE", operations: [.chatDeleteConversation]) }
+
+        func packet<B: IMHTTPBody>(_ input: B, _ operation: IMNativeOperation) throws -> Any {
+            var req = URLRequest(url: URL(string: "http://fixture.invalid" + operation.template)!)
+            req.httpMethod = operation.method
+            try IMHTTPRoute.encode(.json(JSONEncoder().encode(input)), into: &req, operations: B.imRequests.intersection([operation]))
+            return try JSONSerialization.jsonObject(with: req.httpBody!)
+        }
+        let login = IMLoginBody(username: "reader", password: "fixture")
+        try rejects { _ = try packet(login, .identityRegister) }
+        var request = URLRequest(url: URL(string: "http://fixture.invalid/im/v1/agents/agent/settings/sections/usage")!)
+        request.httpMethod = "GET"
+        try IMHTTPRoute.encode(.none, into: &request, operations: [.sectionsUsage])
+        try rejects { try IMHTTPRoute.encode(.none, into: &request, operations: [.sectionsCron]) }
+        request.url = URL(string: "http://fixture.invalid/im/v1/nodes/node/setup")!
+        request.httpMethod = "POST"
+        try IMHTTPRoute.encode(.json(Data(#"{"action":"status"}"#.utf8)), into: &request, operations: [.onboardingSetup])
+        try rejects { try IMHTTPRoute.encode(.json(Data(#"{"action":"undocumented"}"#.utf8)), into: &request, operations: [.onboardingSetup]) }
+        let fields = ["login":try packet(login,.identityLogin), "register":try packet(IMRegistrationBody(username:"reader",password:"fixture",display_name:"Reader",locale:"en"),.identityRegister),
+                      "refresh":try packet(IMRefreshCredential(refresh_token:"r"),.identityRefresh)]
+        FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: fields))
+    }
+}

@@ -243,6 +243,190 @@ extension IMHTTPRoute {
     ]
 }
 
+extension IMNativeOperation {
+    static let channelsList = Self("channels.list", "GET", "/im/v1/agents/:agent_id/channels")
+    static let channelsCreate = Self("channels.create", "POST", "/im/v1/agents/:agent_id/channels")
+    static let channelsEdit = Self("channels.edit", "PATCH", "/im/v1/agents/:agent_id/channels/:channel_id")
+    static let channelsRemove = Self("channels.remove", "DELETE", "/im/v1/agents/:agent_id/channels/:channel_id")
+    static let channelsReconnect = Self("channels.reconnect", "POST", "/im/v1/agents/:agent_id/channels/:channel_id/actions/reconnect")
+    static let channelsRetryRemoval = Self("channels.retryRemoval", "POST", "/im/v1/agents/:agent_id/channel-removals/:channel_id/actions/retry")
+    static let controlNodes = Self("control.nodes", "GET", "/im/v1/nodes")
+    static let controlConfig = Self("control.config", "GET", "/im/v1/agents/:agent_id/config")
+    static let controlConfigure = Self("control.configure", "PATCH", "/im/v1/agents/:agent_id/config")
+    static let controlCreate = Self("control.create", "POST", "/im/v1/nodes/:node_id/agents")
+    static let controlSettings = Self("control.settings", "GET", "/im/v1/agents/:agent_id/settings")
+    static let controlNodeApproval = Self("control.nodeApproval", "GET", "/im/v1/nodes/:node_id/approval")
+    static let controlNodeCatalog = Self("control.nodeCatalog", "GET", "/im/v1/nodes/:node_id/capabilities")
+    static let controlNodePreview = Self("control.nodePreview", "POST", "/im/v1/nodes/:node_id/prompt-preview")
+    static let controlAgentPreview = Self("control.agentPreview", "POST", "/im/v1/agents/:agent_id/prompt-preview")
+    static let controlRole = Self("control.role", "GET", "/im/v1/agents/:agent_id/role")
+    static let controlSaveRole = Self("control.saveRole", "PUT", "/im/v1/agents/:agent_id/role")
+    static let controlHeartbeat = Self("control.heartbeat", "GET", "/im/v1/agents/:agent_id/heartbeat-md")
+    static let controlDeleteJob = Self("control.deleteJob", "DELETE", "/im/v1/agents/:agent_id/cron/jobs/:job_id")
+    static let controlCapabilityUsage = Self("control.capabilityUsage", "GET", "/im/v1/agents/:agent_id/capability-usage")
+    static let controlManagePlugins = Self("control.managePlugins", "POST", "/im/v1/agents/:agent_id/plugins")
+    static let sectionsPlugins = Self("sections.plugins", "GET", "/im/v1/agents/:agent_id/settings/sections/:section", section: "plugins")
+    static let sectionsCron = Self("sections.cron", "GET", "/im/v1/agents/:agent_id/settings/sections/:section", section: "cron")
+    static let sectionsUsage = Self("sections.usage", "GET", "/im/v1/agents/:agent_id/settings/sections/:section", section: "usage")
+    static let chatListContacts = Self("chat.listContacts", "GET", "/im/v1/contacts")
+    static let chatListConversations = Self("chat.listConversations", "GET", "/im/v1/conversations")
+    static let chatGetConversation = Self("chat.getConversation", "GET", "/im/v1/conversations/:conversation_id")
+    static let chatCreateConversation = Self("chat.createConversation", "POST", "/im/v1/conversations")
+    static let chatUpdateConversation = Self("chat.updateConversation", "PATCH", "/im/v1/conversations/:conversation_id")
+    static let chatDeleteConversation = Self("chat.deleteConversation", "DELETE", "/im/v1/conversations/:conversation_id")
+    static let chatJoinConversation = Self("chat.joinConversation", "POST", "/im/v1/conversations/:conversation_id/join")
+    static let chatAddParticipants = Self("chat.addParticipants", "POST", "/im/v1/conversations/:conversation_id/participants")
+    static let chatRemoveParticipant = Self("chat.removeParticipant", "DELETE", "/im/v1/conversations/:conversation_id/participants/:user_id")
+    static let chatMarkConversationRead = Self("chat.markConversationRead", "POST", "/im/v1/conversations/:conversation_id/read")
+    static let chatForkConversation = Self("chat.forkConversation", "POST", "/im/v1/conversations/:conversation_id/fork")
+    static let chatCreateDistillPrompt = Self("chat.createDistillPrompt", "POST", "/im/v1/conversations/distill-prompt")
+    static let chatGetConversationCommands = Self("chat.getConversationCommands", "GET", "/im/v1/conversations/:conversation_id/commands")
+    static let chatSearchMessages = Self("chat.searchMessages", "GET", "/im/v1/messages/search")
+    static let chatListMessages = Self("chat.listMessages", "GET", "/im/v1/conversations/:conversation_id/messages")
+    static let chatGetMessageDetail = Self("chat.getMessageDetail", "GET", "/im/v1/conversations/:conversation_id/messages/:message_id")
+    static let chatCreateMessage = Self("chat.createMessage", "POST", "/im/v1/conversations/:conversation_id/messages")
+    static let chatLookupMessageAttempt = Self("chat.lookupMessageAttempt", "GET", "/im/v1/conversations/:conversation_id/message-attempts/:key")
+    static let chatReadInteractionDraft = Self("chat.readInteractionDraft", "GET", "/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state")
+    static let chatSaveInteractionDraft = Self("chat.saveInteractionDraft", "PUT", "/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state")
+    static let chatDiscardInteractionBackground = Self("chat.discardInteractionBackground", "POST", "/im/v1/conversations/:conversation_id/interaction-background/discard")
+    static let chatRelayWsTicket = Self("chatRelay.wsTicket", "POST", "/im/v1/auth/ws-ticket")
+    static let chatRelaySync = Self("chatRelay.sync", "GET", "/im/v1/sync")
+    static let chatRelayReceipts = Self("chatRelay.receipts", "POST", "/im/v1/message-receipts")
+    static let chatRelayThread = Self("chatRelay.thread", "GET", "/im/v1/conversations/:conversation_id/threads/:root_id")
+    static let chatRelayFollow = Self("chatRelay.follow", "POST", "/im/v1/conversations/:conversation_id/threads/:root_id/follow")
+    static let chatRelayPermission = Self("chatRelay.permission", "POST", "/im/v1/conversations/:conversation_id/permissions/:request_id")
+    static let deviceInspect = Self("device.inspect", "POST", "/im/v1/device-binding/inspect")
+    static let deviceAccept = Self("device.accept", "POST", "/im/v1/device-binding/accept")
+    static let deviceDecline = Self("device.decline", "POST", "/im/v1/device-binding/decline")
+    static let identityRegister = Self("identity.register", "POST", "/im/v1/auth/register")
+    static let identityLogin = Self("identity.login", "POST", "/im/v1/auth/login")
+    static let identityRefresh = Self("identity.refresh", "POST", "/im/v1/auth/refresh")
+    static let identityLogout = Self("identity.logout", "POST", "/im/v1/auth/logout")
+    static let identityMe = Self("identity.me", "GET", "/im/v1/auth/me")
+    static let identityJoin = Self("identity.join", "POST", "/im/v1/company/join")
+    static let identityMembers = Self("identity.members", "GET", "/im/v1/company/members")
+    static let identityChangeMember = Self("identity.changeMember", "POST", "/im/v1/company/members/:user_id/:action")
+    static let mediaCapacity = Self("media.capacity", "GET", "/im/v1/attachments/capacity")
+    static let mediaUpload = Self("media.upload", "POST", "/im/v1/uploads")
+    static let mediaReadImage = Self("media.readImage", "GET", "/im/v1/conversations/:conversation_id/images/:image_id")
+    static let mediaReadFile = Self("media.readFile", "GET", "/im/v1/conversations/:conversation_id/attachments/:resource_id")
+    static let mediaSetAvatar = Self("media.setAvatar", "PUT", "/im/v1/me/avatar")
+    static let mediaDeleteAvatar = Self("media.deleteAvatar", "DELETE", "/im/v1/me/avatar")
+    static let mediaReadAvatar = Self("media.readAvatar", "GET", "/im/v1/users/:user_id/avatar")
+    static let onboardingOnboarding = Self("onboarding.onboarding", "GET", "/im/v1/onboarding")
+    static let onboardingSetup = Self("onboarding.setup", "POST", "/im/v1/nodes/:node_id/setup")
+    static let personalState = Self("personal.state", "GET", "/im/v1/personal-agent")
+    static let personalCreate = Self("personal.create", "POST", "/im/v1/personal-agent")
+    static let personalRename = Self("personal.rename", "PATCH", "/im/v1/personal-agent")
+    static let personalPolicy = Self("personal.policy", "PATCH", "/im/v1/personal-agent/policy")
+    static let personalIncidents = Self("personal.incidents", "GET", "/im/v1/personal-agent/incidents")
+    static let personalDecide = Self("personal.decide", "POST", "/im/v1/personal-agent/incidents/:id")
+    static let personalBlocks = Self("personal.blocks", "GET", "/im/v1/personal-agent/blocked-contacts")
+    static let personalUnblock = Self("personal.unblock", "DELETE", "/im/v1/personal-agent/blocked-contacts/:actorId")
+    static let resourcesWiki = Self("resources.wiki", "GET", "/im/v1/intelligent-ui/api/wiki")
+    static let resourcesImages = Self("resources.images", "GET", "/im/v1/intelligent-ui/api/image-search")
+    static let resourcesStreet = Self("resources.street", "GET", "/im/v1/intelligent-ui/api/street-route")
+    static let settingsAccount = Self("settings.account", "GET", "/im/v1/me")
+    static let settingsUpdateAccount = Self("settings.updateAccount", "PATCH", "/im/v1/me")
+    static let settingsTimezone = Self("settings.timezone", "PATCH", "/im/v1/me/timezone")
+    static let settingsPolicies = Self("settings.policies", "GET", "/im/v1/policies")
+    static let settingsUpdatePolicies = Self("settings.updatePolicies", "PATCH", "/im/v1/policies")
+    static let settingsNodeConfig = Self("settings.nodeConfig", "PATCH", "/im/v1/nodes/:node_id/config")
+    static let settingsLifecycle = Self("settings.lifecycle", "GET", "/im/v1/agents/:agent_id/lifecycle")
+    static let settingsChangeLifecycle = Self("settings.changeLifecycle", "PUT", "/im/v1/agents/:agent_id/lifecycle")
+    static let settingsRetryLifecycle = Self("settings.retryLifecycle", "POST", "/im/v1/agents/:agent_id/lifecycle/retry")
+    static let settingsDeletion = Self("settings.deletion", "GET", "/im/v1/agents/:agent_id/deletion")
+    static let settingsDeleteAgent = Self("settings.deleteAgent", "POST", "/im/v1/agents/:agent_id/deletion")
+    static let settingsRetryDeletion = Self("settings.retryDeletion", "POST", "/im/v1/agents/:agent_id/deletion/retry")
+    static let nodeUpdateBegin = Self("nodeUpdate.begin", "POST", "/im/v1/nodes/:node_id/update")
+    static let nodeUpdateCancel = Self("nodeUpdate.cancel", "POST", "/im/v1/nodes/:node_id/update/cancel")
+    static let tasksFocus = Self("tasks.focus", "GET", "/im/v1/task-graphs/focus")
+    static let tasksNodes = Self("tasks.nodes", "GET", "/im/v1/task-graphs/nodes")
+    static let tasksGet = Self("tasks.get", "GET", "/im/v1/task-graphs/:graph_id")
+    static let tasksActivity = Self("tasks.activity", "GET", "/im/v1/conversations/:conversation_id/task-activity")
+    static let tasksRuntime = Self("tasks.runtime", "GET", "/im/v1/task-graphs/:graph_id/runtime")
+    static let tasksCreate = Self("tasks.create", "POST", "/im/v1/task-graphs")
+    static let tasksApply = Self("tasks.apply", "POST", "/im/v1/task-graphs/:graph_id/apply")
+    static let tasksDelete = Self("tasks.delete", "DELETE", "/im/v1/task-graphs/:graph_id")
+    static let workView = Self("work.view", "GET", "/im/v1/agents/:agent_id/work")
+    static let workActivity = Self("work.activity", "GET", "/im/v1/agents/:agent_id/work/activity")
+    static let workDelegation = Self("work.delegation", "GET", "/im/v1/agents/:agent_id/work/delegation")
+    static let workFocus = Self("work.focus", "GET", "/im/v1/agents/:agent_id/work/focus")
+    static let workCatalog = Self("work.catalog", "GET", "/im/v1/agents/:agent_id/work/sessions")
+    static let workSession = Self("work.session", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id")
+    static let workTurns = Self("work.turns", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id/turns")
+    static let workTurn = Self("work.turn", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id")
+    static let workControls = Self("work.controls", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id/controls")
+    static let workItems = Self("work.items", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id/items")
+    static let workItem = Self("work.item", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id/items/:item_id")
+    static let packetFields = try! JSONDecoder().decode([String: IMNativePacket].self, from: Data(#"""
+{"channels.create":{"body":[{"required":["config","credentials","provider"],"fields":{"config":["object","object"],"credentials":["object","object"],"provider":["string"],"enabled":["boolean"]}}]},
+"channels.edit":{"body":[{"required":["config","credentials","channel_revision","enabled"],"fields":{"config":["object","object"],"credentials":["object","object"],"channel_revision":["integer"],"enabled":["boolean"]}}]},
+"control.configure":{"body":[{"required":["display_name","profile_version"],"fields":{"display_name":["string"],"description":["string"],"workspace_root":["string","null"],"skills":["array"],"skills_selection_mode":["string=default_discovery","string=explicit_allowlist","string=explicit_denylist","null"],"tool_allowlist":["array"],"collaboration_scope":["string=team","string=project","string=owner_only"],"default_model":["string","null"],"model_fallbacks":["array"],"reasoning_effort":["string","null"],"approval_mode":["string=cc","string=codex","null"],"features":["object","null"],"work_mode":["string=single_thread","string=global","null"],"heartbeat_json":["string","null"],"confirm_existing_workspace":["boolean"],"confirm_scope_widen":["boolean"],"profile_version":["integer"],"heartbeat":["object","null"]}}]},
+"control.create":{"body":[{"required":["display_name","agent_id"],"fields":{"display_name":["string"],"description":["string"],"workspace_root":["string","null"],"skills":["array"],"skills_selection_mode":["string=default_discovery","string=explicit_allowlist","string=explicit_denylist","null"],"tool_allowlist":["array"],"collaboration_scope":["string=team","string=project","string=owner_only"],"default_model":["string","null"],"model_fallbacks":["array"],"reasoning_effort":["string","null"],"approval_mode":["string=cc","string=codex","null"],"features":["object","null"],"work_mode":["string=single_thread","string=global","null"],"heartbeat_json":["string","null"],"confirm_existing_workspace":["boolean"],"confirm_scope_widen":["boolean"],"agent_id":["string"],"owner_id":["string"],"avatar_variant":["integer","null"],"initial_role":["string"]}}]},
+"control.nodeApproval":{"reply":[{"required":["inherited_approval_rules"],"fields":{"inherited_approval_rules":["string=codex","string=nano","string=dsh","null"]}}]},
+"control.nodePreview":{"body":[{"required":[],"fields":{"features":["object"],"tool_ids":["array"],"skill_ids":["array"],"skills_selection_mode":["string=default_discovery","string=explicit_allowlist","string=explicit_denylist"],"scenario":["string"],"work_mode":["string=single_thread","string=global"],"workspace_root":["string","null"],"workspace_mode":["string"],"agent_id_hint":["string","null"],"heartbeat_enabled":["boolean"],"cron_enabled":["boolean"]}}]},
+"control.agentPreview":{"body":[{"required":[],"fields":{"features":["object"],"tool_ids":["array"],"skill_ids":["array"],"skills_selection_mode":["string=default_discovery","string=explicit_allowlist","string=explicit_denylist"],"scenario":["string"],"work_mode":["string=single_thread","string=global"],"workspace_root":["string","null"],"workspace_mode":["string"],"agent_id_hint":["string","null"],"heartbeat_enabled":["boolean"],"cron_enabled":["boolean"]}}]},
+"control.saveRole":{"body":[{"required":["content","version"],"fields":{"content":["string"],"version":["string","null"]}}]},
+"control.deleteJob":{"reply":"empty"},
+"control.managePlugins":{"body":[{"required":["action","target","enabled"],"fields":{"action":["string=set_bundle"],"target":["string"],"enabled":["boolean"]},"strict":true},{"required":["action","target"],"fields":{"action":["string=remove_bundle"],"target":["string"]},"strict":true}]},
+"chat.listContacts":{"body":"empty"},
+"chat.listConversations":{"body":"empty"},
+"chat.getConversation":{"body":"empty"},
+"chat.createConversation":{"body":[{"required":["title","type","participants"],"fields":{"title":["string"],"type":["string=direct","string=group"],"participants":["array"],"visibility":["string=public","string=private"],"confirm_project_context_share":["boolean"]}}]},
+"chat.updateConversation":{"body":[{"required":[],"fields":{"visibility":["string=public","string=private"],"title":["string"],"is_pinned":["boolean"],"is_muted":["boolean"]}}]},
+"chat.deleteConversation":{"body":"empty","reply":"empty"},
+"chat.joinConversation":{"body":[{"required":[],"fields":{},"strict":true}]},
+"chat.addParticipants":{"body":[{"required":["participants"],"fields":{"participants":["array"],"confirm_project_context_share":["boolean"]}}]},
+"chat.removeParticipant":{"body":"empty","reply":"empty"},
+"chat.markConversationRead":{"body":[{"required":["last_read_message_id"],"fields":{"last_read_message_id":["string"]}}]},
+"chat.forkConversation":{"body":[{"required":["fork_message_id"],"fields":{"fork_message_id":["string"]}}]},
+"chat.createDistillPrompt":{"body":[{"required":["sources","execution_agent_id","target_scope"],"fields":{"sources":["array"],"execution_agent_id":["string"],"target_scope":["string=agent","string=global"]}}]},
+"chat.getConversationCommands":{"body":"empty"},
+"chat.searchMessages":{"body":"empty"},
+"chat.listMessages":{"body":"empty"},
+"chat.getMessageDetail":{"body":"empty"},
+"chat.createMessage":{"body":[{"required":["sender","content","attachments","timezone"],"fields":{"sender":["object"],"content":["string"],"attachments":["array"],"timezone":["string"],"reply_to_message_id":["string"],"thread_root_message_id":["string"],"interaction_reply":["object"]}}]},
+"chat.lookupMessageAttempt":{"body":"empty"},
+"chat.readInteractionDraft":{"body":"empty"},
+"chat.saveInteractionDraft":{"body":[{"required":["expected_draft_revision","state"],"fields":{"expected_draft_revision":["integer"],"state":["object"]}}]},
+"chat.discardInteractionBackground":{"body":[{"required":["through"],"fields":{"through":["string"]}}],"reply":[{"required":["discarded_through"],"fields":{"discarded_through":["string","null"]}}]},
+"chatRelay.wsTicket":{"body":[{"required":[],"fields":{},"strict":true}]},
+"chatRelay.receipts":{"body":[{"required":["message_ids"],"fields":{"message_ids":["array"]}}]},
+"chatRelay.follow":{"body":[{"required":["following"],"fields":{"following":["boolean"]}}]},
+"chatRelay.permission":{"body":[{"required":["message_id","decision"],"fields":{"message_id":["string"],"decision":["string"],"reason":["string"]}}],"reply":[{"required":["status","request_id","decision"],"fields":{"status":["string=submitted","string=resolved"],"request_id":["string"],"decision":["string"],"decided_by":["string","null"]}}]},
+"device.inspect":{"body":[{"required":["browser_token"],"fields":{"browser_token":["string"]}}]},
+"device.accept":{"body":[{"required":["browser_token"],"fields":{"browser_token":["string"]}}]},
+"device.decline":{"body":[{"required":["browser_token"],"fields":{"browser_token":["string"]}}]},
+"identity.register":{"body":[{"required":["username","password","display_name"],"fields":{"username":["string"],"password":["string"],"display_name":["string"],"locale":["string"]}}],"reply":[{"required":["access_token","user","refresh_token"],"fields":{"access_token":["string"],"user":["object"],"refresh_token":["string"]}}]},
+"identity.login":{"body":[{"required":["username","password"],"fields":{"username":["string"],"password":["string"]}}],"reply":[{"required":["access_token","user","refresh_token"],"fields":{"access_token":["string"],"user":["object"],"refresh_token":["string"]}}]},
+"identity.refresh":{"body":[{"required":["refresh_token"],"fields":{"refresh_token":["string"]}}],"reply":[{"required":["access_token","user","refresh_token"],"fields":{"access_token":["string"],"user":["object"],"refresh_token":["string"]}}]},
+"identity.logout":{"body":[{"required":["refresh_token"],"fields":{"refresh_token":["string"]}}],"reply":[{"required":["ok"],"fields":{"ok":["boolean=true"]}}]},
+"onboarding.setup":{"body":[{"required":["action"],"fields":{"revision":["string"],"provider":["string"],"source":["string"],"display_name":["string"],"protocol":["string=openai-completions","string=anthropic-messages","string=openai-responses"],"base_url":["string"],"model":["string"],"api_key":["string"],"models":["array"],"action":["string=status","string=cancel"]}},{"required":["revision","models","action"],"fields":{"revision":["string"],"provider":["string"],"source":["string"],"display_name":["string"],"protocol":["string=openai-completions","string=anthropic-messages","string=openai-responses"],"base_url":["string"],"model":["string"],"api_key":["string"],"models":["array"],"action":["string=save"]}},{"required":["revision","provider","action"],"fields":{"revision":["string"],"provider":["string"],"source":["string"],"display_name":["string"],"protocol":["string=openai-completions","string=anthropic-messages","string=openai-responses"],"base_url":["string"],"model":["string"],"api_key":["string"],"models":["array"],"action":["string=remove"]}},{"required":["revision","provider","model","action"],"fields":{"revision":["string"],"provider":["string"],"source":["string"],"display_name":["string"],"protocol":["string=openai-completions","string=anthropic-messages","string=openai-responses"],"base_url":["string"],"model":["string"],"api_key":["string"],"models":["array"],"action":["string=login"]}}]},
+"personal.create":{"body":[{"required":["request_key","node_id","display_name"],"fields":{"request_key":["string"],"node_id":["string"],"display_name":["string"],"confirm_binding_id":["string"],"avatar_variant":["number"],"collaboration_scope":["string=team","string=owner_only"]}}]},
+"personal.rename":{"body":[{"required":["display_name"],"fields":{"display_name":["string"]}}]},
+"personal.policy":{"body":[{"required":["expected_revision"],"fields":{"expected_revision":["integer"],"excluded_conversation_ids":["array"]}}]},
+"personal.decide":{"body":[{"required":["action"],"fields":{"action":["string=block","string=misunderstanding","string=dismiss"]}}]},
+"personal.unblock":{"reply":[{"required":["ok"],"fields":{"ok":["boolean"]}}]},
+"resources.wiki":{"reply":[{"required":["photos"],"fields":{"photos":["array"],"lat":["number"],"lng":["number"]}}]},
+"resources.images":{"reply":[{"required":["images"],"fields":{"images":["array"]}}]},
+"resources.street":{"reply":[{"required":["points"],"fields":{"points":["array"]}}]},
+"settings.updateAccount":{"body":[{"required":["display_name"],"fields":{"display_name":["string"],"default_entry_node_id":["string","null"],"locale":["string","null"]}}]},
+"settings.timezone":{"body":[{"required":["timezone"],"fields":{"timezone":["string"]}}]},
+"settings.updatePolicies":{"body":[{"required":["default_model","max_turn_per_run","max_attachment_size_mb","retention_days","audit_level","rate_limit_per_min"],"fields":{"default_model":["string"],"max_turn_per_run":["integer"],"max_attachment_size_mb":["integer"],"retention_days":["integer"],"audit_level":["string=off","string=basic","string=strict"],"rate_limit_per_min":["integer"]}}]},
+"settings.nodeConfig":{"body":[{"required":[],"fields":{"alias":["string","null"],"relay_enabled":["boolean","null"],"reporting_enabled":["boolean","null"]}}]},
+"settings.changeLifecycle":{"body":[{"required":["request_id","enabled","expected_revision"],"fields":{"request_id":["string"],"enabled":["boolean"],"expected_revision":["integer"]}}]},
+"settings.retryLifecycle":{"body":[{"required":["request_id"],"fields":{"request_id":["string"]}}]},
+"settings.deleteAgent":{"body":[{"required":["request_id","expected_revision","expected_profile_version"],"fields":{"request_id":["string"],"expected_revision":["integer"],"expected_profile_version":["integer"],"workspace_witness":["string"]}}]},
+"settings.retryDeletion":{"body":[{"required":["operation_id"],"fields":{"operation_id":["string"]}}]},
+"nodeUpdate.begin":{"body":[{"required":["version","sha256","request_id"],"fields":{"version":["string"],"sha256":["string"],"request_id":["string"]}}],"reply":[{"required":["id","request_id","node_id","owner_id","node_epoch","target","state","cancel_requested","relay_gated","updated_at"],"fields":{"id":["string"],"request_id":["string"],"node_id":["string"],"owner_id":["string"],"node_epoch":["integer"],"target":["object","object","object","object"],"state":["string=requested","string=downloading","string=installing","string=waiting","string=switching","string=verifying","string=succeeded","string=cancelled","string=failed","string=rolling_back","string=rolled_back","string=interrupted","string=recovery_required"],"cancel_requested":["boolean"],"relay_gated":["boolean"],"updated_at":["string"],"error_code":["string"]}}]},
+"nodeUpdate.cancel":{"body":[{"required":["operation_id"],"fields":{"operation_id":["string"]}}],"reply":[{"required":["id","request_id","node_id","owner_id","node_epoch","target","state","cancel_requested","relay_gated","updated_at"],"fields":{"id":["string"],"request_id":["string"],"node_id":["string"],"owner_id":["string"],"node_epoch":["integer"],"target":["object","object","object","object"],"state":["string=requested","string=downloading","string=installing","string=waiting","string=switching","string=verifying","string=succeeded","string=cancelled","string=failed","string=rolling_back","string=rolled_back","string=interrupted","string=recovery_required"],"cancel_requested":["boolean"],"relay_gated":["boolean"],"updated_at":["string"],"error_code":["string"]}}]},
+"tasks.create":{"body":[{"required":["request_key","title"],"fields":{"request_key":["string"],"conversation_id":["string"],"title":["string"],"description":["string"],"result":["string"],"mode":["string=none","string=dag","string=explore"],"status":["string=proposed","string=todo","string=doing","string=waiting","string=in_review","string=done","string=paused","string=backlog","string=closed"],"assignee":["object","null"],"proposed_for_user_id":["string","null"],"wait":["object"],"operations":["array"]}}],"reply":[{"required":["graph_id","root_node_id","revision","updated_at","updated_by","relative_url","title","mode","status","created_at"],"fields":{"graph_id":["string"],"root_node_id":["string"],"revision":["integer"],"updated_at":["string"],"updated_by":["string"],"relative_url":["string"],"title":["string"],"mode":["string=none","string=dag","string=explore"],"status":["string=proposed","string=todo","string=doing","string=waiting","string=in_review","string=done","string=paused","string=backlog","string=closed"],"proposed_for_user_id":["string","null"],"wait":["object"],"wait_health":["object"],"prereq_blocked":["boolean"],"blocked_by_dag":["boolean"],"root_title":["string"],"root_goal_summary":["string"],"created_by":["object","null"],"assignee":["object","null"],"can_edit":["boolean"],"can_delete":["boolean"],"can_claim":["boolean"],"direct_counts":["object"],"description":["string"],"result":["string"],"node_id":["string"],"conversation":["object"],"scope_id":["string","null"],"parent_path":["array"],"created_at":["string"],"client_refs":["object"]}}]},
+"tasks.apply":{"body":[{"required":["request_key","base_revision","operations"],"fields":{"request_key":["string"],"conversation_id":["string"],"base_revision":["integer"],"operations":["array"],"change_note":["string"]}}],"reply":[{"required":["graph_id","root_node_id","revision","updated_at","updated_by","relative_url","title","mode","status","created_at","client_refs","changed_ids"],"fields":{"graph_id":["string"],"root_node_id":["string"],"revision":["integer"],"updated_at":["string"],"updated_by":["string"],"relative_url":["string"],"title":["string"],"mode":["string=none","string=dag","string=explore"],"status":["string=proposed","string=todo","string=doing","string=waiting","string=in_review","string=done","string=paused","string=backlog","string=closed"],"proposed_for_user_id":["string","null"],"wait":["object"],"wait_health":["object"],"prereq_blocked":["boolean"],"blocked_by_dag":["boolean"],"root_title":["string"],"root_goal_summary":["string"],"created_by":["object","null"],"assignee":["object","null"],"can_edit":["boolean"],"can_delete":["boolean"],"can_claim":["boolean"],"direct_counts":["object"],"description":["string"],"result":["string"],"node_id":["string"],"conversation":["object"],"scope_id":["string","null"],"parent_path":["array"],"created_at":["string"],"client_refs":["object"],"changed_ids":["array"]}}]},
+"tasks.delete":{"body":[{"required":["request_key","base_revision"],"fields":{"request_key":["string"],"conversation_id":["string"],"base_revision":["integer"],"node_id":["string"]}}],"reply":[{"required":["graph_id","revision","deleted_ids","deleted","updated_by"],"fields":{"graph_id":["string"],"revision":["integer"],"deleted_ids":["array"],"deleted":["boolean"],"updated_by":["string"]}}]}}
+"""#.utf8))
+}
+
 /// Server-projected per-recipient notification directive on `/im/ws/user`.
 struct UserStreamNotificationHint: Codable, Sendable, Equatable {
     var eligible: Bool

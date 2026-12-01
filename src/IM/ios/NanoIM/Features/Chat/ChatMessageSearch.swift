@@ -16,7 +16,8 @@ struct ChatMessageLocation: Equatable {
     }
 }
 
-private struct MessageSearchPage: Decodable, Sendable {
+private struct MessageSearchPage: Decodable, Sendable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.chatSearchMessages]
     struct Hit: Decodable, Identifiable, Sendable {
         let message_id: String
         let conversation_id: String

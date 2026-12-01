@@ -23,8 +23,8 @@ it('locates both Swift member actions, session modes, the desktop router, IPC, h
   for (const [file, boundary, operation, marker] of [
     [member, 'im-http', 'POST /im/v1/company/members/{param}/approve', 'approve ?'],
     [member, 'im-http', 'POST /im/v1/company/members/{param}/suspend', 'approve ?'],
-    [auth, 'im-http', 'POST /im/v1/auth/login', 'makeRequest'],
-    [auth, 'im-http', 'POST /im/v1/auth/register', 'makeRequest'],
+    [auth, 'im-http', 'POST /im/v1/auth/login', 'authRequest'],
+    [auth, 'im-http', 'POST /im/v1/auth/register', 'authRequest'],
     [routes, 'desktop-http', 'PUT /desktop/v1/updater/preferences', '.route('],
     [routes, 'desktop-http', 'ANY /im/*path', '.route('],
     [tray, 'desktop-http', 'GET /desktop/bootstrap', 'desktop_http::BOOTSTRAP.path'],

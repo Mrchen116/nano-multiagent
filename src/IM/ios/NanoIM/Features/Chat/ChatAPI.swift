@@ -7,7 +7,10 @@ extension IMClient {
         return try await get("/im/v1/conversations/\(id.pathComponent)/messages", query: query)
     }
     func createConversation(title: String, type: String, participants: [ActorRef], userID: String, visibility: String = "public", confirmProjectContextShare: Bool = false) async throws -> Conversation {
-        struct Body: Encodable, Sendable { let title: String; let type: String; let participants: [ActorRef]; let visibility: String; let confirm_project_context_share: Bool? }
+        struct Body: Encodable, Sendable, IMHTTPBody {
+            static let imRequests: Set<IMNativeOperation> = [.chatCreateConversation]
+            let title: String; let type: String; let participants: [ActorRef]; let visibility: String; let confirm_project_context_share: Bool?
+        }
         return try await send("/im/v1/conversations", body: Body(title: title, type: type,
             participants: [ActorRef(type: "user", id: userID)] + participants.filter { !($0.type == "user" && $0.id == userID) }, visibility: visibility, confirm_project_context_share: confirmProjectContextShare ? true : nil))
     }
@@ -30,17 +33,23 @@ extension IMClient {
         try await get("/im/v1/conversations/\(id.pathComponent)/threads/\(root.pathComponent)")
     }
     func sendThread(_ id: String, root: String, text: String, userID: String, replyTo: String? = nil) async throws -> ChatMessage {
-        struct Body: Encodable, Sendable { let sender: ActorRef; let content: String; let thread_root_message_id: String; let reply_to_message_id: String?; let timezone: String }
+        struct Body: Encodable, Sendable, IMHTTPBody {
+            static let imRequests: Set<IMNativeOperation> = [.chatCreateMessage]
+            let sender: ActorRef; let content: String; let thread_root_message_id: String; let reply_to_message_id: String?; let timezone: String
+        }
         return try await send("/im/v1/conversations/\(id.pathComponent)/messages", body: Body(sender: ActorRef(type: "user", id: userID), content: text, thread_root_message_id: root, reply_to_message_id: replyTo, timezone: TimeZone.autoupdatingCurrent.identifier))
     }
     func setThreadFollow(_ id: String, root: String, following: Bool) async throws {
-        struct Body: Encodable, Sendable { let following: Bool }
+        struct Body: Encodable, Sendable, IMHTTPBody {
+            static let imRequests: Set<IMNativeOperation> = [.chatRelayFollow]
+            let following: Bool
+        }
         let _: [String: Bool] = try await send("/im/v1/conversations/\(id.pathComponent)/threads/\(root.pathComponent)/follow", body: Body(following: following))
     }
     func sendMessage(_ id: String, draft: PendingSend, userID: String, participants: [ActorRef] = []) async throws -> ChatMessage {
         let frozen = try prepareMessage(draft, userID: userID, participants: participants)
         do {
-            return try await request("/im/v1/conversations/\(id.pathComponent)/messages", method: "POST",
+            return try await encodedRequest(.chatCreateMessage, "/im/v1/conversations/\(id.pathComponent)/messages",
                                      body: frozen.requestBody.map(IMHTTPPayload.json) ?? .none, idempotencyKey: frozen.key)
         } catch let error as APIError where error.status == 422 && error.code == "interaction_background_too_large" {
             throw APIError(status: error.status, detail: L(
@@ -60,7 +69,7 @@ extension IMClient {
         catch let error as APIError where error.status == 404 { return nil }
     }
     func upload(_ data: Data, fileName: String, contentType: String, conversationID: String) async throws -> ChatAttachment {
-        try await request("/im/v1/uploads", method: "POST", body: .binary(data, contentType: contentType),
+        try await encodedRequest(.mediaUpload, "/im/v1/uploads", body: .binary(data, contentType: contentType),
                           query: [.init(name: "file_name", value: fileName), .init(name: "conversation_id", value: conversationID)])
     }
 }

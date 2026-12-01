@@ -4,6 +4,9 @@ IOS_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 MODE="${1:-build}"
 python3 "$IOS_ROOT/scripts/check-http-transports.py"
+if [[ "$MODE" == test || "$MODE" == unit-test ]]; then
+  pnpm --dir "$IOS_ROOT/../../.." exec tsx "$IOS_ROOT/scripts/tests/native-http-projections.ts"
+fi
 if [ "${NANO_IOS_SKIP_WEB_BUILD:-0}" != "1" ]; then
   pnpm --dir "$IOS_ROOT/../../.." --filter @nano/product-contracts build
   npm --prefix "$IOS_ROOT/../frontend" run build:ios-ui

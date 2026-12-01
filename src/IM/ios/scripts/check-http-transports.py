@@ -10,11 +10,13 @@ OWNERS = {
     "URLRequest": {"Client/Session.swift", "Client/UserStream.swift"},
     "AsyncImage": {"UI/MediaViews.swift"},
     "data": {"Client/Session.swift", "Client/Transport.swift"},
+    "session": {"Client/IMClient.swift"},
     "webSocketTask": {"Client/UserStream.swift"},
 }
 PRIMITIVES = re.compile(
     r"\b(URLSession|NSURLConnection|NWConnection)\b"
     r"|\b(URLRequest|AsyncImage)\s*\("
+    r"|\b(session)\s*\.\s*request\s*\("
     r"|\.\s*(dataTask|uploadTask|downloadTask|webSocketTask|upload|download|bytes|data)\s*\(\s*(?:with|for|from|resumeData)\s*:"
 )
 COMMENTS_AND_STRINGS = re.compile(

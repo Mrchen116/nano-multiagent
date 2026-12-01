@@ -51,6 +51,23 @@ final class SessionTests: XCTestCase {
         }
         XCTAssertEqual(try vault.load()?.refresh_token, "rotated")
     }
+    func testSwiftDTOAndDictionaryFieldDriftStopsBeforeTokenRefresh() async throws {
+        let transport = SessionTestTransport(refreshData: try pair(user()))
+        let vault = SessionTestCredentials(StoredSession(refresh_token: "old", user: user()))
+        let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: attemptStore)
+        let client = IMClient(baseURL: origin, session: session)
+        do {
+            let _: AuthUser = try await client.get("/im/v1/nodes")
+            XCTFail("Node directory decoded as an account")
+        } catch let error as IMHTTPContractError { XCTAssertEqual(error.operation, "GET /im/v1/nodes") }
+        do {
+            let _: Conversation = try await client.send("/im/v1/conversations/chat/read", body: ["wrong_field":"message"])
+            XCTFail("Read receipt accepted an unrelated dictionary")
+        } catch let error as IMHTTPContractError { XCTAssertTrue(error.problem.contains("request fields")) }
+        let sent = await transport.requests
+        XCTAssertTrue(sent.isEmpty)
+    }
+
     func testInvalidOperationsAndBodyModesFailBeforeTransport() async throws {
         let transport = SessionTestTransport(refreshData: try pair(user()))
         let session = Session(baseURL: origin, transport: transport, credentials: SessionTestCredentials(StoredSession(refresh_token: "old", user: user())), sendAttempts: attemptStore)
@@ -237,7 +254,7 @@ private actor SessionTestTransport: HTTPTransport {
         for waiter in waiters.removeValue(forKey: path) ?? [] { waiter.resume() }
         if held.contains(path) { await withCheckedContinuation { paused[path, default: []].append($0) } }
         let isRefresh = path == "/im/v1/auth/refresh"
-        let data = path == "/im/v1/me/timezone" ? request.httpBody! : isRefresh ? refreshData : Data("{}".utf8)
+        let data = path == "/im/v1/me/timezone" ? request.httpBody! : isRefresh ? refreshData : Data((path == "/im/v1/auth/logout" ? #"{"ok":true}"# : "{}").utf8)
         return (data, HTTPURLResponse(url: request.url!, statusCode: isRefresh ? refreshStatus : 200, httpVersion: nil, headerFields: [:])!)
     }
 }

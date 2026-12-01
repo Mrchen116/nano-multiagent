@@ -102,7 +102,10 @@ actor UserStream {
     func connect(after cursor: Int) async throws -> AsyncThrowingStream<UserEvent, Error> {
         stop()
         let owner = generation
-        struct Ticket: Decodable, Sendable { let ticket: String }
+        struct Ticket: Decodable, Sendable, IMHTTPReply {
+            static let imReplies: Set<IMNativeOperation> = [.chatRelayWsTicket]
+            let ticket: String
+        }
         let ticket: Ticket = try await client.send("/im/v1/auth/ws-ticket", body: EmptyResponse())
         guard owner == generation else { throw CancellationError() }
         try Task.checkCancellation()

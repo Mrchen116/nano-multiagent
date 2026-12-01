@@ -572,7 +572,10 @@ final class ChatStore {
             pendingThreadTarget = nil
             return found
         }
-        struct MessageDetailEnvelope: Decodable, Sendable { let message: ChatMessage }
+        struct MessageDetailEnvelope: Decodable, Sendable, IMHTTPReply {
+            static let imReplies: Set<IMNativeOperation> = [.chatGetMessageDetail]
+            let message: ChatMessage
+        }
         let path = "/im/v1/conversations/\(conversationID.pathComponent)/messages/\(target.rootMessageID.pathComponent)"
         let loaded = (try? await client.get(path) as MessageDetailEnvelope)?.message
         if pendingThreadTarget == target {
@@ -1253,7 +1256,10 @@ final class ChatStore {
         guard deliveryTask == nil, !pendingDelivery.isEmpty else { return }
         deliveryTask = Task { [weak self] in
             guard let self else { return }
-            struct Acknowledgment: Decodable, Sendable { let ok: Bool }
+            struct Acknowledgment: Decodable, Sendable, IMHTTPReply {
+                static let imReplies: Set<IMNativeOperation> = [.chatRelayReceipts]
+                let ok: Bool
+            }
             var delay = 1.0
             while !Task.isCancelled, !pendingDelivery.isEmpty {
                 let batch = Array(pendingDelivery.prefix(100))
