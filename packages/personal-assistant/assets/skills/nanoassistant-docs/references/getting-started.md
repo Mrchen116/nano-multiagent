@@ -12,7 +12,7 @@
 
 ### 1. 准备环境和 Gateway 配置
 
-项目要求 Node.js 22.19+（或 24+）和仓库锁定的 pnpm。先执行 `pnpm install --frozen-lockfile && pnpm build`；Web 静态资源在 `src/IM/frontend` 执行 `npm ci && npm run build`。默认 Gateway 配置位于 `~/.nanoassistant/config.yaml`。最小结构如下：
+项目要求 Node.js 24.22.1 LTS（`package.json` `engines` 为 `^24.22.1 || ^26.12.1`）和仓库锁定的 pnpm。先执行 `pnpm install --frozen-lockfile && pnpm build`；Web 静态资源在 `src/IM/frontend` 执行 `npm ci && npm run build`。默认 Gateway 配置位于 `~/.nanoassistant/config.yaml`。最小结构如下：
 
 ```yaml
 node:
