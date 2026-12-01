@@ -17,7 +17,7 @@ import type { InteractionReplyInput } from "../interactive/types";
 import { MentionPicker } from "./mention-picker";
 import { MENTION_RE, reconstructWireContent } from "./mention-parser";
 
-import { Avatar, AvatarIdentities } from "./avatar";
+import { AvatarIdentities } from "./avatar";
 
 interface ThreadPage {
   root: Message;
@@ -35,6 +35,7 @@ interface ThreadColumnProps {
   onRead?(id: string): void;
   onSent(message: Message): void;
   onClose(): void;
+  renderAvatar(message: Message): ReactNode;
   renderBody(message: Message, sendCard:(input:InteractionReplyInput, key:string)=>Promise<Message>,
     submissionId:string | undefined, locate:(id:string)=>void): ReactNode;
   renderReceipt?(message: Message): ReactNode;
@@ -43,7 +44,7 @@ interface ThreadColumnProps {
 
 /** A reader and composer scoped to one root, including its own scroll and draft state. */
 export function ThreadColumn({ conversation, rootId, targetId, selfUserId, mentionCandidates, isMobile,
-  onRead, onSent, onClose, renderBody, renderQuote, renderReceipt }: ThreadColumnProps) {
+  onRead, onSent, onClose, renderAvatar, renderBody, renderQuote, renderReceipt }: ThreadColumnProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const key = ["chat", "thread", conversation.id, rootId, selfUserId];
@@ -212,7 +213,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, menti
 
     return <div key={message.id} id={`thread-message-${message.id}`} tabIndex={-1}
       className={`chat-thread-message${highlight === message.id ? " im-work-message-target" : ""}`}>
-      <Avatar id={message.sender.avatar_id ?? message.sender_user_id} size={30} />
+      {renderAvatar(message)}
       <div className="chat-thread-message-body">
         <div className="chat-thread-byline">
           <strong>{name}</strong>

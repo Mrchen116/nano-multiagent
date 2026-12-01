@@ -189,7 +189,7 @@ describe("PersonPopover in MessagePane", () => {
     expect(screen.queryByRole("button", { name: /View .* card/i })).toBeNull();
   });
 
-  it("inserts @mention into the thread composer rather than the main timeline when opened inside ThreadColumn", async () => {
+  it.each(["avatar", "mention"])("inserts @mention into the thread composer from the thread %s", async trigger => {
     const user = userEvent.setup();
     const rootMsg = msg({ id: "m-root", content: 'Thread root mentioning <mention type="user" target_id="u-lin"/>' });
     vi.stubGlobal(
@@ -231,8 +231,14 @@ describe("PersonPopover in MessagePane", () => {
         expect(el).not.toBeNull();
         return el as HTMLElement;
       });
-      const mentionChip = await within(threadCol).findByRole("button", { name: "@Lin Xia" });
-      await user.click(mentionChip);
+      const button = await within(threadCol).findByRole("button", { name: trigger === "avatar" ? "View Lin Xia’s card" : "@Lin Xia" });
+      await user.click(button);
+      expect(await screen.findByRole("dialog", { name: "Lin Xia" })).toBeVisible();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog", { name: "Lin Xia" })).not.toBeInTheDocument();
+      expect(threadCol).toBeVisible();
+      expect(button).toHaveFocus();
+      await user.click(button);
 
       const dialog = await screen.findByRole("dialog", { name: "Lin Xia" });
       await user.click(within(dialog).getByRole("button", { name: "@ Mention" }));

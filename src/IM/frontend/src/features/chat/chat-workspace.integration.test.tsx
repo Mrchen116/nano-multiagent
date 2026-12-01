@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, type MemoryRouterProps } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguage } from "../../i18n";
@@ -390,7 +390,7 @@ function mockFetch(opts: {
   return fn;
 }
 
-function renderAtRoute(initial: string, queryClient?: QueryClient) {
+function renderAtRoute(initial: NonNullable<MemoryRouterProps["initialEntries"]>[number], queryClient?: QueryClient) {
   const client = queryClient ?? new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
@@ -465,6 +465,113 @@ describe("ChatWorkspacePage — integration", () => {
     vi.unstubAllGlobals();
     useAuthStore.getState().clear();
     forgetComposerUser("u-self");
+  });
+
+  function mockThreads() {
+    const roots = ["topic-a", "topic-b", "topic-c"].map((id, index) => ({
+      ...historyMessage(id, index * 2 + 1, `Root ${id}`),
+      conversation_id: "c2",
+      thread: { reply_count: 1 },
+    }));
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/conversations/c2/messages?")) return jsonResponse({ items: roots });
+      const root = roots.find(message => url.endsWith(`/conversations/c2/threads/${message.id}`));
+      if (root) return jsonResponse({ root, following: true, items: [{ message: {
+        ...root, id: `${root.id}-reply`, content: `Reply ${root.id}`, thread: undefined, thread_root_message_id: root.id,
+      } }] });
+      if (url.includes("/im/v1/contacts?")) return jsonResponse({ items: [{
+        kind: "agent", user_id: "user-uuid-planner", agent_id: "a-planner", display_name: "Planner",
+        owner_id: "u-self", status: "online", work_mode: "global",
+      }] });
+      if (url.endsWith("/a-planner/work/activity")) return jsonResponse({
+        revision: 1, main_execution: "running", node_connection_state: "online", record_sync_state: "current",
+        running_count: 0, sessions: [],
+      });
+      return fetchSpy(input, init);
+    }));
+  }
+
+  it.each(["Close", "Escape"])("returns to the timeline with one %s after switching threads", async action => {
+    mockThreads();
+    const user = userEvent.setup();
+    renderAtRoute("/chat/c2");
+
+    for (const id of ["topic-a", "topic-b", "topic-c"]) {
+      await user.click(await screen.findByTestId(`thread-entry-${id}`));
+      const thread = screen.getByRole("complementary", { name: "Thread" });
+      await within(thread).findByText(`Reply ${id}`);
+    }
+
+    if (action === "Escape") await user.keyboard("{Escape}");
+    else await user.click(within(screen.getByRole("complementary", { name: "Thread" })).getByRole("button", { name: "Close" }));
+
+    expect(screen.queryByRole("complementary", { name: "Thread" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Research Squad" })).toBeVisible();
+    expect(screen.getByTestId("thread-entry-topic-c")).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("keeps the Work return action after switching away from a linked thread and closing it", async () => {
+    mockThreads();
+    const user = userEvent.setup();
+    renderAtRoute({
+      pathname: "/chat/c2", search: "?thread=topic-a&message_id=topic-a-reply&work_source=1",
+      state: { workReturnUrl: "/settings/agents/a-planner?view=work" },
+    });
+    const thread = await screen.findByRole("complementary", { name: "Thread" });
+    expect(await within(thread).findByText("Reply topic-a")).toBeVisible();
+    expect(thread.querySelector(".im-work-message-target")).toHaveAttribute("id", "thread-message-topic-a-reply");
+
+    await user.click(await screen.findByTestId("thread-entry-topic-b"));
+    await user.click(within(screen.getByRole("complementary", { name: "Thread" })).getByRole("button", { name: "Close" }));
+
+    expect(screen.queryByRole("complementary", { name: "Thread" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /back to work/i }));
+    expect(screen.getByRole("heading", { name: "Planner configuration" })).toBeVisible();
+  });
+
+  it.each([false, true])("returns from a thread to the mobile chat (direct link: %s)", async directLink => {
+    mockThreads();
+    vi.stubGlobal("innerWidth", 390);
+    const user = userEvent.setup();
+    renderAtRoute(directLink ? "/chat/c2?thread=topic-a" : "/chat/c2");
+    if (!directLink) await user.click(await screen.findByTestId("thread-entry-topic-a"));
+    const thread = await screen.findByRole("complementary", { name: "Thread" });
+    expect(await within(thread).findByText("Reply topic-a")).toBeVisible();
+
+    await user.click(within(thread).getByRole("button", { name: "Back" }));
+
+    expect(screen.queryByRole("complementary", { name: "Thread" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Research Squad" })).toBeVisible();
+  });
+
+  it("opens Work activity from the thread root and reply and dismisses it before the thread on Escape", async () => {
+    mockThreads();
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const user = userEvent.setup();
+    renderAtRoute("/chat/c2");
+    await user.click(await screen.findByTestId("thread-entry-topic-a"));
+    const thread = screen.getByRole("complementary", { name: "Thread" });
+    const activity = { name: "View Planner’s activity" };
+    const [rootAvatar, replyAvatar] = await within(thread).findAllByRole("button", activity);
+    const timelineAvatar = within(document.getElementById("chat-message-topic-a")!).getByRole("button", activity);
+
+    for (const avatar of [rootAvatar, replyAvatar]) {
+      await user.click(avatar);
+      const card = await screen.findByRole("dialog", { name: "Planner" });
+      expect(await within(card).findByText("Running")).toBeVisible();
+      expect(within(card).getByRole("link", { name: "Open Work" })).toHaveAttribute("href", "/settings/agents/a-planner?view=work");
+      expect(avatar).toHaveAttribute("aria-expanded", "true");
+      expect(timelineAvatar).toHaveAttribute("aria-expanded", "false");
+
+      await user.keyboard("{Escape}");
+
+      expect(screen.queryByRole("dialog", { name: "Planner" })).not.toBeInTheDocument();
+      expect(thread).toBeVisible();
+      expect(avatar).toHaveFocus();
+    }
+    await user.keyboard("{Escape}");
+    expect(thread).not.toBeInTheDocument();
   });
 
   it("loads the selected chat while the sidebar is pending and fetches its process only after expansion", async () => {
