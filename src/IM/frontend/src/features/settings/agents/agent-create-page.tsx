@@ -409,7 +409,7 @@ export function AgentCreatePage() {
   useDesktopUnsavedForm(isDirty && !noDevices);
   const allowExitRef = useRef(false);
   const autoDefaultToolsRef = useRef<string[]>([]);
-  const toolsEditedRef = useRef(false);
+  const capabilitiesEditedRef = useRef(false);
   const blocker = useBlocker(() => isDirty && !noDevices && !allowExitRef.current);
 
   useEffect(() => {
@@ -420,7 +420,7 @@ export function AgentCreatePage() {
   }, [nodesQuery.data, nodesQuery.isFetching, selectedNodeId]);
 
   useEffect(() => {
-    toolsEditedRef.current = false;
+    capabilitiesEditedRef.current = false;
     autoDefaultToolsRef.current = [];
     setDraft((current) => ({
       ...current,
@@ -505,7 +505,7 @@ export function AgentCreatePage() {
   useEffect(() => {
     if (!capabilities) return;
 
-    if (!toolsEditedRef.current) {
+    if (!capabilitiesEditedRef.current) {
       setDraft((current) => {
         const workspaceNames = capabilities.tools.filter((tool) => tool.source_group === "workspace").map((tool) => tool.name);
         const toolDefaults = defaultNames(capabilities.tools, current.work_mode);
@@ -1045,6 +1045,7 @@ export function AgentCreatePage() {
             setDraft({ ...draft, initial_role: value });
           }}
           onFeatureToggle={(key, value) => {
+            capabilitiesEditedRef.current = true;
             setErrorMessage(null);
             setIsDirty(true);
             if ((draft.work_mode ?? "global") === "global" && key === "proactive_planning") {
@@ -1076,6 +1077,7 @@ export function AgentCreatePage() {
               errorMessage={createStateQuery.isError ? queryErrorDetail : null}
               onRetry={() => void createStateQuery.refetch()}
               onChange={(skills) => {
+                capabilitiesEditedRef.current = true;
                 setIsDirty(true);
                 capabilityEditor.skills(skills);
               }}
@@ -1100,12 +1102,12 @@ export function AgentCreatePage() {
               errorMessage={createStateQuery.isError ? queryErrorDetail : null}
               onRetry={() => void createStateQuery.refetch()}
               onToggleOption={(option, nextEnabled) => {
-                toolsEditedRef.current = true;
+                capabilitiesEditedRef.current = true;
                 setIsDirty(true);
                 capabilityEditor.toggleTool(option.name, nextEnabled);
               }}
               onChange={(toolAllowlist) => {
-                toolsEditedRef.current = true;
+                capabilitiesEditedRef.current = true;
                 setIsDirty(true);
                 capabilityEditor.tools(toolAllowlist);
               }}
