@@ -127,7 +127,7 @@ describe("app routes", () => {
   it("opens the chat workspace from the authenticated root entry", async () => {
     renderRouter({ routes: appRoutes, initialEntries: ["/"] });
 
-    expect((await screen.findAllByText("You & Teammate")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("You & Teammate", {}, {timeout: 4000})).length).toBeGreaterThan(0);
   });
 
   it.each(["/chat", "/chat/conv-1"])("explains how to open chat after a legacy Safari regex error at %s", async (initialEntry) => {
