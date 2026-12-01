@@ -140,6 +140,15 @@ final class SessionTests: XCTestCase {
         let room = try await adminClient.createConversation(title: "Contract file transfer", type: "group",
                                                             participants: [.init(type: "user", id: registered.id)],
                                                             userID: adminUser.id, visibility: "private")
+        let direct = try await adminClient.createConversation(title: "Contract direct", type: "direct",
+                                                              participants: [.init(type: "user", id: registered.id)], userID: adminUser.id)
+        let through = "2026-11-01T10:00:00.001Z"
+        let discardedGroup = try await adminClient.discardInteractionBackground(room.id, through: through)
+        let discardedDirect = try await adminClient.discardInteractionBackground(direct.id, through: through)
+        XCTAssertTrue(discardedGroup && discardedDirect)
+        let root = try await adminClient.sendMessage(room.id, draft: PendingSend(content: "contract root", attachments: []), userID: adminUser.id)
+        let thread = try await adminClient.sendThread(room.id, root: root.id, text: "contract thread", userID: adminUser.id)
+        XCTAssertEqual(thread.thread_root_message_id, root.id)
         let fileBytes = Data("{  \"file\" : true }\n".utf8)
         let attachment = try await applicantClient.upload(fileBytes, fileName: "file & sample.json", contentType: "application/json", conversationID: room.id)
         XCTAssertEqual(attachment.file_name, "file & sample.json")

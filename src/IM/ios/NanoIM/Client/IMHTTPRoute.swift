@@ -76,7 +76,7 @@ struct IMHTTPRoute: Sendable {
     static func validateReply(_ data: Data, path: String, method: String, operations: Set<IMNativeOperation>) throws {
         let (route, projections) = try resolve(path: String(path.prefix { $0 != "?" }), method: method, operations: operations)
         let json = data.isEmpty ? nil : try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
-        guard projections.contains(where: { IMNativeOperation.packetFields[$0.name]?.reply?.accepts(json) == true }) else {
+        guard projections.contains(where: { IMNativeOperation.packetFields[$0.name]?.acceptsReply(json) == true }) else {
             throw IMHTTPContractError(operation: method + " " + route.template, problem: "invalid native success payload")
         }
     }

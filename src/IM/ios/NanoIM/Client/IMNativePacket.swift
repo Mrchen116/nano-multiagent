@@ -4,6 +4,11 @@ import CoreFoundation
 struct IMNativePacket: Decodable, Sendable {
     let body: Shape?
     let reply: Shape?
+    let emptySuccess: Bool?
+
+    func acceptsReply(_ value: Any?) -> Bool {
+        (value == nil && emptySuccess == true) || reply?.accepts(value) == true
+    }
 
     enum Shape: Decodable, Sendable {
         case empty

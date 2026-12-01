@@ -76,7 +76,7 @@ extension InteractionDraftLifecycleTests {
         try await edit(runtime, "thu")
         let detached = runtime.webID
         let action = Task {
-            try await runtime.webRequest(.object(["type": .string("tool"), "name": .string("SendToChat"), "args": .object(["message": .string("do not send from a detached page")])]), generation: detached)
+            try await runtime.webRequest(.object(["type": .string("action"), "event": .object(["type": .string("SendToChat"), "params": .object(["message": .string("do not send from a detached page")])])]), generation: detached)
         }
         let started = await transport.waitForGatedSave()
         XCTAssertTrue(started)
@@ -106,7 +106,7 @@ extension InteractionDraftLifecycleTests {
         defer { runtime.chat.resetProjection() }
         let detached = runtime.webID
         let action = Task {
-            try await runtime.webRequest(.object(["type": .string("tool"), "name": .string("SendToChat"), "args": .object(["message": .string("already admitted before detaching")])]), generation: detached)
+            try await runtime.webRequest(.object(["type": .string("action"), "event": .object(["type": .string("SendToChat"), "params": .object(["message": .string("already admitted before detaching")])])]), generation: detached)
         }
         let started = await gate.waitForRequest()
         XCTAssertTrue(started)

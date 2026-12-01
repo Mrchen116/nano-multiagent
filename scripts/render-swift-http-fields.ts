@@ -11,7 +11,7 @@ interface Schema {
 }
 
 export interface NativePacketOperation {
-  bodySchema?: Schema; body?: Schema; programBody?: Schema;
+  bodySchema?: Schema; body?: Schema; programBody?: Schema; emptySuccess?: boolean;
   response?: Schema; session?: {program:Schema};
 }
 
@@ -42,5 +42,9 @@ function objectFields(schema?: Schema): unknown {
 
 /** Retain root-level required fields, JSON types, literal discriminants and explicit no-content replies. */
 export function swiftPacketFields(op: NativePacketOperation, checkReply: boolean) {
-  return { body:objectFields(op.programBody ?? op.bodySchema ?? op.body), reply:checkReply ? objectFields(op.session?.program ?? op.response) : undefined };
+  return {
+    body:objectFields(op.programBody ?? op.bodySchema ?? op.body),
+    reply:checkReply ? objectFields(op.session?.program ?? op.response) : undefined,
+    emptySuccess:op.emptySuccess || undefined,
+  };
 }

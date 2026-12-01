@@ -380,6 +380,8 @@ actor DraftLifecycleTransport: HTTPTransport {
         } else if path.hasSuffix("/interaction-background/discard") {
             let at = try JSONDecoder().decode(JSONValue.self, from: request.httpBody!)["through"].stringValue!
             discards.append(at); events.append("discard:\(at)"); code = discardStatus
+            if code == 204 { data = Data() }
+            else if code == 200 { data = try JSONEncoder().encode(["discarded_through": at]) }
             if let (count, continuation) = discardWait, discards.count >= count { discardWait = nil; continuation.resume(returning: true) }
         } else if path.hasSuffix("/messages") && request.httpMethod == "POST" {
             posts.append(try JSONDecoder().decode(JSONValue.self, from: request.httpBody!)); events.append("send"); data = message

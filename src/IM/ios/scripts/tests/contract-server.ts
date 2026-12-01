@@ -12,6 +12,8 @@ const directory = await mkdtemp(join(tmpdir(), 'nano-ios-im-contract-'));
 type ImServer = Awaited<ReturnType<typeof createServer>>;
 const companyRequests: { action: string; media?: string; bytes: Buffer[] }[] = [];
 const programResponses = new Set<string>();
+const discards = new Set<number>();
+let threadWithoutAttachments = false;
 const initializing = channel('fastify.initialization');
 function observe(message: unknown) {
   const { fastify } = message as { fastify: ImServer };
@@ -25,6 +27,13 @@ function observe(message: unknown) {
     done(null, payload);
   });
   fastify.addHook('onSend', async (request, reply, payload) => {
+    if (request.url.endsWith('/interaction-background/discard')) {
+      discards.add(reply.statusCode);
+      if (reply.statusCode === 200) assert.equal(typeof JSON.parse(String(payload)).discarded_through, 'string');
+      if (reply.statusCode === 204) assert.ok(payload == null || payload === '');
+    }
+    if (request.method === 'POST' && request.url.endsWith('/messages') && request.body && typeof request.body === 'object'
+      && 'thread_root_message_id' in request.body && !('attachments' in request.body) && reply.statusCode < 300) threadWithoutAttachments = true;
     if (request.url !== '/im/v1/auth/login' && request.url !== '/im/v1/auth/register') return payload;
     if (reply.statusCode >= 400) return payload;
     assert.equal(request.headers['x-im-session'], undefined, request.url);
@@ -70,6 +79,8 @@ try {
     assert.equal(request.media?.split(';')[0], 'application/json', request.action);
     assert.deepEqual(JSON.parse(Buffer.concat(request.bytes).toString('utf8')), {}, request.action);
   }
+  assert.deepEqual([...discards].sort(), [200,204]);
+  assert.ok(threadWithoutAttachments, 'Thread send did not exercise the optional attachments input');
   console.log('iOS program register/login and company join/approve/suspend passed on the IM listener.');
 } finally {
   try { await app?.close(); }
