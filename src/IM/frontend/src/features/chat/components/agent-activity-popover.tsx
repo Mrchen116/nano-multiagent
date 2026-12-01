@@ -6,7 +6,7 @@ import { Link } from "react-router-dom";
 
 import { useTranslation } from "../../../i18n";
 import { subscribeUserStream } from "../../../realtime/user-stream";
-import { hasSessionRecords, workerRuntimeNames, refreshReadyWork, workBase, workRequest, type WorkActivity } from "../../settings/agents/agent-work-api";
+import { hasSessionRecords, workerRuntimeNames, refreshReadyWork, workReads, workRequest, type WorkActivity } from "../../settings/agents/agent-work-api";
 import "./agent-activity-popover.css";
 
 export interface AgentActivityAnchor {
@@ -25,10 +25,9 @@ export function AgentActivityPopover({anchor, nodeName, canConfigure, fallbackRu
   const {t} = useTranslation();
   const card = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(true);
-  const path = `${workBase(anchor.agentId)}/activity`;
   const activity = useQuery({
     queryKey: ["chat-work-activity", anchor.agentId],
-    queryFn: ({signal}) => workRequest<WorkActivity>(path, signal),
+    queryFn: ({signal}) => workRequest(workReads.activity(anchor.agentId),signal),
     refetchInterval: 15_000,
     retry: false,
   });
@@ -36,7 +35,7 @@ export function AgentActivityPopover({anchor, nodeName, canConfigure, fallbackRu
     queryKey: ["chat-work-activity-list", anchor.agentId, activity.data?.revision],
     enabled: false,
     initialPageParam: activity.data?.next_cursor ?? "",
-    queryFn: ({signal, pageParam}) => workRequest<WorkActivity>(`${path}?after_session=${encodeURIComponent(pageParam)}`, signal),
+    queryFn: ({signal, pageParam}) => workRequest(workReads.activity(anchor.agentId,{after_session:pageParam}),signal),
     getNextPageParam: page => page.next_cursor ?? undefined,
     retry: false,
   });

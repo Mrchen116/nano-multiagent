@@ -1,3 +1,4 @@
+import { chatRequest } from '@nano/product-contracts/im-chat-http';
 import { keepPreviousData, useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -16,7 +17,7 @@ import { formatWorkDuration, tr, WorkEventTime } from "./agent-work-text";
 import { i18n, useTranslation } from "../../../i18n";
 import { PermissionCard } from "../../chat/components/permission-card";
 import { WorkNavigationContext, WorkThreadLink } from "../../chat/components/work-thread-link";
-import { isExternalCliWorker, workerRuntimeNames, refreshReadyWork, AgentExecutionDeletedError, workAccessLost, workBase, workRequest, workSessionPath, type WorkItemsPage, type WorkFocus, type WorkItem, type WorkSession, type WorkTurn, type WorkTurnPage, type WorkView } from "./agent-work-api";
+import { isExternalCliWorker, workerRuntimeNames, refreshReadyWork, AgentExecutionDeletedError, workAccessLost, workReads, workRequest, type WorkRead, type WorkItemTarget, type WorkItemsPage, type WorkFocus, type WorkItem, type WorkSession, type WorkTurn, type WorkTurnPage, type WorkView } from "./agent-work-api";
 import "./agent-work.css";
 import { useWorkHistory, workHistoryTurnKey } from './agent-work-history';
 import { BackgroundWorkLink, WorkLink } from './agent-work-links';
@@ -39,7 +40,7 @@ function readSaved(key: string): SavedView {
 function createPreviewLoader() {
   const waiting: (() => void)[] = [];
   let active = 0;
-  return async (path: string, signal: AbortSignal) => {
+  return async (request: WorkRead<WorkItemsPage>, signal: AbortSignal) => {
     if (active < 2) active++;
     else await new Promise<void>((resolve, reject) => {
       signal.throwIfAborted();
@@ -56,7 +57,7 @@ function createPreviewLoader() {
     });
     try {
       signal.throwIfAborted();
-      return await workRequest<WorkItemsPage>(path, signal);
+      return await workRequest(request, signal);
     } finally {
       const next = waiting.shift();
       if (next) next();
@@ -170,7 +171,7 @@ function turnTitle(turn: WorkTurn) {
   return ({ human: "人工输入", user: "输入触发" }[type] ?? "执行轮次");
 }
 
-function cronTitle(trigger: unknown, jobId?: string) {
+function cronTitle(trigger: unknown, jobId?: string | null) {
   const title = trigger === "manual" ? "Cron · 手动执行" : trigger === "scheduled" ? "Cron · 定时执行" : "Cron";
   return jobId ? `${tr(title)} · ${jobId}` : tr(title);
 }
@@ -200,7 +201,7 @@ function SessionControls({agentId, sessionId, title, cronOnly = false}: {agentId
   const [open, setOpen] = useState(false);
   const pages = useInfiniteQuery({
     queryKey: ["work-controls", agentId, sessionId], enabled: open || cronOnly, staleTime: Infinity, initialPageParam: "0",
-    queryFn: ({pageParam, signal}) => workRequest<WorkItemsPage>(`${workSessionPath(agentId, sessionId)}/controls?after_seq=${pageParam}`, signal),
+    queryFn: ({pageParam, signal}) => workRequest(workReads.controls(agentId,sessionId,pageParam),signal),
     getNextPageParam: page => page.next_cursor ?? undefined,
   });
   const items = pages.data?.pages.flatMap(page => page.items)
@@ -241,7 +242,7 @@ export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentN
   const parentPositions = useRef<ParentPosition[]>([]);
   const nativePositions = useRef<Record<string, { top: number; firstSeq?: number; rowKey?: string; detailTab?: string }>>({});
   const client = useQueryClient();
-  const namesQuery = useQuery({ queryKey: ["work-conversation-names"], queryFn: () => workRequest<{items: {id: string; title: string; participants?: {id: string; user_id?: string; display_name?: string}[]}[]}>("/im/v1/conversations") });
+  const namesQuery = useQuery({ queryKey: ["work-conversation-names"], queryFn: () => workRequest(chatRequest('listConversations',{query:{}})) });
   const people = Object.fromEntries((namesQuery.data?.items ?? []).flatMap(c => (c.participants ?? []).flatMap(p => p.display_name ? [[p.id, p.display_name], ...(p.user_id ? [[p.user_id, p.display_name]] : [])] : [])));
   const names = Object.fromEntries((namesQuery.data?.items ?? []).map(c => [c.id, c.title]));
   const storageKey = `agent-work:${agentId}`;
@@ -258,7 +259,7 @@ export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentN
   const root = useRef<HTMLDivElement>(null);
   const [loadPreview] = useState(createPreviewLoader);
   const restored = useRef(false);
-  const viewQuery = useInfiniteQuery({ queryKey: ["agent-work", agentId, "main"], initialPageParam: "", staleTime: 1000, queryFn: ({ pageParam, signal }) => workRequest<WorkView>(`${workBase(agentId)}?view=summary&catalog=separate&timeline=combined${pageParam ? `&before_turn=${encodeURIComponent(pageParam)}` : ""}`, signal), getNextPageParam: page => page.catalog === "separate" ? undefined : page.next_cursor ?? undefined });
+  const viewQuery = useInfiniteQuery({ queryKey: ["agent-work", agentId, "main"], initialPageParam: "", staleTime: 1000, queryFn: ({ pageParam, signal }) => workRequest(workReads.view(agentId,pageParam ? {view:'summary',catalog:'separate',before_turn:pageParam} : {view:'summary',catalog:'separate',timeline:'combined'}), signal), getNextPageParam: page => page.catalog === "separate" ? undefined : page.next_cursor ?? undefined });
   const view = workAccessLost(viewQuery.error) ? undefined : viewQuery.data?.pages[0];
   const separate = view?.catalog === "separate";
   const continuous = view?.timeline === "combined";
@@ -266,7 +267,7 @@ export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentN
   const focusQuery = useQuery({
     queryKey: [...focusPrefix, messageId], enabled: Boolean(messageId && view), staleTime: 1000, retry: false,
     refetchOnWindowFocus: !separate, refetchOnReconnect: !separate,
-    queryFn: async ({signal}) => (await workRequest<{focus: WorkFocus | null}>(`${workBase(agentId)}/focus?message_id=${encodeURIComponent(messageId!)}${separate ? "&catalog=separate" : ""}`, signal)).focus,
+    queryFn: async ({signal}) => (await workRequest(workReads.focus(agentId,messageId!,separate), signal)).focus,
   });
   const focus = focusQuery.isSuccess ? focusQuery.data?.turn : undefined;
   // The ordinary pages own their cursors. Visited reply summaries share the
@@ -300,24 +301,24 @@ export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentN
       if (scroller) scroller.scrollTop = recordScroll.current;
     });
   };
-  const childPath = saved.selected ? workSessionPath(agentId, saved.selected) : "";
+  const childId = saved.selected;
   const [executionFocus, setExecutionFocus] = useState<{sessionId: string; turnId: string} | null>(null);
   const focusedTurnId = executionFocus?.sessionId === saved.selected ? executionFocus?.turnId : undefined;
   const executionAnchor = useQuery({
     queryKey: ["agent-work", agentId, "execution-focus", saved.selected, focusedTurnId],
     enabled: Boolean(view && focusedTurnId) && !nativeMode && !graphMode,
-    queryFn: ({signal}) => workRequest<WorkFocus>(`${childPath}/turns/${encodeURIComponent(focusedTurnId!)}`, signal),
+    queryFn: ({signal}) => workRequest(workReads.turn(agentId,childId!,focusedTurnId!),signal),
   });
   const childQuery = useInfiniteQuery({
     queryKey: ["agent-work", agentId, "session", saved.selected, separate], initialPageParam: "",
     enabled: Boolean(view && saved.selected) && !nativeMode && !graphMode,
-    queryFn: ({pageParam, signal}) => workRequest<WorkTurnPage>(`${childPath}/turns?view=summary${separate ? "&catalog=separate" : ""}${pageParam ? `&before_turn=${encodeURIComponent(pageParam)}` : ""}`, signal),
+    queryFn: ({pageParam, signal}) => workRequest(workReads.turns(agentId,childId!,{view:'summary',catalog:separate?'separate':undefined,before_turn:pageParam || undefined}), signal),
     getNextPageParam: page => separate ? undefined : page.next_cursor ?? undefined,
   });
   const metadataId = nativeMode ? nativeSession : saved.selected;
   const metadata = useQuery({
     queryKey: ["work-session-metadata", agentId, metadataId], enabled: separate && Boolean(metadataId && metadataId !== view?.main_session_id),
-    queryFn: ({signal}) => workRequest<WorkSession>(workSessionPath(agentId, metadataId!), signal), staleTime: Infinity, retry: false,
+    queryFn: ({signal}) => workRequest(workReads.session(agentId,metadataId!),signal), staleTime: Infinity, retry: false,
   });
   const sessions = separate ? [] : view?.other_executions ?? [];
   const selected = separate ? metadata.data : sessions.find(s => s.session_id === metadataId);
@@ -336,9 +337,8 @@ export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentN
   const currentNativeTitle = activeNative?.base === nativeSession && activeNative.sessionId !== nativeSession
     ? activeNative.label || tr("子执行") : nativeTitle;
   const online = view?.node_connection_state === "online";
-  const mainHistory = useWorkHistory(agentId, separate ? view?.main_session_id ?? (continuous ? "combined" : null) : null, separate ? view : undefined,
-    continuous ? workBase(agentId) : view?.main_session_id ? workSessionPath(agentId, view.main_session_id) : "", continuous);
-  const childHistory = useWorkHistory(agentId, separate ? saved.selected : null, separate ? childQuery.data?.pages[0] : undefined, childPath);
+  const mainHistory = useWorkHistory(agentId, separate ? view?.main_session_id ?? (continuous ? "combined" : null) : null, separate ? view : undefined,continuous);
+  const childHistory = useWorkHistory(agentId, separate ? saved.selected : null, separate ? childQuery.data?.pages[0] : undefined);
   const mainTurns = separate ? mainHistory.history.turns : viewQuery.data?.pages.flatMap(p => p.turns) ?? [];
   const childTurns = separate ? childHistory.history.turns : childQuery.data?.pages.flatMap(p => p.turns) ?? [];
   const mainAnchors = anchors.filter(anchor => anchor.turn.session_id === view?.main_session_id);
@@ -553,14 +553,16 @@ function Turn({turn, agentId, online, sessions, expanded, expand, onChild, refre
   separate: boolean; activity?: boolean; headUpdate: number; executionLinksRevision?: number; workerRecordsRevision?: number; preview?: PreviewLoader; visible: boolean;
 }) {
   const key = `${turn.session_id}:${turn.turn_id}`;
+  const failure = obj(turn.error);
   const client = useQueryClient();
   const queryKey = ["agent-work", agentId, "items", turn.session_id, turn.turn_id, separate, Boolean(preview)];
   const row = useRef<HTMLElement>(null);
-  const path = `${workSessionPath(agentId, turn.session_id)}/turns/${encodeURIComponent(turn.turn_id)}/items`;
+  const target = {agent_id:agentId,session_id:turn.session_id,turn_id:turn.turn_id};
+  const path = workReads.items(target).path;
   const [loaded, setLoaded] = useState(() => Boolean(client.getQueryData(queryKey)) || Boolean(turn.items_deferred && (expanded[key] || focusToken)));
   // Completed parent turns can gain links after a child starts reporting its own records.
-  const readPreview = async (url: string, signal: AbortSignal) => {
-    const page = await preview!(url, signal);
+  const readPreview = async (request: WorkRead<WorkItemsPage>, signal: AbortSignal) => {
+    const page = await preview!(request, signal);
     return {...page, items: page.items.map(item => ({...item, workerRecordsRevision, executionLinksRevision}))};
   };
   const pages = useInfiniteQuery({
@@ -568,8 +570,8 @@ function Turn({turn, agentId, online, sessions, expanded, expand, onChild, refre
     enabled: loaded && (!preview || visible), staleTime: separate ? Infinity : undefined,
     initialPageParam: String(turn.items.at(-1)?.seq ?? 0),
     queryFn: ({pageParam, signal}) => preview
-      ? readPreview(`${path}?view=preview&after_seq=${pageParam}`, signal)
-      : workRequest<WorkItemsPage>(`${path}?after_seq=${pageParam}${separate ? "&catalog=separate" : ""}`, signal),
+      ? readPreview(workReads.items(target,{view:'preview',after_seq:pageParam}),signal)
+      : workRequest(workReads.items(target,{after_seq:pageParam,catalog:separate?'separate':undefined}),signal),
     getNextPageParam: page => page.next_cursor ?? undefined,
   });
   useEffect(() => { if (turn.items_deferred && (expanded[key] || focusToken)) setLoaded(true); }, [turn.items_deferred, expanded[key], focusToken]);
@@ -593,8 +595,8 @@ function Turn({turn, agentId, online, sessions, expanded, expand, onChild, refre
       const previous = client.getQueryData<WorkItemsPage>(changesKey);
       const after = previous?.revision ?? watermark;
       const page = preview
-        ? await readPreview(`${path}?view=preview&after_revision=${after}`, signal)
-        : await workRequest<WorkItemsPage>(`${path}?catalog=separate&after_revision=${after}`, signal);
+        ? await readPreview(workReads.items(target,{view:'preview',after_revision:after}),signal)
+        : await workRequest(workReads.items(target,{catalog:'separate',after_revision:after}),signal);
       return {...page, items: [...new Map([...(previous?.items ?? []), ...page.items].map(item => [item.item_id, item])).values()]};
     },
   });
@@ -650,7 +652,7 @@ function Turn({turn, agentId, online, sessions, expanded, expand, onChild, refre
     queryKey: ["work-item-links", agentId, path, item.item_id, revision],
     enabled: visible, staleTime: Infinity,
     queryFn: async ({signal}: {signal: AbortSignal}) => {
-      const page = await preview!(`${path}?view=preview&after_seq=${item.seq - 1}&limit=1`, signal);
+      const page = await preview!(workReads.items(target,{view:'preview',after_seq:item.seq-1,limit:1}),signal);
       return page.items.find(candidate => candidate.item_id === item.item_id) ?? null;
     },
   }))});
@@ -701,7 +703,7 @@ function Turn({turn, agentId, online, sessions, expanded, expand, onChild, refre
           const sources = deferredDetail || facts.length > 0 ? <>{deferredDetail}
             {facts.length > 0 && <WorkFacts facts={facts} rowOriginals={originals} displayedText={[str(obj(call.input).text), str(obj(call.input).message), str(obj(call.detail).text), str(call.output)]} />}
           </> : undefined;
-          return <WorkTool key={item.item_id} itemRef={detailRef} call={call} workerTool={turn.scope === "worker"} observedAt={item.observed_at} timeline={Boolean(preview)}
+          return <WorkTool key={item.item_id} itemRef={detailRef} call={call} workerTool={turn.scope === "worker"} observedAt={item.observed_at ?? undefined} timeline={Boolean(preview)}
             previewOnly={Boolean(item.detail_deferred)} expanded={expanded[itemKey] ?? false}
             onExpandedChange={open => expand(itemKey, open)} detailFooter={sources} childLink={link} originalLinks={[...originals.values()]} />;
         }
@@ -725,7 +727,7 @@ function Turn({turn, agentId, online, sessions, expanded, expand, onChild, refre
             </details> : label}
           </li>;
         }
-        if (item.kind === "permission") return <li ref={detailRef} key={item.item_id}>{eventTime}<PermissionCard request={p as unknown as PermissionRequest} endpoint={`${workBase(agentId)}/permissions/${encodeURIComponent(str(p.request_id))}`} disabled onResolved={refresh} /></li>;
+        if (item.kind === "permission") return <li ref={detailRef} key={item.item_id}>{eventTime}<PermissionCard request={p as unknown as PermissionRequest} workAgentId={agentId} disabled onResolved={refresh} /></li>;
         if (["message", "message_delta", "text_delta", "assistant_message"].includes(item.kind)) {
           const originLabel = ["worker-report", "subagent-settled"].includes(str(p.source_kind)) ? "子执行返回"
             : p.source_kind === "agent-message" ? "Agent 消息" : turn.scope === "worker" && p.role === "user" ? "任务输入"
@@ -790,10 +792,10 @@ function Turn({turn, agentId, online, sessions, expanded, expand, onChild, refre
       {!preview && <div className="im-work-turn-meta"><code>{turn.turn_id}</code><span>{model}</span></div>}
       {turn.items_deferred && pages.isLoading && <p role="status">{tr("正在加载工作记录…")}</p>}
       <ul className="im-work-items">{items.map(item => item.detail_deferred ?
-        <DeferredWorkItem key={item.item_id} item={item} path={path} agentId={agentId} visible={visible} linkRevision={item.execution_links_pending ? executionLinksRevision : 0}
+        <DeferredWorkItem key={item.item_id} item={item} target={target} agentId={agentId} visible={visible} linkRevision={item.execution_links_pending ? executionLinksRevision : 0}
           expanded={item.kind === "tool" && Boolean(str(item.payload.name)) && Boolean(expanded[`${key}:${item.item_id}`])}
           reveal={() => expand(`${key}:${item.item_id}`, true)} render={renderItem} /> : renderItem(item))}</ul>
-      {turn.error?.message && <p className="im-work-error">{turn.error.code && `${turn.error.code}: `}{turn.error.message}</p>}
+      {str(failure.message) && <p className="im-work-error">{str(failure.code) && `${str(failure.code)}: `}{str(failure.message)}</p>}
       <footer className="im-work-turn-footer">{(!dreaming || typeof turn.usage?.context_used === "number" && typeof turn.usage.output === "number") &&
         <Usage value={turn.usage} label="本轮统计" compact={Boolean(preview)} showCompactTotal={!dreaming} />}
         {typeof turn.elapsed_ms === "number" && <small>{preview ? `${tr("轮次耗时")} · ${formatWorkDuration(turn.elapsed_ms)}` : formatDuration(turn.elapsed_ms)}</small>}
@@ -814,8 +816,8 @@ function Turn({turn, agentId, online, sessions, expanded, expand, onChild, refre
   </details>;
 }
 
-function DeferredWorkItem({item, path, agentId, visible, linkRevision, expanded, reveal, render}: {
-  item: WorkItem; path: string; agentId: string; visible: boolean; linkRevision: number; expanded: boolean;
+function DeferredWorkItem({item, target, agentId, visible, linkRevision, expanded, reveal, render}: {
+  item: WorkItem; target: WorkItemTarget; agentId: string; visible: boolean; linkRevision: number; expanded: boolean;
   reveal(): void;
   render(item: WorkItem, detail?: ReactNode, ref?: Ref<HTMLLIElement>): ReactNode;
 }) {
@@ -832,10 +834,10 @@ function DeferredWorkItem({item, path, agentId, visible, linkRevision, expanded,
     observer.current.observe(element);
   }, []);
   const detail = useQuery({
-    queryKey: ["work-item-detail", agentId, path, item.item_id, item.revision, linkRevision],
+    queryKey: ["work-item-detail", agentId, workReads.items(target).path, item.item_id, item.revision, linkRevision],
     queryFn: ({signal}) => {
       started.current = true;
-      return workRequest<WorkItem>(`${path}/${encodeURIComponent(item.item_id)}`, signal);
+      return workRequest(workReads.item(target,item.item_id),signal);
     },
     enabled: visible && (opened || expanded) && (!started.current || inViewport),
     placeholderData: keepPreviousData,

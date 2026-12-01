@@ -1,3 +1,4 @@
+import { workHttp } from '@nano/product-contracts/im-work-http';
 /**
  * PermissionCard: inline permission request card rendered inside agent message bubbles.
  *
@@ -24,6 +25,7 @@ export interface PermissionCardProps {
   conversationId?: string;
   messageId?: string;
   endpoint?: string;
+  workAgentId?: string;
   disabled?: boolean;
   readOnly?: boolean;
   /** Called with the chosen decision string after a successful POST. */
@@ -85,6 +87,7 @@ export function PermissionCard({
   conversationId,
   messageId,
   endpoint,
+  workAgentId,
   disabled = false,
   readOnly = false,
   onResolved,
@@ -108,18 +111,11 @@ export function PermissionCard({
     // option would need adding here.
     const carriesReason = option.id === "deny" && trimmedReason.length > 0;
     try {
-      const resp = await fetchFn(
+      const body = {decision:option.id,...(carriesReason ? {reason:trimmedReason} : {})};
+      const work = workAgentId ? workHttp.permission.request({params:{agent_id:workAgentId,request_id:request.request_id},body}) : undefined;
+      const resp = work ? await fetchFn(work.path,work.init) : await fetchFn(
         endpoint ?? `/im/v1/conversations/${conversationId}/permissions/${request.request_id}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message_id: messageId,
-            decision: option.id,
-            // Omit the key entirely unless this is a Deny with a non-empty reason.
-            ...(carriesReason ? { reason: trimmedReason } : {}),
-          }),
-        }
+        {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message_id:messageId,...body})}
       );
       if (!resp.ok) {
         const text = await resp.text().catch(() => "Unknown error");
@@ -131,9 +127,16 @@ export function PermissionCard({
       }
       // 不再写本地 resolved state —— 服务端的 permission.resolved WS 事件会通过
       // reducer 把 request.status 更新为 "resolved", 组件自然重渲染。
-      const result = await resp.json() as { status: string; decision: string };
-      setTransient({ kind: result.status === "resolved" ? "resolved" : "submitted", chosenId: result.decision });
-      onResolved(result.decision);
+      const value = await resp.json();
+      if (work) {
+        work.decode(value);
+        setTransient({kind:'submitted',chosenId:option.id});
+        onResolved(option.id);
+      } else {
+        const result = value as {status:string;decision:string};
+        setTransient({kind:result.status === 'resolved' ? 'resolved' : 'submitted',chosenId:result.decision});
+        onResolved(result.decision);
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : t("chat.permission.submitError");
       setTransient({ kind: "error", chosenId: option.id, message });

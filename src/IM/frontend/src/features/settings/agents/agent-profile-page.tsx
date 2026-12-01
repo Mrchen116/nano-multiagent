@@ -1,4 +1,4 @@
-import { AgentExecutionDeletedError, workBase, workRequest } from "./agent-work-api";
+import { AgentExecutionDeletedError, workReads, workRequest } from "./agent-work-api";
 import { AgentDeletionStatus, useAgentDeletion } from "./agent-deletion";
 import { AgentLifecycleAction, AgentLifecycleStatus, useAgentLifecycle } from './agent-lifecycle';
 import "./agent-settings.css";
@@ -49,12 +49,9 @@ export function AgentProfilePage() {
     queryKey: ["agent-work", agentId, "historical", scope, messageId],
     enabled: query.isSuccess && !agent && !!agentId && workRequested,
     retry: false,
-    queryFn: ({signal}) => workRequest(
-      scope
-        ? `${workBase(agentId!)}/sessions/${encodeURIComponent(scope)}/turns?view=summary`
-        : `${workBase(agentId!)}?view=summary${messageId ? `&message_id=${encodeURIComponent(messageId)}` : ""}`,
-      signal
-    ),
+    queryFn: ({signal}) => scope
+      ? workRequest(workReads.turns(agentId!,scope,{view:'summary'}),signal)
+      : workRequest(workReads.view(agentId!,{view:'summary',message_id:messageId || undefined}),signal),
   });
   const stopped = lifecycle.query.data;
   const deletion = useAgentDeletion(agentId ?? "", query.isSuccess && (!!agent
