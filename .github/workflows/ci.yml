@@ -175,6 +175,8 @@ jobs:
           version: 11.7.0
       - name: Install frozen runtime dependencies
         run: pnpm install --frozen-lockfile
+      - name: Install Web dependencies for client to IM wire tests
+        run: npm --prefix src/IM/frontend ci
       - name: Build workspace
         run: pnpm build
       - name: Typecheck
@@ -230,6 +232,17 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm --filter "@nano/node..." --filter "@nano/im-server..." -r --if-present build
           npm --prefix src/IM/frontend ci
+      - name: Build the Windows process identity helpers used by the real Node
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $csc = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $refs = @('/nologo', '/platform:x64', '/optimize+', '/codepage:65001', '/target:winexe',
+            '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll', '/r:Microsoft.CSharp.dll', '/r:System.Management.dll')
+          & $csc @refs /out:apps\node\lib\GatewayHost.exe packaging\windows-host\GatewayHost.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $csc @refs /out:apps\node\lib\DesktopGatewayHost.exe packaging\desktop\windows\DesktopGatewayHost.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Check actual Axum route dispatch for all Desktop operations
         run: cargo test --manifest-path apps/desktop/Cargo.toml --lib
       - name: Test native authentication against IM
