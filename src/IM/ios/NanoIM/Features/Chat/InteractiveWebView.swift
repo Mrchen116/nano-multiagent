@@ -44,7 +44,7 @@ struct InteractiveWebContent: UIViewRepresentable {
         func updateStatus(_ view: WKWebView, disabled: Bool) {
             guard lastDisabled != disabled else { return }
             lastDisabled = disabled
-            view.evaluateJavaScript("window.\(WKBridgeOperation.statusFunction)?.({disabled:\(disabled)})", completionHandler: nil)
+            view.evaluateJavaScript("window." + WKBridgeOperation.statusFunction + "?.({disabled:\(disabled)})", completionHandler: nil)
         }
         func makeWebView() -> WKWebView {
             let config = WKWebViewConfiguration()

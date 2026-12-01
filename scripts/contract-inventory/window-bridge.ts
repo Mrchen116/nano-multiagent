@@ -1,12 +1,12 @@
 import ts from 'typescript';
-import {desktopWindowEvents, htmlFrameHeight, htmlFrameMeasure, sessionChanges, viewerFrameMessage, viewerHostMessage, viewerRequest, wkOperations} from '../../packages/product-contracts/src/window-bridge.js';
+import {desktopWindowEvents, htmlFrameHeight, htmlFrameMeasure, sessionChanges, viewerFrameMessage, viewerHostMessage, viewerRequest, wkOperations, wkStatusFunction} from '../../packages/product-contracts/src/window-bridge.js';
 import type {SourceFinding} from './source.js';
 
 const viewers = [...viewerFrameMessage.options, ...viewerHostMessage.options].map(s=>s.shape.type.value);
 const requests = viewerRequest.options.map(s=>s.shape.type.value);
 const wk = Object.keys(wkOperations);
 const desktop = Object.values(desktopWindowEvents);
-const ops = [...viewers.map(s=>'frame '+s), ...requests.map(s=>'port '+s), ...wk.map(s=>'wk '+s),...desktop,
+const ops = [...viewers.map(s=>'frame '+s), ...requests.map(s=>'port '+s), ...wk.map(s=>'wk '+s), wkStatusFunction, ...desktop,
   ...sessionChanges.options.map(s=>'session '+s), htmlFrameHeight.shape.type.value, htmlFrameMeasure];
 type Emit = (node:ts.Node,boundary:string,role:SourceFinding['role'],operation:string,symbol:string)=>void;
 const opTag = (obj?:ts.Node) => obj && ts.isObjectLiteralExpression(obj) ? obj.properties.flatMap(p =>
@@ -44,6 +44,10 @@ export function recordWindowBridge(node:ts.Node, checker:ts.TypeChecker, add:Emi
       if (key==='safeParse' && ts.isPropertyAccessExpression(expr) && expr.expression.getText()==='htmlFrameHeight') record('provider',htmlFrameHeight.shape.type.value);
     }
   }
+  if (file.endsWith('/ios-interactive/main.tsx') && ts.isBinaryExpression(node) && node.operatorToken.kind===ts.SyntaxKind.EqualsToken
+      && ts.isElementAccessExpression(node.left) && node.left.expression.getText()==='window'
+      && node.left.argumentExpression.getText()==='wkStatusFunction')
+    add(node,'window-protocol','provider',wkStatusFunction,'window[wkStatusFunction]');
   if ((file.endsWith('/dsh-trajectory-viewer/src/boot.jsx') || file.endsWith('/agents/agent-trajectory.tsx'))
       && ts.isBinaryExpression(node) && ts.isStringLiteralLike(node.right) && ['data.type','message.data.type'].includes(node.left.getText())
       && [ts.SyntaxKind.EqualsEqualsEqualsToken,ts.SyntaxKind.ExclamationEqualsEqualsToken].includes(node.operatorToken.kind))
@@ -53,6 +57,8 @@ export function recordWindowBridge(node:ts.Node, checker:ts.TypeChecker, add:Emi
 export function nativeWindowRows(syntax:string, isSwift:boolean) {
   const result:Array<{index:number; role:SourceFinding['role']; operation:string; symbol:string}> = [];
   if (isSwift) {
+    for (const hit of syntax.matchAll(/\.evaluateJavaScript\(\s*\+\s*WKBridgeOperation\.statusFunction\b/g))
+      result.push({index:hit.index,role:'consumer',operation:wkStatusFunction,symbol:'evaluateJavaScript'});
     const start = syntax.indexOf('func webRequest(');
     if (start >= 0) {
       const body = syntax.slice(start).split(/\n    (?:private )?func /,1)[0];
