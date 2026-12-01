@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +8,7 @@ import { GlobalAgent, type ProductCall } from '../../personal-assistant/src/glob
 import { Heartbeat } from '../../personal-assistant/src/heartbeat.js';
 import { InboxStore } from '../../personal-assistant/src/inbox.js';
 import { NodeStore } from '../../personal-assistant/src/store.js';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
@@ -157,12 +159,12 @@ export function apply(ctx) {
 }, 20_000);
 
 it('restores the durable tool view after a result write fails without rerunning the tool', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-tool-storage-recovery-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-tool-storage-recovery-');
   const fault = join(home, 'fail-writes');
   const executions = join(home, 'tool-executions');
   let client: RuntimeClient | undefined;
   try {
-    await writeFile(join(home, 'fixture.mjs'), `${writeFault('nano_tool_views/calls', fault)}
+    await installTestPlugin('fixture', 'fixture.mjs', `${writeFault('nano_tool_views/calls', fault)}
 export const inject = ['llm', 'tools'];
 export function apply(ctx) {
   ctx.tools.register({
@@ -186,18 +188,14 @@ export function apply(ctx) {
     yield {type: 'finish', reason: {kind: finished ? 'stop' : 'tool-calls'}};
   });
 }`);
-    await prepareProfile(home, [{insert: [{id: 'fixture', name: join(home, 'fixture.mjs')}]}]);
-    const runtime = client = new RuntimeClient({home, cwd: home});
+    const runtime = client = startClient();
     registerNoopTaskHosts(runtime);
     await runtime.rpc.request('initialize', {protocol: 1, agents: [{
       agentId: 'a', workspace: home, revision: '1', provider: 'deepseek-official',
       model: 'deepseek-flash', toolAllowlist: ['view_probe'], approval: {dangerouslySkipPermissions: true},
     }], bindings: []});
     await runtime.rpc.request('session.ensure', {sessionId: 's', agentId: 'a', ownerId: 'owner', cwd: home, revision: '1'});
-    await runtime.rpc.request('session.submit', {
-      sessionId: 's', inputId: 'input', mode: 'followup', content: [{type: 'text', text: 'Run the tool'}],
-      source: {kind: 'human', actorId: 'owner', channel: 'test', messageId: 'input'},
-    });
+    await submitOwnerText(runtime, 's', 'input', 'Run the tool');
     await expect.poll(async () => {
       const evidence = await runtime.rpc.request('session.lookup', {sessionId: 's', inputId: 'input'}) as {terminal?: unknown};
       return evidence.terminal;
@@ -207,10 +205,7 @@ export function apply(ctx) {
 
     await rm(fault);
     await expect(observe()).rejects.toThrow('ENOSPC');
-    await runtime.rpc.request('session.submit', {
-      sessionId: 's', inputId: 'next', mode: 'followup', content: [{type: 'text', text: 'New request'}],
-      source: {kind: 'human', actorId: 'owner', channel: 'test', messageId: 'next'},
-    });
+    await submitOwnerText(runtime, 's', 'next', 'New request');
     await expect.poll(async () => {
       const evidence = await runtime.rpc.request('session.lookup', {sessionId: 's', inputId: 'next'}) as {terminal?: unknown};
       return evidence.terminal;
@@ -222,10 +217,6 @@ export function apply(ctx) {
     ])});
     expect(await readFile(executions, 'utf8')).toBe('executed\n');
   } finally {
-    if (client) {
-      client.process.kill('SIGKILL');
-      await client.exited;
-    }
-    await rm(home, {recursive: true, force: true});
+    await removeHome(client, 'SIGKILL');
   }
 }, 15_000);

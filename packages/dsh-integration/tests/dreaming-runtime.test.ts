@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { workDescendants } from './helpers/work-history.js';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -166,7 +167,7 @@ ctx.on('llm/stream',async function*(request){
     await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',workspace:home,revision:'1',provider:'fixture',model:'test',features:{dreaming:false},toolAllowlist:['read','write','edit','memory_maintenance']}],bindings:[binding]});
     await client.rpc.request('session.ensure',binding);
     const submit=async(id:string,text:string)=>{
-      await client!.rpc.request('session.submit',{sessionId:'root',inputId:id,mode:'followup',content:[{type:'text',text}],source:{kind:'human',actorId:'owner',channel:'test',messageId:id}});
+      await submitOwnerText(client!, 'root', id, text);
       await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'root',inputId:id}) as any).terminal,{timeout:30000}).toBeTruthy();
     };
     await submit('source','SOURCE-START\n'+'积压证据。'.repeat(60000)+'\nSOURCE-END');

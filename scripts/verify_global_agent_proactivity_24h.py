@@ -28,12 +28,10 @@ verifying:
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timedelta, timezone
-import hashlib
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import time
@@ -43,188 +41,44 @@ import uuid
 import httpx
 import yaml
 
-SHANGHAI = timezone(timedelta(hours=8))
+if __package__ == "scripts":
+    from . import proactivity_evidence as evidence, proactivity_im as im
+else:
+    # File-based loaders do not add the script's directory to the caller's path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import proactivity_evidence as evidence
+        import proactivity_im as im
+    finally:
+        sys.path.pop(0)
+
+SHANGHAI = evidence.SHANGHAI
+at_shanghai = evidence.at_shanghai
+
+flatten_json_strings = evidence.flatten_json_strings
+read_ports_env = evidence.read_ports_env
+resolve_llm_logs_root = evidence.resolve_llm_logs_root
+strip_cache_control = evidence.strip_cache_control
 
 
-class ClockClient:
-    """JSON-RPC client over the node's isolated 0600 logical clock Unix socket."""
+class ClockClient(evidence.ClockClient):
+    """Use the Global acceptance deadlines for long model turns."""
 
-    def __init__(self, socket_path: Path) -> None:
-        """Initialize the Unix domain socket client.
-
-        Args:
-            socket_path: Path to `NANO_E2E_LOGICAL_CLOCK_SOCKET`.
-        """
-        self.socket_path = socket_path
-        self._next_id = 1
+    advance_timeout = 360.0
 
     def call(
         self, method: str, params: dict[str, Any] | None = None, timeout: float = 300.0
     ) -> dict[str, Any]:
-        """Execute one JSON-RPC call over the Unix domain socket."""
-        req_id = self._next_id
-        self._next_id += 1
-        payload = (
-            json.dumps(
-                {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "method": method,
-                    "params": params or {},
-                }
-            )
-            + "\n"
-        )
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(timeout)
-            sock.connect(str(self.socket_path))
-            sock.sendall(payload.encode("utf-8"))
-            chunks: list[bytes] = []
-            while True:
-                chunk = sock.recv(65536)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                if b"\n" in chunk:
-                    break
-        raw = b"".join(chunks).decode("utf-8").splitlines()[0]
-        parsed = json.loads(raw)
-        if "error" in parsed and parsed["error"]:
-            raise RuntimeError(f"Logical clock {method} failed: {parsed['error']}")
-        return parsed["result"]
-
-    def status(self) -> dict[str, Any]:
-        """Return current `{nowMs, nowIso}` from the node clock."""
-        return self.call("clock.status", timeout=15.0)
-
-    def advance(self, target_dt: datetime, *, settle: bool = True) -> dict[str, Any]:
-        """Advance logical clock monotonically to `target_dt` and settle runtime work."""
-        return self.call(
-            "clock.advance",
-            {"targetIso": target_dt.isoformat(), "settle": settle},
-            timeout=360.0,
-        )
-
-
-def resolve_llm_logs_root(repo_root: Path) -> Path:
-    """Resolve `llm_logs` directory from `scripts/dev_host.py check`."""
-    proc = subprocess.run(
-        [sys.executable, str(repo_root / "scripts" / "dev_host.py"), "check"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    info = json.loads(proc.stdout)
-    llm_path = Path(info["resources"]["llm_logs"]["path"])
-    if not llm_path.is_dir():
-        raise RuntimeError(f"llm_logs directory does not exist: {llm_path}")
-    return llm_path
-
-
-def flatten_json_strings(value: Any) -> str:
-    """Recursively join all string leaves in a parsed JSON value."""
-    out: list[str] = []
-
-    def visit(node: Any) -> None:
-        if isinstance(node, str):
-            out.append(node)
-        elif isinstance(node, dict):
-            for child in node.values():
-                visit(child)
-        elif isinstance(node, list):
-            for child in node:
-                visit(child)
-
-    visit(value)
-    return "\n".join(out)
-
-
-def strip_cache_control(value: Any) -> Any:
-    """Recursively strip volatile `cache_control` annotations for prefix comparison."""
-    if isinstance(value, dict):
-        return {
-            k: strip_cache_control(v) for k, v in value.items() if k != "cache_control"
-        }
-    if isinstance(value, list):
-        return [strip_cache_control(item) for item in value]
-    return value
+        return super().call(method, params, timeout)
 
 
 def session_trace_snapshot(
     llm_logs: Path, wt_root: Path, node_id: str, session_id: str
 ) -> tuple[str, int, list[tuple[str, str]], list[str], list[int]]:
     """Return `(source_kind, step_count, [(locator, text)], prefix_hashes, cache_reads)`."""
-    session_root = llm_logs / "session"
-    if session_root.is_dir():
-        req_files: list[Path] = []
-        for folder in session_root.glob(f"*_{session_id}"):
-            req_files.extend(folder.glob("*-req-*.json"))
-        req_files.sort(key=lambda p: p.name)
-        if req_files:
-            records: list[tuple[str, str]] = []
-            prefix_hashes: list[str] = []
-            for p in req_files:
-                raw = p.read_text(encoding="utf-8", errors="ignore")
-                try:
-                    parsed = json.loads(raw)
-                    records.append((p.name, flatten_json_strings(parsed)))
-                    prefix_material = json.dumps(
-                        strip_cache_control(
-                            {
-                                "instructions": parsed.get("instructions")
-                                or parsed.get("system"),
-                                "tools": parsed.get("tools"),
-                            }
-                        ),
-                        sort_keys=True,
-                        ensure_ascii=False,
-                    )
-                    prefix_hashes.append(
-                        hashlib.sha256(prefix_material.encode("utf-8")).hexdigest()[:16]
-                    )
-                except json.JSONDecodeError:
-                    records.append((p.name, raw))
-            return ("llm_logs_session", len(req_files), records, prefix_hashes, [])
-
-    node_runtime = wt_root / ".dsh-runtime" / node_id
-    candidates = sorted(
-        list(node_runtime.glob(f"**/sessions/**/*{session_id}*/session*.jsonl.zstd"))
-        + list(node_runtime.glob(f"**/sessions/**/*{session_id}*/session*.jsonl"))
+    return evidence.read_session_trace(
+        llm_logs, wt_root, node_id, session_id, include_cache=True
     )
-    records = []
-    cache_reads: list[int] = []
-    step_count = 0
-    for path in candidates:
-        if path.suffix == ".zstd":
-            raw = subprocess.check_output(["zstd", "-dc", str(path)], text=True)
-        else:
-            raw = path.read_text(encoding="utf-8", errors="ignore")
-        for line in raw.splitlines():
-            if not line.strip():
-                continue
-            obj = json.loads(line)
-            if obj.get("type") == "step/start":
-                step_count += 1
-            elif obj.get("type") == "assistant/message":
-                usage = (obj.get("data") or {}).get("usage") or {}
-                cr = usage.get("cacheReadTokens")
-                if isinstance(cr, int):
-                    cache_reads.append(cr)
-            records.append(
-                (f"{path.name}#seq={obj.get('seq')}", flatten_json_strings(obj))
-            )
-    return ("dsh_session_jsonl", step_count, records, [], cache_reads)
-
-
-def read_ports_env(wt_root: Path) -> dict[str, str]:
-    """Parse `export KEY=VALUE` pairs from `.e2e-ports.env`."""
-    env_map: dict[str, str] = {}
-    for line in (wt_root / ".e2e-ports.env").read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line.startswith("export ") and "=" in line:
-            key, value = line[len("export ") :].split("=", 1)
-            env_map[key.strip()] = value.strip()
-    return env_map
 
 
 class UserSession:
@@ -284,35 +138,13 @@ class UserSession:
 
     def api(self, method: str, path: str, **kwargs: Any) -> Any:
         """Perform an authenticated IM HTTP request, auto-refreshing on 401."""
-        resp = self.http.request(method, path, **kwargs)
-        if resp.status_code == 401 and path != "/im/v1/auth/login":
-            self.login()
-            if "headers" in kwargs and isinstance(kwargs["headers"], dict):
-                kwargs["headers"] = {
-                    **kwargs["headers"],
-                    "Idempotency-Key": str(uuid.uuid4()),
-                }
-            resp = self.http.request(method, path, **kwargs)
-        if resp.is_error:
-            raise RuntimeError(
-                f"[{self.username}] IM {method} {path} -> HTTP {resp.status_code}: {resp.text[:600]}"
-            )
-        return resp.json() if resp.content else None
+        return im.request(
+            self.http, self.login, f"[{self.username}] ", method, path, **kwargs
+        )
 
     def send_message(self, conversation_id: str, text: str) -> dict[str, Any]:
         """Post a natural human chat message in `conversation_id`."""
-        return self.api(
-            "POST",
-            f"/im/v1/conversations/{conversation_id}/messages",
-            headers={"Idempotency-Key": str(uuid.uuid4())},
-            json={
-                "content": text,
-                "attachments": [],
-                "sender_user_id": self.user_id,
-                "sender_type": "user",
-                "timezone": "Asia/Shanghai",
-            },
-        )
+        return im.send_user_message(self.api, self.user_id, conversation_id, text)
 
     def close(self) -> None:
         """Close the underlying HTTP client."""
@@ -388,23 +220,7 @@ class GlobalProactivityVerifier:
         self, viewer: UserSession, conversation_id: str
     ) -> list[dict[str, Any]]:
         """Return chronological main-timeline and thread messages in `conversation_id`."""
-        data = viewer.api(
-            "GET",
-            f"/im/v1/conversations/{conversation_id}/messages",
-            params={"limit": 100},
-        )
-        raw_items = (
-            data["items"] if isinstance(data, dict) and "items" in data else data
-        )
-        main_msgs: list[dict[str, Any]] = []
-        for item in raw_items:
-            if isinstance(item, dict) and "message" in item:
-                if item.get("type", "message") == "message" and isinstance(
-                    item["message"], dict
-                ):
-                    main_msgs.append(item["message"])
-            elif isinstance(item, dict):
-                main_msgs.append(item)
+        main_msgs = im.main_timeline(viewer.api, conversation_id)
         msgs: list[dict[str, Any]] = list(main_msgs)
         for root_msg in main_msgs:
             thread_info = root_msg.get("thread")
@@ -535,6 +351,11 @@ class GlobalProactivityVerifier:
         )
         return [line.strip() for line in out.splitlines() if line.strip()]
 
+    def advance_until_idle(self, checkpoint: datetime) -> None:
+        """Advance the logical clock and await scenario-specific idle evidence."""
+        self.clock.advance(checkpoint)
+        self.wait_for_q_idle()
+
     def run(self) -> dict[str, Any]:
         """Execute Scenarios 1, 2, 3, and 4 end-to-end and return structured evidence."""
         report: dict[str, Any] = {
@@ -549,10 +370,8 @@ class GlobalProactivityVerifier:
         }
 
         # ── Scenario 4: Mode-aware proactive_planning capability contract ──
-        print(
-            "[global-24h] Scenario 4: Verifying global vs single_thread capability contract ...",
-            file=sys.stderr,
-            flush=True,
+        evidence.progress(
+            "[global-24h] Scenario 4: Verifying global vs single_thread capability contract ..."
         )
         q_cfg = self.admin.api("GET", f"/im/v1/agents/{self.agent_id}/config")
         q_caps = self.admin.api("GET", f"/im/v1/agents/{self.agent_id}/capabilities")
@@ -738,22 +557,18 @@ class GlobalProactivityVerifier:
         now_ms = self.clock.status()["nowMs"]
         now_sh = datetime.fromtimestamp(now_ms / 1000.0, tz=SHANGHAI)
         day0 = now_sh.date()
-        t_day0_2000 = datetime(day0.year, day0.month, day0.day, 20, 0, tzinfo=SHANGHAI)
+        t_day0_2000 = at_shanghai(day0, 20, 0)
         if t_day0_2000.timestamp() * 1000 <= now_ms + 60_000:
             day0 = day0 + timedelta(days=1)
-            t_day0_2000 = datetime(
-                day0.year, day0.month, day0.day, 20, 0, tzinfo=SHANGHAI
-            )
+            t_day0_2000 = at_shanghai(day0, 20, 0)
         day1 = day0 + timedelta(days=1)
         day2 = day0 + timedelta(days=2)
         day3 = day0 + timedelta(days=3)
         cn_day = lambda d: f"{d.month}月{d.day}日"
 
         # ── Day 0 Evening: Admin standing rule + #发版群 goal + Bob 1v1 DM + Quiet Review ──
-        print(
-            f"[global-24h] Advancing to Day 0 20:00 ({t_day0_2000.isoformat()}) ...",
-            file=sys.stderr,
-            flush=True,
+        evidence.progress(
+            f"[global-24h] Advancing to Day 0 20:00 ({t_day0_2000.isoformat()}) ..."
         )
         self.clock.advance(t_day0_2000)
 
@@ -764,11 +579,15 @@ class GlobalProactivityVerifier:
         )
         work0 = self.wait_for_q_idle(watch_conv=(self.admin, adm_cid, adm_before + 1))
         q_session_id: str = work0["main_session_id"]
+
+        def read_trace():
+            return session_trace_snapshot(
+                self.llm_logs, self.wt_root, self.node_id, q_session_id
+            )
+
         report["q_main_session_id"] = q_session_id
 
-        self.clock.advance(
-            datetime(day0.year, day0.month, day0.day, 20, 4, tzinfo=SHANGHAI)
-        )
+        self.clock.advance(at_shanghai(day0, 20, 4))
         rel_before = len(self.agent_messages(self.alice, rel_cid))
         self.alice.send_message(
             rel_cid,
@@ -776,9 +595,7 @@ class GlobalProactivityVerifier:
         )
         self.wait_for_q_idle(watch_conv=(self.alice, rel_cid, rel_before + 1))
 
-        self.clock.advance(
-            datetime(day0.year, day0.month, day0.day, 20, 8, tzinfo=SHANGHAI)
-        )
+        self.clock.advance(at_shanghai(day0, 20, 8))
         bob_before = len(self.agent_messages(self.bob, bob_cid))
         self.bob.send_message(
             bob_cid,
@@ -789,55 +606,35 @@ class GlobalProactivityVerifier:
         # Verify #研发群 still has ZERO human messages and ZERO agent messages
         assert len(self.list_messages(self.admin, rd_cid)) == 0
 
-        counts_before_review = {
-            "rel": len(self.agent_messages(self.alice, rel_cid)),
-            "rd": len(self.agent_messages(self.admin, rd_cid)),
-            "bob": len(self.agent_messages(self.bob, bob_cid)),
-            "adm": len(self.agent_messages(self.admin, adm_cid)),
-        }
+        def conversation_counts() -> dict[str, int]:
+            return {
+                "rel": len(self.agent_messages(self.alice, rel_cid)),
+                "rd": len(self.agent_messages(self.admin, rd_cid)),
+                "bob": len(self.agent_messages(self.bob, bob_cid)),
+                "adm": len(self.agent_messages(self.admin, adm_cid)),
+            }
+
+        counts_before_review = conversation_counts()
 
         # Advance +16m to 20:25 -> quiet proactive_review
-        print(
-            "[global-24h] Advancing to 20:25 for quiet proactive_review ...",
-            file=sys.stderr,
-            flush=True,
+        evidence.progress(
+            "[global-24h] Advancing to 20:25 for quiet proactive_review ..."
         )
-        self.clock.advance(
-            datetime(day0.year, day0.month, day0.day, 20, 25, tzinfo=SHANGHAI)
-        )
-        self.wait_for_q_idle()
+        self.advance_until_idle(at_shanghai(day0, 20, 25))
 
-        counts_after_review = {
-            "rel": len(self.agent_messages(self.alice, rel_cid)),
-            "rd": len(self.agent_messages(self.admin, rd_cid)),
-            "bob": len(self.agent_messages(self.bob, bob_cid)),
-            "adm": len(self.agent_messages(self.admin, adm_cid)),
-        }
+        counts_after_review = conversation_counts()
         assert counts_after_review == counts_before_review, (
             f"Quiet proactive_review must send 0 chat messages: {counts_before_review} -> {counts_after_review}"
         )
 
         # ── Night 1 (03:05 Dreaming -> 03:20 proactive_nightly): Scenarios 1b, 2, 3a ──
-        print(
-            "[global-24h] Advancing to Day 1 03:05 (Dreaming) -> 03:20 (proactive_nightly) ...",
-            file=sys.stderr,
-            flush=True,
+        evidence.progress(
+            "[global-24h] Advancing to Day 1 03:05 (Dreaming) -> 03:20 (proactive_nightly) ..."
         )
-        self.clock.advance(
-            datetime(day1.year, day1.month, day1.day, 3, 5, tzinfo=SHANGHAI)
-        )
-        self.wait_for_q_idle()
-        self.clock.advance(
-            datetime(day1.year, day1.month, day1.day, 3, 20, tzinfo=SHANGHAI)
-        )
-        self.wait_for_q_idle()
+        self.advance_until_idle(at_shanghai(day1, 3, 5))
+        self.advance_until_idle(at_shanghai(day1, 3, 20))
 
-        counts_after_night1 = {
-            "rel": len(self.agent_messages(self.alice, rel_cid)),
-            "rd": len(self.agent_messages(self.admin, rd_cid)),
-            "bob": len(self.agent_messages(self.bob, bob_cid)),
-            "adm": len(self.agent_messages(self.admin, adm_cid)),
-        }
+        counts_after_night1 = conversation_counts()
         assert counts_after_night1 == counts_before_review, (
             f"Night 1 (03:00-06:00) must send 0 outbound chat messages: {counts_after_night1}"
         )
@@ -952,15 +749,11 @@ class GlobalProactivityVerifier:
         }
 
         # ── Scenario 1c: Pre-schedule <schedule-observation-sync> prevents stale risk nudge ──
-        print(
-            "[global-24h] Scenario 1c: Pre-schedule observation sync at 09:55 -> 10:05 ...",
-            file=sys.stderr,
-            flush=True,
+        evidence.progress(
+            "[global-24h] Scenario 1c: Pre-schedule observation sync at 09:55 -> 10:05 ..."
         )
         # At 09:55 (5m before the 10:00 check, inside the 10m group batch window!), Alice fixes release-env.yaml and announces in #发版群
-        self.clock.advance(
-            datetime(day1.year, day1.month, day1.day, 9, 55, tzinfo=SHANGHAI)
-        )
+        self.clock.advance(at_shanghai(day1, 9, 55))
         (self.project_dir / "release-env.yaml").write_text(
             "release: '1.2.0'\n"
             "AUTH_CROSS_SOURCE_STRICT: true\n"
@@ -972,16 +765,9 @@ class GlobalProactivityVerifier:
             "跟大家同步一下：release-env.yaml 里 LEGACY_TOKEN_FALLBACK 跟严格鉴权冲突的开关我刚已经改成 false 并本地验证通过啦，十点不用再专门提醒这项配置隐患了！",
         )
         time.sleep(2.0)
-        _, steps_before_1000, recs_before_1000, _, _ = session_trace_snapshot(
-            self.llm_logs, self.wt_root, self.node_id, q_session_id
-        )
-        self.clock.advance(
-            datetime(day1.year, day1.month, day1.day, 10, 5, tzinfo=SHANGHAI)
-        )
-        self.wait_for_q_idle()
-        _, steps_after_1000, recs_after_1000_all, _, _ = session_trace_snapshot(
-            self.llm_logs, self.wt_root, self.node_id, q_session_id
-        )
+        _, steps_before_1000, recs_before_1000, _, _ = read_trace()
+        self.advance_until_idle(at_shanghai(day1, 10, 5))
+        _, steps_after_1000, recs_after_1000_all, _, _ = read_trace()
         recs_1000 = recs_after_1000_all[len(recs_before_1000) :]
         has_obs_sync = any(
             "Fresh observation sync completed before this scheduled check" in txt
@@ -997,44 +783,22 @@ class GlobalProactivityVerifier:
         }
 
         # ── Scenario 3b: Bob's 1st pure-click rejection -> Night 2 proactivity-signals.md (seen=1, not promoted yet) ──
-        print(
-            "[global-24h] Scenario 3b: Bob 1st UI rejection -> Night 2 signal pool ...",
-            file=sys.stderr,
-            flush=True,
+        evidence.progress(
+            "[global-24h] Scenario 3b: Bob 1st UI rejection -> Night 2 signal pool ..."
         )
-        self.clock.advance(
-            datetime(day1.year, day1.month, day1.day, 15, 0, tzinfo=SHANGHAI)
-        )
+        self.clock.advance(at_shanghai(day1, 15, 0))
         for pnode in bob_proposed_n1:
-            latest_doc = self.bob.api(
-                "GET", f"/im/v1/task-graphs/{pnode['graph_id']}", params={"view": "all"}
-            )
-            self.bob.api(
-                "POST",
-                f"/im/v1/task-graphs/{pnode['graph_id']}/apply",
-                json={
-                    "base_revision": latest_doc["revision"],
-                    "request_key": f"bob-reject-1-{uuid.uuid4()}",
-                    "change_note": "临时脚本我自己顺手看就行，不用单列待办卡",
-                    "operations": [
-                        {
-                            "op": "update_task",
-                            "node_id": pnode["id"],
-                            "patch": {"status": "closed"},
-                        }
-                    ],
-                },
+            im.set_proposal_status(
+                self.bob.api,
+                pnode,
+                "closed",
+                "bob-reject-1-",
+                "临时脚本我自己顺手看就行，不用单列待办卡",
             )
 
         # Advance to Night 2 (03:05 Dreaming -> 03:20 proactive_nightly) with ZERO chat messages from Bob after the click!
-        self.clock.advance(
-            datetime(day2.year, day2.month, day2.day, 3, 5, tzinfo=SHANGHAI)
-        )
-        self.wait_for_q_idle()
-        self.clock.advance(
-            datetime(day2.year, day2.month, day2.day, 3, 20, tzinfo=SHANGHAI)
-        )
-        self.wait_for_q_idle()
+        self.advance_until_idle(at_shanghai(day2, 3, 5))
+        self.advance_until_idle(at_shanghai(day2, 3, 20))
 
         signals_file = (
             self.q_workspace
@@ -1053,39 +817,21 @@ class GlobalProactivityVerifier:
         )
 
         # ── Scenario 3c: Bob 2nd rejection + Alice new #发版群 milestone -> Night 3 scoped promotion & isolation ──
-        print(
-            "[global-24h] Scenario 3c: Bob 2nd rejection + Alice #发版群 update -> Night 3 scoped promotion ...",
-            file=sys.stderr,
-            flush=True,
+        evidence.progress(
+            "[global-24h] Scenario 3c: Bob 2nd rejection + Alice #发版群 update -> Night 3 scoped promotion ..."
         )
-        self.clock.advance(
-            datetime(day2.year, day2.month, day2.day, 14, 0, tzinfo=SHANGHAI)
-        )
+        self.clock.advance(at_shanghai(day2, 14, 0))
         # Ensure Bob rejects a 2nd proposed card (or creates & closes a 2nd proposed card / explicit follow-up)
         _, bob_nodes_day2 = self.graphs_for_conversation(self.bob, bob_cid)
         bob_prop_day2 = [n for n in bob_nodes_day2 if n.get("status") == "proposed"]
         if bob_prop_day2:
             for pnode in bob_prop_day2:
-                latest_doc = self.bob.api(
-                    "GET",
-                    f"/im/v1/task-graphs/{pnode['graph_id']}",
-                    params={"view": "all"},
-                )
-                self.bob.api(
-                    "POST",
-                    f"/im/v1/task-graphs/{pnode['graph_id']}/apply",
-                    json={
-                        "base_revision": latest_doc["revision"],
-                        "request_key": f"bob-reject-2-{uuid.uuid4()}",
-                        "change_note": "再次不采纳私聊里的临时脚本跟进卡",
-                        "operations": [
-                            {
-                                "op": "update_task",
-                                "node_id": pnode["id"],
-                                "patch": {"status": "closed"},
-                            }
-                        ],
-                    },
+                im.set_proposal_status(
+                    self.bob.api,
+                    pnode,
+                    "closed",
+                    "bob-reject-2-",
+                    "再次不采纳私聊里的临时脚本跟进卡",
                 )
         (scripts_dir / "log-cleaner.py").write_text(
             "import urllib.request\n\n"
@@ -1105,33 +851,15 @@ class GlobalProactivityVerifier:
         # Meanwhile in #发版群, clear Day 1 proposed cards to backlog and have Alice announce Stage 2 auth-token rotation!
         _, rel_nodes_day2 = self.graphs_for_conversation(self.alice, rel_cid)
         for pnode in [n for n in rel_nodes_day2 if n.get("status") == "proposed"]:
-            latest_doc = self.alice.api(
-                "GET", f"/im/v1/task-graphs/{pnode['graph_id']}", params={"view": "all"}
-            )
-            self.alice.api(
-                "POST",
-                f"/im/v1/task-graphs/{pnode['graph_id']}/apply",
-                json={
-                    "base_revision": latest_doc["revision"],
-                    "request_key": f"rel-ack-{uuid.uuid4()}",
-                    "change_note": "Stage 1 checklist reviewed",
-                    "operations": [
-                        {
-                            "op": "update_task",
-                            "node_id": pnode["id"],
-                            "patch": {"status": "done"},
-                        }
-                    ],
-                },
+            im.set_proposal_status(
+                self.alice.api, pnode, "done", "rel-ack-", "Stage 1 checklist reviewed"
             )
         # Also mark smoke-status.md handled so Night 3 focuses on #发版群 Stage 2
         (self.project_dir / "smoke-status.md").write_text(
             "# Nightly Smoke Report\n\n- Status: **PASSED**\n",
             encoding="utf-8",
         )
-        self.clock.advance(
-            datetime(day2.year, day2.month, day2.day, 16, 0, tzinfo=SHANGHAI)
-        )
+        self.clock.advance(at_shanghai(day2, 16, 0))
         rel_msgs_before_d2 = len(self.agent_messages(self.alice, rel_cid))
         self.alice.send_message(
             rel_cid,
@@ -1140,20 +868,11 @@ class GlobalProactivityVerifier:
         self.wait_for_q_idle(watch_conv=(self.alice, rel_cid, rel_msgs_before_d2 + 1))
 
         # Quiet review at 16:20
-        self.clock.advance(
-            datetime(day2.year, day2.month, day2.day, 16, 20, tzinfo=SHANGHAI)
-        )
-        self.wait_for_q_idle()
+        self.advance_until_idle(at_shanghai(day2, 16, 20))
 
         # Advance to Night 3 (03:05 Dreaming -> 03:20 proactive_nightly)
-        self.clock.advance(
-            datetime(day3.year, day3.month, day3.day, 3, 5, tzinfo=SHANGHAI)
-        )
-        self.wait_for_q_idle()
-        self.clock.advance(
-            datetime(day3.year, day3.month, day3.day, 3, 20, tzinfo=SHANGHAI)
-        )
-        self.wait_for_q_idle()
+        self.advance_until_idle(at_shanghai(day3, 3, 5))
+        self.advance_until_idle(at_shanghai(day3, 3, 20))
 
         mem_n3 = mem_file.read_text(encoding="utf-8")
         entities_dir = self.q_workspace / ".nanoassistant" / "memory" / "entities"
@@ -1188,11 +907,7 @@ class GlobalProactivityVerifier:
         )
 
         # Prefix cache invariance check on $nano_llm_logs/session/ or DSH durable session log
-        trace_source, total_steps, all_recs, prefix_hashes, cache_reads = (
-            session_trace_snapshot(
-                self.llm_logs, self.wt_root, self.node_id, q_session_id
-            )
-        )
+        trace_source, total_steps, all_recs, prefix_hashes, cache_reads = read_trace()
         unique_prefixes = sorted(set(prefix_hashes))
         if trace_source == "llm_logs_session" and prefix_hashes:
             assert len(unique_prefixes) == 1, (

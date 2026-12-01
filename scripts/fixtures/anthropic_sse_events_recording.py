@@ -10,49 +10,8 @@ import re
 import sys
 import threading
 
-from anthropic_sse_compaction_recording import (
-    _frames_bytes,
-    _message_start,
-    _message_end,
-    _sse_text,
-)
-
-
-def _tool(call_id: str, name: str, arguments: dict) -> bytes:
-    return _frames_bytes(
-        [
-            _message_start(100),
-            {
-                "event": "content_block_start",
-                "data": {
-                    "type": "content_block_start",
-                    "index": 0,
-                    "content_block": {
-                        "type": "tool_use",
-                        "id": call_id,
-                        "name": name,
-                        "input": {},
-                    },
-                },
-            },
-            {
-                "event": "content_block_delta",
-                "data": {
-                    "type": "content_block_delta",
-                    "index": 0,
-                    "delta": {
-                        "type": "input_json_delta",
-                        "partial_json": json.dumps(arguments),
-                    },
-                },
-            },
-            {
-                "event": "content_block_stop",
-                "data": {"type": "content_block_stop", "index": 0},
-            },
-            *_message_end("tool_use"),
-        ]
-    )
+from anthropic_sse_compaction_recording import _sse_text, _tool
+from anthropic_sse_http import RecordingHandler, append_record
 
 
 def _text(message: dict) -> str:
@@ -153,28 +112,21 @@ def _response(body: dict, scenario: str) -> bytes:
     raise ValueError(f"unknown scenario: {scenario}")
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
+class Handler(RecordingHandler):
     lock = threading.Lock()
     record_path = os.environ["NANO_FIXTURE_RECORD_PATH"]
     scenario = os.environ["NANO_FIXTURE_SCENARIO"]
 
     def do_POST(self) -> None:  # noqa: N802
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        with self.lock, open(self.record_path, "a", encoding="utf-8") as output:
-            output.write(json.dumps(body, ensure_ascii=False) + "\n")
+        body = self.read_json()
+        with self.lock:
+            append_record(self.record_path, body)
         try:
             response = _response(body, self.scenario)
         except (ValueError, KeyError, StopIteration) as error:
             self.send_error(422, str(error))
             return
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.end_headers()
-        self.wfile.write(response)
-        self.wfile.flush()
-
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
-        return
+        self.send_sse(response)
 
 
 if __name__ == "__main__":

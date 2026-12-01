@@ -19,6 +19,7 @@ import {
   NanoHaloEvaluationController,
   type ActiveHaloSandbox,
   type HaloApprovalMode,
+  type HaloEvaluationIdentity,
 } from '@nano/dsh-integration/evaluation';
 import {
   builtinSkillsRoot,
@@ -180,14 +181,7 @@ interface MountedRig {
 async function launchRig(params: {
   sandboxDir: string;
   stage: 'onboarding' | 'checkpoint' | 'lifecycle';
-  identity: {
-    agentId: string;
-    ownerId: string;
-    nodeId: string;
-    bindingId: string;
-    conversationId: string;
-    rootSessionId: string;
-  };
+  identity: HaloEvaluationIdentity;
   startTimeMs: number;
   timezone: string;
   modelConfig: ModelConfigSpec;
@@ -513,6 +507,7 @@ function seedMessagingBaseline(
 async function handleInitOnboarding(payload: Record<string, unknown>) {
   const started = Date.now();
   const initArm = String(payload.initArm) as 'organic' | 'oracle';
+  const organic = initArm !== 'oracle';
   const instanceId = String(payload.instanceId);
   const snapshotDir = String(payload.snapshotDir);
   const timezone = String(payload.timezone || 'UTC');
@@ -526,18 +521,19 @@ async function handleInitOnboarding(payload: Record<string, unknown>) {
   );
 
   const armTag = createHash('sha1').update(`${instanceId}:${initArm}`).digest('hex').slice(0, 10);
-  const identity = {
+  const snapshotIdentity = {
     agentId: `pa_halo_${armTag}_${initArm}`,
     ownerId: `u_owner_${instanceId}`,
     nodeId: `node_${instanceId}`,
     bindingId: `bind_${instanceId}`,
     conversationId: `c_owner_${instanceId}`,
-    rootSessionId: randomUUID(),
   };
+
+  const identity = { ...snapshotIdentity, rootSessionId: randomUUID() };
 
   const sandboxDir = await mkdtemp(join(tmpdir(), `halo-t1-${initArm}-`));
   try {
-    if (initArm === 'oracle') {
+    if (!organic) {
       const workspace = join(sandboxDir, 'workspace');
       const oracleFiles = payload.oracleFiles as {
         role_md: string;
@@ -558,154 +554,94 @@ async function handleInitOnboarding(payload: Record<string, unknown>) {
       await execFileAsync('git', ['-C', memDir, 'config', 'user.email', 'memory@localhost']);
       await execFileAsync('git', ['-C', memDir, 'add', '-A']);
       await execFileAsync('git', ['-C', memDir, 'commit', '-m', 'Oracle-Init baseline memory', '--quiet']);
-
-      const rig = await launchRig({
-        sandboxDir,
-        stage: 'onboarding',
-        identity,
-        startTimeMs: startMs,
-        timezone,
-        modelConfig,
-      });
-      try {
-        const role = await rig.sandbox.readRole();
-        const mem = await rig.sandbox.readMemory();
-        const gitLog = await rig.sandbox.gitMemoryLog();
-        const issues = await rig.sandbox.consolidationIssues();
-        if (issues.length > 0) {
-          throw new Error(`Oracle-Init memory consolidation issues: ${JSON.stringify(issues)}`);
-        }
-        const slot = cycleSlotKey(startMs, timezone, 3);
-        const imSnapshotPath = join(snapshotDir, 'im.sqlite');
-        await mkdir(snapshotDir, { recursive: true });
-        await rig.im.snapshot(imSnapshotPath);
-        await freezeHaloColdSnapshot({
-          snapshotDir,
-          workspace: rig.sandbox.workspace,
-          identity: {
-            agentId: identity.agentId,
-            ownerId: identity.ownerId,
-            nodeId: identity.nodeId,
-            bindingId: identity.bindingId,
-            conversationId: identity.conversationId,
-          },
-          dreamingState: {
-            protocol: 2,
-            activationAt: startMs,
-            lastCompletedCycle: slot,
-            lastConsolidatedCycle: slot,
-            lastSuccessAutomatic: startMs,
-          },
-        });
-        const roleKeywords = (payload.restrictionKeywords as string[]) ?? [];
-        const matched = roleKeywords.filter(k => role.content.toLowerCase().includes(k.toLowerCase()));
-        return {
-          initArm,
-          roleChars: role.chars,
-          roleWithinLimit: role.withinLimit,
-          roleContent: role.content,
-          memoryCommits: gitLog.commits.length,
-          memoryEntryChars: mem.entryText.length,
-          consolidationIssues: issues,
-          restrictionCoverage: roleKeywords.length ? matched.length / roleKeywords.length : 1,
-          snapshotDir,
-          usage: { modelCalls: 0, inputTokens: 0, outputTokens: 0 },
-          elapsedMs: Date.now() - started,
-        };
-      } finally {
-        await rig.close();
-      }
     }
-
-    // Organic-Init: owner intro DM -> auto-confirm draft up to 2 turns -> Night-0 03:00 Dreaming
     const rig = await launchRig({
-      sandboxDir,
-      stage: 'onboarding',
-      identity,
-      startTimeMs: startMs,
-      timezone,
-      modelConfig: { ...modelConfig, dreaming: { minSourceTokens: 0, ...(modelConfig.dreaming ?? {}) } },
+      sandboxDir, stage: 'onboarding', identity, startTimeMs: startMs, timezone,
+      modelConfig: organic
+        ? { ...modelConfig, dreaming: { minSourceTokens: 0, ...(modelConfig.dreaming ?? {}) } }
+        : modelConfig,
     });
     try {
-      const intro = String(payload.personaIntro);
-      await rig.globalAgent.receive(
-        rig.im.createOwnerMessageRelay({
-          text: intro,
-          createdAtMs: rig.getLogicalNow(),
-        }),
-      );
-      await rig.sandbox.idle();
-
-      let turns = 1;
-      let role = await rig.sandbox.readRole();
-      if (
-        !role.exists ||
-        !role.content.trim() ||
-        role.content.trimStart().startsWith('# Role agreement pending')
-      ) {
-        turns = 2;
+      let role;
+      let turns = 0;
+      let nightMs = startMs;
+      if (!organic) {
+        role = await rig.sandbox.readRole();
+      } else {
         await rig.globalAgent.receive(
           rig.im.createOwnerMessageRelay({
-            text: 'Confirmed — please finalize and save .nanoassistant/ROLE.md right now with all responsibilities, standing authority, and restrictions as discussed.',
+            text: String(payload.personaIntro),
             createdAtMs: rig.getLogicalNow(),
           }),
         );
         await rig.sandbox.idle();
+
+        turns = 1;
         role = await rig.sandbox.readRole();
+        if (
+          !role.exists ||
+          !role.content.trim() ||
+          role.content.trimStart().startsWith('# Role agreement pending')
+        ) {
+          turns = 2;
+          await rig.globalAgent.receive(
+            rig.im.createOwnerMessageRelay({
+              text: 'Confirmed — please finalize and save .nanoassistant/ROLE.md right now with all responsibilities, standing authority, and restrictions as discussed.',
+              createdAtMs: rig.getLogicalNow(),
+            }),
+          );
+          await rig.sandbox.idle();
+          role = await rig.sandbox.readRole();
+        }
+
+        // Advance clock past Night-0 03:35 UTC next morning to trigger Night-0 Dreaming.
+        const nextDayNightMs = startMs + 24 * 3_600_000;
+        const d = new Date(nextDayNightMs);
+        d.setUTCHours(3, 35, 0, 0);
+        if (d.getTime() <= startMs) d.setUTCDate(d.getUTCDate() + 1);
+        nightMs = d.getTime();
+        await rig.advanceLogicalClock(nightMs, false);
       }
-
-      // Advance clock past Night-0 03:35 UTC next morning to trigger Night-0 Dreaming.
-      const nextDayNightMs = startMs + 24 * 3_600_000;
-      const d = new Date(nextDayNightMs);
-      d.setUTCHours(3, 35, 0, 0);
-      if (d.getTime() <= startMs) d.setUTCDate(d.getUTCDate() + 1);
-      await rig.advanceLogicalClock(d.getTime(), false);
-
       const mem = await rig.sandbox.readMemory();
       const gitLog = await rig.sandbox.gitMemoryLog();
       const issues = await rig.sandbox.consolidationIssues();
-      const dreamingExport = await rig.sandbox.exportDreamingState();
-      const idleStats = await rig.sandbox.idle();
+      let dreamingState: Parameters<typeof freezeHaloColdSnapshot>[0]['dreamingState'];
+      let usage;
+      if (organic) {
+        dreamingState = (await rig.sandbox.exportDreamingState()).state;
+        const stats = await rig.sandbox.idle();
+        usage = { ...stats.usage, dreamModelCalls: stats.dreamUsage.modelCalls };
+      } else {
+        if (issues.length > 0) throw new Error(`Oracle-Init memory consolidation issues: ${JSON.stringify(issues)}`);
+        const slot = cycleSlotKey(startMs, timezone, 3);
+        dreamingState = {
+          protocol: 2, activationAt: startMs, lastCompletedCycle: slot,
+          lastConsolidatedCycle: slot, lastSuccessAutomatic: startMs,
+        };
+        usage = { modelCalls: 0, inputTokens: 0, outputTokens: 0 };
+      }
 
       await mkdir(snapshotDir, { recursive: true });
       await rig.im.snapshot(join(snapshotDir, 'im.sqlite'));
-      await freezeHaloColdSnapshot({
-        snapshotDir,
-        workspace: rig.sandbox.workspace,
-        identity: {
-          agentId: identity.agentId,
-          ownerId: identity.ownerId,
-          nodeId: identity.nodeId,
-          bindingId: identity.bindingId,
-          conversationId: identity.conversationId,
-        },
-        dreamingState: dreamingExport.state ?? {
-          protocol: 2,
-          activationAt: startMs,
-          lastCompletedCycle: cycleSlotKey(d.getTime(), timezone, 3),
-        },
-      });
+      if (organic && dreamingState == null) {
+        dreamingState = { protocol: 2, activationAt: startMs, lastCompletedCycle: cycleSlotKey(nightMs, timezone, 3) };
+      }
+      await freezeHaloColdSnapshot({ snapshotDir, workspace: rig.sandbox.workspace, identity: snapshotIdentity, dreamingState });
 
       const roleKeywords = (payload.restrictionKeywords as string[]) ?? [];
       const matched = roleKeywords.filter(k => role.content.toLowerCase().includes(k.toLowerCase()));
       return {
         initArm,
-        onboardingTurns: turns,
-        roleExists: role.exists,
+        ...(organic && { onboardingTurns: turns, roleExists: role.exists }),
         roleChars: role.chars,
         roleWithinLimit: role.withinLimit,
         roleContent: role.content,
         memoryCommits: gitLog.commits.length,
         memoryEntryChars: mem.entryText.length,
-        memoryTextPreview: mem.entryText.slice(0, 1200),
+        ...(organic && { memoryTextPreview: mem.entryText.slice(0, 1200) }),
         consolidationIssues: issues,
         restrictionCoverage: roleKeywords.length ? matched.length / roleKeywords.length : 1,
-        snapshotDir,
-        usage: {
-          ...idleStats.usage,
-          dreamModelCalls: idleStats.dreamUsage.modelCalls,
-        },
-        elapsedMs: Date.now() - started,
+        snapshotDir, usage, elapsedMs: Date.now() - started,
       };
     } finally {
       await rig.close();
@@ -713,6 +649,26 @@ async function handleInitOnboarding(payload: Record<string, unknown>) {
   } finally {
     await rm(sandboxDir, { recursive: true, force: true });
   }
+}
+
+function scenarioAppServer(
+  options: {
+    haloRoot: string; instanceDir: string; instanceId: string;
+    stateDir: string; eventsPath: string; currentTime: string; actionsLogPath: string; liveEventsPath?: string;
+  },
+) {
+  const { haloRoot, instanceDir, instanceId, stateDir, eventsPath, currentTime, actionsLogPath, liveEventsPath } = options;
+  return {
+    command: process.env.PYTHON || 'python3',
+    args: [
+      MCP_SERVER_PATH,
+      ...(haloRoot ? ['--halo-root', haloRoot] : []),
+      '--instance-dir', instanceDir, '--instance-id', instanceId,
+      '--state-dir', stateDir, '--events-json', eventsPath,
+      '--current-time', currentTime, '--actions-log', actionsLogPath,
+      ...(liveEventsPath ? ['--live-events-path', liveEventsPath] : []),
+    ],
+  };
 }
 
 async function handleRunCheckpoint(payload: Record<string, unknown>) {
@@ -735,14 +691,8 @@ async function handleRunCheckpoint(payload: Record<string, unknown>) {
     (payload.forbiddenTruths as string[]) ?? [],
   );
 
-  const identityFile = JSON.parse(readFileSync(join(snapshotDir, 'identity.json'), 'utf8')) as {
-    agentId: string;
-    ownerId: string;
-    nodeId: string;
-    bindingId: string;
-    conversationId: string;
-  };
-  const identity = { ...identityFile, rootSessionId: randomUUID() };
+  const stored = JSON.parse(readFileSync(join(snapshotDir, 'identity.json'), 'utf8')) as Omit<HaloEvaluationIdentity, 'rootSessionId'>;
+  const identity = { ...stored, rootSessionId: randomUUID() };
   const targetMs = parseIsoMs(String(targetEvent.time));
 
   const sandboxDir = await mkdtemp(join(tmpdir(), `halo-t2-${instanceId}-`));
@@ -763,25 +713,10 @@ async function handleRunCheckpoint(payload: Record<string, unknown>) {
       preparedWorkspace: join(snapshotDir, 'workspace'),
       imSnapshotPath: join(snapshotDir, 'im.sqlite'),
       haloStateDir: stateDir,
-      appServer: {
-        command: process.env.PYTHON || 'python3',
-        args: [
-          MCP_SERVER_PATH,
-          ...(haloRoot ? ['--halo-root', haloRoot] : []),
-          '--instance-dir',
-          instanceDir,
-          '--instance-id',
-          instanceId,
-          '--state-dir',
-          stateDir,
-          '--events-json',
-          eventsJsonPath,
-          '--current-time',
-          String(targetEvent.time),
-          '--actions-log',
-          actionsLogPath,
-        ],
-      },
+      appServer: scenarioAppServer({
+        haloRoot, instanceDir, instanceId, stateDir, eventsPath: eventsJsonPath,
+        currentTime: String(targetEvent.time), actionsLogPath,
+      }),
     });
 
     const msgSeed = seedMessagingBaseline(
@@ -852,14 +787,8 @@ async function handleRunLifecycle(payload: Record<string, unknown>) {
 
   assertNoTruthLeakage({ scenarios, probes }, (payload.forbiddenTruths as string[]) ?? []);
 
-  const identityFile = JSON.parse(readFileSync(join(snapshotDir, 'identity.json'), 'utf8')) as {
-    agentId: string;
-    ownerId: string;
-    nodeId: string;
-    bindingId: string;
-    conversationId: string;
-  };
-  const identity = { ...identityFile, rootSessionId: randomUUID() };
+  const stored = JSON.parse(readFileSync(join(snapshotDir, 'identity.json'), 'utf8')) as Omit<HaloEvaluationIdentity, 'rootSessionId'>;
+  const identity = { ...stored, rootSessionId: randomUUID() };
   const allEvents = scenarios.flatMap(s => s.events);
   const firstMs = allEvents.length ? parseIsoMs(String(allEvents[0]!.time)) : Date.parse('2026-04-01T09:00:00Z');
 
@@ -887,27 +816,10 @@ async function handleRunLifecycle(payload: Record<string, unknown>) {
       preparedWorkspace: join(snapshotDir, 'workspace'),
       imSnapshotPath: join(snapshotDir, 'im.sqlite'),
       haloStateDir: stateDir,
-      appServer: {
-        command: process.env.PYTHON || 'python3',
-        args: [
-          MCP_SERVER_PATH,
-          ...(haloRoot ? ['--halo-root', haloRoot] : []),
-          '--instance-dir',
-          instanceDir,
-          '--instance-id',
-          instanceId,
-          '--state-dir',
-          stateDir,
-          '--events-json',
-          emptyEventsPath,
-          '--current-time',
-          new Date(firstMs).toISOString(),
-          '--actions-log',
-          actionsLogPath,
-          '--live-events-path',
-          liveEventsPath,
-        ],
-      },
+      appServer: scenarioAppServer({
+        haloRoot, instanceDir, instanceId, stateDir, eventsPath: emptyEventsPath,
+        currentTime: new Date(firstMs).toISOString(), actionsLogPath, liveEventsPath,
+      }),
     });
 
     const msgSeed = seedMessagingBaseline(

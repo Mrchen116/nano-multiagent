@@ -1,12 +1,13 @@
-import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { fixtureCompletionModels } from "./helpers/fixture-completion-models.js";
+import { nativeRuntimeHome } from "./helpers/native-runtime-home.js";
 import { prepareProfile, RuntimeClient } from "../lib/client.js";
 import { registerNoopTaskHosts } from "./helpers/noop-task-hosts.js";
 
 it("forks a native message with its configuration and compacted prefix, independently and across restart", async () => {
-  const home = await mkdtemp(join(tmpdir(), "nano-history-"));
+  const { home, startClient, removeHome } = await nativeRuntimeHome("nano-history-");
   let client: RuntimeClient | undefined;
   let logs = "";
   await writeFile(
@@ -35,22 +36,10 @@ it("forks a native message with its configuration and compacted prefix, independ
   const bindings = [binding];
   try {
     await prepareProfile(home, [
-      {
-        id: "llm-pi-ai",
-        config: {
-          providers: {
-            fixture: {
-              api: "openai-completions",
-              baseURL: "http://127.0.0.1:9",
-              apiKeyEnv: "NANO_TEST_KEY",
-              models: [
-                { id: "test", contextWindow: 100000 },
-                { id: "next", contextWindow: 100000 },
-              ],
-            },
-          },
-        },
-      },
+      fixtureCompletionModels([
+        { id: "test", contextWindow: 100000 },
+        { id: "next", contextWindow: 100000 },
+      ]),
       {
         id: "nano-compaction",
         config: { retainTokens: 0, headroomTokens: 100, maxTokens: 256 },
@@ -58,9 +47,7 @@ it("forks a native message with its configuration and compacted prefix, independ
       { insert: [{ id: "history-fixture", name: join(home, "fixture.mjs") }] },
     ]);
     const start = async () => {
-      client = new RuntimeClient({
-        home,
-        cwd: home,
+      client = startClient({
         env: { NANO_TEST_KEY: "fixture" },
         onLog: (text) => {
           logs += text;
@@ -234,10 +221,6 @@ it("forks a native message with its configuration and compacted prefix, independ
   } catch (error) {
     throw new Error(`${String(error)}\n${logs}`, { cause: error });
   } finally {
-    if (client) {
-      client.process.kill("SIGKILL");
-      await client.exited;
-    }
-    await rm(home, { recursive: true, force: true });
+    await removeHome(client, 'SIGKILL');
   }
 }, 25000);

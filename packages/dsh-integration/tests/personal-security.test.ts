@@ -1,4 +1,6 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { mkdtemp, mkdir, readFile, writeFile, rm, cp } from 'node:fs/promises';
+import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -253,12 +255,10 @@ it('loads creation guidance on demand while preserving the actual serialized too
    {name:'agent_creation',input:{action:'create',request_key:'owner-create',source_message_id:'owner-create',configuration:{agent_id:'coach'}}},
    undefined,{name:'agent_creation',input:{action:'options'}},undefined,{name:'agent_creation',input:{action:'options'}}];
   const tool=steps[attempt];
-  res.writeHead(200,{'content-type':'text/event-stream'});
-  const emit=(type:string,data:object)=>res.write(`event: ${type}\ndata: ${JSON.stringify({type,...data})}\n\n`);
-  emit('message_start',{message:{id:`step-${attempt}`,type:'message',role:'assistant',model:'fixture',content:[],stop_reason:null,usage:{input_tokens:20,output_tokens:0}}});
-  emit('content_block_start',{index:0,content_block:tool?{type:'tool_use',id:`call-${attempt}`,name:tool.name,input:{}}:{type:'text',text:'Created coach'}});
-  if(tool)emit('content_block_delta',{index:0,delta:{type:'input_json_delta',partial_json:JSON.stringify(tool.input)}});
-  emit('content_block_stop',{index:0});emit('message_delta',{delta:{stop_reason:tool?'tool_use':'end_turn'},usage:{output_tokens:5}});emit('message_stop',{});res.end();
+  const reply = beginAnthropicReply(res, `step-${attempt}`);
+  if (tool) reply.blocks([{type:'tool_use',id:`call-${attempt}`,...tool}]);
+  else reply.text('Created coach');
+  reply.finish(tool?'tool_use':'end_turn',5,{});
  });
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
  let client:RuntimeClient|undefined;let logs='';
@@ -274,7 +274,7 @@ it('loads creation guidance on demand while preserving the actual serialized too
    features:{intelligent_ui:false,task_graph:false,dreaming:false,cron_scheduling:false,heartbeat:false},approval:{dangerouslySkipPermissions:true}};
   await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[]});
   await client.rpc.request('session.ensure',{sessionId:'root',agentId:'pa',ownerId:'owner',revision:'1',cwd:home});
-  await client.rpc.request('session.submit',{sessionId:'root',inputId:'owner-create',mode:'followup',content:[{type:'text',text:'Create the agreed coach.'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'owner-create'}});
+  await submitOwnerText(client, 'root', 'owner-create', 'Create the agreed coach.');
   await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'root',inputId:'owner-create'}) as any).terminal,{timeout:10000}).toBeTruthy();
   expect(requests).toHaveLength(4);
   expect(requests.every(request=>JSON.stringify(request.tools)===JSON.stringify(requests[0].tools))).toBe(true);
@@ -286,7 +286,7 @@ it('loads creation guidance on demand while preserving the actual serialized too
   expect(JSON.stringify(requests[3].messages)).toContain('created');
   expect(calls.map(call=>call.method)).toEqual(['agent_creation','agent_creation']);
   const submit=async(id:string)=>{
-   await client!.rpc.request('session.submit',{sessionId:'root',inputId:id,mode:'followup',content:[{type:'text',text:'Query creation options.'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:id}});
+   await submitOwnerText(client!, 'root', id, 'Query creation options.');
    await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'root',inputId:id}) as any).terminal,{timeout:10000}).toBeTruthy();
   };
   await client.rpc.request('configuration.apply',{...config,revision:'2',toolAllowlist:['skill']});
