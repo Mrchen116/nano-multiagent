@@ -124,6 +124,33 @@ pub(crate) const CANCEL_NODE_UPDATE: Endpoint<true> = Endpoint { method: Method:
 pub(crate) const WINDOWS_MANIFEST: Endpoint<false> = Endpoint { method: Method::GET, path: "/install/manifest.desktop-win32-x64.json" };
 pub(crate) const MAC_MANIFEST: Endpoint<false> = Endpoint { method: Method::GET, path: "/install/manifest.desktop-darwin-arm64.json" };
 
+pub(crate) const SHELL_READY: &str = "__CREWDEN_SHELL_READY__";
+pub(crate) const WINDOW_NAVIGATE: &str = "crewden:navigate";
+pub(crate) const WINDOW_UPDATER: &str = "crewden:updater-changed";
+pub(crate) const WINDOW_AUTOSTART: &str = "crewden:login-autostart-changed";
+pub(crate) const WINDOW_CONTEXT: &str = "crewden:host-context-updated";
+pub(crate) const WINDOW_RELOAD: &str = "crewden:before-hot-reload";
+
+pub(super) fn valid_trajectory_authorize(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("authorized").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("node_id").is_some_and(|v| v.is_string())
+        && obj.get("owner_id").is_some_and(|v| v.is_string())
+        && obj.get("node_epoch").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("auth_session_id").is_some_and(|v| v.is_string()))
+}
+
+pub(super) fn valid_trajectory_workspace(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("authorized").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("owner_id").is_some_and(|v| v.is_string()))
+}
+
+pub(super) fn valid_trajectory_attachment(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("allowed").is_some_and(|v| v.is_boolean()))
+}
+
 fn required_nullable<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
     Option::deserialize(d)
 }

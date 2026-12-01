@@ -10,7 +10,7 @@ const pascal = (name: string) => name[0].toUpperCase() + name.slice(1).replace(/
 const snake = (name: string) => name.replaceAll('-', '_').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
 
 /** Emit checks over a borrowed serde_json::Value, including large frames, without cloning their JSON trees. */
-function validator(name: string, wire: z.ZodType) {
+export function validator(name: string, wire: z.ZodType) {
   const root = z.toJSONSchema(wire, {io:'input'});
   function test(s: Schema): string {
     const supported = new Set(['$schema','$defs','$ref','type','properties','required','additionalProperties','items','anyOf','oneOf','const','enum','minLength','minimum','maximum']);

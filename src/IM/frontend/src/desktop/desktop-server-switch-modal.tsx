@@ -1,3 +1,4 @@
+import {desktopWindowEvents} from '@nano/product-contracts/window-bridge';
 import { useCallback, useEffect, useState } from "react";
 import { useAuthStore } from "../features/auth/auth-store";
 import { useTranslation } from "../i18n";
@@ -50,10 +51,10 @@ export function DesktopServerSwitchModal() {
     const onUpdate = () => {
       void refreshContext();
     };
-    window.addEventListener("crewden:host-context-updated", onUpdate);
+    window.addEventListener(desktopWindowEvents.context, onUpdate);
     window.addEventListener("focus", onUpdate);
     return () => {
-      window.removeEventListener("crewden:host-context-updated", onUpdate);
+      window.removeEventListener(desktopWindowEvents.context, onUpdate);
       window.removeEventListener("focus", onUpdate);
     };
   }, [refreshContext]);

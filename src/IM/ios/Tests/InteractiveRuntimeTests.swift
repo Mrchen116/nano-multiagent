@@ -152,6 +152,24 @@ final class InteractiveRuntimeTests: XCTestCase {
         }
     }
 
+    func testWebKitRejectsUnknownOperationAndMalformedHeight() async throws {
+        let (runtime, _) = try await makeRuntime(source: #"root = Col([Title("Bridge")])"#, catalog: "nano-iui-1")
+        await runtime.load()
+        let (view, coordinator, window) = mount(runtime)
+        defer { window.isHidden = true; InteractiveWebContent.stop(view); runtime.leave(); _ = coordinator }
+        try await waitFor(view, "document.body.innerText.includes('Bridge')")
+        let outcome = try await view.callAsyncJavaScript("""
+            const bridge = window.webkit.messageHandlers.intelligentUI;
+            const ready = await bridge.postMessage({type:'ready'});
+            let rejected = 0;
+            for (const packet of [{type:'nonexistent-operation'}, {type:'height', height:'100'}]) {
+                try { await bridge.postMessage(packet); } catch { rejected++; }
+            }
+            return ready.source.includes('Bridge') && rejected === 2;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(outcome as? Bool, true)
+    }
+
     func testIntelligentUIWebKitMeetingEditsRestoreAndExplicitlyContinue() async throws {
         let source = """
         $slot = "周二 10:00"

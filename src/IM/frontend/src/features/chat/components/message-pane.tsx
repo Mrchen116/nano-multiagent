@@ -1,3 +1,4 @@
+import {desktopWindowEvents} from '@nano/product-contracts/window-bridge';
 import { randomUuid } from "../../../random-uuid";
 import { ComposerAttachmentButton, useComposerHeight } from "./composer-controls";
 import { timelineDividerMessageIds } from "@nano/product-contracts/client-parity";
@@ -558,7 +559,7 @@ export function MessagePane({
       );
     };
     if (isDesktopClient()) {
-      window.addEventListener("crewden:before-hot-reload", flushLiveComposer);
+      window.addEventListener(desktopWindowEvents.reload, flushLiveComposer);
       window.addEventListener("pagehide", flushLiveComposer);
       window.addEventListener("beforeunload", flushLiveComposer);
     }
@@ -566,7 +567,7 @@ export function MessagePane({
       mountedRef.current = false;
       unsubscribe();
       if (isDesktopClient()) {
-        window.removeEventListener("crewden:before-hot-reload", flushLiveComposer);
+        window.removeEventListener(desktopWindowEvents.reload, flushLiveComposer);
         window.removeEventListener("pagehide", flushLiveComposer);
         window.removeEventListener("beforeunload", flushLiveComposer);
       }

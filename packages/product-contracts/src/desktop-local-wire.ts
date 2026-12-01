@@ -1,3 +1,4 @@
+import {viewerRequest, viewerFragment} from './window-bridge.js';
 import { z } from 'zod';
 import { workerRuntimes } from './worker-runtimes.js';
 
@@ -90,19 +91,13 @@ export const desktopBootPayload = z.object({
 });
 export type DesktopBootPayload = z.output<typeof desktopBootPayload>;
 
-export const trajectoryClientRequest = z.discriminatedUnion('type', [
-  z.object({type:z.literal('call'), requestId:str, method:str, params:z.json().optional()}),
-  z.object({type:z.literal('open'), requestId:str, method:str, params:z.json().optional(), initialBatch:bool.optional()}),
-  z.object({type:z.literal('next'), requestId:str, streamId:str}),
-  z.object({type:z.literal('abort'), requestId:str, streamId:str}),
-]);
 const id = str.optional(), observerId = str.min(1);
 const localRequest = <const M extends string, S extends z.ZodRawShape>(method:M, fields:S) => z.object({method:z.literal(method), id, ...fields});
 export const localBridgeRequests = {
   ping:localRequest('local.ping', {}),
   prepare:localRequest('local.trajectory.prepare', {observerId, agentId:str.min(1), sessionId:str.min(1), ownerId:str.min(1), nodeEpoch:int.optional()}),
   attachmentSources:localRequest('local.trajectory.attachment_sources', {observerId, params:z.json()}),
-  request:localRequest('local.trajectory.request', {observerId, hostAttachmentAuthorized:bool.optional(), request:trajectoryClientRequest}),
+  request:localRequest('local.trajectory.request', {observerId, hostAttachmentAuthorized:bool.optional(), request:viewerRequest}),
   close:localRequest('local.trajectory.close', {observerId}),
 };
 const {ping, ...trajectoryRequests} = localBridgeRequests;
@@ -120,7 +115,7 @@ export const localBridgeReplies = {
   result:z.object({type:z.literal('result'),observerId,requestId:str,value:z.json()}),
   error:z.object({type:z.literal('error'),observerId,requestId:str,code:str,message:str}),
   transportError:z.object({type:z.literal('bridge_error'),message:str}),
-  fragment:z.object({type:z.literal('trajectory-fragment'),transferId:str,index:int.nonnegative(),final:bool,data:str,observerId:str.optional(),requestId:str.optional()}),
+  fragment:viewerFragment,
 };
 
 /** Validate the envelope before handing an opaque SDK JSON result to the trajectory fragment encoder. */

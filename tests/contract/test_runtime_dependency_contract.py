@@ -37,12 +37,15 @@ ALLOWED = {
         "@nano/product-contracts/capabilities",
     },
     "packages/dsh-trajectory-viewer": {
+        "@nano/product-contracts/window-bridge",
         "@nano/product-contracts",
         "@nano/product-contracts/trajectory-wire",
         "@nano/trajectory-ui/client",
     },
     "packages/trajectory-ui": {"@nano/product-contracts"},
     "src/IM/frontend": {
+        "@nano/product-contracts/window-bridge",
+        "@nano/product-contracts/im-trajectory-http",
         "@nano/product-contracts/im-bootstrap",
         "@nano/product-contracts/im-chat-http",
         "@nano/product-contracts/im-control-http",
@@ -74,6 +77,8 @@ ALLOWED = {
         "@nano/product-contracts/worker-runtimes",
     },
     "apps/im-server": {
+        "@nano/product-contracts/window-bridge",
+        "@nano/product-contracts/im-trajectory-http",
         "@nano/product-contracts/im-bootstrap",
         "@nano/product-contracts/im-chat-http",
         "@nano/product-contracts/im-control-http",
@@ -96,6 +101,8 @@ ALLOWED = {
         "@nano/product-contracts/capabilities",
     },
     "apps/node": {
+        "@nano/product-contracts/window-bridge",
+        "@nano/product-contracts/im-trajectory-http",
         "@nano/product-contracts/im-device-http",
         "@nano/product-contracts/im-http-wire",
         "@nano/product-contracts/im-media-http",

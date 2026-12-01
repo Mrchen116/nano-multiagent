@@ -1,3 +1,4 @@
+import {desktopWindowEvents} from '@nano/product-contracts/window-bridge';
 import type { DesktopUpdaterSnapshot } from "@nano/product-contracts/desktop-local";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -140,8 +141,8 @@ export function useDesktopUpdater(): MergedDesktopUpdaterView {
     const onChanged = () => {
       void client.invalidateQueries({ queryKey: ["desktop", "updater"] });
     };
-    window.addEventListener("crewden:updater-changed", onChanged);
-    return () => window.removeEventListener("crewden:updater-changed", onChanged);
+    window.addEventListener(desktopWindowEvents.updater, onChanged);
+    return () => window.removeEventListener(desktopWindowEvents.updater, onChanged);
   }, [client, desktop]);
 
   useEffect(
@@ -163,7 +164,7 @@ export function useDesktopUpdater(): MergedDesktopUpdaterView {
     }
     if (snap.reload_generation > baselineGenRef.current && !reloadingRef.current) {
       reloadingRef.current = true;
-      window.dispatchEvent(new Event("crewden:before-hot-reload"));
+      window.dispatchEvent(new Event(desktopWindowEvents.reload));
       const targetUrl = buildReloadTargetUrl(window.location.pathname, window.location.search);
       window.location.replace(targetUrl);
     }
@@ -228,7 +229,7 @@ export function useDesktopUpdater(): MergedDesktopUpdaterView {
 
   const applyMutation = useMutation({
     mutationFn: () => {
-      window.dispatchEvent(new Event("crewden:before-hot-reload"));
+      window.dispatchEvent(new Event(desktopWindowEvents.reload));
       return applyDesktopUpdate();
     },
     onSuccess: syncSnapshot,

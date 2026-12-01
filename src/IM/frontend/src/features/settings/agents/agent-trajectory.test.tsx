@@ -32,7 +32,7 @@ afterEach(() => vi.useRealTimers());
 
 beforeEach(() => {
   reads.cached.mockReset();
-  reads.prepare.mockReset().mockImplementation(async () => new Response(JSON.stringify({ ticket: 'readonly-ticket', expires_at: Date.now() + 15000 })));
+  reads.prepare.mockReset().mockImplementation(async () => new Response(JSON.stringify({ ticket: 'readonly-ticket', expires_in: 15, expires_at: Date.now() + 15000 })));
   Socket.instances = [];
   channels.length = 0;
   vi.stubGlobal('WebSocket', Socket);
@@ -103,12 +103,12 @@ it.each([false, true])('keeps fragmented reads pending until the final fragment 
 
 
 it.each([false, true])('uses a current prepared capability once, expired=%s', async expired => {
-  reads.cached.mockReturnValueOnce(new Response(JSON.stringify({ ticket: 'prepared-ticket', expires_at: Date.now() + (expired ? -1 : 15000) })));
+  reads.cached.mockReturnValueOnce(new Response(JSON.stringify({ ticket: 'prepared-ticket', expires_in: 15, expires_at: Date.now() + (expired ? -1 : 15000) })));
   const { container } = render(<AgentTrajectory agentId="agent" sessionId="main" positions={{}} onBack={() => {}} />);
   const frame = container.querySelector('iframe')!;
   await connect(frame, 0);
   expect(reads.cached).toHaveBeenCalledWith('/im/v1/agents/agent/trajectory/prepare?session_id=main', 'viewer-token');
-  if (expired) expect(reads.prepare).toHaveBeenCalledWith('/im/v1/agents/agent/trajectory/prepare', { method: 'POST', body: JSON.stringify({session_id:'main'}) });
+  if (expired) expect(reads.prepare).toHaveBeenCalledWith('/im/v1/agents/agent/trajectory/prepare', { method: 'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({session_id:'main'}) });
   else expect(reads.prepare).not.toHaveBeenCalled();
   expect(new URL(Socket.instances[0].url).searchParams.get('ticket')).toBe(expired ? 'readonly-ticket' : 'prepared-ticket');
   const init = vi.mocked(frame.contentWindow!.postMessage).mock.calls[0][0];

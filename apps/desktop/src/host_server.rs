@@ -1466,6 +1466,10 @@ async fn handle_workspace_open(
         {
             return json_error(StatusCode::FORBIDDEN, "Not authorized to access this Agent workspace");
         }
+        if auth_res.status().is_success() {
+            let allowed = auth_res.json::<Value>().await.ok().is_some_and(|v| desktop_http::valid_trajectory_workspace(&v));
+            if !allowed { return json_error(StatusCode::BAD_GATEWAY, "Invalid workspace authorization"); }
+        }
     }
 
     let mode = if body.action == "open" { "open" } else { "reveal" };
@@ -1571,8 +1575,8 @@ async fn handle_local_trajectory_prepare(
         return Json(json!({ "mode": "remote" })).into_response();
     }
     let auth_body: Value = match upstream.json().await {
-        Ok(v) => v,
-        Err(_) => return Json(json!({ "mode": "remote" })).into_response(),
+        Ok(v) if desktop_http::valid_trajectory_authorize(&v) => v,
+        _ => return Json(json!({ "mode": "remote" })).into_response(),
     };
     let target_node_id = auth_body["node_id"].as_str().unwrap_or("").to_string();
     let target_owner_id = auth_body["owner_id"].as_str().unwrap_or("").to_string();
@@ -1875,6 +1879,7 @@ async fn authorize_chat_attachment(
     res.json::<Value>()
         .await
         .ok()
+        .filter(desktop_http::valid_trajectory_attachment)
         .and_then(|v| v["allowed"].as_bool())
         .unwrap_or(false)
 }

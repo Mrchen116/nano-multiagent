@@ -1,7 +1,9 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { z } from 'zod';
-import { renderDesktopLocal } from './render-desktop-local.js';
+import {desktopEventConstants, renderWKOperations} from './render-window-bridge.js';
+import { renderDesktopLocal, validator } from './render-desktop-local.js';
 import { desktopHttp, desktopUpstreamHttp, type DesktopHttpOperation } from '../packages/product-contracts/src/desktop-http.js';
+import { trajectoryHttp } from '../packages/product-contracts/src/im-trajectory-http.js';
 import { identityHttp } from '../packages/product-contracts/src/im-identity-http.js';
 
 const handlers = {
@@ -113,6 +115,10 @@ impl Endpoint<true> {
 }
 ${clients.join('\n')}
 
+${desktopEventConstants()}
+
+${['authorize','workspace','attachment'].map(k=>'pub(super) '+validator('valid_trajectory_'+k,trajectoryHttp[k as 'authorize'|'workspace'|'attachment'].response)).join('\n\n')}
+
 fn required_nullable<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
     Option::deserialize(d)
 }
@@ -127,8 +133,9 @@ fn nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
 
 ${authTypes()}
 `;
-for (const [filename, generated] of [['generated_desktop_http.rs',output],['generated_desktop_local.rs',renderDesktopLocal()]]) {
-  const file = new URL('../apps/desktop/src/' + filename, import.meta.url);
+for (const [filename, generated] of [['apps/desktop/src/generated_desktop_http.rs',output],['apps/desktop/src/generated_desktop_local.rs',renderDesktopLocal()],
+  ['src/IM/ios/NanoIM/Features/Chat/GeneratedWKBridge.swift', renderWKOperations()]]) {
+  const file = new URL('../' + filename, import.meta.url);
   if (process.argv.includes('--check')) {
     if (readFileSync(file, 'utf8') !== generated) throw new Error(`Stale ${filename}: pnpm exec tsx scripts/generate-desktop-http.ts`);
   } else writeFileSync(file, generated);

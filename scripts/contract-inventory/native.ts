@@ -1,3 +1,5 @@
+import {nativeWindowRows} from './window-bridge.js';
+import {wkHandler} from '../../packages/product-contracts/src/window-bridge.js';
 import {desktopBootGlobal, rustAdminCommands, rustBridgeMethods} from './desktop-local.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -82,6 +84,7 @@ function swiftPaths(arg: string, before: string): string[] {
 
 function discoverSwift(doc: Document, add: RecordSite) {
   const { syntax, source } = doc;
+  for (const r of nativeWindowRows(syntax,true)) add(r.index,'window-protocol',r.role,r.operation,r.symbol);
   const clientScope = /\b(?:extension|actor)\s+(?:IMClient|Session)\b/.test(syntax);
   for (const call of syntax.matchAll(/\b(get|send|delete|request|makeRequest)\s*\(/g)) {
     const before = source.slice(0, call.index);
@@ -102,7 +105,7 @@ function discoverSwift(doc: Document, add: RecordSite) {
     const args = argumentsAt(doc, call.index + call[0].length - 1);
     if (name === 'addScriptMessageHandler') {
       const target = args.find(arg => arg.startsWith('name:'))?.slice(5).trim() ?? '';
-      add(call.index, 'host-bridge', 'provider', literal(target) ?? dynamic(target), name);
+      add(call.index, 'host-bridge', 'provider', target === 'WKBridgeOperation.handler' ? wkHandler : literal(target) ?? dynamic(target), name);
     } else if (name === 'evaluateJavaScript') {
       const entry = /^"window\.(\w+)/.exec(args[0])?.[1];
       add(call.index, 'host-bridge', 'consumer', entry ?? dynamic(args[0]), name);
@@ -132,6 +135,7 @@ function rustPath(arg: string, before: string): string {
 
 function discoverRust(doc: Document, add: RecordSite) {
   const { source, syntax } = doc;
+  for (const r of nativeWindowRows(syntax,false)) add(r.index,'window-protocol',r.role,r.operation,r.symbol);
   for (const row of desktopRustCalls(syntax)) add(row.index, row.boundary, 'consumer', row.operation, row.symbol);
   for (const call of syntax.matchAll(/\.(route|fallback)\s*\(/g)) {
     const args = argumentsAt(doc, call.index + call[0].length - 1);

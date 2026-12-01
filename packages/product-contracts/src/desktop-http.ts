@@ -1,3 +1,4 @@
+import {trajectoryHttp} from './im-trajectory-http.js';
 import type { DesktopBrowserActionInput, DesktopLocalConfigInput, DesktopUpdaterDismissInput, DesktopUpdaterPreferencesInput } from './desktop-local.js';
 import { imHttpRequestBody, imHttpRoutes, type ImHttpRouteTemplate } from './im-http-routes.js';
 import { identityHttp, type LoginInput, type RegisterInput } from './im-identity-http.js';
@@ -55,9 +56,9 @@ function upstream<P extends ImHttpRouteTemplate, M extends (typeof imHttpRoutes)
 /** Fixed upstream operations issued by the Desktop host independently of WebView forwarding. */
 export const desktopUpstreamHttp = {
   imMe: upstream(identityHttp.me.route.url, identityHttp.me.route.method),
-  workspaceAuthorize: upstream('/im/v1/agents/:agent_id/workspace/authorize', 'POST'),
-  trajectoryAuthorize: upstream('/im/v1/agents/:agent_id/trajectory/authorize', 'POST'),
-  attachmentAuthorize: upstream('/im/v1/agents/:agent_id/trajectory/authorize-attachment', 'POST'),
+  workspaceAuthorize: upstream(trajectoryHttp.workspace.route.url, trajectoryHttp.workspace.route.method),
+  trajectoryAuthorize: upstream(trajectoryHttp.authorize.route.url, trajectoryHttp.authorize.route.method),
+  attachmentAuthorize: upstream(trajectoryHttp.attachment.route.url, trajectoryHttp.attachment.route.method),
   sync: upstream('/im/v1/sync', 'GET'),
   conversations: upstream('/im/v1/conversations', 'GET'),
   wsTicket: upstream('/im/v1/auth/ws-ticket', 'POST'),
