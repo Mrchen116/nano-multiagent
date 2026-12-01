@@ -52,8 +52,17 @@
 
 ## 修复
 
-<!-- 待实施完成后回填 -->
+- `934b24deb`：建立 `bugfix-847-builtin-skill-sync` 首文档并在 `docs/development/change-workflow.md` 补充 `### 随包内置 Skill 同步` 与收尾核对要求（覆盖触发条件、专项 Skill、`nanoassistant-docs`、前端 `check:interactive-assets` 自动生成的 `nano-interactive-ui` 及 `agent-context-review` 归属）。
+- `d2ae1035d`：对齐 3 组漂移的随包内置 Skills 至当前 `origin/develop` 契约与实现：
+  - `nano-plugin-development/SKILL.md`、`references/services-events.md`：补充只读宿主检查工具 `cordis_inspect_list` / `cordis_inspect_query`（随 `plugin_management` 联动或单独启用，受根会话/显式 `subagent_fork` 范围约束）并更新客户端列表。
+  - `nano-ongoing-work/SKILL.md`：补充 `delegate_worker(action="stop", worker_id)`、启用 `computer_use` 时的 `computer_request_ref` 参数，以及本地图片投递参数 `send_message(local_images=[...])`。
+  - `nanoassistant-docs/SKILL.md` 及 `references/{overview,getting-started,web-im-and-agents,skills-tools-memory,gateway-and-channels,automation,troubleshooting}.md`：移除已下线的旧 `memory` 工具与 `custom_prompt`，补齐文档记忆 + Dreaming + `memory_maintenance`、`.nanoassistant/ROLE.md`、Desktop/iOS 客户端、个人/公司空间与 `team`/`project`/`owner_only` 三档协作范围、PA 与 `global`/`single_thread` 模式、Feature 依赖矩阵、Web 搜索 provider 优先级、个人微信外部渠道、Proactive Planning / Task Graph 主动机制以及对应排障条目。
+- `02159124e`：修复 G1 独立审查发现的 `F1`–`F4`（明确 `work_mode` 创建后不可修改；修正权限卡仅保留允许本次/拒绝及 `single_thread` / `global` / 外部 CLI Worker 审批边界；明确 `project` 与 `owner_only` 在外部渠道均仅限绑定主人 1:1 私聊；同步 `getting-started.md` 的 Node.js 24.22.1 LTS 要求）。
 
 ## 验证
 
-<!-- 待验证完成后回填 -->
+- 文档完整性与路由校验：`./scripts/docs-check` 通过（`246 maintained Markdown sources, 74 required routes`，覆盖归档后最终态再次复跑）。
+- 内置 Skill 自举/刷新单测：`pnpm exec vitest run packages/personal-assistant/tests/builtin-skills.test.ts` 通过（2/2）。
+- 平台对齐检查：`python3 scripts/check_platform_parity.py --base-ref origin/develop --head-ref unit/bugfix-847-builtin-skill-sync --head-sha HEAD` 通过。
+- 归档检查：`python3 scripts/check_change_unit_archived.py --head-ref unit/bugfix-847-builtin-skill-sync` 通过。
+- 独立代码 + Context 审查（G1）：独立审查者通读全部修改后的 `SKILL.md` 与 `references/*.md` 并逐项核对代码与 `docs/specs/`，首轮发现 `F1`–`F4`；于 `02159124e` 全部修复并经独立复验关闭，`pass`（详见 `review.md`）。
