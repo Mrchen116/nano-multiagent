@@ -1,3 +1,4 @@
+import { agentSessionStores, agentStores, createGlobalAgent, testAgent } from './global-agent-fixture.js';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -7,19 +8,17 @@ import { expect, it } from 'vitest';
 import type { RelayInput } from '@nano/product-contracts';
 import { NodeStore } from '../src/store.js';
 import { InboxStore } from '../src/inbox.js';
-import { GlobalAgent } from '../src/global-agent.js';
 import { logicalEvents } from '../src/presentation.js';
 import { projectWorkEvent } from '../src/work-projection.js';
 
 it('reconciles only the changed Global execution after initial recovery', async () => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
-  store.bind({agentId:'a',sessionId:'main',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
+  const { store, inbox } = agentSessionStores();
   let notify!: (method: string, value: unknown) => void;
   const calls: string[] = [];
   const errors: unknown[] = [];
   let failNext=false;
   const changed = {kind:'child',id:'child',parentId:'main',throughSeq:4,modelVersion:'done'};
-  const product = new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[{agentId:'a',workspace:'/tmp',revision:'1',provider:'p',model:'m',mode:'global'}],store,inbox,
+  const product = createGlobalAgent({agents:[testAgent('global')],store,inbox,
     runtime:{onNotification:listener=>{notify=listener;return ()=>{};},request:async(method)=>{
       calls.push(method);
       if(method==='session.work.children')return {children:[]};
@@ -28,7 +27,7 @@ it('reconciles only the changed Global execution after initial recovery', async 
         return {children:[changed]};
       }
       return {durable:true,events:[],throughSeq:4,modelVersion:'done',modelRuns:[]};
-    }},relay:{ready:false,request:async()=>({type:'ack',payload:{}})},image:async()=>'',onError:error=>errors.push(error)});
+    }},relay:{ready:false,request:async()=>({type:'ack',payload:{}})},onError:error=>errors.push(error)});
   try {
     await product.recover();
     await expect.poll(()=>inbox.workProcessingPending).toBe(false);
@@ -52,19 +51,18 @@ it('reconciles only the changed Global execution after initial recovery', async 
 });
 
 it('retains child processing positions when the GlobalAgent is recreated, without treating Work ACK as processing', async () => {
-  const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
-  store.bind({agentId:'a',sessionId:'main',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
+  const { store, inbox } = agentSessionStores();
   const calls:any[]=[];
   const events=[{seq:1,time:1,type:'turn/start',data:{turn:1}},
     {seq:2,time:2,type:'user/message',data:{source:{kind:'subagent'}}},
     {seq:3,time:3,type:'assistant/message',data:{turn:1,message:{id:'reply',content:[{type:'text',text:'done'}]},usage:{inputTokens:10,outputTokens:3,cacheReadTokens:2}}},
     {seq:4,time:4,type:'turn/end',data:{turn:1,reason:{kind:'completed'}}}];
-  const create=()=>new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[{agentId:'a',workspace:'/tmp',revision:'1',provider:'p',model:'m',mode:'global'}],store,inbox,
-    runtime:{onNotification:()=>()=>{},request:async(method,args:any)=>{
+  const create=()=>createGlobalAgent({agents:[testAgent('global')],store,inbox,
+    runtime:{request:async(method,args:any)=>{
       if(method==='session.work.children')return {children:[{kind:'child',id:'child',parentId:'main',throughSeq:4,modelVersion:'done'}]};
       if(method==='session.work.child'){calls.push(structuredClone(args));return {durable:true,events,throughSeq:4,modelVersion:'done',modelRuns:[]};}
       return {events:[],durable:true,status:'idle'};
-    }},relay:{ready:false,request:async()=>({type:'ack',payload:{}})},image:async()=>'',onError:error=>{throw error;}});
+    }},relay:{ready:false,request:async()=>({type:'ack',payload:{}})}});
   let product=create();
   try {
     await product.recover();
@@ -81,13 +79,12 @@ it('retains child processing positions when the GlobalAgent is recreated, withou
 });
 
 it.each(['settled','changed-child','active-child','historical-launch'])('uses metadata recovery for %s without hydrating completed root history', async state=>{
-  const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
-  store.bind({agentId:'a',sessionId:'main',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
+  const { store, inbox } = agentSessionStores();
   inbox.commitWork('main',{rootSessionId:'main',throughSeq:5,replayFrom:6,modelVersion:'m'},[]);
   inbox.commitWork('child',{rootSessionId:'main',throughSeq:3,replayFrom:4,modelVersion:'m'},[]);
   const calls:string[]=[];
-  const product=new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[{agentId:'a',workspace:'/tmp',revision:'1',provider:'p',model:'m',mode:'global'}],store,inbox,
-    runtime:{onNotification:()=>()=>{},request:async(method,args:any)=>{
+  const product=createGlobalAgent({agents:[testAgent('global')],store,inbox,
+    runtime:{request:async(method,args:any)=>{
       calls.push(method);
       if(method==='session.work.check')return {rootSettled:state!=='active-child'};
       if(method==='session.work.children')return {children:[{kind:'child',id:'child',parentId:'main',throughSeq:['settled','historical-launch'].includes(state)?3:5,modelVersion:'m',hasRecordedLaunches:state==='historical-launch'}]};
@@ -95,7 +92,7 @@ it.each(['settled','changed-child','active-child','historical-launch'])('uses me
         events:[],modelRuns:[],toolLaunches:[{runId:'saved-start',callId:'launch',turn:2}]};
       if(method==='session.work.child')return {durable:true,throughSeq:5,modelVersion:'m',events:[],modelRuns:[]};
       return {events:[],durable:true,status:'idle',throughSeq:5,modelVersion:'m'};
-    }},relay:{request:async()=>({type:'ack',payload:{}})},image:async()=>'',onError:error=>{throw error;}});
+    }},relay:{request:async()=>({type:'ack',payload:{}})}});
   try {
     expect(inbox.workProcessingPending).toBe(true);
     await product.recover();
@@ -115,8 +112,7 @@ it.each(['settled','changed-child','active-child','historical-launch'])('uses me
 });
 
 it('repairs a root projection crash after native receipt and preserves open-turn pairing across restart',async()=>{
-  const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
-  store.bind({agentId:'a',sessionId:'main',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
+  const { store, inbox } = agentSessionStores();
   const source:any[]=[
     {seq:0,time:0,type:'request/header',data:{header:{config:{model:'retained-model'}}}},
     {seq:1,time:1,type:'request/context',data:{contextWindow:8192}},
@@ -126,9 +122,9 @@ it('repairs a root projection crash after native receipt and preserves open-turn
     {seq:5,time:5,type:'assistant/message',data:{turn:1,message:{id:'reply',content:[]},usage:{inputTokens:10,outputTokens:3,cacheReadTokens:2}}},
   ];
   const errors:unknown[]=[];
-  const create=()=>new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[{agentId:'a',workspace:'/tmp',revision:'1',provider:'p',model:'m',mode:'global'}],store,inbox,
-    runtime:{onNotification:()=>()=>{},request:async(method,args:any)=>method==='session.work.children'?{children:[]}:{events:source.filter(event=>event.seq>(args.afterSeq??-1)),durable:true,status:'idle',throughSeq:source.at(-1).seq}},
-    relay:{request:async()=>({type:'ack',payload:{}})},image:async()=>'',onError:error=>{errors.push(error);}});
+  const create=()=>createGlobalAgent({agents:[testAgent('global')],store,inbox,
+    runtime:{request:async(method,args:any)=>method==='session.work.children'?{children:[]}:{events:source.filter(event=>event.seq>(args.afterSeq??-1)),durable:true,status:'idle',throughSeq:source.at(-1).seq}},
+    relay:{request:async()=>({type:'ack',payload:{}})},onError:error=>{errors.push(error);}});
   const commit=inbox.commitWork.bind(inbox);let fail=true;
   inbox.commitWork=(...args)=>{if(fail){fail=false;throw new Error('simulated local projection crash');}commit(...args);};
   let product=create();
@@ -161,12 +157,11 @@ it('projects an observed cold interruption even when its native fallback run nev
 });
 
 it('does not mark the root current when only a child hint succeeds after a root read failure', async()=>{
-  const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
-  store.bind({agentId:'a',sessionId:'main',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
+  const { store, inbox } = agentSessionStores();
   let notify!:(method:string,value:unknown)=>void;
   const errors:unknown[]=[];
-  const product=new GlobalAgent({nodeId:'node',ownerId:'owner',store,inbox,image:async()=>'',onError:error=>errors.push(error),
-    agents:[{agentId:'a',workspace:'/tmp',revision:'1',provider:'p',model:'m',mode:'global'}],
+  const product=createGlobalAgent({store,inbox,onError:error=>errors.push(error),
+    agents:[testAgent('global')],
     relay:{request:async()=>({type:'ack',payload:{}})},
     runtime:{onNotification:listener=>{notify=listener;return ()=>{};},request:async method=>{
       if(method==='session.work.root')throw new Error('no root barrier');
@@ -186,8 +181,7 @@ it('does not mark the root current when only a child hint succeeds after a root 
 
 
 it('reconciles a durable Inbox read before concurrent Relay can wake the same root, without waiting for child Work', async () => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
-  store.bind({agentId:'a',sessionId:'main',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
+  const { store, inbox } = agentSessionStores();
   const input: RelayInput = {agent_id:'a',conversation_id:'c',relay_task_id:'relay',idempotency_key:'key',
     metadata:{conversation_type:'direct'},message:{id:'message',content:'original',sender_type:'user',sender_user_id:'owner',attachments:[]}};
   inbox.acceptRelay(input,true);
@@ -201,13 +195,13 @@ it('reconciles a durable Inbox read before concurrent Relay can wake the same ro
   const root = Promise.withResolvers<void>(), rootStarted = Promise.withResolvers<void>();
   const child = Promise.withResolvers<void>(), childStarted = Promise.withResolvers<void>();
   const submitted: string[] = [], receipts: string[] = [];
-  const product = new GlobalAgent({nodeId:'node',ownerId:'owner',store,inbox,image:async()=>'',onError:error=>{throw error;},
-    agents:[{agentId:'a',workspace:'/tmp',revision:'1',provider:'p',model:'m',mode:'global'}],
+  const product = createGlobalAgent({store,inbox,
+    agents:[testAgent('global')],
     relay:{request:async(type,payload)=>{
       if(type==='node.delivery_receipt')receipts.push(String(payload.delivery_status));
       return {type:'ack',payload:{}};
     }},
-    runtime:{onNotification:()=>()=>{},request:async(method,args:any)=>{
+    runtime:{request:async(method,args:any)=>{
       if(method==='session.work.root'){
         rootStarted.resolve();
         await root.promise;
@@ -248,13 +242,12 @@ it('reconciles a durable Inbox read before concurrent Relay can wake the same ro
 });
 
 it('projects model delivery sidecars before acknowledging them and replays a lost acknowledgement', async () => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
-  store.bind({agentId:'a',sessionId:'main',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
+  const { store, inbox } = agentSessionStores();
   let notify!: (method:string,value:unknown) => void;
   const submitted: string[] = [], receipts: {id:string;status:string}[] = [], errors:unknown[] = [];
   let delivered:string[] = [], failAck = true, acknowledgements = 0;
-  const product = new GlobalAgent({nodeId:'node',ownerId:'owner',store,inbox,image:async()=>'',onError:error=>errors.push(error),
-    agents:[{agentId:'a',workspace:'/tmp',revision:'1',provider:'p',model:'m',mode:'global'}],
+  const product = createGlobalAgent({store,inbox,onError:error=>errors.push(error),
+    agents:[testAgent('global')],
     runtime:{onNotification:listener=>{notify=listener;return ()=>{};},request:async(method,args:any)=>{
       if(method==='session.submit'){submitted.push(args.inputId);return {accepted:true,durable:true};}
       if(method==='session.lookup')return {accepted:false};
@@ -300,7 +293,7 @@ it.each(['interrupted','error','aborted'])('retains a migrated non-attention wak
   execFileSync('python3',['scripts/migrate_model_delivery_receipts.py','apply','--kind','inbox','--database',path,'--writers-stopped']);
   inbox=new InboxStore(path);store.bind({agentId:'a',sessionId:'main',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
   const admitted=new Map<string,any>(),submitted:string[]=[];let delivered:string[]=[];let notify!:(method:string,args:any)=>void;
-  const product=new GlobalAgent({nodeId:'node',ownerId:'owner',store,inbox,agents:[{agentId:'a',workspace:'/tmp',revision:'1',provider:'p',model:'m',mode:'global'}],image:async()=>'',onError:error=>{throw error;},
+  const product=createGlobalAgent({store,inbox,agents:[testAgent('global')],
     runtime:{onNotification:listener=>{notify=listener;return()=>{};},request:async(method,args:any)=>{
       if(method==='session.lookup')return admitted.get(args.inputId)??{accepted:false};
       if(method==='session.submit'){submitted.push(args.inputId);admitted.set(args.inputId,{accepted:true,acceptedSeq:10});return{accepted:true,durable:true};}
@@ -322,14 +315,14 @@ it.each(['interrupted','error','aborted'])('retains a migrated non-attention wak
 });
 
 it('settles another cold Agent while a peer is waiting for its historical child page', async () => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
+  const { store, inbox } = agentStores();
   const agents = ['slow','peer'].map(agentId => ({agentId, workspace:'/tmp',revision:'1',provider:'p',model:'m',mode:'global' as const}));
   for (const {agentId} of agents) store.bind({agentId,sessionId:agentId,conversationId:'global:'+agentId,ownerId:'owner',revision:'1'});
   let release!: () => void;
   const hold = new Promise<void>(resolve => {release = resolve;});
   const errors: unknown[] = [];
-  const product = new GlobalAgent({nodeId:'node',ownerId:'owner',agents,store,inbox,image:async()=>'',onError:e=>errors.push(e),
-    runtime:{onNotification:()=>()=>{},request:async(method,args:any)=>{
+  const product = createGlobalAgent({agents,store,inbox,onError:e=>errors.push(e),
+    runtime:{request:async(method,args:any)=>{
       if(method==='session.work.children') {
         if(args.sessionId==='slow') await hold;
         return {children:[]};

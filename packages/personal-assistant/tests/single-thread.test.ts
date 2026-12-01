@@ -1,3 +1,5 @@
+import { createSingleThread } from './agent-test-ports.js';
+import { agentStores } from './global-agent-fixture.js';
 import { expect, it } from 'vitest';
 import type { RelayInput, RuntimeEvent } from '@nano/product-contracts';
 import { NodeStore } from '../src/store.js';
@@ -6,14 +8,13 @@ import { SingleThread } from '../src/single-thread.js';
 it('supplies local message time to the model without rewriting the human body', async () => {
   const store = new NodeStore(':memory:', 'owner');
   const submitted: any[] = [];
-  const product = new SingleThread({ nodeId: 'node', ownerId: 'owner', store,
+  const product = createSingleThread({ store,
     agents: [{ agentId: 'a', revision: '1', mode: 'single_thread', provider: 'test', model: 'test', workspace: '/tmp' }],
-    runtime: { onNotification: () => () => {}, async request(method, value) {
+    runtime: { async request(method, value) {
       if (method === 'session.submit') submitted.push(value);
       if (method === 'session.lookup') return { accepted: submitted.some(input => input.inputId === (value as any).inputId) };
       return { events: [], durable: true };
     } },
-    relay: { async request() { return { type: 'ack', payload: {} }; } }, image: async () => '', onError: error => { throw error; },
   });
   const input: RelayInput = { agent_id: 'a', conversation_id: 'c', relay_task_id: 'morning', idempotency_key: 'morning',
     metadata: { conversation_type: 'direct', channel: 'web_relay' }, message: { id: 'morning', content: '早，今天有什么安排？',
@@ -34,7 +35,7 @@ it.each(['user', 'system'])('parks %s group background, admits it on mention onc
   const receipts: [string, boolean][] = [];
   let ensured = 0; let events: RuntimeEvent[] = [];
   let notify: (method: string, value: unknown) => void = () => {};
-  const product = new SingleThread({ nodeId: 'node', ownerId: 'owner', store,
+  const product = createSingleThread({ store,
     agents: [{ agentId: 'a', revision: '1', mode: 'single_thread', provider: 'test', model: 'test', workspace: '/tmp' }],
     runtime: { onNotification(listener) { notify = listener; return () => {}; }, async request(method, value) {
       const args = value as Record<string, unknown>;
@@ -44,7 +45,6 @@ it.each(['user', 'system'])('parks %s group background, admits it on mention onc
       return { durable: true, events };
     } }, relay: { async request(_type, payload) { frames.push(payload); return { type: 'ack', payload: { message_id: 'bubble' } }; } },
     queueMessageReceipt: (input, read) => receipts.push([input.message.id, read]),
-    image: async () => '', onError: error => { throw error; },
   });
   const input = (id: string, mentioned = false): RelayInput => ({ agent_id: 'a', conversation_id: 'group', relay_task_id: id, idempotency_key: id,
     metadata: { conversation_type: 'group', mentioned_agent_ids: mentioned ? ['a'] : [], agent_receipt: senderType==='user' },
@@ -82,14 +82,14 @@ it.each(['user', 'system'])('parks %s group background, admits it on mention onc
 it.each(['user', 'system'])('withholds a group draft when an accepted %s correction is waiting and publishes the revised turn', async senderType => {
   const store = new NodeStore(':memory:', 'owner'); const frames: Record<string, unknown>[] = []; const submitted: Record<string, unknown>[] = [];
   let events: RuntimeEvent[] = []; let correctionConsumed = false;
-  const product = new SingleThread({ nodeId: 'node', ownerId: 'owner', store,
+  const product = createSingleThread({ store,
     agents: [{ agentId: 'a', revision: '1', mode: 'single_thread', provider: 'test', model: 'test', workspace: '/tmp' }],
-    runtime: { onNotification() { return () => {}; }, async request(method, value) {
+    runtime: { async request(method, value) {
       const args = value as Record<string, unknown>;
       if (method === 'session.submit') submitted.push(args);
       if (method === 'session.lookup') return { accepted: submitted.some(input => input.inputId === args.inputId), ...(args.inputId === 'a:first' ? { turn: 1 } : correctionConsumed ? { turn: 2 } : {}) };
       return { durable: true, events };
-    } }, relay: { async request(_type, payload) { frames.push(payload); return { type: 'ack', payload: { message_id: String(payload.idempotency_key) } }; } }, image: async () => '', onError: () => {},
+    } }, relay: { async request(_type, payload) { frames.push(payload); return { type: 'ack', payload: { message_id: String(payload.idempotency_key) } }; } }, onError: () => {},
   });
   const input = (id: string): RelayInput => ({ agent_id: 'a', conversation_id: 'group', relay_task_id: id, idempotency_key: id, metadata: { conversation_type: 'group', reply_to_agent_id: 'a' }, message: { id, content: id, sender_type: senderType, sender_user_id: 'human', attachments: [] } });
   try {
@@ -107,13 +107,13 @@ it.each(['user', 'system'])('withholds a group draft when an accepted %s correct
 
 it('starts a fresh context for /new without submitting the command as a model prompt or resetting twice', async () => {
   const store = new NodeStore(':memory:', 'owner'); const submitted: string[] = []; const frames: Record<string, unknown>[] = [];
-  const product = new SingleThread({ nodeId: 'node', ownerId: 'owner', store,
+  const product = createSingleThread({ store,
     agents: [{ agentId: 'a', revision: '2', mode: 'single_thread', provider: 'p', model: 'm', workspace: '/tmp' }],
-    runtime: { onNotification: () => () => {}, async request(method, value) {
+    runtime: { async request(method, value) {
       if (method === 'session.submit') submitted.push((value as { inputId: string }).inputId);
       if (method === 'session.lookup') return { accepted: false };
       return { durable: true, events: [], wasRunning: false };
-    } }, relay: { async request(_type, payload) { frames.push(payload); return { type: 'ack', payload: payload.kind === 'turn_start' ? { message_id: 'reply' } : {} }; } }, image: async () => '', onError: () => {},
+    } }, relay: { async request(_type, payload) { frames.push(payload); return { type: 'ack', payload: payload.kind === 'turn_start' ? { message_id: 'reply' } : {} }; } }, onError: () => {},
   });
   const input = (id: string, content: string): RelayInput => ({ agent_id: 'a', conversation_id: 'c', relay_task_id: id, idempotency_key: id, metadata: { conversation_type: 'direct' }, message: { id, content, sender_type: 'user', sender_user_id: 'owner', attachments: [] } });
   try {
@@ -132,9 +132,9 @@ it('starts a fresh context for /new without submitting the command as a model pr
 it('holds later input behind a compact command and never treats the focus as model input', async () => {
   const store = new NodeStore(':memory:', 'owner'); const calls: { method: string; args: Record<string, unknown> }[] = [];
   let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
-  const product = new SingleThread({ nodeId:'node',ownerId:'owner',store,agents:[{agentId:'a',revision:'1',mode:'single_thread',provider:'p',model:'m',workspace:'/tmp'}],
-    runtime:{onNotification:()=>()=>{},request:async(method,value)=>{const args=value as Record<string,unknown>;calls.push({method,args});if(method==='session.command'){await gate;return{text:'已压缩原会话。'};}if(method==='session.lookup')return{accepted:false};return{durable:true,events:[]};}},
-    relay:{request:async()=>({type:'ack',payload:{message_id:'control'}})},image:async()=>'',onError:()=>{},
+  const product = createSingleThread({ store,agents:[{agentId:'a',revision:'1',mode:'single_thread',provider:'p',model:'m',workspace:'/tmp'}],
+    runtime:{request:async(method,value)=>{const args=value as Record<string,unknown>;calls.push({method,args});if(method==='session.command'){await gate;return{text:'已压缩原会话。'};}if(method==='session.lookup')return{accepted:false};return{durable:true,events:[]};}},
+    relay:{request:async()=>({type:'ack',payload:{message_id:'control'}})},onError:()=>{},
   });
   const input=(id:string,content:string):RelayInput=>({agent_id:'a',conversation_id:'chat',relay_task_id:id,idempotency_key:id,metadata:{conversation_type:'direct'},message:{id,content,sender_type:'user',sender_user_id:'owner',attachments:[]}});
   try{
@@ -154,9 +154,9 @@ it('keeps the approval identity inside a resolution independently of transport r
  const store=new NodeStore(':memory:','owner'),frames:Record<string,unknown>[]=[];let notify:(method:string,payload:unknown)=>void=()=>{};
  const binding=store.bind({agentId:'a',sessionId:'approval-main',conversationId:'chat',ownerId:'owner',revision:'1',cwd:'/tmp'});
  store.receive(binding.sessionId,{agent_id:'a',conversation_id:'chat',relay_task_id:'input',idempotency_key:'input',metadata:{conversation_type:'direct'},message:{id:'m',content:'run',sender_type:'user',sender_user_id:'owner',attachments:[]}});
- const product=new SingleThread({nodeId:'n',ownerId:'owner',agents:[{agentId:'a',revision:'1',workspace:'/tmp',mode:'single_thread',provider:'test',model:'test'}],store,
+ const product=createSingleThread({nodeId:'n',agents:[{agentId:'a',revision:'1',workspace:'/tmp',mode:'single_thread',provider:'test',model:'test'}],store,
  runtime:{onNotification(listener){notify=listener;return()=>{};},async request(method){return method==='session.lookup'?{accepted:true,turn:1}:{durable:true,events:[]};}},
- relay:{async request(_type,payload){frames.push(payload);return {type:'ack',payload:{message_id:'bubble'}};}},image:async()=>'',onError:()=>{}});
+ relay:{async request(_type,payload){frames.push(payload);return {type:'ack',payload:{message_id:'bubble'}};}},onError:()=>{}});
  try{
   notify('approval.request',{sessionId:binding.sessionId,requestId:'original-permission',toolName:'bash',callId:'tool'});
   await expect.poll(()=>frames.some(p=>p.kind==='permission_request')).toBe(true);
@@ -167,7 +167,7 @@ it('keeps the approval identity inside a resolution independently of transport r
 
 it.each([{interactive:true,found:true,same:true},{interactive:false,found:true,same:true},{interactive:false,found:true,same:false},{interactive:false,found:false,same:true}])('suppresses closing sentinel only for a confirmed bound-chat send: %j',async({interactive,found,same})=>{
  const {GlobalAgent}=await import('../src/global-agent.js'),{InboxStore}=await import('../src/inbox.js'),{RelayDeliveryError}=await import('@nano/channels');
- const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:'),frames:Record<string,unknown>[]=[];
+ const { store, inbox } = agentStores(),frames:Record<string,unknown>[]=[];
  store.bind({agentId:'a',sessionId:'main',conversationId:'chat',ownerId:'owner',revision:'1',cwd:'/tmp'});
  store.receive('main',{agent_id:'a',conversation_id:'chat',relay_task_id:'input',idempotency_key:'input',metadata:{conversation_type:'direct'},message:{id:'m',content:'show a card',sender_type:'user',sender_user_id:'owner',attachments:[]}});
  const events:RuntimeEvent[]=[{seq:1,type:'turn/start',time:1,data:{turn:1}},{seq:2,type:'tool/call',time:2,data:{turn:1,callId:'send',name:'send_message'}},{seq:3,type:'assistant/message',time:3,data:{turn:1,message:{content:[{type:'text',text:'NO_REPLY'}]}}},{seq:4,type:'turn/end',time:4,data:{turn:1,reason:{kind:'completed'}}}];
@@ -189,9 +189,9 @@ it.each(['native','notice'])('keeps %s Task progress quiet while preserving a re
  let events:RuntimeEvent[]=[{seq:1,type:'turn/start',time:1,data:{turn:1}},{seq:2,type:'user/message',time:2,data:{turn:1,id:'task-auto',source:{kind:'nano-system',channel:origin==='native'?'task-execution':'web_relay'},content:[{type:'text',text:'Continue task'}]}}];
  if(origin==='notice')store.receive(binding.sessionId,{agent_id:'a',conversation_id:'chat',relay_task_id:'task-notice',idempotency_key:'task-notice',metadata:{conversation_type:'direct'},message:{id:'task-notice',content:'Task assignment',sender_type:'system',sender_user_id:'owner',system_notice:{kind:'task_graph'},attachments:[]}});
  const errors:unknown[]=[];
- const product=new SingleThread({nodeId:'n',ownerId:'owner',agents:[{agentId:'a',revision:'1',workspace:'/tmp',mode:'single_thread',provider:'test',model:'test'}],store,
+ const product=createSingleThread({nodeId:'n',agents:[{agentId:'a',revision:'1',workspace:'/tmp',mode:'single_thread',provider:'test',model:'test'}],store,
  runtime:{onNotification(listener){notify=listener;return()=>{};},async request(method){return method==='session.lookup'?{accepted:true,turn:1}:{durable:true,events};}},
- relay:{async request(type,payload){frames.push({...payload,transport:type});return {type:'ack',payload:{message_id:'task-bubble'}};}},image:async()=>'',onError:error=>{errors.push(error);}});
+ relay:{async request(type,payload){frames.push({...payload,transport:type});return {type:'ack',payload:{message_id:'task-bubble'}};}},onError:error=>{errors.push(error);}});
  try{
   await product.recover();expect(frames.filter(p=>p.transport!=='node.delivery_receipt')).toEqual([]);
   notify('session.stream',{sessionId:binding.sessionId,frame:{type:'start',attemptId:'auto',turn:1}});
@@ -224,9 +224,9 @@ it.each([
  store.receive('notice-main',{agent_id:'a',conversation_id:'chat',relay_task_id:'notice',idempotency_key:'notice',metadata:{conversation_type:'direct'},message:{id:'notice',content:'Task assignment',sender_user_id:'owner',sender_type:String(sender),system_notice:{kind:String(kind)},attachments:[]}});
  if(mixed==='human')store.receive('notice-main',{agent_id:'a',conversation_id:'chat',relay_task_id:'human',idempotency_key:'human',metadata:{conversation_type:'direct'},message:{id:'human',content:'A real human question',sender_user_id:'owner',sender_type:'user',attachments:[]}});
  let events:RuntimeEvent[]=mixed==='native'?[{seq:1,type:'user/message',time:1,data:{turn:1,id:'native-task-change',source:{kind:'nano-system',channel:'task-execution'},content:[{type:'text',text:'Recheck current Task responsibility before the next action.'}]}}]:[];
- const product=new SingleThread({nodeId:'n',ownerId:'owner',agents:[{agentId:'a',revision:'1',workspace:'/tmp',mode:'single_thread',provider:'test',model:'test'}],store,
-  runtime:{onNotification:()=>()=>{},async request(method){return method==='session.lookup'?{accepted:true,turn:1}:{durable:true,events};}},
-  relay:{async request(_type,payload){frames.push(payload);return {type:'ack',payload:{message_id:'notice-bubble'}};}},image:async()=>'',onError:error=>{throw error;}});
+ const product=createSingleThread({nodeId:'n',agents:[{agentId:'a',revision:'1',workspace:'/tmp',mode:'single_thread',provider:'test',model:'test'}],store,
+  runtime:{async request(method){return method==='session.lookup'?{accepted:true,turn:1}:{durable:true,events};}},
+  relay:{async request(_type,payload){frames.push(payload);return {type:'ack',payload:{message_id:'notice-bubble'}};}}});
  try{
   await product.recover();
   if(sender==='system'&&kind==='task_graph'&&mixed!=='human')expect(frames.some(p=>p.kind==='turn_start')).toBe(false);
@@ -240,20 +240,17 @@ it('renders non-raster attachments as text with short attachment_id and tags ras
   const store = new NodeStore(':memory:', 'owner');
   const submitted: any[] = [];
   const fetchedImages: string[] = [];
-  const product = new SingleThread({
-    nodeId: 'node', ownerId: 'owner', store,
+  const product = createSingleThread({
+    store,
     agents: [{ agentId: 'a', revision: '1', mode: 'single_thread', provider: 'test', model: 'test', workspace: '/tmp' }],
     runtime: {
-      onNotification: () => () => {},
       async request(method, value) {
         if (method === 'session.submit') submitted.push(value);
         if (method === 'session.lookup') return { accepted: submitted.some(input => input.inputId === (value as any).inputId) };
         return { events: [], durable: true };
       },
     },
-    relay: { async request() { return { type: 'ack', payload: {} }; } },
     image: async url => { fetchedImages.push(url); return 'iVBORw0KGgo='; },
-    onError: error => { throw error; },
   });
   const csvUrl = '/im/v1/conversations/c/attachments/csv-1';
   const svgUrl = '/im/v1/conversations/c/attachments/svg-1';

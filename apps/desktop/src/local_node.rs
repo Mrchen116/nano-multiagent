@@ -676,6 +676,74 @@ fn mark_seed_ready(root: &Path, contents: &[u8]) -> Result<(), String> {
     fs::write(&path, contents).map_err(|e| format!("Write seed marker {}: {e}", path.display()))
 }
 
+pub(crate) fn run_bundle_layout(
+    node: &Path, layout: &Path, phase: &str, paths: &[&Path],
+) -> io::Result<std::process::Output> {
+    let mut cmd = Command::new(node);
+    configure_hidden_command(&mut cmd);
+    cmd.arg(layout).arg(phase).args(paths).output()
+}
+
+pub(crate) enum RuntimeArchive {
+    InstallerSeed,
+    HotUpdate,
+}
+
+impl RuntimeArchive {
+    pub(crate) fn install(self, archive: &Path, runtimes_dir: &Path, target: &Path) -> Result<(), String> {
+        if target.join(".ready").is_file() {
+            return Ok(());
+        }
+        // A published Windows junction owns this backing directory for the lifetime of the runtime.
+        let prefix = match self {
+            Self::InstallerSeed => "seed-content-",
+            Self::HotUpdate => "ota-rt-",
+        };
+        let backing = tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir_in(runtimes_dir)
+            .map_err(|e| match self {
+                Self::InstallerSeed => format!("Create runtime directory in {}: {e}", runtimes_dir.display()),
+                Self::HotUpdate => e.to_string(),
+            })?;
+        let stage = backing.path();
+        extract_tar_gz(archive, stage)?;
+        let node = stage.join(standalone_node_rel_path());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if node.is_file() {
+                let _ = fs::set_permissions(&node, fs::Permissions::from_mode(0o755));
+            }
+        }
+        let layout = stage.join("layout.mjs");
+        if layout.is_file() {
+            let out = run_bundle_layout(&node, &layout, "runtime", &[stage, target])
+                .map_err(|e| match self {
+                    Self::InstallerSeed => format!("Run {} with {}: {e}", layout.display(), node.display()),
+                    Self::HotUpdate => e.to_string(),
+                })?;
+            if !out.status.success() {
+                return Err(format!("runtime layout.mjs failed: {}", String::from_utf8_lossy(&out.stderr)));
+            }
+        }
+        match self {
+            Self::InstallerSeed => mark_seed_ready(stage, b"")?,
+            Self::HotUpdate => fs::write(stage.join(".ready"), b"").map_err(|e| e.to_string())?,
+        }
+        if !target.join(".ready").is_file() {
+            #[cfg(windows)]
+            {
+                publish_seed_runtime(stage, target)?;
+                let _ = backing.keep();
+            }
+            #[cfg(not(windows))]
+            publish_seed_directory(stage, target)?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn publish_seed_directory(stage: &Path, target: &Path) -> Result<(), String> {
     let mut result = fs::rename(stage, target);
     if cfg!(windows) {
@@ -857,52 +925,7 @@ fn ensure_seed_bundle_installed_inner(
     cache_seed_asset(&seed_dir.join(app_name), &cached_app, app_sha)?;
 
     let final_runtime_root = runtimes_dir.join(runtime_sha);
-    if !final_runtime_root.join(".ready").is_file() {
-        // A published Windows junction owns this backing directory for the life of
-        // the runtime. A later install must never recycle it, even after PID reuse.
-        let backing = tempfile::Builder::new()
-            .prefix("seed-content-")
-            .tempdir_in(&runtimes_dir)
-            .map_err(|e| format!("Create runtime directory in {}: {e}", runtimes_dir.display()))?;
-        let stage = backing.path();
-        extract_tar_gz(&cached_rt, stage)?;
-        let node_bin = stage.join(standalone_node_rel_path());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if node_bin.is_file() {
-                let _ = fs::set_permissions(&node_bin, fs::Permissions::from_mode(0o755));
-            }
-        }
-        let layout = stage.join("layout.mjs");
-        if layout.is_file() {
-            let mut cmd = Command::new(&node_bin);
-            configure_hidden_command(&mut cmd);
-            let out = cmd
-                .arg(&layout)
-                .arg("runtime")
-                .arg(stage)
-                .arg(&final_runtime_root)
-                .output()
-                .map_err(|e| format!("Run {} with {}: {e}", layout.display(), node_bin.display()))?;
-            if !out.status.success() {
-                return Err(format!(
-                    "runtime layout.mjs failed: {}",
-                    String::from_utf8_lossy(&out.stderr)
-                ));
-            }
-        }
-        mark_seed_ready(stage, b"")?;
-        if !final_runtime_root.join(".ready").is_file() {
-            #[cfg(windows)]
-            {
-                publish_seed_runtime(stage, &final_runtime_root)?;
-                let _ = backing.keep();
-            }
-            #[cfg(not(windows))]
-            publish_seed_directory(stage, &final_runtime_root)?;
-        }
-    }
+    RuntimeArchive::InstallerSeed.install(&cached_rt, &runtimes_dir, &final_runtime_root)?;
 
     // Setup cannot launch through the previous installation's per-user runtime junction.
     // Run these two files from the verified package and keep the published runtime path for links.
@@ -928,17 +951,10 @@ fn ensure_seed_bundle_installed_inner(
     create_seed_directory(&version_stage)?;
 
     extract_tar_gz(&cached_app, &app_extract)?;
-    let mut cmd = Command::new(&node_bin);
-    configure_hidden_command(&mut cmd);
-    let out = cmd
-        .arg(&layout)
-        .arg("version")
-        .arg(&version_stage)
-        .arg(&final_version_root)
-        .arg(&final_runtime_root)
-        .arg(&app_extract)
-        .output()
-        .map_err(|e| format!("Run {} with {}: {e}", layout.display(), node_bin.display()))?;
+    let out = run_bundle_layout(
+        &node_bin, &layout, "version",
+        &[&version_stage, &final_version_root, &final_runtime_root, &app_extract],
+    ).map_err(|e| format!("Run {} with {}: {e}", layout.display(), node_bin.display()))?;
     let _ = fs::remove_dir_all(&app_extract);
     if !out.status.success() {
         let _ = fs::remove_dir_all(&version_stage);

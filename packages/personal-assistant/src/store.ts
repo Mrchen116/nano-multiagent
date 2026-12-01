@@ -2,6 +2,7 @@ import { sourceInstant } from './attention.js';
 import type { ScheduleDeletionIntent } from './schedule-deletions.js';
 import type { ControlIntent } from './session-controls.js';
 import { DatabaseSync } from 'node:sqlite';
+import { writeTransaction } from './sqlite.js';
 import type { DeliveryState, RelayInput, RuntimeEvent, SessionBinding } from '@nano/product-contracts';
 import { ToolReferences } from './tool-references.js';
 import { AgentLifecycleAuthority } from './agent-lifecycle.js';
@@ -255,8 +256,7 @@ export class NodeStore {
   }
   /** Cancel execution obligations while retaining raw input and delivery evidence. */
   cancelAgent(agentId: string): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       this.db.prepare("UPDATE inputs SET terminal=?,evidence_final=1 WHERE session_id IN (SELECT session_id FROM sessions WHERE agent_id=?) AND evidence_final=0")
         .run(JSON.stringify({kind:'cancelled_by_disable'}),agentId);
       this.db.prepare("UPDATE deliveries SET state=CASE WHEN state IN ('sending','completing') THEN 'unknown' ELSE 'cancelled_by_disable' END WHERE session_id IN (SELECT session_id FROM sessions WHERE agent_id=?) AND state IN ('prepared','sending','completing')").run(agentId);
@@ -264,14 +264,12 @@ export class NodeStore {
       this.db.prepare('UPDATE group_background SET cancelled=1 WHERE agent_id=?').run(agentId);
       this.db.prepare("UPDATE control_intents SET intent=json_set(intent,'$.delivered',json('true'),'$.text','cancelled_by_disable') WHERE json_extract(intent,'$.binding.agentId')=? AND coalesce(json_extract(intent,'$.delivered'),0)=0").run(agentId);
       this.db.prepare('UPDATE proactive_state SET last_reviewed_seq=last_activity_seq,last_nightly_seq=last_activity_seq WHERE agent_id=?').run(agentId);
-      this.db.exec('COMMIT');
-    } catch(error) {this.db.exec('ROLLBACK');throw error;}
+    });
   }
 
   /** Drop target-owned execution rows after native purge and Work receipt. */
   purgeAgent(agentId: string, sessionIds: readonly string[]): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       for (const table of ['conversation_aliases','input_lifecycles','group_background','schedule_runs','canonical_sessions','task_context_cursors','system_context_inputs','task_doing_watermarks','proactive_state'])
         this.db.prepare(`DELETE FROM ${table} WHERE agent_id=?`).run(agentId);
       this.db.prepare("DELETE FROM control_intents WHERE json_extract(intent,'$.binding.agentId')=?").run(agentId);
@@ -289,8 +287,7 @@ export class NodeStore {
       for (const id of sessionIds) sessionCommands.run(`published:${id}:*`,`interactive-delivered:${id}:*`,
         `task-approval-visible:${id}:*`,`model-placeholder:${id}:*`,`${id}:*:failure:*`,`${id}:*:switched`);
       this.db.prepare('DELETE FROM sessions WHERE agent_id=?').run(agentId);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   /** Read the account timezone cached for offline external input and Heartbeat. */
@@ -451,14 +448,13 @@ export class NodeStore {
   forgetCommand(id:string):void { this.db.prepare('DELETE FROM command_results WHERE id=?').run(id); }
   /** Replace only the active lookup; historical sessions retain their delivery target. */
   reset(binding: SessionBinding, next: SessionBinding, commandId: string): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       this.db.prepare('UPDATE sessions SET conversation_id=? WHERE session_id=?').run(`history:${binding.sessionId}`, binding.sessionId);
       this.db.prepare('UPDATE group_background SET cancelled=1 WHERE agent_id=? AND conversation_id=?').run(binding.agentId, binding.conversationId);
       this.bind(next);
       this.db.prepare('UPDATE canonical_sessions SET session_id=? WHERE agent_id=? AND session_id=?').run(next.sessionId, binding.agentId, binding.sessionId);
-      this.saveCommand(commandId, '已开始新会话。'); this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      this.saveCommand(commandId, '已开始新会话。');
+    });
   }
 
   /** Park the original without starting its session. Only live messages carry a deadline. */
@@ -479,8 +475,7 @@ export class NodeStore {
   }
   /** Freeze the trigger and its parked originals to one recoverable native input. */
   takeGroup(binding: SessionBinding, trigger?: RelayInput): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       const idOf = (input: RelayInput) => `${input.agent_id}:${input.message.id}`;
       const duplicate = trigger && (this.db.prepare('SELECT 1 FROM inputs WHERE input_id=?').get(idOf(trigger)) ||
         this.db.prepare('SELECT 1 FROM group_background WHERE input_id=? AND cancelled=1').get(idOf(trigger)));
@@ -506,8 +501,7 @@ export class NodeStore {
           this.db.prepare('DELETE FROM group_background WHERE agent_id=? AND conversation_id=? AND cancelled=0').run(binding.agentId, binding.conversationId);
         }
       }
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   /** Retain the transport identity of a skipped message across retries and scope widening. */
@@ -676,8 +670,7 @@ export class NodeStore {
 
   /** Checkpoint only events returned by the runtime's persistence-barrier read. */
   recordEvents(sessionId: string, events: RuntimeEvent[]): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       for (const event of events) {
         this.db.prepare('INSERT OR IGNORE INTO runtime_events VALUES(?,?,?)').run(sessionId, event.seq, JSON.stringify(event));
         const messages = event.type === 'agent/inbox/spliced' ? event.data.inserted as RuntimeInput[]
@@ -686,8 +679,7 @@ export class NodeStore {
         // A delayed physical attempt end cannot replace a final logical lookup.
         if (event.type === 'turn/end') this.db.prepare('UPDATE inputs SET terminal=? WHERE session_id=? AND turn=? AND evidence_final=0').run(JSON.stringify(event.data.reason), sessionId, Number(event.data.turn));
       }
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
   /** Native scheduled messages already exist in DSH; never submit them a second time. */
   private runtimeInput(sessionId: string, message: RuntimeInput, inserted: boolean): void {
@@ -744,21 +736,18 @@ export class NodeStore {
   }
   /** Reproject the turn's process history into its confirmed topic successor after discarding the old row. */
   advanceTopicDelivery(operationId: string, marker: string): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       this.saveCommand(marker,'replaced');
       this.db.prepare('DELETE FROM delivery_events WHERE operation_id=?').run(operationId);
       this.updateDelivery(operationId,'prepared',null,'');
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
   /** Retire the failed placeholder and reserve a distinct backup bubble atomically. */
   advanceFallbackDelivery(operationId: string, noticeId: string, marker: string): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       this.saveCommand(noticeId, 'delivered'); this.saveCommand(marker, 'converted-to-failure');
-      this.updateDelivery(operationId, 'prepared', null, ''); this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      this.updateDelivery(operationId, 'prepared', null, '');
+    });
   }
   eventDelivered(operationId: string, seq: number): boolean {
     return !!this.db.prepare('SELECT 1 FROM delivery_events WHERE operation_id=? AND seq=?').get(operationId, seq);

@@ -898,8 +898,39 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
     return Object.keys(out).length > 0 ? out : null;
   };
 
-  const finishIfDrained = (turnId: string) => {
-    if (inFlightPrompts > 0 || events.active !== turnId) return;
+  function settlePrompt(
+    turnId: string,
+    rpcId: number,
+    reply: { result?: AcpPromptResult } | { error: unknown; interrupted: boolean },
+  ) {
+    inFlightPrompts = Math.max(0, inFlightPrompts - 1);
+    if (events.active !== turnId) return;
+    stats.settledPrompts++;
+    const usage = 'error' in reply ? undefined : reply.result?.usage;
+    if (usage && tokenCount(usage.inputTokens) && tokenCount(usage.outputTokens)) {
+      const cacheRead = tokenCount(usage.cachedReadTokens) ? usage.cachedReadTokens : undefined;
+      stats.totalInput += usage.inputTokens + (cacheRead ?? 0);
+      stats.totalOutput += usage.outputTokens;
+      if (cacheRead !== undefined) stats.totalCacheRead += cacheRead;
+      else stats.allPromptsReportedCache = false;
+    } else {
+      stats.allPromptsReportedTokens = false;
+      stats.allPromptsReportedCache = false;
+    }
+    if (rpcId >= stats.highestSettledId) {
+      stats.highestSettledId = rpcId;
+      if ('error' in reply) {
+        stats.outcome = reply.interrupted
+          ? { state: 'interrupted' }
+          : { state: 'failed', error: normalizeAntigravityAuthError(reply.error).message };
+      } else {
+        const stopReason = reply.result?.stopReason;
+        const state = stopping || stopReason === 'cancelled' ? 'interrupted'
+          : stopReason === 'refusal' || stopReason === 'error' ? 'failed' : 'completed';
+        stats.outcome = { state, stopReason };
+      }
+    }
+    if (inFlightPrompts > 0) return;
     flushAssistant();
     const outcome = stats.outcome;
     const state: CliEndState = stopping ? 'interrupted' : (outcome?.state ?? 'completed');
@@ -911,7 +942,15 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
           : lastAssistantText || `Antigravity turn ${outcome?.stopReason ?? state}`;
     settleOpenTools(state);
     events.end(turnId, state, replyText, buildTurnUsage());
-  };
+  }
+
+  function endSessionTurn(state: CliEndState, text: string) {
+    if (!events.active) return;
+    settleOpenTools(state);
+    // Pending prompts already suppress partial totals in buildTurnUsage.
+    events.end(events.active, state, text, buildTurnUsage());
+    inFlightPrompts = 0;
+  }
 
   const request = async <T>(method: string, params: unknown) => {
     const id = ++nextId;
@@ -924,21 +963,7 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
 
   proc.onExit = (error) => {
     flushAssistant();
-    if (events.active) {
-      if (inFlightPrompts > 0) {
-        stats.allPromptsReportedTokens = false;
-        stats.allPromptsReportedCache = false;
-      }
-      inFlightPrompts = 0;
-      const endState: CliEndState = stopping ? 'interrupted' : 'failed';
-      settleOpenTools(endState);
-      events.end(
-        events.active,
-        endState,
-        normalizeAntigravityAuthError(error).message,
-        buildTurnUsage(),
-      );
-    }
+    if (events.active) endSessionTurn(stopping ? 'interrupted' : 'failed', normalizeAntigravityAuthError(error).message);
   };
 
   proc.onMessage = ({ id, method, params, result, error }) => {
@@ -1310,62 +1335,11 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
           params: { sessionId, prompt: [{ type: 'text', text: wireText }] },
         });
         void response.then(
-          (res) => {
-            inFlightPrompts = Math.max(0, inFlightPrompts - 1);
-            if (events.active !== turnId) return;
-            stats.settledPrompts++;
-            const u = res?.usage;
-            if (u && tokenCount(u.inputTokens) && tokenCount(u.outputTokens)) {
-              const cacheRead = tokenCount(u.cachedReadTokens) ? u.cachedReadTokens : undefined;
-              stats.totalInput += u.inputTokens + (cacheRead ?? 0);
-              stats.totalOutput += u.outputTokens;
-              if (cacheRead !== undefined) stats.totalCacheRead += cacheRead;
-              else stats.allPromptsReportedCache = false;
-            } else {
-              stats.allPromptsReportedTokens = false;
-              stats.allPromptsReportedCache = false;
-            }
-            if (rpcId >= stats.highestSettledId) {
-              stats.highestSettledId = rpcId;
-              const stopReason = res?.stopReason;
-              const state: CliEndState =
-                stopping || stopReason === 'cancelled'
-                  ? 'interrupted'
-                  : stopReason === 'refusal' || stopReason === 'error'
-                    ? 'failed'
-                    : 'completed';
-              stats.outcome = { state, stopReason };
-            }
-            finishIfDrained(turnId);
-          },
-          (error) => {
-            inFlightPrompts = Math.max(0, inFlightPrompts - 1);
-            if (events.active !== turnId) return;
-            stats.settledPrompts++;
-            stats.allPromptsReportedTokens = false;
-            stats.allPromptsReportedCache = false;
-            if (rpcId >= stats.highestSettledId) {
-              stats.highestSettledId = rpcId;
-              stats.outcome = {
-                state: stopping ? 'interrupted' : 'failed',
-                error: stopping ? undefined : normalizeAntigravityAuthError(error).message,
-              };
-            }
-            finishIfDrained(turnId);
-          },
+          result => settlePrompt(turnId, rpcId, { result }),
+          error => settlePrompt(turnId, rpcId, { error, interrupted: stopping }),
         );
       } catch (error) {
-        inFlightPrompts = Math.max(0, inFlightPrompts - 1);
-        if (events.active === turnId) {
-          stats.settledPrompts++;
-          stats.allPromptsReportedTokens = false;
-          stats.allPromptsReportedCache = false;
-          if (rpcId >= stats.highestSettledId) {
-            stats.highestSettledId = rpcId;
-            stats.outcome = { state: 'failed', error: normalizeAntigravityAuthError(error).message };
-          }
-          finishIfDrained(turnId);
-        }
+        settlePrompt(turnId, rpcId, { error, interrupted: false });
         throw error;
       }
       return startsTurn ? turnId : undefined;
@@ -1388,15 +1362,7 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
     async close() {
       events.permissions.stop();
       await proc.close();
-      if (events.active) {
-        if (inFlightPrompts > 0) {
-          stats.allPromptsReportedTokens = false;
-          stats.allPromptsReportedCache = false;
-        }
-        inFlightPrompts = 0;
-        settleOpenTools('interrupted');
-        events.end(events.active, 'interrupted', 'Worker session closed', buildTurnUsage());
-      }
+      endSessionTurn('interrupted', 'Worker session closed');
       await events.finished;
     },
   };

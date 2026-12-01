@@ -321,6 +321,51 @@ export class ChannelService {
       ),
     };
   }
+  private changedChannel(owner: string, agent: string, node: string, id: string) {
+    this.advance(owner, node);
+    return {
+      resource: view(this.row(owner, agent, id)),
+      manifest: this.manifest(node)!,
+    };
+  }
+  private insertChannel(
+    owner: string,
+    agent: string,
+    node: string,
+    key: Row,
+    channel: { provider: string; enabled: boolean; config: Row; secret: Row },
+  ) {
+    const { provider, enabled, config: validatedConfig, secret } = channel;
+    const id = `ch_${randomUUID().replaceAll("-", "")}`,
+      stamp = now();
+    const envelope = sealChannelSecret(key.public_key, secret, {
+      owner_id: owner,
+      node_id: node,
+      agent_id: agent,
+      channel_id: id,
+      provider,
+      credential_revision: 1,
+    });
+    this.db
+      .prepare(
+        "INSERT INTO agent_channels(channel_id,owner_id,agent_id,node_id,provider,enabled,config_json,provider_identity_fingerprint,provider_identity_revision,provider_runtime_json,credential_envelope_json,credential_key_id,credential_revision,channel_revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,1,'{}',?,?,1,1,?,?)",
+      )
+      .run(
+        id,
+        owner,
+        agent,
+        node,
+        provider,
+        +enabled,
+        sortedJsonUtf8(validatedConfig),
+        fingerprint(provider, validatedConfig),
+        sortedJsonUtf8(envelope),
+        key.key_id,
+        stamp,
+        stamp,
+      );
+    return this.changedChannel(owner, agent, node, id);
+  }
   create(owner: string, agent: string, input: Row) {
     return transaction(this.db, () => {
       if (input?.provider === "wechat")
@@ -354,43 +399,12 @@ export class ChannelService {
         )
       )
         channelError("channel_provider_already_exists", 409);
-      const id = `ch_${randomUUID().replaceAll("-", "")}`,
-        stamp = now();
-      const envelope = sealChannelSecret(
-        key.public_key,
-        { app_secret: input.credentials.app_secret },
-        {
-          owner_id: owner,
-          node_id: node,
-          agent_id: agent,
-          channel_id: id,
-          provider: input.provider,
-          credential_revision: 1,
-        },
-      );
-      this.db
-        .prepare(
-          "INSERT INTO agent_channels(channel_id,owner_id,agent_id,node_id,provider,enabled,config_json,provider_identity_fingerprint,provider_identity_revision,provider_runtime_json,credential_envelope_json,credential_key_id,credential_revision,channel_revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,1,'{}',?,?,1,1,?,?)",
-        )
-        .run(
-          id,
-          owner,
-          agent,
-          node,
-          input.provider,
-          input.enabled === false ? 0 : 1,
-          sortedJsonUtf8(c),
-          fingerprint(input.provider, c),
-          sortedJsonUtf8(envelope),
-          key.key_id,
-          stamp,
-          stamp,
-        );
-      this.advance(owner, node);
-      return {
-        resource: view(this.row(owner, agent, id)),
-        manifest: this.manifest(node)!,
-      };
+      return this.insertChannel(owner, agent, node, key, {
+        provider: input.provider,
+        enabled: input.enabled !== false,
+        config: c,
+        secret: { app_secret: input.credentials.app_secret },
+      });
     });
   }
   update(owner: string, agent: string, id: string, input: Row) {
@@ -451,11 +465,7 @@ export class ChannelService {
           now(),
           id,
         );
-      this.advance(owner, r.node_id);
-      return {
-        resource: view(this.row(owner, agent, id)),
-        manifest: this.manifest(r.node_id)!,
-      };
+      return this.changedChannel(owner, agent, r.node_id, id);
     });
   }
   delete(owner: string, agent: string, id: string, revision: number) {
@@ -807,9 +817,9 @@ export class ChannelService {
         owner_user_id: binding.owner_user_id,
         base_url: binding.base_url,
       });
-      const serializedConfig = sortedJsonUtf8(c);
-      const nextFp = fingerprint("wechat", c);
       if (editingChannelId) {
+        const serializedConfig = sortedJsonUtf8(c);
+        const nextFp = fingerprint("wechat", c);
         const r = this.row(owner, agent, editingChannelId);
         const identityChanged = serializedConfig !== r.config_json;
         const nextCredRev = r.credential_revision + 1;
@@ -840,47 +850,14 @@ export class ChannelService {
             now(),
             editingChannelId,
           );
-        this.advance(owner, r.node_id);
-        return {
-          resource: view(this.row(owner, agent, editingChannelId)),
-          manifest: this.manifest(r.node_id)!,
-        };
+        return this.changedChannel(owner, agent, r.node_id, editingChannelId);
       }
-      const id = `ch_${randomUUID().replaceAll("-", "")}`,
-        stamp = now();
-      const envelope = sealChannelSecret(
-        k.public_key,
-        { bot_token: binding.bot_token },
-        {
-          owner_id: owner,
-          node_id: node,
-          agent_id: agent,
-          channel_id: id,
-          provider: "wechat",
-          credential_revision: 1,
-        },
-      );
-      this.db
-        .prepare(
-          "INSERT INTO agent_channels(channel_id,owner_id,agent_id,node_id,provider,enabled,config_json,provider_identity_fingerprint,provider_identity_revision,provider_runtime_json,credential_envelope_json,credential_key_id,credential_revision,channel_revision,created_at,updated_at) VALUES(?,?,?,?,'wechat',1,?,?,1,'{}',?,?,1,1,?,?)",
-        )
-        .run(
-          id,
-          owner,
-          agent,
-          node,
-          serializedConfig,
-          nextFp,
-          sortedJsonUtf8(envelope),
-          k.key_id,
-          stamp,
-          stamp,
-        );
-      this.advance(owner, node);
-      return {
-        resource: view(this.row(owner, agent, id)),
-        manifest: this.manifest(node)!,
-      };
+      return this.insertChannel(owner, agent, node, k, {
+        provider: "wechat",
+        enabled: true,
+        config: c,
+        secret: { bot_token: binding.bot_token },
+      });
     });
   }
 }

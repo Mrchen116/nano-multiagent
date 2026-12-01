@@ -1,31 +1,14 @@
-import { generateKeyPairSync } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { openChannelNode, provisionWechatNode, bindWechatAssistant, wechatConnection, mentionedDirectText } from './channel-node-fixture.js';
+import { temporaryDirectory } from './server-fixture.js';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { ExternalChannels } from '../../../packages/personal-assistant/src/external.js';
 import { GlobalAgent } from '../../../packages/personal-assistant/src/global-agent.js';
 import { InboxStore } from '../../../packages/personal-assistant/src/inbox.js';
-import { NodeStore } from '../../../packages/personal-assistant/src/store.js';
-import { requestIm } from '../../node/src/im-http.js';
-import type { Connection } from '../src/gateway.js';
-import { createServer } from '../src/server.js';
-
-function testPublicKeyBase64(): string {
-  const { publicKey } = generateKeyPairSync('x25519');
-  const jwk = publicKey.export({ format: 'jwk' });
-  return Buffer.from(jwk.x!, 'base64url').toString('base64');
-}
 
 it('tracks sent -> received -> read double-checkmark receipts on owner 1:1 WeChat shadow chats for PA and Global Agent while excluding groups, non-owners, and SingleThread', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'nano-im-wechat-receipts-'));
-  const app = await createServer({
-    dbPath: join(dir, 'im.sqlite3'),
-    uploadDir: join(dir, 'uploads'),
-    publicUrl: 'http://127.0.0.1',
-    jwtSecret: 'isolated-wechat-receipts-secret',
-  });
-  const store = new NodeStore(join(dir, 'node.sqlite3'), 'owner');
+  const dir = temporaryDirectory('nano-im-wechat-receipts-');
+  const { app, store, connect, listen, close } = await openChannelNode(dir, 'isolated-wechat-receipts-secret');
   const inbox = new InboxStore(join(dir, 'inbox.sqlite3'));
   let external: ExternalChannels | undefined;
   let globalProduct: GlobalAgent | undefined;
@@ -33,11 +16,8 @@ it('tracks sent -> received -> read double-checkmark receipts on owner 1:1 WeCha
   try {
     const { db } = app.im;
     const now = new Date().toISOString();
-    db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at,membership_status,personal_space_enabled) VALUES('owner','owner','Owner','owner',?,'active',1)").run(now);
+    provisionWechatNode(db, now);
     app.im.identity.authenticateRequest = () => app.im.identity.user('owner')!;
-    db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES('node','owner','Node','online')").run();
-    db.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('node','owner',1)").run();
-    db.prepare("INSERT INTO node_credential_keys(node_id,owner_id,key_id,algorithm,public_key,updated_at) VALUES('node','owner','key-1','X25519-HKDF-SHA256-AES-256-GCM',?,?)").run(testPublicKeyBase64(), now);
 
     for (const [id, displayName, mode, space] of [
       ['pa_main', 'PA · 个人助手', 'global', 'personal:owner'],
@@ -49,10 +29,7 @@ it('tracks sent -> received -> read double-checkmark receipts on owner 1:1 WeCha
       app.im.messaging.agentUser(id);
     }
 
-    db.prepare("INSERT INTO conversations(id,title,type,owner_id,space_id,config_agent_id,created_at) VALUES('owner-chat','PA','direct','owner','personal:owner','pa_main',?)").run(now);
-    db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('owner-chat','owner')").run();
-    db.prepare("INSERT INTO personal_agent_bindings VALUES('binding','owner','owner','pa_main','node',1,'owner-chat','PA','create','active',NULL,?)").run(now);
-    db.prepare("INSERT INTO pa_policies(binding_id) VALUES('binding')").run();
+    bindWechatAssistant(db, now);
 
     for (const [cid, aid, provider, cfg] of [
       ['ch_pa', 'pa_main', 'wechat', { bot_id: 'wxbot_pa@im.bot', owner_user_id: 'wxid_owner@im.wechat', base_url: 'https://ilinkai.weixin.qq.com' }],
@@ -64,16 +41,9 @@ it('tracks sent -> received -> read double-checkmark receipts on owner 1:1 WeCha
         VALUES(?,'owner',?,'node',?,1,?,?,1,'{}','{}','key-1',1,1,?,?)`).run(cid, aid, provider, JSON.stringify(cfg), `fp_${cid}`, now, now);
     }
 
-    const fakeConn = {
-      node_id: 'node',
-      owner_id: 'owner',
-      node_epoch: 1,
-      token: 'gateway-token',
-      socket: { readyState: 1, bufferedAmount: 0, send() {}, close() {} },
-    } as unknown as Connection;
-    app.im.gateway.nodes.set('node', fakeConn);
+    const fakeConn = connect({ bufferedAmount: 0, send() {} });
 
-    const base = await app.listen({ host: '127.0.0.1', port: 0 });
+    const nodeHttp = await listen();
     const relayBridge = {
       ready: true,
       async request(type: string, payload: Record<string, unknown>) {
@@ -90,7 +60,7 @@ it('tracks sent -> received -> read double-checkmark receipts on owner 1:1 WeCha
       agentName: id => ({ pa_main: 'PA · 个人助手', global_bot: '周报助手', single_bot: 'SingleBot' } as Record<string, string>)[id],
       personalAgent: id => id === 'pa_main',
       globalAgent: id => id === 'global_bot',
-      im: (path, init) => requestIm(base, 'gateway-token', path, init),
+      im: nodeHttp,
       receive: async input => {
         if (input.agent_id === 'global_bot') await globalProduct!.receive(input);
       },
@@ -145,15 +115,7 @@ it('tracks sent -> received -> read double-checkmark receipts on owner 1:1 WeCha
       ['global_bot', 'wxbot_g@im.bot'],
       ['single_bot', 'wxbot_s@im.bot'],
     ] as const) {
-      external.add(aid, {
-        supportsReactions: false,
-        supportsCards: false,
-        config: { appId: botId, botOpenId: botId, ownerOpenId: 'wxid_owner@im.wechat' },
-        async send() { return 'ok'; },
-        async reaction() { return undefined; },
-        async image() { return { data: Buffer.alloc(0), mediaType: 'image/png' }; },
-        async updateCard() {},
-      }, 'wechat');
+      external.add(aid, wechatConnection(botId, 'wxid_owner@im.wechat', 'ok'), 'wechat');
     }
     external.add('global_bot', {
       config: { appId: 'cli_fs', botOpenId: 'ou_bot', ownerOpenId: 'ou_owner' },
@@ -173,15 +135,9 @@ it('tracks sent -> received -> read double-checkmark receipts on owner 1:1 WeCha
     };
 
     // 1) PA WeChat 1:1 owner message: sent (1 check) -> received (gray 2 checks) -> read (blue 2 checks)
-    await external.receive('pa_main', {
-      messageId: 'wx_pa_1',
-      chatId: 'wxid_owner@im.wechat',
-      senderId: 'wxid_owner@im.wechat',
-      isGroup: false,
-      mentioned: true,
-      time: '1760000010000',
-      parts: [{ type: 'text', text: '帮我看下今天的安排' }],
-    }, 'wechat');
+    await external.receive('pa_main', mentionedDirectText('wxid_owner@im.wechat', {
+      messageId: 'wx_pa_1', time: '1760000010000', text: '帮我看下今天的安排',
+    }), 'wechat');
 
     const paShadow = db.prepare("SELECT id FROM conversations WHERE config_agent_id='pa_main' AND external_source='wechat'").get() as { id: string };
     const paConvRes = await app.inject({ method: 'GET', url: `/im/v1/conversations/${paShadow.id}` });
@@ -208,15 +164,9 @@ it('tracks sent -> received -> read double-checkmark receipts on owner 1:1 WeCha
     expect(paEvents.n).toBe(2);
 
     // 2) Ordinary Global Agent WeChat 1:1 owner message: sent -> received -> read
-    await external.receive('global_bot', {
-      messageId: 'wx_g_1',
-      chatId: 'wxid_owner@im.wechat',
-      senderId: 'wxid_owner@im.wechat',
-      isGroup: false,
-      mentioned: true,
-      time: '1760000020000',
-      parts: [{ type: 'text', text: '总结一下周报' }],
-    }, 'wechat');
+    await external.receive('global_bot', mentionedDirectText('wxid_owner@im.wechat', {
+      messageId: 'wx_g_1', time: '1760000020000', text: '总结一下周报',
+    }), 'wechat');
 
     let globalShadow: { id: string } | undefined;
     await expect.poll(() => {
@@ -238,15 +188,9 @@ it('tracks sent -> received -> read double-checkmark receipts on owner 1:1 WeCha
     await expect.poll(async () => (await readShadowMessages(globalShadow!.id))[0]?.receipts).toMatchObject([{ status: 'read' }]);
 
     // 3) Negative boundaries: SingleThread WeChat, Feishu group, and Feishu non-owner DM have no receipts
-    await external.receive('single_bot', {
-      messageId: 'wx_s_1',
-      chatId: 'wxid_owner@im.wechat',
-      senderId: 'wxid_owner@im.wechat',
-      isGroup: false,
-      mentioned: true,
-      time: '1760000030000',
-      parts: [{ type: 'text', text: 'single thread hello' }],
-    }, 'wechat');
+    await external.receive('single_bot', mentionedDirectText('wxid_owner@im.wechat', {
+      messageId: 'wx_s_1', time: '1760000030000', text: 'single thread hello',
+    }), 'wechat');
     await external.receive('global_bot', {
       messageId: 'fs_grp_1',
       chatId: 'oc_group_1',
@@ -256,15 +200,9 @@ it('tracks sent -> received -> read double-checkmark receipts on owner 1:1 WeCha
       time: '1760000040000',
       parts: [{ type: 'text', text: 'group hello' }],
     }, 'feishu');
-    await external.receive('global_bot', {
-      messageId: 'fs_peer_1',
-      chatId: 'ou_stranger',
-      senderId: 'ou_stranger',
-      isGroup: false,
-      mentioned: true,
-      time: '1760000050000',
-      parts: [{ type: 'text', text: 'stranger dm' }],
-    }, 'feishu');
+    await external.receive('global_bot', mentionedDirectText('ou_stranger', {
+      messageId: 'fs_peer_1', time: '1760000050000', text: 'stranger dm',
+    }), 'feishu');
 
     await expect.poll(() =>
       (db.prepare("SELECT count(*) AS n FROM conversations WHERE external_source IN ('wechat','feishu')").get() as { n: number }).n,
@@ -278,8 +216,6 @@ it('tracks sent -> received -> read double-checkmark receipts on owner 1:1 WeCha
     await external?.stop();
     await globalProduct?.stop();
     inbox.close();
-    store.close();
-    await app.close();
-    await rm(dir, { recursive: true, force: true });
+    await close();
   }
 });

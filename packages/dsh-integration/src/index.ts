@@ -29,7 +29,11 @@ import { scheduleEvidence } from './schedule-evidence.js';
 import { isHumanSource } from './input-source.js';
 import { CapabilityState, capabilityDraft, needsSchedules, configurationBlocks } from './capability-state.js';
 import {workObject, type ProactiveSyncObservationsResult, type RuntimeEvent} from '@nano/product-contracts';
-import type { RuntimePublicationEvidence, RuntimeWorkCatalog, RuntimeWorkChild, RuntimeWorkPage } from '@nano/product-contracts';
+import type {
+  AgentConfiguration as ProductAgentConfiguration, PersonalAgentIdentity,
+  RuntimePublicationEvidence, RuntimeWorkCatalog, RuntimeWorkChild, RuntimeWorkPage,
+  SessionBinding as ProductSessionBinding,
+} from '@nano/product-contracts';
 import { childToolLaunches, historicalToolLaunches, jsonBytes, workPage, workPageBytes, workPageItems, WorkCatalogPages } from './work-page.js';
 import { definitionsForRole, effectiveFeatures, type CapabilityTarget } from '@nano/product-contracts/capabilities';
 import { createSessionSchedule, CronOwners, deleteSessionSchedule, listSessionSchedules, updateSessionSchedule } from './cron-owners.js';
@@ -69,44 +73,27 @@ import { InterruptedWork } from './interrupted-work.js';
 import { SessionDeletion } from './agent-deletion.js';
 import { ownedLinks, purgeDerived } from './agent-deletion-derived.js';
 
-export interface AgentConfiguration {
-  /** Transient witness on a disposable inspection's synthetic preset only. */
-  freshDefaultWorkspace?: true;
-  workerRuntime?: import('@nano/product-contracts').WorkerRuntime;
-  workerRuntimes?: import('@nano/product-contracts').WorkerRuntime[];
-  workerPolicy?: import('@nano/product-contracts').AgentWorkerPolicy | null;
-  personal?: {bindingId:string;ownerId:string;conversationId:string;epoch:number};
-  agentId: string;
-  displayName?: string;
-  executionNode?: import('@nano/product-contracts').AgentConfiguration['executionNode'];
-  workspace?: string;
-  revision: string;
-  provider: string;
-  model: string;
-  reasoningEffort?: string;
-  maxTokens?: number;
+/** Configuration accepted by the runtime, including partial inspection presets. */
+export interface AgentConfiguration extends Pick<ProductAgentConfiguration,
+  | 'agentId' | 'displayName' | 'revision' | 'workerRuntime' | 'workerRuntimes' | 'workerPolicy'
+  | 'provider' | 'model' | 'reasoningEffort' | 'maxTokens' | 'modelFallbacks'
+  | 'features' | 'workflow' | 'toolAllowlist' | 'skillSelection' | 'skillRoots'
+  | 'extensions' | 'approval' | 'collaborationScope'
+> {
+  workspace?: ProductAgentConfiguration['workspace'];
+  mode?: ProductAgentConfiguration['mode'];
+  executionNode?: ProductAgentConfiguration['executionNode'];
+  knowledge?: ProductAgentConfiguration['knowledge'];
+  personal?: Pick<PersonalAgentIdentity, 'bindingId' | 'ownerId' | 'conversationId' | 'epoch'>;
   modelRouteFrozen?: boolean;
   /** Distinguishes a pinned first-level DSH worker from a workflow-scoped child in child-role.ts. */
   pinnedWorkerModel?: boolean;
-  workflow?: { outputTokenTarget?: number; sizeGuideline?: string };
-  modelFallbacks?: { provider: string; model: string; reasoningEffort?: string; maxTokens?: number }[];
-  features?: Record<string, boolean>;
-  toolAllowlist?: string[];
-  skillSelection?: { mode: 'default_discovery' | 'explicit_allowlist' | 'explicit_denylist'; names: string[] };
-  skillRoots?: { path: string; source: string }[];
-  extensions?: { global?: string; workspace?: string };
-  knowledge?: import('@nano/product-contracts').AgentConfiguration['knowledge'];
-  approval?: import('@nano/product-contracts').ApprovalConfiguration;
-  collaborationScope?: 'team' | 'project' | 'owner_only';
-  mode?: 'single_thread' | 'global';
+  /** Transient witness on a disposable inspection's synthetic preset only. */
+  freshDefaultWorkspace?: true;
 }
-export interface SessionBinding {
-  sessionId: string;
-  agentId: string;
-  ownerId: string;
-  cwd: string;
-  revision: string;
-}
+
+/** Execution identity carried by the node/runtime connection. */
+export interface SessionBinding extends Pick<ProductSessionBinding, 'sessionId' | 'agentId' | 'ownerId' | 'cwd' | 'revision'> {}
 type Submit = RuntimeInput<'session.submit'>;
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {

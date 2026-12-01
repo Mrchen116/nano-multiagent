@@ -1,18 +1,16 @@
+import { agentStores, createGlobalAgent } from './global-agent-fixture.js';
 import { expect, it, vi } from 'vitest';
 import type { AgentConfiguration, RelayInput } from '@nano/product-contracts';
-import { GlobalAgent } from '../src/global-agent.js';
-import { InboxStore } from '../src/inbox.js';
-import { NodeStore } from '../src/store.js';
 
 function fixture() {
-  const store=new NodeStore(':memory:','owner'), inbox=new InboxStore(':memory:');
+  const { store, inbox } = agentStores();
   const config:AgentConfiguration={agentId:'pa',mode:'global',workspace:'/tmp/pa',revision:'1',provider:'p',model:'m',collaborationScope:'team',personal:{bindingId:'b',ownerId:'owner',conversationId:'own',epoch:1}};
   const submitted:Record<string,any>[]=[];const methods:string[]=[];const seen=new Set<string>();
   const observations:Record<string,any>[]=[];const errors:unknown[]=[];const excluded=new Set<string>(),foreign=new Set<string>();let loseAck=false;
   let running=false;
   const source=(target:unknown)=>({allowed:true,is_owner:!foreign.has(String(target)),delivery:String(target).startsWith('background')?'observer':'participant',conversation_type:target==='group'?'group':'direct',channel:'web'});
-  const product=new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[config],store,inbox,image:async()=>'',onError:error=>{errors.push(error);},
-    runtime:{onNotification:()=>()=>{},request:async(method,args:any)=>{
+  const product=createGlobalAgent({agents:[config],store,inbox,onError:error=>{errors.push(error);},
+    runtime:{request:async(method,args:any)=>{
       methods.push(method);
       if(method==='pa.review')return {decision:'allow',reason:'ordinary input'};
       if(method==='session.submit'){
@@ -224,10 +222,9 @@ it('batches 20 participant group messages at deadline or 20-cap without prematur
     await f.product.stop();
     await vi.advanceTimersByTimeAsync(190_000); // total elapsed = 240_000 ms
     let reviewCallsAfterRestart = 0;
-    const restarted = new GlobalAgent({
-      nodeId: 'node', ownerId: 'owner', agents: [f.config], store: f.store, inbox: f.inbox, image: async () => '', onError: e => f.errors.push(e),
+    const restarted = createGlobalAgent({
+      agents: [f.config], store: f.store, inbox: f.inbox, onError: e => f.errors.push(e),
       runtime: {
-        onNotification: () => () => {},
         request: async (method, args: any) => {
           if (method === 'pa.review') {
             reviewCallsAfterRestart++;
@@ -276,7 +273,7 @@ it('batches 20 participant group messages at deadline or 20-cap without prematur
 
 it('flushes pending group reviews before read_messages (preserving recordQueryRead dedup), send_message blocking check, dual Web observation+relay delivery, and retires pending rows on restrictToOwner with 0 reviews', async () => {
   vi.useFakeTimers(); vi.setSystemTime(2_000_000);
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
+  const { store, inbox } = agentStores();
   const config: AgentConfiguration = { agentId: 'pa', mode: 'global', workspace: '/tmp/pa', revision: '1', provider: 'p', model: 'm', collaborationScope: 'team', personal: { bindingId: 'b', ownerId: 'owner', conversationId: 'own', epoch: 1 } };
   let reviews = 0;
   const submitted: any[] = [];
@@ -284,10 +281,9 @@ it('flushes pending group reviews before read_messages (preserving recordQueryRe
   const receipts: any[] = [];
   let rootSeq = 0;
 
-  const product = new GlobalAgent({
-    nodeId: 'node', ownerId: 'owner', agents: [config], store, inbox, image: async () => '', onError: () => {},
+  const product = createGlobalAgent({
+    agents: [config], store, inbox, onError: () => {},
     runtime: {
-      onNotification: () => () => {},
       request: async (method, args: any) => {
         if (method === 'pa.review' && args.kind === 'input') {
           reviews++;

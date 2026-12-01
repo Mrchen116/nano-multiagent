@@ -1,10 +1,10 @@
+import { createExternalChannels, wechatConnection, wechatDirectText } from './external-channel-fixture.js';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import type { ProtocolFrame } from '@nano/channels';
 import type { RelayInput } from '@nano/product-contracts';
-import { ExternalChannels } from '../src/external.js';
 import { NodeStore } from '../src/store.js';
 
 const SAMPLE_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -23,9 +23,8 @@ it('stages local outbound images for offline WeChat delivery and syncs shadow at
   const streamFrames: Record<string, unknown>[] = [];
   let relayReady = false;
 
-  const external = new ExternalChannels(join(dir, 'external.sqlite3'), {
+  const external = createExternalChannels(join(dir, 'external.sqlite3'), {
     nodeId: 'node-1',
-    ownerId: 'owner-1',
     store,
     relay: {
       get ready() { return relayReady; },
@@ -54,36 +53,21 @@ it('stages local outbound images for offline WeChat delivery and syncs shadow at
       }
       return { id: `im_in_${Date.now()}` };
     },
-    receive: async () => {},
-    permission: async () => {},
-    onError: () => {},
   });
 
   try {
-    external.add('eng-1', {
-      supportsReactions: false,
-      supportsCards: false,
+    external.add('eng-1', wechatConnection({
       config: { appId: 'bot_1', botOpenId: 'bot_1', ownerOpenId: 'wxid_owner' },
       send: async (chatId, text, operationId, _card, images) => {
         sentToWeChat.push({ chatId, text, operationId, ...(images?.length ? { images } : {}) });
         return `wx_out_${sentToWeChat.length}`;
       },
-      reaction: async () => undefined,
-      image: async () => ({ data: Buffer.alloc(0), mediaType: 'image/png' }),
-      updateCard: async () => {},
-    }, 'wechat');
+    }), 'wechat');
 
     // Inbound establishes WeChat chat while IM is offline!
-    await external.receive('eng-1', {
-      messageId: 'wx_in_1',
-      chatId: 'wxid_owner',
-      senderId: 'wxid_owner',
-      isGroup: false,
-      mentioned: true,
-      time: '1700000010000',
-      parts: [{ type: 'text', text: '发我最新的统计图' }],
-      plainSingleText: true,
-    }, 'wechat');
+    await external.receive('eng-1', wechatDirectText('wxid_owner', {
+      messageId: 'wx_in_1', time: '1700000010000', text: '发我最新的统计图', plainSingleText: true,
+    }), 'wechat');
 
     const localPngPath = join(dir, 'chart.png');
     const pngBytes = await createSamplePng(localPngPath);
@@ -156,9 +140,8 @@ it('arbitrates SingleThread WeChat plain-text tool approvals mutually exclusivel
   const admittedTurns: RelayInput[] = [];
   const permissions: Record<string, unknown>[] = [];
 
-  const external = new ExternalChannels(join(dir, 'external.sqlite3'), {
+  const external = createExternalChannels(join(dir, 'external.sqlite3'), {
     nodeId: 'node-1',
-    ownerId: 'owner-1',
     store,
     relay: {
       ready: true,
@@ -172,34 +155,21 @@ it('arbitrates SingleThread WeChat plain-text tool approvals mutually exclusivel
     im: async path => (path.startsWith('/im/v1/conversations/external/find-or-create') ? { id: 'c_wx_st' } : { id: `m_${Date.now()}` }),
     receive: async input => { admittedTurns.push(input); },
     permission: async payload => { permissions.push(payload); },
-    onError: () => {},
   });
 
   try {
-    external.add('st-1', {
-      supportsReactions: false,
-      supportsCards: false,
+    external.add('st-1', wechatConnection({
       config: { appId: 'bot_st', botOpenId: 'bot_st', ownerOpenId: 'wxid_owner' },
       send: async (_chatId, text) => {
         sentToWeChat.push(text);
         return `wx_sent_${sentToWeChat.length}`;
       },
-      reaction: async () => undefined,
-      image: async () => ({ data: Buffer.alloc(0), mediaType: 'image/png' }),
-      updateCard: async () => {},
-    }, 'wechat');
+    }), 'wechat');
 
     // 1. Initial user message starts turn 1
-    await external.receive('st-1', {
-      messageId: 'm1',
-      chatId: 'wxid_owner',
-      senderId: 'wxid_owner',
-      isGroup: false,
-      mentioned: true,
-      time: '1700000001000',
-      parts: [{ type: 'text', text: '部署测试环境' }],
-      plainSingleText: true,
-    }, 'wechat');
+    await external.receive('st-1', wechatDirectText('wxid_owner', {
+      messageId: 'm1', time: '1700000001000', text: '部署测试环境', plainSingleText: true,
+    }), 'wechat');
     expect(admittedTurns).toHaveLength(1);
 
     const turnStart = await external.request('node.streaming_delta', {
@@ -226,30 +196,16 @@ it('arbitrates SingleThread WeChat plain-text tool approvals mutually exclusivel
     expect(sentToWeChat.at(-1)).toContain('【待确认操作】bash');
 
     // 3. Forwarded/XML text (`plainSingleText: false`) with "1" MUST NOT trigger approval!
-    await external.receive('st-1', {
-      messageId: 'm_forwarded_1',
-      chatId: 'wxid_owner',
-      senderId: 'wxid_owner',
-      isGroup: false,
-      mentioned: true,
-      time: '1700000002000',
-      parts: [{ type: 'text', text: '1' }],
-      plainSingleText: false,
-    }, 'wechat');
+    await external.receive('st-1', wechatDirectText('wxid_owner', {
+      messageId: 'm_forwarded_1', time: '1700000002000', text: '1', plainSingleText: false,
+    }), 'wechat');
     expect(permissions).toHaveLength(0);
     expect(admittedTurns).toHaveLength(2);
 
     // 4. Plain single text "1" approves req_1 without creating a model turn!
-    await external.receive('st-1', {
-      messageId: 'm_approve_1',
-      chatId: 'wxid_owner',
-      senderId: 'wxid_owner',
-      isGroup: false,
-      mentioned: true,
-      time: '1700000003000',
-      parts: [{ type: 'text', text: '1' }],
-      plainSingleText: true,
-    }, 'wechat');
+    await external.receive('st-1', wechatDirectText('wxid_owner', {
+      messageId: 'm_approve_1', time: '1700000003000', text: '1', plainSingleText: true,
+    }), 'wechat');
     expect(permissions).toEqual([
       { request_id: 'req_1', decision: 'allow_once', agent_id: 'st-1', lifecycle_revision: 1 },
     ]);
@@ -257,16 +213,9 @@ it('arbitrates SingleThread WeChat plain-text tool approvals mutually exclusivel
     expect(sentToWeChat.at(-1)).toContain('已允许');
 
     // 5. Duplicate "允许" while turn is still running returns idempotent notice without re-invoking permission()
-    await external.receive('st-1', {
-      messageId: 'm_dup_approve',
-      chatId: 'wxid_owner',
-      senderId: 'wxid_owner',
-      isGroup: false,
-      mentioned: true,
-      time: '1700000004000',
-      parts: [{ type: 'text', text: '允许' }],
-      plainSingleText: true,
-    }, 'wechat');
+    await external.receive('st-1', wechatDirectText('wxid_owner', {
+      messageId: 'm_dup_approve', time: '1700000004000', text: '允许', plainSingleText: true,
+    }), 'wechat');
     expect(permissions).toHaveLength(1);
     expect(admittedTurns).toHaveLength(2);
     expect(sentToWeChat.at(-1)).toContain('已处理');
@@ -299,16 +248,9 @@ it('arbitrates SingleThread WeChat plain-text tool approvals mutually exclusivel
     });
 
     // 7. After turn completion, user replying "1" is NOT swallowed by closed approvals!
-    await external.receive('st-1', {
-      messageId: 'm_normal_choice',
-      chatId: 'wxid_owner',
-      senderId: 'wxid_owner',
-      isGroup: false,
-      mentioned: true,
-      time: '1700000006000',
-      parts: [{ type: 'text', text: '1' }],
-      plainSingleText: true,
-    }, 'wechat');
+    await external.receive('st-1', wechatDirectText('wxid_owner', {
+      messageId: 'm_normal_choice', time: '1700000006000', text: '1', plainSingleText: true,
+    }), 'wechat');
     expect(admittedTurns).toHaveLength(3);
     expect(admittedTurns[2]!.message.content).toBe('1');
   } finally {

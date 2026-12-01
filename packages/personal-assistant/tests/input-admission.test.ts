@@ -1,3 +1,4 @@
+import { createGlobalAgent } from './global-agent-fixture.js';
 import { expect, it } from 'vitest';
 import { InboxStore } from '../src/inbox.js';
 import type { RelayInput } from '@nano/product-contracts';
@@ -24,7 +25,6 @@ import { mkdtempSync,rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { GlobalAgent } from '../src/global-agent.js';
 import { NodeStore } from '../src/store.js';
 
 it('recovers an interrupted review as a discoverable failure and keeps migration idempotent',()=>{
@@ -55,8 +55,8 @@ it('does not retry a failed input during Inbox reads or recovery and explicitly 
  const inbox=new InboxStore(':memory:'),store=new NodeStore(':memory:','owner');let available=false,excluded=false,reviews=0;
  const submissions:any[]=[];
  const config={agentId:'pa',mode:'global' as const,workspace:'/tmp',revision:'1',provider:'p',model:'m',personal:{bindingId:'b',ownerId:'owner',conversationId:'owner-chat',epoch:1}};
- const product=new GlobalAgent({nodeId:'n',ownerId:'owner',agents:[config],store,inbox,image:async()=>'',onError:()=>{},
-  runtime:{onNotification:()=>()=>{},request:async(method,args:any)=>{
+ const product=createGlobalAgent({nodeId:'n',agents:[config],store,inbox,onError:()=>{},
+  runtime:{request:async(method,args:any)=>{
    if(method==='pa.review'){reviews++;return {decision:available?'allow':'unavailable',reason:'temporary model outage'};}
    if(method==='session.submit'){submissions.push(args);return {accepted:true,durable:true};}
    if(method==='session.work.children')return {children:[]};
@@ -122,10 +122,9 @@ it('settles mixed participant group batches independently, isolates attachments 
   let mode: 'normal' | 'overflow_msg3' | 'outage' = 'normal';
   let strikeCount = 0;
 
-  const product = new GlobalAgent({
-    nodeId: 'n', ownerId: 'owner', agents: [config], store, inbox, image: async () => '', onError: () => {},
+  const product = createGlobalAgent({
+    nodeId: 'n', agents: [config], store, inbox, onError: () => {},
     runtime: {
-      onNotification: () => () => {},
       request: async (method, args: any) => {
         if (method === 'pa.review' && args.kind === 'input') {
           reviewRequests.push(args);
@@ -299,11 +298,10 @@ it('executes shared-group owner @PA /stop across observation+relay, awaits in-fl
   const observations: any[] = [];
   const wakeSubmits: any[] = [];
 
-  const product = new GlobalAgent({
-    nodeId: 'n', ownerId: 'owner', agents: [config], store, inbox, image: async () => '', onError: () => {},
+  const product = createGlobalAgent({
+    nodeId: 'n', agents: [config], store, inbox, onError: () => {},
     taskStop: async () => { stopCalls++; return { wasRunning: true, paused: 1 }; },
     runtime: {
-      onNotification: () => () => {},
       request: async (method, args: any) => {
         if (method === 'pa.review' && args.kind === 'input') {
           reviewCalls++;

@@ -1,3 +1,4 @@
+import { createSingleThread } from './agent-test-ports.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -5,7 +6,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { expect, it, vi } from 'vitest';
 import type { ModelRunProjection, RelayInput, RuntimeEvent } from '@nano/product-contracts';
 import { NodeStore } from '../src/store.js';
-import { SingleThread } from '../src/single-thread.js';
 
 type Evidence = { accepted: boolean; pending?: boolean; turn?: number; terminal?: unknown };
 const binding = { sessionId: 's', agentId: 'a', conversationId: 'c', ownerId: 'owner', cwd: '/tmp', revision: '1' };
@@ -16,9 +16,9 @@ const completed = (turn: number): Evidence => ({ accepted: true, pending: false,
 function harness(store: NodeStore) {
   const state = { evidence: new Map<string, Evidence>(), events: [] as RuntimeEvent[], runs: [] as ModelRunProjection[],
     lookups: [] as string[], frames: [] as Record<string, unknown>[], failReceipt: false };
-  const product = new SingleThread({ nodeId: 'n', ownerId: 'owner', store,
+  const product = createSingleThread({ nodeId: 'n', store,
     agents: [{ agentId: 'a', revision: '1', mode: 'single_thread', provider: 'p', model: 'm', workspace: '/tmp' }],
-    runtime: { onNotification: () => () => {}, async request(method, value) {
+    runtime: { async request(method, value) {
       const args = value as { inputId: string; afterSeq: number };
       if (method === 'session.lookup') {
         state.lookups.push(args.inputId);
@@ -33,7 +33,7 @@ function harness(store: NodeStore) {
       if (type === 'node.delivery_receipt' && state.failReceipt) throw new Error('receipt offline');
       state.frames.push({ type, ...payload });
       return { type: 'ack', payload: { message_id: 'reply' } };
-    } }, image: async () => '', onError: error => { throw error; },
+    } }
   });
   return { state, product };
 }

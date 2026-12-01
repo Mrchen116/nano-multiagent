@@ -95,46 +95,43 @@ export function decodeXmlText(raw: string): string {
     .trim();
 }
 
-/** Extracts the raw inner content of the first matching top-level occurrence of `<tagName ...>...</tagName>`. */
-function extractTagRaw(xml: string, tagName: string): string | undefined {
-  const openRe = new RegExp(`<${tagName}(?:\\s[^>]*)?>`, 'gi');
-  const closeRe = new RegExp(`</${tagName}\\s*>`, 'gi');
-  const firstOpen = openRe.exec(xml);
-  if (!firstOpen) return undefined;
-  const selfClosing = firstOpen[0].endsWith('/>');
-  if (selfClosing) return '';
-
-  const contentStart = firstOpen.index + firstOpen[0].length;
+/** Find the matching closing tag without treating CDATA contents as child elements. */
+function matchingClose(xml: string, cursor: number, openRe: RegExp, closeRe: RegExp): RegExpExecArray | null {
   let depth = 1;
-  let cursor = contentStart;
-  while (cursor < xml.length && depth > 0) {
-    // Skip CDATA blocks so tags inside CDATA do not confuse nesting depth.
-    const nextCdata = xml.indexOf('<![CDATA[', cursor);
-    openRe.lastIndex = cursor;
-    closeRe.lastIndex = cursor;
-    const nextOpen = openRe.exec(xml);
-    const nextClose = closeRe.exec(xml);
-    if (!nextClose) return undefined;
+  while (cursor < xml.length) {
+    openRe.lastIndex = closeRe.lastIndex = cursor;
+    const open = openRe.exec(xml);
+    const close = closeRe.exec(xml);
+    if (!close) return null;
 
-    const earliestTag = nextOpen && nextOpen.index < nextClose.index ? nextOpen.index : nextClose.index;
-    if (nextCdata >= 0 && nextCdata < earliestTag) {
-      const endCdata = xml.indexOf(']]>', nextCdata + 9);
-      cursor = endCdata >= 0 ? endCdata + 3 : xml.length;
+    const next = open && open.index < close.index ? open : close;
+    const cdata = xml.indexOf('<![CDATA[', cursor);
+    if (cdata >= 0 && cdata < next.index) {
+      const end = xml.indexOf(']]>', cdata + 9);
+      if (end < 0) return null;
+      cursor = end + 3;
       continue;
     }
 
-    if (nextOpen && nextOpen.index < nextClose.index) {
-      if (!nextOpen[0].endsWith('/>')) depth++;
-      cursor = nextOpen.index + nextOpen[0].length;
-    } else {
-      depth--;
-      if (depth === 0) {
-        return xml.slice(contentStart, nextClose.index);
-      }
-      cursor = nextClose.index + nextClose[0].length;
+    if (next === open) {
+      if (!open[0].endsWith('/>')) depth++;
+    } else if (--depth === 0) {
+      return close;
     }
+    cursor = next.index + next[0].length;
   }
-  return undefined;
+  return null;
+}
+
+/** Extract the first matching element's raw contents, including an empty self-closing element. */
+function extractTagRaw(xml: string, tagName: string): string | undefined {
+  const openRe = new RegExp(`<${tagName}(?:\\s[^>]*)?>`, 'gi');
+  const open = openRe.exec(xml);
+  if (!open) return undefined;
+  if (open[0].endsWith('/>')) return '';
+  const start = openRe.lastIndex;
+  const close = matchingClose(xml, start, openRe, new RegExp(`</${tagName}\\s*>`, 'gi'));
+  return close ? xml.slice(start, close.index) : undefined;
 }
 
 function extractTagText(xml: string, tagName: string): string {
@@ -146,50 +143,14 @@ function extractDirectDataItems(datalistXml: string): Array<{ attrs: string; bod
   const items: Array<{ attrs: string; body: string }> = [];
   const openRe = /<dataitem(\s[^>]*)?>/gi;
   const closeRe = /<\/dataitem\s*>/gi;
-  let searchFrom = 0;
-
-  while (searchFrom < datalistXml.length) {
-    openRe.lastIndex = searchFrom;
-    const firstOpen = openRe.exec(datalistXml);
-    if (!firstOpen) break;
-    if (firstOpen[0].endsWith('/>')) {
-      searchFrom = firstOpen.index + firstOpen[0].length;
-      continue;
-    }
-    const attrs = firstOpen[1] ?? '';
-    const contentStart = firstOpen.index + firstOpen[0].length;
-    let depth = 1;
-    let cursor = contentStart;
-    while (cursor < datalistXml.length && depth > 0) {
-      const nextCdata = datalistXml.indexOf('<![CDATA[', cursor);
-      openRe.lastIndex = cursor;
-      closeRe.lastIndex = cursor;
-      const nextOpen = openRe.exec(datalistXml);
-      const nextClose = closeRe.exec(datalistXml);
-      if (!nextClose) {
-        cursor = datalistXml.length;
-        break;
-      }
-      const earliestTag = nextOpen && nextOpen.index < nextClose.index ? nextOpen.index : nextClose.index;
-      if (nextCdata >= 0 && nextCdata < earliestTag) {
-        const endCdata = datalistXml.indexOf(']]>', nextCdata + 9);
-        cursor = endCdata >= 0 ? endCdata + 3 : datalistXml.length;
-        continue;
-      }
-      if (nextOpen && nextOpen.index < nextClose.index) {
-        if (!nextOpen[0].endsWith('/>')) depth++;
-        cursor = nextOpen.index + nextOpen[0].length;
-      } else {
-        depth--;
-        if (depth === 0) {
-          items.push({ attrs, body: datalistXml.slice(contentStart, nextClose.index) });
-          searchFrom = nextClose.index + nextClose[0].length;
-          break;
-        }
-        cursor = nextClose.index + nextClose[0].length;
-      }
-    }
-    if (depth > 0) break;
+  let open: RegExpExecArray | null;
+  while ((open = openRe.exec(datalistXml))) {
+    if (open[0].endsWith('/>')) continue;
+    const start = openRe.lastIndex;
+    const close = matchingClose(datalistXml, start, openRe, closeRe);
+    if (!close) break;
+    items.push({ attrs: open[1] ?? '', body: datalistXml.slice(start, close.index) });
+    openRe.lastIndex = close.index + close[0].length;
   }
   return items;
 }

@@ -1,12 +1,12 @@
+import { createExternalChannels, channelConnection, wechatConnection, wechatDirectText } from './external-channel-fixture.js';
+import { agentStores, createGlobalAgent } from './global-agent-fixture.js';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentConfiguration } from '@nano/product-contracts';
 import { expect, it } from 'vitest';
-import { ExternalChannels } from '../src/external.js';
-import { GlobalAgent, type ProductCall } from '../src/global-agent.js';
-import { InboxStore } from '../src/inbox.js';
-import { NodeStore } from '../src/store.js';
+import type { ExternalChannels } from '../src/external.js';
+import { type ProductCall } from '../src/global-agent.js';
 import { TaskExecution } from '../src/task-execution.js';
 
 const TINY_PNG = Buffer.from(
@@ -19,8 +19,7 @@ it('keeps Web-IM-shadow replies inside IM for PA and GlobalAgent, supports Feish
   const imgPath = join(dir, 'plot.png');
   await writeFile(imgPath, TINY_PNG);
 
-  const store = new NodeStore(':memory:', 'owner');
-  const inbox = new InboxStore(':memory:');
+  const { store, inbox } = agentStores();
   const wechatSent: { text: string; images?: number }[] = [];
   const feishuSent: { text: string; images?: number }[] = [];
   const shadowFrames: Record<string, unknown>[] = [];
@@ -66,26 +65,21 @@ it('keeps Web-IM-shadow replies inside IM for PA and GlobalAgent, supports Feish
     context: async () => ({ messages: [], revoked: [] }),
   });
 
-  const global = new GlobalAgent({
+  const global = createGlobalAgent({
     nodeId: 'n1',
-    ownerId: 'owner',
     agents: [paCfg, singleCfg],
     store,
     inbox,
     runtime: {
-      onNotification: () => () => {},
       request: async method => (method === 'session.work.children' ? { children: [] } : { events: [], durable: true, status: 'idle' }),
     },
     relay: { ready: true, request: (t, p) => external.request(t, p) },
-    image: async () => '',
     stageExternalImage: input => external.stageOutboundImage(input),
     taskStop: (binding, input) => tasks.stop(binding, input),
-    onError: err => { throw err; },
   });
 
-  external = new ExternalChannels(':memory:', {
+  external = createExternalChannels(':memory:', {
     nodeId: 'n1',
-    ownerId: 'owner',
     store,
     personalAgent: id => id === 'pa',
     personalDelivery: delivery => delivery.dispatch(delivery.text, delivery.card),
@@ -114,14 +108,10 @@ it('keeps Web-IM-shadow replies inside IM for PA and GlobalAgent, supports Feish
       if (path.includes('/images?')) return { url: '/im/v1/conversations/c_wx_shadow/images/img_1', content_type: 'image/png', file_name: 'plot.png' };
       return { id: 'm_wx_mirrored' };
     },
-    receive: async () => {},
     permission: async payload => { permissions.push(payload); },
-    onError: () => {},
   });
 
-  external.add('pa', {
-    supportsReactions: false,
-    supportsCards: false,
+  external.add('pa', wechatConnection({
     config: { appId: 'wxbot_pa', botOpenId: 'wxbot_pa', ownerOpenId: 'wxid_owner' },
     send: async (_chatId, text, _op, _card, images) => {
       if (failNextWeChatSend) {
@@ -131,46 +121,31 @@ it('keeps Web-IM-shadow replies inside IM for PA and GlobalAgent, supports Feish
       wechatSent.push({ text, images: images?.length });
       return `wx_msg_${wechatSent.length}`;
     },
-    reaction: async () => undefined,
     image: async () => ({ data: TINY_PNG, mediaType: 'image/png' }),
-    updateCard: async () => {},
-  }, 'wechat');
+  }), 'wechat');
 
-  external.add('pa', {
+  external.add('pa', channelConnection({
     config: { appId: 'cli_pa', botOpenId: 'ou_bot', ownerOpenId: 'ou_owner' },
     send: async (_chatId, text, _op, _card, images) => {
       feishuSent.push({ text, images: images?.length });
       return `fs_msg_${feishuSent.length}`;
     },
-    reaction: async () => undefined,
     image: async () => ({ data: TINY_PNG, mediaType: 'image/png' }),
-    updateCard: async () => {},
-  }, 'feishu');
+  }), 'feishu');
 
-  external.add('single', {
-    supportsReactions: false,
-    supportsCards: false,
+  external.add('single', wechatConnection({
     config: { appId: 'wxbot_single', botOpenId: 'wxbot_single', ownerOpenId: 'wxid_owner' },
     send: async (_chatId, text) => {
       wechatSent.push({ text });
       return `wx_single_${wechatSent.length}`;
     },
-    reaction: async () => undefined,
     image: async () => ({ data: TINY_PNG, mediaType: 'image/png' }),
-    updateCard: async () => {},
-  }, 'wechat');
+  }), 'wechat');
 
   try {
-    await external.receive('pa', {
-      messageId: 'wx_in_1',
-      chatId: 'wxid_owner',
-      senderId: 'wxid_owner',
-      isGroup: false,
-      mentioned: true,
-      time: '1760000001000',
-      parts: [{ type: 'text', text: '微信发来的问题' }],
-      plainSingleText: true,
-    }, 'wechat');
+    await external.receive('pa', wechatDirectText('wxid_owner', {
+      messageId: 'wx_in_1', time: '1760000001000', text: '微信发来的问题', plainSingleText: true,
+    }), 'wechat');
     await external.receive('pa', {
       messageId: 'fs_in_1',
       chatId: 'oc_owner',
@@ -282,16 +257,9 @@ it('keeps Web-IM-shadow replies inside IM for PA and GlobalAgent, supports Feish
     expect(runtimeBlocks).toEqual([true, false]);
 
     // CR-F3, CR-F4 & CR-F9: tool_input summary, cancelAgent approval cleanup, and inline data URI stripping
-    await external.receive('single', {
-      messageId: 'wx_s_1',
-      chatId: 'wxid_owner',
-      senderId: 'wxid_owner',
-      isGroup: false,
-      mentioned: true,
-      time: '1760000003000',
-      parts: [{ type: 'text', text: '跑一下部署脚本' }],
-      plainSingleText: true,
-    }, 'wechat');
+    await external.receive('single', wechatDirectText('wxid_owner', {
+      messageId: 'wx_s_1', time: '1760000003000', text: '跑一下部署脚本', plainSingleText: true,
+    }), 'wechat');
     const turn = await external.request('node.streaming_delta', {
       kind: 'turn_start',
       agent_id: 'single',
@@ -315,16 +283,9 @@ it('keeps Web-IM-shadow replies inside IM for PA and GlobalAgent, supports Feish
     external.cancelAgent('single');
     let normalTurnInputs = 0;
     (external as unknown as { options: { receive: () => Promise<void> } }).options.receive = async () => { normalTurnInputs++; };
-    await external.receive('single', {
-      messageId: 'wx_s_2',
-      chatId: 'wxid_owner',
-      senderId: 'wxid_owner',
-      isGroup: false,
-      mentioned: true,
-      time: '1760000004000',
-      parts: [{ type: 'text', text: '1' }],
-      plainSingleText: true,
-    }, 'wechat');
+    await external.receive('single', wechatDirectText('wxid_owner', {
+      messageId: 'wx_s_2', time: '1760000004000', text: '1', plainSingleText: true,
+    }), 'wechat');
     expect(permissions).toHaveLength(0);
     expect(normalTurnInputs).toBe(1);
 
