@@ -1,3 +1,4 @@
+import { taskReceipt } from '../../test/task-receipt';
 import { conversationFixture } from '../../test/conversation';
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -22,7 +23,7 @@ beforeEach(() => {
     if (init?.method === "POST") {
       writes.push(JSON.parse(init.body as string));
       if (rejectFirst && writes.length === 1) return Response.json({detail:{code:"version_conflict",message:"Conflict"}},{status:409});
-      return Response.json({graph_id:"tg_test",revision:11});
+      return Response.json(taskReceipt('tg_test',11));
     }
     if (url.includes("/task-graphs/")) return Response.json({...graph,revision:10,nodes:[{...root,description:"A teammate changed this",assignee:{type:"user",id:"u"}}]});
     if (url.endsWith("/conversations")) return Response.json({items:[conversationFixture("group","Team",{can_write:true}),conversationFixture("readonly","Read only",{can_write:false})]});

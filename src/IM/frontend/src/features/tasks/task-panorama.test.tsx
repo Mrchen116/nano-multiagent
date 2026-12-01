@@ -1,3 +1,4 @@
+import { taskReceipt } from '../../test/task-receipt';
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -237,7 +238,7 @@ describe("panorama, focus pagination, and chat return context", () => {
         const body = JSON.parse(init.body as string);
         writes.push(body);
         Object.assign(waiting, { status: body.operations[0].patch.status, wait: undefined });
-        return Response.json({ graph_id: currentGraph.graph_id });
+        return Response.json(taskReceipt(currentGraph.graph_id,currentGraph.revision + 1));
       }
       return fetchBefore(url);
     });

@@ -17,7 +17,9 @@ PRIMITIVES = re.compile(
     r"|\b(URLRequest|AsyncImage)\s*\("
     r"|\.\s*(dataTask|uploadTask|downloadTask|webSocketTask|upload|download|bytes|data)\s*\(\s*(?:with|for|from|resumeData)\s*:"
 )
-COMMENTS_AND_STRINGS = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"')
+COMMENTS_AND_STRINGS = re.compile(
+    r'//[^\n]*|/\*[\s\S]*?\*/|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"'
+)
 
 
 def violations(source: Path) -> list[str]:
@@ -25,12 +27,16 @@ def violations(source: Path) -> list[str]:
     for path in sorted(source.rglob("*.swift")):
         relative = path.relative_to(source).as_posix()
         text = path.read_text()
-        code = COMMENTS_AND_STRINGS.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), text)
+        code = COMMENTS_AND_STRINGS.sub(
+            lambda match: re.sub(r"[^\n]", " ", match[0]), text
+        )
         for match in PRIMITIVES.finditer(code):
             symbol = next(part for part in match.groups() if part)
             if relative not in OWNERS.get(symbol, set()):
                 line = code.count("\n", 0, match.start()) + 1
-                findings.append(f"{relative}:{line}: {symbol} bypasses the iOS IM HTTP or WS transport")
+                findings.append(
+                    f"{relative}:{line}: {symbol} bypasses the iOS IM HTTP or WS transport"
+                )
     return findings
 
 

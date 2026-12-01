@@ -260,7 +260,9 @@ def test_web_frontend_avoids_node_bound_product_contracts_root_barrel() -> None:
 
 
 def test_ios_network_primitives_require_the_transport_adapter(tmp_path: Path) -> None:
-    check = runpy.run_path(str(ROOT / "src/IM/ios/scripts/check-http-transports.py"))["violations"]
+    check = runpy.run_path(str(ROOT / "src/IM/ios/scripts/check-http-transports.py"))[
+        "violations"
+    ]
     assert check(ROOT / "src/IM/ios/NanoIM") == []
     feature = tmp_path / "Chat.swift"
     feature.write_text(

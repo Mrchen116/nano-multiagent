@@ -1,3 +1,4 @@
+import { taskReceipt } from '../../test/task-receipt';
 import { conversationFixture } from '../../test/conversation';
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -193,7 +194,7 @@ beforeEach(() => {
       if (init?.method === "POST") {
         const body = JSON.parse(init.body as string);
         writes.push({ url, body });
-        return Response.json({ graph_id: "tg-new", revision: 6 });
+        return Response.json(taskReceipt('tg-new',6));
       }
       if (url.includes("/conversations")) {
         return Response.json({

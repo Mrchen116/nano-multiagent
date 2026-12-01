@@ -14,13 +14,13 @@ const conversation = z.object({id:text, title:text, visibility:z.enum(['public',
 const details = {
   title:text, mode, status, proposed_for_user_id:text.nullish(), wait:wait.optional(), wait_health:health.optional(),
   prereq_blocked:flag.optional(), blocked_by_dag:flag.optional(), root_title:text.optional(), root_goal_summary:text.optional(),
-  created_by:actor.optional(), assignee:actor.nullish(), can_edit:flag.optional(), can_delete:flag.optional(),
+  created_by:actor.nullish(), assignee:actor.nullish(), can_edit:flag.optional(), can_delete:flag.optional(),
   can_claim:flag.optional(), direct_counts:counts.optional(),
 };
 const meta = {graph_id:text, root_node_id:text, revision:integer, updated_at:text, updated_by:text, relative_url:text};
 const node = z.object({...details, id:text, container_id:nullableText, description:text, result:text,
   change_note:text.optional(), derived_from_id:nullableText, selected_candidate_id:nullableText, selection_reason:text,
-  links:z.array(text), order:integer, created_at:text, updated_at:text, updated_by:text, updated_by_actor:actor.optional(),
+  links:z.array(text), order:integer, created_at:text, updated_at:text, updated_by:text, updated_by_actor:actor.nullish(),
   last_chat_id:nullableText, last_chat_title:nullableText});
 const edge = z.object({from:text,to:text});
 const graph = z.object({...meta, schema_version:z.literal(2), conversation:conversation.optional(), created_at:text,
@@ -45,7 +45,10 @@ const operation = z.discriminatedUnion('op', [
   z.object({op:z.literal('set_derivation'),node_id:text,derived_from_id:nullableText}),
   z.object({op:z.literal('select_candidate'),scope_id:text,node_id:nullableText,reason:text.optional()}),
 ]);
-const mutation = z.object({graph_id:text,status:status.optional()});
+const refs = z.record(text,text);
+const created = card.extend({created_at:text, client_refs:refs.optional()});
+const changed = created.extend({client_refs:refs, changed_ids:z.array(text)});
+const deleted = z.object({graph_id:text,revision:integer,deleted_ids:z.array(text),deleted:flag,updated_by:text});
 const write = {request_key:text,conversation_id:text.optional()};
 const revision = {...write,base_revision:integer};
 const base = '/im/v1/task-graphs';
@@ -59,11 +62,11 @@ export const taskHttp = {
   get: imJsonOperation(graphPath,'GET',z.union([graph,scoped])),
   activity: imJsonOperation('/im/v1/conversations/:conversation_id/task-activity','GET',z.object({items:z.array(activity)})),
   runtime: imJsonOperation(`${graphPath}/runtime`,'GET',z.object({state:z.enum(['running','idle','offline','unknown'])})),
-  create: imJsonOperation(base,'POST',mutation,z.object({...write,title:text,description:text.optional(),result:text.optional(),
+  create: imJsonOperation(base,'POST',created,z.object({...write,title:text,description:text.optional(),result:text.optional(),
     mode:mode.optional(),status:status.optional(),assignee:actorRef.nullish(),proposed_for_user_id:text.nullish(),wait:wait.optional(),
     operations:z.array(operation).optional()})),
-  apply: imJsonOperation(`${graphPath}/apply`,'POST',mutation,z.object({...revision,operations:z.array(operation),change_note:text.optional()})),
-  delete: imJsonOperation(graphPath,'DELETE',mutation,z.object({...revision,node_id:text.optional()})),
+  apply: imJsonOperation(`${graphPath}/apply`,'POST',changed,z.object({...revision,operations:z.array(operation),change_note:text.optional()})),
+  delete: imJsonOperation(graphPath,'DELETE',deleted,z.object({...revision,node_id:text.optional()})),
 };
 
 export const fullTaskGraph = graph;
