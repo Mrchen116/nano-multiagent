@@ -126,18 +126,71 @@ describe('IM server worker_policy persistence, dual fingerprint parity, and work
         ];
         return { worker_runtimes: currentCatalog };
       }
-      if (action === 'agent.config.apply') {
+      if (action === 'agent.config.apply' || action === 'agent.create') {
         return {
           status: 'applied',
           operation_id: payload.operation_id,
           candidate_fingerprint: payload.candidate_fingerprint,
-          agent: payload.agent,
+          agent: {
+            ...payload.agent,
+            workspace_root: payload.agent.workspace_root ?? '/tmp/ws',
+          },
         };
       }
       return { ok: true };
     });
 
     try {
+      // Creation path persists customized worker_policy on Global agents (regression for F1)
+      const created = await app.inject({
+        method: 'POST',
+        url: '/im/v1/nodes/n/agents',
+        payload: {
+          agent_id: 'created-with-policy',
+          display_name: 'Created Policy Agent',
+          work_mode: 'global',
+          worker_policy: {
+            allowed_runtimes: ['codex'],
+            default_runtime: 'codex',
+            runtime_models: {
+              codex: { default_model: 'gpt-5.4', allowed_models: ['gpt-5.4'] },
+            },
+          },
+        },
+      });
+      expect(created.statusCode, JSON.stringify(created.json())).toBe(201);
+      expect(created.json().worker_policy).toEqual({
+        allowed_runtimes: ['codex'],
+        default_runtime: 'codex',
+        runtime_models: {
+          codex: { default_model: 'gpt-5.4', allowed_models: ['gpt-5.4'] },
+        },
+      });
+      const createdRow = db.prepare("SELECT worker_policy_json FROM agent_profiles WHERE agent_id='created-with-policy'").get() as { worker_policy_json: string | null };
+      expect(JSON.parse(createdRow.worker_policy_json!)).toEqual({
+        allowed_runtimes: ['codex'],
+        default_runtime: 'codex',
+        runtime_models: {
+          codex: { default_model: 'gpt-5.4', allowed_models: ['gpt-5.4'] },
+        },
+      });
+
+      // Creation path rejects worker_policy on single_thread agents
+      const rejectedCreate = await app.inject({
+        method: 'POST',
+        url: '/im/v1/nodes/n/agents',
+        payload: {
+          agent_id: 'created-single-bad',
+          display_name: 'Single Bad',
+          work_mode: 'single_thread',
+          worker_policy: {
+            allowed_runtimes: ['dsh'],
+            default_runtime: 'dsh',
+          },
+        },
+      });
+      expect(rejectedCreate.statusCode).toBe(422);
+
       const patch = await app.inject({
         method: 'PATCH',
         url: '/im/v1/agents/a/config',

@@ -469,16 +469,18 @@ export function DesktopLocalComputerCard({
                 const available = rt === "dsh" ? true : Boolean(probe?.available);
                 const checked = selectedWorkerRuntimes.includes(rt);
                 const modelCount = probe?.models?.length ?? 0;
-                const modelSummary = probe?.model_probe_status === "ready" || probe?.model_probe_status === "cached"
-                  ? text(
-                      `已发现 ${modelCount} 个模型${probe.default_model ? ` · 默认 ${probe.default_model}` : ""}`,
-                      `${modelCount} models discovered${probe.default_model ? ` · default ${probe.default_model}` : ""}`,
-                    )
-                  : probe?.model_probe_status === "unavailable"
-                    ? text("暂无法列出模型（仍可使用该引擎默认模型）", "Model list unavailable (engine default still works)")
-                    : probe?.model_probe_status === "unprobed" && available
-                      ? text("尚未探测模型（点击右上角刷新）", "Models not probed yet (click Refresh)")
-                      : null;
+                const modelSummary = !available
+                  ? text("安装后自动探测可用模型", "Models auto-discovered once installed")
+                  : probe?.model_probe_status === "ready" || probe?.model_probe_status === "cached"
+                    ? text(
+                        `已发现 ${modelCount} 个模型${probe.default_model ? ` · 默认 ${probe.default_model}` : ""}`,
+                        `${modelCount} models discovered${probe.default_model ? ` · default ${probe.default_model}` : ""}`,
+                      )
+                    : probe?.model_probe_status === "unavailable"
+                      ? text("暂无法列出模型（仍可使用该引擎默认模型）", "Model list unavailable (engine default still works)")
+                      : probe?.model_probe_status === "unprobed"
+                        ? text("尚未探测模型（点击右上角刷新）", "Models not probed yet (click Refresh)")
+                        : null;
                 const detailText =
                   rt === "dsh"
                     ? text("随客户端内置 · 无需额外安装", "Built into Crewden · No extra install needed")
@@ -505,6 +507,9 @@ export function DesktopLocalComputerCard({
                       setSaveError(null);
                     }}
                   >
+                    <span className={`local-worker-check${checked ? " checked" : ""}`} aria-hidden="true">
+                      {checked ? "✓" : ""}
+                    </span>
                     <div>
                       <strong style={{ fontSize: 13 }}>{zh ? WORKER_LABELS[rt].zh : WORKER_LABELS[rt].en}</strong>
                       <small>{detailText}</small>

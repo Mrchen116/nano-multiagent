@@ -183,19 +183,22 @@ describe('local-worker CLI model passthrough & real DSH runtime dispatch', () =>
         ctx.on('llm/stream', async function*(o) {
           const modelId = typeof o.model === 'string' ? o.model : (o.model?.id ?? String(o.model));
           const delegateTool = (o.tools ?? []).find(t => t.name === 'delegate_worker');
+          const toolNames = (o.tools ?? []).map(t => t.name);
           await appendFile(
             process.env.DSH_HOME + '/requests.jsonl',
             JSON.stringify({
               model: modelId,
               system: o.system ?? o.systemPrompt ?? '',
               delegateTool,
+              toolNames,
               messages: o.messages,
             }) + '\\n',
           );
           const text = JSON.stringify(o.messages);
           // Child DSH worker turn simply returns a concise completion text.
           if (modelId === 'alt-model') {
-            yield { type: 'block-end', index: 0, block: { type: 'text', text: 'ALT_MODEL_DONE' } };
+            const reply = text.includes('FOLLOWUP_PIN') ? 'ALT_MODEL_FOLLOWUP_DONE' : 'ALT_MODEL_DONE';
+            yield { type: 'block-end', index: 0, block: { type: 'text', text: reply } };
             yield { type: 'finish', reason: { kind: 'stop' }, usage: { inputTokens: 10, outputTokens: 5 } };
             return;
           }
@@ -208,7 +211,7 @@ describe('local-worker CLI model passthrough & real DSH runtime dispatch', () =>
                 type: 'tool-call',
                 id: 'call-reject-1',
                 name: 'delegate_worker',
-                arguments: { action: 'start', label: 'Use claude', message: 'do work', runtime: 'claude' },
+                arguments: JSON.stringify({ action: 'start', label: 'Use claude', message: 'do work', runtime: 'claude' }),
               },
             };
             yield { type: 'finish', reason: { kind: 'tool-calls' }, usage: { inputTokens: 10, outputTokens: 5 } };
@@ -222,7 +225,36 @@ describe('local-worker CLI model passthrough & real DSH runtime dispatch', () =>
                 type: 'tool-call',
                 id: 'call-pin-1',
                 name: 'delegate_worker',
-                arguments: { action: 'start', label: 'Run alt', message: 'run with alt', runtime: 'dsh', model: 'fixture:alt-model' },
+                arguments: JSON.stringify({ action: 'start', label: 'Run alt', message: 'run with alt', runtime: 'dsh', model: 'fixture:alt-model' }),
+              },
+            };
+            yield { type: 'finish', reason: { kind: 'tool-calls' }, usage: { inputTokens: 10, outputTokens: 5 } };
+            return;
+          }
+          const sendMatch = text.match(/TRIGGER_SEND_WORKER:([a-zA-Z0-9_-]+)/);
+          if (sendMatch && !text.includes('call-send-pin-1')) {
+            yield {
+              type: 'block-end',
+              index: 0,
+              block: {
+                type: 'tool-call',
+                id: 'call-send-pin-1',
+                name: 'delegate_worker',
+                arguments: JSON.stringify({ action: 'send', worker_id: sendMatch[1], message: 'FOLLOWUP_PIN' }),
+              },
+            };
+            yield { type: 'finish', reason: { kind: 'tool-calls' }, usage: { inputTokens: 10, outputTokens: 5 } };
+            return;
+          }
+          if (text.includes('TRIGGER_REJECT_CODEX') && !text.includes('call-reject-codex-1')) {
+            yield {
+              type: 'block-end',
+              index: 0,
+              block: {
+                type: 'tool-call',
+                id: 'call-reject-codex-1',
+                name: 'delegate_worker',
+                arguments: JSON.stringify({ action: 'start', label: 'Use codex after shrink', message: 'do work', runtime: 'codex' }),
               },
             };
             yield { type: 'finish', reason: { kind: 'tool-calls' }, usage: { inputTokens: 10, outputTokens: 5 } };
@@ -264,6 +296,7 @@ describe('local-worker CLI model passthrough & real DSH runtime dispatch', () =>
     const registeredDshModels = [
       { name: 'fixture:main-model', provider: 'fixture', model: 'main-model', display_name: 'Main' },
       { name: 'fixture:alt-model', provider: 'fixture', model: 'alt-model', display_name: 'Alt' },
+      { name: 'fixture:third-model', provider: 'fixture', model: 'third-model', display_name: 'Third' },
     ];
     const config = {
       agentId: 'g1',
@@ -274,8 +307,8 @@ describe('local-worker CLI model passthrough & real DSH runtime dispatch', () =>
       displayName: 'Global One',
       workerRuntime: 'dsh' as const,
       workerRuntimes: ['dsh' as const, 'codex' as const],
-      workerPolicy: null,
-      features: { intelligent_ui: false, task_graph: false, memory_curation: false, skill_creation: false },
+      workerPolicy: null as { allowed_runtimes: ('dsh' | 'codex')[]; default_runtime: 'dsh' | 'codex' } | null,
+      features: { intelligent_ui: false, task_graph: false, memory_curation: true, skill_creation: false },
       toolAllowlist: ['read'],
     };
     const binding = {
@@ -299,6 +332,7 @@ describe('local-worker CLI model passthrough & real DSH runtime dispatch', () =>
                 models: [
                   { id: 'main-model', contextWindow: 100000 },
                   { id: 'alt-model', contextWindow: 100000 },
+                  { id: 'third-model', contextWindow: 100000 },
                 ],
               },
             },
@@ -383,7 +417,7 @@ describe('local-worker CLI model passthrough & real DSH runtime dispatch', () =>
       const requests = (await readFile(join(home, 'requests.jsonl'), 'utf8'))
         .trim()
         .split('\n')
-        .map(line => JSON.parse(line) as { model: string; system: unknown; delegateTool: unknown; messages: unknown[] });
+        .map(line => JSON.parse(line) as { model: string; system: unknown; delegateTool: unknown; toolNames?: string[]; messages: unknown[] });
 
       const rootRequests = requests.filter(r => r.model === 'main-model');
       expect(rootRequests.length).toBeGreaterThanOrEqual(3);
@@ -404,8 +438,79 @@ describe('local-worker CLI model passthrough & real DSH runtime dispatch', () =>
       expect(lastRootMessages).toContain('worker_runtime_not_allowed');
       expect(lastRootMessages).toContain('available_workers');
 
-      // 4. Child DSH worker actually ran on alt-model
-      expect(requests.some(r => r.model === 'alt-model')).toBe(true);
+      // 4. Child DSH worker actually ran on alt-model AND remained an isolated work worker without Nano memory tools (F2)!
+      const altRequests = requests.filter(r => r.model === 'alt-model');
+      expect(altRequests.length).toBeGreaterThanOrEqual(1);
+      expect(altRequests[0]!.toolNames ?? []).not.toContain('memory');
+      expect(altRequests[0]!.toolNames ?? []).not.toContain('memory_maintenance');
+
+      // Wait for subagent-settled wake-up to reach root with model=fixture:alt-model (AC-W2)
+      let pinnedWorkerId = '';
+      await expect
+        .poll(async () => {
+          const all = (await readFile(join(home, 'requests.jsonl'), 'utf8')).trim().split('\n').filter(Boolean);
+          const rootDump = all
+            .map(l => JSON.parse(l) as { model: string; messages: unknown[] })
+            .filter(r => r.model === 'main-model')
+            .map(r => JSON.stringify(r.messages))
+            .join('\n');
+          const match = rootDump.match(/\\"worker_id\\":\\"(worker-[a-f0-9]+)\\"/);
+          if (match) pinnedWorkerId = match[1]!;
+          return rootDump.includes('[Worker usage: model=fixture:alt-model');
+        }, { timeout: 10000 })
+        .toBe(true);
+      expect(pinnedWorkerId).toMatch(/^worker-/);
+
+      // 5. Parent revision & model change + workerPolicy shrink + full runtime restart:
+      //    - Existing pinned DSH worker keeps pinned alt-model on follow-up send (NOT parent's new third-model) (PJ-W2)
+      //    - New start on removed runtime 'codex' is rejected without killing existing worker (PJ-W2)
+      const shrunkConfig = {
+        ...config,
+        revision: '2',
+        model: 'third-model',
+        workerPolicy: { allowed_runtimes: ['dsh' as const], default_runtime: 'dsh' as const },
+      };
+      expect(await client.rpc.request('configuration.apply', shrunkConfig)).toMatchObject({
+        effective: true,
+        revision: '2',
+      });
+      await client.shutdown();
+      client = new RuntimeClient({
+        home,
+        cwd: home,
+        env: { NANO_TEST_KEY: 'fixture' },
+      });
+      registerNoopTaskHosts(client);
+      await client.rpc.request('initialize', {
+        protocol: 1,
+        agents: [shrunkConfig],
+        bindings: [binding],
+        workerCatalog: initialCatalog,
+        registeredDshModels,
+      });
+      await client.rpc.request('session.ensure', binding);
+
+      // Follow-up send to existing pinned DSH worker survives restart & revision change and keeps alt-model
+      await submit('m3', `TRIGGER_SEND_WORKER:${pinnedWorkerId}`);
+      await expect
+        .poll(async () => {
+          const all = await readFile(join(home, 'requests.jsonl'), 'utf8');
+          const altCount = all
+            .trim()
+            .split('\n')
+            .filter(Boolean)
+            .map(l => JSON.parse(l) as { model: string; messages: unknown[] })
+            .filter(r => r.model === 'alt-model' && JSON.stringify(r.messages).includes('FOLLOWUP_PIN')).length;
+          return altCount >= 1;
+        }, { timeout: 10000 })
+        .toBe(true);
+
+      // New start on removed runtime 'codex' is rejected after shrink, and DSH default reflects parent's new third-model (F3 + PJ-W2)
+      await submit('m4', 'TRIGGER_REJECT_CODEX');
+      const finalDump = await readFile(join(home, 'requests.jsonl'), 'utf8');
+      expect(finalDump).toContain('call-reject-codex-1');
+      expect(finalDump).toContain('is not allowed for this Agent or is disabled on this node.');
+      expect(finalDump).toContain('fixture:third-model');
     } finally {
       if (client) {
         await client.shutdown().catch(() => {

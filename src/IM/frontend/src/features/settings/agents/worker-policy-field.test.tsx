@@ -219,4 +219,49 @@ describe("WorkerPolicyField progressive disclosure & validation", () => {
     expect(screen.getByRole("button", { name: "刷新节点引擎与模型" })).toBeDisabled();
     expect(screen.getByRole("checkbox", { name: "内置默认引擎" })).toBeDisabled();
   });
+
+  it("handles Enter in manual model input without form submit, preserves custom default_model, and validates DSH against agent base model", async () => {
+    const user = userEvent.setup();
+    const onFormSubmit = vi.fn((e: React.FormEvent) => e.preventDefault());
+    render(
+      <form onSubmit={onFormSubmit}>
+        <Harness
+          initial={{
+            allowed_runtimes: ["dsh", "codex"],
+            default_runtime: "dsh",
+            runtime_models: {
+              codex: { default_model: "gpt-6-manual-override" },
+            },
+          }}
+        />
+      </form>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "自定义引擎与模型" }));
+    const codexRow = screen.getByTestId("worker-row-codex");
+    await user.click(within(codexRow).getByRole("button", { name: /配置模型/ }));
+    const codexDrawer = screen.getByTestId("worker-model-drawer-codex");
+    // Out-of-catalog saved default_model remains visible in <select> when not restricted (FE-W4)
+    const select = within(codexDrawer).getByLabelText("该引擎默认模型覆盖") as HTMLSelectElement;
+    expect(select.value).toBe("gpt-6-manual-override");
+
+    // Switch to allowlist and press Enter in manual model input -> adds model without submitting outer form (FE-W3)
+    await user.click(within(codexDrawer).getByLabelText("收紧为指定白名单"));
+    const manualInput = within(codexDrawer).getByLabelText("手动添加允许模型 ID");
+    await user.type(manualInput, "gpt-6-enter-added{Enter}");
+    expect(onFormSubmit).not.toHaveBeenCalled();
+    const parsed = JSON.parse(screen.getByTestId("policy-json").textContent ?? "null") as AgentWorkerPolicy;
+    expect(parsed.runtime_models?.codex?.allowed_models).toContain("gpt-6-enter-added");
+
+    // DSH allowlist validation honors agent's own default_model when it differs from node platform default (F3)
+    const policyWithAgentBaseOnly: AgentWorkerPolicy = {
+      allowed_runtimes: ["dsh"],
+      default_runtime: "dsh",
+      runtime_models: {
+        dsh: { allowed_models: ["deepseek:deepseek-reasoner"] },
+      },
+    };
+    expect(validateWorkerPolicyDraft(policyWithAgentBaseOnly, SAMPLE_CATALOG, "global", true, undefined, "deepseek:deepseek-reasoner")).toBeNull();
+    expect(validateWorkerPolicyDraft(policyWithAgentBaseOnly, SAMPLE_CATALOG, "global", true, undefined, "deepseek:deepseek-chat")).not.toBeNull();
+  });
 });

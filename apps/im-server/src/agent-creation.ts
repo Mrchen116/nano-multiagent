@@ -278,6 +278,7 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
       reasoning_effort: b.reasoning_effort ?? null,
       approval_mode: b.approval_mode ?? null,
       work_mode: b.work_mode ?? "global",
+      worker_policy: b.worker_policy ?? null,
       workspace_root: b.workspace_root ?? null,
       heartbeat_json: null,
       confirm_existing_workspace: b.confirm_existing_workspace === true,

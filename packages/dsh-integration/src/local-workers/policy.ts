@@ -118,6 +118,17 @@ function catalogEntryFor(
   };
 }
 
+function effectiveDshBaseModel(
+  config: WorkerPolicyConfigView,
+  entry: WorkerRuntimeCatalogItem,
+  registeredDshModels: readonly RegisteredDshModelDescriptor[],
+): string | null {
+  const registeredName = registeredDshModels.find(
+    m => m.provider === config.provider && m.model === config.model,
+  )?.name;
+  return registeredName ?? (config.model || null) ?? entry.default_model ?? null;
+}
+
 function buildAvailableWorkersSummary(
   config: WorkerPolicyConfigView,
   catalog: readonly WorkerRuntimeCatalogItem[],
@@ -132,12 +143,17 @@ function buildAvailableWorkersSummary(
     const entry = catalogEntryFor(runtime, config, catalog, registeredDshModels);
     const modelPolicy = config.workerPolicy?.runtime_models?.[runtime];
     const restricted = Boolean(modelPolicy?.allowed_models && modelPolicy.allowed_models.length > 0);
-    const defaultModel = modelPolicy?.default_model ?? entry.default_model ?? (runtime === 'dsh' ? config.model : null);
-    const models = !entry.available
+    const defaultModel = modelPolicy?.default_model
+      ?? (runtime === 'dsh' ? effectiveDshBaseModel(config, entry, registeredDshModels) : entry.default_model)
+      ?? null;
+    const rawModels = !entry.available
       ? []
       : restricted
         ? [...modelPolicy!.allowed_models!]
         : entry.models.map(item => item.id);
+    const orderedModels = defaultModel && rawModels.includes(defaultModel)
+      ? [defaultModel, ...rawModels.filter(m => m !== defaultModel)]
+      : rawModels;
     return {
       runtime,
       is_default: runtime === effectiveDefault,
@@ -145,7 +161,7 @@ function buildAvailableWorkersSummary(
       default_model: defaultModel,
       model_probe_status: entry.model_probe_status,
       restricted,
-      models: models.slice(0, MAX_CONTEXT_MODELS_PER_RUNTIME),
+      models: orderedModels.slice(0, MAX_CONTEXT_MODELS_PER_RUNTIME),
     };
   });
 }
@@ -273,8 +289,8 @@ export function resolveWorkerDispatch(
       }
       return { ok: true, runtime: 'dsh', dshRoute: descriptor, resolvedModel: targetModelId };
     }
+    const currentDshName = effectiveDshBaseModel(config, entry, registeredDshModels) ?? config.model;
     if (whitelist) {
-      const currentDshName = registeredDshModels.find(m => m.provider === config.provider && m.model === config.model)?.name ?? config.model;
       if (!whitelist.includes(currentDshName) && !whitelist.includes(config.model)) {
         return reject(
           'worker_model_not_allowed',
@@ -282,7 +298,7 @@ export function resolveWorkerDispatch(
         );
       }
     }
-    return { ok: true, runtime: 'dsh', resolvedModel: config.model };
+    return { ok: true, runtime: 'dsh', resolvedModel: currentDshName };
   }
 
   // External CLI runtime (codex / claude / antigravity)
@@ -365,8 +381,13 @@ export function formatWorkerRuntimesContext(
   const effectiveDefault = config.workerPolicy
     ? config.workerPolicy.default_runtime
     : defaultWorkerRuntimeFor(allowed);
+  const configuredDefaultDisabled = Boolean(config.workerPolicy && !allowed.includes(effectiveDefault));
 
-  const lines: string[] = ['Available background worker runtimes (omit runtime & model by default):'];
+  const lines: string[] = [
+    configuredDefaultDisabled
+      ? `Available background worker runtimes (configured default "${effectiveDefault}" is currently disabled on this node; pass an explicit runtime from the list below and omit model by default):`
+      : 'Available background worker runtimes (omit runtime & model by default):',
+  ];
   for (const runtime of allowed) {
     const entry = catalogEntryFor(runtime, config, catalog, registeredDshModels);
     const tag = runtime === effectiveDefault ? `${runtime} [default]` : runtime;
@@ -376,7 +397,9 @@ export function formatWorkerRuntimesContext(
     }
     const modelPolicy = config.workerPolicy?.runtime_models?.[runtime];
     const whitelist = modelPolicy?.allowed_models && modelPolicy.allowed_models.length > 0 ? modelPolicy.allowed_models : null;
-    const defaultModel = modelPolicy?.default_model ?? entry.default_model ?? (runtime === 'dsh' ? config.model : null);
+    const defaultModel = modelPolicy?.default_model
+      ?? (runtime === 'dsh' ? effectiveDshBaseModel(config, entry, registeredDshModels) : entry.default_model)
+      ?? null;
     const defaultPart = defaultModel
       ? `default=${defaultModel}${modelPolicy?.default_model ? ' (override)' : ''}`
       : 'default=cli-default';

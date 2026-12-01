@@ -236,4 +236,48 @@ describe('local-workers policy resolution & context formatting', () => {
     expect(rendered).toContain('antigravity: unavailable');
     expect(rendered).not.toContain('should-not-appear');
   });
+
+  it('uses the Agent own base model for DSH default, warns when default_runtime is disabled, and orders rejection models default-first', () => {
+    const manyModels = Array.from({ length: 15 }, (_, i) => ({
+      id: `m-${i + 1}`,
+      is_default: i === 13,
+    }));
+    const catalog = sampleCatalog({
+      codex: {
+        default_model: 'm-14',
+        models: manyModels,
+      },
+    });
+    // Agent base model (deepseek:deepseek-reasoner) differs from node default (deepseek:deepseek-chat)
+    const cfg = baseConfig({
+      provider: 'deepseek',
+      model: 'deepseek-reasoner',
+    });
+    const rendered = formatWorkerRuntimesContext(cfg, catalog, dshModels);
+    expect(rendered).toContain('dsh [default]: ready | default=deepseek:deepseek-reasoner');
+    const defaultDispatch = resolveWorkerDispatch(cfg, catalog, dshModels, {});
+    expect(defaultDispatch).toEqual({ ok: true, runtime: 'dsh', resolvedModel: 'deepseek:deepseek-reasoner' });
+
+    // Rejection available_workers prioritizes default_model first even when truncated to 12
+    const rej = resolveWorkerDispatch(cfg, catalog, dshModels, { runtime: 'claude' });
+    expect(rej.ok).toBe(false);
+    if (!rej.ok) {
+      const dshSummary = rej.available_workers.find(w => w.runtime === 'dsh');
+      expect(dshSummary?.default_model).toBe('deepseek:deepseek-reasoner');
+      const codexSummary = rej.available_workers.find(w => w.runtime === 'codex');
+      expect(codexSummary?.models[0]).toBe('m-14');
+      expect(codexSummary?.models).toHaveLength(MAX_CONTEXT_MODELS_PER_RUNTIME);
+    }
+
+    // Configured default_runtime disabled on node emits explicit warning header
+    const disabledDefaultCfg = baseConfig({
+      workerPolicy: {
+        allowed_runtimes: ['dsh', 'claude'],
+        default_runtime: 'claude',
+      },
+    });
+    const disabledRendered = formatWorkerRuntimesContext(disabledDefaultCfg, catalog, dshModels);
+    expect(disabledRendered).toContain('configured default "claude" is currently disabled on this node');
+    expect(disabledRendered).not.toContain('omit runtime & model by default');
+  });
 });

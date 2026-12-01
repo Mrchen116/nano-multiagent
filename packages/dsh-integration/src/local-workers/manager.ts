@@ -167,11 +167,13 @@ export class LocalWorkers {
       const stale = new Set<string>();
       for (const [id, r] of domain.table('workers').entries()) {
         if (r.runtime === 'dsh') {
+          const model = r.resolvedModel ?? r.requestedModel;
           this.dshUsage.set(id, {
             rootId: r.rootId,
             turnCount: r.turnCount ?? 0,
             ...(r.totalTokens !== undefined ? { totalTokens: r.totalTokens } : {}),
             ...(r.tokensPartial ? { tokensPartial: true } : {}),
+            ...(model ? { model } : {}),
           });
         } else if (['starting', 'running'].includes(r.state)) {
           stale.add(id);
@@ -258,6 +260,7 @@ export class LocalWorkers {
           ? { totalTokens: existing.totalTokens }
           : {}),
       ...(snapshot.tokensPartial || existing.tokensPartial ? { tokensPartial: true } : {}),
+      ...(existing.model ? { model: existing.model } : {}),
     });
   }
 
@@ -269,6 +272,7 @@ export class LocalWorkers {
       turnCount: entry.turnCount,
       ...(entry.totalTokens !== undefined ? { totalTokens: entry.totalTokens } : {}),
       ...(entry.tokensPartial ? { tokensPartial: true } : {}),
+      ...(entry.model ? { model: entry.model } : {}),
     };
   }
 
@@ -404,11 +408,13 @@ export class LocalWorkers {
     };
     await (await this.domain).table('workers').put(row.workerId, updated);
     if (row.runtime === 'dsh') {
+      const model = updated.resolvedModel ?? updated.requestedModel ?? this.dshUsage.get(row.workerId)?.model;
       this.dshUsage.set(row.workerId, {
         rootId: row.rootId,
         turnCount,
         ...(totalTokens !== undefined ? { totalTokens } : {}),
         ...(tokensPartial ? { tokensPartial: true } : {}),
+        ...(model ? { model } : {}),
       });
     }
     this.workChanged(row.rootId);
@@ -563,7 +569,12 @@ export class LocalWorkers {
         ...(modelSelection?.resolvedModel ? { resolvedModel: modelSelection.resolvedModel } : {}),
       };
       if (runtime === 'dsh') {
-        this.dshUsage.set(workerId, { rootId: root.id, turnCount: 0 });
+        const dshModel = modelSelection?.resolvedModel;
+        this.dshUsage.set(workerId, {
+          rootId: root.id,
+          turnCount: 0,
+          ...(dshModel ? { model: dshModel } : {}),
+        });
       }
       await this.change(row, { createdAt: now, updatedAt: now, turnCount: 0 });
       try {
@@ -703,10 +714,12 @@ export class LocalWorkers {
       });
 
       if (source === 'turn-end' && !wakeText.includes('[Worker usage:')) {
+        const resolvedWakeModel = updatedRow.resolvedModel ?? updatedRow.requestedModel;
         const trailer = formatWorkerUsage({
           turnCount: updatedRow.turnCount ?? 0,
           ...(updatedRow.totalTokens !== undefined ? { totalTokens: updatedRow.totalTokens } : {}),
           ...(updatedRow.tokensPartial ? { tokensPartial: true } : {}),
+          ...(resolvedWakeModel ? { model: resolvedWakeModel } : {}),
         });
         wakeText = `${wakeText}\n${trailer}`;
       }

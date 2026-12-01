@@ -1479,8 +1479,9 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
         draft?.work_mode,
         zh,
         detailQuery.data?.display.data?.revoked_runtimes,
+        draft?.default_model ?? platformDefaultModel,
       ),
-    [draft?.worker_policy, capabilities?.worker_runtimes, draft?.work_mode, zh, detailQuery.data?.display.data?.revoked_runtimes],
+    [draft?.worker_policy, capabilities?.worker_runtimes, draft?.work_mode, zh, detailQuery.data?.display.data?.revoked_runtimes, draft?.default_model, platformDefaultModel],
   );
   const activeNodeIdForRefresh = draft?.node_id ?? capabilities?.node_id ?? "";
   const refreshWorkersMutation = useMutation({
@@ -2003,6 +2004,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
             nodeCatalog={capabilities.worker_runtimes ?? []}
             dshModelOptions={availableModels}
             platformDefaultModel={platformDefaultModel}
+            agentDefaultModel={draft.default_model ?? null}
             serverRevokedRuntimes={detailQuery.data?.display.data?.revoked_runtimes}
             disabled={readOnly}
             offlineNotice={settings.nodeState === "offline"}

@@ -46,23 +46,25 @@ function modelsForRuntime(
   entry: WorkerRuntimeCatalogItem | undefined,
   dshModelOptions: readonly ModelOption[],
   platformDefaultModel: string | null,
+  agentDefaultModel: string | null = null,
 ): { models: WorkerModelOption[]; defaultModel: string | null; probeStatus: WorkerRuntimeCatalogItem["model_probe_status"] } {
   if (runtime === "dsh") {
+    const resolvedDshDefault = agentDefaultModel || platformDefaultModel || entry?.default_model || null;
     if (entry && entry.models.length > 0) {
       return {
         models: entry.models,
-        defaultModel: entry.default_model ?? platformDefaultModel,
+        defaultModel: resolvedDshDefault,
         probeStatus: entry.model_probe_status,
       };
     }
     const mapped: WorkerModelOption[] = dshModelOptions.map((m) => ({
       id: m.name,
       ...(m.display_name && m.display_name !== m.name ? { display_name: m.display_name } : {}),
-      ...(m.name === platformDefaultModel ? { is_default: true } : {}),
+      ...(m.name === resolvedDshDefault ? { is_default: true } : {}),
     }));
     return {
       models: mapped,
-      defaultModel: platformDefaultModel ?? mapped[0]?.id ?? null,
+      defaultModel: resolvedDshDefault ?? mapped[0]?.id ?? null,
       probeStatus: "ready",
     };
   }
@@ -97,6 +99,7 @@ export function validateWorkerPolicyDraft(
   workMode: "global" | "single_thread" | undefined,
   zh: boolean,
   serverRevoked?: readonly WorkerRuntime[],
+  agentDshDefaultModel?: string | null,
 ): string | null {
   if (workMode === "single_thread" || !policy) return null;
   const text = (cn: string, en: string) => (zh ? cn : en);
@@ -126,7 +129,10 @@ export function validateWorkerPolicyDraft(
         );
       }
       const catalogEntry = catalog.find((item) => item.runtime === rt);
-      const effectiveDefault = mp.default_model ?? catalogEntry?.default_model ?? null;
+      const runtimeDefault = rt === "dsh"
+        ? (agentDshDefaultModel || catalogEntry?.default_model || null)
+        : (catalogEntry?.default_model ?? null);
+      const effectiveDefault = mp.default_model ?? runtimeDefault;
       if (mp.default_model && !whitelist.includes(mp.default_model)) {
         return text(
           `${runtimeDisplayName(rt, zh)} 的默认模型「${mp.default_model}」不在允许白名单内。`,
@@ -173,6 +179,7 @@ export interface WorkerPolicyFieldProps {
   nodeCatalog: readonly WorkerRuntimeCatalogItem[];
   dshModelOptions: readonly ModelOption[];
   platformDefaultModel: string | null;
+  agentDefaultModel?: string | null;
   serverRevokedRuntimes?: readonly WorkerRuntime[];
   disabled?: boolean;
   offlineNotice?: boolean;
@@ -189,6 +196,7 @@ export function WorkerPolicyField({
   nodeCatalog,
   dshModelOptions,
   platformDefaultModel,
+  agentDefaultModel = null,
   serverRevokedRuntimes,
   disabled = false,
   offlineNotice = false,
@@ -229,7 +237,15 @@ export function WorkerPolicyField({
     (rt) => nodeEnabledRuntimes.includes(rt) || (policy?.allowed_runtimes.includes(rt) ?? false),
   );
 
-  const validationError = validateWorkerPolicyDraft(policy, nodeCatalog, workMode, zh, serverRevokedRuntimes);
+  const effectiveAgentDshDefault = agentDefaultModel || platformDefaultModel;
+  const validationError = validateWorkerPolicyDraft(
+    policy,
+    nodeCatalog,
+    workMode,
+    zh,
+    serverRevokedRuntimes,
+    effectiveAgentDshDefault,
+  );
   const hasModelOverrides = Boolean(policy?.runtime_models && Object.keys(policy.runtime_models).length > 0);
 
   function ensureExplicitPolicy(): AgentWorkerPolicy {
@@ -328,7 +344,7 @@ export function WorkerPolicyField({
           </span>
           <p className="im-agent-field-help" style={{ margin: "2px 0 0" }}>
             {text(
-              "仅对当前多任务助手生效；默认跟随节点开放的全部引擎与各自默认模型，无需额外配置。",
+              "仅对当前全局助手生效；默认跟随节点开放的全部引擎与各自默认模型，无需额外配置。",
               "Applies to this Global assistant. By default it inherits all engines enabled on the node and their default models.",
             )}
           </p>
@@ -448,12 +464,14 @@ export function WorkerPolicyField({
               const isRevoked = revokedRuntimes.includes(rt);
               const isChecked = effectiveAllowed.includes(rt);
               const isDefault = isChecked && effectiveDefault === rt;
+              const isOfflineStale = offlineNotice && !catalogEntry && rt !== "dsh";
               const isAvailable = rt === "dsh" ? true : Boolean(catalogEntry?.available);
               const { models, defaultModel: catalogDefaultModel, probeStatus } = modelsForRuntime(
                 rt,
                 catalogEntry,
                 dshModelOptions,
                 platformDefaultModel,
+                agentDefaultModel,
               );
               const modelPolicy = policy?.runtime_models?.[rt];
               const isRestricted = Array.isArray(modelPolicy?.allowed_models);
@@ -461,32 +479,42 @@ export function WorkerPolicyField({
 
               const modelSummaryLine = isRevoked
                 ? text("该引擎已在节点停用，无法被新任务调度", "Disabled on node; cannot be scheduled")
-                : !isAvailable
-                  ? text("本机尚未检测到该引擎 CLI，安装并刷新后可用", "CLI not found on this node")
-                  : probeStatus === "ready" || probeStatus === "cached"
-                    ? text(
-                        `已发现 ${models.length} 个可用模型${catalogDefaultModel ? ` · 引擎默认 ${catalogDefaultModel}` : ""}${isRestricted ? ` · 已收紧至 ${modelPolicy!.allowed_models!.length} 个` : ""}`,
-                        `${models.length} models available${catalogDefaultModel ? ` · default ${catalogDefaultModel}` : ""}${isRestricted ? ` · allowlist (${modelPolicy!.allowed_models!.length})` : ""}`,
-                      )
-                    : text(
-                        "暂无法列出模型（未填写模型时仍可正常使用引擎默认模型）",
-                        "Model list unavailable (omitting model still uses engine default)",
-                      );
+                : isOfflineStale
+                  ? text("节点离线，恢复在线后同步本机探测与可用模型", "Node offline; status syncs once reconnected")
+                  : !isAvailable
+                    ? text("本机尚未检测到该引擎 CLI，安装并刷新后可用", "CLI not found on this node")
+                    : !isChecked
+                      ? (probeStatus === "ready" || probeStatus === "cached"
+                          ? text(`未启用（已发现 ${models.length} 个可用模型）`, `Disabled (${models.length} models available)`)
+                          : text("未启用", "Disabled"))
+                      : probeStatus === "ready" || probeStatus === "cached"
+                        ? text(
+                            `已发现 ${models.length} 个可用模型${catalogDefaultModel ? ` · 引擎默认 ${catalogDefaultModel}` : ""}${isRestricted ? ` · 已收紧至 ${modelPolicy!.allowed_models!.length} 个` : ""}`,
+                            `${models.length} models available${catalogDefaultModel ? ` · default ${catalogDefaultModel}` : ""}${isRestricted ? ` · allowlist (${modelPolicy!.allowed_models!.length})` : ""}`,
+                          )
+                        : text(
+                            "暂无法列出模型（未填写模型时仍可正常使用引擎默认模型）",
+                            "Model list unavailable (omitting model still uses engine default)",
+                          );
 
               const effectiveWhitelist = modelPolicy?.allowed_models ?? [];
               const whitelistExcludesRuntimeDefault =
                 isRestricted && (!catalogDefaultModel || !effectiveWhitelist.includes(catalogDefaultModel));
+              const savedCustomDefault: Array<{ id: string; display_name?: string }> =
+                !isRestricted && modelPolicy?.default_model && !models.some((m) => m.id === modelPolicy.default_model)
+                  ? [{ id: modelPolicy.default_model }]
+                  : [];
               const selectableDefaultOptions = isRestricted
                 ? effectiveWhitelist.map((id) => {
                     const match = models.find((m) => m.id === id);
                     return { id, display_name: match?.display_name };
                   })
-                : models;
+                : [...savedCustomDefault, ...models];
 
               return (
                 <div
                   key={rt}
-                  className={`im-worker-row${isRevoked ? " invalid" : ""}`}
+                  className={`im-worker-row${isRevoked ? " invalid" : !isChecked ? " unchecked" : ""}`}
                   data-testid={`worker-row-${rt}`}
                 >
                   <div className="im-worker-row-top">
@@ -501,12 +529,14 @@ export function WorkerPolicyField({
                       <div className="im-worker-row-meta">
                         <div className="im-worker-row-title-line">
                           <span className="im-worker-row-title">{runtimeDisplayName(rt, zh)}</span>
-                          <span className={`im-worker-chip ${isRevoked ? "err" : isAvailable ? "ok" : "warn"}`}>
+                          <span className={`im-worker-chip ${isRevoked ? "err" : isOfflineStale ? "muted" : isAvailable ? "ok" : "warn"}`}>
                             {isRevoked
                               ? text("节点已停用", "Disabled on node")
-                              : isAvailable
-                                ? text("可用", "Ready")
-                                : text("未安装", "Not installed")}
+                              : isOfflineStale
+                                ? text("节点离线", "Offline")
+                                : isAvailable
+                                  ? text("可用", "Ready")
+                                  : text("未安装", "Not installed")}
                           </span>
                         </div>
                         <span className="im-worker-row-sub">{modelSummaryLine}</span>
@@ -574,6 +604,13 @@ export function WorkerPolicyField({
                               </option>
                             ))}
                           </select>
+                        ) : isRestricted ? (
+                          <p className="im-agent-field-help" style={{ margin: 0 }}>
+                            {text(
+                              "请先在下方白名单添加至少 1 个允许模型，随后可在此指定默认模型。",
+                              "Add at least one allowed model below first to choose a default model.",
+                            )}
+                          </p>
                         ) : (
                           <input
                             id={`worker-default-model-${rt}`}
@@ -717,42 +754,51 @@ export function WorkerPolicyField({
                               </div>
                             )}
 
-                            {rt !== "dsh" && (
-                              <div className="im-worker-manual-add">
-                                <input
-                                  type="text"
-                                  className="im-input im-agent-input-mono"
-                                  disabled={disabled}
-                                  value={customModelInputs[rt] ?? ""}
-                                  placeholder={text("手动添加模型 ID（如 o4-mini）", "Add model ID manually (e.g. o4-mini)")}
-                                  aria-label={text("手动添加允许模型 ID", "Add allowed model ID manually")}
-                                  onChange={(event) =>
-                                    setCustomModelInputs((prev) => ({ ...prev, [rt]: event.target.value }))
-                                  }
-                                />
-                                <button
-                                  type="button"
-                                  className="im-worker-btn"
-                                  disabled={disabled || !(customModelInputs[rt] ?? "").trim()}
-                                  onClick={() => {
-                                    const id = (customModelInputs[rt] ?? "").trim();
-                                    if (!id) return;
-                                    const nextList = Array.from(new Set([...effectiveWhitelist, id]));
-                                    let nextDefault = modelPolicy?.default_model ?? undefined;
-                                    if (!nextDefault && (!catalogDefaultModel || !nextList.includes(catalogDefaultModel))) {
-                                      nextDefault = nextList[0];
+                            {rt !== "dsh" && (() => {
+                              const addCustomModel = () => {
+                                const id = (customModelInputs[rt] ?? "").trim();
+                                if (!id) return;
+                                const nextList = Array.from(new Set([...effectiveWhitelist, id]));
+                                let nextDefault = modelPolicy?.default_model ?? undefined;
+                                if (!nextDefault && (!catalogDefaultModel || !nextList.includes(catalogDefaultModel))) {
+                                  nextDefault = nextList[0];
+                                }
+                                updateRuntimeModelPolicy(rt, {
+                                  ...(nextDefault ? { default_model: nextDefault } : {}),
+                                  allowed_models: nextList,
+                                });
+                                setCustomModelInputs((prev) => ({ ...prev, [rt]: "" }));
+                              };
+                              return (
+                                <div className="im-worker-manual-add">
+                                  <input
+                                    type="text"
+                                    className="im-input im-agent-input-mono"
+                                    disabled={disabled}
+                                    value={customModelInputs[rt] ?? ""}
+                                    placeholder={text("手动添加模型 ID（如 o4-mini）", "Add model ID manually (e.g. o4-mini)")}
+                                    aria-label={text("手动添加允许模型 ID", "Add allowed model ID manually")}
+                                    onChange={(event) =>
+                                      setCustomModelInputs((prev) => ({ ...prev, [rt]: event.target.value }))
                                     }
-                                    updateRuntimeModelPolicy(rt, {
-                                      ...(nextDefault ? { default_model: nextDefault } : {}),
-                                      allowed_models: nextList,
-                                    });
-                                    setCustomModelInputs((prev) => ({ ...prev, [rt]: "" }));
-                                  }}
-                                >
-                                  {text("添加", "Add")}
-                                </button>
-                              </div>
-                            )}
+                                    onKeyDown={(event) => {
+                                      if (event.key === "Enter") {
+                                        event.preventDefault();
+                                        addCustomModel();
+                                      }
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="im-worker-btn"
+                                    disabled={disabled || !(customModelInputs[rt] ?? "").trim()}
+                                    onClick={addCustomModel}
+                                  >
+                                    {text("添加", "Add")}
+                                  </button>
+                                </div>
+                              );
+                            })()}
                           </div>
                         )}
                       </div>
@@ -765,7 +811,7 @@ export function WorkerPolicyField({
         </div>
       )}
 
-      {validationError && (
+      {validationError && !(expanded && revokedRuntimes.length > 0) && (
         <p className="im-agent-field-error" role="alert" style={{ marginTop: 8 }}>
           {validationError}
         </p>

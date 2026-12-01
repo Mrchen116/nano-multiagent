@@ -233,10 +233,10 @@ export class Dreaming {
     private readonly readRole?: (config: AgentConfiguration) => Promise<string | undefined>) {
     this.domain = ctx.storageDomain.open(dreamingDomain);
     this.sources = new MemorySources(ctx, options.bindings, async (agentId, childId) => {
-      // Workflow children persist their scoped configuration. Ordinary workers (including old
-      // ones without an override) are outside Dreaming; maintenance has its own catalog.
+      // Workflow children persist their scoped configuration. Ordinary workers (including pinned-model
+      // DSH workers and older ones without an override) are outside Dreaming; maintenance has its own catalog.
       const config = await options.childConfiguration(childId) ?? this.configuration(agentId);
-      return config?.mode !== 'global' || config.modelRouteFrozen === true;
+      return config?.mode !== 'global' || (config.modelRouteFrozen === true && !config.pinnedWorkerModel);
     });
     documents.run = (agent, requestRef, importLegacy) => this.start(agent, false, requestRef, importLegacy);
     ctx.on('agent/created', async ({ agent }) => {

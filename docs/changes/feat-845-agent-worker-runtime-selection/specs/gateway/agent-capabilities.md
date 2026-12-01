@@ -4,7 +4,7 @@
 
 ### Requirement: 节点多选开放后台执行引擎，并支持零 Token 动态发现、缓存刷新与手动兜底
 
-执行节点通过 `gateway.worker_runtimes` 多选配置决定向本节点 Global / PA Agent 开放的后台执行引擎集合（兼容存量单选 `gateway.worker_runtime`），通过各外部 CLI 原生协议执行零 Token 消耗的动态模型发现并由常驻节点唯一持久化至 `<ownerRoot>/worker-models-cache.json`；常规能力读取（`node.capabilities.resolve` / `agent.capabilities.resolve`）零阻塞秒回缓存快照，显式刷新通过独立节点 RPC `node.workers.refresh` 与本机桥接 `local.workers.refresh` 单飞执行并广播 `node.capabilities.changed` 失效能力缓存。
+执行节点通过 `gateway.worker_runtimes` 多选配置决定向本节点 Global / PA Agent 开放的后台执行引擎集合（兼容存量单选 `gateway.worker_runtime`），通过各外部 CLI 原生协议执行零 Token 消耗的动态模型发现并由常驻节点唯一持久化至 `<ownerRoot>/worker-models-cache.json`；常规能力读取（`node.capabilities.resolve` / `agent.capabilities.resolve`）零阻塞秒回缓存快照，显式刷新通过独立节点 RPC `node.workers.refresh`（直返最新目录并由 IM 即时失效节点能力缓存）与本机桥接 `local.workers.refresh`（广播 `node.capabilities.changed` 失效能力缓存）单飞执行。
 
 #### Scenario: 多选开放与存量单选配置平滑兼容
 - **GIVEN** 执行节点配置了多个合法执行引擎，或升级自仅含历史单选 `gateway.worker_runtime` 的节点配置

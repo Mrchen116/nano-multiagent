@@ -622,6 +622,10 @@
   flex: 1 1 180px;
 }
 
+.im-worker-row.unchecked {
+  opacity: 0.74;
+}
+
 @media (max-width: 640px) {
   .im-worker-model-drawer {
     margin-left: 0;

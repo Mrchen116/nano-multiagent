@@ -213,7 +213,10 @@ struct AgentDraft: Equatable, Sendable {
             if whitelist.isEmpty {
                 return L("\(WorkerRuntimeOrder.displayName(rt)) 已开启模型白名单，请至少选择或添加 1 个允许模型。", "\(WorkerRuntimeOrder.displayName(rt)) uses an allowlist; add at least one allowed model.")
             }
-            let entryDefault = catalog.first(where: { $0.runtime == rt })?.default_model
+            let agentBaseDshDefault = default_model.isEmpty ? capabilities?.platform_default_model : default_model
+            let entryDefault = rt == "dsh"
+                ? (agentBaseDshDefault ?? catalog.first(where: { $0.runtime == rt })?.default_model)
+                : catalog.first(where: { $0.runtime == rt })?.default_model
             let effectiveDefault = mp.default_model ?? entryDefault
             if let explicit = mp.default_model, !whitelist.contains(explicit) {
                 return L("\(WorkerRuntimeOrder.displayName(rt)) 的默认模型不在允许白名单内。", "\(WorkerRuntimeOrder.displayName(rt)) default model must be in the allowlist.")

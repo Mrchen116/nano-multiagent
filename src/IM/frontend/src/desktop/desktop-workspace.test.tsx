@@ -273,6 +273,12 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
     expect(within(localCard).getByLabelText("安全审核模型")).toBeInTheDocument();
     expect(within(localCard).getByText(/Antigravity/)).toBeInTheDocument();
     expect(within(localCard).getByText(/已发现 2 个模型/)).toBeInTheDocument();
+    // Uninstalled CLI must NOT claim engine default still works (FE-W2) and checkbox renders explicit checkmark (FE-W1)
+    expect(within(localCard).queryByText(/仍可使用该引擎默认模型/)).toBeNull();
+    expect(within(localCard).getByText("安装后自动探测可用模型")).toBeInTheDocument();
+    const dshCheckIndicator = within(localCard).getByRole("checkbox", { name: /内置默认引擎/ }).querySelector(".local-worker-check");
+    expect(dshCheckIndicator).toHaveClass("checked");
+    expect(dshCheckIndicator).toHaveTextContent("✓");
     // Refresh models button calls /desktop/v1/local-node/refresh-workers
     await user.click(within(localCard).getByRole("button", { name: "刷新可用模型" }));
     await waitFor(() => expect(refreshCalls).toHaveLength(1));

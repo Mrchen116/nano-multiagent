@@ -473,8 +473,16 @@ export function AgentCreatePage() {
     draft.reasoning_effort,
   );
   const workerPolicyError = useMemo(
-    () => validateWorkerPolicyDraft(draft.worker_policy, capabilities?.worker_runtimes ?? [], draft.work_mode, zh),
-    [draft.worker_policy, capabilities?.worker_runtimes, draft.work_mode, zh],
+    () =>
+      validateWorkerPolicyDraft(
+        draft.worker_policy,
+        capabilities?.worker_runtimes ?? [],
+        draft.work_mode,
+        zh,
+        undefined,
+        draft.default_model ?? platformDefaultModel,
+      ),
+    [draft.worker_policy, capabilities?.worker_runtimes, draft.work_mode, zh, draft.default_model, platformDefaultModel],
   );
   const refreshWorkersMutation = useMutation({
     mutationFn: () => refreshNodeWorkers(selectedNodeId),
@@ -730,7 +738,7 @@ export function AgentCreatePage() {
         event.preventDefault();
         setHasSubmitted(true);
         setErrorMessage(null);
-        if (hasValidationErrors || hasStaleReasoning || applyPending || !isNodeOnline || !selectedNodeId) return;
+        if (hasValidationErrors || hasStaleReasoning || Boolean(workerPolicyError) || applyPending || !isNodeOnline || !selectedNodeId) return;
         if (workspaceMode === "custom") {
           const workspaceRoot = normalizedDraft.workspace_root;
           if (!workspaceRoot) {
@@ -965,6 +973,7 @@ export function AgentCreatePage() {
               nodeCatalog={capabilities.worker_runtimes ?? []}
               dshModelOptions={availableModels}
               platformDefaultModel={platformDefaultModel}
+              agentDefaultModel={draft.default_model ?? null}
               disabled={!isNodeOnline}
               offlineNotice={!isNodeOnline}
               onChange={(workerPolicy) => {

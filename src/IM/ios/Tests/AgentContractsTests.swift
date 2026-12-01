@@ -253,6 +253,17 @@ struct AgentContractsTests {
         let wp = try #require(body["worker_policy"] as? [String: Any])
         #expect(wp["default_runtime"] as? String == "codex")
         #expect(wp["allowed_runtimes"] as? [String] == ["dsh", "codex"])
+
+        // DSH allowlist validation honors Agent's own default_model when it differs from platform default (F3)
+        draft.default_model = "deepseek:reasoner"
+        draft.worker_policy = AgentWorkerPolicy(
+            allowed_runtimes: ["dsh"],
+            default_runtime: "dsh",
+            runtime_models: ["dsh": WorkerRuntimeModelPolicy(default_model: nil, allowed_models: ["deepseek:reasoner"])]
+        )
+        #expect(draft.workerPolicyValidationError(capabilities: caps) == nil)
+        draft.default_model = "deepseek:chat"
+        #expect(draft.workerPolicyValidationError(capabilities: caps) != nil)
     }
 }
 

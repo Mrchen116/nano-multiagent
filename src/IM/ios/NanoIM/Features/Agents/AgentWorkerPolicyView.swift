@@ -201,23 +201,35 @@ struct AgentWorkerPolicyDetailView: View {
                                 .disabled(disabled || isDefault || effectiveAllowed.count <= 1)
 
                                 Spacer()
-
-                                NavigationLink(L("配置模型", "Models")) {
-                                    AgentWorkerRuntimeModelsView(
-                                        runtime: rt,
-                                        entry: entry,
-                                        dshModels: capabilities?.models ?? [],
-                                        platformDefaultModel: capabilities?.platform_default_model,
-                                        draft: $draft,
-                                        nodeEnabledRuntimes: nodeEnabledRuntimes,
-                                        disabled: disabled
-                                    )
-                                }
-                                .font(.caption.weight(.semibold))
                             }
                         }
                     }
                     .padding(.vertical, 4)
+
+                    if isChecked && !isRevoked {
+                        NavigationLink {
+                            AgentWorkerRuntimeModelsView(
+                                runtime: rt,
+                                entry: entry,
+                                dshModels: capabilities?.models ?? [],
+                                platformDefaultModel: capabilities?.platform_default_model,
+                                draft: $draft,
+                                nodeEnabledRuntimes: nodeEnabledRuntimes,
+                                disabled: disabled
+                            )
+                        } label: {
+                            HStack {
+                                Text(L("\(WorkerRuntimeOrder.displayName(rt)) 模型设置", "\(WorkerRuntimeOrder.displayName(rt)) model settings"))
+                                    .font(.footnote)
+                                Spacer()
+                                if draft.worker_policy?.runtime_models?[rt] != nil {
+                                    Text(L("已自定义", "Customized"))
+                                        .font(.caption)
+                                        .foregroundStyle(NanoTheme.accent)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -337,7 +349,10 @@ struct AgentWorkerRuntimeModelsView: View {
     }
 
     private var catalogDefaultModel: String? {
-        if runtime == "dsh" { return entry?.default_model ?? platformDefaultModel ?? discoveredModels.first?.id }
+        if runtime == "dsh" {
+            let agentBase = draft.default_model.isEmpty ? nil : draft.default_model
+            return agentBase ?? platformDefaultModel ?? entry?.default_model ?? discoveredModels.first?.id
+        }
         return entry?.default_model
     }
 
