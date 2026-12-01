@@ -40,6 +40,7 @@ import { PillSelector } from "./pill-selector";
 import { SkillSourceSelector } from "./skill-source-selector";
 import { AgentWorkPanel } from "./agent-work-panel";
 import { AgentChannelsPanel } from "./agent-channels-panel";
+import { AgentEventSourcesPanel } from "./agent-event-sources-panel";
 import { useAgentSettingsState } from "./use-agent-settings-state";
 import { SettingsReadNotice } from "./settings-read-notice";
 import { validateWorkerPolicyDraft, WorkerPolicyField } from "./worker-policy-field";
@@ -554,7 +555,7 @@ export function CronCard({ readOnly, operationReadOnly, agentId, draft, onToggle
 }
 
 type SkillsUsageView = "list" | "agent" | "health";
-type AgentDetailSection = "work" | "overview" | "config" | "channels" | "skills" | "plugins" | "sessions";
+type AgentDetailSection = "work" | "overview" | "config" | "channels" | "events" | "skills" | "plugins" | "sessions";
 
 const HEATMAP_DATA_DAYS = 30;
 const UNKNOWN_USAGE_BACKGROUND = "repeating-linear-gradient(45deg, #fafafa, #fafafa 3px, #cbd5e1 3px, #cbd5e1 4px)";
@@ -1591,6 +1592,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
             ["overview", t("agents.detail.sections.overview")],
             ["config", t("agents.detail.sections.config")],
             ["channels", t("agents.detail.sections.channels")],
+            ...(draft.work_mode === "global" ? [["events", t("agents.detail.sections.events")]] : []),
             ["skills", t("agents.detail.sections.skills")],
             ["plugins", t("agents.detail.sections.plugins")],
             ["sessions", t("agents.detail.sections.sessions")],
@@ -1625,6 +1627,8 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
           <AgentOverviewPanel config={detailQuery.data!.config} model={platformDefaultModel} nodeName={displayedNodeName} nodeState={displayedNodeStatus} personal={personal} onConfigure={() => setActiveSection("config")} />
         ) : activeSection === "channels" ? (
           <AgentChannelsPanel agentId={agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
+        ) : activeSection === "events" && draft.work_mode === "global" ? (
+          <AgentEventSourcesPanel agentId={agentId} agentName={detailQuery.data?.config.display_name || agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "sessions" ? (
           <AgentSessionsPanel agentId={agentId} />
         ) : (

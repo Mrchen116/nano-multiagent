@@ -33,6 +33,9 @@ import { registerMediaRoutes } from "./media.js";
 import { registerUserAvatarRoutes } from "./user-avatars.js";
 import { registerControlRoutes } from "./control-routes.js";
 import { ChannelService, registerChannelRoutes } from "./channels.js";
+import { EventDeliveryLoop } from "./event-delivery.js";
+import { EventSourceService, registerEventSourceRoutes } from "./event-sources.js";
+import { EventSourceProposals, registerEventSourceProposalRoutes } from "./event-source-proposals.js";
 import { fail, one, all, type Row, type ImContext } from "./context.js";
 export interface ServerOptions {
   dbPath?: string;
@@ -321,6 +324,53 @@ export async function createServer(options: ServerOptions = {}) {
     }
     fail(400, "unsupported channel message");
   };
+  const eventDeliveries = new EventDeliveryLoop(ctx);
+  const eventSources = new EventSourceService(ctx, eventDeliveries);
+  const eventSourceProposals = new EventSourceProposals(ctx, eventSources);
+  registerEventSourceRoutes(app, ctx, eventSources);
+  registerEventSourceProposalRoutes(app, ctx, eventSourceProposals);
+  ctx.gateway.eventSourceInitialize = (nodeId) => {
+    eventSources.initializeNode(nodeId);
+  };
+  ctx.gateway.eventSourceHandler = (conn, type, p) => {
+    if (type === "event_source.reconcile.result") {
+      const result = eventSources.recordReconcile(conn.node_id, p as any);
+      return {
+        type: "event_source.reconcile.result.ack",
+        payload: { request_id: p.request_id, ...result },
+      };
+    }
+    if (type === "event_source.status") {
+      const result = eventSources.recordStatus(conn.node_id, p as any);
+      return {
+        type: "event_source.status.result",
+        payload: { request_id: p.request_id, ...result },
+      };
+    }
+    if (type === "event.delivery.ack") {
+      const result = eventDeliveries.handleAck(conn.node_id, p as any);
+      return {
+        type: "event.delivery.ack.result",
+        payload: { request_id: p.request_id, ...result },
+      };
+    }
+    if (type === "event.recent_report") {
+      const result = eventSources.recordRecent(conn.node_id, p as any);
+      return {
+        type: "event.recent_report.result",
+        payload: { request_id: p.request_id, ...result },
+      };
+    }
+    if (type === "event_source.proposal.create") {
+      const result = eventSourceProposals.create(conn, p as any);
+      return {
+        type: "event_source.proposal.create.result",
+        payload: { request_id: p.request_id, ...result },
+      };
+    }
+    fail(400, "unsupported event source message");
+  };
+  eventDeliveries.start();
 
   app.route({ ...jsonRouteOptions(serviceHttp.health), handler: () => ({status:"ok"}) });
   app.route({ ...jsonRouteOptions(serviceHttp.healthz), handler: () => ({status:"ok"}) });
@@ -458,6 +508,7 @@ export async function createServer(options: ServerOptions = {}) {
         );
       }
       ctx.messaging.workerPermissions.expire();
+      eventSourceProposals.expire();
       channels.pruneAppliedRemovals();
     },
     Number(process.env.IM_RELAY_WATCHDOG_INTERVAL_SECONDS ?? 30) * 1000,
@@ -478,6 +529,7 @@ export async function createServer(options: ServerOptions = {}) {
   app.addHook("onClose", async () => {
     clearInterval(guard);
     clearInterval(watchdog);
+    eventDeliveries.stop();
     db.close();
   });
   await app.ready();

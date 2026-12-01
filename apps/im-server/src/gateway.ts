@@ -60,6 +60,8 @@ export class Gateway {
   readonly tasks: TaskGraphService;
   channelHandler?: (type: string, payload: Row) => Row | Promise<Row>;
   channelInitialize?: (nodeId: string) => void;
+  eventSourceHandler?: (connection: Connection, type: string, payload: Row) => Row | Promise<Row>;
+  eventSourceInitialize?: (nodeId: string) => void;
   constructor(readonly ctx: ImContext) {
     this.chat=new ChatStreaming(ctx.db,ctx.messaging?.records,{
       workerPermissions:ctx.messaging?.workerPermissions,
@@ -728,6 +730,16 @@ export class Gateway {
       if (!this.channelHandler) fail(400, "channel control unavailable");
       return this.channelHandler(type, p);
     }
+    if (
+      type === "event_source.reconcile.result" ||
+      type === "event_source.status" ||
+      type === "event.delivery.ack" ||
+      type === "event.recent_report" ||
+      type === "event_source.proposal.create"
+    ) {
+      if (!this.eventSourceHandler) fail(400, "event source control unavailable");
+      return this.eventSourceHandler(c, type, p);
+    }
     if (type === "node.delivery_receipt") {
       if (typeof p.external_source_message_id === "string") {
         if (!receiptStatus.safeParse(p.delivery_status).success) fail(400,'invalid_delivery_status');
@@ -1073,6 +1085,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
           if (frame.type === "node.register" && result.type === "ack") {
             ctx.updates?.reconnect(c);
             g.channelInitialize?.(c.node_id);
+            g.eventSourceInitialize?.(c.node_id);
             ctx.messaging.workerPermissions.expire();
             for (const row of all(
               ctx.db,

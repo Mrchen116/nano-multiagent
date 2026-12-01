@@ -175,6 +175,9 @@ struct PersonalAgentManagementView: View {
             NavigationLink { AgentChannelsView(client: client, agentID: agentID) } label: {
                 Label(L("外部通道", "Channels"), systemImage: "antenna.radiowaves.left.and.right")
             }
+            NavigationLink { AgentEventSourcesView(client: client, agentID: agentID) } label: {
+                Label(L("外部事件源", "Event sources"), systemImage: "bolt.horizontal.circle")
+            }
             NavigationLink {
                 AgentSkillsView(client: client, agentID: agentID, canManage: true, global: true, onOpenChat: openChat)
             } label: { Label(L("技能使用情况", "Skill usage"), systemImage: "sparkles") }

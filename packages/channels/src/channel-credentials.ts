@@ -2,9 +2,12 @@ import type { DeviceBindingChallenge } from '@nano/product-contracts/im-device-h
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, diffieHellman, hkdfSync, randomBytes, createCipheriv, createDecipheriv, type KeyObject } from 'node:crypto';
 import { readFile, mkdir, open, rename, chmod } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import type { EventSourceAad } from '@nano/product-contracts';
 
 const algorithm = 'X25519-HKDF-SHA256-AES-256-GCM';
 const context = 'nano-multiagent/channel-envelope-v1';
+const eventSourceContext = 'nano-multiagent/event-source-envelope-v1';
+export type { EventSourceAad };
 export interface ChannelAad { owner_id: string; node_id: string; agent_id: string; channel_id: string; provider: string; credential_revision: number }
 export interface CredentialEnvelope { version: number; algorithm: string; ephemeral_public_key: string; salt: string; nonce: string; ciphertext: string }
 
@@ -45,18 +48,32 @@ export class ChannelKey {
     return Buffer.concat([decipher.update(ciphertext.subarray(0,-16)),decipher.final()]).toString('utf8');
   }
   seal(secret: Record<string, string>, aad: ChannelAad): CredentialEnvelope {
+    return this.sealWithContext(secret, aad, context);
+  }
+  open(envelope: CredentialEnvelope, aad: ChannelAad): Record<string, string> {
+    return this.openWithContext(envelope, aad, context);
+  }
+  /** Seal event source credentials under an isolated HKDF info domain. */
+  sealEventSource(secret: Record<string, string>, aad: EventSourceAad): CredentialEnvelope {
+    return this.sealWithContext(secret, aad, eventSourceContext);
+  }
+  /** Open event source credentials bound to the event-source HKDF info domain and AAD. */
+  openEventSource(envelope: CredentialEnvelope, aad: EventSourceAad): Record<string, string> {
+    return this.openWithContext(envelope, aad, eventSourceContext);
+  }
+  private sealWithContext(secret: Record<string, string>, aad: object, info: string): CredentialEnvelope {
     const ephemeral = generateKeyPairSync('x25519'); const salt = randomBytes(32); const nonce = randomBytes(12);
     const shared = diffieHellman({ privateKey: ephemeral.privateKey, publicKey: createPublicKey(this.key) });
-    const key = Buffer.from(hkdfSync('sha256', shared, salt, context, 32)); const cipher = createCipheriv('aes-256-gcm', key, nonce);
+    const key = Buffer.from(hkdfSync('sha256', shared, salt, info, 32)); const cipher = createCipheriv('aes-256-gcm', key, nonce);
     cipher.setAAD(encodeCredentialRecord(aad)); const encrypted = Buffer.concat([cipher.update(encodeCredentialRecord(secret)), cipher.final(), cipher.getAuthTag()]);
     return { version: 1, algorithm, ephemeral_public_key: publicBytes(ephemeral.privateKey).toString('base64'), salt: salt.toString('base64'), nonce: nonce.toString('base64'), ciphertext: encrypted.toString('base64') };
   }
-  open(envelope: CredentialEnvelope, aad: ChannelAad): Record<string, string> {
+  private openWithContext(envelope: CredentialEnvelope, aad: object, info: string): Record<string, string> {
     try {
       if (envelope.version !== 1 || envelope.algorithm !== algorithm) throw new Error('Unsupported envelope');
       const remote = createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x: Buffer.from(envelope.ephemeral_public_key, 'base64').toString('base64url') }, format: 'jwk' });
       const shared = diffieHellman({ privateKey: this.key, publicKey: remote });
-      const key = Buffer.from(hkdfSync('sha256', shared, Buffer.from(envelope.salt, 'base64'), context, 32));
+      const key = Buffer.from(hkdfSync('sha256', shared, Buffer.from(envelope.salt, 'base64'), info, 32));
       const encrypted = Buffer.from(envelope.ciphertext, 'base64'); const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(envelope.nonce, 'base64'));
       decipher.setAAD(encodeCredentialRecord(aad)); decipher.setAuthTag(encrypted.subarray(-16));
       const decoded: unknown = JSON.parse(Buffer.concat([decipher.update(encrypted.subarray(0, -16)), decipher.final()]).toString('utf8'));

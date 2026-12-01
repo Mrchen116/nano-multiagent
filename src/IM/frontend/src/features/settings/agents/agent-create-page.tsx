@@ -870,7 +870,9 @@ export function AgentCreatePage() {
               selected={draft.skills}
               selectionMode={draft.skills_selection_mode ?? "explicit_denylist"}
               options={capabilities.skills.filter(
-                (skill) => skill.name !== "nano-proactive-care" || (draft.work_mode ?? "global") === "global"
+                (skill) =>
+                  (skill.name !== "nano-proactive-care" && skill.name !== "nano-event-source-development") ||
+                  (draft.work_mode ?? "global") === "global"
               )}
               isLoading={createStateQuery.isLoading}
               errorMessage={createStateQuery.isError ? queryErrorDetail : null}

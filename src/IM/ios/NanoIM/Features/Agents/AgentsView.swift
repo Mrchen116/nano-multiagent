@@ -220,6 +220,12 @@ struct AgentProfileView: View {
                         NavigationLink { AgentChannelsView(client: client, agentID: agentID) } label: {
                             CrewdenDestination(title: L("外部通道", "Channels"), symbol: "antenna.radiowaves.left.and.right")
                         }
+                        if shownContact.work_mode == "global" {
+                            Divider()
+                            NavigationLink { AgentEventSourcesView(client: client, agentID: agentID) } label: {
+                                CrewdenDestination(title: L("外部事件源", "Event sources"), symbol: "bolt.horizontal.circle")
+                            }
+                        }
                         Divider()
                         NavigationLink { AgentSkillsView(client: client, agentID: agentID, canManage: owned, global: shownContact.work_mode == "global", onOpenChat: onOpenChat) } label: {
                             CrewdenDestination(title: L("技能使用情况", "Skill usage"), symbol: "sparkles")

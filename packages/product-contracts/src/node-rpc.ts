@@ -203,6 +203,7 @@ export const nodeCommands = {
   'agent.deletion.preview':command('agent.deletion.preview.result',agent,z.object({workspace:z.object({path:text,witness:text}).optional()})),
   'task.execution.state':{...command('task.execution.state.result',agent,state),read:z.object({state:text.optional()})},
   'task.wait.validate':command('task.wait.validate.result',z.object({agent_id:id,conversation_id:id,graph_id:id,node_id:id,schedule_id:id}),proof,{error:'Invalid task wait request'}),
+  'node.event_source.retry':command('node.event_source.retry.result',agent.extend({source_id:id}),z.object({ok:z.boolean(),error:text.optional()}),{ok:false,error:'Invalid event source retry request'}),
 } as const;
 
 export type NodeCommand = keyof typeof nodeCommands;

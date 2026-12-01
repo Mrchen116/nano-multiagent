@@ -32,6 +32,7 @@ import { DesktopWorkspaceFileLink } from "../../../desktop/workspace-path-action
 import { useTranslation } from "../../../i18n";
 import { awaitPendingDiscard, beginSend } from "../interaction-background";
 import { TaskGraphLink } from "../../tasks/task-graph-link";
+import { EventSourceProposalCard } from "./event-source-proposal-card";
 import { MessageTaskCards } from "./message-task-cards";
 import {
   classifyChatLink,
@@ -2793,5 +2794,12 @@ function MessageContents({message, participants, onActorClick, bodyRef, onCopyCo
           onResolved={() => {/* WS event will update the message status */}}
         />
       ))}
+    {isAgent && (message.event_source_proposals ?? []).map((proposal) => (
+      <EventSourceProposalCard
+        key={proposal.proposal_id}
+        proposal={proposal}
+        readOnly={readOnly}
+      />
+    ))}
   </WorkspaceAgentContext.Provider>;
 }

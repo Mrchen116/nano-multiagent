@@ -192,6 +192,7 @@ export * from './chat.js';
 export * from './attachment-media.js';
 export * from './chat-codec.js';
 export * from './client-parity.js';
+export * from './event-sources.js';
 
 export { intelligentUICatalog, interactiveTools } from './intelligent-ui-catalog.js';
 export { definitionsForRole, effectiveFeatures } from './capabilities.js';

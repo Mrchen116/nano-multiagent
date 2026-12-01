@@ -1,0 +1,1355 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>feat-828 原型 — Agent 外部事件源管理与对话协助接入</title>
+  <style>
+    :root {
+      --im-bg: #f6f6f6;
+      --im-surface: #ffffff;
+      --im-surface-2: #f6f6f6;
+      --im-accent: #6b43d8;
+      --im-accent-fg: #ffffff;
+      --im-accent-soft: #eee7fc;
+      --im-accent-border: #d1bff3;
+      --im-text: #30263e;
+      --im-text-muted: #6d6676;
+      --im-border: #e9e6ec;
+      --im-border-strong: #dad6e0;
+      --im-danger: #c44747;
+      --im-danger-soft: #fdeeee;
+      --im-warning: #aa6b1d;
+      --im-warning-soft: #fef6e7;
+      --im-success: #20835d;
+      --im-success-soft: #e7f5ec;
+      --im-butter: #fff0b5;
+      --im-user-bubble-text: #443424;
+      --im-mint: #ddefe5;
+      --im-font-sans: "Helvetica Neue", "PingFang SC", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      --im-font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+      --im-shadow: 0 8px 24px -12px rgb(48 32 73 / 0.14);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #efedf2;
+      color: var(--im-text);
+      font-family: var(--im-font-sans);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    /* ===== 演示外框（仅原型控制区，不属于产品界面；使用 relative 避免整页截图叠印） ===== */
+    .demo-chrome {
+      position: relative;
+      z-index: 40;
+      background: #231c30;
+      color: #f4f1f8;
+      padding: 10px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 16px;
+      font-size: 12px;
+      border-bottom: 1px solid #3c3152;
+    }
+    .demo-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+      color: #d7c7ff;
+    }
+    .demo-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      color: #cfc9db;
+    }
+    .legend-dot {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgb(255 255 255 / 0.08);
+      font-size: 11px;
+    }
+    .legend-dot.new { background: rgb(107 67 216 / 0.45); color: #efeaff; }
+    .legend-dot.demo { background: rgb(170 107 29 / 0.45); color: #ffe7bf; }
+    .demo-controls {
+      margin-left: auto;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .demo-btn {
+      border: 1px solid rgb(255 255 255 / 0.2);
+      background: rgb(255 255 255 / 0.08);
+      color: #fff;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .demo-btn:hover { background: rgb(255 255 255 / 0.16); }
+    .demo-btn.active {
+      background: var(--im-accent);
+      border-color: #a98ef5;
+      font-weight: 600;
+    }
+    .demo-sep {
+      width: 1px;
+      height: 16px;
+      background: rgb(255 255 255 / 0.2);
+      margin: 0 2px;
+    }
+
+    /* ===== 产品主容器（复用 Crewden 连续白底画布） ===== */
+    .product-shell {
+      max-width: 1080px;
+      margin: 18px auto 36px;
+      background: var(--im-surface);
+      border: 1px solid var(--im-border);
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: var(--im-shadow);
+    }
+    .scope-ribbon {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px 12px;
+      padding: 6px 28px;
+      font-size: 11px;
+      color: var(--im-text-muted);
+      background: #faf9fc;
+      border-bottom: 1px solid var(--im-border);
+    }
+    .scope-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .scope-pill.existing { background: #efedf2; color: var(--im-text-muted); }
+    .scope-pill.added { background: var(--im-accent-soft); color: var(--im-accent); }
+
+    /* ===== 现有 Agent 详情头部（背景上下文） ===== */
+    .im-agent-panel-header {
+      padding: 18px 28px 0;
+      border-bottom: 1px solid var(--im-border);
+      background: var(--im-surface);
+    }
+    .im-agent-panel-header-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .im-agent-panel-title-line {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .avatar-badge {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--im-accent-soft);
+      color: var(--im-accent);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 14px;
+      flex-shrink: 0;
+    }
+    .im-agent-panel-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 650;
+      color: var(--im-text);
+    }
+    .im-agent-panel-subtitle {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--im-text-muted);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .node-dot {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      display: inline-block;
+      background: var(--im-success);
+    }
+    .dot.offline { background: var(--im-warning); }
+    .dot.error { background: var(--im-danger); }
+    .dot.muted { background: #a8a2b2; }
+
+    .im-agent-settings-tabs {
+      display: flex;
+      gap: 24px;
+      margin-top: 14px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .im-agent-settings-tabs button {
+      flex-shrink: 0;
+      padding: 10px 0 12px;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--im-text-muted);
+      font-size: 13px;
+      font-weight: 550;
+      cursor: pointer;
+    }
+    .im-agent-settings-tabs button[aria-pressed="true"] {
+      color: var(--im-accent);
+      border-bottom-color: var(--im-accent);
+    }
+    .im-agent-settings-tabs button.bg-only {
+      cursor: default;
+      opacity: 0.72;
+    }
+
+    /* ===== 可用性/离线横幅 ===== */
+    .im-settings-availability {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px 14px;
+      padding: 10px 28px;
+      border-bottom: 1px solid var(--im-border);
+      background: #faf9fc;
+      font-size: 12px;
+      color: var(--im-text-muted);
+    }
+    .im-settings-availability.warning {
+      background: var(--im-warning-soft);
+      color: #7c4d14;
+      border-bottom-color: #f3dfb7;
+    }
+    .im-settings-availability strong { color: var(--im-text); font-weight: 600; }
+    .im-settings-availability.warning strong { color: #7c4d14; }
+
+    /* ===== 按钮与标签 ===== */
+    .im-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 32px;
+      padding: 5px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 550;
+      line-height: 20px;
+      border: 1px solid var(--im-border-strong);
+      background: var(--im-surface);
+      color: var(--im-text);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .im-btn:hover:not(:disabled) { background: var(--im-surface-2); }
+    .im-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .im-btn-primary {
+      background: var(--im-accent);
+      border-color: var(--im-accent);
+      color: #fff;
+    }
+    .im-btn-primary:hover:not(:disabled) { background: #5a35c2; }
+    .im-btn-danger {
+      color: var(--im-danger);
+      border-color: #ebc9c9;
+      background: #fff;
+    }
+    .im-btn-danger:hover:not(:disabled) { background: var(--im-danger-soft); }
+    .im-btn-subtle {
+      border-color: transparent;
+      background: transparent;
+      color: var(--im-accent);
+      padding: 4px 8px;
+      min-height: 28px;
+    }
+    .im-btn-subtle:hover:not(:disabled) { background: var(--im-accent-soft); }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .badge-ok { background: var(--im-success-soft); color: var(--im-success); }
+    .badge-warn { background: var(--im-warning-soft); color: var(--im-warning); }
+    .badge-err { background: var(--im-danger-soft); color: var(--im-danger); }
+    .badge-muted { background: #efedf2; color: var(--im-text-muted); }
+    .badge-wake { background: var(--im-accent-soft); color: var(--im-accent); }
+    .badge-inbox { background: #eef2f6; color: #475467; }
+
+    /* ===== 事件源主内容区 ===== */
+    .im-detail-body {
+      padding: 20px 28px 30px;
+    }
+    .panel-topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--im-border);
+    }
+    .panel-topbar h2 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 650;
+    }
+    .panel-topbar p {
+      margin: 4px 0 0;
+      font-size: 12px;
+      color: var(--im-text-muted);
+      max-width: 640px;
+    }
+    .panel-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    /* ===== 事件源条目 ===== */
+    .source-row {
+      padding: 20px 0;
+      border-bottom: 1px solid var(--im-border);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .source-row:last-child { border-bottom: 0; }
+    .source-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px 16px;
+    }
+    .source-title-group {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+      flex: 1 1 320px;
+    }
+    .source-name-line {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .source-name {
+      font-size: 14px;
+      font-weight: 650;
+      color: var(--im-text);
+    }
+    .source-type-tag {
+      font-size: 11px;
+      color: var(--im-text-muted);
+      padding: 1px 6px;
+      border: 1px solid var(--im-border-strong);
+      border-radius: 4px;
+    }
+    .source-meta {
+      font-size: 12px;
+      color: var(--im-text-muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 14px;
+    }
+    .mono {
+      font-family: var(--im-font-mono);
+      font-size: 11.5px;
+      background: #f4f2f7;
+      padding: 1px 6px;
+      border-radius: 4px;
+      color: var(--im-text);
+    }
+    .source-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* 故障诊断条 */
+    .source-alert {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 7px;
+      border: 1px solid #efc6c6;
+      background: var(--im-danger-soft);
+      color: #8f2d2d;
+      font-size: 12px;
+    }
+    .source-alert.warn {
+      border-color: #efd7a8;
+      background: var(--im-warning-soft);
+      color: #7c4d14;
+    }
+    .source-alert-body { flex: 1 1 260px; display: flex; flex-direction: column; gap: 4px; }
+    .source-alert-body p { margin: 0; }
+    .diag-details summary { cursor: pointer; font-size: 11px; opacity: 0.8; }
+    .diag-details code { font-family: var(--im-font-mono); font-size: 11px; }
+
+    /* 规则与近期事件折叠区 */
+    .source-details {
+      border: 1px solid var(--im-border);
+      border-radius: 7px;
+      background: #fcfbfd;
+      padding: 8px 12px;
+    }
+    .source-details summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--im-text);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .source-details summary::-webkit-details-marker { display: none; }
+    .recent-list {
+      margin: 10px 0 2px;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .recent-item {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px 12px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--im-border);
+      font-size: 12px;
+    }
+    .recent-main {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1 1 280px;
+    }
+    .recent-summary { color: var(--im-text); }
+    .recent-time { color: var(--im-text-muted); font-size: 11px; white-space: nowrap; }
+
+    /* 空状态 */
+    .empty-state {
+      padding: 40px 20px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .empty-state h3 { margin: 0; font-size: 15px; font-weight: 650; }
+    .empty-state p {
+      margin: 0;
+      max-width: 460px;
+      color: var(--im-text-muted);
+      font-size: 12.5px;
+    }
+    .empty-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+      margin-top: 6px;
+    }
+
+    /* ===== 视图 2：聊天内对话协助接入确认卡 ===== */
+    .chat-wrap {
+      display: flex;
+      flex-direction: column;
+      background: var(--im-surface);
+    }
+    .chat-header {
+      padding: 14px 28px;
+      border-bottom: 1px solid var(--im-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .chat-messages {
+      padding: 22px 28px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      background: #fbfafc;
+    }
+    .msg-row {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-width: 720px;
+    }
+    .msg-row.user { align-self: flex-end; align-items: flex-end; }
+    .msg-row.assistant { align-self: flex-start; align-items: flex-start; width: 100%; }
+    .msg-author { font-size: 11.5px; color: var(--im-text-muted); }
+    .bubble {
+      padding: 10px 14px;
+      border-radius: 12px;
+      font-size: 13px;
+      line-height: 1.55;
+    }
+    .bubble.user {
+      background: var(--im-butter);
+      color: var(--im-user-bubble-text);
+      border-bottom-right-radius: 4px;
+    }
+    .bubble.assistant {
+      background: var(--im-surface);
+      border: 1px solid var(--im-border);
+      color: var(--im-text);
+      border-bottom-left-radius: 4px;
+    }
+
+    .proposal-card {
+      width: 100%;
+      max-width: 560px;
+      background: var(--im-surface);
+      border: 1px solid var(--im-accent-border);
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: 0 4px 14px -8px rgb(107 67 216 / 0.25);
+    }
+    .proposal-head {
+      padding: 12px 16px;
+      background: #f8f5fe;
+      border-bottom: 1px solid var(--im-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .proposal-title {
+      font-size: 13.5px;
+      font-weight: 650;
+      color: var(--im-text);
+    }
+    .proposal-body {
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 12.5px;
+    }
+    .proposal-kv {
+      display: grid;
+      grid-template-columns: 96px minmax(0, 1fr);
+      gap: 6px 12px;
+      margin: 0;
+    }
+    .proposal-kv dt { color: var(--im-text-muted); font-weight: 550; }
+    .proposal-kv dd { margin: 0; color: var(--im-text); }
+    .security-note {
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: #f6f6f8;
+      border: 1px solid var(--im-border);
+      color: var(--im-text-muted);
+      font-size: 11.5px;
+    }
+    .proposal-foot {
+      padding: 12px 16px;
+      border-top: 1px solid var(--im-border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: #fcfbfd;
+    }
+    .proposal-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    /* ===== 弹窗 ===== */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgb(26 20 38 / 0.36);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 60;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: 100%;
+      max-width: 540px;
+      max-height: 90vh;
+      overflow-y: auto;
+      background: var(--im-surface);
+      border: 1px solid var(--im-border-strong);
+      border-radius: 10px;
+      box-shadow: 0 20px 50px -16px rgb(30 18 52 / 0.35);
+    }
+    .modal-head {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--im-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .modal-head h3 { margin: 0; font-size: 15px; font-weight: 650; }
+    .modal-body {
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .modal-foot {
+      padding: 12px 18px;
+      border-top: 1px solid var(--im-border);
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      background: #faf9fc;
+    }
+    .type-picker {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .type-card {
+      text-align: left;
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid var(--im-border-strong);
+      background: #fff;
+      cursor: pointer;
+    }
+    .type-card.selected {
+      border-color: var(--im-accent);
+      background: var(--im-accent-soft);
+    }
+    .type-card strong { display: block; font-size: 12.5px; color: var(--im-text); }
+    .type-card span { display: block; font-size: 11px; color: var(--im-text-muted); margin-top: 3px; }
+    .locked-type-banner {
+      padding: 8px 12px;
+      border-radius: 7px;
+      background: #f6f5f9;
+      border: 1px solid var(--im-border);
+      font-size: 12px;
+      color: var(--im-text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field label { font-size: 12px; font-weight: 600; color: var(--im-text); }
+    .field input, .field select, .field textarea {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--im-border-strong);
+      border-radius: 6px;
+      font-family: inherit;
+      font-size: 13px;
+      color: var(--im-text);
+      background: #fff;
+    }
+    .field .help { font-size: 11.5px; color: var(--im-text-muted); }
+    .radio-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      font-size: 12.5px;
+      margin-top: 2px;
+    }
+    .radio-row label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .radio-row input { width: auto; }
+    .token-box {
+      padding: 10px 12px;
+      border-radius: 7px;
+      border: 1px solid var(--im-accent-border);
+      background: #f8f5fe;
+      font-family: var(--im-font-mono);
+      font-size: 12px;
+      word-break: break-all;
+      color: var(--im-text);
+    }
+
+    .hidden { display: none !important; }
+
+    @media (max-width: 640px) {
+      .product-shell { margin: 0; border-radius: 0; border-left: 0; border-right: 0; }
+      .im-agent-panel-header, .im-detail-body, .im-settings-availability, .chat-header, .chat-messages, .scope-ribbon {
+        padding-left: 16px;
+        padding-right: 16px;
+      }
+      .type-picker { grid-template-columns: 1fr; }
+      .proposal-kv { grid-template-columns: 1fr; gap: 2px; }
+      .demo-controls { margin-left: 0; }
+    }
+  </style>
+</head>
+<body>
+  <!-- 仅演示控制条（不属于产品界面） -->
+  <div class="demo-chrome" role="region" aria-label="原型演示控制条">
+    <span class="demo-tag">feat-828 最小交互原型</span>
+    <div class="demo-legend">
+      <span class="legend-dot">灰标 = 现有界面背景</span>
+      <span class="legend-dot new">紫标 = 本次新增或修改</span>
+      <span class="legend-dot demo">顶栏 = 仅演示切换</span>
+    </div>
+    <div class="demo-controls">
+      <button class="demo-btn active" data-view="settings" onclick="switchView('settings')">视图 1：Agent 事件源页签</button>
+      <button class="demo-btn" data-view="chat" onclick="switchView('chat')">视图 2：对话协助接入确认</button>
+      <span class="demo-sep"></span>
+      <button class="demo-btn active" data-state="normal" onclick="setState('normal')">正常多源</button>
+      <button class="demo-btn" data-state="empty" onclick="setState('empty')">空状态</button>
+      <button class="demo-btn" data-state="error" onclick="setState('error')">授权失效/异常</button>
+      <button class="demo-btn" data-state="offline" onclick="setState('offline')">节点离线</button>
+      <span class="demo-sep"></span>
+      <button class="demo-btn" id="demo-toggle-proposal" onclick="toggleProposalType()">切换聊天提案：Gmail / 推送 / 本地脚本</button>
+    </div>
+  </div>
+
+  <!-- ========== 视图 1：Agent 详情页 -> 新增「事件源」页签 ========== -->
+  <main id="view-settings" class="product-shell">
+    <div class="scope-ribbon">
+      <span>路径：<span class="mono">/settings/agents/pa-owner?view=events</span></span>
+      <div>
+        <span class="scope-pill existing">顶部信息与相邻页签：现有界面背景</span>
+        <span class="scope-pill added">「事件源」页签与内容区：本次新增</span>
+      </div>
+    </div>
+
+    <header class="im-agent-panel-header">
+      <div class="im-agent-panel-header-row">
+        <div class="im-agent-panel-title-line">
+          <div class="avatar-badge">PA</div>
+          <div>
+            <h1 class="im-agent-panel-title">我的 PA</h1>
+            <p class="im-agent-panel-subtitle">
+              <span>私人空间 · 仅本人可见可控</span>
+              <span>·</span>
+              <span class="node-dot" id="node-status-label"><span class="dot"></span>Mac Studio（在线）</span>
+            </p>
+          </div>
+        </div>
+        <span class="badge badge-muted">全局模式 · 主动筹划已开启</span>
+      </div>
+      <nav class="im-agent-settings-tabs" aria-label="Agent 设置页签">
+        <button type="button" class="bg-only" disabled>工作</button>
+        <button type="button" class="bg-only" disabled>概览</button>
+        <button type="button" class="bg-only" disabled>配置</button>
+        <button type="button" class="bg-only" disabled>外部通道</button>
+        <button type="button" aria-pressed="true">事件源</button>
+        <button type="button" class="bg-only" disabled>Skills</button>
+        <button type="button" class="bg-only" disabled>插件</button>
+        <button type="button" class="bg-only" disabled>会话</button>
+      </nav>
+    </header>
+
+    <div id="offline-banner" class="im-settings-availability warning hidden" role="status">
+      <strong>节点当前离线</strong>
+      <span>以下展示最近保存的期望配置；实际监听状态可能滞后。节点恢复在线前暂停新增、编辑与对话协助接入，已启用的节点本地源仍继续离线自治运行。</span>
+    </div>
+
+    <section class="im-detail-body" aria-label="外部事件源列表">
+      <div class="panel-topbar">
+        <div>
+          <h2>外部事件源</h2>
+          <p>让助手在空闲时主动感知外部变化（邮件、快捷指令/Webhook 或节点本地监听）。</p>
+        </div>
+        <div class="panel-actions">
+          <button type="button" id="btn-chat-assist" class="im-btn" onclick="switchView('chat')">去聊天让助手协助接入</button>
+          <button type="button" id="btn-add-source" class="im-btn im-btn-primary" onclick="openCreateModal()">+ 添加事件源</button>
+        </div>
+      </div>
+
+      <div id="state-empty" class="empty-state hidden">
+        <h3>尚未接入外部事件源</h3>
+        <p>接上 Gmail、手机快捷指令或节点本地监听后，助手在你空闲时也能自动感知重要变化，普通动态静默沉淀、关键事件及时提醒。</p>
+        <div class="empty-actions">
+          <button type="button" id="btn-empty-add" class="im-btn im-btn-primary" onclick="openCreateModal()">添加第一个事件源</button>
+          <button type="button" id="btn-empty-chat" class="im-btn" onclick="switchView('chat')">在对话中让助手帮你接</button>
+        </div>
+      </div>
+
+      <div id="source-list"></div>
+    </section>
+  </main>
+
+  <!-- ========== 视图 2：对话协助接入确认卡 ========== -->
+  <main id="view-chat" class="product-shell hidden">
+    <div class="scope-ribbon">
+      <span>路径：<span class="mono">/chat/pa-owner</span>（与目标 Agent 1 对 1 私聊）</span>
+      <div>
+        <span class="scope-pill existing">聊天窗口与气泡：现有界面背景</span>
+        <span class="scope-pill added">事件源接入确认卡片：本次新增</span>
+      </div>
+    </div>
+
+    <section class="chat-wrap">
+      <header class="chat-header">
+        <div class="im-agent-panel-title-line">
+          <div class="avatar-badge">PA</div>
+          <div>
+            <div style="font-size:15px;font-weight:650;">我的 PA</div>
+            <div style="font-size:12px;color:var(--im-text-muted);">私人对话 · 确认后将写入本 Agent 的事件源配置</div>
+          </div>
+        </div>
+        <div class="panel-actions">
+          <button type="button" class="im-btn" onclick="switchView('settings')">查看事件源页签</button>
+        </div>
+      </header>
+
+      <div class="chat-messages" id="chat-messages"></div>
+    </section>
+  </main>
+
+  <!-- ========== 添加 / 编辑事件源弹窗 ========== -->
+  <div id="source-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="配置外部事件源">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="modal-title">添加外部事件源</h3>
+        <button type="button" class="im-btn-subtle" onclick="closeSourceModal()">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div id="modal-type-picker" class="type-picker">
+          <button type="button" class="type-card selected" data-type="gmail" onclick="selectModalType('gmail')">
+            <strong>Gmail 邮箱</strong>
+            <span>内置官方源 · 授权接入与增量监听</span>
+          </button>
+          <button type="button" class="type-card" data-type="webhook" onclick="selectModalType('webhook')">
+            <strong>通用外部推送</strong>
+            <span>专属推送地址 + 令牌（快捷指令/Webhook）</span>
+          </button>
+          <button type="button" class="type-card" data-type="local_plugin" onclick="selectModalType('local_plugin')">
+            <strong>节点本地监听</strong>
+            <span>受管本地程序（局域网/自定义脚本）</span>
+          </button>
+        </div>
+
+        <div id="modal-locked-type" class="locked-type-banner hidden">
+          <span>事件源类型（创建后不可更改）</span>
+          <strong id="modal-locked-type-label">节点本地监听</strong>
+        </div>
+
+        <div id="modal-form-fields"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="im-btn" onclick="closeSourceModal()">取消</button>
+        <button type="button" class="im-btn im-btn-primary" id="modal-submit-btn" onclick="submitSourceModal()">保存并前往 Google 授权</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== Webhook 令牌一次性展示弹窗（设置页与聊天确认后共用） ========== -->
+  <div id="token-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="专属推送凭证">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>已生成专属外部推送入口</h3>
+        <button type="button" class="im-btn-subtle" onclick="closeTokenModal()">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label>推送地址（Endpoint）</label>
+          <div class="token-box" id="token-endpoint">https://im.example.com/hooks/events/es_9f2a4c81</div>
+        </div>
+        <div class="field">
+          <label>访问令牌（Bearer Token — 仅本次完整显示）</label>
+          <div class="token-box" id="token-secret">nano_evt_live_7b9d41e0c8a53f29a1b6d8e4029f1a7c</div>
+          <span class="help">请立即复制保存到你的手机快捷指令或外部系统。服务端仅保存校验摘要，关闭弹窗后无法再次查看明文，遗忘时可通过“轮换令牌”重新签发。</span>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="im-btn im-btn-primary" onclick="closeTokenModal()">我已保存，关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentView = 'settings';
+    let currentState = 'normal';
+    let modalMode = 'create'; // create | edit
+    let modalType = 'gmail';
+    let editingSourceId = null;
+    let secretMode = 'keep'; // keep | replace
+    let proposalType = 'gmail';
+    let proposalDecision = 'pending'; // pending | confirmed | cancelled
+
+    const SOURCES_BASE = [
+      {
+        id: 'es-gmail-1',
+        name: '个人 Gmail 邮箱',
+        type: 'gmail',
+        typeLabel: '内置官方源 · Gmail',
+        enabled: true,
+        accountSummary: 'me@gmail.com',
+        ruleSummary: '忽略促销与垃圾邮件 · 航班改签/紧急账单/重要联系人及时唤醒 · 其余收件箱静默入箱',
+        lastActive: '1 分钟前检查',
+        status: 'running',
+        error: null,
+        recent: [
+          { mode: 'wake', title: '航班 CA925 起飞时间变更通知', detail: '已触发及时唤醒 · PA 已私聊提醒主人并起草日程调整建议', time: '今天 18:12' },
+          { mode: 'inbox', title: '3 月份信用卡电子账单已出', detail: '已静默入箱 · 待晚间复盘或询问时拉取', time: '今天 14:05' },
+          { mode: 'inbox', title: '顺丰速运：您的包裹已派送', detail: '已静默入箱 · 不打扰', time: '今天 11:28' }
+        ]
+      },
+      {
+        id: 'es-webhook-1',
+        name: 'iPhone 快捷指令（生活与门锁通知）',
+        type: 'webhook',
+        typeLabel: '通用外部推送',
+        enabled: true,
+        accountSummary: 'POST /hooks/events/es_9f2a4c81 · 令牌已配置',
+        ruleSummary: '按推送声明分流（常规到家/离家静默入箱；异常告警及时唤醒）',
+        lastActive: '12 分钟前收到事件',
+        status: 'running',
+        error: null,
+        recent: [
+          { mode: 'inbox', title: '到家自动化触发（iPhone 地理围栏）', detail: '已静默入箱', time: '今天 18:45' },
+          { mode: 'wake', title: '门锁告警：大门未完全关闭超过 3 分钟', detail: '已触发及时唤醒 · PA 已立即通知主人', time: '昨天 21:14' }
+        ]
+      },
+      {
+        id: 'es-local-1',
+        name: '局域网家居桥接监听',
+        type: 'local_plugin',
+        typeLabel: '节点托管本地监听',
+        enabled: true,
+        accountSummary: '本地监听程序 · ~/.nanoassistant/event-plugins/home-bridge.py · 已配置加密凭据',
+        ruleSummary: '插件本地过滤传感器心跳，仅上报状态变更与异常事件',
+        lastActive: '35 秒前心跳正常',
+        status: 'running',
+        error: null,
+        recent: [
+          { mode: 'inbox', title: '客厅湿度降至 32%', detail: '已静默入箱', time: '今天 17:30' }
+        ]
+      }
+    ];
+
+    function getSourcesForState() {
+      const cloned = JSON.parse(JSON.stringify(SOURCES_BASE));
+      if (currentState === 'error') {
+        cloned[0].status = 'auth_expired';
+        cloned[0].lastActive = '2 小时前最后成功';
+        cloned[0].error = {
+          kind: 'auth',
+          text: 'Gmail 授权已失效或被撤销，目前已停止检查新邮件，请重新授权以恢复监听。',
+          diag: '上游授权错误：invalid_grant（已发送主人私聊提醒）'
+        };
+        cloned[2].status = 'error';
+        cloned[2].lastActive = '5 分钟前异常停止';
+        cloned[2].error = {
+          kind: 'runtime',
+          text: '本地监听程序未能保持运行（局域网桥接地址不可达），系统正在自动重试。',
+          diag: '最近退出状态：进程异常退出，已进入退避重试'
+        };
+      }
+      return cloned;
+    }
+
+    function renderSettings() {
+      const isOffline = currentState === 'offline';
+      const isEmpty = currentState === 'empty';
+      document.getElementById('offline-banner').classList.toggle('hidden', !isOffline);
+      document.getElementById('state-empty').classList.toggle('hidden', !isEmpty);
+      document.getElementById('btn-add-source').disabled = isOffline;
+      document.getElementById('btn-chat-assist').disabled = isOffline;
+      document.getElementById('btn-empty-add').disabled = isOffline;
+      document.getElementById('btn-empty-chat').disabled = isOffline;
+
+      const nodeLabel = document.getElementById('node-status-label');
+      nodeLabel.innerHTML = isOffline
+        ? '<span class="dot offline"></span>Mac Studio（离线）'
+        : '<span class="dot"></span>Mac Studio（在线）';
+
+      const listEl = document.getElementById('source-list');
+      if (isEmpty) {
+        listEl.innerHTML = '';
+        return;
+      }
+
+      const sources = getSourcesForState();
+      listEl.innerHTML = sources.map((s) => {
+        let statusBadge = '<span class="badge badge-ok"><span class="dot"></span>运行中</span>';
+        if (isOffline) {
+          statusBadge = '<span class="badge badge-warn"><span class="dot offline"></span>状态可能滞后（节点离线）</span>';
+        } else if (!s.enabled) {
+          statusBadge = '<span class="badge badge-muted"><span class="dot muted"></span>已停用</span>';
+        } else if (s.status === 'auth_expired') {
+          statusBadge = '<span class="badge badge-err"><span class="dot error"></span>需重新授权</span>';
+        } else if (s.status === 'error') {
+          statusBadge = '<span class="badge badge-err"><span class="dot error"></span>监听异常</span>';
+        }
+
+        const alertHtml = (!isOffline && s.error) ? `
+          <div class="source-alert ${s.error.kind === 'runtime' ? 'warn' : ''}" role="alert">
+            <div class="source-alert-body">
+              <p>${s.error.text}</p>
+              <details class="diag-details">
+                <summary>查看技术诊断详情</summary>
+                <code>${s.error.diag}</code>
+              </details>
+            </div>
+            ${s.error.kind === 'auth'
+              ? '<button type="button" class="im-btn im-btn-primary" onclick="alert(\'演示：跳转 Google 授权页面重新授权\')">重新授权 Gmail</button>'
+              : '<button type="button" class="im-btn" onclick="alert(\'演示：向节点发送重试启动指令\')">立即重试</button>'}
+          </div>
+        ` : '';
+
+        const extraBtn = s.type === 'webhook'
+          ? `<button type="button" class="im-btn" ${isOffline ? 'disabled' : ''} onclick="openTokenModal()">轮换令牌</button>`
+          : '';
+
+        const recentHtml = s.recent.map((r) => `
+          <li class="recent-item">
+            <div class="recent-main">
+              <span class="badge ${r.mode === 'wake' ? 'badge-wake' : 'badge-inbox'}">${r.mode === 'wake' ? '及时唤醒' : '静默入箱'}</span>
+              <span class="recent-summary"><strong>${r.title}</strong> — ${r.detail}</span>
+            </div>
+            <span class="recent-time">${r.time}</span>
+          </li>
+        `).join('');
+
+        return `
+          <article class="source-row">
+            <div class="source-head">
+              <div class="source-title-group">
+                <div class="source-name-line">
+                  <span class="source-name">${s.name}</span>
+                  <span class="source-type-tag">${s.typeLabel}</span>
+                  ${statusBadge}
+                </div>
+                <div class="source-meta">
+                  <span class="mono">${s.accountSummary}</span>
+                  <span>${s.lastActive}</span>
+                </div>
+                <div class="source-meta">
+                  <span>过滤与分流：${s.ruleSummary}</span>
+                </div>
+              </div>
+              <div class="source-controls">
+                ${extraBtn}
+                <button type="button" class="im-btn" ${isOffline ? 'disabled' : ''} onclick="openEditModal('${s.id}')">编辑</button>
+                <button type="button" class="im-btn" ${isOffline ? 'disabled' : ''} onclick="toggleSource('${s.id}')">${s.enabled ? '停用' : '启用'}</button>
+                <button type="button" class="im-btn im-btn-danger" ${isOffline ? 'disabled' : ''} onclick="alert('演示：弹出确认框并删除事件源「${s.name}」，不删除历史聊天')">删除</button>
+              </div>
+            </div>
+            ${alertHtml}
+            <details class="source-details" ${s.id === 'es-gmail-1' ? 'open' : ''}>
+              <summary>
+                <span>近期事件（${s.recent.length}）</span>
+                <span style="color:var(--im-text-muted);font-weight:400;white-space:nowrap;">展开 / 收起</span>
+              </summary>
+              <ul class="recent-list">${recentHtml}</ul>
+            </details>
+          </article>
+        `;
+      }).join('');
+    }
+
+    function toggleSource(id) {
+      const target = SOURCES_BASE.find((x) => x.id === id);
+      if (target) {
+        target.enabled = !target.enabled;
+        renderSettings();
+      }
+    }
+
+    function renderChat() {
+      const el = document.getElementById('chat-messages');
+      const isGmail = proposalType === 'gmail';
+      const isWebhook = proposalType === 'webhook';
+      const isLocal = proposalType === 'local_plugin';
+
+      const userText = isGmail
+        ? '帮我把我的 Gmail 接进来，航班改签和紧急账单立刻告诉我，广告别管，普通账单和快递通知先静默记着就行。'
+        : isWebhook
+          ? '我想把 iPhone 快捷指令里的到家状态和门锁异常告警推给你，帮我建一个外部推送入口吧。'
+          : '这是我家里设备的 SDK 文档，帮我写一个本地监听脚本并挂上：异常告警立刻告诉我，常规状态变更先静默记着。';
+
+      const assistantIntro = isGmail
+        ? '好的，我已经按你的要求起草好了 Gmail 事件源配置。确认后系统会带你完成 Google 授权并立即在你的 Mac Studio 节点启用监听：'
+        : isWebhook
+          ? '好的，我为你准备了一个绑定到「我的 PA」的通用外部推送入口。你确认后系统会通过弹窗签发一次性的专属推送地址与令牌，方便你填进 iPhone 快捷指令：'
+          : '我已经按 SDK 文档写好了监听脚本并完成了本地试跑验证（已确认异常告警输出及时唤醒、常规状态输出静默入箱）。确认后你的 Mac Studio 节点会立即常驻托管运行它：';
+
+      const cardTitle = isGmail
+        ? '新增事件源：个人 Gmail 邮箱'
+        : isWebhook
+          ? '新增事件源：iPhone 快捷指令推送'
+          : '新增事件源：设备 SDK 本地监听';
+
+      const kvHtml = isGmail ? `
+        <dt>事件源类型</dt><dd>Gmail 邮箱（内置官方源）</dd>
+        <dt>归属与空间</dt><dd>我的 PA · 私人空间（仅你本人可见）</dd>
+        <dt>过滤与分流</dt><dd>忽略推广与垃圾邮件；命中「航班/改签/紧急账单」触发<strong>及时唤醒</strong>；其余收件箱邮件<strong>静默入箱</strong></dd>
+        <dt>运行方式</dt><dd>完成 Google 授权后，由你的电脑节点安全托管凭据并持续检查新邮件</dd>
+      ` : isWebhook ? `
+        <dt>事件源类型</dt><dd>通用外部推送（Webhook / 快捷指令）</dd>
+        <dt>归属与空间</dt><dd>我的 PA · 私人空间（仅你本人可见）</dd>
+        <dt>投递分流</dt><dd>支持推送方声明<strong>静默入箱</strong>或<strong>及时唤醒</strong>，系统自动去重防刷屏</dd>
+        <dt>鉴权方式</dt><dd>确认后生成专属推送令牌（仅弹窗展示一次，不进聊天记录）</dd>
+      ` : `
+        <dt>事件源类型</dt><dd>节点托管本地监听（Agent 自建脚本）</dd>
+        <dt>归属与空间</dt><dd>我的 PA · 私人空间（仅你本人可见）</dd>
+        <dt>启动命令</dt><dd><span class="mono">python3 ./event-plugins/device-sdk-watcher.py</span></dd>
+        <dt>工作目录</dt><dd><span class="mono">~/workspace/pa</span></dd>
+        <dt>过滤与分流</dt><dd>脚本已通过本地试跑：异常告警触发<strong>及时唤醒</strong>，常规状态变更<strong>静默入箱</strong>，重启节点自动恢复</dd>
+      `;
+
+      const confirmLabel = isGmail
+        ? '确认并前往 Google 授权'
+        : isWebhook
+          ? '确认并生成推送令牌'
+          : '确认并启动本地监听';
+
+      const confirmedLabel = isGmail
+        ? '已确认 · 已发起 Google 授权'
+        : isLocal
+          ? '已确认 · 节点已启动监听'
+          : '已确认并生效';
+
+      let footerHtml = '';
+      if (proposalDecision === 'pending') {
+        footerHtml = `
+          <span class="badge badge-warn">等待你确认</span>
+          <div class="proposal-actions">
+            <button type="button" id="btn-proposal-cancel" class="im-btn" onclick="decideProposal('cancelled')">取消</button>
+            <button type="button" id="btn-proposal-confirm" class="im-btn im-btn-primary" onclick="decideProposal('confirmed')">
+              ${confirmLabel}
+            </button>
+          </div>
+        `;
+      } else if (proposalDecision === 'confirmed') {
+        footerHtml = `
+          <span class="badge badge-ok">${confirmedLabel}</span>
+          <div class="proposal-actions">
+            <button type="button" class="im-btn" onclick="switchView('settings')">去事件源页签查看</button>
+          </div>
+        `;
+      } else {
+        footerHtml = `
+          <span class="badge badge-muted">已取消 · 未创建任何事件源</span>
+          <div class="proposal-actions"></div>
+        `;
+      }
+
+      el.innerHTML = `
+        <div class="msg-row user">
+          <span class="msg-author">你 · 19:22</span>
+          <div class="bubble user">${userText}</div>
+        </div>
+        <div class="msg-row assistant">
+          <span class="msg-author">我的 PA · 19:22</span>
+          <div class="bubble assistant">${assistantIntro}</div>
+          <div class="proposal-card" role="region" aria-label="事件源接入确认卡">
+            <div class="proposal-head">
+              <span class="proposal-title">${cardTitle}</span>
+              <span class="scope-pill added">需本人确认</span>
+            </div>
+            <div class="proposal-body">
+              <dl class="proposal-kv">${kvHtml}</dl>
+              <div class="security-note">
+                安全边界：所有系统托管凭据与推送令牌均不回显到聊天记录；外部事件按不可信外部输入处理，不会冒充你的直接指令或绕过外发审批。
+              </div>
+            </div>
+            <div class="proposal-foot">${footerHtml}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    function decideProposal(next) {
+      proposalDecision = next;
+      renderChat();
+      if (next === 'confirmed' && proposalType === 'webhook') {
+        openTokenModal();
+      }
+    }
+
+    function toggleProposalType() {
+      const order = ['gmail', 'webhook', 'local_plugin'];
+      proposalType = order[(order.indexOf(proposalType) + 1) % order.length];
+      proposalDecision = 'pending';
+      if (currentView !== 'chat') switchView('chat');
+      else renderChat();
+    }
+
+    function switchView(view) {
+      currentView = view;
+      document.getElementById('view-settings').classList.toggle('hidden', view !== 'settings');
+      document.getElementById('view-chat').classList.toggle('hidden', view !== 'chat');
+      document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+      if (view === 'chat') renderChat();
+      else renderSettings();
+    }
+
+    function setState(state) {
+      currentState = state;
+      document.querySelectorAll('[data-state]').forEach((b) => b.classList.toggle('active', b.dataset.state === state));
+      if (currentView !== 'settings') switchView('settings');
+      else renderSettings();
+    }
+
+    function openCreateModal(initialType) {
+      modalMode = 'create';
+      editingSourceId = null;
+      secretMode = 'replace';
+      modalType = initialType || 'gmail';
+      document.getElementById('modal-title').textContent = '添加外部事件源';
+      document.getElementById('modal-type-picker').classList.remove('hidden');
+      document.getElementById('modal-locked-type').classList.add('hidden');
+      selectModalType(modalType);
+      document.getElementById('source-modal').classList.add('open');
+    }
+
+    function openEditModal(sourceId) {
+      const s = SOURCES_BASE.find((x) => x.id === sourceId);
+      if (!s) return;
+      modalMode = 'edit';
+      editingSourceId = sourceId;
+      secretMode = 'keep';
+      modalType = s.type;
+      document.getElementById('modal-title').textContent = `编辑事件源：${s.name}`;
+      document.getElementById('modal-type-picker').classList.add('hidden');
+      document.getElementById('modal-locked-type').classList.remove('hidden');
+      document.getElementById('modal-locked-type-label').textContent = s.typeLabel;
+      renderModalFields();
+      document.getElementById('source-modal').classList.add('open');
+    }
+
+    function closeSourceModal() {
+      document.getElementById('source-modal').classList.remove('open');
+    }
+
+    function selectModalType(type) {
+      modalType = type;
+      document.querySelectorAll('.type-card').forEach((c) => c.classList.toggle('selected', c.dataset.type === type));
+      renderModalFields();
+    }
+
+    function setSecretMode(mode) {
+      secretMode = mode;
+      renderModalFields();
+    }
+
+    function renderModalFields() {
+      const box = document.getElementById('modal-form-fields');
+      const btn = document.getElementById('modal-submit-btn');
+      const isEdit = modalMode === 'edit';
+
+      if (modalType === 'gmail') {
+        btn.textContent = isEdit ? '保存更改' : '保存并前往 Google 授权';
+        box.innerHTML = `
+          <div class="field"><label>事件源名称</label><input value="个人 Gmail 邮箱" /></div>
+          <div class="field"><label>检查间隔（秒）</label><input value="60" /><span class="help">节点按增量变化定期检查新邮件，仅在有新变化时拉取摘要。</span></div>
+          <div class="field"><label>及时唤醒关键词 / 发件人（逗号分隔）</label><input value="航班, 改签, 登机, 异常登录, 紧急账单" /><span class="help">命中则立即唤醒；其余常规收件箱邮件静默入箱；推广与垃圾邮件自动忽略。</span></div>
+        `;
+      } else if (modalType === 'webhook') {
+        btn.textContent = isEdit ? '保存更改' : '创建并生成推送令牌';
+        box.innerHTML = `
+          <div class="field"><label>事件源名称</label><input value="iPhone 快捷指令推送" /></div>
+          <div class="field"><label>默认投递级别</label>
+            <select><option>由推送请求自行声明（缺省静默入箱）</option><option>一律静默入箱</option><option>一律及时唤醒</option></select>
+          </div>
+          <div class="field"><label>备注说明（可选）</label><input placeholder="例如：家庭门锁通知转发、到家/离家自动化" /></div>
+          ${isEdit ? '<div class="field"><span class="help">已签发的访问令牌不会再次回显；如需重置请在列表页点击“轮换令牌”。</span></div>' : ''}
+        `;
+      } else {
+        btn.textContent = isEdit ? '保存更改' : '保存并由节点启动监听';
+        const secretBlock = isEdit ? `
+          <div class="field">
+            <label>节点注入凭据</label>
+            <div class="radio-row">
+              <label><input type="radio" name="secret-mode" value="keep" ${secretMode === 'keep' ? 'checked' : ''} onchange="setSecretMode('keep')" /> 保留已保存凭据（不展示明文）</label>
+              <label><input type="radio" name="secret-mode" value="replace" ${secretMode === 'replace' ? 'checked' : ''} onchange="setSecretMode('replace')" /> 替换为新凭据</label>
+            </div>
+            ${secretMode === 'replace'
+              ? '<textarea rows="2" placeholder=\'{"HOME_BRIDGE_TOKEN":"请输入新凭据"}\'></textarea><span class="help">新凭据将加密安全下发至你的节点托管，旧凭据会被替换。</span>'
+              : '<span class="help">留空即保持当前已加密托管的节点凭据不变。</span>'}
+          </div>
+        ` : `
+          <div class="field">
+            <label>注入凭据键值（可选）</label>
+            <textarea rows="2" placeholder='{"HOME_BRIDGE_TOKEN":"..."}'></textarea>
+            <span class="help">凭据会加密安全下发至你的节点托管，不会写入明文配置或回显到界面。</span>
+          </div>
+        `;
+        box.innerHTML = `
+          <div class="field"><label>事件源名称</label><input value="局域网家居桥接监听" /></div>
+          <div class="field"><label>启动命令（可执行程序）</label><input value="python3" /></div>
+          <div class="field"><label>命令参数（每行一个，可选）</label><textarea rows="2">~/.nanoassistant/event-plugins/home-bridge.py</textarea><span class="help">节点以独立受管进程运行（不经 shell 拼接），插件自行过滤并逐行输出事件。</span></div>
+          <div class="field"><label>工作目录（可选）</label><input value="~/.nanoassistant/event-plugins" /></div>
+          ${secretBlock}
+        `;
+      }
+    }
+
+    function submitSourceModal() {
+      closeSourceModal();
+      if (modalMode === 'create' && modalType === 'webhook') openTokenModal();
+    }
+
+    function openTokenModal() {
+      document.getElementById('token-modal').classList.add('open');
+    }
+    function closeTokenModal() {
+      document.getElementById('token-modal').classList.remove('open');
+    }
+
+    renderSettings();
+    renderChat();
+  </script>
+</body>
+</html>
