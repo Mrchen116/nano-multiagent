@@ -1,3 +1,5 @@
+import { testAuthUser } from "../../test/auth-user";
+import { completedMessage, testConversation } from "../../test/chat-records";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAuthStore } from "../auth/auth-store";
@@ -19,18 +21,7 @@ import {
 function seedAuth() {
   useAuthStore.getState().setSession({
     access_token: "access-test",
-    user: {
-      id: "user-1",
-      username: "alex",
-      display_name: "Alex",
-      owner_id: "user-1",
-      locale: "en",
-      default_entry_node_id: null,
-      membership_status: "active" as const,
-      is_company_admin: true,
-      owned_node_ids: [],
-      created_at: "2026-01-01T00:00:00Z"
-    }
+    user: testAuthUser("user-1", "alex", "Alex", { created_at: "2026-01-01T00:00:00Z" })
   });
 }
 
@@ -50,11 +41,7 @@ describe("chat-api", () => {
 
   it("listConversations sends Bearer and parses items envelope", async () => {
     const f = fetch as unknown as ReturnType<typeof vi.fn>;
-    f.mockResolvedValueOnce(jsonResponse({ items: [{
-      id: "c1", title: "Assistant", participants: [], participant_ids: [], type: "direct", direct_kind: "agent",
-      owner_id: "user-1", creator_id: "user-1", is_pinned: false, is_muted: false, unread_count: 0,
-      last_message_preview: null, last_message_at: null, created_at: "2026-01-01T00:00:00Z"
-    }] }));
+    f.mockResolvedValueOnce(jsonResponse({ items: [testConversation("c1", "Assistant", "user-1")] }));
 
     const out = await listConversations();
     expect(out).toHaveLength(1);
@@ -68,7 +55,14 @@ describe("chat-api", () => {
   it("history reads do not mutate read state; explicit boundary uses its own endpoint", async () => {
     const f = fetch as unknown as ReturnType<typeof vi.fn>;
     f.mockResolvedValueOnce(jsonResponse({ items: [
-      { type: "message", message: { id: "m1", conversation_id: "c1", sender: { type: "user", id: "user-1" }, sender_user_id: "user:user-1", sender_type: "user", content: "hi", attachments: [], delivery_status: "completed", created_at: "2026-01-01T00:00:01Z", permission_requests: [] } }
+      { type: "message", message: completedMessage({
+        id: "m1",
+        conversation_id: "c1",
+        sender: { type: "user", id: "user-1" },
+        sender_user_id: "user:user-1",
+        content: "hi",
+        created_at: "2026-01-01T00:00:01Z",
+      }) }
     ], next_before_message_id: null }));
 
     const out = await listMessages("c1");
@@ -183,13 +177,15 @@ describe("chat-api", () => {
 
   it("createConversation builds participants with agent and user actors", async () => {
     const f = fetch as unknown as ReturnType<typeof vi.fn>;
-    f.mockResolvedValueOnce(jsonResponse({
-      id: "g1", title: "Sprint", participants: [
+    f.mockResolvedValueOnce(jsonResponse(testConversation("g1", "Sprint", "user-1", {
+      participants: [
         { type: "user", id: "user-1" }, { type: "agent", id: "agent-a" }, { type: "agent", id: "agent-b" }
-      ], participant_ids: ["user:user-1", "agent:agent-a", "agent:agent-b"], type: "group", direct_kind: null,
-      owner_id: "user-1", creator_id: "user-1", is_pinned: false, is_muted: false, unread_count: 0,
-      last_message_preview: null, last_message_at: null, created_at: "2026-01-01T00:00:03Z"
-    }, 201));
+      ],
+      participant_ids: ["user:user-1", "agent:agent-a", "agent:agent-b"],
+      type: "group",
+      direct_kind: null,
+      created_at: "2026-01-01T00:00:03Z",
+    }), 201));
 
     const conv = await createConversation({ title: "Sprint", type: "group", participants: [{ type: "agent", id: "agent-a" }, { type: "agent", id: "agent-b" }] });
     expect(conv.id).toBe("g1");
@@ -214,11 +210,7 @@ describe("chat-api", () => {
   it("createDistillPrompt sends only source identities to the Gateway-owned prompt endpoint", async () => {
     const f = fetch as unknown as ReturnType<typeof vi.fn>;
     f.mockResolvedValueOnce(jsonResponse({
-      conversation: {
-        id: "d1", title: "Generate skill", participants: [], participant_ids: [], type: "direct", direct_kind: "agent",
-        owner_id: "user-1", creator_id: "user-1", is_pinned: false, is_muted: false, unread_count: 0,
-        last_message_preview: null, last_message_at: null, created_at: "2026-01-01T00:00:03Z"
-      },
+      conversation: testConversation("d1", "Generate skill", "user-1", { created_at: "2026-01-01T00:00:03Z" }),
       prompt: "/skill:conversation-skill-distiller"
     }, 201));
 
@@ -239,14 +231,16 @@ describe("chat-api", () => {
   });
 
   function groupBody() {
-    return {
-      id: "g1", title: "Renamed", participants: [
+    return testConversation("g1", "Renamed", "user-1", {
+      participants: [
         { type: "user", id: "user-1", user_id: "user-1" },
         { type: "agent", id: "agent-a", user_id: "uuid-a" }
-      ], participant_ids: ["user:user-1", "agent:agent-a"], type: "group", direct_kind: null,
-      owner_id: "user-1", creator_id: "user-1", is_pinned: false, is_muted: false, unread_count: 0,
-      last_message_preview: null, last_message_at: null, created_at: "2026-01-01T00:00:03Z"
-    };
+      ],
+      participant_ids: ["user:user-1", "agent:agent-a"],
+      type: "group",
+      direct_kind: null,
+      created_at: "2026-01-01T00:00:03Z",
+    });
   }
 
   it("updateConversation PATCHes title and returns the conversation", async () => {
@@ -308,12 +302,7 @@ describe("chat-api", () => {
 
   it("forkConversation POSTs fork_message_id and returns the new conversation", async () => {
     const f = fetch as unknown as ReturnType<typeof vi.fn>;
-    f.mockResolvedValueOnce(jsonResponse({
-      id: "c-new", title: "Assistant", participants: [], participant_ids: [],
-      type: "direct", direct_kind: "agent", owner_id: "user-1", creator_id: "user-1",
-      is_pinned: false, is_muted: false, unread_count: 0,
-      last_message_preview: null, last_message_at: null, created_at: "2026-01-02T00:00:00Z"
-    }, 201));
+    f.mockResolvedValueOnce(jsonResponse(testConversation("c-new", "Assistant", "user-1", { created_at: "2026-01-02T00:00:00Z" }), 201));
 
     const out = await forkConversation("c-src", "msg-7");
     expect(out.id).toBe("c-new");
@@ -332,9 +321,7 @@ describe("chat-api", () => {
 
   it("preserves the visible Chat operation label and response body on JSON errors", async () => {
     const f = fetch as unknown as ReturnType<typeof vi.fn>;
-    f.mockResolvedValueOnce(new Response(JSON.stringify({ detail: "temporarily unavailable" }), {
-      status: 503, headers: { "Content-Type": "application/json" },
-    }));
+    f.mockResolvedValueOnce(Response.json({ detail: "temporarily unavailable" }, { status: 503 }));
 
     await expect(listConversations()).rejects.toThrow(
       "listConversations failed: 503 temporarily unavailable"

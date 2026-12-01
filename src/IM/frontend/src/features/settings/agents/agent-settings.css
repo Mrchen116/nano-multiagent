@@ -99,9 +99,8 @@
   .im-agent-settings .im-agent-card [data-testid="features-section"] { max-width: none; }
 }
 @container (max-width: 600px) {
-  .im-settings-model-fields, .im-settings-metadata { grid-template-columns: minmax(0, 1fr); }
-  .im-settings-features { grid-template-columns: minmax(0, 1fr); }
-  .im-agent-settings .im-agent-card-grid-2 { grid-template-columns: minmax(0, 1fr); }
+  .im-settings-model-fields, .im-settings-metadata,
+  .im-settings-features, .im-agent-settings .im-agent-card-grid-2 { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 767px) {
   .im-agent-settings .im-agent-panel-header { padding: 14px 16px 0; }

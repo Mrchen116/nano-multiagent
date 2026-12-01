@@ -1,6 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderAgentChannels } from "./agent-channels-test-fixture";
+import { withQueryClient } from "../../../test/query-providers";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguage } from "../../../i18n";
@@ -54,18 +56,6 @@ function removal(overrides: Partial<AgentChannelRemoval> = {}): AgentChannelRemo
   };
 }
 
-function renderPanel(nodeStatus = "online") {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
-  const view = render(
-    <QueryClientProvider client={queryClient}>
-      <AgentChannelsPanel agentId="agent-1" nodeStatus={nodeStatus} />
-    </QueryClientProvider>,
-  );
-  return { ...view, queryClient };
-}
-
 beforeEach(() => {
   setLanguage("zh");
   apiMocks.listAgentChannels.mockReset();
@@ -83,7 +73,7 @@ describe("AgentChannelsPanel", () => {
     const user = userEvent.setup();
     apiMocks.listAgentChannels.mockResolvedValue([]);
 
-    renderPanel();
+    renderAgentChannels();
 
     await screen.findByText("还没有外部通道");
     expect(screen.queryByText(/Web IM/i)).toBeNull();
@@ -99,13 +89,14 @@ describe("AgentChannelsPanel", () => {
     await user.click(screen.getByRole("button", { name: "保存并连接" }));
     expect(screen.getByText("请输入 App ID")).toBeInTheDocument();
     expect(screen.getByText("请输入 App Secret")).toBeInTheDocument();
+    expect(screen.getByText("密钥将安全保存，之后不会再次明文显示。")).toBeVisible();
   });
 
   it("disables an already-added provider and makes App ID changes require secret replacement", async () => {
     const user = userEvent.setup();
     apiMocks.listAgentChannels.mockResolvedValue([channel()]);
 
-    renderPanel();
+    renderAgentChannels();
     await screen.findByText("当前配置已应用");
     await user.click(screen.getByRole("button", { name: "连接通道" }));
 
@@ -122,6 +113,7 @@ describe("AgentChannelsPanel", () => {
     expect(screen.getByLabelText("App Secret")).toHaveValue("");
     await user.click(screen.getByRole("button", { name: "保存并连接" }));
     expect(screen.getByText("请输入 App Secret")).toBeInTheDocument();
+    expect(screen.getByText("密钥将安全保存，之后不会再次明文显示。")).toBeVisible();
   });
 
   it("projects a successful online save immediately as connecting", async () => {
@@ -131,7 +123,7 @@ describe("AgentChannelsPanel", () => {
       channel({ channel_revision: 1, sync_state: "pending", observed: null }),
     );
 
-    renderPanel();
+    renderAgentChannels();
     await screen.findByText("还没有外部通道");
     await user.click(screen.getByRole("button", { name: "连接通道" }));
     await user.click(screen.getByRole("button", { name: /飞书/ }));
@@ -151,7 +143,7 @@ describe("AgentChannelsPanel", () => {
 
   it("shows connected time without internal revision and exposes a concrete failure", async () => {
     apiMocks.listAgentChannels.mockResolvedValue([channel()]);
-    const view = renderPanel();
+    const view = renderAgentChannels();
 
     expect(await screen.findByText("当前配置已应用")).toBeInTheDocument();
     expect(screen.getByText(/状态更新于/)).toBeInTheDocument();
@@ -168,11 +160,7 @@ describe("AgentChannelsPanel", () => {
         },
       }),
     ]);
-    view.rerender(
-      <QueryClientProvider client={new QueryClient()}>
-        <AgentChannelsPanel agentId="agent-2" />
-      </QueryClientProvider>,
-    );
+    view.rerender(withQueryClient(new QueryClient(), <AgentChannelsPanel agentId="agent-2" />));
     await waitFor(() => expect(screen.getAllByText("连接失败")).toHaveLength(2));
     expect(screen.getByText("飞书拒绝了 App ID 或 App Secret")).toBeInTheDocument();
   });
@@ -180,7 +168,7 @@ describe("AgentChannelsPanel", () => {
   it("keeps existing offline desired changes visible and rejects new changes", async () => {
     const user = userEvent.setup();
     apiMocks.listAgentChannels.mockResolvedValue([channel({ sync_state: "pending", observed: null })]);
-    renderPanel("offline");
+    renderAgentChannels("offline");
 
     expect(await screen.findByText("配置已保存")).toBeInTheDocument();
     expect(screen.getByText("节点上线后自动应用")).toBeInTheDocument();
@@ -205,7 +193,7 @@ describe("AgentChannelsPanel", () => {
     ]);
     apiMocks.retryAgentChannelRemoval.mockResolvedValue(removal());
 
-    renderPanel();
+    renderAgentChannels();
 
     expect(await screen.findByText("删除未完成")).toBeInTheDocument();
     expect(screen.getByText("worker 退出超时")).toBeInTheDocument();
@@ -227,7 +215,7 @@ describe("AgentChannelsPanel", () => {
     apiMocks.reconnectAgentChannel.mockResolvedValue(connected);
     apiMocks.deleteAgentChannel.mockResolvedValue(removal());
 
-    const view = renderPanel();
+    const view = renderAgentChannels();
     await screen.findByText("当前配置已应用");
     await user.click(screen.getByRole("button", { name: "重新连接" }));
     expect(await screen.findByText("正在重新连接")).toBeInTheDocument();
@@ -272,7 +260,7 @@ describe("AgentChannelsPanel", () => {
         }),
       ]);
 
-      renderPanel("offline");
+      renderAgentChannels("offline");
 
       expect(await screen.findAllByText("节点离线")).not.toHaveLength(0);
       expect(screen.getByText(new RegExp(`最后已知状态.*${expectedLastState}`))).toBeInTheDocument();
@@ -295,7 +283,7 @@ describe("AgentChannelsPanel", () => {
       }),
     ]);
 
-    renderPanel("offline");
+    renderAgentChannels("offline");
 
     expect(await screen.findByText("等待节点应用")).toBeInTheDocument();
     expect(screen.getByText("配置已保存")).toBeInTheDocument();
@@ -313,7 +301,7 @@ describe("AgentChannelsPanel", () => {
       }),
     ]);
 
-    renderPanel();
+    renderAgentChannels();
 
     expect(await screen.findAllByText("连接失败")).not.toHaveLength(0);
     expect(screen.getByText("本地通道缓存写入失败，请稍后重试应用")).toBeInTheDocument();
@@ -335,7 +323,7 @@ describe("AgentChannelsPanel", () => {
       new Error('POST failed: {"detail":{"code":"channel_node_offline"}}'),
     );
 
-    const view = renderPanel("offline");
+    const view = renderAgentChannels("offline");
     await screen.findByText("删除未完成");
     await user.click(screen.getByRole("button", { name: "重新尝试应用" }));
 

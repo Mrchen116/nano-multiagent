@@ -1,8 +1,9 @@
+import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
+import { testAuthUser } from "../../test/auth-user";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Route, Routes } from "react-router-dom";
 
 import { useAuthStore } from "../../features/auth/auth-store";
 import { LoginPage } from "../../features/auth/login-page";
@@ -18,18 +19,7 @@ vi.mock("../../features/chat/chat-api", async () => {
 
 import { listConversations } from "../../features/chat/chat-api";
 
-const SAMPLE_USER = {
-  id: "user-1",
-  username: "alex",
-  display_name: "Alex Chen",
-  owner_id: "user-1",
-  locale: "en",
-  default_entry_node_id: null,
-  membership_status: "active" as const,
-  is_company_admin: true,
-  owned_node_ids: [],
-  created_at: ""
-};
+const SAMPLE_USER = testAuthUser("user-1", "alex", "Alex Chen");
 
 function setViewportWidth(width: number) {
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
@@ -37,18 +27,16 @@ function setViewportWidth(width: number) {
 }
 
 function renderShell(initialPath: string) {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } }
-  });
+  const queryClient = createTestQueryClient({ queries: { gcTime: 0, staleTime: 0 } });
   return render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[initialPath]}>
-        <Routes>
-          <Route path="/*" element={<AppShell>{<div data-testid="content">main-content</div>}</AppShell>} />
-          <Route path="/login" element={<LoginPage />} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>
+    withMemoryRouter(
+      queryClient,
+      <Routes>
+        <Route path="/*" element={<AppShell>{<div data-testid="content">main-content</div>}</AppShell>} />
+        <Route path="/login" element={<LoginPage />} />
+      </Routes>,
+      { initialEntries: [initialPath] },
+    )
   );
 }
 

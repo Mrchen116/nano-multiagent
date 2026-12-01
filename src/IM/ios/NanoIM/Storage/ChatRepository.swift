@@ -521,7 +521,6 @@ actor ChatRepository {
             for var item in items {
                 item.execution_cleanup_revision = max(item.execution_cleanup_revision ?? 0, executionCleanupRevisions[item.id] ?? 0)
                 try Self.upsertConversation(item, db: db)
-                try db.execute(sql: "DELETE FROM revoked_conversations WHERE conversation_id=?", arguments: [item.id])
             }
             for item in items where item.can_write == false || item.dissolved_at != nil {
                 try discardPendingRowsAndSources(item.id, db: db)
@@ -538,37 +537,26 @@ actor ChatRepository {
 
     func applyConversation(_ value: Conversation, members: [ActorRef],
                            write context: ChatWriteContext) throws -> Conversation {
-        var accepted = false
-        do {
-            return try write { db in
-                try validate(context, db: db)
-                accepted = true
-                try Self.upsertConversation(value, members: members, db: db)
-                try db.execute(sql: "DELETE FROM revoked_conversations WHERE conversation_id=?", arguments: [value.id])
-                if value.can_write == false || value.dissolved_at != nil { try discardPendingRowsAndSources(value.id, db: db) }
-                return try Self.loadConversations(db, only: value.id).first ?? value
-            }
-        } catch {
-            guard accepted, value.can_write == false || value.dissolved_at != nil else { throw error }
-            throw ChatCleanupFailure.wrapping(error, intents: [.init(conversationID: value.id, kind: .discardPending)])
-        }
+        try refreshConversations([value], detail: (value.id, members), write: context).first ?? value
     }
 
-    /// A `/conversations` page may add rows but is never authority for absence, so nothing is
-    /// deleted here. It may, however, prove access again (a tombstone the server contradicts).
-    func applyConversationList(_ items: [Conversation],
-                               write context: ChatWriteContext) throws -> [Conversation] {
+    /// A list does not decide absence, but its returned members may regain access.
+    func applyConversationList(_ items: [Conversation], write context: ChatWriteContext) throws -> [Conversation] {
+        try refreshConversations(items, write: context)
+    }
+
+    private func refreshConversations(_ items: [Conversation], detail: (id: String, members: [ActorRef])? = nil,
+                                      write context: ChatWriteContext) throws -> [Conversation] {
         var accepted = false
         do {
             return try write { db in
                 try validate(context, db: db)
                 accepted = true
                 for item in items {
-                    try Self.upsertConversation(item, db: db)
-                    try db.execute(sql: "DELETE FROM revoked_conversations WHERE conversation_id=?", arguments: [item.id])
+                    try Self.upsertConversation(item, members: detail?.members, db: db)
                     if item.can_write == false || item.dissolved_at != nil { try discardPendingRowsAndSources(item.id, db: db) }
                 }
-                return try Self.loadConversations(db)
+                return try Self.loadConversations(db, only: detail?.id)
             }
         } catch {
             guard accepted else { throw error }
@@ -760,8 +748,7 @@ actor ChatRepository {
             }
             try db.execute(sql: "DELETE FROM pending_sends WHERE conversation_id=? AND source_message_id=? AND attempt_key=?",
                            arguments: [attempt.conversationID, attempt.sourceMessageID ?? "", attempt.draft.key])
-            let marker = "handoff." + Self.itemKey(conversationID: attempt.conversationID,
-                                                   sourceMessageID: attempt.sourceMessageID, attemptKey: attempt.draft.key)
+            let marker = "handoff." + attempt.storageKey
             try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key,value) VALUES(?, '1')", arguments: [marker])
             try attemptPersistence.removeHandoff(attempt)
         }
@@ -890,8 +877,7 @@ actor ChatRepository {
     private static func importHandoffs(_ handoffs: [ChatAttemptPersistence.Handoff], db: Database) throws {
         for handoff in handoffs {
             let attempt = handoff.attempt
-            let marker = "handoff." + itemKey(conversationID: attempt.conversationID,
-                                              sourceMessageID: attempt.sourceMessageID, attemptKey: attempt.draft.key)
+            let marker = "handoff." + attempt.storageKey
             guard try String.fetchOne(db, sql: "SELECT value FROM cache_meta WHERE key=?", arguments: [marker]) == nil else { continue }
             // Eligibility comes from the fixed creation stamp. A tombstone/read-only row
             // replayed from an older intent cannot discard a genuinely new degraded-mode
@@ -972,6 +958,25 @@ actor ChatRepository {
         return rows.count
     }
 
+    // Keep the insert columns, placeholders and conflict updates in the same order.
+    // sort_at is monotone, and the local trimmed_at boundary survives server refresh.
+    private static let conversationUpsert: String = {
+        let columns = [
+            "id", "title", "type", "direct_kind", "owner_id", "creator_id", "is_pinned", "is_muted",
+            "unread_count", "main_unread_count", "unread_thread_count", "last_message_preview", "last_message_at", "created_at", "run_state",
+            "source_agent_id", "source_node_id", "external_source", "external_chat_id", "visibility",
+            "dissolved_at", "is_member", "can_write", "write_blocked_reason", "is_observer", "can_change_visibility",
+            "participant_ids_json", "sort_at", "refreshed_at", "last_message_sender_name", "last_message_card_json", "last_message_notice_json",
+        ]
+        let updates = columns.dropFirst().map { column in
+            column == "sort_at" ? "sort_at=MAX(conversations.sort_at, excluded.sort_at)" : "\(column)=excluded.\(column)"
+        }
+        return """
+            INSERT INTO conversations(\(columns.joined(separator: ",")),trimmed_at) VALUES(\(placeholders(columns.count)),NULL)
+            ON CONFLICT(id) DO UPDATE SET \(updates.joined(separator: ","))
+            """
+    }()
+
     /// Updates an existing row instead of replacing it: `INSERT OR REPLACE` deletes the old
     /// row first, and `messages` / `conversation_boundaries` / `drafts` / `read_state` cascade
     /// from `conversations(id)`, so a title refresh would silently drop the whole timeline.
@@ -983,29 +988,7 @@ actor ChatRepository {
         let notice = try item.last_message_system_notice.map { String(decoding: try encode($0), as: UTF8.self) }
         let card = try item.last_message_card.map { String(decoding: try encode($0), as: UTF8.self) }
         let participantIDs = (try? encode(item.participant_ids)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
-        try db.execute(sql: """
-            INSERT INTO conversations(id, title, type, direct_kind, owner_id, creator_id, is_pinned, is_muted,
-                unread_count, main_unread_count, unread_thread_count, last_message_preview, last_message_at, created_at, run_state, source_agent_id, source_node_id,
-                external_source, external_chat_id, visibility, dissolved_at, is_member, can_write, write_blocked_reason, is_observer,
-                can_change_visibility, participant_ids_json, sort_at, refreshed_at, trimmed_at, last_message_sender_name, last_message_card_json, last_message_notice_json)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?)
-            ON CONFLICT(id) DO UPDATE SET
-                title=excluded.title, type=excluded.type, direct_kind=excluded.direct_kind,
-                owner_id=excluded.owner_id, creator_id=excluded.creator_id, is_pinned=excluded.is_pinned,
-                is_muted=excluded.is_muted, unread_count=excluded.unread_count,
-                main_unread_count=excluded.main_unread_count, unread_thread_count=excluded.unread_thread_count,
-                last_message_preview=excluded.last_message_preview, last_message_at=excluded.last_message_at,
-                created_at=excluded.created_at, run_state=excluded.run_state,
-                source_agent_id=excluded.source_agent_id, source_node_id=excluded.source_node_id,
-                external_source=excluded.external_source, external_chat_id=excluded.external_chat_id,
-                visibility=excluded.visibility, dissolved_at=excluded.dissolved_at,
-                is_member=excluded.is_member, can_write=excluded.can_write, write_blocked_reason=excluded.write_blocked_reason, is_observer=excluded.is_observer,
-                can_change_visibility=excluded.can_change_visibility,
-                participant_ids_json=excluded.participant_ids_json,
-                sort_at=MAX(conversations.sort_at, excluded.sort_at),
-                refreshed_at=excluded.refreshed_at, last_message_sender_name=excluded.last_message_sender_name,
-                last_message_card_json=excluded.last_message_card_json, last_message_notice_json=excluded.last_message_notice_json
-            """, arguments: [item.id, item.title, item.type, item.direct_kind, item.owner_id, item.creator_id,
+        try db.execute(sql: conversationUpsert, arguments: [item.id, item.title, item.type, item.direct_kind, item.owner_id, item.creator_id,
                              item.is_pinned ? 1 : 0, item.is_muted ? 1 : 0, item.unread_count,
                              item.main_unread_count, item.unread_thread_count,
                              item.last_message_preview, item.last_message_at, item.created_at, item.run_state,
@@ -1039,6 +1022,7 @@ actor ChatRepository {
         where !keep.contains(row) {
             try db.execute(sql: "DELETE FROM conversation_members WHERE conversation_id=? AND actor_id=?", arguments: [item.id, row])
         }
+        try db.execute(sql: "DELETE FROM revoked_conversations WHERE conversation_id=?", arguments: [item.id])
     }
 
     private static func executionCleanupRevision(_ id: String, db: Database) throws -> Int {

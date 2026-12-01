@@ -1,5 +1,4 @@
 import Foundation
-import CoreGraphics
 
 extension Notification.Name {
     static let nanoTaskGraphChanged = Notification.Name("NanoIM.TaskGraph.Changed")
@@ -149,6 +148,10 @@ struct TaskGoalStage: Codable, Sendable, Hashable, Identifiable {
     var child_count: Int? = nil
 }
 
+private enum LegacyTaskKey: String, CodingKey {
+    case blocked_by_dag
+}
+
 struct TaskSummary: Codable, Identifiable, Sendable, Hashable {
     var graph_id: String
     var root_node_id: String
@@ -184,13 +187,6 @@ struct TaskSummary: Codable, Identifiable, Sendable, Hashable {
     var effectiveNodeID: String { node_id ?? root_node_id }
     var isPrereqBlocked: Bool { prereq_blocked ?? false }
 
-    private enum CodingKeys: String, CodingKey {
-        case graph_id, root_node_id, revision, updated_at, updated_by, relative_url, title
-        case description, result, mode, status, node_id, scope_id, root_title, root_goal_summary
-        case parent_path, conversation, created_by, assignee, direct_counts, proposed_for_user_id, wait, wait_health
-        case prereq_blocked, blocked_by_dag, can_edit, can_delete, can_claim, progress, stage_nodes
-    }
-
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         graph_id = try c.decode(String.self, forKey: .graph_id)
@@ -218,45 +214,12 @@ struct TaskSummary: Codable, Identifiable, Sendable, Hashable {
         wait = try c.decodeIfPresent(TaskWait.self, forKey: .wait)
         wait_health = try c.decodeIfPresent(TaskWaitHealth.self, forKey: .wait_health)
         prereq_blocked = try c.decodeIfPresent(Bool.self, forKey: .prereq_blocked)
-            ?? c.decodeIfPresent(Bool.self, forKey: .blocked_by_dag)
+            ?? decoder.container(keyedBy: LegacyTaskKey.self).decodeIfPresent(Bool.self, forKey: .blocked_by_dag)
         can_edit = try c.decodeIfPresent(Bool.self, forKey: .can_edit)
         can_delete = try c.decodeIfPresent(Bool.self, forKey: .can_delete)
         can_claim = try c.decodeIfPresent(Bool.self, forKey: .can_claim)
         progress = try c.decodeIfPresent(TaskGoalProgress.self, forKey: .progress)
         stage_nodes = try c.decodeIfPresent([TaskGoalStage].self, forKey: .stage_nodes)
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(graph_id, forKey: .graph_id)
-        try c.encode(root_node_id, forKey: .root_node_id)
-        try c.encode(revision, forKey: .revision)
-        try c.encode(updated_at, forKey: .updated_at)
-        try c.encode(updated_by, forKey: .updated_by)
-        try c.encode(relative_url, forKey: .relative_url)
-        try c.encode(title, forKey: .title)
-        try c.encodeIfPresent(description, forKey: .description)
-        try c.encodeIfPresent(result, forKey: .result)
-        try c.encode(mode, forKey: .mode)
-        try c.encode(status, forKey: .status)
-        try c.encodeIfPresent(node_id, forKey: .node_id)
-        try c.encodeIfPresent(scope_id, forKey: .scope_id)
-        try c.encodeIfPresent(root_title, forKey: .root_title)
-        try c.encodeIfPresent(root_goal_summary, forKey: .root_goal_summary)
-        try c.encodeIfPresent(parent_path, forKey: .parent_path)
-        try c.encode(conversation, forKey: .conversation)
-        try c.encodeIfPresent(created_by, forKey: .created_by)
-        try c.encodeIfPresent(assignee, forKey: .assignee)
-        try c.encodeIfPresent(direct_counts, forKey: .direct_counts)
-        try c.encodeIfPresent(proposed_for_user_id, forKey: .proposed_for_user_id)
-        try c.encodeIfPresent(wait, forKey: .wait)
-        try c.encodeIfPresent(wait_health, forKey: .wait_health)
-        try c.encodeIfPresent(prereq_blocked, forKey: .prereq_blocked)
-        try c.encodeIfPresent(can_edit, forKey: .can_edit)
-        try c.encodeIfPresent(can_delete, forKey: .can_delete)
-        try c.encodeIfPresent(can_claim, forKey: .can_claim)
-        try c.encodeIfPresent(progress, forKey: .progress)
-        try c.encodeIfPresent(stage_nodes, forKey: .stage_nodes)
     }
 }
 
@@ -291,13 +254,6 @@ struct TaskCardNodeSummary: Codable, Identifiable, Sendable, Hashable {
     var cardKey: String { "\(graph_id):\(node_id)" }
     var isPrereqBlocked: Bool { prereq_blocked ?? false }
 
-    private enum CodingKeys: String, CodingKey {
-        case graph_id, node_id, root_node_id, revision, scope_id, title, description, result
-        case mode, status, proposed_for_user_id, wait, wait_health, prereq_blocked, blocked_by_dag
-        case root_title, root_goal_summary, parent_path, conversation, assignee, created_by
-        case direct_counts, can_edit, relative_url, updated_at
-    }
-
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let gid = try c.decode(String.self, forKey: .graph_id)
@@ -316,7 +272,7 @@ struct TaskCardNodeSummary: Codable, Identifiable, Sendable, Hashable {
         wait = try c.decodeIfPresent(TaskWait.self, forKey: .wait)
         wait_health = try c.decodeIfPresent(TaskWaitHealth.self, forKey: .wait_health)
         prereq_blocked = try c.decodeIfPresent(Bool.self, forKey: .prereq_blocked)
-            ?? c.decodeIfPresent(Bool.self, forKey: .blocked_by_dag)
+            ?? decoder.container(keyedBy: LegacyTaskKey.self).decodeIfPresent(Bool.self, forKey: .blocked_by_dag)
         root_title = try c.decodeIfPresent(String.self, forKey: .root_title)
         root_goal_summary = try c.decodeIfPresent(String.self, forKey: .root_goal_summary)
         parent_path = try c.decodeIfPresent([TaskPathPart].self, forKey: .parent_path)
@@ -327,34 +283,6 @@ struct TaskCardNodeSummary: Codable, Identifiable, Sendable, Hashable {
         can_edit = try c.decodeIfPresent(Bool.self, forKey: .can_edit)
         relative_url = try c.decodeIfPresent(String.self, forKey: .relative_url)
         updated_at = try c.decodeIfPresent(String.self, forKey: .updated_at)
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(graph_id, forKey: .graph_id)
-        try c.encode(node_id, forKey: .node_id)
-        try c.encode(root_node_id, forKey: .root_node_id)
-        try c.encode(revision, forKey: .revision)
-        try c.encodeIfPresent(scope_id, forKey: .scope_id)
-        try c.encode(title, forKey: .title)
-        try c.encodeIfPresent(description, forKey: .description)
-        try c.encodeIfPresent(result, forKey: .result)
-        try c.encode(mode, forKey: .mode)
-        try c.encode(status, forKey: .status)
-        try c.encodeIfPresent(proposed_for_user_id, forKey: .proposed_for_user_id)
-        try c.encodeIfPresent(wait, forKey: .wait)
-        try c.encodeIfPresent(wait_health, forKey: .wait_health)
-        try c.encodeIfPresent(prereq_blocked, forKey: .prereq_blocked)
-        try c.encodeIfPresent(root_title, forKey: .root_title)
-        try c.encodeIfPresent(root_goal_summary, forKey: .root_goal_summary)
-        try c.encodeIfPresent(parent_path, forKey: .parent_path)
-        try c.encodeIfPresent(conversation, forKey: .conversation)
-        try c.encodeIfPresent(assignee, forKey: .assignee)
-        try c.encodeIfPresent(created_by, forKey: .created_by)
-        try c.encodeIfPresent(direct_counts, forKey: .direct_counts)
-        try c.encodeIfPresent(can_edit, forKey: .can_edit)
-        try c.encodeIfPresent(relative_url, forKey: .relative_url)
-        try c.encodeIfPresent(updated_at, forKey: .updated_at)
     }
 }
 
@@ -426,43 +354,7 @@ struct TaskActivity: Decodable, Identifiable, Sendable {
     var id: String { graph_id + ":" + node_id }
 }
 
-/// Places each task in its earliest prerequisite row without changing recorded edges.
-struct NativeTaskLayout {
-    let nodes: [TaskNode]
-    let edges: [TaskDependency]
-    let positions: [String: CGPoint]
-    let size: CGSize
-    init(graph: TaskGraph, scopeID: String, cardWidth: CGFloat = 320, cardHeight: CGFloat = 124) {
-        nodes = graph.nodes.filter { $0.container_id == scopeID }.sorted { ($0.order, $0.id) < ($1.order, $1.id) }
-        let ids = Set(nodes.map(\.id))
-        if graph.nodes.first(where: { $0.id == scopeID })?.mode == "explore" {
-            edges = nodes.compactMap { node in node.derived_from_id.flatMap { ids.contains($0) ? TaskDependency(from: $0, to: node.id) : nil } }
-        } else { edges = graph.dependencies.filter { ids.contains($0.from) && ids.contains($0.to) } }
-        var indegree = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, 0) })
-        var ranks = indegree
-        for edge in edges { indegree[edge.to, default: 0] += 1 }
-        var queue = nodes.filter { indegree[$0.id] == 0 }.map(\.id)
-        while !queue.isEmpty {
-            let id = queue.removeFirst()
-            for edge in edges where edge.from == id {
-                ranks[edge.to] = max(ranks[edge.to] ?? 0, (ranks[id] ?? 0) + 1)
-                indegree[edge.to, default: 0] -= 1
-                if indegree[edge.to] == 0 { queue.append(edge.to) }
-            }
-        }
-        var rows: [Int: Int] = [:], points: [String: CGPoint] = [:]
-        for node in nodes {
-            let rank = ranks[node.id] ?? 0, row = rows[rank, default: 0]
-            points[node.id] = CGPoint(x: 16 + CGFloat(row) * (cardWidth + 32), y: 24 + CGFloat(rank) * (cardHeight + 44))
-            rows[rank] = row + 1
-        }
-        positions = points
-        size = CGSize(width: CGFloat(rows.values.max() ?? 1) * (cardWidth + 32), height: CGFloat(ranks.values.max() ?? 0) * (cardHeight + 44) + cardHeight + 48)
-    }
-}
-
-let taskStatuses = ["proposed", "todo", "doing", "waiting", "in_review", "done", "paused", "backlog", "closed"]
-let taskGroups = ["proposed", "todo", "doing", "in_review", "backlog", "done", "closed"]
+let taskStatuses = TaskStatusContract.allCases.map(\.rawValue)
 
 func isKnownTaskStatus(_ status: String) -> Bool {
     taskStatuses.contains(status)
@@ -485,10 +377,6 @@ func taskStatus(_ status: String) -> String {
     case .backlog: return L("先存着", "Backlog")
     case .closed: return L("已关闭", "Closed")
     }
-}
-
-func taskGroupTitle(_ group: String) -> String {
-    group == "doing" ? L("进行中", "In progress") : taskStatus(group)
 }
 
 func taskEditableStatuses(_ current: String?) -> [String] {

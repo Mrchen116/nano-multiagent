@@ -36,14 +36,13 @@ final class ChatStore {
     var attachments: [String: [ChatAttachment]] = [:]
     var uploadDrafts: [String: [AttachmentUpload]] = [:]
     var pending: [String: PendingSend] = [:] { didSet { pendingRevision = UUID() } }
-    var interactionPending: [String: PendingSend] = [:] { didSet { pendingRevision = UUID() } }
+    private(set) var interactionPending: [String: SendAttempt] = [:] { didSet { pendingRevision = UUID() } }
     @ObservationIgnored private var pendingRevision = UUID()
     @ObservationIgnored private var unpersistedCleanups: [String: ChatAttemptPersistence.CleanupKind] = [:]
     @ObservationIgnored private var cleanupBlocked = false
     let interactionDrafts: InteractionDraftCoordinator
     private(set) var interactionEpoch = UUID()
     var interactionSending: Set<String> = []
-    private var interactionConversations: [String: String] = [:]
     var sending: Set<String> = []
     var errors: [String: String] = [:]
     struct ComposeRequest: Identifiable {
@@ -409,7 +408,7 @@ final class ChatStore {
     /// A restored attempt becomes a projection row only; nothing is submitted from here.
     private func adopt(_ attempt: SendAttempt) {
         if let source = attempt.sourceMessageID {
-            interactionPending[source] = attempt.draft; interactionConversations[source] = attempt.conversationID
+            interactionPending[source] = attempt
         } else {
             pending[attempt.conversationID] = attempt.draft
             if repository == nil, drafts[attempt.conversationID] == nil {
@@ -430,7 +429,7 @@ final class ChatStore {
         do {
             let attempts = try await read(repository)
             guard await isCurrent(request), pendingVersion == pendingRevision else { return }
-            pending = [:]; interactionPending = [:]; interactionConversations = [:]
+            pending = [:]; interactionPending = [:]
             for attempt in attempts { adopt(attempt) }
             pendingCount = attempts.count
         } catch {
@@ -552,7 +551,7 @@ final class ChatStore {
         pendingDelivery.removeAll()
         timelines = [:]; unreadThreads = [:]; drafts = [:]; replies = [:]; messageLocation = nil; attachments = [:]; uploadDrafts = [:]; pending = [:]; conversations = []
         inspectedConversation = nil; before = [:]; olderNeedsNetwork = []; receivedTimelineResults = []
-        interactionPending = [:]; interactionConversations = [:]; interactionSending = []; sending = []
+        interactionPending = [:]; interactionSending = []; sending = []
         discarded = []; revokedChats = []; checkingAccess = []; selectedID = nil; interactionDrafts.clear(); composeRequest = nil; banner = nil
         pendingThreadTarget = nil; notifiedDedupeKeys = []
         listPhase = .loadingFirst; connection = .starting; pendingCount = 0; lastFullAt = nil; listError = nil
@@ -810,7 +809,7 @@ final class ChatStore {
         }
         revokedChats.formUnion(checkingAccess.subtracting(allowed))
         revokedChats.subtract(allowed)
-        for id in Set(timelines.keys).union(uploadDrafts.keys).union(checkingAccess).union(pending.keys).union(interactionConversations.values).union(privateDraftIDs) where !allowed.contains(id) {
+        for id in Set(timelines.keys).union(uploadDrafts.keys).union(checkingAccess).union(pending.keys).union(interactionPending.values.map(\.conversationID)).union(privateDraftIDs) where !allowed.contains(id) {
             // A degraded partition still has old JSON/handoff qualification to revoke.
             await revokeConversation(id, reason: .snapshotAbsent)
         }
@@ -1572,7 +1571,7 @@ final class ChatStore {
     }
 
     func interactionAttempt(_ id: String, sourceMessageID: String) -> PendingSend? {
-        interactionConversations[sourceMessageID] == id ? interactionPending[sourceMessageID] : nil
+        interactionPending[sourceMessageID].flatMap { $0.conversationID == id ? $0.draft : nil }
     }
 
     func submitInteraction(_ id: String, input: InteractionReplyInput, key: String) async throws -> ChatMessage {
@@ -1594,17 +1593,16 @@ final class ChatStore {
         let attempt = SendAttempt(conversationID: id, sourceMessageID: source, draft: draft)
         try await persistAttempt(attempt, revision: revision)
         guard token == sendEpoch else { throw CancellationError() }
-        interactionPending[source] = draft; interactionConversations[source] = id
+        interactionPending[source] = attempt
         guard let message = try await resolveAttempt(attempt, lookup: false, resend: true) else { throw APIError(status: 0, detail: unconfirmedText) }
         return message
     }
 
     func retryInteraction(_ id: String, sourceMessageID: String) async throws -> ChatMessage {
         try requireWritable(id)
-        guard let draft = interactionAttempt(id, sourceMessageID: sourceMessageID), !interactionSending.contains(sourceMessageID) else { throw CancellationError() }
+        guard let attempt = interactionPending[sourceMessageID], attempt.conversationID == id, !interactionSending.contains(sourceMessageID) else { throw CancellationError() }
         interactionSending.insert(sourceMessageID)
         defer { interactionSending.remove(sourceMessageID) }
-        let attempt = SendAttempt(conversationID: id, sourceMessageID: sourceMessageID, draft: draft)
         guard let message = try await resolveAttempt(attempt, lookup: true, resend: true) else { throw APIError(status: 0, detail: unconfirmedText) }
         return message
     }
@@ -1614,10 +1612,7 @@ final class ChatStore {
         await attemptRestore?.value
         if repository != nil { await reloadPending() }
         let ordinary = pending.filter { id == nil || $0.key == id }.map { SendAttempt(conversationID: $0.key, sourceMessageID: nil, draft: $0.value) }
-        let cards = interactionPending.compactMap { source, draft -> SendAttempt? in
-            guard let chat = interactionConversations[source], id == nil || id == chat else { return nil }
-            return SendAttempt(conversationID: chat, sourceMessageID: source, draft: draft)
-        }
+        let cards = interactionPending.values.filter { id == nil || $0.conversationID == id }
         for attempt in ordinary + cards {
             guard !revokedChats.contains(attempt.conversationID), !checkingAccess.contains(attempt.conversationID) else { continue }
             if let source = attempt.sourceMessageID {
@@ -1688,7 +1683,7 @@ final class ChatStore {
             try await removeAttempt(attempt, revision: revision)
             guard isCurrent(attempt, token: token) else { throw CancellationError() }
             await appendSent(message, cleanupRevision: cleanupRevision)
-            if let source = attempt.sourceMessageID { interactionPending[source] = nil; interactionConversations[source] = nil }
+            if let source = attempt.sourceMessageID { interactionPending[source] = nil }
             else {
                 pending[id] = nil
                 if drafts[id] == attempt.draft.content, replies[id] == attempt.draft.reply {
@@ -1711,7 +1706,7 @@ final class ChatStore {
                     && drafts[id] == nil
                 try await removeAttempt(attempt, revision: revision, restoreDraft: restoreDraft)
                 guard isCurrent(attempt, token: token) else { throw CancellationError() }
-                if let source = attempt.sourceMessageID { interactionPending[source] = nil; interactionConversations[source] = nil }
+                if let source = attempt.sourceMessageID { interactionPending[source] = nil }
                 else {
                     pending[id] = nil
                     if restoreDraft, drafts[id] == nil {
@@ -1802,10 +1797,7 @@ final class ChatStore {
 
     private func discardConversationAttempts(_ id: String) async {
         let token = epoch
-        pending[id] = nil
-        for source in interactionConversations.filter({ $0.value == id }).map(\.key) {
-            interactionPending[source] = nil; interactionConversations[source] = nil; interactionSending.remove(source)
-        }
+        clearPending(id)
         await forgetInteractionDrafts(id)
         do {
             if let repository {
@@ -1899,9 +1891,14 @@ final class ChatStore {
         readSucceeded(.detail(id)); readSucceeded(.timeline(id)); readSucceeded(.earlier(id)); readSucceeded(.access(id))
         recordReadingPosition(nil, in: id)
         timelines[id] = nil; before[id] = nil; drafts[id] = nil; replies[id] = nil; attachments[id] = nil; uploadDrafts[id] = nil
-        olderNeedsNetwork.remove(id); receivedTimelineResults.remove(id); pending[id] = nil
-        for source in interactionConversations.filter({ $0.value == id }).map(\.key) {
-            interactionPending[source] = nil; interactionConversations[source] = nil; interactionSending.remove(source)
+        olderNeedsNetwork.remove(id); receivedTimelineResults.remove(id)
+        clearPending(id)
+    }
+
+    private func clearPending(_ id: String) {
+        pending[id] = nil
+        for (source, attempt) in interactionPending where attempt.conversationID == id {
+            interactionPending[source] = nil; interactionSending.remove(source)
         }
     }
 }

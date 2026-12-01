@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// Serializes a partition's import policy, handoff files and caller-owned SQL work.
@@ -233,9 +232,7 @@ final class ChatAttemptPersistence: @unchecked Sendable {
     }
 
     private func handoffURL(for attempt: SendAttempt) -> URL {
-        let identity = "\(attempt.conversationID)\n\(attempt.sourceMessageID ?? "")\n\(attempt.draft.key)"
-        let hash = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
-        return location.directoryURL.appendingPathComponent("handoff-\(hash).json")
+        location.directoryURL.appendingPathComponent("handoff-\(attempt.storageDigest).json")
     }
 
     private func sameIdentity(_ lhs: SendAttempt, _ rhs: SendAttempt) -> Bool {
@@ -249,7 +246,7 @@ final class ChatAttemptPersistence: @unchecked Sendable {
                 .filter { $0.lastPathComponent.hasPrefix("handoff-") && $0.pathExtension == "json" }
                 .sorted { $0.lastPathComponent < $1.lastPathComponent }
         } catch {
-            if isMissing(error) { return [] }
+            if ChatStorageLocation.isMissing(error) { return [] }
             throw error
         }
     }
@@ -257,28 +254,14 @@ final class ChatAttemptPersistence: @unchecked Sendable {
     private func dataIfPresent(at file: URL) throws -> Data? {
         do { return try Data(contentsOf: file) }
         catch {
-            if isMissing(error) { return nil }
+            if ChatStorageLocation.isMissing(error) { return nil }
             throw error
         }
     }
 
-    private func isMissing(_ error: Error) -> Bool {
-        let error = error as NSError
-        if error.domain == NSPOSIXErrorDomain {
-            return error.code == Int(POSIXErrorCode.ENOENT.rawValue)
-        }
-        // Cocoa can map ENOTDIR to the same high-level code as ENOENT. A file blocking
-        // an ancestor is an IO failure, not permission to treat policy as absent.
-        if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError {
-            return isMissing(underlying)
-        }
-        return error.domain == NSCocoaErrorDomain
-            && (error.code == NSFileReadNoSuchFileError || error.code == NSFileNoSuchFileError)
-    }
-
     private func removeIfPresent(_ file: URL) throws {
         do { try FileManager.default.removeItem(at: file) }
-        catch { if !isMissing(error) { throw error } }
+        catch { if !ChatStorageLocation.isMissing(error) { throw error } }
     }
 
     private func write<T: Encodable>(_ value: T, to file: URL) throws {

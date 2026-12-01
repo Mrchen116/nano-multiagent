@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Link, useInRouterContext } from "react-router-dom";
 
+import { bindAnchoredPopover } from "./bind-anchored-popover";
 import { useTranslation } from "../../../i18n";
 import type { Actor } from "../chat-types";
 import { Avatar, AvatarIdentities, actorAvatarId } from "./avatar";
@@ -32,53 +33,10 @@ export function ActorProfilePopover({
   const inRouter = useInRouterContext();
   const card = useRef<HTMLDivElement>(null);
 
-  useLayoutEffect(() => {
-    const position = () => {
-      const rect = anchor.element.getBoundingClientRect();
-      const panel = card.current;
-      if (!panel) return;
-      const gap = 8;
-      const rightSide = rect.right + gap + panel.offsetWidth <= window.innerWidth - gap;
-      const leftSide = rect.left - panel.offsetWidth - gap >= gap;
-      const side = rightSide || leftSide;
-      const left = rightSide ? rect.right + gap : leftSide ? rect.left - panel.offsetWidth - gap : rect.left;
-      const top = side ? rect.top : rect.bottom + gap;
-      panel.style.left = `${Math.max(gap, Math.min(left, window.innerWidth - panel.offsetWidth - gap))}px`;
-      panel.style.top = `${Math.max(gap, Math.min(top, window.innerHeight - panel.offsetHeight - gap))}px`;
-    };
-    const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(position) : null;
-    if (resize && card.current) resize.observe(card.current);
-    position();
-    card.current?.focus({ preventScroll: true });
-    const dismissOutside = (event: PointerEvent) => {
-      if (
-        event.target instanceof Node &&
-        !card.current?.contains(event.target) &&
-        !anchor.element.contains(event.target)
-      ) {
-        onClose();
-      }
-    };
-    const dismissKeyboard = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-        anchor.element.focus({ preventScroll: true });
-      }
-    };
-    document.addEventListener("pointerdown", dismissOutside);
-    document.addEventListener("keydown", dismissKeyboard, true);
-    window.addEventListener("resize", position);
-    window.addEventListener("scroll", position, true);
-    return () => {
-      resize?.disconnect();
-      document.removeEventListener("pointerdown", dismissOutside);
-      document.removeEventListener("keydown", dismissKeyboard, true);
-      window.removeEventListener("resize", position);
-      window.removeEventListener("scroll", position, true);
-    };
-  }, [anchor, onClose]);
+  useLayoutEffect(() => bindAnchoredPopover(card, anchor.element, event => {
+    onClose();
+    if (event.type === "keydown") anchor.element.focus({ preventScroll: true });
+  }), [anchor, onClose]);
 
   const isAgent = anchor.type === "agent";
   const isPersonal = isAgent && (anchor.role === "personal" || anchor.id.startsWith("pa_"));

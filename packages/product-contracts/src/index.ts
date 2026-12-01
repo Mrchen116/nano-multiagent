@@ -91,7 +91,7 @@ export interface MessageApprovalContext {
   channel?: string;
 }
 
-export { canonicalAgentConfiguration, agentConfigurationFingerprint, type CanonicalAgentConfiguration } from './configuration.js';
+export { canonicalAgentConfiguration, agentConfigurationFingerprint, type AgentProfileSummary, type CanonicalAgentConfiguration } from './configuration.js';
 export { validateTimeZone, formatLocalTime } from './time.js';
 export { approvalDefaults, type ApprovalConfiguration } from './approval.js';
 export { DESKTOP_SHELL_PROTOCOL, parseReleaseManifest, classifyOriginSecurity, normalizeReleaseBaseUrl,
@@ -189,6 +189,7 @@ export {inspectionTimeouts, parseAgentConfigurationFields} from './configuration
 export * from './work-events.js';
 export {decodeWorkEvent, decodeWorkBatch, WorkEventError, workObject} from './work-event-codec.js';
 export * from './chat.js';
+export * from './attachment-media.js';
 export * from './chat-codec.js';
 export * from './client-parity.js';
 

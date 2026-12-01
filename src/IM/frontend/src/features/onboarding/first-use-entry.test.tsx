@@ -74,7 +74,7 @@ it('keeps protected chat behind sign-in', async () => {
 
 it('gives a returning empty personal account a setup route, not a disabled creation dialog', async () => {
   renderRouter({routes:appRoutes,initialEntries:['/'],auth:{...TEST_AUTH_USER,personal_space_enabled:true,membership_status:'none',owned_node_ids:[]}});
-  const next=await screen.findByRole('link',{name:/Connect your first computer/}, {timeout: 4000});
+  const next=await screen.findByRole('link',{name:/Connect your first computer/},{timeout:5000});
   expect(screen.queryByText('Select a conversation')).not.toBeInTheDocument();
   expect(screen.queryByText('Generate skill')).not.toBeInTheDocument();
   await userEvent.click(next);
@@ -98,7 +98,7 @@ it('keeps ConversationSidebar visible for an active team member with zero chats 
     return new Response(null,{status:404});
   });
   renderRouter({routes:appRoutes,initialEntries:['/chat'],auth:{...TEST_AUTH_USER,personal_space_enabled:true,membership_status:'active',owned_node_ids:[]}});
-  expect(await screen.findByRole('searchbox')).toBeVisible();
+  expect(await screen.findByRole('searchbox',{},{timeout:5000})).toBeVisible();
   expect(screen.queryByRole('heading',{name:'Your personal assistant starts here.'})).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole('tab',{name:'People'}));
   expect(await screen.findByRole('button',{name:/Lin Xia/})).toBeVisible();

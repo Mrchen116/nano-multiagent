@@ -200,17 +200,6 @@ export function openDesktopWorkspacePath(input: {
   });
 }
 
-/** Attempt local direct trajectory preparation; returns `{ mode: "remote" }` when not local. */
-export function prepareDesktopLocalTrajectory(input: {
-  agent_id: string;
-  session_id: string;
-}): Promise<DesktopTrajectoryPrepareResponse> {
-  return authedDesktopJson<DesktopTrajectoryPrepareResponse>("/desktop/v1/trajectory/prepare", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
 async function optionalAuthDesktopJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (useAuthStore.getState().accessToken) {
     const res = await authFetch(path, init);

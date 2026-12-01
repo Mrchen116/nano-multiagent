@@ -1,6 +1,9 @@
 import { useState } from "react";
 import { useLocation } from "react-router-dom";
-import { useTranslation } from "../i18n";
+import {
+  AutoUpdateSwitch, UpdateProgress, downloadSize, installerActionLabel, localizeUpdaterError,
+  switchActionLabel, updateCommands, updateFacts, useUpdateLanguage,
+} from "./desktop-update-presentation";
 import { isDesktopClient } from "./desktop-context";
 import "./desktop.css";
 import {
@@ -8,13 +11,6 @@ import {
   useDesktopUserMenuOpen,
   type MergedDesktopUpdaterView,
 } from "./use-desktop-updater";
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024 * 1024) {
-    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  }
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function splitReleaseNotes(raw?: string | null): string[] {
   if (!raw) return [];
@@ -25,43 +21,8 @@ function splitReleaseNotes(raw?: string | null): string[] {
     .slice(0, 4);
 }
 
-export function localizeUpdaterError(errorCode: string | null | undefined, zh: boolean): string {
-  switch (errorCode) {
-    case "switch_rolled_back":
-      return zh
-        ? "新版本启动未就绪，已自动恢复到原可用版本，你的会话与工作区完好无损。"
-        : "The new build could not finish starting, so Crewden restored your working version automatically.";
-    case "manifest_verification_failed":
-      return zh
-        ? "发布清单未通过验证。请让 IM 管理员核对发布清单和 Desktop 信任的发布源。"
-        : "The release manifest could not be verified. Ask your IM administrator to check the manifest and the release source trusted by Desktop.";
-    case "verification_failed":
-      return zh
-        ? "下载包完整性核验未通过，当前版本不受影响，点一下重试即可。"
-        : "The update package did not pass verification. Your current version is unaffected—tap Retry.";
-    case "installer_network_interrupted":
-      return zh ? "安装包下载中断。连接恢复后，点重试继续下载。" : "Installer download interrupted. Reconnect and retry to continue.";
-    case "installer_http_error":
-      return zh ? "下载服务未能提供安装包。请重试，或请管理员检查下载地址。" : "The server could not provide the installer. Retry or ask your administrator to check the download URL.";
-    case "installer_unexpected_content":
-      return zh ? "下载地址返回了网页。请让管理员检查下载地址，然后重试。" : "The download URL returned a web page. Ask your administrator to check the URL, then retry.";
-    case "installer_size_mismatch":
-      return zh ? "安装包的大小与发布记录不符。请让管理员核对文件后重试。" : "The installer size differs from the release record. Ask your administrator to check the file before retrying.";
-    case "installer_hash_mismatch":
-      return zh ? "下载的安装包与发布文件内容不符。请重新下载，若再次失败，请让管理员核对文件。" : "The downloaded installer differs from the published file. Download it again. If it still fails, ask your administrator to check the file.";
-    case "installer_write_failed":
-      return zh ? "无法保存或读取安装包。请检查磁盘空间和文件夹权限，然后重试。" : "Crewden could not save or read the installer. Check available disk space and folder permissions, then retry.";
-    case "installer_launch_failed":
-      return zh ? "未能启动安装程序。请检查系统安装权限，或从当前 IM 的下载页重新安装。" : "The installer could not start. Check installation permissions or reinstall from this IM server’s download page.";
-    case "disk_or_unpack_failed":
-      return zh
-        ? "准备更新文件时遇到本机存储异常，当前版本可照常使用。"
-        : "Could not unpack update files on disk. Your current version keeps working normally.";
-    default:
-      return zh
-        ? "暂时连不上更新源，当前版本可照常使用。"
-        : "Could not reach the update source right now. Your current version keeps working normally.";
-  }
+function DismissUpdate({ onDismiss, label }: { onDismiss: () => void; label: string }) {
+  return <button type="button" className="desktop-capsule-close" aria-label={label} onClick={onDismiss}>×</button>;
 }
 
 /** Bottom-left rail spark badge + non-blocking 248px popover card (`>= 768px` Desktop shell). */
@@ -70,52 +31,33 @@ export function DesktopRailUpdatePill() {
   const updater = useDesktopUpdater();
   const menuOpen = useDesktopUserMenuOpen();
   const location = useLocation();
-  const { i18n } = useTranslation();
-  const zh = i18n.language.startsWith("zh");
-  const text = (cn: string, en: string) => (zh ? cn : en);
+  const { text, zh } = useUpdateLanguage();
   const [notesOpen, setNotesOpen] = useState(false);
 
   if (!desktop || !updater.snapshot) return null;
   const snap = updater.snapshot;
-  const isWin = snap.platform === "win32-x64";
+  const { isWin, targetVer, hotReady, waiting, installerNotice, justUpdated, needsGatekeeperHint } = updateFacts(snap);
+  const actions = updateCommands(snap, updater);
   const onNodesPage = location.pathname.startsWith("/settings/nodes");
-
-  const hasReadyHot = snap.phase === "ready_to_switch" && snap.mode === "hot_bundle";
-  const hasWaiting = snap.phase === "waiting_for_tasks" || snap.phase === "switching";
-  const hasInstaller =
-    snap.mode === "installer" &&
-    (snap.phase === "available" ||
-      snap.phase === "downloading_installer" ||
-      snap.phase === "installer_ready");
   const hasFailedInstaller = snap.phase === "failed" && snap.mode === "installer";
   const hasRolledBack = snap.phase === "failed" && snap.error_code === "switch_rolled_back";
-  const hasJustUpdated = Boolean(snap.just_updated_version) && snap.phase === "up_to_date";
 
-  const showTrigger = hasReadyHot || hasWaiting || hasInstaller || hasRolledBack || hasFailedInstaller || hasJustUpdated;
+  const showTrigger = hotReady || waiting || installerNotice || hasRolledBack || hasFailedInstaller || justUpdated;
   if (!showTrigger) return null;
 
-  const targetVer = snap.target?.version ?? "";
-  const isDismissed = snap.capsule_dismissed && (hasReadyHot || hasInstaller);
+  const isDismissed = snap.capsule_dismissed && (hotReady || installerNotice);
   const suppressCard = menuOpen || onNodesPage || isDismissed;
 
   const notes = splitReleaseNotes(snap.target?.release_notes);
-  const needsGatekeeperHint =
-    !isWin && snap.target?.macos_distribution !== "developer-id-notarized";
-
-  const progressPct =
-    snap.progress?.total_bytes && snap.progress.total_bytes > 0
-      ? Math.min(100, Math.round((snap.progress.downloaded_bytes * 100) / snap.progress.total_bytes))
-      : null;
-
   return (
     <div className="desktop-rail-update-anchor" data-testid="desktop-rail-update-anchor">
       <button
         type="button"
-        className={`desktop-rail-update-pill${hasJustUpdated ? " mint" : ""}`}
+        className={`desktop-rail-update-pill${justUpdated ? " mint" : ""}`}
         data-testid="desktop-rail-update-trigger"
         onClick={() => {
-          if (hasJustUpdated) {
-            void updater.triggerDismiss("just_updated");
+          if (justUpdated) {
+            actions.dismissUpdated.onClick();
             return;
           }
           if (onNodesPage) {
@@ -129,17 +71,15 @@ export function DesktopRailUpdatePill() {
             return;
           }
           if (hasFailedInstaller) {
-            void updater.triggerRetry();
-          } else if (hasReadyHot) {
-            void updater.triggerApply();
-          } else if (snap.phase === "installer_ready") {
-            void updater.triggerOpenInstaller();
-          } else if (hasInstaller && snap.phase === "available") {
-            void updater.triggerApply();
+            actions.retry.onClick();
+          } else if (hotReady) {
+            actions.apply.onClick();
+          } else if (snap.phase === "installer_ready" || (installerNotice && snap.phase === "available")) {
+            actions.install.onClick();
           }
         }}
       >
-        {hasJustUpdated ? (
+        {justUpdated ? (
           <>
             <span>✓ {text("已换新", "Updated")}</span>
             <span>v{snap.just_updated_version}</span>
@@ -152,7 +92,7 @@ export function DesktopRailUpdatePill() {
         )}
       </button>
 
-      {!suppressCard && hasJustUpdated && (
+      {!suppressCard && justUpdated && (
         <section
           className="desktop-update-capsule-card"
           role="status"
@@ -162,14 +102,7 @@ export function DesktopRailUpdatePill() {
             <span className="desktop-capsule-badge mint">
               ✓ {text(`已换上 v${snap.just_updated_version}`, `Now on v${snap.just_updated_version}`)}
             </span>
-            <button
-              type="button"
-              className="desktop-capsule-close"
-              aria-label={text("收起", "Dismiss")}
-              onClick={() => void updater.triggerDismiss("just_updated")}
-            >
-              ×
-            </button>
+            <DismissUpdate onDismiss={actions.dismissUpdated.onClick} label={text("收起", "Dismiss")} />
           </div>
           <p className="desktop-capsule-title">
             {text("换新完成，一切都在原位", "All fresh—right where you left off")}
@@ -183,7 +116,7 @@ export function DesktopRailUpdatePill() {
         </section>
       )}
 
-      {!suppressCard && hasReadyHot && (
+      {!suppressCard && hotReady && (
         <section
           className="desktop-update-capsule-card"
           role="region"
@@ -194,16 +127,7 @@ export function DesktopRailUpdatePill() {
             <span className="desktop-capsule-badge">
               ✨ {text(`新版 v${targetVer} 已备好`, `v${targetVer} is ready`)}
             </span>
-            <button
-              type="button"
-              className="desktop-capsule-close"
-              aria-label={text("稍后换新", "Later")}
-              onClick={() => {
-                void updater.triggerDismiss("capsule");
-              }}
-            >
-              ×
-            </button>
+            <DismissUpdate onDismiss={actions.later.onClick} label={text("稍后换新", "Later")} />
           </div>
           <p className="desktop-capsule-title">
             {text("点一下几秒换新", "Switch in seconds")}
@@ -237,31 +161,17 @@ export function DesktopRailUpdatePill() {
             </>
           )}
           <div className="desktop-capsule-actions">
-            <button
-              type="button"
-              className="desktop-btn-spark"
-              disabled={updater.applyPending}
-              data-testid="desktop-capsule-switch-now"
-              onClick={() => void updater.triggerApply()}
-            >
-              {updater.applyPending
-                ? text("正在换新…", "Switching…")
-                : text("点一下秒换新", "Switch now")}
+            <button {...actions.apply} className="desktop-btn-spark" data-testid="desktop-capsule-switch-now">
+              {switchActionLabel(updater.applyPending, text)}
             </button>
-            <button
-              type="button"
-              className="desktop-btn compact"
-              onClick={() => {
-                void updater.triggerDismiss("capsule");
-              }}
-            >
+            <button {...actions.later} className="desktop-btn compact">
               {text("稍后", "Later")}
             </button>
           </div>
         </section>
       )}
 
-      {!suppressCard && hasWaiting && (
+      {!suppressCard && waiting && (
         <section
           className="desktop-update-capsule-card"
           role="status"
@@ -285,13 +195,7 @@ export function DesktopRailUpdatePill() {
           </p>
           {snap.phase === "waiting_for_tasks" && (
             <div className="desktop-capsule-actions">
-              <button
-                type="button"
-                className="desktop-btn compact"
-                style={{ width: "100%" }}
-                disabled={updater.cancelPending}
-                onClick={() => void updater.triggerCancel()}
-              >
+              <button {...actions.cancel} className="desktop-btn compact" style={{ width: "100%" }}>
                 {text("取消本次换新", "Cancel update")}
               </button>
             </div>
@@ -299,7 +203,7 @@ export function DesktopRailUpdatePill() {
         </section>
       )}
 
-      {!suppressCard && hasInstaller && (
+      {!suppressCard && installerNotice && (
         <section
           className="desktop-update-capsule-card"
           role="region"
@@ -311,16 +215,7 @@ export function DesktopRailUpdatePill() {
               🚀 {text(`客户端 v${targetVer}`, `App v${targetVer}`)}
             </span>
             {snap.phase !== "downloading_installer" && (
-              <button
-                type="button"
-                className="desktop-capsule-close"
-                aria-label={text("稍后", "Later")}
-                onClick={() => {
-                void updater.triggerDismiss("capsule");
-              }}
-              >
-                ×
-              </button>
+              <DismissUpdate onDismiss={actions.later.onClick} label={text("稍后", "Later")} />
             )}
           </div>
           <p className="desktop-capsule-title">
@@ -347,16 +242,7 @@ export function DesktopRailUpdatePill() {
                 )}
           </p>
           {snap.phase === "downloading_installer" && (
-            <div className="desktop-update-progress-wrap" data-testid="desktop-installer-progress">
-              <div className="desktop-update-progress-bar">
-                <div style={{ width: `${progressPct ?? 35}%` }} />
-              </div>
-              <span className="desktop-update-progress-meta">
-                {snap.progress
-                  ? `${formatBytes(snap.progress.downloaded_bytes)}${snap.progress.total_bytes ? ` / ${formatBytes(snap.progress.total_bytes)}` : ""}`
-                  : text("正在核验…", "Verifying…")}
-              </span>
-            </div>
+            <UpdateProgress progress={snap.progress} fallback={text("正在核验…", "Verifying…")} testId="desktop-installer-progress" />
           )}
           {snap.phase === "installer_ready" && !isWin && (
             <div className="desktop-mac-dmg-steps" data-testid="desktop-mac-dmg-guide">
@@ -374,41 +260,20 @@ export function DesktopRailUpdatePill() {
           )}
           <div className="desktop-capsule-actions">
             {snap.phase === "downloading_installer" ? (
-              <button
-                type="button"
-                className="desktop-btn compact"
-                style={{ width: "100%" }}
-                disabled={updater.cancelPending}
-                onClick={() => void updater.triggerCancel()}
-              >
+              <button {...actions.cancel} className="desktop-btn compact" style={{ width: "100%" }}>
                 {text("取消下载", "Cancel")}
               </button>
             ) : (
               <>
                 <button
-                  type="button"
+                  {...actions.install}
                   className="desktop-btn-spark"
                   disabled={updater.applyPending}
                   data-testid="desktop-capsule-installer-cta"
-                  onClick={() =>
-                    void (snap.phase === "installer_ready"
-                      ? updater.triggerOpenInstaller()
-                      : updater.triggerApply())
-                  }
                 >
-                  {snap.phase === "installer_ready"
-                    ? isWin
-                      ? text("立即覆盖升级", "Install & restart")
-                      : text("打开新版映像", "Open disk image")
-                    : text("下载并升级客户端", "Download & upgrade")}
+                  {installerActionLabel(snap, text)}
                 </button>
-                <button
-                  type="button"
-                  className="desktop-btn compact"
-                  onClick={() => {
-                void updater.triggerDismiss("capsule");
-              }}
-                >
+                <button {...actions.later} className="desktop-btn compact">
                   {text("稍后", "Later")}
                 </button>
               </>
@@ -432,13 +297,7 @@ export function DesktopRailUpdatePill() {
             {localizeUpdaterError(snap.error_code, zh)}
           </p>
           <div className="desktop-capsule-actions">
-            <button
-              type="button"
-              className="desktop-btn compact"
-              style={{ width: "100%" }}
-              disabled={updater.applyPending || updater.checkPending}
-              onClick={() => void updater.triggerRetry()}
-            >
+            <button {...actions.retry} className="desktop-btn compact" style={{ width: "100%" }}>
               {hasRolledBack ? text("重新检查", "Retry check") : text("重试", "Retry")}
             </button>
           </div>
@@ -453,31 +312,22 @@ export function DesktopNarrowUpdateBanner() {
   const desktop = isDesktopClient();
   const updater = useDesktopUpdater();
   const location = useLocation();
-  const { i18n } = useTranslation();
-  const zh = i18n.language.startsWith("zh");
-  const text = (cn: string, en: string) => (zh ? cn : en);
+  const { text, zh } = useUpdateLanguage();
 
   if (!desktop || !updater.snapshot) return null;
   if (location.pathname.startsWith("/settings/nodes") || location.pathname === "/me") return null;
 
   const snap = updater.snapshot;
-  const isWin = snap.platform === "win32-x64";
-  const targetVer = snap.target?.version ?? "";
+  const { isWin, targetVer, hotReady, waiting, installerNotice, justUpdated } = updateFacts(snap);
+  const actions = updateCommands(snap, updater);
 
-  if (snap.just_updated_version && snap.phase === "up_to_date") {
+  if (justUpdated) {
     return (
       <div className="desktop-narrow-update-bar" role="status" data-testid="desktop-narrow-updated">
         <span className="desktop-narrow-success">
           ✓ {text(`已换上 v${snap.just_updated_version}，草稿已保留`, `Updated to v${snap.just_updated_version} · draft kept`)}
         </span>
-        <button
-          type="button"
-          className="desktop-capsule-close"
-          aria-label={text("收起", "Dismiss")}
-          onClick={() => void updater.triggerDismiss("just_updated")}
-        >
-          ×
-        </button>
+        <DismissUpdate onDismiss={actions.dismissUpdated.onClick} label={text("收起", "Dismiss")} />
       </div>
     );
   }
@@ -486,7 +336,7 @@ export function DesktopNarrowUpdateBanner() {
     return null;
   }
 
-  if (snap.phase === "ready_to_switch" && snap.mode === "hot_bundle") {
+  if (hotReady) {
     return (
       <div className="desktop-narrow-update-bar" data-testid="desktop-narrow-ready">
         <div className="desktop-narrow-copy">
@@ -494,28 +344,16 @@ export function DesktopNarrowUpdateBanner() {
           <span>{text("点一下几秒换新，不丢草稿", "Switch in seconds · keeps draft")}</span>
         </div>
         <div className="desktop-narrow-actions">
-          <button
-            type="button"
-            className="desktop-btn-spark compact"
-            disabled={updater.applyPending}
-            onClick={() => void updater.triggerApply()}
-          >
+          <button {...actions.apply} className="desktop-btn-spark compact">
             {text("秒换新", "Switch")}
           </button>
-          <button
-            type="button"
-            className="desktop-capsule-close"
-            aria-label={text("稍后", "Later")}
-            onClick={() => void updater.triggerDismiss("capsule")}
-          >
-            ×
-          </button>
+          <DismissUpdate onDismiss={actions.later.onClick} label={text("稍后", "Later")} />
         </div>
       </div>
     );
   }
 
-  if (snap.phase === "waiting_for_tasks" || snap.phase === "switching") {
+  if (waiting) {
     return (
       <div className="desktop-narrow-update-bar" role="status" data-testid="desktop-narrow-waiting">
         <div className="desktop-narrow-copy">
@@ -525,12 +363,7 @@ export function DesktopNarrowUpdateBanner() {
           <span>{text(`跑完后自动换上 v${targetVer}`, `Auto-switches to v${targetVer} when done`)}</span>
         </div>
         {snap.phase === "waiting_for_tasks" && (
-          <button
-            type="button"
-            className="desktop-btn compact"
-            disabled={updater.cancelPending}
-            onClick={() => void updater.triggerCancel()}
-          >
+          <button {...actions.cancel} className="desktop-btn compact">
             {text("取消换新", "Cancel")}
           </button>
         )}
@@ -538,12 +371,7 @@ export function DesktopNarrowUpdateBanner() {
     );
   }
 
-  if (
-    snap.mode === "installer" &&
-    (snap.phase === "available" ||
-      snap.phase === "downloading_installer" ||
-      snap.phase === "installer_ready")
-  ) {
+  if (installerNotice) {
     return (
       <div className="desktop-narrow-update-bar" data-testid="desktop-narrow-installer">
         <div className="desktop-narrow-copy">
@@ -568,25 +396,17 @@ export function DesktopNarrowUpdateBanner() {
             <button
               type="button"
               className="desktop-btn compact"
-              onClick={() => void updater.triggerCancel()}
+              onClick={actions.cancel.onClick}
             >
               {text("取消", "Cancel")}
             </button>
           ) : (
-            <button
-              type="button"
-              className="desktop-btn-spark compact"
-              onClick={() =>
-                void (snap.phase === "installer_ready"
-                  ? updater.triggerOpenInstaller()
-                  : updater.triggerApply())
-              }
-            >
+            <button {...actions.install} className="desktop-btn-spark compact">
               {snap.phase === "installer_ready"
-                ? isWin
-                  ? text("覆盖升级", "Install")
-                  : text("打开映像", "Open DMG")
-                : text("下载升级", "Upgrade")}
+              ? isWin
+                ? text("覆盖升级", "Install")
+                : text("打开映像", "Open DMG")
+              : text("下载升级", "Upgrade")}
             </button>
           )}
         </div>
@@ -601,12 +421,7 @@ export function DesktopNarrowUpdateBanner() {
           <strong style={{ color: "#95601a" }}>{text("更新暂未完成", "Update paused")}</strong>
           <span>{localizeUpdaterError(snap.error_code, zh)}</span>
         </div>
-        <button
-          type="button"
-          className="desktop-btn compact"
-          disabled={updater.checkPending || updater.applyPending}
-          onClick={() => void updater.triggerRetry()}
-        >
+        <button {...actions.retry} className="desktop-btn compact">
           {text("重试", "Retry")}
         </button>
       </div>
@@ -626,14 +441,12 @@ export function DesktopCompactUpdateBox({
 }) {
   const internalUpdater = useDesktopUpdater();
   const updater = externalUpdater ?? internalUpdater;
-  const { i18n } = useTranslation();
-  const zh = i18n.language.startsWith("zh");
-  const text = (cn: string, en: string) => (zh ? cn : en);
+  const { text, zh } = useUpdateLanguage();
 
   if (!isDesktopClient() || !updater.snapshot) return null;
   const snap = updater.snapshot;
-  const isWin = snap.platform === "win32-x64";
-  const targetVer = snap.target?.version ?? "";
+  const { isWin, targetVer, hotAvailable, waiting, macInstallerReady, needsGatekeeperHint } = updateFacts(snap);
+  const actions = updateCommands(snap, updater);
   const isHighlight = snap.phase === "ready_to_switch" || (snap.mode === "installer" && snap.phase !== "failed");
 
   let statusLabel = text(
@@ -642,16 +455,10 @@ export function DesktopCompactUpdateBox({
   );
   let subLabel = text("聊天草稿与本机数据保留", "Drafts & local workspaces preserved");
   let actionNode = (
-    <button
-      type="button"
-      className="desktop-um-mini-btn"
-      disabled={updater.checkPending || snap.phase === "checking"}
-      data-testid={`${testId}-check`}
-      onClick={() => void updater.triggerCheck()}
-    >
-      {updater.checkPending || snap.phase === "checking"
-        ? text("检查中…", "Checking…")
-        : text("检查更新", "Check")}
+    <button {...actions.check} className="desktop-um-mini-btn" data-testid={`${testId}-check`}>
+      {actions.check.disabled
+      ? text("检查中…", "Checking…")
+      : text("检查更新", "Check")}
     </button>
   );
 
@@ -659,12 +466,7 @@ export function DesktopCompactUpdateBox({
     statusLabel = text("上次换新被中断", "Previous update interrupted");
     subLabel = text("点一下重启本机运行环境即可恢复", "Restart local runtime to recover");
     actionNode = (
-      <button
-        type="button"
-        className="desktop-um-mini-btn primary"
-        disabled={updater.recoverPending}
-        onClick={() => void updater.triggerRecoverLocalNode()}
-      >
+      <button {...actions.recover} className="desktop-um-mini-btn primary">
         {text("一键恢复", "Recover")}
       </button>
     );
@@ -678,41 +480,25 @@ export function DesktopCompactUpdateBox({
     statusLabel = text(`正在后台准备 v${targetVer}…`, `Preparing v${targetVer}…`);
     subLabel = text("不会打断当前输入与任务", "Runs quietly in the background");
     actionNode = (
-      <button
-        type="button"
-        className="desktop-um-mini-btn"
-        disabled={updater.cancelPending}
-        onClick={() => void updater.triggerCancel()}
-      >
+      <button {...actions.cancel} className="desktop-um-mini-btn">
         {text("取消", "Cancel")}
       </button>
     );
-  } else if (snap.phase === "available" && snap.mode === "hot_bundle") {
+  } else if (hotAvailable) {
     statusLabel = text(`发现新版本 v${targetVer}`, `New version v${targetVer}`);
     actionNode = (
-      <button
-        type="button"
-        className="desktop-um-mini-btn primary"
-        disabled={updater.applyPending}
-        onClick={() => void updater.triggerApply()}
-      >
+      <button {...actions.apply} className="desktop-um-mini-btn primary">
         {text("立即更新", "Update")}
       </button>
     );
   } else if (snap.phase === "ready_to_switch") {
     statusLabel = text(`新版 v${targetVer} 已备好`, `v${targetVer} ready to switch`);
     actionNode = (
-      <button
-        type="button"
-        className="desktop-um-mini-btn primary"
-        disabled={updater.applyPending}
-        data-testid={`${testId}-switch`}
-        onClick={() => void updater.triggerApply()}
-      >
+      <button {...actions.apply} className="desktop-um-mini-btn primary" data-testid={`${testId}-switch`}>
         {text("秒换新", "Switch now")}
       </button>
     );
-  } else if (snap.phase === "waiting_for_tasks" || snap.phase === "switching") {
+  } else if (waiting) {
     statusLabel =
       snap.phase === "switching"
         ? text(`正在切换至 v${targetVer}…`, `Switching to v${targetVer}…`)
@@ -720,12 +506,7 @@ export function DesktopCompactUpdateBox({
     subLabel = text(`跑完当前任务自动升至 v${targetVer}`, `Switches to v${targetVer} when idle`);
     actionNode =
       snap.phase === "waiting_for_tasks" ? (
-        <button
-          type="button"
-          className="desktop-um-mini-btn"
-          disabled={updater.cancelPending}
-          onClick={() => void updater.triggerCancel()}
-        >
+        <button {...actions.cancel} className="desktop-um-mini-btn">
           {text("取消", "Cancel")}
         </button>
       ) : (
@@ -735,13 +516,13 @@ export function DesktopCompactUpdateBox({
     if (snap.phase === "downloading_installer") {
       statusLabel = text(`正在下载客户端 v${targetVer}…`, `Downloading v${targetVer}…`);
       subLabel = snap.progress
-        ? `${formatBytes(snap.progress.downloaded_bytes)}${snap.progress.total_bytes ? ` / ${formatBytes(snap.progress.total_bytes)}` : ""}`
+        ? downloadSize(snap.progress)
         : text("正在核验安装包…", "Verifying installer…");
       actionNode = (
         <button
           type="button"
           className="desktop-um-mini-btn"
-          onClick={() => void updater.triggerCancel()}
+          onClick={actions.cancel.onClick}
         >
           {text("取消", "Cancel")}
         </button>
@@ -752,11 +533,7 @@ export function DesktopCompactUpdateBox({
         ? text("一键关闭旧窗口覆盖升级", "Smoothly upgrades and reopens")
         : text("已下载校验新版磁盘映像", "Verified disk image ready");
       actionNode = (
-        <button
-          type="button"
-          className="desktop-um-mini-btn primary"
-          onClick={() => void updater.triggerOpenInstaller()}
-        >
+        <button {...actions.install} className="desktop-um-mini-btn primary">
           {isWin ? text("立即安装", "Install") : text("打开映像", "Open DMG")}
         </button>
       );
@@ -764,11 +541,7 @@ export function DesktopCompactUpdateBox({
       statusLabel = text(`新版客户端 v${targetVer} 可升级`, `Client v${targetVer} available`);
       subLabel = text("安全下载安装包，工作区保留", "Keeps your session & workspaces");
       actionNode = (
-        <button
-          type="button"
-          className="desktop-um-mini-btn primary"
-          onClick={() => void updater.triggerApply()}
-        >
+        <button {...actions.install} className="desktop-um-mini-btn primary">
           {text("升级客户端", "Upgrade")}
         </button>
       );
@@ -777,13 +550,7 @@ export function DesktopCompactUpdateBox({
     statusLabel = text("更新暂未完成", "Update incomplete");
     subLabel = localizeUpdaterError(snap.error_code, zh);
     actionNode = (
-      <button
-        type="button"
-        className="desktop-um-mini-btn"
-        data-testid={`${testId}-retry`}
-        disabled={updater.checkPending || updater.applyPending}
-        onClick={() => void updater.triggerRetry()}
-      >
+      <button {...actions.retry} className="desktop-um-mini-btn" data-testid={`${testId}-retry`}>
         {text("重试", "Retry")}
       </button>
     );
@@ -798,10 +565,10 @@ export function DesktopCompactUpdateBox({
         </div>
         {actionNode}
       </div>
-      {snap.mode === "installer" && snap.phase === "installer_ready" && !isWin && (
+      {macInstallerReady && (
         <div className="desktop-mac-dmg-steps">
           {text("拖入 Applications 替换即可", "Drag into Applications to replace")}
-          {snap.target?.macos_distribution !== "developer-id-notarized"
+          {needsGatekeeperHint
             ? text(
                 "；首次打开若受阻可在「隐私与安全性」点「仍要打开」。",
                 "; if prompted on first launch, click Open Anyway in Privacy & Security.",
@@ -811,18 +578,12 @@ export function DesktopCompactUpdateBox({
       )}
       <div className="desktop-um-auto-row">
         <span>{text("自动保持最新", "Keep Crewden up to date")}</span>
-        <button
-          type="button"
-          className="desktop-switch"
-          role="switch"
-          aria-label={text("自动保持最新", "Keep Crewden up to date")}
-          aria-checked={snap.auto_update}
-          disabled={updater.prefsPending}
-          data-testid={`${testId}-auto-switch`}
-          onClick={() => void updater.triggerToggleAutoUpdate(!snap.auto_update)}
-        >
-          <i />
-        </button>
+        <AutoUpdateSwitch
+          enabled={snap.auto_update}
+          updater={updater}
+          label={text("自动保持最新", "Keep Crewden up to date")}
+          testId={`${testId}-auto-switch`}
+        />
       </div>
     </div>
   );

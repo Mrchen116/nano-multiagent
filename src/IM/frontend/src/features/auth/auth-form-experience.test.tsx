@@ -1,3 +1,4 @@
+import { testAuthUser } from "../../test/auth-user";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,18 +9,7 @@ import { LoginPage } from "./login-page";
 import { RegisterPage } from "./register-page";
 import { AUTH_STORAGE_KEY, useAuthStore } from "./auth-store";
 
-const SAMPLE_USER = {
-  id: "user-9",
-  username: "poppy",
-  display_name: "Poppy",
-  owner_id: "user-9",
-  locale: "en",
-  default_entry_node_id: null,
-  membership_status: "active" as const,
-  is_company_admin: true,
-  owned_node_ids: [],
-  created_at: ""
-};
+const SAMPLE_USER = testAuthUser("user-9", "poppy", "Poppy");
 
 function renderPage(page: "login" | "register") {
   return render(

@@ -78,6 +78,31 @@ function highlightMatch(text: string, query: string): ReactNode {
   return <>{text.slice(0, index)}<mark>{text.slice(index, index + query.trim().length)}</mark>{text.slice(index + query.trim().length)}</>;
 }
 
+function SidebarRowContents({ avatar, avatarTestId, title, titleSuffix, detail, preview, badge }: {
+  avatar: ReactNode;
+  avatarTestId?: string;
+  title: ReactNode;
+  titleSuffix?: ReactNode;
+  detail: ReactNode;
+  preview: ReactNode;
+  badge?: ReactNode;
+}) {
+  return <>
+    <span data-testid={avatarTestId} className="chat-sidebar-row-avatar">{avatar}</span>
+    <span className="chat-sidebar-row-body">
+      <span className="chat-sidebar-row-title-line">
+        <span className="chat-sidebar-row-title">{title}</span>
+        {titleSuffix}
+        {detail}
+      </span>
+      <span className="chat-sidebar-row-preview-line">
+        <span className="chat-sidebar-row-preview">{preview}</span>
+        {badge}
+      </span>
+    </span>
+  </>;
+}
+
 export function ConversationSidebar({
   conversations,
   searchConversations = conversations,
@@ -280,6 +305,23 @@ export function ConversationSidebar({
     void Promise.resolve(onStartDirectChat(contact)).finally(() => setPendingContactId(null));
   };
 
+  function startChatRow(contact: Contact, source: "contact" | "colleague", subtitle: string) {
+    const match = source === "contact";
+    return (
+      <li key={`${source}:${contact.user_id}`}>
+        <button type="button" className="chat-sidebar-row" disabled={pendingContactId === contact.user_id}
+          onClick={() => openContactChat(contact)}>
+          <SidebarRowContents
+            avatar={<Avatar id={contact.user_id} size={36} status={match ? contact.status : undefined} />}
+            title={match ? highlightMatch(contact.display_name, search.replace(/^@/, "")) : contact.display_name}
+            detail={<span className="chat-sidebar-row-time">{t("chat.list.startChat")}</span>}
+            preview={match ? highlightMatch(subtitle, search) : subtitle}
+          />
+        </button>
+      </li>
+    );
+  }
+
   const exitSearch = () => {
     setSearchActive(false);
     setSearch("");
@@ -411,6 +453,23 @@ export function ConversationSidebar({
             const agentStatus = kind === "direct-agent" && agentParticipant
               ? (agentRow?.status ?? null)
               : null;
+            const preview = previews.get(c.id) ?? "";
+            const highlight = searchActive && !distillMode;
+            const content = (
+              <SidebarRowContents
+                avatar={c.type === "group"
+                  ? <GroupAvatar groupId={c.id} size={36} label={t("chat.list.filters.group")} />
+                  : <Avatar id={directAvatarId(c, selfUserId)} size={36} status={agentStatus} />}
+                avatarTestId={`conv-avatar-${c.id}`}
+                title={highlight ? highlightMatch(c.title, search) : c.title}
+                titleSuffix={<ConversationMutedIcon muted={c.is_muted} />}
+                detail={distillMode && distillUnavailableReason
+                  ? <span className="chat-sidebar-run-state">{distillUnavailableReason}</span>
+                  : dateStr && <span className="chat-sidebar-row-time">{dateStr}</span>}
+                preview={highlight ? highlightMatch(preview, search) : preview}
+                badge={<ConversationUnreadBadge conversation={c} />}
+              />
+            );
             return (
               <li key={c.id}>
                 {distillMode ? (
@@ -425,24 +484,7 @@ export function ConversationSidebar({
                       disabled={distillDisabled}
                       onChange={() => onToggleDistillConversation?.(c.id)}
                     />
-                    <span data-testid={`conv-avatar-${c.id}`} className="chat-sidebar-row-avatar">
-                      {c.type === "group" ? <GroupAvatar groupId={c.id} size={36} label={t("chat.list.filters.group")} /> : <Avatar id={directAvatarId(c, selfUserId)} size={36} status={agentStatus} />}
-                    </span>
-                    <span className="chat-sidebar-row-body">
-                      <span className="chat-sidebar-row-title-line">
-                        <span className="chat-sidebar-row-title">{c.title}</span>
-                        <ConversationMutedIcon muted={c.is_muted} />
-                        {distillUnavailableReason ? (
-                          <span className="chat-sidebar-run-state">{distillUnavailableReason}</span>
-                        ) : dateStr ? (
-                          <span className="chat-sidebar-row-time">{dateStr}</span>
-                        ) : null}
-                      </span>
-                      <span className="chat-sidebar-row-preview-line">
-                        <span className="chat-sidebar-row-preview">{previews.get(c.id) ?? ""}</span>
-                        <ConversationUnreadBadge conversation={c} />
-                      </span>
-                    </span>
+                    {content}
                   </label>
                 ) : (
                   <button
@@ -456,22 +498,7 @@ export function ConversationSidebar({
                     }}
                     aria-current={active ? "true" : undefined}
                   >
-                  <span data-testid={`conv-avatar-${c.id}`} className="chat-sidebar-row-avatar">
-                    {c.type === "group" ? <GroupAvatar groupId={c.id} size={36} label={t("chat.list.filters.group")} /> : <Avatar id={directAvatarId(c, selfUserId)} size={36} status={agentStatus} />}
-                  </span>
-                  <span className="chat-sidebar-row-body">
-                    <span className="chat-sidebar-row-title-line">
-                      <span className="chat-sidebar-row-title">{searchActive ? highlightMatch(c.title, search) : c.title}</span>
-                      <ConversationMutedIcon muted={c.is_muted} />
-                      {dateStr && (
-                        <span className="chat-sidebar-row-time">{dateStr}</span>
-                      )}
-                    </span>
-                    <span className="chat-sidebar-row-preview-line">
-                      <span className="chat-sidebar-row-preview">{searchActive ? highlightMatch(previews.get(c.id) ?? "", search) : previews.get(c.id) ?? ""}</span>
-                      <ConversationUnreadBadge conversation={c} />
-                    </span>
-                  </span>
+                    {content}
                   </button>
                 )}
               </li>
@@ -484,29 +511,7 @@ export function ConversationSidebar({
             const subtitle = contact.kind === "human"
               ? (contact.username ? `@${contact.username}` : t("chat.contacts.person"))
               : [contact.owner_display_name, contact.role === "personal" ? t("pa.label") : contact.node_name].filter(Boolean).join(" · ");
-            return (
-              <li key={`contact:${contact.user_id}`}>
-                <button
-                  type="button"
-                  className="chat-sidebar-row"
-                  disabled={pendingContactId === contact.user_id}
-                  onClick={() => openContactChat(contact)}
-                >
-                  <span className="chat-sidebar-row-avatar">
-                    <Avatar id={contact.user_id} size={36} status={contact.status} />
-                  </span>
-                  <span className="chat-sidebar-row-body">
-                    <span className="chat-sidebar-row-title-line">
-                      <span className="chat-sidebar-row-title">{highlightMatch(contact.display_name, search.replace(/^@/, ""))}</span>
-                      <span className="chat-sidebar-row-time">{t("chat.list.startChat")}</span>
-                    </span>
-                    <span className="chat-sidebar-row-preview-line">
-                      <span className="chat-sidebar-row-preview">{highlightMatch(subtitle, search)}</span>
-                    </span>
-                  </span>
-                </button>
-              </li>
-            );
+            return startChatRow(contact, "contact", subtitle);
           })}
           {!showAllContacts && matchedContacts.length > CONTACT_PREVIEW_LIMIT ? (
             <li>
@@ -521,29 +526,7 @@ export function ConversationSidebar({
           {unchattedColleagues.slice(0, UNCHATTED_COLLEAGUES_LIMIT).map((colleague) => {
             const pa = contacts?.find((c) => c.kind === "agent" && c.role === "personal" && (c.owner_user_id ?? c.owner_id) === colleague.user_id);
             const subtitle = [colleague.username ? `@${colleague.username}` : t("chat.contacts.person"), pa ? t("chat.contacts.hasAssistant", { name: pa.display_name }) : null].filter(Boolean).join(" · ");
-            return (
-              <li key={`colleague:${colleague.user_id}`}>
-                <button
-                  type="button"
-                  className="chat-sidebar-row"
-                  disabled={pendingContactId === colleague.user_id}
-                  onClick={() => openContactChat(colleague)}
-                >
-                  <span className="chat-sidebar-row-avatar">
-                    <Avatar id={colleague.user_id} size={36} />
-                  </span>
-                  <span className="chat-sidebar-row-body">
-                    <span className="chat-sidebar-row-title-line">
-                      <span className="chat-sidebar-row-title">{colleague.display_name}</span>
-                      <span className="chat-sidebar-row-time">{t("chat.list.startChat")}</span>
-                    </span>
-                    <span className="chat-sidebar-row-preview-line">
-                      <span className="chat-sidebar-row-preview">{subtitle}</span>
-                    </span>
-                  </span>
-                </button>
-              </li>
-            );
+            return startChatRow(colleague, "colleague", subtitle);
           })}
           {unchattedColleagues.length > UNCHATTED_COLLEAGUES_LIMIT && onOpenPeopleDirectory ? (
             <li>

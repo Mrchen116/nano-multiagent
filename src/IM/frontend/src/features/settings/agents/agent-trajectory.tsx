@@ -1,3 +1,4 @@
+import type { DesktopTrajectoryPrepareResponse } from '../../../desktop/desktop-api';
 import { readHttpError } from "../../auth/http-error";
 import { AgentExecutionDeletedError } from "./agent-work-api";
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -113,7 +114,7 @@ function TrajectoryFrame({ agentId, target, active, positions, onBack, onNavigat
           throw new Error(error.detail || '无权访问该执行轨迹');
         }
         if (localRes.ok) {
-          const desktopPrepared = await localRes.json() as { mode: 'local'; ticket: string } | { mode: 'remote' };
+          const desktopPrepared = await localRes.json() as DesktopTrajectoryPrepareResponse;
           if (desktopPrepared.mode === 'local') {
             localDirect = true;
             url = new URL('/desktop/ws/trajectory', location.href);

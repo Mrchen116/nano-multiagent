@@ -1,7 +1,7 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withDataRouter } from "../../../test/query-providers";
 import userEvent from "@testing-library/user-event";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { Link, createMemoryRouter, RouterProvider } from "react-router-dom";
+import { Link, createMemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiMocks = vi.hoisted(() => ({
@@ -40,13 +40,10 @@ vi.mock("../../chat/contacts-api", async importOriginal => ({
 }));
 
 import { AgentCreatePage } from "./agent-create-page";
+import { agentNode, nodeCapabilities, savedAgentConfig } from "../../../test/agent-settings-fixtures";
 
 function renderCreatePage() {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false }
-    }
-  });
+  const queryClient = createTestQueryClient();
 
   const router = createMemoryRouter(
     [
@@ -70,11 +67,7 @@ function renderCreatePage() {
   return {
     queryClient,
     router,
-    ...render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>
-    )
+    ...render(withDataRouter(queryClient, router))
   };
 }
 
@@ -96,40 +89,22 @@ beforeEach(() => {
 
 function mockNodes() {
   apiMocks.listNodesMock.mockResolvedValue([
-    {
-      node_id: "node-1",
-      owner_id: "owner-1",
-      node_name: "MacBook",
-      alias: "MacBook",
-      status: "online",
-      last_heartbeat_at: "2026-03-13T10:00:00Z",
-      agent_count: 0,
-      version: "1.0.0"
-    }
+    agentNode({ alias: "MacBook" })
   ]);
+}
+
+function creationCapabilities(fields: Parameters<typeof nodeCapabilities>[0] = {}) {
+  return nodeCapabilities({
+    model_options: [{ name: "codex_oauth:gpt-5.5", provider: "openai_compat" }],
+    platform_default_model: "codex_oauth:gpt-5.5",
+    ...fields,
+  });
 }
 
 function mockCreateState() {
   apiMocks.getNodeCreateStateMock.mockResolvedValue({
-    node: {
-      node_id: "node-1",
-      owner_id: "owner-1",
-      node_name: "MacBook",
-      status: "online",
-      last_heartbeat_at: "2026-03-13T10:00:00Z",
-      agent_count: 0,
-      version: "1.0.0"
-    },
-    capabilities: {
-      node_id: "node-1",
-      node_name: "MacBook",
-      node_status: "online",
-      capabilities_updated_at: "2026-03-13T10:00:00Z",
-      skills: [],
-      tools: [],
-      model_options: [{ name: "codex_oauth:gpt-5.5", provider: "openai_compat" }],
-      platform_default_model: "codex_oauth:gpt-5.5",
-    }
+    node: agentNode(),
+    capabilities: creationCapabilities()
   });
 }
 
@@ -168,20 +143,8 @@ describe("agent create page", () => {
     apiMocks.listNodesMock.mockResolvedValue([...nodes, {...nodes[0], node_id: "node-2", node_name: "Mini"}]);
 
     apiMocks.getNodeCreateStateMock.mockResolvedValue({
-      node: {
-        node_id: "node-1",
-        owner_id: "owner-1",
-        node_name: "MacBook",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
+      node: agentNode(),
+      capabilities: nodeCapabilities({
         skills: [
           { name: "plan", description: "Plan work" },
           { name: "review", description: "Review work" }
@@ -203,7 +166,7 @@ describe("agent create page", () => {
           },
         ],
         platform_default_model: "codex_oauth:gpt-5.5",
-      }
+      })
     });
     apiMocks.createConversationMock.mockResolvedValue({ id: "new-direct-chat" });
     apiMocks.createNodeAgentMock.mockResolvedValue({
@@ -326,25 +289,8 @@ describe("agent create page", () => {
     mockNodes();
 
     apiMocks.getNodeCreateStateMock.mockResolvedValue({
-      node: {
-        node_id: "node-1",
-        owner_id: "owner-1",
-        node_name: "MacBook",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
-        skills: [],
-        tools: [],
-        model_options: [{ name: "codex_oauth:gpt-5.5", provider: "openai_compat" }],
-        platform_default_model: "codex_oauth:gpt-5.5",
-      }
+      node: agentNode(),
+      capabilities: creationCapabilities()
     });
 
     const { router } = renderCreatePage();
@@ -363,25 +309,8 @@ describe("agent create page", () => {
     mockNodes();
 
     apiMocks.getNodeCreateStateMock.mockResolvedValue({
-      node: {
-        node_id: "node-1",
-        owner_id: "owner-1",
-        node_name: "MacBook",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
-        skills: [],
-        tools: [],
-        model_options: [{ name: "codex_oauth:gpt-5.5", provider: "openai_compat" }],
-        platform_default_model: "codex_oauth:gpt-5.5",
-      }
+      node: agentNode(),
+      capabilities: creationCapabilities()
     });
 
     const { router } = renderCreatePage();
@@ -402,20 +331,8 @@ describe("agent create page", () => {
     const user = userEvent.setup();
     mockNodes();
     apiMocks.getNodeCreateStateMock.mockResolvedValue({
-      node: {
-        node_id: "node-1",
-        owner_id: "owner-1",
-        node_name: "MacBook",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
+      node: agentNode(),
+      capabilities: creationCapabilities({
         skills: [
           {
             name: "pa-global",
@@ -430,29 +347,15 @@ describe("agent create page", () => {
             location: "/Users/test/.claude/skills/compat-claude/SKILL.md"
           }
         ],
-        tools: [],
-        model_options: [{ name: "codex_oauth:gpt-5.5", provider: "openai_compat" }],
-        platform_default_model: "codex_oauth:gpt-5.5",
-      }
+      })
     });
-    apiMocks.createNodeAgentMock.mockResolvedValue({
+    apiMocks.createNodeAgentMock.mockResolvedValue(savedAgentConfig({
       agent_id: "agent-default-skills",
       owner_id: "",
       display_name: "Agent Default Skills",
-      description: "",
-      skills: [],
-      tool_allowlist: [],
-      collaboration_scope: "team",
-      default_model: null,
       workspace_root: "/tmp/agent-default-skills",
-      workspace_is_default: false,
-      profile_version: 1,
-      node_id: "node-1",
-      node_name: "MacBook",
-      node_status: "online",
       bound_nodes: ["node-1"],
-      updated_at: "2026-03-13T10:00:00Z"
-    });
+    }));
 
     renderCreatePage();
 
@@ -480,42 +383,14 @@ describe("agent create page", () => {
   it("resets auto default skills when switching nodes", async () => {
     const user = userEvent.setup();
     apiMocks.listNodesMock.mockResolvedValue([
-      {
-        node_id: "node-1",
-        owner_id: "owner-1",
-        node_name: "MacBook",
-        alias: "MacBook",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      },
-      {
-        node_id: "node-2",
-        owner_id: "owner-1",
-        node_name: "Linux Box",
-        alias: "Linux Box",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      }
+      agentNode({ alias: "MacBook" }),
+      agentNode({ node_id: "node-2", node_name: "Linux Box", alias: "Linux Box" })
     ]);
     apiMocks.getNodeCreateStateMock.mockImplementation(async (nodeId: string) => ({
-      node: {
-        node_id: nodeId,
-        owner_id: "owner-1",
-        node_name: nodeId === "node-1" ? "MacBook" : "Linux Box",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      },
-      capabilities: {
+      node: agentNode({ node_id: nodeId, node_name: nodeId === "node-1" ? "MacBook" : "Linux Box" }),
+      capabilities: creationCapabilities({
         node_id: nodeId,
         node_name: nodeId === "node-1" ? "MacBook" : "Linux Box",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
         skills:
           nodeId === "node-1"
             ? [
@@ -525,29 +400,17 @@ describe("agent create page", () => {
             : [
                 { name: "node-two-global", description: "", default_on: true, location: "/Users/test/.nanoassistant/skills/node-two-global/SKILL.md" }
               ],
-        tools: [],
-        model_options: [{ name: "codex_oauth:gpt-5.5", provider: "openai_compat" }],
-        platform_default_model: "codex_oauth:gpt-5.5",
-      }
+      })
     }));
-    apiMocks.createNodeAgentMock.mockResolvedValue({
+    apiMocks.createNodeAgentMock.mockResolvedValue(savedAgentConfig({
       agent_id: "agent-node-two",
       owner_id: "",
       display_name: "Agent Node Two",
-      description: "",
-      skills: [],
-      tool_allowlist: [],
-      collaboration_scope: "team",
-      default_model: null,
       workspace_root: "/tmp/agent-node-two",
-      workspace_is_default: false,
-      profile_version: 1,
       node_id: "node-2",
       node_name: "Linux Box",
-      node_status: "online",
       bound_nodes: ["node-2"],
-      updated_at: "2026-03-13T10:00:00Z"
-    });
+    }));
 
     renderCreatePage();
 
@@ -584,25 +447,8 @@ describe("agent create page", () => {
     mockNodes();
 
     apiMocks.getNodeCreateStateMock.mockResolvedValue({
-      node: {
-        node_id: "node-1",
-        owner_id: "owner-1",
-        node_name: "MacBook",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
-        skills: [],
-        tools: [],
-        model_options: [{ name: "codex_oauth:gpt-5.5", provider: "openai_compat" }],
-        platform_default_model: "codex_oauth:gpt-5.5",
-      }
+      node: agentNode(),
+      capabilities: creationCapabilities()
     });
     apiMocks.createNodeAgentMock.mockRejectedValue(
       new Error("POST /im/v1/nodes/node-1/agents failed: 409 (agent already exists)")
@@ -625,15 +471,7 @@ describe("agent create page", () => {
     const user = userEvent.setup();
     mockNodes();
     apiMocks.getNodeCreateStateMock.mockResolvedValue({
-      node: {
-        node_id: "node-1",
-        owner_id: "owner-1",
-        node_name: "MacBook",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0",
-      },
+      node: agentNode(),
       capabilities: {
         node_id: "node-1",
         node_name: "MacBook",
@@ -779,20 +617,8 @@ describe("agent create page", () => {
 describe("agent create prompt preview", () => {
   function mockCreateState() {
     apiMocks.getNodeCreateStateMock.mockResolvedValue({
-      node: {
-        node_id: "node-1",
-        owner_id: "owner-1",
-        node_name: "MacBook",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
+      node: agentNode(),
+      capabilities: creationCapabilities({
         skills: [
           { name: "plan", description: "Plan work" },
           { name: "review", description: "Review work" }
@@ -800,9 +626,7 @@ describe("agent create prompt preview", () => {
         tools: [
           { name: "read", description: "Read files" }
         ],
-        model_options: [{ name: "codex_oauth:gpt-5.5", provider: "openai_compat" }],
-        platform_default_model: "codex_oauth:gpt-5.5",
-      }
+      })
     });
   }
 
@@ -863,28 +687,14 @@ describe("agent create prompt preview", () => {
     const user = userEvent.setup();
     mockNodes();
     apiMocks.getNodeCreateStateMock.mockResolvedValue({
-      node: {
-        node_id: "node-1",
-        owner_id: "owner-1",
-        node_name: "MacBook",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
-        skills: [],
-        tools: [],
+      node: agentNode(),
+      capabilities: nodeCapabilities({
         model_options: [
           { name: "codex_oauth:gpt-5.5", provider: "openai_compat" },
           { name: "glm-4.6", provider: "zhipu" }
         ],
-        platform_default_model: "codex_oauth:gpt-5.5"
-      }
+        platform_default_model: "codex_oauth:gpt-5.5",
+      })
     });
 
     renderCreatePage();

@@ -14,13 +14,17 @@ final class ChatStateTests: XCTestCase {
 
     private let user = AuthUser(id: "user", username: "user", display_name: "User", owner_id: "user", locale: "en", membership_status: "active", is_company_admin: false, owned_node_ids: [], created_at: "now")
 
+    private func authenticatedStore(_ transport: any HTTPTransport) async throws -> ChatStore {
+        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport,
+                              credentials: DiscardingCredentials(), sendAttempts: attemptStore)
+        _ = try await session.login(username: "user", password: "test")
+        return ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+    }
+
     func testDeliveryConfirmationRetriesWithoutASecondStreamEvent() async throws {
         let pair = try JSONEncoder().encode(TokenPair(access_token: "test", refresh_token: "test", user: user))
         let transport = HistoryTransport(pair: pair, latest: Data(), bridge: Data())
-        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport,
-                              credentials: ChatTestCredentials(), sendAttempts: attemptStore)
-        _ = try await session.login(username: "user", password: "test")
-        let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+        let store = try await authenticatedStore(transport)
         defer { store.stop() }
         let event = Data(#"{"op":"event","event_type":"message.created","event_id":1,"data":{"conversation_id":"chat","message_id":"message","sender_user_id":"peer","receipts_requested":true}}"#.utf8)
         await store.consume(try JSONDecoder().decode(UserEvent.self, from: event))
@@ -129,9 +133,7 @@ final class ChatStateTests: XCTestCase {
             let pair = TokenPair(access_token: "test", refresh_token: "test", user: user)
             let page = try JSONEncoder().encode(MessagePage(items: [try message(1)]))
             let transport = HistoryTransport(pair: try JSONEncoder().encode(pair), latest: page, bridge: page, detail: Data(json.utf8))
-            let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: ChatTestCredentials(), sendAttempts: attemptStore)
-            _ = try await session.login(username: "user", password: "test")
-            let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+            let store = try await authenticatedStore(transport)
             store.selectedID = "chat"
             await store.loadConversations(); await store.loadChat("chat")
             XCTAssertTrue(store.conversations.isEmpty)
@@ -166,7 +168,7 @@ final class ChatStateTests: XCTestCase {
         let page = try JSONEncoder().encode(MessagePage(items: [try message(1)]))
         let transport = HistoryTransport(pair: try JSONEncoder().encode(pair), latest: page, bridge: page,
                                          list: list, detail: detail, detailStatus: detailStatus)
-        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: ChatTestCredentials(), sendAttempts: attemptStore)
+        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: DiscardingCredentials(), sendAttempts: attemptStore)
         _ = try await session.login(username: "user", password: "test")
         return ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
     }
@@ -177,10 +179,7 @@ final class ChatStateTests: XCTestCase {
         let older = try JSONEncoder().encode(MessagePage(items: [message(1), message(2)]))
         let pair = try JSONEncoder().encode(TokenPair(access_token: "test", refresh_token: "test", user: user))
         let transport = HistoryTransport(pair: pair, latest: latest, bridge: older, detail: detail)
-        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport,
-                              credentials: ChatTestCredentials(), sendAttempts: attemptStore)
-        _ = try await session.login(username: "user", password: "test")
-        let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+        let store = try await authenticatedStore(transport)
         let target = ChatMessageLocation(conversationID: "chat", messageID: "m1")
         store.messageLocation = target
         try await store.locate(target)
@@ -210,9 +209,7 @@ final class ChatStateTests: XCTestCase {
         let bridge = try (2...61).map { try message($0) }
         let pair = TokenPair(access_token: "test-access", refresh_token: "test-refresh", user: user)
         let transport = HistoryTransport(pair: try JSONEncoder().encode(pair), latest: try JSONEncoder().encode(MessagePage(items: latest, next_before_message_id: "m62")), bridge: try JSONEncoder().encode(MessagePage(items: bridge, next_before_message_id: "m2")))
-        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: ChatTestCredentials(), sendAttempts: attemptStore)
-        _ = try await session.login(username: "user", password: "test")
-        let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+        let store = try await authenticatedStore(transport)
         store.timelines["chat"] = try (1...60).map { try message($0) }
         store.before["chat"] = "m1"
         await store.loadChat("chat")
@@ -229,9 +226,7 @@ final class ChatStateTests: XCTestCase {
         let latest = try JSONEncoder().encode(MessagePage(items: [message(2)], next_before_message_id: "m2", execution_cleanup_revision: 2))
         let older = try JSONEncoder().encode(MessagePage(items: [message(1)], execution_cleanup_revision: 2))
         let transport = HistoryTransport(pair: try JSONEncoder().encode(pair), latest: latest, bridge: older, list: list)
-        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: ChatTestCredentials(), sendAttempts: attemptStore)
-        _ = try await session.login(username: "user", password: "test")
-        let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+        let store = try await authenticatedStore(transport)
         var prior = try message(1)
         prior.message?.thinking = [ChatThinking(seq: 1, text: "old execution details")]
         store.timelines["chat"] = [prior]
@@ -255,9 +250,7 @@ final class ChatStateTests: XCTestCase {
         let received = try message(1)
         let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
         let transport = LostSendTransport(pair: try JSONEncoder().encode(pair), message: try JSONEncoder().encode(received.message!), page: try JSONEncoder().encode(MessagePage(items: [received])), list: list)
-        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: ChatTestCredentials(), sendAttempts: attemptStore)
-        _ = try await session.login(username: "user", password: "test")
-        let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+        let store = try await authenticatedStore(transport)
         store.drafts["chat"] = "message 1"
         await store.send("chat")
         XCTAssertNotNil(store.pending["chat"])
@@ -360,9 +353,7 @@ final class ChatStateTests: XCTestCase {
         let pair = TokenPair(access_token: "test", refresh_token: "test", user: user)
         let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
         let transport = UploadTransport(pair: try JSONEncoder().encode(pair), message: try JSONEncoder().encode(message(1).message!), list: list, statuses: statuses, gated: gated)
-        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: ChatTestCredentials(), sendAttempts: attemptStore)
-        _ = try await session.login(username: "user", password: "test")
-        let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+        let store = try await authenticatedStore(transport)
         await store.loadConversations()
         return (store, transport)
     }
@@ -431,11 +422,6 @@ private actor LostSendTransport: HTTPTransport {
         else { body = page }
         return (body, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [:])!)
     }
-}
-private struct ChatTestCredentials: CredentialStore {
-    func load() throws -> StoredSession? { nil }
-    func save(_ value: StoredSession) throws {}
-    func remove() throws {}
 }
 private actor HistoryTransport: HTTPTransport {
     let pair: Data; let latest: Data; let bridge: Data; let list: Data

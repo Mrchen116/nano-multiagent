@@ -1,3 +1,4 @@
+import { testAuthUser } from "../test/auth-user";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -9,18 +10,7 @@ import { interactionDraftRecord, noteDraftSaved, resetInteractionBackground } fr
 import { AppProviders } from "./providers";
 import * as streamModule from "../realtime/user-stream";
 
-const SAMPLE_USER = {
-  id: "user-1",
-  username: "you",
-  display_name: "You",
-  owner_id: "user-1",
-  locale: "en",
-  default_entry_node_id: null,
-  membership_status: "active" as const,
-  is_company_admin: true,
-  owned_node_ids: [],
-  created_at: ""
-};
+const SAMPLE_USER = testAuthUser("user-1", "you", "You");
 
 let capturedQueryClient: QueryClient | null = null;
 
@@ -33,10 +23,7 @@ describe("App shell", () => {
   beforeEach(() => {
     capturedQueryClient = null;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
-      new Response(JSON.stringify(String(input).endsWith("/nodes") ? [] : { items: [] }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" }
-      })
+      Response.json(String(input).endsWith("/nodes") ? [] : { items: [] })
     );
     localStorage.clear();
     useAuthStore.getState().setSession({

@@ -1,11 +1,10 @@
+import { fallbacksAfterPrimaryChange } from "./agent-draft-fields";
 import * as Label from "@radix-ui/react-label";
-import { useState, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 
 import { useTranslation } from "../../../i18n";
-import type { ModelOption } from "./im-agent-config-api";
-
-// 折叠入口必须停在「默认模型」标签行右侧，默认不占垂直空间。
-// 主模型 select 仍由页面传入 children，避免把 2000 行详情页再堆一份备用编辑器。
+import type { NodeAgentCreateRequest, ModelOption } from "./im-agent-config-api";
+import { ModelReasoningField, effectiveReasoningModel, reasoningEffortAfterModelChange } from "./model-reasoning-field";
 
 function availableFallbacks(models: ModelOption[], primary: string | null, taken: string[]): ModelOption[] {
   return models.filter((model) => model.name !== primary && !taken.includes(model.name));
@@ -17,52 +16,51 @@ function modelLabel(model: ModelOption): string {
   return provider ? `${name} · ${provider}` : name;
 }
 
-interface ModelFallbackFieldProps {
-  label: string;
-  labelHtmlFor: string;
+type ModelDraft = Pick<NodeAgentCreateRequest, "default_model" | "model_fallbacks" | "reasoning_effort">;
+
+interface AgentModelFieldProps {
+  draft: ModelDraft;
   models: ModelOption[];
-  primary: string | null;
-  value: string[];
-  onChange: (next: string[]) => void;
+  platformDefaultModel: string | null;
+  reasoningModels?: ModelOption[];
+  reasoning: Pick<ComponentProps<typeof ModelReasoningField>, "idPrefix" | "applyPending" | "capabilitiesKnown" | "lastKnownValue">;
+  catalogNotice?: ReactNode;
+  children?: ReactNode;
   disabled?: boolean;
-  children: ReactNode;
+  onChange: (patch: Partial<ModelDraft>) => void;
 }
 
-export function ModelFallbackField({
-  label,
-  labelHtmlFor,
-  models,
-  primary,
-  value,
-  onChange,
-  disabled = false,
-  children,
-}: ModelFallbackFieldProps) {
+/** Edit the primary model and keep its fallback order and reasoning effort consistent. */
+export function AgentModelField({
+  draft, models, platformDefaultModel, reasoningModels = models, reasoning, catalogNotice, children, disabled = false, onChange,
+}: AgentModelFieldProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const primary = effectiveReasoningModel(draft.default_model, platformDefaultModel);
+  const value = draft.model_fallbacks ?? [];
   const remaining = availableFallbacks(models, primary, value);
 
   function updateAt(index: number, nextId: string) {
     const next = [...value];
     next[index] = nextId;
-    onChange(next);
+    onChange({ model_fallbacks: next });
   }
 
   function removeAt(index: number) {
-    onChange(value.filter((_, itemIndex) => itemIndex !== index));
+    onChange({ model_fallbacks: value.filter((_, itemIndex) => itemIndex !== index) });
   }
 
   function addFallback() {
     const nextModel = remaining[0];
     if (!nextModel) return;
-    onChange([...value, nextModel.name]);
+    onChange({ model_fallbacks: [...value, nextModel.name] });
     setOpen(true);
   }
 
-  return (
+  const selectors = (
     <div className="im-agent-field">
       <div className="im-agent-label-row">
-        <Label.Root htmlFor={labelHtmlFor}>{label}</Label.Root>
+        <Label.Root htmlFor="default-model">{t("agents.form.access.model")}</Label.Root>
         <button
           type="button"
           className="im-agent-fallback-toggle"
@@ -87,7 +85,32 @@ export function ModelFallbackField({
           )}
         </button>
       </div>
-      {children}
+      <select
+        id="default-model"
+        className="im-input"
+        value={draft.default_model ?? ""}
+        disabled={disabled}
+        onChange={event => {
+          const model = event.target.value || null;
+          const effective = effectiveReasoningModel(model, platformDefaultModel);
+          onChange({
+            default_model: model,
+            model_fallbacks: fallbacksAfterPrimaryChange(value, effective),
+            reasoning_effort: reasoningEffortAfterModelChange(reasoningModels, effective, draft.reasoning_effort),
+          });
+        }}
+      >
+        <option value="">
+          {platformDefaultModel
+            ? t("agents.form.access.modelPlatformDefault", { model: platformDefaultModel })
+            : t("agents.form.access.modelPlatformDefaultPlain")}
+        </option>
+        {models.map(model => (
+          <option key={model.name} value={model.name}>
+            {model.name === platformDefaultModel ? `${modelLabel(model)} ${t("agents.form.access.modelDefaultSuffix")}` : modelLabel(model)}
+          </option>
+        ))}
+      </select>
       {open ? (
         <div className="im-agent-fallback-panel">
           <p className="im-agent-field-help">
@@ -149,9 +172,19 @@ export function ModelFallbackField({
       ) : null}
     </div>
   );
-}
-
-export function fallbacksAfterPrimaryChange(fallbacks: string[], primary: string | null): string[] {
-  if (!primary) return fallbacks;
-  return fallbacks.filter((modelId) => modelId !== primary);
+  return (
+    <div className="im-settings-model-fields">
+      {selectors}
+      {catalogNotice}
+      <ModelReasoningField
+        {...reasoning}
+        disabled={disabled}
+        modelOptions={reasoningModels}
+        selectedModel={effectiveReasoningModel(draft.default_model, platformDefaultModel)}
+        value={draft.reasoning_effort}
+        onChange={reasoning_effort => onChange({reasoning_effort})}
+      />
+      {children}
+    </div>
+  );
 }

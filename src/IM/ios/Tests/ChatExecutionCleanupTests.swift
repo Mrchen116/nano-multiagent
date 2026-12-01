@@ -13,8 +13,7 @@ private actor CleanupWriteOnce {
 /// The SQLite and in-memory projections must agree about execution generations.
 extension ChatLocalFirstTests {
     func testLatestCancelsAnAlreadyCapturedCleanupBridgeAnchor() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a"], messages: 1)
+        let (store, stub) = try await seededStore(conversations: ["a"], messages: 1)
         store.recordReadingPosition("m1", in: "a")
         var chat = try conversation("a")
         chat.execution_cleanup_revision = 2
@@ -37,8 +36,7 @@ extension ChatLocalFirstTests {
     }
 
     func testDurableCleanupKeepsReadingAnchorAndCannotReappearOnOfflineRestart() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a"], messages: 1)
+        let (store, stub) = try await seededStore(conversations: ["a"], messages: 1)
         let repo = try XCTUnwrap(store.repository)
         var old = try message(1, conversation: "a")
         old.thinking = [ChatThinking(seq: 1, text: "obsolete execution")]
@@ -80,8 +78,7 @@ extension ChatLocalFirstTests {
     }
 
     private func assertHeldPageRejected(older: Bool) async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a"], messages: 1)
+        let (store, stub) = try await seededStore(conversations: ["a"], messages: 1)
         let repo = try XCTUnwrap(store.repository)
         var obsolete = try message(2, conversation: "a")
         obsolete.thinking = [ChatThinking(seq: 1, text: "must not return")]
@@ -103,8 +100,7 @@ extension ChatLocalFirstTests {
     }
 
     func testLateOtherConversationCannotUndoKnownDeletedActorInSQLOrVisibleDetail() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a", "b"], messages: 0)
+        let (store, stub) = try await seededStore(conversations: ["a", "b"], messages: 0)
         let repo = try XCTUnwrap(store.repository)
         var known = try conversation("a")
         known.participants = [ActorRef(type: "agent", id: "deleted-agent", is_deleted: true)]
@@ -124,8 +120,7 @@ extension ChatLocalFirstTests {
     }
 
     func testCleanupEventRetriesSupersededContextWithoutDegradingHealthyStorage() async throws {
-        let (store, _) = try await makeStore()
-        await seed(store, conversations: ["a"], messages: 1)
+        let (store, _) = try await seededStore(conversations: ["a"], messages: 1)
         let repo = try XCTUnwrap(store.repository)
         let chat = try conversation("a")
         let once = CleanupWriteOnce()
@@ -144,8 +139,7 @@ extension ChatLocalFirstTests {
     }
 
     func testOldCleanupFailureCannotDegradeResetOwner() async throws {
-        let (store, _) = try await makeStore()
-        await seed(store, conversations: ["a"], messages: 1)
+        let (store, _) = try await seededStore(conversations: ["a"], messages: 1)
         let repo = try XCTUnwrap(store.repository)
         await store.consume(try cleanupEvent()) { _, _, _ in
             await MainActor.run { store.resetProjection() }
@@ -156,8 +150,7 @@ extension ChatLocalFirstTests {
     }
 
     func testListDeletionImmediatelyNormalizesAlreadyInspectedOtherChat() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a", "b"], messages: 0)
+        let (store, stub) = try await seededStore(conversations: ["a", "b"], messages: 0)
         let repo = try XCTUnwrap(store.repository)
         var opened = try conversation("b")
         opened.participants = [ActorRef(type: "agent", id: "deleted-agent", is_deleted: false)]
@@ -202,8 +195,7 @@ extension ChatLocalFirstTests {
         for degraded in [false, true] {
             for isList in [false, true] {
                 eventID += 1
-                let (store, stub) = try await makeStore()
-                await seed(store, conversations: ["a"], messages: 2)
+                let (store, stub) = try await seededStore(conversations: ["a"], messages: 2)
                 let repo = try XCTUnwrap(store.repository)
                 if degraded { store.storage = .degraded(reason: "controlled test") }
                 var obsolete = try conversation("a")

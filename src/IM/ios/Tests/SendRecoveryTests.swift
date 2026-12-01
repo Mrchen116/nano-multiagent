@@ -337,22 +337,14 @@ final class SendRecoveryTests: XCTestCase {
         try ChatRepository.purgeFiles(partition: persistence.partition, location: persistence.location)
     }
 
-    private func makeStore(firstPostStatus: Int = 0, gated: Bool = false) async throws -> (ChatStore, RecoveryTransport, RecoveryCredentials) {
+    private func makeStore(firstPostStatus: Int = 0, gated: Bool = false) async throws -> (ChatStore, RecoveryTransport, LockedMemoryCredentials) {
         let pair = try JSONEncoder().encode(TokenPair(access_token: "token", refresh_token: "refresh", user: user))
         let transport = RecoveryTransport(pair: pair, user: try JSONEncoder().encode(user), firstPostStatus: firstPostStatus, gated: gated)
-        let vault = RecoveryCredentials()
+        let vault = LockedMemoryCredentials()
         let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: disk)
         _ = try await session.login(username: "user", password: "test")
         return (ChatStore(client: IMClient(baseURL: origin, session: session), user: user), transport, vault)
     }
-}
-
-private final class RecoveryCredentials: CredentialStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: StoredSession?
-    func load() throws -> StoredSession? { lock.lock(); defer { lock.unlock() }; return stored }
-    func save(_ value: StoredSession) throws { lock.lock(); defer { lock.unlock() }; stored = value }
-    func remove() throws { lock.lock(); defer { lock.unlock() }; stored = nil }
 }
 
 private actor RecoveryTransport: HTTPTransport {

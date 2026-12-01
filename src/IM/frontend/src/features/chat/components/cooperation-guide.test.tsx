@@ -1,4 +1,5 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createTestQueryClient, withQueryClient } from "../../../test/query-providers";
+import { QueryClient } from '@tanstack/react-query';
 import { act, render, screen, cleanup, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -8,11 +9,11 @@ import { getAgentRole } from '../../settings/agents/im-agent-config-api';
 vi.mock('../../settings/agents/im-agent-config-api', () => ({getAgentRole:vi.fn()}));
 let client: QueryClient;
 const agent = {id:'a', name:'Aster', personal:true, online:true};
-beforeEach(async () => { vi.resetAllMocks(); await act(async()=>setLanguage('en')); client=new QueryClient({defaultOptions:{queries:{retry:false}}}); vi.mocked(getAgentRole).mockResolvedValue({content:'',version:null}); });
+beforeEach(async () => { vi.resetAllMocks(); await act(async()=>setLanguage('en')); client=createTestQueryClient(); vi.mocked(getAgentRole).mockResolvedValue({content:'',version:null}); });
 afterEach(()=>{cleanup();client.clear();});
 function mount(props:Partial<React.ComponentProps<typeof CooperationGuide>>={}) {
   const onStart=vi.fn();
-  return {onStart,...render(<QueryClientProvider client={client}><CooperationGuide agent={agent} canStart onStart={onStart} {...props}/></QueryClientProvider>)};
+  return {onStart,...render(withQueryClient(client, <CooperationGuide agent={agent} canStart onStart={onStart} {...props}/>))};
 }
 it('only seeds a draft and dismisses the whole guide when deferred', async()=>{
  const view=mount();await screen.findByText('Let Aster get to know you');

@@ -5,9 +5,7 @@ import GRDB
 /// Durable projection compatibility with execution cleanup and list-preview DTOs.
 extension ChatRepositoryTests {
     func testExecutionCleanupSurvivesReopenWithoutLosingDraftOrPending() async throws {
-        let repo = try open()
-        let context = try await repo.writeContext()
-        _ = try await repo.applyConversation(conversation("a"), members: [], write: context)
+        let (repo, context) = try await openConversation("a")
         _ = try await repo.applyPage("a", items: [item(try message(1, extra: ["thinking": [["seq": 1, "text": "obsolete execution"]]]))], write: context)
         try await repo.setDraft("a", body: "newer ordinary draft")
         try await repo.upsertPending(attempt("a", "pending"), write: context)
@@ -142,9 +140,7 @@ extension ChatRepositoryTests {
     }
 
     func testDiscardLatestRebuildsPreviewAndSortFromRemainingMessageAcrossReopen() async throws {
-        let repo = try open()
-        let context = try await repo.writeContext()
-        _ = try await repo.applyConversation(conversation("a"), members: [], write: context)
+        let (repo, context) = try await openConversation("a")
         let first = try message(1, extra: ["content": "", "interactive": ["format": "openui", "catalog_version": "1", "source": "agent", "read_only": true]])
         _ = try await repo.applyPage("a", items: [item(first), item(try message(2))], write: context)
         _ = try await repo.applyEvent(discardEvent("m2"), write: context)
@@ -164,9 +160,7 @@ extension ChatRepositoryTests {
     }
 
     func testDiscardNonLatestRetainsQualifiedPreview() async throws {
-        let repo = try open()
-        let context = try await repo.writeContext()
-        _ = try await repo.applyConversation(conversation("a"), members: [], write: context)
+        let (repo, context) = try await openConversation("a")
         _ = try await repo.applyPage("a", items: [item(try message(1)), item(try message(2))], write: context)
         _ = try await repo.applyEvent(discardEvent("m1"), write: context)
         let retained = try await repo.conversation("a")
@@ -233,9 +227,7 @@ extension ChatRepositoryTests {
     }
 
     func testReplyMigrationPreservesPlainDraftAndFrozenPendingBody() async throws {
-        let repo = try open()
-        let context = try await repo.writeContext()
-        _ = try await repo.applyConversation(conversation("a"), members: [], write: context)
+        let (repo, context) = try await openConversation("a")
         try await repo.setDraft("a", body: "older draft")
         let old = attempt("a", "already-sent")
         try await repo.upsertPending(old, write: context)
@@ -263,9 +255,7 @@ extension ChatRepositoryTests {
     }
 
     func testPreviewMigrationPreservesExistingV2DraftPendingAndMessages() async throws {
-        let repo = try open()
-        let context = try await repo.writeContext()
-        _ = try await repo.applyConversation(conversation("a"), members: [], write: context)
+        let (repo, context) = try await openConversation("a")
         _ = try await repo.applyPage("a", items: [item(try message(1))], write: context)
         try await repo.setDraft("a", body: "existing v2 draft")
         try await repo.upsertPending(attempt("a", "v2-pending"), write: context)

@@ -1,7 +1,7 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withDataRouter } from "../../../test/query-providers";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { createMemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "../../../i18n";
 import { AgentCreatePage } from "./agent-create-page";
@@ -16,14 +16,14 @@ vi.mock("../../chat/contacts-api", async importOriginal => ({
   listContacts: async () => [],
 }));
 
-const makeClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+const makeClient = () => createTestQueryClient();
 function renderCreate(client = makeClient()) {
   const router = createMemoryRouter([
     { path: "/settings/agents/new", element: <AgentCreatePage /> },
     { path: "/settings/nodes", element: <p>Device management</p> },
     { path: "/settings/agents", element: <p>Agent list</p> },
   ], { initialEntries: ["/settings/agents/new"] });
-  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  render(withDataRouter(client, router));
 }
 
 afterEach(() => vi.resetAllMocks());

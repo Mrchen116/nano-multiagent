@@ -1,4 +1,3 @@
-import { randomUuid } from "../../random-uuid";
 import { useEffect, useId, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -10,7 +9,7 @@ import { joinConversation } from "../chat/chat-api";
 import {
   composerStoreFor,
   EMPTY_COMPOSER_SNAPSHOT,
-  writeComposerSnapshot,
+  editComposerDraft,
 } from "../chat/components/composer-draft-store";
 import { TaskDetailDrawer } from "./task-detail-drawer";
 import { TaskEditor, type TaskEditTarget } from "./task-editor";
@@ -20,13 +19,14 @@ import {
   isTaskPrereqBlocked,
   taskGraphUrl,
   useTaskGraph,
-  writeTaskGraph,
+  applyTaskOperations,
   type TaskGraph,
   type TaskGraphSummary,
   type TaskNode,
 } from "./task-graphs-api";
 import { actorName, TaskBoard, TaskCounts } from "./task-progress";
 import { TaskStageSpine } from "./task-stage-spine";
+import { TaskProposalActions } from "./task-proposal-actions";
 import { TaskStatusBadge, TaskStatusHelpDialog } from "./task-status-badge";
 import "./task-graphs.css";
 
@@ -73,15 +73,6 @@ function TaskGraphCanvas({
   const derive = scope.mode === "explore";
   const selectedCandidate = graph.nodes.find(node => node.id === scope.selected_candidate_id);
 
-  const applySproutOp = (operations: Record<string, unknown>[]) =>
-    onAct(() =>
-      writeTaskGraph(`/${encodeURIComponent(graph.graph_id)}/apply`, {
-        base_revision: graph.revision,
-        request_key: randomUuid(),
-        change_note: "",
-        operations,
-      }),
-    );
 
   return (
     <div className="tasks-canvas-panel">
@@ -216,38 +207,14 @@ function TaskGraphCanvas({
 
                     {isSprout && node.can_edit ? (
                       <div className="tasks-node-sprout-actions">
-                        <button
-                          type="button"
-                          className="tasks-sprout-btn tasks-sprout-btn--primary"
+                        <TaskProposalActions
+                          nodeId={node.id}
                           disabled={busy}
-                          onClick={() => void applySproutOp([{ op: "approve_task", node_id: node.id }])}
-                        >
-                          {t(prereqBlocked ? "tasks.focus.approveQueue" : "tasks.focus.approveStart")}
-                        </button>
-                        <button
-                          type="button"
-                          className="tasks-sprout-btn"
-                          disabled={busy}
-                          onClick={() =>
-                            void applySproutOp([
-                              { op: "update_task", node_id: node.id, patch: { status: "backlog" } },
-                            ])
-                          }
-                        >
-                          {t("tasks.focus.stashAction")}
-                        </button>
-                        <button
-                          type="button"
-                          className="tasks-sprout-btn"
-                          disabled={busy}
-                          onClick={() =>
-                            void applySproutOp([
-                              { op: "update_task", node_id: node.id, patch: { status: "closed" } },
-                            ])
-                          }
-                        >
-                          {t("tasks.focus.closeAction")}
-                        </button>
+                          prereqBlocked={prereqBlocked}
+                          t={t}
+                          appearance="sprout"
+                          onAction={operation => void onAct(() => applyTaskOperations(graph, [operation]))}
+                        />
                       </div>
                     ) : (
                       <div className="tasks-node-footer">
@@ -422,8 +389,7 @@ export function TaskGraphsPage() {
       node.container_id ?? node.id,
       node.id,
     )})`;
-    writeComposerSnapshot(store, node.last_chat_id, {
-      ...current,
+    editComposerDraft(store, node.last_chat_id, {
       draft: `${current.draft}${current.draft ? "\n\n" : ""}${reference}\n`,
     });
     navigate(`/chat/${encodeURIComponent(node.last_chat_id)}`);

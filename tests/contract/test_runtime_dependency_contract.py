@@ -68,6 +68,7 @@ ALLOWED = {
     "src/IM/frontend": {
         "@nano/product-contracts",
         "@nano/product-contracts/client-parity",
+        "@nano/product-contracts/task-graphs",
         "@nano/product-contracts/desktop-local",
         "@nano/product-contracts/interactive-functions",
         "@nano/product-contracts/capabilities",

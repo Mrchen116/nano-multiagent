@@ -5,6 +5,25 @@
 // only fields the chat UI actually consumes are declared, so the compiler
 // catches drift if the backend renames a field we depend on.
 
+import type {
+  ChatHistoryMessage, ChatProcessSummary as WireProcessSummary, ChatUsage,
+  MessageReceipt as WireReceipt,
+} from "@nano/product-contracts";
+
+export interface TaskCardRef {
+  graph_id: string;
+  node_id: string;
+}
+export interface PersonalDelegation {
+  agent_id: string; authorized_by: string; display_name: string; label: string;
+}
+export interface ChatProcessSummary extends Pick<WireProcessSummary,
+  "tool_count" | "thinking_count" | "background_return_count" |
+  "has_running_tool" | "approval_allow_count" | "approval_deny_count"
+> {
+  reply_process_counts: Partial<Record<ReplyProcessItem["kind"], number>>;
+}
+
 export type ConversationKind =
   | "direct-agent"
   | "direct-user"
@@ -13,11 +32,8 @@ export type ConversationKind =
 
 export type DeliveryStatus = "pending" | "sent" | "running" | "completed" | "failed";
 
-interface MessageReceipt {
+interface MessageReceipt extends Pick<WireReceipt, "recipient_id" | "display_name" | "status"> {
   recipient?: Actor;
-  recipient_id: string;
-  display_name: string;
-  status: "sent" | "received" | "read";
 }
 
 export type ToolCallStatus = "running" | "completed" | "failed";
@@ -47,10 +63,6 @@ export interface Attachment {
   file_name?: string | null;
 }
 
-export interface TaskCardRef {
-  graph_id: string;
-  node_id: string;
-}
 
 // bugfix-410-M2 (#97): sidecar badge classification of a non-success terminal,
 // kept separate from `status`. denied→已拒绝 / tool_timeout→执行超时 / stalled→已中断.
@@ -179,17 +191,14 @@ export interface BackgroundReturn {
   seq?: number | null;
 }
 
-export interface TokenUsage {
-  output?: number;
-  context_used?: number;
-  context_window?: number;
-  /** Per-turn prompt+completion sum (M17/R8-3); optional for back-compat with rows persisted before M17. */
-  total?: number;
-  /** feat-439-M1: 整轮命中缓存读取的 input 累计(分子)；旧行缺省。 */
-  cache_read_tokens?: number;
-  /** feat-439-M1: 整轮总 input 累计(分母)；命中率 = cache_read_tokens / cache_total_input_tokens。 */
-  cache_total_input_tokens?: number;
-}
+/**
+ * Older rows can omit the per-turn prompt + completion total.
+ * The cache hit rate divides cache_read_tokens by cache_total_input_tokens.
+ * Other provider-specific counters stay outside the client model.
+ */
+export interface TokenUsage extends Pick<ChatUsage,
+  "output" | "context_used" | "context_window" | "total" | "cache_read_tokens" | "cache_total_input_tokens"
+> {}
 
 export interface SystemNotice {
   kind: string;
@@ -207,28 +216,12 @@ export interface SystemNotice {
 
 import type { MessageInteractive, InteractionSnapshot } from "./interactive/types";
 
-export interface ChatProcessSummary {
-  tool_count: number;
-  thinking_count: number;
-  background_return_count: number;
-  reply_process_counts: Partial<Record<ReplyProcessItem["kind"], number>>;
-  has_running_tool: boolean;
-  approval_allow_count: number;
-  approval_deny_count: number;
-}
-
-export interface PersonalDelegation {
-  agent_id: string; authorized_by: string; display_name: string; label: string;
-}
-
 export interface ReplyReference {message_id:string;sender:Actor;content:string;attachments:Attachment[]}
 
-export interface MessageThreadSummary {
-  reply_count: number;
+export interface MessageThreadSummary extends Pick<NonNullable<ChatHistoryMessage["thread"]>,
+  "reply_count" | "recent_replies" | "latest_preview" | "latest_at"
+> {
   unread_count?: number;
-  recent_replies?: { id: string; sender_user_id: string; display_name: string; preview: string }[];
-  latest_preview?: string;
-  latest_at?: string;
   participants?: { id: string; display_name: string }[];
 }
 
@@ -239,28 +232,21 @@ export interface UnreadThreadSummary {
   latest_reply_at: string;
 }
 
-export interface Message {
-  reply_to?: ReplyReference;
-  thread_root_message_id?: string;
-  thread?: MessageThreadSummary;
-  interactive?: MessageInteractive;
-  interaction_reply?: InteractionSnapshot;
-  id: string;
-  conversation_id: string;
-  sender: Actor;
-  work_record_deleted?: true;
-  sender_user_id: string;
-  sender_type: string;
-  content: string;
-  attachments: Attachment[];
+export interface Message extends Pick<ChatHistoryMessage,
+  "id" | "conversation_id" | "content" | "sender_user_id" | "sender_type" | "created_at" |
+  "thread_root_message_id" | "work_record_deleted" | "receipts_requested" | "pa_agent_id" |
+  "update_wait" | "interactive"
+> {
   task_cards?: TaskCardRef[];
-  delivery_status: DeliveryStatus;
-  update_wait?: 'updating' | 'recovery_required' | null;
-  receipts_requested?: true;
-  receipts?: MessageReceipt[];
-  created_at: string;
-  tool_calls?: ToolCall[];
   process_summary?: ChatProcessSummary;
+  reply_to?: ReplyReference;
+  thread?: MessageThreadSummary;
+  interaction_reply?: InteractionSnapshot;
+  sender: Actor;
+  attachments: Attachment[];
+  delivery_status: DeliveryStatus;
+  receipts?: MessageReceipt[];
+  tool_calls?: ToolCall[];
   /** feat-439-M2: 整轮多段思考（过程时间线）。undefined = 无思考 / 旧行（不留空壳）。 */
   thinking?: ThinkingSegment[];
   /** feat-517: terminal background task returns displayed as process items. */
@@ -280,7 +266,6 @@ export interface Message {
    */
   permission_requests: PermissionRequest[];
   system_notice?: SystemNotice | null;
-  pa_agent_id?: string;
   delegation?: PersonalDelegation | null;
 }
 
@@ -336,12 +321,7 @@ export interface Conversation {
   external_chat_id?: string | null;
 }
 
-/**
- * Derived "kind" used purely for UI categorisation + badges. The backend stores
- * `type` ("direct"/"group") + `direct_kind` ("agent"/"user"); we collapse those
- * two fields into one tag because the chat list filter tabs and KindBadge work
- * off a single classification.
- */
+/** Classify stored conversation types for the chat list filters. */
 export function classifyConversationKind(c: Pick<Conversation, "type" | "direct_kind" | "participants">): ConversationKind {
   if (c.type === "direct") {
     if (c.direct_kind === "agent-agent") return "agent-network";

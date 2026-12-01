@@ -1,4 +1,5 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { withQueryClient } from "../../../test/query-providers";
+import { QueryClient } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -9,7 +10,10 @@ import { NodeChip } from '../../chat/components/node-chip';
 import { startNodeUpdate, cancelNodeUpdate, type NodeUpdateView } from '../im-settings-api';
 vi.mock('../im-settings-api',()=>({startNodeUpdate:vi.fn(),cancelNodeUpdate:vi.fn()}));
 const value:NodeUpdateView={installation:'managed',current:{version:'1.2.2'},target:{version:'1.2.3',sha256:'hash',release_notes:'Improved reconnects'},available:true,reason:'available',operation:null,install_command:'curl https://im.test/install.sh'};
-function show(update=value){return render(<QueryClientProvider client={new QueryClient({defaultOptions:{mutations:{retry:false}}})}><NodeUpdatePanel nodeId="my-computer" update={update}/></QueryClientProvider>);}
+function show(update=value){return render(withQueryClient(
+  new QueryClient({defaultOptions:{mutations:{retry:false}}}),
+  <NodeUpdatePanel nodeId="my-computer" update={update}/>,
+));}
 beforeEach(()=>{vi.resetAllMocks();setLanguage('en');});
 it('starts from one click with the displayed version and a stable authorization id',async()=>{
   vi.mocked(startNodeUpdate).mockResolvedValue({});show();

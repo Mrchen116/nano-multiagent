@@ -8,12 +8,14 @@ import {
   sanitizeStaticToolAllowlist,
   type CapabilityCatalog,
 } from "@nano/product-contracts/capabilities";
-import { capabilityCatalog, useCapabilityEditor } from "./capability-editor";
-import { ApprovalModeField, type ApprovalMode } from "./approval-mode-field";
+import { agentToolChoices, capabilityCatalog, useCapabilityEditor } from "./capability-editor";
+import { AgentFeatureField, CollaborationScopeField } from "./agent-behavior-fields";
+import { PreviewDisclosure, PreviewText, schedulePromptPreview } from "./agent-preview";
+import { ApprovalModeField } from "./approval-mode-field";
 import "./agent-settings.css";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Label from "@radix-ui/react-label";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useBlocker, useNavigate, useParams } from "react-router-dom";
 
 import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
@@ -24,11 +26,10 @@ import { AgentsRailDesktop } from "./agents-rail-desktop";
 import {
   effectiveReasoningModel,
   isStaleReasoningEffort,
-  ModelReasoningField,
   normalizeReasoningEffort,
-  reasoningEffortAfterModelChange,
 } from "./model-reasoning-field";
-import { fallbacksAfterPrimaryChange, ModelFallbackField } from "./model-fallback-field";
+import { normalizedAgentFields } from "./agent-draft-fields";
+import { AgentModelField } from "./agent-model-field";
 import { PillSelector } from "./pill-selector";
 import { SkillSourceSelector } from "./skill-source-selector";
 import { BrowserPairingSection } from "../nodes/browser-pairing-section";
@@ -52,10 +53,6 @@ import {
 type CreateAgentFormState = NodeAgentCreateRequest;
 type WorkspaceMode = "default" | "custom";
 
-function normalizeAllowlist(values: string[]) {
-  return Array.from(new Set(values.map((value) => value.trim()).filter(Boolean)));
-}
-
 function sameStringList(left: string[], right: string[]) {
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
@@ -72,30 +69,17 @@ function defaultNames(options: { name: string; default_on?: boolean; source_grou
   );
 }
 
-function normalizeText(value: string) {
-  return value.trim();
-}
-
 function normalizeDraft(draft: CreateAgentFormState, modelOptions: ModelOption[], capabilities?: CapabilitySnapshot): CreateAgentFormState {
-  const defaultModel = normalizeText(draft.default_model ?? "") || null;
-  const workspaceNames = (capabilities?.tools ?? [])
-    .filter((tool) => tool.source_group === "workspace")
-    .map((tool) => tool.name);
+  const fields = normalizedAgentFields(draft, capabilities);
   return {
     ...draft,
-    agent_id: normalizeText(draft.agent_id),
-    display_name: normalizeText(draft.display_name),
-    description: normalizeText(draft.description),
+    agent_id: draft.agent_id.trim(),
     initial_role: draft.initial_role?.trim() ? draft.initial_role : undefined,
-    features: draft.features ?? {},
-    skills: normalizeAllowlist(draft.skills),
-    tool_allowlist: sanitizeStaticToolAllowlist(draft.tool_allowlist, draft.work_mode, "root", workspaceNames),
-    default_model: defaultModel,
-    model_fallbacks: fallbacksAfterPrimaryChange(draft.model_fallbacks ?? [], defaultModel),
-    reasoning_effort: normalizeReasoningEffort(modelOptions, defaultModel, draft.reasoning_effort),
+    ...fields,
+    reasoning_effort: normalizeReasoningEffort(modelOptions, fields.default_model, draft.reasoning_effort),
     worker_policy: draft.work_mode === "single_thread" ? null : (draft.worker_policy ?? null),
-    workspace_root: normalizeText(draft.workspace_root ?? "") || null,
-    confirm_existing_workspace: draft.confirm_existing_workspace ?? false
+    workspace_root: draft.workspace_root?.trim() || null,
+    confirm_existing_workspace: draft.confirm_existing_workspace ?? false,
   };
 }
 
@@ -109,14 +93,6 @@ function validateDraft(draft: CreateAgentFormState, t: (key: string) => string) 
   if (!draft.display_name) errors.display_name = t("agents.form.errors.displayNameRequired");
   if ((draft.initial_role ?? "").length > 2000) errors.initial_role = t("agents.form.behavior.initialRoleTooLong");
   return errors;
-}
-
-function resolveEffectiveFeatures(
-  draft: CreateAgentFormState,
-  capabilityFeatures: AgentFeature[],
-  catalog?: CapabilityCatalog,
-): Record<string, boolean> {
-  return effectiveCapabilityFeatures(draft, capabilityFeatures, catalog);
 }
 
 const EMPTY_DRAFT: CreateAgentFormState = {
@@ -140,47 +116,20 @@ const EMPTY_DRAFT: CreateAgentFormState = {
   confirm_existing_workspace: false
 };
 
-// Creation keeps the initial role separate from stable prompt preview.
-interface CreateBehaviorCardProps {
+function CreatePromptPreview({ draft, catalog, effectiveFeatures, selectedNodeId, workspaceMode, workspaceRoot }: {
   draft: CreateAgentFormState;
   catalog: CapabilityCatalog;
-  inheritedRules?: "nano" | "codex" | "dsh" | null;
-  capabilityFeatures: AgentFeature[];
+  effectiveFeatures: Record<string, boolean>;
   selectedNodeId: string;
   workspaceMode: WorkspaceMode;
   workspaceRoot: string | null;
-  onApprovalModeChange: (value: ApprovalMode) => void;
-  onInitialRoleChange: (value: string) => void;
-  onFeatureToggle: (key: string, value: boolean) => void;
-  onScopeChange: (value: "team" | "project" | "owner_only") => void;
-}
-
-function CreateBehaviorCard({
-  draft,
-  catalog,
-  capabilityFeatures,
-  inheritedRules,
-  selectedNodeId,
-  workspaceMode,
-  workspaceRoot,
-  onApprovalModeChange,
-  onInitialRoleChange,
-  onFeatureToggle,
-  onScopeChange
-}: CreateBehaviorCardProps) {
+}) {
   const { t } = useTranslation();
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewText, setPreviewText] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const effectiveFeatures = useMemo(
-    () => resolveEffectiveFeatures(draft, capabilityFeatures, catalog),
-    [draft, capabilityFeatures, catalog]
-  );
-
-  const fetchPreview = useCallback(async () => {
+  async function fetchPreview() {
     if (!selectedNodeId) return;
     setPreviewLoading(true);
     setPreviewError(null);
@@ -201,20 +150,10 @@ function CreateBehaviorCard({
     } finally {
       setPreviewLoading(false);
     }
-  }, [
-    selectedNodeId,
-    effectiveFeatures,
-    catalog,
-    draft,
-    workspaceMode,
-    workspaceRoot
-  ]);
+  }
 
   useEffect(() => {
-    if (!previewOpen) return;
-    if (previewTimer.current) clearTimeout(previewTimer.current);
-    previewTimer.current = setTimeout(() => { void fetchPreview(); }, 600);
-    return () => { if (previewTimer.current) clearTimeout(previewTimer.current); };
+    if (previewOpen) return schedulePromptPreview(fetchPreview);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     previewOpen,
@@ -227,160 +166,17 @@ function CreateBehaviorCard({
     workspaceRoot
   ]);
 
-  function handlePreviewToggle() {
-    if (!previewOpen) {
-      setPreviewOpen(true);
-      void fetchPreview();
-    } else {
-      setPreviewOpen(false);
-    }
-  }
-
   return (
-    <section className="im-agent-card">
-      <div>
-        <h3 className="im-agent-card-title">{t("agents.form.behavior.title")}</h3>
-      </div>
-
-      {/* Initial role is saved only by the creation request. */}
-      <ApprovalModeField inheritedRules={inheritedRules} value={draft.approval_mode} onChange={onApprovalModeChange} />
-
-      <div className="im-agent-field">
-        <Label.Root htmlFor="initial-role">{t("agents.form.behavior.initialRole")}</Label.Root>
-        <textarea
-          id="initial-role"
-          aria-invalid={(draft.initial_role ?? "").length > 2000}
-          aria-describedby="initial-role-help"
-          className="im-agent-textarea"
-          value={draft.initial_role ?? ""}
-          placeholder={t("agents.form.behavior.initialRolePlaceholder")}
-          rows={4}
-          onChange={(e) => onInitialRoleChange(e.target.value)}
-        />
-        <p id="initial-role-help" className="im-agent-field-help" role={(draft.initial_role ?? "").length > 2000 ? "alert" : undefined}>{t((draft.initial_role ?? "").length > 2000 ? "agents.form.behavior.initialRoleTooLong" : "agents.form.behavior.initialRoleHelp")}</p>
-      </div>
-
-      {/* Features section — rendered only when capabilities list is non-empty */}
-      {capabilityFeatures.length > 0 && (
-        <div data-testid="features-section" className="im-agent-field">
-          <span className="text-[13px] font-semibold text-slate-900">{t("agents.form.behavior.features")}</span>
-          <div className="im-settings-features">
-            {capabilityFeatures.map((feat) => {
-              const checked = effectiveFeatures[feat.key] ?? feat.default_on;
-              return (
-                <label
-                  key={feat.key}
-                  className="im-settings-feature"
-                >
-                  <input
-                    type="checkbox"
-                    data-feature-key={feat.key}
-                    aria-labelledby={`feature-${feat.key}-label`}
-                    aria-describedby={`feature-${feat.key}-help`}
-                    checked={checked}
-                    className="im-feature-checkbox mt-[2px] shrink-0"
-                    onChange={(e) => onFeatureToggle(feat.key, e.target.checked)}
-                  />
-                  <div className="min-w-0">
-                    <p id={`feature-${feat.key}-label`} className="im-settings-feature-name">{t(feat.label_i18n, feat.key)}</p>
-                    <p id={`feature-${feat.key}-help`} className="im-settings-feature-help">{t(feat.key === "proactive_planning" ? "feature.proactive_planning.globalHelp" : feat.help_i18n, "")}</p>
-                    {feat.key === "dreaming" && feat.missing_tools?.length ? <p className="im-settings-feature-help">{t("feature.dreaming.unavailable", {tools: feat.missing_tools.join(", ")})}</p> : null}
-                  </div>
-                </label>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Collaboration scope */}
-      <div className="im-agent-field">
-        <Label.Root htmlFor="collaboration-scope">{t("agents.form.behavior.scope")}</Label.Root>
-        <select
-          id="collaboration-scope"
-          className="im-input"
-          value={draft.collaboration_scope}
-          onChange={(e) =>
-            onScopeChange(
-              e.target.value === "owner_only"
-                ? "owner_only"
-                : e.target.value === "project"
-                  ? "project"
-                  : "team",
-            )
-          }
-        >
-          <option value="team">{t("agents.form.behavior.team")}</option>
-          <option value="project">{t("agents.form.behavior.project")}</option>
-          <option value="owner_only">{t("agents.form.behavior.ownerOnly")}</option>
-        </select>
-        <p className="im-settings-feature-help">
-          {t(
-            draft.collaboration_scope === "owner_only"
-              ? "agents.form.behavior.ownerOnlyHelp"
-              : draft.collaboration_scope === "project"
-                ? "agents.form.behavior.projectHelp"
-                : "agents.form.behavior.teamHelp",
-          )}
-        </p>
-      </div>
-
-      {/* Collapsible preview — mirrors tool-calls-panel aria-expanded + ▸/▾ pattern */}
-      <div>
-        <button
-          type="button"
-          className={`im-behavior-preview-toggle ${previewOpen ? "im-behavior-preview-toggle--open" : ""}`}
-          onClick={handlePreviewToggle}
-          aria-expanded={previewOpen}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-            background: "none",
-            border: "none",
-            padding: "6px 0",
-            cursor: "pointer",
-            fontSize: "0.8rem",
-            fontWeight: 600,
-            color: "var(--im-accent, oklch(0.55 0.18 180))"
-          }}
-        >
-          <span aria-hidden="true">{previewOpen ? "▾" : "▸"}</span>
-          <span>{t("agents.form.behavior.previewToggle")}</span>
-        </button>
-
-        {previewOpen && (
-          <div className="im-behavior-preview-panel im-behavior-preview-panel--open" style={{ marginTop: 8 }}>
-            {previewLoading && (
-              <p className="text-[11px] text-slate-500">{t("agents.form.behavior.previewLoading")}</p>
-            )}
-            {previewError && (
-              <p className="text-[11px] text-rose-600">{t("agents.form.behavior.previewError")}</p>
-            )}
-            {!previewLoading && !previewError && previewText !== null && (
-              <pre
-                style={{
-                  fontSize: "0.72rem",
-                  lineHeight: 1.5,
-                  color: "var(--im-muted, oklch(0.50 0.01 240))",
-                  whiteSpace: "pre-wrap",
-                  wordBreak: "break-word",
-                  background: "oklch(0.96 0.004 240)",
-                  border: "1px solid var(--im-border)",
-                  borderRadius: 8,
-                  padding: "10px 12px",
-                  maxHeight: 360,
-                  overflowY: "auto",
-                  margin: 0
-                }}
-              >
-                {previewText}
-              </pre>
-            )}
-          </div>
-        )}
-      </div>
-    </section>
+    <PreviewDisclosure
+      title={t("agents.form.behavior.previewToggle")}
+      open={previewOpen}
+      setOpen={setPreviewOpen}
+      onOpen={fetchPreview}
+      loadingText={previewLoading ? t("agents.form.behavior.previewLoading") : undefined}
+    >
+      {previewError && <p className="text-[11px] text-rose-600">{t("agents.form.behavior.previewError")}</p>}
+      {!previewLoading && !previewError && previewText !== null && <PreviewText>{previewText}</PreviewText>}
+    </PreviewDisclosure>
   );
 }
 
@@ -719,6 +515,18 @@ export function AgentCreatePage() {
   }
 
 
+  const features = (catalog.features ?? []) as AgentFeature[];
+  const effectiveFeatures = effectiveCapabilityFeatures(draft, features, catalog);
+  const effectiveTools = effectiveSelectedTools(normalizedDraft, catalog);
+  const initialRole = draft.initial_role ?? "";
+  const roleTooLong = initialRole.length > 2000;
+
+  function editDraft(patch: Partial<CreateAgentFormState>) {
+    setErrorMessage(null);
+    setIsDirty(true);
+    setDraft({ ...draft, ...patch });
+  }
+
   const createPanel = (
     <form
       data-testid="agent-create"
@@ -765,11 +573,7 @@ export function AgentCreatePage() {
                 aria-describedby="agent-id-help"
                 placeholder={t("agents.form.identity.agentIdPlaceholder")}
                 onBlur={() => markTouched("agent_id")}
-                onChange={(event) => {
-                  setErrorMessage(null);
-                  setIsDirty(true);
-                  setDraft({ ...draft, agent_id: event.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, "") });
-                }}
+                onChange={event => editDraft({ agent_id: event.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, "") })}
               />
               <p id="agent-id-help" className="im-agent-field-help">
                 {t("agents.redesign.createIdHelp")}
@@ -787,11 +591,7 @@ export function AgentCreatePage() {
                 aria-invalid={Boolean(shouldShowError("display_name"))}
                 placeholder={t("agents.form.identity.displayNamePlaceholder")}
                 onBlur={() => markTouched("display_name")}
-                onChange={(event) => {
-                  setErrorMessage(null);
-                  setIsDirty(true);
-                  setDraft({ ...draft, display_name: event.target.value });
-                }}
+                onChange={event => editDraft({ display_name: event.target.value })}
               />
               {shouldShowError("display_name") ? (
                 <p className="im-agent-field-error">{validationErrors.display_name}</p>
@@ -807,11 +607,7 @@ export function AgentCreatePage() {
               className="im-input"
               value={draft.description}
               placeholder={t("agents.form.identity.descriptionPlaceholder")}
-              onChange={(event) => {
-                setErrorMessage(null);
-                setIsDirty(true);
-                setDraft({ ...draft, description: event.target.value });
-              }}
+              onChange={event => editDraft({ description: event.target.value })}
             />
           </div>
           <div className="im-agent-field">
@@ -893,71 +689,13 @@ export function AgentCreatePage() {
 
         <section className="im-agent-card">
           <h3 className="im-agent-card-title">{t("agents.redesign.model")}</h3>
-          <div className="im-settings-model-fields">
-            <ModelFallbackField
-              label={t("agents.form.access.model")}
-              labelHtmlFor="default-model"
-              models={availableModels}
-              primary={effectiveReasoningModel(draft.default_model, platformDefaultModel)}
-              value={draft.model_fallbacks ?? []}
-              onChange={(modelFallbacks) => {
-                setErrorMessage(null);
-                setIsDirty(true);
-                setDraft({ ...draft, model_fallbacks: modelFallbacks });
-              }}
-            >
-              <select
-                id="default-model"
-                className="im-input"
-                value={draft.default_model ?? ""}
-                onChange={(event) => {
-                  setErrorMessage(null);
-                  setIsDirty(true);
-                  const defaultModel = event.target.value || null;
-                  const effectiveModel = effectiveReasoningModel(defaultModel, platformDefaultModel);
-                  setDraft({
-                    ...draft,
-                    default_model: defaultModel,
-                    model_fallbacks: fallbacksAfterPrimaryChange(draft.model_fallbacks ?? [], effectiveModel),
-                    reasoning_effort: reasoningEffortAfterModelChange(
-                      modelOptions,
-                      effectiveModel,
-                      draft.reasoning_effort,
-                    ),
-                  });
-                }}
-              >
-                <option value="">
-                  {capabilities.platform_default_model
-                    ? t("agents.form.access.modelPlatformDefault", { model: capabilities.platform_default_model })
-                    : t("agents.form.access.modelPlatformDefaultPlain")}
-                </option>
-                {availableModels.map((model) => {
-                  const providerName = model.provider_display_name || model.provider;
-                  const providerSuffix = providerName ? ` · ${providerName}` : "";
-                  const baseLabel = `${model.display_name || model.name}${providerSuffix}`;
-                  return (
-                    <option key={model.name} value={model.name}>
-                      {model.name === capabilities.platform_default_model
-                        ? `${baseLabel} ${t("agents.form.access.modelDefaultSuffix")}`
-                        : baseLabel}
-                    </option>
-                  );
-                })}
-              </select>
-            </ModelFallbackField>
-            <ModelReasoningField
-              idPrefix="create-agent"
-              modelOptions={modelOptions}
-              selectedModel={effectiveReasoningModel(draft.default_model, platformDefaultModel)}
-              value={draft.reasoning_effort}
-              applyPending={applyPending}
-              onChange={(reasoningEffort) => {
-                setErrorMessage(null);
-                setIsDirty(true);
-                setDraft({ ...draft, reasoning_effort: reasoningEffort });
-              }}
-            />
+          <AgentModelField
+            draft={draft}
+            models={availableModels}
+            platformDefaultModel={platformDefaultModel}
+            reasoning={{idPrefix: "create-agent", applyPending}}
+            onChange={editDraft}
+          >
             <WorkerPolicyField
               workMode={draft.work_mode ?? "global"}
               value={draft.worker_policy ?? null}
@@ -976,7 +714,7 @@ export function AgentCreatePage() {
               refreshing={refreshWorkersMutation.isPending}
               refreshError={refreshWorkersError}
             />
-          </div>
+          </AgentModelField>
         </section>
 
         <section
@@ -1079,27 +817,29 @@ export function AgentCreatePage() {
           ) : null}
         </section>
 
-        {/* Initial role, features and stable prompt preview. */}
         {capabilityEditor.toast}
-        <CreateBehaviorCard
-          draft={draft}
-          catalog={catalog}
-          inheritedRules={inheritedApprovalRules}
-          capabilityFeatures={(catalog.features ?? []) as AgentFeature[]}
-          selectedNodeId={selectedNodeId}
-          workspaceMode={workspaceMode}
-          workspaceRoot={normalizedDraft.workspace_root}
-          onApprovalModeChange={(value) => {
-            setIsDirty(true);
-            setErrorMessage(null);
-            setDraft({ ...draft, approval_mode: value });
-          }}
-          onInitialRoleChange={(value) => {
-            setErrorMessage(null);
-            setIsDirty(true);
-            setDraft({ ...draft, initial_role: value });
-          }}
-          onFeatureToggle={(key, value) => {
+        <section className="im-agent-card">
+          <div><h3 className="im-agent-card-title">{t("agents.form.behavior.title")}</h3></div>
+          <ApprovalModeField
+            inheritedRules={inheritedApprovalRules}
+            value={draft.approval_mode}
+            onChange={approval_mode => editDraft({ approval_mode })}
+          />
+          <div className="im-agent-field">
+            <Label.Root htmlFor="initial-role">{t("agents.form.behavior.initialRole")}</Label.Root>
+            <textarea
+              id="initial-role"
+              aria-invalid={roleTooLong}
+              aria-describedby="initial-role-help"
+              className="im-agent-textarea"
+              value={initialRole}
+              placeholder={t("agents.form.behavior.initialRolePlaceholder")}
+              rows={4}
+              onChange={(e) => editDraft({ initial_role: e.target.value })}
+            />
+            <p id="initial-role-help" className="im-agent-field-help" role={roleTooLong ? "alert" : undefined}>{t(roleTooLong ? "agents.form.behavior.initialRoleTooLong" : "agents.form.behavior.initialRoleHelp")}</p>
+          </div>
+          <AgentFeatureField features={features} enabled={effectiveFeatures} onToggle={(key, value) => {
             capabilitiesEditedRef.current = true;
             setErrorMessage(null);
             setIsDirty(true);
@@ -1107,13 +847,17 @@ export function AgentCreatePage() {
               proactiveDisabledInGlobalRef.current = !value;
             }
             void capabilityEditor.apply([{ kind: "feature", name: key, enabled: value }]);
-          }}
-          onScopeChange={(value) => {
-            setErrorMessage(null);
-            setIsDirty(true);
-            setDraft({ ...draft, collaboration_scope: value });
-          }}
-        />
+          }} />
+          <CollaborationScopeField value={draft.collaboration_scope} onChange={collaboration_scope => editDraft({ collaboration_scope })} />
+          <CreatePromptPreview
+            draft={draft}
+            catalog={catalog}
+            effectiveFeatures={effectiveFeatures}
+            selectedNodeId={selectedNodeId}
+            workspaceMode={workspaceMode}
+            workspaceRoot={normalizedDraft.workspace_root}
+          />
+        </section>
 
         <section className="im-agent-card">
           <div>
@@ -1143,16 +887,7 @@ export function AgentCreatePage() {
               defaultExpanded={false}
               countSummary={(enabled, total) => t("agents.form.access.toolsCount", { enabled, total })}
               label={t("agents.form.access.tools")}
-              selected={[...new Set([...effectiveSelectedTools(normalizedDraft, catalog), ...catalog.fixed_tools])].filter(name => name !== 'memory')}
-              fixed={catalog.fixed_tools}
-              options={[
-                ...capabilities.tools.map((tool) =>
-                  tool.source_group === "workspace"
-                    ? { ...tool, enabled: catalog.fixed_tools.includes(tool.name) || (effectiveSelectedTools(normalizedDraft, catalog).includes("plugin_manager") && tool.enabled !== false) }
-                    : tool,
-                ),
-                ...catalog.fixed_tools.filter(name => !capabilities.tools.some(t => t.name === name)).map(name => ({ name })),
-              ]}
+              {...agentToolChoices(capabilities.tools, effectiveTools, catalog.fixed_tools)}
               isLoading={createStateQuery.isLoading}
               errorMessage={createStateQuery.isError ? queryErrorDetail : null}
               onRetry={() => void createStateQuery.refetch()}
@@ -1161,13 +896,8 @@ export function AgentCreatePage() {
                 setIsDirty(true);
                 capabilityEditor.toggleTool(option.name, nextEnabled);
               }}
-              onChange={(toolAllowlist) => {
-                capabilitiesEditedRef.current = true;
-                setIsDirty(true);
-                capabilityEditor.tools(toolAllowlist);
-              }}
             />
-            {effectiveSelectedTools(normalizedDraft, catalog).includes("computer_use") && selectedNodeId && (
+            {effectiveTools.includes("computer_use") && selectedNodeId && (
               <BrowserPairingSection
                 variant="agent-callout"
                 nodeId={selectedNodeId}

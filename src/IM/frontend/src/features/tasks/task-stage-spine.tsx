@@ -1,10 +1,10 @@
-import { randomUuid } from "../../random-uuid";
 import { useMemo, useState } from "react";
 import { useTranslation } from "../../i18n";
 import { layoutTaskScope } from "./task-graph-layout";
-import { isTaskPrereqBlocked, writeTaskGraph, type TaskGraph, type TaskNode } from "./task-graphs-api";
+import { isTaskPrereqBlocked, applyTaskOperations, type TaskGraph, type TaskNode } from "./task-graphs-api";
 import { actorName } from "./task-progress";
 import { plainTaskSnippet } from "./task-progress";
+import { TaskProposalActions } from "./task-proposal-actions";
 import { TaskStatusBadge } from "./task-status-badge";
 import { TaskAssigneeInline } from "./task-wait";
 
@@ -58,14 +58,7 @@ export function TaskStageSpine({
     graph.nodes.filter(candidate => candidate.container_id === nodeId).length;
 
   const applyNodeOp = (operations: Record<string, unknown>[]) =>
-    onAct(() =>
-      writeTaskGraph(`/${encodeURIComponent(graph.graph_id)}/apply`, {
-        base_revision: graph.revision,
-        request_key: randomUuid(),
-        change_note: "",
-        operations,
-      }),
-    );
+    onAct(() => applyTaskOperations(graph, operations));
 
   if (layout.nodes.length === 0) {
     return (
@@ -204,38 +197,13 @@ export function TaskStageSpine({
 
                 {isSprout && node.can_edit && (
                   <div className="tasks-spine-actions">
-                    <button
-                      type="button"
-                      className="tasks-pill-btn tasks-pill-btn--primary"
+                    <TaskProposalActions
+                      nodeId={node.id}
                       disabled={busy}
-                      onClick={() => void applyNodeOp([{ op: "approve_task", node_id: node.id }])}
-                    >
-                      {t(prereqBlocked ? "tasks.focus.approveQueue" : "tasks.focus.approveStart")}
-                    </button>
-                    <button
-                      type="button"
-                      className="tasks-pill-btn tasks-pill-btn--stash"
-                      disabled={busy}
-                      onClick={() =>
-                        void applyNodeOp([
-                          { op: "update_task", node_id: node.id, patch: { status: "backlog" } },
-                        ])
-                      }
-                    >
-                      {t("tasks.focus.stashAction")}
-                    </button>
-                    <button
-                      type="button"
-                      className="tasks-pill-btn tasks-pill-btn--ghost"
-                      disabled={busy}
-                      onClick={() =>
-                        void applyNodeOp([
-                          { op: "update_task", node_id: node.id, patch: { status: "closed" } },
-                        ])
-                      }
-                    >
-                      {t("tasks.focus.closeAction")}
-                    </button>
+                      prereqBlocked={prereqBlocked}
+                      t={t}
+                      onAction={operation => void applyNodeOp([operation])}
+                    />
                   </div>
                 )}
 
