@@ -14,7 +14,6 @@ export const USER_NOTIFICATION_KINDS = [
   'mention',
   'message_completed',
   'chat_permission',
-  'work_permission',
 ] as const;
 export type UserNotificationKind = (typeof USER_NOTIFICATION_KINDS)[number];
 

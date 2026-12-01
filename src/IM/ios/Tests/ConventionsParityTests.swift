@@ -215,15 +215,12 @@ final class ConventionsParityTests: XCTestCase {
         XCTAssertEqual(store.banner?.threadRootID, "root-88")
         store.banner = nil
 
-        // 5. Work `waiting_permission` routes to Agent Work and deduplicates same turn
+        // 5. `agent.work.updated` (including retired `work_permission` wire hint) never raises a banner
         let workPerm = Data(#"""
         {"op":"event","event_type":"agent.work.updated",
          "data":{"agent_id":"pa_main","revision":9},
          "notification_hint":{"eligible":true,"kind":"work_permission","dedupe_key":"work-perm:pa_main:s1:t1","is_muted":false,"mentions_viewer":false,"agent_id":"pa_main","sender_name":"PA Assistant","target_route":"/settings/agents/pa_main?view=work"}}
         """#.utf8)
-        await store.consume(try JSONDecoder().decode(UserEvent.self, from: workPerm))
-        XCTAssertEqual(store.banner?.agentID, "pa_main")
-        store.banner = nil
         await store.consume(try JSONDecoder().decode(UserEvent.self, from: workPerm))
         XCTAssertNil(store.banner)
 

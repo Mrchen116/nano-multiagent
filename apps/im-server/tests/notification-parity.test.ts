@@ -300,7 +300,7 @@ describe('im-server cross-platform notification_hint and unread parity', () => {
       const deltaFrame = ownerStream.frames.find(f => f.event_type === 'message.delta')!;
       expect('notification_hint' in deltaFrame).toBe(false);
 
-      // 8) agent.work.updated: non-waiting_permission emits eligible:false; waiting_permission emits work_permission ONLY for owner
+      // 8) agent.work.updated emits no notification_hint even if a historical turn has waiting_permission
       db.prepare(
         `INSERT INTO agent_work_sessions(session_id,root_agent_id,node_id,scope,parent_session_id,payload)
          VALUES('main-s1','team_bot','node-1','global_main',NULL,?)`,
@@ -317,11 +317,8 @@ describe('im-server cross-platform notification_hint and unread parity', () => {
         event_type: 'agent.work.updated',
         data: { agent_id: 'team_bot', revision: 1 },
       });
-      expect(ownerStream.frames[0]?.notification_hint).toMatchObject({
-        eligible: false,
-        target_route: '/settings/agents/team_bot?view=work',
-      });
-      expect(bobStream.frames[0]?.notification_hint?.eligible).toBe(false);
+      expect('notification_hint' in (ownerStream.frames[0] ?? {})).toBe(false);
+      expect('notification_hint' in (bobStream.frames[0] ?? {})).toBe(false);
 
       db.prepare("UPDATE agent_work_turns SET payload=? WHERE session_id='main-s1' AND turn_id='turn-1'").run(
         JSON.stringify({ turn_id: 'turn-1', status: 'waiting_permission' }),
@@ -333,15 +330,8 @@ describe('im-server cross-platform notification_hint and unread parity', () => {
         event_type: 'agent.work.updated',
         data: { agent_id: 'team_bot', revision: 2 },
       });
-      expect(ownerStream.frames[0]?.notification_hint).toMatchObject({
-        eligible: true,
-        kind: 'work_permission',
-        dedupe_key: 'work-perm:team_bot:main-s1:turn-1',
-        sender_name: '团队助手',
-        target_route: '/settings/agents/team_bot?view=work',
-      });
-      // Colleague Bob can view team agent Work, so receives the frame, but eligible MUST be false (not owner!)
-      expect(bobStream.frames[0]?.notification_hint?.eligible).toBe(false);
+      expect('notification_hint' in (ownerStream.frames[0] ?? {})).toBe(false);
+      expect('notification_hint' in (bobStream.frames[0] ?? {})).toBe(false);
 
       // 9) Strict O(1) SQLite statement invariance across R = 3 vs R = 25 recipients & replay
       const countSql = (fn: () => void): number => {

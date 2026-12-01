@@ -1234,16 +1234,6 @@ final class ChatStore {
             return
         }
         if event.event_type == "agent.work.updated" {
-            if let hint = event.notification_hint,
-               hint.eligible,
-               hint.replayed != true,
-               hint.kind?.knownValue == .workPermission,
-               let agentID = hint.agent_id, !agentID.isEmpty,
-               !notifiedDedupeKeys.contains(hint.dedupe_key),
-               UserDefaults.standard.object(forKey: "nano.foregroundReminders") as? Bool ?? true {
-                rememberDedupeKey(hint.dedupe_key)
-                banner = ChatBanner(agentID: agentID, title: hint.sender_name, kind: .workPermission)
-            }
             return
         }
         guard let eventID = event.event_id, eventID > (cursor ?? 0) else { return }

@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
+import { Avatar } from "./avatar";
 import { ThreadColumn } from "./thread-column";
 import type { Conversation, Message } from "../chat-types";
 import { createMessage } from "../chat-api";
@@ -14,6 +15,7 @@ const message = (id: string): Message => ({
   sender_user_id: "peer", content: id, created_at: "2026-11-24T09:30:00Z", attachments: [], permission_requests: [], delivery_status: "completed"
 });
 const root = message("proposal");
+const renderAvatar = (item: Message) => <Avatar id={item.sender_user_id} size={30} />;
 const group: Conversation = {id: "group", type: "group", title: "Planning", participants: [],
   unread_count: 0, last_message_at: null, last_message_preview: null, participant_ids: [], direct_kind: null,
   owner_id: "me", creator_id: "me", is_pinned: false, is_muted: false, created_at: ""};
@@ -28,7 +30,7 @@ it("locates the searched reply, quotes it in the same thread and keeps failed dr
   const onRead = vi.fn();
   render(<QueryClientProvider client={client}><ThreadColumn conversation={group} selfUserId="me" isMobile={false}
     rootId={root.id} targetId={first.id} onRead={onRead} onSent={() => {}} onClose={() => {}} mentionCandidates={[]}
-    renderBody={item => item.content} renderQuote={item => item.content}/></QueryClientProvider>);
+    renderAvatar={renderAvatar} renderBody={item => item.content} renderQuote={item => item.content}/></QueryClientProvider>);
   await screen.findByText(first.content);
   const target = document.getElementById(`thread-message-${first.id}`)!;
   expect(target.querySelector("time")).toHaveAttribute("datetime", first.created_at);
@@ -56,7 +58,7 @@ it("holds the reading position above the bottom and follows new replies at the b
   const onRead = vi.fn();
   render(<QueryClientProvider client={client}><ThreadColumn conversation={group} selfUserId="me" isMobile={false}
     rootId={root.id} onRead={onRead} onSent={() => {}} onClose={() => {}} mentionCandidates={[]}
-    renderBody={item => item.content} renderQuote={item => item.content}/></QueryClientProvider>);
+    renderAvatar={renderAvatar} renderBody={item => item.content} renderQuote={item => item.content}/></QueryClientProvider>);
   const scroller = (await screen.findByText("first")).closest(".chat-pane-messages")!;
   Object.defineProperties(scroller, {clientHeight: {value: 200}, scrollHeight: {value: 800}});
   scroller.scrollTop = 100;
@@ -80,7 +82,7 @@ it("restores the draft and quote only in their original topic", async () => {
   const open = (id: string) => render(<QueryClientProvider client={client}><ThreadColumn
     conversation={group} selfUserId="draft-owner" isMobile={false} rootId={id}
     onSent={() => {}} onClose={() => {}} mentionCandidates={[]}
-    renderBody={item => item.content} renderQuote={item => item.content} /></QueryClientProvider>);
+    renderAvatar={renderAvatar} renderBody={item => item.content} renderQuote={item => item.content} /></QueryClientProvider>);
   const original = open(root.id);
   const input = await screen.findByRole("textbox");
   expect(input).toHaveFocus();
@@ -110,7 +112,7 @@ it("renders thread_unfollowed system notices with system styling and excludes th
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={client}><ThreadColumn conversation={group} selfUserId="me" isMobile={false}
     rootId={root.id} onSent={() => {}} onClose={() => {}} mentionCandidates={[]}
-    renderBody={item => item.content} renderQuote={item => item.content} /></QueryClientProvider>);
+    renderAvatar={renderAvatar} renderBody={item => item.content} renderQuote={item => item.content} /></QueryClientProvider>);
   const noticeEl = await screen.findByText(notice.content);
   expect(noticeEl).toHaveClass("chat-bubble-system");
   expect(screen.getByRole("separator")).toHaveTextContent(/1\s*(reply|条回复)/);
