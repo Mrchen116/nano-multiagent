@@ -1555,7 +1555,9 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     if (p.kind==='gateway') fail(403, 'Human viewer required');
     s.access(p, id, undefined, 'write');
     threadRootOrFail(db, id, root);
-    const follow = body(req).following !== false;
+    const payload = chatRelayHttp.follow.bodySchema.safeParse(req.body);
+    if (!payload.success) fail(400, 'following must be a boolean');
+    const follow = payload.data.following;
     db.prepare(`INSERT INTO thread_follows(conversation_id,root_message_id,user_id,following,unread_count) VALUES(?,?,?,?,0)
       ON CONFLICT(conversation_id,root_message_id,user_id) DO UPDATE SET following=excluded.following`).run(id, root, p.id, follow ? 1 : 0);
     return chatRelayHttp.follow.response.parse({following:follow});

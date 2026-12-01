@@ -230,10 +230,12 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm --filter "@nano/node..." --filter "@nano/im-server..." -r --if-present build
           npm --prefix src/IM/frontend ci
+      - name: Check actual Axum route dispatch for all Desktop operations
+        run: cargo test --manifest-path apps/desktop/Cargo.toml --lib
       - name: Test native authentication against IM
         run: cargo test --manifest-path apps/desktop/Cargo.toml --test im_auth -- --ignored
-      - name: Test native IPC, CLI and WebView boot
-        run: cargo test --manifest-path apps/desktop/Cargo.toml --lib desktop_node_cli_pipe_and_web_boot_roundtrip -- --ignored
+      - name: Test native IPC, CLI, WebView boot and IM node updates
+        run: cargo test --manifest-path apps/desktop/Cargo.toml --lib -- --ignored
 
   frontend:
     name: Frontend checks

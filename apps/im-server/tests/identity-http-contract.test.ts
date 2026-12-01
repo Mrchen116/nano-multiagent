@@ -90,6 +90,9 @@ it('sends the browser identity and membership operations over HTTP and enforces 
     app.im.identity.run("INSERT INTO conversations(id,title,visibility,space_id,created_at) VALUES('public-room','Public team room','public','company:default','now')");
     const room = (token:string) => nativeFetch(base + '/im/v1/conversations/public-room',{headers:{Authorization:'Bearer ' + token}});
     expect((await room(renewed.access_token)).status).toBe(404);
+    const bare = await nativeFetch(base + '/im/v1/company/join',{method:'POST',headers:{Authorization:'Bearer ' + renewed.access_token}});
+    expect(bare.status).toBe(415);
+    expect((await asUser(identityRequests.me(),renewed.access_token)).membership_status).toBe('none');
     expect((await asUser(identityRequests.join(), renewed.access_token)).membership_status).toBe('pending');
     expect((await room(renewed.access_token)).status).toBe(404);
     const page = await asUser(identityRequests.members(''),programPair.access_token);
@@ -106,7 +109,7 @@ it('sends the browser identity and membership operations over HTTP and enforces 
     await expect(refreshTokens()).rejects.toMatchObject({status:401});
 
     for (const path of ['/im/v1/company/join', ...['approve','suspend'].map(action => `/im/v1/company/members/${member.user.id}/${action}`)]) {
-      const seen = received.find(r => r.path === path);
+      const seen = received.find(r => r.path === path && r.media === 'application/json');
       expect(seen, path).toMatchObject({method:'POST',media:'application/json'});
       expect(JSON.parse(Buffer.concat(seen!.bytes).toString('utf8')),path).toEqual({});
     }

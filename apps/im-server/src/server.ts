@@ -1,3 +1,4 @@
+import { imHttpRoutes, imHttpRequestBody, type ImHttpRouteTemplate } from '@nano/product-contracts/im-http-routes';
 import {trajectoryHttp} from '@nano/product-contracts/im-trajectory-http';
 import { serviceHttp } from '@nano/product-contracts/im-service-http';
 import { jsonRouteOptions } from './json-response.js';
@@ -137,6 +138,16 @@ export async function createServer(options: ServerOptions = {}) {
     ) {
       const cfg = req.routeOptions.config as { workSync?: boolean; selfManagedAuth?: boolean };
       if (!cfg.selfManagedAuth) cfg.workSync === true ? authenticateWorkSync(ctx, req) : ctx.messaging.principal(req);
+    }
+    const template = req.routeOptions.url;
+    if (template && Object.hasOwn(imHttpRoutes, template)) {
+      const mode = imHttpRequestBody(req.method, template as ImHttpRouteTemplate);
+      const media = req.headers['content-type']?.split(';',1)[0]?.trim().toLowerCase();
+      if (mode === 'json' || mode === 'optional-json' && (req.body !== undefined || media)) {
+        if (media !== 'application/json') return reply.code(415).send({detail:'application/json body required'});
+        if (req.body === undefined) return reply.code(400).send({detail:'JSON body required'});
+      }
+      if (mode === 'none' && req.body !== undefined) return reply.code(400).send({detail:'operation accepts no body'});
     }
   });
   app.addHook("onSend", async (req, reply, payload) => {
