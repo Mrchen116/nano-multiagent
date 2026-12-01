@@ -87,6 +87,10 @@ export const identityRequests = {
     const op = identityHttp.login;
     return request(op.route, op.session.browser, {browser:true, body:input});
   },
+  programLogin(input: LoginInput) {
+    const op = identityHttp.login;
+    return request(op.route, op.session.program, {body:op.body.parse(input)});
+  },
   register(input: RegisterInput) {
     const op = identityHttp.register;
     return request(op.route, op.session.browser, {browser:true, body:{username:input.username, password:input.password, display_name:input.display_name, locale:input.locale ?? 'en'}});

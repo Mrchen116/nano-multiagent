@@ -1,3 +1,4 @@
+import { onboardingHttp } from '@nano/product-contracts/im-onboarding-http';
 import { publicInstall, readBootstrap } from '@nano/product-contracts/im-bootstrap';
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { MacInstallGuide } from '../../desktop/mac-install-guide';
@@ -54,15 +55,17 @@ export function usePublicInstallMaterials() {
       return;
     }
     const controller = new AbortController();
+    const install = onboardingHttp.install.request({});
     Promise.resolve(
-      fetchImHttp('/im/v1/public/install', {
+      fetchImHttp(install.path, {
+        ...install.init,
         credentials: 'same-origin',
         signal: controller.signal,
       }),
     )
       .then(async response => {
         if (!response || !response.ok) return null;
-        return publicInstall.schema.parse(await response.json());
+        return install.decode(await response.json());
       })
       .then(data => {
         if (!controller.signal.aborted && data && typeof data === 'object') {

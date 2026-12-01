@@ -1,3 +1,4 @@
+import { identityRequests } from '@nano/product-contracts/im-identity-http';
 import { deviceHttp } from '@nano/product-contracts/im-device-http';
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { readFile, rm, rename, mkdir, access } from "node:fs/promises";
@@ -94,9 +95,12 @@ export async function bindDevice(
     }
   };
   if(options.auto&&!config.im_service.token&&config.im_service.username&&config.im_service.password){
-    const response=await fetchImHttp(new URL('/im/v1/auth/login',base),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:config.im_service.username,password:config.im_service.password}),signal:AbortSignal.any([options.signal,AbortSignal.timeout(15000)])});
+    const login = identityRequests.programLogin({username:config.im_service.username, password:config.im_service.password});
+    const response = await fetchImHttp(new URL(login.path,base), {
+      ...login.init, signal:AbortSignal.any([options.signal, AbortSignal.timeout(15000)]),
+    });
     if(!response.ok)throw new Error(`Device binding login: HTTP ${response.status}`);
-    config.im_service.token=(await response.json() as {access_token:string}).access_token;
+    config.im_service.token = login.decode(await response.json()).access_token;
   }
   let operation: Operation;
   try {

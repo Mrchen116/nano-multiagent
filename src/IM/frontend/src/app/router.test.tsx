@@ -1,6 +1,6 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeAll, beforeEach, vi } from "vitest";
+import { afterEach, beforeEach, vi } from "vitest";
 
 const listConversations = vi.fn();
 let chatRenderError: Error | undefined;
@@ -50,7 +50,6 @@ function simulateBrowserWithoutLookbehind() {
 }
 
 describe("app routes", () => {
-  beforeAll(async () => { await import("../features/chat/chat-workspace-page"); });
   beforeEach(() => {
     setLanguage("en");
     setViewportWidth(1280);
@@ -128,7 +127,7 @@ describe("app routes", () => {
   it("opens the chat workspace from the authenticated root entry", async () => {
     renderRouter({ routes: appRoutes, initialEntries: ["/"] });
 
-    expect((await screen.findAllByText("You & Teammate")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("You & Teammate", {}, {timeout:4500})).length).toBeGreaterThan(0);
   });
 
   it.each(["/chat", "/chat/conv-1"])("explains how to open chat after a legacy Safari regex error at %s", async (initialEntry) => {

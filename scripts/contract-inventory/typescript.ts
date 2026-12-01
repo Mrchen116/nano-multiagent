@@ -1,6 +1,8 @@
+import {recordWindowBridge} from './window-bridge.js';
 import {desktopBootGlobal, localAdminArgv} from './desktop-local.js';
 import { relative, resolve, sep } from 'node:path';
 import ts from 'typescript';
+import { publicProviders, workspaceExports } from './package-exports.js';
 import { imHttpRequestBody, matchImHttpRoute } from '@nano/product-contracts/im-http-routes';
 import type { SourceFinding } from './source.js';
 
@@ -57,7 +59,8 @@ function declarationOwner(decl: ts.Declaration | undefined): string {
  */
 export function discoverTypeScript(root: string, files: readonly string[]): SourceFinding[] {
   const names = files.filter(f => /\.[cm]?[jt]sx?$/i.test(f) && !/\.d\.[cm]?ts$/.test(f)).map(f => resolve(root, f));
-  const program = ts.createProgram(names, {
+  const entries = workspaceExports(root);
+  const program = ts.createProgram([...names, ...entries.map(entry => entry.types)], {
     allowJs: true, jsx: ts.JsxEmit.Preserve, module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler, target: ts.ScriptTarget.Latest, types: [], noEmit: true,
   });
@@ -329,6 +332,7 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
   }
 
   function visit(node: ts.Node) {
+    recordWindowBridge(node,checker,add);
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)
       && node.moduleSpecifier.text.startsWith('@nano/')) {
       const dependency = node.moduleSpecifier.text;
@@ -338,6 +342,13 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
           add(item,'package-export','consumer',dependency + '#' + (item.propertyName ?? item.name).text,item.name.text);
         }
       } else add(node,'package-export','consumer',dependency,dependency);
+    }
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text.startsWith('@nano/') && node.importClause?.name) {
+      add(node,'package-export','consumer',node.moduleSpecifier.text + '#default',node.importClause.name.text);
+    }
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments[0]
+        && ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text.startsWith('@nano/')) {
+      add(node,'package-export','consumer',node.arguments[0].text,'import()');
     }
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) calls.push(node);
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
@@ -410,6 +421,11 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
         type?.isStringLiteral() ? type.value : dynamic(contract), compact(expr));
     } else if (name === 'fetchImHttp' && /\/im-http-wire(?:\.d)?\.ts$/.test(origin)
       || (name === 'authFetch' || name === 'authFetchJson') && origin.endsWith('/features/auth/auth-fetch.ts')) {
+      const destination = args[0] && path(args[0]);
+      // Business calls must take their destination from the operation that owns its request and reply.
+      if (destination?.startsWith('/im/v1/') && !call.getSourceFile().fileName.includes('/packages/product-contracts/')) {
+        add(call,'unbound-im-request','consumer',destination,compact(expr));
+      }
       queue.push({call, wire:{boundary:'im-http',role:'consumer',argument:0,method:{options:1},directBody:true}});
     } else if (name === 'fetch' && (browser || origin.includes('/@types/node/web-globals/fetch') || origin.includes('/undici-types/'))) {
       add(call, 'raw-fetch', 'consumer', path(args[0]), compact(expr));
@@ -481,5 +497,5 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
     }
   }
   for (let i = 0; i < queue.length; i++) observe(queue[i].call, queue[i].wire);
-  return [...findings.values()];
+  return [...findings.values(), ...publicProviders(program,entries)];
 }
