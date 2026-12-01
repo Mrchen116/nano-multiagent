@@ -73,10 +73,10 @@ struct IMHTTPRoute: Sendable {
         throw IMHTTPContractError(operation: method + " " + path, problem: "undeclared HTTP operation")
     }
 
-    static func validateReply(_ data: Data, path: String, method: String, operations: Set<IMNativeOperation>) throws {
+    static func validateReply(_ data: Data, path: String, method: String, operations: Set<IMNativeOperation>, status: Int = 200) throws {
         let (route, projections) = try resolve(path: String(path.prefix { $0 != "?" }), method: method, operations: operations)
         let json = data.isEmpty ? nil : try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
-        guard projections.contains(where: { IMNativeOperation.packetFields[$0.name]?.acceptsReply(json) == true }) else {
+        guard projections.contains(where: { IMNativeOperation.packetFields[$0.name]?.acceptsReply(json, status: status) == true }) else {
             throw IMHTTPContractError(operation: method + " " + route.template, problem: "invalid native success payload")
         }
     }

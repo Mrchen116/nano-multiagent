@@ -30,7 +30,8 @@ import FoundationNetworking
         try IMHTTPRoute.validateReply(data("permission"), path: permissionPath, method: "POST", operations: [.chatRelayPermission])
         try rejects { try IMHTTPRoute.validateReply(Data("{}".utf8), path: permissionPath, method: "POST", operations: [.chatRelayPermission]) }
         let discard = "/im/v1/conversations/chat/interaction-background/discard"
-        try IMHTTPRoute.validateReply(Data(), path: discard, method: "POST", operations: [.chatDiscardInteractionBackground])
+        try IMHTTPRoute.validateReply(Data(), path: discard, method: "POST", operations: [.chatDiscardInteractionBackground], status: 204)
+        try rejects { try IMHTTPRoute.validateReply(Data(), path: discard, method: "POST", operations: [.chatDiscardInteractionBackground], status: 200) }
         try IMHTTPRoute.validateReply(Data(#"{"discarded_through":"2026-11-01T10:00:00.001Z"}"#.utf8), path: discard, method: "POST", operations: [.chatDiscardInteractionBackground])
         try rejects { try IMHTTPRoute.validateReply(Data("{}".utf8), path: discard, method: "POST", operations: [.chatDiscardInteractionBackground]) }
         try IMHTTPRoute.validateReply(Data(), path: "/im/v1/conversations/chat", method: "DELETE", operations: [.chatDeleteConversation])

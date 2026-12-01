@@ -6,8 +6,9 @@ struct IMNativePacket: Decodable, Sendable {
     let reply: Shape?
     let emptySuccess: Bool?
 
-    func acceptsReply(_ value: Any?) -> Bool {
-        (value == nil && emptySuccess == true) || reply?.accepts(value) == true
+    func acceptsReply(_ value: Any?, status: Int) -> Bool {
+        if emptySuccess == true && status == 204 { return value == nil }
+        return reply?.accepts(value) == true
     }
 
     enum Shape: Decodable, Sendable {

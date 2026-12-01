@@ -59,10 +59,10 @@ actor IMClient {
     private func decode<T: IMHTTPReply>(_ path: String, method: String = "GET", body: IMHTTPPayload = .none,
                                          query: [URLQueryItem] = [], idempotencyKey: String? = nil, requests: Set<IMNativeOperation>? = nil) async throws -> T {
         let projections = requests.map(T.imReplies.intersection) ?? T.imReplies
-        let (data, _) = try await session.request(path: path, method: method, body: body, query: query,
+        let (data, response) = try await session.request(path: path, method: method, body: body, query: query,
                                                   idempotencyKey: idempotencyKey, operations: projections)
         if T.self is any IMHTTPCheckedReply.Type {
-            try IMHTTPRoute.validateReply(data, path: path, method: method, operations: projections)
+            try IMHTTPRoute.validateReply(data, path: path, method: method, operations: projections, status: response.statusCode)
         }
         return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data)
     }
