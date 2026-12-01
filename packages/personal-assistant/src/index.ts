@@ -14,6 +14,22 @@ export { ManagedChannels, type ManagedChannel, type ChannelManifest } from './ma
 export { EventInboxStore, type IngestExternalEventInput, type StoredExternalEvent } from './event-inbox.js';
 export { ManagedEventSources, type EventSourceRuntime, type EventSourceStatusUpdate, type EmittedSourceEvent, type EventSourceDiagnosticView } from './event-sources.js';
 export { GmailEventSourceDriver, classifyGmailMessage, type GmailDriverOptions } from './gmail-event-source.js';
+export {
+  IntentionStore,
+  parseIntentionCue,
+  parseIntentionEvidence,
+  cueMatchesExternalEvent,
+  describeTrigger,
+  renderIntentionWake,
+  type IntentionState,
+  type IntentionCue,
+  type IntentionEvidenceRef,
+  type IntentionTrigger,
+  type StoredIntention,
+  type IntentionFiring,
+  type IntentionLogEntry,
+} from './intentions.js';
+export { IntentionEngine, type IntentionEngineOptions } from './intention-engine.js';
 export { KnowledgeUpdates } from './knowledge.js';
 export { ConversationHistory } from './history.js';
 export { installBuiltinSkills, builtinSkillsRoot, personalSkillsRoot } from './builtin-skills.js';
