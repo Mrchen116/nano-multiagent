@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "../../i18n";
 import { AuthAlert, AuthPageFrame } from "./auth-page-frame";
-import { authFetchJson } from "./auth-fetch";
-import { AuthUser, accountEnabled, useAuthStore } from "./auth-store";
+import { currentUser, joinTeam } from "./member-api";
+import { accountEnabled, useAuthStore } from "./auth-store";
 
 export function safeReturnPath(value: unknown): string {
   return typeof value === "string" && value.startsWith("/") && !value.startsWith("//") && !value.includes("\\") && !/^\/(login|register|membership)([/?#]|$)/.test(value) ? value : "/chat";
@@ -28,14 +28,14 @@ export function MembershipPage() {
   async function join() {
     setBusy(true); setError(false);
     try {
-      const snapshot = await authFetchJson<AuthUser>("/im/v1/company/join", { method: "POST", body: "{}" });
+      const snapshot = await joinTeam();
       useAuthStore.getState().replaceUser(snapshot);
     } catch { setError(true); } finally { setBusy(false); }
   }
   async function refresh() {
     setBusy(true); setError(false);
     try {
-      const snapshot = await authFetchJson<AuthUser>("/im/v1/auth/me");
+      const snapshot = await currentUser();
       useAuthStore.getState().replaceUser(snapshot);
       if (snapshot.membership_status === "active") navigate(from, { replace: true });
     } catch { setError(true); } finally { setBusy(false); }

@@ -1,3 +1,4 @@
+import { identityHttp, identityUser, type AuthUser } from '@nano/product-contracts/im-identity-http';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import type { ChatMessage } from '@nano/product-contracts';
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
@@ -285,25 +286,9 @@ export class Identity {
       avatar_version: row.avatar_version ?? null,
     };
   }
-  publicUser(user: User): Row {
-    return Object.fromEntries(
-      [
-        "id",
-        "username",
-        "display_name",
-        "owner_id",
-        "locale",
-        "timezone",
-        "default_entry_node_id",
-        "owned_node_ids",
-        "created_at",
-        "membership_status",
-        "personal_space_enabled",
-        "account_status",
-        "is_company_admin",
-        "avatar_version",
-      ].map((k) => [k, k === "avatar_version" ? (user[k] ?? null) : user[k]]),
-    );
+  publicUser(user: User): AuthUser {
+    // The schema projects the public fields from the database row before it crosses the boundary.
+    return identityUser.parse(user);
   }
   private async passwordWork<T>(
     operation: "hash" | "compare",
@@ -655,7 +640,7 @@ export class Identity {
       this.run("INSERT INTO company_initialization VALUES(1,?,?)", adminId, encoded);
     });
   }
-  transition(actorId: string, userId: string, action: string): User {
+  transition(actorId: string, userId: string, rawAction: string): User {
     let withdrawals: ChatMessage[] = [];
     const result = this.transaction(() => {
       const actor = this.user(actorId),
@@ -663,6 +648,9 @@ export class Identity {
       if (!actor?.is_company_admin || actor.membership_status !== "active")
         throw new IdentityError(403, "company administrator required");
       if (!target?.password_hash || target.membership_status === "none") throw new IdentityError(404, "member not found");
+      const operation = identityHttp.changeMember.params.safeParse({user_id:userId, action:rawAction});
+      if (!operation.success) throw new IdentityError(404, "unknown membership operation");
+      const { action } = operation.data;
       const before=captureTaskContextAccess(this.db);
       let next: string;
       if (action === "approve") {
@@ -697,7 +685,10 @@ export class Identity {
           "DELETE FROM auth_ws_tickets WHERE session_id IN (SELECT session_id FROM auth_sessions WHERE user_id=?)",
           userId,
         );
-      } else throw new IdentityError(404, "unknown membership operation");
+      } else {
+        action satisfies never;
+        throw new IdentityError(404, "unknown membership operation");
+      }
       if (target.membership_status !== next)
         this.run(
           "INSERT INTO company_member_events(actor_id,user_id,action) VALUES(?,?,?)",

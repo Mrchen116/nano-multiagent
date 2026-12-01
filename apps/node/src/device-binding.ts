@@ -1,3 +1,4 @@
+import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { readFile, rm, rename, mkdir, access } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createHash, createHmac, randomUUID } from "node:crypto";
@@ -94,7 +95,7 @@ export async function bindDevice(
           ? config.im_service.token
           : undefined;
     for (;;) {
-    const response = await fetch(
+    const response = await fetchImHttp(
       new URL("/im/v1/device-binding/" + action, base),
       {
         method: "POST",
@@ -123,7 +124,7 @@ export async function bindDevice(
     }
   };
   if(options.auto&&!config.im_service.token&&config.im_service.username&&config.im_service.password){
-    const response=await fetch(new URL('/im/v1/auth/login',base),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:config.im_service.username,password:config.im_service.password}),signal:AbortSignal.any([options.signal,AbortSignal.timeout(15000)])});
+    const response=await fetchImHttp(new URL('/im/v1/auth/login',base),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:config.im_service.username,password:config.im_service.password}),signal:AbortSignal.any([options.signal,AbortSignal.timeout(15000)])});
     if(!response.ok)throw new Error(`Device binding login: HTTP ${response.status}`);
     config.im_service.token=(await response.json() as {access_token:string}).access_token;
   }

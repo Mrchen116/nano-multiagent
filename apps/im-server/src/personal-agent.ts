@@ -1,3 +1,5 @@
+import { personalHttp } from '@nano/product-contracts/im-personal-http';
+import { jsonRouteOptions } from './json-response.js';
 import { externalAvatarId } from "./identity.js";
 import { isPersonalCollaborationScope } from '@nano/product-contracts';
 import { externalChannelOwnerId, matchesExternalChannel } from './channels.js';
@@ -545,8 +547,8 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
     });
     return true;
   };
-  app.get('/im/v1/personal-agent',req=>pa.state(user(req).owner_id));
-  app.post('/im/v1/personal-agent',async(req,reply)=>{
+  app.route({ ...jsonRouteOptions(personalHttp.state), handler: req=>pa.state(user(req).owner_id) });
+  app.route({ ...jsonRouteOptions(personalHttp.create), handler: async(req,reply)=>{
     const u=user(req),input=body(req);
     const avatar=parseAvatarVariant(input.avatar_variant);
     if(input.collaboration_scope!==undefined && !isPersonalCollaborationScope(input.collaboration_scope)) fail(422,'invalid_collaboration_scope');
@@ -661,8 +663,8 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
       });
       reply.code(201);return pa.state(u.owner_id);
     });
-  });
-  app.patch('/im/v1/personal-agent',async req=>{
+  } });
+  app.route({ ...jsonRouteOptions(personalHttp.rename), handler: async req=>{
     const u=user(req),b=pa.binding(u.owner_id),name=body(req).display_name;
     if(!b||b.status!=='active')fail(404,'personal_agent_not_found');if(typeof name!=='string'||!name.trim()||name.length>80)fail(422,'invalid_name');
     return ops.serialized(b.agent_id,async()=>{
@@ -673,7 +675,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
       await ops.update(profile,candidateFor(profile),u.owner_id);
       return pa.state(u.owner_id);
     });
-  });
+  } });
   const settingsOwner = (req: import('fastify').FastifyRequest) => {
     const u=user(req), binding=pa.binding(u.owner_id);
     if (!binding) fail(404,'personal_agent_not_found');
@@ -685,12 +687,12 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
     requireSettingsNodeOnline(ctx,profile);
     return u.owner_id;
   };
-  app.patch('/im/v1/personal-agent/policy',req=>pa.updatePolicy(settingsOwner(req),body(req)));
-  app.get('/im/v1/personal-agent/sources',req=>{const b=pa.binding(user(req).owner_id);return {policy:b?pa.policy(b.binding_id):null,items:b?.status==='active'?pa.sourceConversations(b):[]};});
-  app.get('/im/v1/personal-agent/blocked-contacts',req=>pa.blockedContacts(user(req).owner_id));
-  app.delete('/im/v1/personal-agent/blocked-contacts/:actorId',req=>pa.unblockContact(settingsOwner(req),params(req).actorId));
-  app.get('/im/v1/personal-agent/incidents',req=>pa.incidents(user(req).owner_id));
-  app.post('/im/v1/personal-agent/incidents/:id',req=>{
+  app.route({ ...jsonRouteOptions(personalHttp.policy), handler: req=>pa.updatePolicy(settingsOwner(req),body(req)) });
+  app.route({ ...jsonRouteOptions(personalHttp.sources), handler: req=>{const b=pa.binding(user(req).owner_id);return {policy:b?pa.policy(b.binding_id):null,items:b?.status==='active'?pa.sourceConversations(b):[]};} });
+  app.route({ ...jsonRouteOptions(personalHttp.blocks), handler: req=>pa.blockedContacts(user(req).owner_id) });
+  app.route({ ...jsonRouteOptions(personalHttp.unblock), handler: req=>pa.unblockContact(settingsOwner(req),params(req).actorId) });
+  app.route({ ...jsonRouteOptions(personalHttp.incidents), handler: req=>pa.incidents(user(req).owner_id) });
+  app.route({ ...jsonRouteOptions(personalHttp.decide), handler: req=>{
     const b=pa.binding(user(req).owner_id);if(!b)fail(404,'personal_agent_not_found');
     const incident=one(ctx.db,'SELECT * FROM pa_incidents WHERE id=? AND binding_id=?',params(req).id,b.binding_id),action=body(req).action;
     if(!incident)fail(404,'incident_not_found');if(!['block','misunderstanding','dismiss'].includes(action))fail(422,'invalid_incident_action');
@@ -704,5 +706,5 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
         ctx.db.prepare('UPDATE pa_policies SET revision=revision+1 WHERE binding_id=?').run(b.binding_id);
       }
     });if(action!=='dismiss')pa.wake(b);return pa.incidents(b.owner_id).items.find((i:Row)=>i.id===incident.id);
-  });
+  } });
 }

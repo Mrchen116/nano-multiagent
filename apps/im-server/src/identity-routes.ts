@@ -1,3 +1,4 @@
+import { browserSessionHeader, identityHttp, type IdentityBodySchema } from '@nano/product-contracts/im-identity-http';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { isIP } from "node:net";
 import type { ImContext } from "./context.js";
@@ -12,7 +13,7 @@ function string(input: Row, key: string, minimum = 0, maximum = Infinity): strin
     throw new IdentityError(422, `${key} has invalid length or type`);
   return value;
 }
-const browser = (request: FastifyRequest) => request.headers["x-im-session"] === "browser";
+const browser = (request: FastifyRequest) => request.headers[browserSessionHeader.name.toLowerCase()] === browserSessionHeader.value;
 /** Format an authenticated human user's `/im/v1/me` account payload. */
 export function formatAccountProfile(user: User) {
   return Object.fromEntries(
@@ -37,16 +38,22 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
   const cookiePrefix = `${browserSessionCookieName(ctx.publicUrl)}=`;
   const cookie = (value: string, age: number) =>
     `${cookiePrefix}${value}; Max-Age=${age}; Path=/; HttpOnly; SameSite=Strict${new URL(ctx.publicUrl).protocol === "https:" ? "; Secure" : ""}`;
-  const respond = (pair: Row, request: FastifyRequest, reply: FastifyReply) => {
+  const respond = (operation: typeof identityHttp.login | typeof identityHttp.register | typeof identityHttp.refresh,
+    pair: ReturnType<typeof identity.refresh>, request: FastifyRequest, reply: FastifyReply) => {
     reply.header("Cache-Control", "no-store");
-    if (!browser(request)) return pair;
+    if (!browser(request)) return operation.session.program.parse(pair);
     const session = pair.refresh_token.split(".").length === 3
       ? identity.refreshBrowser(pair.refresh_token)
       : pair;
     reply.header("Set-Cookie", cookie(session.refresh_token, identity.refreshTtl));
-    return { access_token: session.access_token, user: session.user };
+    return operation.session.browser.parse({ access_token: session.access_token, user: session.user });
   };
-  const credential = (request: FastifyRequest): string | undefined => {
+  const decodeInput = <T>(schema: IdentityBodySchema<T>, value: unknown): T => {
+    const result = schema.safeParse(value);
+    if (!result.success) throw new IdentityError(422, `${String(result.error.issues[0]?.path[0] ?? 'body')} has invalid length or type`);
+    return result.data;
+  };
+  const credential = (operation: typeof identityHttp.refresh | typeof identityHttp.logout, request: FastifyRequest): string | undefined => {
     const payload = body(request);
     if (browser(request)) {
       if (payload.refresh_token != null)
@@ -57,7 +64,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         .find((v) => v.startsWith(cookiePrefix))
         ?.slice(cookiePrefix.length);
     }
-    return string(payload, "refresh_token", 1);
+    return decodeInput(operation.programBody, payload).refresh_token;
   };
   const admin = (request: FastifyRequest): User => {
     const user = identity.authenticateRequest(request);
@@ -74,23 +81,23 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
   };
   app.addHook("preHandler", async (request) => {
     const path = request.url.split("?")[0]!;
-    if (path === "/im/v1/auth/register") {
+    if (path === identityHttp.register.route.url) {
       identity.rateLimit("register:source:" + source(request), 5, 900);
       identity.rateLimit("register:service", 100, 3600);
-    } else if (path === "/im/v1/auth/login")
+    } else if (path === identityHttp.login.route.url)
       identity.rateLimit("login:source:" + source(request), 30, 300);
-    else if (path === "/im/v1/auth/refresh")
+    else if (path === identityHttp.refresh.route.url)
       identity.rateLimit("refresh:source:" + source(request), 60, 60);
     else if (path.startsWith("/im/v1/device-binding/"))
       identity.rateLimit("bind:source:" + source(request), 60, 60);
     if (
       browser(request) &&
       [
-        "/im/v1/auth/register",
-        "/im/v1/auth/login",
-        "/im/v1/auth/refresh",
-        "/im/v1/auth/logout",
-      ].includes(path)
+        identityHttp.register.route.url,
+        identityHttp.login.route.url,
+        identityHttp.refresh.route.url,
+        identityHttp.logout.route.url,
+      ].some(url => url === path)
     ) {
       const allowed = [
         new URL(ctx.publicUrl).origin,
@@ -103,21 +110,14 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         throw new IdentityError(403, "browser origin not allowed");
     }
   });
-  app.post("/im/v1/auth/register", async (request, reply) => {
-    const payload = body(request);
-    const pair = await identity.register(
-      string(payload, "username", 1, 64),
-      string(payload, "password", 1, 256),
-      string(payload, "display_name", 1, 128),
-      payload.locale === undefined ? "en" : string(payload, "locale", 0, 8),
-    );
+  app.route({ ...identityHttp.register.route, handler: async (request, reply) => {
+    const payload = decodeInput(identityHttp.register.body, body(request));
+    const pair = await identity.register(payload.username, payload.password, payload.display_name, payload.locale);
     reply.code(201);
-    return respond(pair, request, reply);
-  });
-  app.post("/im/v1/auth/login", async (request, reply) => {
-    const payload = body(request),
-      username = string(payload, "username", 1, 64),
-      password = string(payload, "password", 1, 256);
+    return respond(identityHttp.register, pair, request, reply);
+  } });
+  app.route({ ...identityHttp.login.route, handler: async (request, reply) => {
+    const {username, password} = decodeInput(identityHttp.login.body, body(request));
     const accountName = username.trim().toLowerCase(),
       failureKey = "login:failure:" + source(request) + ":" + accountName;
     identity.rateLimit(failureKey, 10, 900, false);
@@ -131,16 +131,16 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       throw error;
     }
     identity.clearLimit(failureKey);
-    return respond(pair, request, reply);
-  });
-  app.post("/im/v1/auth/refresh", async (request, reply) => {
-    const token = credential(request);
+    return respond(identityHttp.login, pair, request, reply);
+  } });
+  app.route({ ...identityHttp.refresh.route, handler: async (request, reply) => {
+    const token = credential(identityHttp.refresh, request);
     if (!token) throw new IdentityError(401, "missing refresh cookie");
     identity.rateLimit("refresh:credential:" + token, 20, 60);
-    return respond(browser(request) ? identity.refreshBrowser(token) : identity.refresh(token), request, reply);
-  });
-  app.post("/im/v1/auth/logout", async (request, reply) => {
-    const token = credential(request);
+    return respond(identityHttp.refresh, browser(request) ? identity.refreshBrowser(token) : identity.refresh(token), request, reply);
+  } });
+  app.route({ ...identityHttp.logout.route, handler: async (request, reply) => {
+    const token = credential(identityHttp.logout, request);
     try {
       if (token) await ctx.gateway.closeSession(browser(request) ? identity.logoutBrowser(token) : identity.logout(token));
     } catch (error) {
@@ -148,11 +148,10 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     }
     reply.header("Cache-Control", "no-store");
     if (browser(request)) reply.header("Set-Cookie", cookie("", 0));
-    return { ok: true };
-  });
-  app.get("/im/v1/auth/me", async (request) =>
-    identity.publicUser(identity.authenticateRequest(request, false)),
-  );
+    return identityHttp.logout.response.parse({ ok: true });
+  } });
+  app.route({ ...identityHttp.me.route, handler: async (request) =>
+    identityHttp.me.response.parse(identity.authenticateRequest(request, false)) });
   app.post("/im/v1/auth/ws-ticket", async (request) => {
     identity.authenticateRequest(request);
     const session = identity.accessSession(bearer(request));
@@ -199,7 +198,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       throw new IdentityError(400, "bind_id or bind_token is required for confirm");
     throw new IdentityError(400, "device proof required; use local Gateway binding");
   });
-  app.post("/im/v1/company/join", (request) => {
+  app.route({ ...identityHttp.join.route, handler: (request) => {
     const user = identity.authenticateRequest(request);
     if (user.membership_status === "suspended") throw new IdentityError(409, "company membership suspended");
     if (user.membership_status === "none") {
@@ -208,36 +207,35 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         identity.run("INSERT INTO company_member_events(actor_id,user_id,action) VALUES(?,?,'apply')", user.id, user.id);
       });
     }
-    return identity.publicUser(identity.user(user.id)!);
-  });
-  app.get("/im/v1/company/members", async (request) => {
+    return identityHttp.join.response.parse(identity.user(user.id)!);
+  } });
+  app.route({ ...identityHttp.members.route, handler: async (request) => {
     admin(request);
-    const cursor = query(request).cursor ?? "";
-    if (typeof cursor !== "string" || cursor.length > 128)
-      throw new IdentityError(422, "invalid cursor");
+    const options = identityHttp.members.query.safeParse(query(request));
+    if (!options.success) throw new IdentityError(422, "invalid cursor");
+    const cursor = options.data.cursor ?? "";
     const rows = identity.all(
       "SELECT u.id,u.username,u.display_name,u.membership_status,u.is_company_admin,u.avatar_version,(SELECT count(*) FROM nodes n WHERE n.owner_id=u.id AND (u.personal_space_enabled=0 OR EXISTS(SELECT 1 FROM agent_profiles p WHERE p.node_id=n.node_id AND p.space_id='company:default'))) AS node_count,(SELECT count(*) FROM agent_profiles a WHERE a.owner_id=u.id AND a.space_id='company:default' AND a.is_stale=0) AS agent_count FROM users u WHERE u.password_hash IS NOT NULL AND u.password_hash!='' AND u.membership_status!='none' AND u.id>? ORDER BY u.id LIMIT 51",
       cursor,
     );
-    return {
+    return identityHttp.members.response.parse({
       members: rows.slice(0, 50).map((row) => ({
         ...row,
         is_company_admin: Boolean(row.is_company_admin),
         avatar_version: row.avatar_version ?? null,
       })),
       next_cursor: rows.length > 50 ? rows[49]!.id : null,
-    };
-  });
-  app.post("/im/v1/company/members/:user_id/:action", async (request) => {
-    const actor = admin(request),
-      { user_id, action } = params(request);
+    });
+  } });
+  app.route({ ...identityHttp.changeMember.route, handler: async (request) => {
+    const actor = admin(request), {user_id, action} = params(request);
     const user = identity.transition(actor.id, user_id, action);
     if (action === "suspend") {
       await ctx.gateway.closeUser(user_id);
       if (!user.personal_space_enabled) await ctx.gateway.revokeOwner(user_id);
     }
-    return identity.publicUser(user);
-  });
+    return identityHttp.changeMember.response.parse(user);
+  } });
   app.post("/im/v1/device-binding/start", async (request) => {
     const payload = body(request);
     const result = identity.deviceStart({

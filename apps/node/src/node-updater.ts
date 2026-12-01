@@ -1,3 +1,4 @@
+import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { spawn } from 'node:child_process';
 import { open, readFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -26,7 +27,7 @@ export async function validLease(lease: UpdateLease): Promise<boolean> {
 /** Send only the authenticated operation protocol, never a caller-supplied package URL. */
 export async function reportUpdate(config: NodeConfiguration, operation: string, action: string,
   extra: {state?: NodeUpdateState; error_code?: string; resumed?: boolean} = {}): Promise<NodeUpdateReport> {
-  const response = await fetch(new URL('/im/v1/node-update/report', config.value.im_service.url), {
+  const response = await fetchImHttp(new URL('/im/v1/node-update/report', config.value.im_service.url), {
     method: 'POST', headers: {'Content-Type': 'application/json', Authorization: `Bearer ${config.value.im_service.token}`},
     body: JSON.stringify({node_id: config.value.node.node_id, operation_id: operation, action, ...extra}),
     signal: AbortSignal.timeout(10000),

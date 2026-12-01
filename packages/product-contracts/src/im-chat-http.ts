@@ -1,0 +1,184 @@
+import { z } from 'zod';
+import { MESSAGE_RECEIPT_STATUSES, type ChatProcessSummary, type ChatThinking } from './chat.js';
+import type { InteractionDraft, InteractionReplyInput, MessageInteractive } from './interactive-types.js';
+import type { imHttpRoutes } from './im-http-routes.js';
+
+const string = z.string(), number = z.number(), bool = z.boolean(), text = string.nullish();
+const record = z.record(z.string(), z.unknown());
+const actor = z.object({
+  type: z.enum(['user','agent','system']), id: string, user_id: text, display_name: text, avatar_id: string.optional(),
+  is_stale: bool.nullish(), is_deleted: bool.optional(), role: z.literal('personal').optional(),
+  avatar_variant: number.nullish(), avatar_version: text,
+});
+const attachment = z.object({url:string, content_type:text, file_name:text});
+const notice = z.object({
+  kind:string, actor:z.object({type:z.enum(['user','agent']),id:string}).optional(),
+  agent_id:string.optional(),agent_display_name:string.optional(),reason:string.optional(),
+  source_agent_id:string.optional(),source_agent_display_name:string.optional(),updated_targets:z.array(string).optional(),
+  graph_id:string.optional(),node_id:string.optional(),scope_id:string.optional(),
+});
+const visibility = z.enum(['public','private']);
+const conversation = z.object({
+  id:string,title:string,type:string,direct_kind:string.nullable(),participants:z.array(actor),participant_ids:z.array(string),
+  owner_id:string,creator_id:string,created_at:string,is_pinned:bool,is_muted:bool,unread_count:number,
+  last_message_preview:string.nullable(),last_message_at:string.nullable(),last_message_sender_name:text,
+  last_message_card:z.object({title:string.nullable()}).nullish(),last_message_system_notice:notice.nullish(),
+  visibility:visibility.optional(),is_member:bool.optional(),is_observer:bool.optional(),can_write:bool.optional(),
+  can_join:bool.optional(),can_change_visibility:bool.optional(),write_blocked_reason:text,dissolved_at:text,
+  execution_cleanup_revision:number.optional(),run_state:z.enum(['idle','running']).optional(),
+  source_agent_id:text,source_node_id:text,external_source:text,external_chat_id:text,
+});
+
+const draftField = z.object({name:string,label:string,value:z.unknown(),display_value:string.optional()});
+const event = z.object({type:z.literal('continue_conversation'),message:string,context:z.unknown().optional(),form_name:string.optional(),label:string.optional()});
+const interactionReply = z.object({source_message_id:string,action_id:string.optional(),event:event.optional(),state:record}) satisfies z.ZodType<InteractionReplyInput>;
+const interactive = z.object({
+  format:z.literal('openui'),catalog_version:z.literal('nano-iui-1'),source:string,source_mode:z.literal('patch').optional(),
+  supersedes_message_id:string.optional(),superseded_by:string.optional(),read_only:bool.optional(),
+}) satisfies z.ZodType<MessageInteractive>;
+const draft = z.object({
+  can_interact:bool.optional(),read_only:bool.optional(),superseded_by:text,draft_revision:number,updated_at:text,state:record,
+  submission_message_id:string.nullable(), fields:z.array(draftField.extend({options:z.array(z.object({label:string,value:string})).optional()})).optional(),
+}) satisfies z.ZodType<InteractionDraft>;
+
+const thinking = z.object({seq:number,text:string}) satisfies z.ZodType<ChatThinking>;
+const summary = z.object({
+  tool_count:number,thinking_count:number,background_return_count:number,has_running_tool:bool,
+  approval_allow_count:number,approval_deny_count:number,
+  reply_process_counts:z.object({draft:number.optional(),revalidation:number.optional(),segment_handoff:number.optional()}),
+}) satisfies z.ZodType<ChatProcessSummary>;
+const tool = z.object({
+  id:string,name:string,status:z.enum(['running','completed','failed']),input:z.unknown(),duration_ms:number.optional(),
+  output:string.optional(),reason:string.optional(),emoji:string.optional(),approval:string.optional(),seq:number.optional(),
+  detail:z.object({truncated:bool.optional(),error:z.union([string,z.object({message:string.optional()})]).nullish()}).optional(),
+});
+const permission = z.object({
+  request_id:string,tool_name:string,tool_input:record,question:string,
+  options:z.array(z.object({id:string,label:string,description:string})),
+  status:z.enum(['pending','submitted','resolved']),decided_by:string.optional(),agent_id:string.optional(),decision:string.optional(),
+});
+const processItem = z.object({
+  item_id:string,kind:z.enum(['draft','revalidation','segment_handoff']),run_id:string,seq:number,text,source:text,draft_id:text,
+  tool_call_id:text,source_messages:z.array(z.object({message_id:string,sender:string,timestamp:string})).optional(),
+  predecessor_message_id:text,successor_message_id:text,status:z.enum(['running','completed','failed','stopped']).nullish(),
+});
+const background = z.object({
+  task_id:string,task_type:z.enum(['subagent','workflow']),status:z.enum(['completed','failed','stopped','killed']),description:string,
+  agent_id:text,workflow_run_id:text,result:text,error:text,usage:record.nullish(),tool_use_count:number.nullish(),
+  duration_ms:number.nullish(),output_file:text,diagnostics:text,resume_hint:text,seq:number.nullish(),
+});
+const message = z.object({
+  id:string,conversation_id:string,sender:actor,sender_user_id:string,sender_type:string,content:string,attachments:z.array(attachment),
+  delivery_status:z.enum(['pending','sent','running','completed','failed']),created_at:string,
+  permission_requests:z.array(permission),reply_to:z.object({message_id:string,sender:actor,content:string,attachments:z.array(attachment)}).optional(),
+  thread_root_message_id:string.optional(),thread:z.object({
+    reply_count:number,recent_replies:z.array(z.object({id:string,sender_user_id:string,display_name:string,preview:string})).optional(),
+    latest_preview:string.optional(),latest_at:string.optional(),participants:z.array(z.object({id:string,display_name:string})).optional(),
+  }).optional(),
+  interactive:interactive.optional(),interaction_reply:interactionReply.extend({
+    source_message_id:string.nullable(),source_summary:string,agent_id:string,action_label:string.optional(),fields:z.array(draftField),
+  }).nullish(),
+  tool_calls:z.array(tool).optional(),thinking:z.array(thinking).optional(),process_summary:summary.optional(),
+  background_returns:z.array(background).optional(),reply_process:z.array(processItem).optional(),elapsed_ms:number.nullish(),
+  kernel_message_id:text,work_record_deleted:z.literal(true).optional(),update_wait:z.enum(['updating','recovery_required']).nullish(),
+  task_cards:z.array(z.object({graph_id:string,node_id:string})).optional(),receipts_requested:z.literal(true).optional(),
+  receipts:z.array(z.object({recipient:actor.optional(),recipient_id:string,display_name:string,status:z.enum(MESSAGE_RECEIPT_STATUSES)})).optional(),
+  token_usage:z.object({output:number.optional(),context_used:number.optional(),context_window:number.optional(),total:number.optional(),
+    cache_read_tokens:number.optional(),cache_total_input_tokens:number.optional()}).nullish(),
+  system_notice:notice.nullish(),pa_agent_id:string.optional(),delegation:z.object({agent_id:string,authorized_by:string,display_name:string,label:string}).nullish(),
+});
+const timeline = z.discriminatedUnion('type', [
+  z.object({type:z.literal('message'),message}),
+  z.object({type:z.literal('agent_config_changed'),id:string,conversation_id:string,agent_id:string,before_message_id:string,applied_at:string}),
+]);
+const kind = z.enum(['all','direct-user','direct-agent','group','agent-network']);
+const searchPage = z.object({
+  messages:z.array(z.object({message_id:string,conversation_id:string,conversation_name:string,sender_name:string,created_at:string,snippet:string,thread_root_message_id:string.optional()})),
+  next_cursor:string.optional(),
+});
+const historyPage = z.object({
+  items:z.array(timeline),next_before_message_id:string.nullable(),direct_read_through_message_id:string.optional(),execution_cleanup_revision:number.optional(),
+});
+const named = z.object({name:string,description:string});
+const commands = z.object({agent_id:string,display_name:string,status:string,skills:z.array(named.extend({skill_key:string})),commands:z.array(named)});
+
+type Path = keyof typeof imHttpRoutes;
+function endpoint<P extends Path, M extends (typeof imHttpRoutes)[NoInfer<P>]['methods'][number], R extends z.ZodType, B extends z.ZodType, Q extends z.ZodType>(
+  url:P, method:M, response:R, body:B, query:Q,
+) { return {route:{url,method},response,body,query}; }
+
+const none = z.undefined(), empty = z.strictObject({});
+const conversations = '/im/v1/conversations';
+const details = '/im/v1/conversations/:conversation_id';
+const messages = '/im/v1/conversations/:conversation_id/messages';
+const state = '/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state';
+
+/** Chat operations used by the Web client and mounted by IM. Other principals retain their domain-specific authorization paths. */
+export const chatHttp = {
+  listConversations:endpoint(conversations,'GET',z.object({items:z.array(conversation)}),none,z.object({scope:z.enum(['joined','public']).optional()})),
+  getConversation:endpoint(details,'GET',conversation,none,none),
+  createConversation:endpoint(conversations,'POST',conversation,z.object({
+    title:string,type:z.enum(['direct','group']),participants:z.array(actor),visibility:visibility.optional(),confirm_project_context_share:bool.optional(),
+  }),none),
+  updateConversation:endpoint(details,'PATCH',conversation,z.object({visibility:visibility.optional(),title:string.optional(),is_pinned:bool.optional(),is_muted:bool.optional()}),none),
+  deleteConversation:endpoint(details,'DELETE',none,none,none),
+  joinConversation:endpoint('/im/v1/conversations/:conversation_id/join','POST',conversation,empty,none),
+  addParticipants:endpoint('/im/v1/conversations/:conversation_id/participants','POST',conversation,z.object({participants:z.array(actor),confirm_project_context_share:bool.optional()}),none),
+  removeParticipant:endpoint('/im/v1/conversations/:conversation_id/participants/:user_id','DELETE',none,none,none),
+  markConversationRead:endpoint('/im/v1/conversations/:conversation_id/read','POST',conversation,z.object({last_read_message_id:string}),none),
+  forkConversation:endpoint('/im/v1/conversations/:conversation_id/fork','POST',conversation,z.object({fork_message_id:string}),none),
+  createDistillPrompt:endpoint('/im/v1/conversations/distill-prompt','POST',z.object({conversation,prompt:string}),z.object({
+    sources:z.array(z.object({conversation_id:string,source_agent_id:string})),execution_agent_id:string,target_scope:z.enum(['agent','global']),
+  }),none),
+  getConversationCommands:endpoint('/im/v1/conversations/:conversation_id/commands','GET',z.object({items:z.array(commands)}),none,none),
+  searchMessages:endpoint('/im/v1/messages/search','GET',searchPage,none,z.object({q:string,kind,cursor:string.optional()})),
+  listMessages:endpoint(messages,'GET',historyPage,none,z.object({limit:number.optional(),before_message_id:string.optional(),view:z.literal('summary').optional()})),
+  getMessageDetail:endpoint('/im/v1/conversations/:conversation_id/messages/:message_id','GET',z.object({message,execution_cleanup_revision:number}),none,none),
+  createMessage:endpoint(messages,'POST',message,z.object({
+    sender:actor,content:string,attachments:z.array(attachment),timezone:string,reply_to_message_id:string.optional(),
+    thread_root_message_id:string.optional(),interaction_reply:interactionReply.optional(),
+  }),none),
+  lookupMessageAttempt:endpoint('/im/v1/conversations/:conversation_id/message-attempts/:key','GET',message,none,none),
+  readInteractionDraft:endpoint(state,'GET',draft,none,none),
+  saveInteractionDraft:endpoint(state,'PUT',draft,z.object({expected_draft_revision:number,state:record}),none),
+  discardInteractionBackground:endpoint('/im/v1/conversations/:conversation_id/interaction-background/discard','POST',
+    z.object({discarded_through:string.nullable()}),z.object({through:string}),none),
+};
+
+export type ChatOperation = keyof typeof chatHttp;
+type Op<K extends ChatOperation> = (typeof chatHttp)[K];
+export type ChatResult<K extends ChatOperation> = z.output<Op<K>['response']>;
+export type ChatBody<K extends ChatOperation> = z.input<Op<K>['body']>;
+export type ChatQuery<K extends ChatOperation> = z.input<Op<K>['query']>;
+type Parameter<S extends string> = S extends `${string}:${infer N}/${infer Rest}` ? N | Parameter<Rest> : S extends `${string}:${infer N}` ? N : never;
+type Params<K extends ChatOperation> = Parameter<Op<K>['route']['url']>;
+type Input<K extends ChatOperation> = ([Params<K>] extends [never] ? {params?:never} : {params:Record<Params<K>,string>})
+  & (ChatBody<K> extends undefined ? {body?:never} : {body:ChatBody<K>})
+  & (ChatQuery<K> extends undefined ? {query?:never} : {query:ChatQuery<K>});
+
+export interface ChatRequest<T> {
+  path:string;
+  init:RequestInit;
+  decode(value:unknown):T;
+}
+
+/** Build a selected Chat operation, encoding raw path segments once and retaining its success decoder. */
+export function chatRequest<K extends ChatOperation>(name:K, input:Input<NoInfer<K>>, options?: Pick<RequestInit,'signal'|'headers'>): ChatRequest<ChatResult<K>>;
+export function chatRequest(name:ChatOperation, input:{params?:Record<string,string>; query?:object; body?:object}, options?:Pick<RequestInit,'signal'|'headers'>): ChatRequest<unknown> {
+  const op = chatHttp[name];
+  const path = op.route.url.replace(/:(\w+)/g, (_, key:string) => encodeURIComponent(input.params![key]));
+  const query = new URLSearchParams();
+  if (input.query) for (const [key,value] of Object.entries(input.query)) if (value !== undefined) query.set(key,String(value));
+  const init: RequestInit = {method:op.route.method,...options};
+  if (input.body !== undefined) {
+    const headers = new Headers(options?.headers);
+    headers.set('Content-Type','application/json');
+    init.headers = headers;
+    init.body = JSON.stringify(input.body);
+  }
+  return {path:query.size ? path+'?'+query : path,init,decode(value) {
+    // The Web reader also forwards extensions from stored messages; retain values and property order.
+    op.response.parse(value);
+    return value;
+  }};
+}

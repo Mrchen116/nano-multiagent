@@ -4,6 +4,30 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./im-personal-http": {
+      "types": "./lib/im-personal-http.d.ts",
+      "default": "./lib/im-personal-http.js"
+    },
+    "./desktop-http": {
+      "types": "./lib/desktop-http.d.ts",
+      "default": "./lib/desktop-http.js"
+    },
+    "./im-chat-http": {
+      "types": "./lib/im-chat-http.d.ts",
+      "default": "./lib/im-chat-http.js"
+    },
+    "./im-bootstrap": {
+      "types": "./lib/im-bootstrap.d.ts",
+      "default": "./lib/im-bootstrap.js"
+    },
+    "./im-identity-http": {
+      "types": "./lib/im-identity-http.d.ts",
+      "default": "./lib/im-identity-http.js"
+    },
+    "./im-http-wire": {
+      "types": "./lib/im-http-wire.d.ts",
+      "default": "./lib/im-http-wire.js"
+    },
     "./im-http-routes": {
       "types": "./lib/im-http-routes.d.ts",
       "default": "./lib/im-http-routes.js"

@@ -1,3 +1,4 @@
+import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, createWriteStream, existsSync, unlinkSync } from 'node:fs';
 import { mkdir, open, rename } from 'node:fs/promises';
@@ -257,7 +258,7 @@ export async function downloadAttachment(config: {
   target.searchParams.set('agent_id', input.agentId);
 
   const signal = AbortSignal.any([AbortSignal.timeout(TRANSFER_TIMEOUT_MS), input.signal]);
-  const response = await fetch(target, {
+  const response = await fetchImHttp(target, {
     signal,
     headers: { Authorization: `Bearer ${config.token()}` },
   });

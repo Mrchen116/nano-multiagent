@@ -15,8 +15,8 @@ it.each(['record', 'tuples', 'Headers'] as const)('preserves %s request headers 
     const base = `ws://127.0.0.1:${(server.address() as { port: number }).port}/ws`;
     const options = { method: 'POST', headers, body: JSON.stringify({ content: 'hello' }) };
     for (const token of ['registered', 'refreshed']) {
-      expect(await requestIm(base, token, '/im/test?agent_id=a', options)).toMatchObject({
-        url: '/im/test?agent_id=a', body: options.body,
+      expect(await requestIm(base, token, '/im/v1/conversations/chat/messages?agent_id=a', options)).toMatchObject({
+        url: '/im/v1/conversations/chat/messages?agent_id=a', body: options.body,
         headers: { 'content-type': 'application/json', 'idempotency-key': 'shadow:message', 'x-agent-lifecycle-revision': '3', authorization: `Bearer ${token}` },
       });
     }

@@ -5,18 +5,7 @@ export interface PersonalAgentIdentity {
   conversationId: string;
   epoch: number;
 }
-export interface PersonalAgentBinding {
-  binding_id: string; agent_id: string; owner_id: string; owner_user_id: string;
-  node_id: string; node_epoch: number; conversation_id: string; display_name: string;
-  status: 'pending' | 'active' | 'unavailable';
-}
-export interface PersonalAgentPolicy {
-  revision: number; excluded_conversation_ids: string[];
-}
-export interface PersonalAgentState {
-  binding: PersonalAgentBinding | null; policy: PersonalAgentPolicy | null;
-  creation?: {request_key:string}|null;
-}
+export type { PersonalAgentBinding, PersonalAgentPolicy, PersonalAgentState } from './im-personal-http.js';
 export interface PersonalDelegation {
   agent_id: string; authorized_by: string; display_name: string; label: string;
 }

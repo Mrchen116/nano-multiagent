@@ -1,21 +1,9 @@
-import type { MacDistribution } from '@nano/product-contracts';
+import type { PublicInstallMaterials } from '@nano/product-contracts/im-bootstrap';
+export type { DesktopInstall, IosInstall, PublicInstallMaterials, WindowsInstall } from '@nano/product-contracts/im-bootstrap';
 import { authFetchJson } from '../auth/auth-fetch';
 
 export interface OnboardingNode { node_id: string; node_name: string; alias: string | null; status: string }
 export interface OnboardingAgent { agent_id: string; display_name: string; node_id: string; default_model: string; workspace_root: string; work_mode: string }
-export interface WindowsInstall { download_url: string; connect_url: string }
-export interface DesktopInstall { macos_distribution?: MacDistribution; download_url: string; connect_url: string; version: string }
-export interface IosInstall { download_url: string }
-export interface PublicInstallMaterials {
-  available: boolean;
-  origin: string;
-  command: string;
-  script_url: string;
-  windows_x64?: WindowsInstall | null;
-  desktop_darwin_arm64?: DesktopInstall | null;
-  desktop_win32_x64?: DesktopInstall | null;
-  ios?: IosInstall | null;
-}
 export interface OnboardingState {
   nodes: OnboardingNode[];
   agents: OnboardingAgent[];

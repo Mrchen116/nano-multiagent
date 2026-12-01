@@ -1,4 +1,7 @@
 import { create } from "zustand";
+import type { AuthUser, BrowserSession } from '@nano/product-contracts/im-identity-http';
+
+export type { AuthUser, BrowserSession } from '@nano/product-contracts/im-identity-http';
 
 export const AUTH_STORAGE_KEY = "im_auth_v1";
 
@@ -12,31 +15,9 @@ function discardLegacyStoredAuth(): void {
 
 discardLegacyStoredAuth();
 
-export interface AuthUser {
-  membership_status: "none" | "pending" | "active" | "suspended";
-  personal_space_enabled?: boolean;
-  account_status?: "active" | "pending" | "suspended";
-  is_company_admin: boolean;
-  id: string;
-  username: string;
-  display_name: string;
-  avatar_version?: string | null;
-  owner_id: string;
-  locale: string;
-  timezone?: string | null;
-  default_entry_node_id: string | null;
-  owned_node_ids: string[];
-  created_at: string;
-}
-
 /** Accept legacy company snapshots while distinguishing personal access from team approval. */
 export function accountEnabled(user: AuthUser | null | undefined): boolean {
   return !!user && (user.account_status === "active" || !!user.personal_space_enabled || user.membership_status === "active");
-}
-
-export interface BrowserSession {
-  access_token: string;
-  user: AuthUser;
 }
 
 interface AuthState {

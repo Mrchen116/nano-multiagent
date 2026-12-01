@@ -1,0 +1,28 @@
+import type { z } from 'zod';
+import type { imHttpRoutes, ImHttpRouteTemplate } from './im-http-routes.js';
+
+type Params<P extends string> = P extends `${string}/:${infer Key}/${infer Tail}` ? Key | Params<`/${Tail}`>
+  : P extends `${string}/:${infer Key}` ? Key : never;
+type PathArgs<P extends string> = [Params<P>] extends [never] ? { params?: never } : { params: Record<Params<P>, string> };
+type BodyArgs<B> = B extends z.ZodType ? { body: z.input<B> } : { body?: never };
+
+/** Bind a domain's request encoder and success decoder to one registered HTTP operation. */
+export function imJsonOperation<
+  const P extends ImHttpRouteTemplate, const M extends (typeof imHttpRoutes)[NoInfer<P>]['methods'][number],
+  R extends z.ZodType, B extends z.ZodType | undefined = undefined,
+>(url: P, method: M, response: R, bodySchema?: B) {
+  return {
+    route: { method, url }, response, bodySchema,
+    request(options: PathArgs<P> & BodyArgs<B> & { query?: URLSearchParams }) {
+      const params: Record<string, string> = options.params ?? {};
+      const path = url.replace(/:([A-Za-z_][A-Za-z_0-9]*)/g, (_, name: string) => encodeURIComponent(params[name]));
+      const init: RequestInit = { method };
+      if (bodySchema) {
+        init.body = JSON.stringify(bodySchema.parse(options.body));
+        init.headers = { 'Content-Type': 'application/json' };
+      }
+      const query = options.query?.toString();
+      return { path: query ? path + '?' + query : path, init, decode: (value: unknown): z.output<R> => response.parse(value) };
+    },
+  };
+}

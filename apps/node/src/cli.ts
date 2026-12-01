@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { randomUUID } from "node:crypto";
 import type { NodeUpdateReport } from "@nano/product-contracts";
 import { parseArgs } from "node:util";
@@ -186,7 +187,7 @@ if (values.help) {
         }
         if (current.state.release?.kind === 'source') throw new Error('This computer runs a source checkout. Update it using its original deployment method.');
         if (current.state.release?.updater_protocol === 1) {
-          const response = await fetch(new URL('/im/v1/node-update/report', config.value.im_service.url), {
+          const response = await fetchImHttp(new URL('/im/v1/node-update/report', config.value.im_service.url), {
             method: 'POST', headers: {'Content-Type': 'application/json', Authorization: `Bearer ${config.value.im_service.token}`},
             body: JSON.stringify({node_id: config.value.node.node_id, action: 'request_install', request_id: randomUUID(), version: target.version, sha256: target.sha256}),
             signal: AbortSignal.timeout(10000),

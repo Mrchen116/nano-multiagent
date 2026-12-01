@@ -1,3 +1,4 @@
+import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { typedRuntimeRequest } from '@nano/product-contracts/runtime-rpc';
 import {isCurrentSkillUsage,isNodeCommand,nodeCommands,type NodeHandlers,type NodeParams,type NodeReply} from '@nano/product-contracts/node-rpc';
 import {dispatchNodeCommand} from './node-rpc.js';
@@ -529,7 +530,7 @@ async function downloadImage(url: string, agentId: string) {
     const target = new URL(url, config.im_service.url);
     if (target.origin !== new URL(config.im_service.url).origin) throw new Error('Image must come from the authenticated IM media service');
     target.searchParams.set('agent_id', agentId);
-    const response = await fetch(target, { headers: { Authorization: `Bearer ${relay.registration?.gateway_access_token ?? config.im_service.token}` } });
+    const response = await fetchImHttp(target, { headers: { Authorization: `Bearer ${relay.registration?.gateway_access_token ?? config.im_service.token}` } });
     if (!response.ok) throw new Error(`Image download failed: ${response.status}`);
     return Buffer.from(await response.arrayBuffer()).toString('base64');
 }

@@ -1,3 +1,5 @@
+import { agentPage as agentPageBootstrap, publicInstall, renderBootstrap } from '@nano/product-contracts/im-bootstrap';
+import { identityHttp } from '@nano/product-contracts/im-identity-http';
 import { registerIntelligentUIResources } from './intelligent-ui-resources.js';
 import {registerWorkSyncRoutes,authenticateWorkSync} from './work-sync.js';
 import {registerMessageAttemptRoutes} from './message-attempts.js';
@@ -114,11 +116,11 @@ export async function createServer(options: ServerOptions = {}) {
       .filter(Boolean),
   ];
   const publicIdentity = new Set([
-    "/im/v1/auth/register",
-    "/im/v1/auth/login",
-    "/im/v1/auth/refresh",
-    "/im/v1/auth/logout",
-    "/im/v1/auth/me",
+    identityHttp.register.route.url,
+    identityHttp.login.route.url,
+    identityHttp.refresh.route.url,
+    identityHttp.logout.route.url,
+    identityHttp.me.route.url,
     "/im/v1/public/install",
   ]);
   app.addHook("preHandler", async (req, reply) => {
@@ -358,8 +360,7 @@ export async function createServer(options: ServerOptions = {}) {
       const index = join(dist, "index.html");
       if (existsSync(index)) {
         reply.header('Cache-Control','private, no-store').header('Vary','Cookie');
-        const publicInstallJson = JSON.stringify(installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, { allowPrivateHttp: ctx.allowPrivateHttp, releaseBaseUrl: ctx.releaseBaseUrl })).replace(/</g, '\\u003c');
-        const publicInstallScript = `<script id="nano-public-install" type="application/json">${publicInstallJson}</script>`;
+        const publicInstallScript = renderBootstrap(publicInstall, installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, { allowPrivateHttp: ctx.allowPrivateHttp, releaseBaseUrl: ctx.releaseBaseUrl }));
         const agentPage = /^\/settings\/agents\/([^/]+)$/.exec(path);
         const cookiePrefix = `${browserSessionCookieName(publicUrl!)}=`;
         const cookie = req.headers.cookie?.split(';').map(value=>value.trim()).find(value=>value.startsWith(cookiePrefix))?.slice(cookiePrefix.length);
@@ -389,8 +390,8 @@ export async function createServer(options: ServerOptions = {}) {
               if (prepared.statusCode === 200) data[`${base}/trajectory/prepare?session_id=${encodeURIComponent(selected)}`] = prepared.json();
             }
             ctx.identity.browserSession(cookie);
-            const bootstrap = JSON.stringify({session,data}).replace(/</g,'\\u003c');
-            return reply.type('text/html').send(readFileSync(index,'utf8').replace('<div id="root">',`${publicInstallScript}<script id="nano-page-bootstrap" type="application/json">${bootstrap}</script><div id="root">`));
+            const bootstrap = renderBootstrap(agentPageBootstrap, { session, data });
+            return reply.type('text/html').send(readFileSync(index,'utf8').replace('<div id="root">',`${publicInstallScript}${bootstrap}<div id="root">`));
           } catch { /* Invalidated browser sessions use the normal login flow. */ }
         }
         return reply.type('text/html').send(readFileSync(index,'utf8').replace('<div id="root">',`${publicInstallScript}<div id="root">`));

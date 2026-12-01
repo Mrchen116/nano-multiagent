@@ -1,3 +1,4 @@
+import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { createHash } from 'node:crypto';
 import { workSyncLimits as limits, workSyncPrefix, workRedactedType, type WorkJournalEvent, type WorkSyncCursor, type WorkSyncPart, type WorkReadyCut } from '@nano/product-contracts';
 import type { InboxStore } from './inbox.js';
@@ -108,7 +109,7 @@ export class WorkSync {
       if (scoped.length <= 8192) headers['x-work-ready-agents'] = scoped;
     }
     if (text) headers['content-type'] = 'application/json';
-    const response = await fetch(new URL(path, this.base), {
+    const response = await fetchImHttp(new URL(path, this.base), {
       method, headers,
       body: text, signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(limits.requestTimeoutMs)]),
     });
