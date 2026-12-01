@@ -870,7 +870,7 @@ describe("ChatWorkspacePage — integration", () => {
 
   it("merges typed REST boundaries and live agent.config.changed events into the active timeline", async () => {
     const baseFetch = mockFetch();
-    stubHistoryGet("c1", () => historyPage([
+    stubHistoryGet("c1", () => jsonResponse({ items: [
       {
         type: "agent_config_changed",
         id: "rest-config-boundary",
@@ -880,7 +880,7 @@ describe("ChatWorkspacePage — integration", () => {
         applied_at: "2026-05-01T00:00:00Z"
       },
       { type: "message", message: FIXTURES.messagesC1[0] }
-    ]), baseFetch);
+    ], next_before_message_id: null }), baseFetch);
 
     renderAtRoute("/chat/c1");
     const anchor = await screen.findByText("Hi Planner");
@@ -2112,12 +2112,10 @@ describe("ChatWorkspacePage — integration", () => {
 
   it("clears the queued choice status when the Agent delivery receipt arrives", async () => {
     let delivered = false;
-    stubHttpOverride(mockFetch(), (url, init) => {
-      if (url.includes('/conversations/c1/messages') && !init?.method) return jsonResponse({items:[{
-        ...FIXTURES.messagesC1[0], content:'', delivery_status:delivered?'completed':'pending',
-        interaction_reply:{source_message_id:'card',source_summary:'行程',agent_id:'a-planner',state:{},fields:[{name:'mode',label:'方式',value:'bike',display_value:'骑行'}]},
-      }],next_before_message_id:null});
-    });
+    stubHistoryGet("c1", () => historyPage([{
+      ...FIXTURES.messagesC1[0], content:'', delivery_status:delivered?'completed':'pending',
+      interaction_reply:{source_message_id:'card',source_summary:'行程',agent_id:'a-planner',state:{},fields:[{name:'mode',label:'方式',value:'bike',display_value:'骑行'}]},
+    }]));
     renderAtRoute('/chat/c1');
     await screen.findByText(/Saved, waiting for Agent|已保存，等待 Agent 处理/);
     delivered=true;
