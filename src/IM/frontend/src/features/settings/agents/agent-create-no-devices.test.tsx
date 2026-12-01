@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -57,7 +57,7 @@ describe("Agent creation without a preselected device", () => {
     const submit = screen.getByRole("button", { name: /^Create agent$/i });
     expect(submit).toBeDisabled();
     await act(async () => finishDirectory([node]));
-    expect(api.getNodeCreateState).toHaveBeenCalledWith("node-1");
+    await waitFor(() => expect(api.getNodeCreateState).toHaveBeenCalledWith("node-1"));
     expect(submit).toBeDisabled();
     fireEvent.submit(screen.getByTestId("agent-create"));
     expect(api.createNodeAgent).not.toHaveBeenCalled();

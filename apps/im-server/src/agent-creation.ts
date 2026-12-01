@@ -186,7 +186,18 @@ export async function readNodeCapabilitiesRaw(
  *   Confirmed public models, Skills, tools, Features and inherited defaults.
  */
 export async function readNodeCreationCapabilities(ctx: ImContext, id: string, owner: string): Promise<Row> {
-  const r = await readNodeCapabilitiesRaw(ctx, id, owner);
+  return creationCapabilitiesResponse(id, await readNodeCapabilitiesRaw(ctx, id, owner));
+}
+
+/** Include only an already confirmed, still-bound catalog in the owner’s initial page reads. */
+export function cachedNodeCreationCapabilities(ctx: ImContext, id: string, owner: string): Row | undefined {
+  const connection = settingsConnection(ctx, { owner_id: owner, node_id: id });
+  if (!connection) return;
+  const cached = catalogReads(ctx).peek({ owner_id: owner, node_id: id, node_epoch: connection.node_epoch, connection });
+  return cached && creationCapabilitiesResponse(id, cached.capabilities);
+}
+
+function creationCapabilitiesResponse(id: string, r: NodeCapabilities): Row {
   return {
     node_id: id,
     models: modelOptions(r.models),

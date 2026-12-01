@@ -13,11 +13,17 @@ it('shares refreshes, preserves capture time on hits and refreshes expired data'
   const reads=new CatalogReads(), pending=deferred<any>();
   const load=vi.fn(()=>pending.promise);
   const first=reads.read(scope,load), second=reads.read(scope,load);
+  expect(reads.peek(scope)).toBeUndefined();
   pending.resolve({models:[],skills:[],tools:[]});
   const [a,b]=await Promise.all([first,second]); expect(a).toBe(b); expect(load).toHaveBeenCalledTimes(1);
+  expect(reads.peek(scope)).toBe(a);
+  expect(reads.peek({...scope, connection:{}})).toBeUndefined();
+  expect(reads.peek({...scope, node_epoch:2})).toBeUndefined();
+  expect(reads.peek({...scope, owner_id:'another-owner'})).toBeUndefined();
   await vi.advanceTimersByTimeAsync(299999);
   expect((await reads.read(scope,load)).captured_at).toBe(a.captured_at);
   await vi.advanceTimersByTimeAsync(1);
+  expect(reads.peek(scope)).toBeUndefined();
   expect((await reads.read(scope,load)).captured_at).not.toBe(a.captured_at); expect(load).toHaveBeenCalledTimes(2);
 });
 
