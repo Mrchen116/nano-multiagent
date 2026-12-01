@@ -1672,9 +1672,13 @@ export function ChatWorkspacePage() {
             focusMessageId={locatorMessageId}
             initialThreadId={threadLocator}
             threadMessageId={explicitLocator}
-            onOpenThread={id => navigate(`${location.pathname}?thread=${encodeURIComponent(id)}`, {
-              state: {...location.state, fromThreadTimeline: true}
-            })}
+            onOpenThread={id => {
+              if (id === threadLocator) return;
+              navigate(`${location.pathname}?thread=${encodeURIComponent(id)}`, {
+                replace: Boolean(threadLocator),
+                state: threadLocator ? location.state : {...location.state, fromThreadTimeline: true},
+              });
+            }}
             onCloseLocatedThread={() => location.state?.fromThreadTimeline
               ? navigate(-1) : navigate(location.pathname, {replace: true, state: location.state})}
             cooperationAgent={messagesQuery.isSuccess && !messagesQuery.isFetching && hasMoreHistory === false && messagesQuery.data.items.length === 0 ? cooperationAgent : undefined}
