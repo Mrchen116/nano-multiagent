@@ -1,6 +1,6 @@
 # IM - Web Chat UX Specification
 
-> 对齐: bugfix-842
+> 对齐: bugfix-844
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -357,6 +357,11 @@ Web IM SHALL 让消息正文的文本选择、链接和代码优先使用浏览�
 ### Requirement: Web IM 桌面与移动端在聊天页保持一致的滚动与交互体验
 
 桌面浏览器与移动浏览器进入同一聊天页，均具备分页加载、composer自动增高、正文可选择、整条复制和eligible fork能力。输入快捷键符合设备输入方式：桌面Enter发送、Shift+Enter换行；手机键盘换行、点击发送箭头发送，候选点击选择。
+
+#### Scenario: 在桌面主聊天输入框用回车确认输入法组字
+- **WHEN** 用户在桌面浏览器或 Crewden Desktop 的主聊天输入框按 Enter 确认仍在组字的输入法内容（包括在中文输入法下输入英文）
+- **THEN** 确认键由输入法处理，确认后的文字保留在草稿中，不发送消息；松键前的键盘重复不视作新的发送或应用候选选择
+- **AND** 松键后下一次独立 Enter 遵循既有发送及应用候选规则；Shift+Enter 和发送箭头行为不变
 
 #### Scenario: 在手机端向上滚动加载历史
 - **WHEN** 终端用户在移动设备上打开同一聊天并向上滚动
