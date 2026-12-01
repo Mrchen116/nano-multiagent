@@ -42,6 +42,33 @@ struct ConversationView: View {
     @State private var copied = false
     @State private var threadRoot: ChatMessage?
     @State private var loadingHistory = false
+    @State private var visibleRootIDs: Set<String> = []
+    @State private var highlightedRootID: String?
+    @State private var dismissedJump: (conversationID: String, count: Int)?
+    @State private var jumpStatus: ThreadJumpStatus = .idle
+    private enum ThreadJumpStatus: Equatable {
+        case idle
+        case loading(String)
+        case failed(String)
+        case limitExceeded(String)
+    }
+    private var conversationUnreadThreads: [UnreadThreadSummary] {
+        store.unreadThreads[conversationID] ?? []
+    }
+    private func activeJumpTarget(in items: [TimelineItem]) -> UnreadThreadJumpTarget? {
+        guard location == nil else { return nil }
+        let unread = conversationUnreadThreads
+        if let dismissed = dismissedJump,
+           dismissed.conversationID == conversationID,
+           dismissed.count == unread.count {
+            return nil
+        }
+        return UnreadThreadJumpSelector.select(
+            unreadThreadIDs: unread.map(\.root_message_id),
+            loadedRootIDs: items.compactMap { $0.message?.id },
+            visibleRootIDs: visibleRootIDs
+        )
+    }
     @ScaledMetric(relativeTo: .body) private var mentionRowHeight = 48.0
     @ScaledMetric(relativeTo: .body) private var commandRowHeight = 80.0
     private var conversation: Conversation? { store.inspectedConversation?.id == conversationID ? store.inspectedConversation : store.conversations.first { $0.id == conversationID } }
@@ -132,9 +159,21 @@ struct ConversationView: View {
                     scrollState.phaseChanged(phase, geometry: context.geometry)
                 }
                 .overlay(alignment: .top) {
-                    if location != nil {
-                        ProgressView(L("正在定位原文", "Finding original message")).font(.caption)
-                            .padding(8).background(.regularMaterial, in: Capsule())
+                    VStack(spacing: 6) {
+                        if location != nil {
+                            ProgressView(L("正在定位原文", "Finding original message")).font(.caption)
+                                .padding(8).background(.regularMaterial, in: Capsule())
+                        } else if let jumpTarget = activeJumpTarget(in: items), jumpTarget.direction == .above {
+                            unreadThreadJumpPill(jumpTarget, proxy: proxy)
+                                .padding(.top, copied ? 48 : 8)
+                        }
+                    }
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if let jumpTarget = activeJumpTarget(in: items), jumpTarget.direction == .below {
+                        unreadThreadJumpPill(jumpTarget, proxy: proxy)
+                            .padding(.leading, 12)
+                            .padding(.bottom, 12)
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
@@ -507,14 +546,140 @@ struct ConversationView: View {
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
                 scrollState.rowChanged(message.id, frame: frame)
             }
-            .onDisappear { scrollState.rowDisappeared(message.id) }
+            .onDisappear {
+                scrollState.rowDisappeared(message.id)
+                visibleRootIDs.remove(message.id)
+            }
             .onGeometryChange(for: Bool.self) { geometry in
                 let frame = geometry.frame(in: .global)
                 let viewport = scrollState.viewport
                 return frame.intersection(viewport).height >= min(44, frame.height) && !viewport.isEmpty
             } action: { _, visible in
+                if visible { visibleRootIDs.insert(message.id) }
+                else { visibleRootIDs.remove(message.id) }
                 if visible, location == nil { Task { await store.markRead(conversationID, messageID: message.id) } }
             }
+            .background(
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(highlightedRootID == message.id ? NanoTheme.accent.opacity(0.14) : .clear)
+            )
+            .animation(.easeInOut(duration: 0.25), value: highlightedRootID == message.id)
+    }
+
+    @ViewBuilder
+    private func unreadThreadJumpPill(_ target: UnreadThreadJumpTarget, proxy: ScrollViewProxy) -> some View {
+        let count = target.totalUnreadThreads
+        let label = L("\(count) 条未读话题", count == 1 ? "1 unread thread" : "\(count) unread threads")
+        HStack(spacing: 6) {
+            switch jumpStatus {
+            case .loading:
+                ProgressView().controlSize(.mini).tint(Color("Surface"))
+                Text(L("正在加载未读话题…", "Loading unread thread…"))
+                    .font(.caption.weight(.semibold))
+            case .failed(let rootID):
+                Text(L("历史加载失败", "Could not load history"))
+                    .font(.caption.weight(.semibold))
+                Button(L("重试", "Retry")) {
+                    Task { await jumpToUnreadThread(rootID, proxy: proxy) }
+                }
+                .font(.caption.bold())
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(.white.opacity(0.22), in: Capsule())
+            case .limitExceeded(let rootID):
+                Text(L("该话题位置较早", "Older unread thread"))
+                    .font(.caption.weight(.semibold))
+                Button(L("打开话题", "Open thread")) {
+                    Task { await openUnreadThreadFallback(rootID) }
+                }
+                .font(.caption.bold())
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(.white.opacity(0.22), in: Capsule())
+            case .idle:
+                Button {
+                    Task { await jumpToUnreadThread(target.targetRootID, proxy: proxy) }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: target.direction == .below ? "arrow.down" : "arrow.up")
+                            .font(.caption2.bold())
+                        Text(label).font(.caption.weight(.semibold))
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            Button {
+                jumpStatus = .idle
+                dismissedJump = (conversationID: conversationID, count: count)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.bold())
+                    .padding(4)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L("收起未读话题提示", "Dismiss unread threads notice"))
+        }
+        .foregroundStyle(Color("Surface"))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(NanoTheme.accent, in: Capsule())
+        .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+    }
+
+    private func flashRoot(_ rootID: String, proxy: ScrollViewProxy) {
+        withAnimation(.easeInOut(duration: 0.25)) {
+            proxy.scrollTo(rootID, anchor: .center)
+            highlightedRootID = rootID
+        }
+        Task {
+            try? await Task.sleep(for: .milliseconds(1800))
+            if highlightedRootID == rootID { highlightedRootID = nil }
+        }
+    }
+
+    private func jumpToUnreadThread(_ rootID: String, proxy: ScrollViewProxy) async {
+        if case .loading = jumpStatus { return }
+        if items.contains(where: { $0.message?.id == rootID }) {
+            jumpStatus = .idle
+            flashRoot(rootID, proxy: proxy)
+            return
+        }
+        jumpStatus = .loading(rootID)
+        let maxPages = 20
+        for _ in 0..<maxPages {
+            if Task.isCancelled { jumpStatus = .idle; return }
+            guard let previousCursor = store.before[conversationID] else {
+                jumpStatus = .limitExceeded(rootID)
+                return
+            }
+            await loadEarlier()
+            if store.continuity.readFailures[.timeline(conversationID)] != nil {
+                jumpStatus = .failed(rootID)
+                return
+            }
+            if items.contains(where: { $0.message?.id == rootID }) {
+                jumpStatus = .idle
+                flashRoot(rootID, proxy: proxy)
+                return
+            }
+            if store.before[conversationID] == previousCursor {
+                jumpStatus = .limitExceeded(rootID)
+                return
+            }
+        }
+        jumpStatus = .limitExceeded(rootID)
+    }
+
+    private func openUnreadThreadFallback(_ rootID: String) async {
+        jumpStatus = .idle
+        if let loaded = items.compactMap(\.message).first(where: { $0.id == rootID }) {
+            threadRoot = loaded
+            return
+        }
+        store.pendingThreadTarget = .init(conversationID: conversationID, rootMessageID: rootID)
+        if let resolved = await store.resolvePendingThreadRoot(conversationID: conversationID) {
+            threadRoot = resolved
+        }
     }
 
     private func activityAction(for message: ChatMessage) -> (() -> Void)? {

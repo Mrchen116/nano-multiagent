@@ -176,6 +176,70 @@ export function openDatabase(path: string): DatabaseSync {
       }
       db.prepare("INSERT INTO schema_migrations VALUES('user-avatar-v1')").run();
     }
+    if (!db.prepare("SELECT 1 FROM schema_migrations WHERE version='direct-thread-unread-v1'").get()) {
+      // Backfill per-thread follow and unread delivery state for existing internal direct chats,
+      // excluding external mirror chats and system/thread_unfollowed notice rows.
+      db.exec(`
+        INSERT OR IGNORE INTO thread_follows(conversation_id, root_message_id, user_id, following, unread_count, followed_at)
+        SELECT DISTINCT m.conversation_id, m.thread_root_id, p.user_id, 1, 0, min(m.created_at)
+        FROM messages m
+        JOIN conversations c ON c.id = m.conversation_id AND c.type = 'direct' AND c.external_source IS NULL
+        JOIN conversation_participants p ON p.conversation_id = m.conversation_id
+        WHERE m.thread_root_id IS NOT NULL
+          AND m.sender_type != 'system'
+          AND coalesce(json_extract(m.system_notice_json, '$.kind'), '') != 'thread_unfollowed'
+        GROUP BY m.conversation_id, m.thread_root_id, p.user_id;
+
+        INSERT OR IGNORE INTO thread_deliveries(message_id, user_id, unread)
+        SELECT m.id, p.user_id, 1
+        FROM messages m
+        JOIN conversations c ON c.id = m.conversation_id AND c.type = 'direct' AND c.external_source IS NULL
+        JOIN conversation_participants p ON p.conversation_id = m.conversation_id
+        WHERE m.thread_root_id IS NOT NULL
+          AND m.sender_type != 'system'
+          AND coalesce(json_extract(m.system_notice_json, '$.kind'), '') != 'thread_unfollowed'
+          AND m.sender_user_id != p.user_id
+          AND m.rowid > coalesce(
+            (SELECT rm.rowid FROM messages rm WHERE rm.id = p.last_read_message_id AND rm.conversation_id = p.conversation_id),
+            0
+          );
+
+        UPDATE thread_follows
+        SET unread_count = (
+          SELECT count(*)
+          FROM thread_deliveries td
+          JOIN messages tm ON tm.id = td.message_id
+          WHERE td.user_id = thread_follows.user_id
+            AND td.unread = 1
+            AND tm.conversation_id = thread_follows.conversation_id
+            AND tm.thread_root_id = thread_follows.root_message_id
+        )
+        WHERE conversation_id IN (SELECT id FROM conversations WHERE type = 'direct' AND external_source IS NULL);
+
+        UPDATE conversation_participants
+        SET unread_count = (
+          SELECT count(*)
+          FROM messages m
+          WHERE m.conversation_id = conversation_participants.conversation_id
+            AND m.thread_root_id IS NULL
+            AND m.sender_user_id != conversation_participants.user_id
+            AND m.rowid > coalesce(
+              (SELECT rm.rowid FROM messages rm WHERE rm.id = conversation_participants.last_read_message_id AND rm.conversation_id = conversation_participants.conversation_id),
+              0
+            )
+        ) + coalesce(
+          (SELECT sum(f.unread_count) FROM thread_follows f WHERE f.conversation_id = conversation_participants.conversation_id AND f.user_id = conversation_participants.user_id),
+          0
+        )
+        WHERE conversation_id IN (
+          SELECT DISTINCT m.conversation_id
+          FROM messages m
+          JOIN conversations c ON c.id = m.conversation_id AND c.type = 'direct' AND c.external_source IS NULL
+          WHERE m.thread_root_id IS NOT NULL
+        );
+      `);
+      db.prepare("INSERT INTO schema_migrations VALUES('direct-thread-unread-v1')").run();
+    }
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");

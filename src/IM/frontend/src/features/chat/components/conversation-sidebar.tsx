@@ -6,6 +6,7 @@ import { useTranslation } from "../../../i18n";
 import { classifyConversationKind, type Conversation, type ConversationKind } from "../chat-types";
 import type { Contact } from "../contacts-api";
 import { Avatar, directAvatarId, GroupAvatar } from "./avatar";
+import { ConversationMutedIcon, ConversationUnreadBadge } from "./conversation-unread-badge";
 import { NewConversationMenu } from "./new-conversation-menu";
 import {
   getDistillConversationUnavailableKey,
@@ -430,6 +431,7 @@ export function ConversationSidebar({
                     <span className="chat-sidebar-row-body">
                       <span className="chat-sidebar-row-title-line">
                         <span className="chat-sidebar-row-title">{c.title}</span>
+                        <ConversationMutedIcon muted={c.is_muted} />
                         {distillUnavailableReason ? (
                           <span className="chat-sidebar-run-state">{distillUnavailableReason}</span>
                         ) : dateStr ? (
@@ -438,11 +440,7 @@ export function ConversationSidebar({
                       </span>
                       <span className="chat-sidebar-row-preview-line">
                         <span className="chat-sidebar-row-preview">{previews.get(c.id) ?? ""}</span>
-                        {c.unread_count > 0 && (
-                          <span className="chat-sidebar-row-unread" aria-label={`${c.unread_count} unread`}>
-                            {c.unread_count}
-                          </span>
-                        )}
+                        <ConversationUnreadBadge conversation={c} />
                       </span>
                     </span>
                   </label>
@@ -464,17 +462,14 @@ export function ConversationSidebar({
                   <span className="chat-sidebar-row-body">
                     <span className="chat-sidebar-row-title-line">
                       <span className="chat-sidebar-row-title">{searchActive ? highlightMatch(c.title, search) : c.title}</span>
+                      <ConversationMutedIcon muted={c.is_muted} />
                       {dateStr && (
                         <span className="chat-sidebar-row-time">{dateStr}</span>
                       )}
                     </span>
                     <span className="chat-sidebar-row-preview-line">
                       <span className="chat-sidebar-row-preview">{searchActive ? highlightMatch(previews.get(c.id) ?? "", search) : previews.get(c.id) ?? ""}</span>
-                      {c.unread_count > 0 && (
-                        <span className="chat-sidebar-row-unread" aria-label={`${c.unread_count} unread`}>
-                          {c.unread_count}
-                        </span>
-                      )}
+                      <ConversationUnreadBadge conversation={c} />
                     </span>
                   </span>
                   </button>

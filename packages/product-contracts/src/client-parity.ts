@@ -93,8 +93,41 @@ export interface UserStreamNotificationHint {
 export interface UnreadBadgeConversationInput {
   id: string;
   unread_count?: number | null;
+  main_unread_count?: number | null;
+  unread_thread_count?: number | null;
   is_muted?: boolean | null;
   local_unseen?: boolean | null;
+}
+
+export interface ConversationUnreadSegments {
+  main: number;
+  threads: number;
+}
+
+export interface UnreadThreadJumpCandidate {
+  root_message_id: string;
+}
+
+export interface UnreadThreadJumpInput {
+  /** Unread threads ordered earliest-root-first (matching main timeline order). */
+  unreadThreads: readonly UnreadThreadJumpCandidate[];
+  /** Main-timeline message IDs currently loaded in chronological order (oldest -> newest). */
+  loadedRootIds: readonly string[];
+  /** Root message IDs currently intersecting the message viewport. */
+  visibleRootIds: ReadonlySet<string>;
+}
+
+export interface UnreadThreadJumpTarget {
+  direction: 'above' | 'below';
+  targetRootId: string;
+  /** Total unread threads in the conversation (shrinks as threads are read). */
+  totalUnreadThreads: number;
+}
+
+function clampNonNegativeInt(value: number | null | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(0, Math.trunc(value))
+    : 0;
 }
 
 /** Compute the unread count shown on an individual conversation row (retains muted conversation counts).
@@ -105,10 +138,91 @@ export interface UnreadBadgeConversationInput {
  *   Non-negative integer unread count for that single row.
  */
 export function computeConversationRowUnread(conversation: UnreadBadgeConversationInput): number {
-  const raw = typeof conversation.unread_count === 'number' && Number.isFinite(conversation.unread_count)
-    ? Math.max(0, Math.trunc(conversation.unread_count))
-    : 0;
+  const raw = clampNonNegativeInt(conversation.unread_count);
   return conversation.local_unseen ? Math.max(1, raw) : raw;
+}
+
+/** Compute split main-timeline and unread-thread counts for a conversation row across clients.
+ *
+ * Preserves backward compatibility with servers that only return `unread_count` and prevents
+ * torn optimistic states (`main=0, threads=0` while `unread_count > 0` or `local_unseen`)
+ * from hiding an active unread indicator.
+ *
+ * Args:
+ *   conversation: Conversation unread fields.
+ * Returns:
+ *   Split `{ main, threads }` non-negative integer counts.
+ */
+export function computeConversationUnreadSegments(
+  conversation: UnreadBadgeConversationInput,
+): ConversationUnreadSegments {
+  const total = computeConversationRowUnread(conversation);
+  const hasMain = typeof conversation.main_unread_count === 'number' && Number.isFinite(conversation.main_unread_count);
+  const hasThreads = typeof conversation.unread_thread_count === 'number' && Number.isFinite(conversation.unread_thread_count);
+  if (!hasMain && !hasThreads) {
+    return { main: total, threads: 0 };
+  }
+  const main = clampNonNegativeInt(conversation.main_unread_count);
+  const threads = clampNonNegativeInt(conversation.unread_thread_count);
+  if (main === 0 && threads === 0 && total > 0) {
+    return { main: total, threads: 0 };
+  }
+  return { main, threads };
+}
+
+/** Select the next off-screen unread thread jump target and direction for an active conversation.
+ *
+ * Unread threads already visible in the viewport are skipped. Remaining off-screen targets below
+ * the viewport take priority (nearest below first); otherwise the earliest target above is chosen.
+ * Unloaded root messages are classified as `above` because the main timeline is always continuous
+ * through the newest tail.
+ *
+ * Args:
+ *   input: Ordered unread threads, loaded main-timeline IDs, and visible root IDs.
+ * Returns:
+ *   Target jump descriptor, or `null` when no off-screen unread thread exists.
+ */
+export function selectUnreadThreadJumpTarget(
+  input: UnreadThreadJumpInput,
+): UnreadThreadJumpTarget | null {
+  const totalUnreadThreads = input.unreadThreads.length;
+  if (totalUnreadThreads === 0) return null;
+
+  const indexById = new Map<string, number>();
+  for (let i = 0; i < input.loadedRootIds.length; i += 1) {
+    indexById.set(input.loadedRootIds[i]!, i);
+  }
+
+  let firstVisibleIdx = -1;
+  let lastVisibleIdx = -1;
+  for (let i = 0; i < input.loadedRootIds.length; i += 1) {
+    if (!input.visibleRootIds.has(input.loadedRootIds[i]!)) continue;
+    if (firstVisibleIdx === -1) firstVisibleIdx = i;
+    lastVisibleIdx = i;
+  }
+
+  const above: string[] = [];
+  const below: string[] = [];
+  for (const thread of input.unreadThreads) {
+    const rootId = thread.root_message_id;
+    if (input.visibleRootIds.has(rootId)) continue;
+    const loadedIdx = indexById.get(rootId);
+    if (loadedIdx === undefined) {
+      above.push(rootId);
+    } else if (lastVisibleIdx !== -1 && loadedIdx > lastVisibleIdx) {
+      below.push(rootId);
+    } else {
+      above.push(rootId);
+    }
+  }
+
+  if (below.length > 0) {
+    return { direction: 'below', targetRootId: below[0]!, totalUnreadThreads };
+  }
+  if (above.length > 0) {
+    return { direction: 'above', targetRootId: above[0]!, totalUnreadThreads };
+  }
+  return null;
 }
 
 /** Compute the global app/navigation unread badge total (excludes muted conversations).

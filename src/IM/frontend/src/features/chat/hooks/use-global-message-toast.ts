@@ -136,10 +136,24 @@ function patchConversationPreview(
         : markUnread
           ? Math.max(1, item.unread_count)
           : item.unread_count;
+    const nextMainUnread =
+      typeof item.main_unread_count === "number"
+        ? explicitUnread === 0
+          ? 0
+          : markUnread
+            ? item.main_unread_count + 1
+            : item.main_unread_count
+        : undefined;
     const currentTime = Date.parse(item.last_message_at ?? "");
     const candidateTime = Date.parse(createdAt ?? "");
     if (Number.isFinite(currentTime) && Number.isFinite(candidateTime) && currentTime > candidateTime) {
-      return nextUnread !== item.unread_count ? { ...item, unread_count: nextUnread } : item;
+      return nextUnread !== item.unread_count || nextMainUnread !== item.main_unread_count
+        ? {
+            ...item,
+            unread_count: nextUnread,
+            ...(nextMainUnread !== undefined ? { main_unread_count: nextMainUnread } : {})
+          }
+        : item;
     }
     return {
       ...item,
@@ -150,7 +164,8 @@ function patchConversationPreview(
         : null,
       last_message_system_notice: null,
       last_message_at: createdAt ?? item.last_message_at,
-      unread_count: nextUnread
+      unread_count: nextUnread,
+      ...(nextMainUnread !== undefined ? { main_unread_count: nextMainUnread } : {})
     };
   });
   return patched.sort((left, right) => {
@@ -293,6 +308,8 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
                 ? {
                     ...item,
                     ...(typeof payload.unread_count === "number" ? { unread_count: payload.unread_count } : {}),
+                    ...(typeof payload.main_unread_count === "number" ? { main_unread_count: payload.main_unread_count } : {}),
+                    ...(typeof payload.unread_thread_count === "number" ? { unread_thread_count: payload.unread_thread_count } : {}),
                     ...(typeof payload.is_muted === "boolean" ? { is_muted: payload.is_muted } : {}),
                     ...(typeof payload.is_pinned === "boolean" ? { is_pinned: payload.is_pinned } : {})
                   }

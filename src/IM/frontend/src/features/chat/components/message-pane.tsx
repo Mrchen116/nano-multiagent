@@ -3,6 +3,7 @@ import { ComposerAttachmentButton, useComposerHeight } from "./composer-controls
 import { timelineDividerMessageIds } from "@nano/product-contracts/client-parity";
 import { formatHM } from "../message-time";
 import { ThreadColumn } from "./thread-column";
+import { ThreadUnreadJumpPill, type UnreadThreadJumpOutcome } from "./thread-unread-jump-pill";
 import { CooperationGuide, type CooperationGuideAgent } from "./cooperation-guide";
 import { AgentActivityPopover, type AgentActivityAnchor } from "./agent-activity-popover";
 import { ActorProfilePopover, type ActorProfileAnchor } from "./actor-profile-popover";
@@ -124,6 +125,8 @@ export interface MessagePaneProps {
   directReadThroughId?: string;
   initialThreadId?: string | null;
   threadMessageId?: string | null;
+  unreadThreads?: import("../chat-types").UnreadThreadSummary[];
+  onJumpToUnreadThread?(rootId: string): Promise<UnreadThreadJumpOutcome>;
   onOpenThread?(id: string): void;
   onCloseLocatedThread?(): void;
   returnNavigation?: React.ReactNode;
@@ -248,6 +251,8 @@ export function MessagePane({
   initialThreadId,
   directReadThroughId,
   threadMessageId,
+  unreadThreads,
+  onJumpToUnreadThread,
   onOpenThread,
   onCloseLocatedThread,
   cooperationAgent,
@@ -1443,6 +1448,17 @@ export function MessagePane({
 
       {conversation.can_write === false && !conversation.is_observer && <div className="tasks-notice"><span>{t(conversation.dissolved_at ? "tasks.history" : conversation.write_blocked_reason === "agent_private" ? "chat.messagePane.agentPrivateNotice" : conversation.write_blocked_reason === "agent_project_restricted" ? "chat.messagePane.agentProjectRestrictedNotice" : "tasks.readOnly")}</span>{conversation.visibility === "public" && !conversation.is_member && !conversation.dissolved_at && <button className="tasks-button" disabled={joining} onClick={() => { setJoining(true); setJoinError(null); void onJoin?.().catch(err => setJoinError(err instanceof Error ? err.message : t("tasks.writeFailed"))).finally(() => setJoining(false)); }}>{t("tasks.join")}</button>}</div>}
       {joinError && <p role="alert" className="tasks-notice">{joinError}</p>}
+      <div className="chat-pane-messages-stage">
+      {unreadThreads && unreadThreads.length > 0 && onJumpToUnreadThread && (
+        <ThreadUnreadJumpPill
+          conversationId={conversation.id}
+          unreadThreads={unreadThreads}
+          loadedRootIds={messages.map(m => m.id)}
+          scrollContainerRef={messagesContainerRef}
+          onJumpToRoot={onJumpToUnreadThread}
+          onOpenThreadFallback={openThread}
+        />
+      )}
       <div ref={messagesContainerRef} className="chat-pane-messages" onScroll={handleMessagesScroll}>
         <div ref={messageListRef} className="chat-pane-message-list">
           {messages.length === 0 && !initialHistoryStatus && cooperationAgent && <CooperationGuide key={conversation.id} agent={cooperationAgent}
@@ -1527,6 +1543,7 @@ export function MessagePane({
           )}
           {collaborationContent}
         </div>
+      </div>
       </div>
 
       {lifecycleNotice}
@@ -2492,14 +2509,22 @@ function ThreadEntry({message, participants, expanded, onOpen}: {
   const {t} = useTranslation();
   const thread = message.thread!;
   const names = mentionNameMap(participants);
+  const unreadCount = Math.max(0, thread.unread_count ?? 0);
+  const hasUnread = unreadCount > 0;
   return (
-    <button type="button" className="chat-thread-entry"
-      aria-expanded={expanded} data-testid={`thread-entry-${message.id}`} onClick={onOpen}>
+    <button type="button" className={`chat-thread-entry${hasUnread ? " chat-thread-entry--unread" : ""}`}
+      aria-expanded={expanded} data-testid={`thread-entry-${message.id}`} data-unread-count={hasUnread ? unreadCount : undefined} onClick={onOpen}>
       {thread.recent_replies?.map(reply => <span className="chat-thread-preview" key={reply.id}>
         <strong>{reply.display_name}</strong>
         <span>{mentionPlainText(reply.preview, names) || t("chat.messagePane.threadMessage")}</span>
       </span>)}
-      <span className="chat-thread-entry-label">{expanded && <PanelRight size={13} aria-hidden="true" />}{t(expanded ? "chat.messagePane.threadCount" : "chat.messagePane.threadViewAll", {n: thread.reply_count, count: thread.reply_count})}</span>
+      <span className="chat-thread-entry-label">
+        {expanded && <PanelRight size={13} aria-hidden="true" />}
+        {hasUnread && <span className="chat-thread-entry-dot" aria-hidden="true" />}
+        {hasUnread
+          ? t("chat.messagePane.threadUnreadNew", {n: thread.reply_count, count: thread.reply_count, unread: unreadCount})
+          : t(expanded ? "chat.messagePane.threadCount" : "chat.messagePane.threadViewAll", {n: thread.reply_count, count: thread.reply_count})}
+      </span>
     </button>
   );
 }

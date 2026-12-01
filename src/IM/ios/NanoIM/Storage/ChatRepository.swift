@@ -198,11 +198,20 @@ actor ChatRepository {
                 try db.execute(sql: "ALTER TABLE actors ADD COLUMN avatar_version TEXT")
             }
         }
+        migrator.registerMigration("v10_thread_unread_counts") { db in
+            let columns = try db.columns(in: "conversations").map(\.name)
+            if !columns.contains("main_unread_count") {
+                try db.execute(sql: "ALTER TABLE conversations ADD COLUMN main_unread_count INTEGER")
+            }
+            if !columns.contains("unread_thread_count") {
+                try db.execute(sql: "ALTER TABLE conversations ADD COLUMN unread_thread_count INTEGER")
+            }
+        }
         try migrator.migrate(queue)
         let policy = try persistence.policy()
         let handoffs = try persistence.loadHandoffs()
         try queue.write { db in
-            try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('schema.version', '9')")
+            try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('schema.version', '10')")
             try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('partition.origin', ?)", arguments: [partition.origin.absoluteString])
             try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('partition.user_id', ?)", arguments: [partition.userID])
             try applyPolicy(policy, db: db)
@@ -976,14 +985,15 @@ actor ChatRepository {
         let participantIDs = (try? encode(item.participant_ids)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
         try db.execute(sql: """
             INSERT INTO conversations(id, title, type, direct_kind, owner_id, creator_id, is_pinned, is_muted,
-                unread_count, last_message_preview, last_message_at, created_at, run_state, source_agent_id, source_node_id,
+                unread_count, main_unread_count, unread_thread_count, last_message_preview, last_message_at, created_at, run_state, source_agent_id, source_node_id,
                 external_source, external_chat_id, visibility, dissolved_at, is_member, can_write, write_blocked_reason, is_observer,
                 can_change_visibility, participant_ids_json, sort_at, refreshed_at, trimmed_at, last_message_sender_name, last_message_card_json, last_message_notice_json)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
                 title=excluded.title, type=excluded.type, direct_kind=excluded.direct_kind,
                 owner_id=excluded.owner_id, creator_id=excluded.creator_id, is_pinned=excluded.is_pinned,
                 is_muted=excluded.is_muted, unread_count=excluded.unread_count,
+                main_unread_count=excluded.main_unread_count, unread_thread_count=excluded.unread_thread_count,
                 last_message_preview=excluded.last_message_preview, last_message_at=excluded.last_message_at,
                 created_at=excluded.created_at, run_state=excluded.run_state,
                 source_agent_id=excluded.source_agent_id, source_node_id=excluded.source_node_id,
@@ -997,6 +1007,7 @@ actor ChatRepository {
                 last_message_card_json=excluded.last_message_card_json, last_message_notice_json=excluded.last_message_notice_json
             """, arguments: [item.id, item.title, item.type, item.direct_kind, item.owner_id, item.creator_id,
                              item.is_pinned ? 1 : 0, item.is_muted ? 1 : 0, item.unread_count,
+                             item.main_unread_count, item.unread_thread_count,
                              item.last_message_preview, item.last_message_at, item.created_at, item.run_state,
                              item.source_agent_id, item.source_node_id, item.external_source, item.external_chat_id,
                              item.visibility, item.dissolved_at, item.is_member.map { $0 ? 1 : 0 },
@@ -1209,7 +1220,10 @@ actor ChatRepository {
                                 participant_ids: participantIDs, type: row["type"], direct_kind: row["direct_kind"],
                                 owner_id: row["owner_id"], creator_id: row["creator_id"],
                                 is_pinned: (row["is_pinned"] as Int? ?? 0) == 1, is_muted: (row["is_muted"] as Int? ?? 0) == 1,
-                                unread_count: row["unread_count"] ?? 0, last_message_preview: row["last_message_preview"],
+                                unread_count: row["unread_count"] ?? 0,
+                                main_unread_count: row["main_unread_count"],
+                                unread_thread_count: row["unread_thread_count"],
+                                last_message_preview: row["last_message_preview"],
                                 last_message_sender_name: row["last_message_sender_name"],
                                  last_message_card: (row["last_message_card_json"] as String?).flatMap { try? decode(ChatCardPreview.self, from: $0) },
                                  last_message_system_notice: (row["last_message_notice_json"] as String?).flatMap { try? decode(ChatPreviewNotice.self, from: $0) },
