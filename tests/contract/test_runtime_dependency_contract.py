@@ -74,6 +74,7 @@ ALLOWED = {
     },
     "packages/trajectory-ui": {"@nano/product-contracts"},
     "src/IM/frontend": {
+        "@nano/product-contracts/configuration",
         "@nano/product-contracts/task-graphs",
         "@nano/product-contracts/window-bridge",
         "@nano/product-contracts/im-trajectory-http",
