@@ -325,8 +325,10 @@ export function ChatWorkspacePage() {
   const { conversationId } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const explicitLocator = new URLSearchParams(location.search).get("message_id");
-  const threadLocator = new URLSearchParams(location.search).get("thread");
+  const routeParams = new URLSearchParams(location.search);
+  const explicitLocator = routeParams.get("message_id");
+  const threadLocator = routeParams.get("thread");
+  const fromWorkSource = routeParams.get("work_source") === "1";
   const stateReturnAnchor = typeof location.state?.returnAnchorMessageId === "string" ? location.state.returnAnchorMessageId : null;
   const [cleanupAnchor, setCleanupAnchor] = useState<{conversationId: string; messageId: string} | null>(null);
   const workReturnUrl = typeof location.state?.workReturnUrl === "string" ? location.state.workReturnUrl : null;
@@ -673,7 +675,45 @@ export function ChatWorkspacePage() {
     savedReadingPos &&
       (streamState.messages.length === 0 || streamState.messages.at(-1)?.id === savedReadingPos.latestId),
   );
-  const locatorMessageId = threadLocator
+  // Work records can predate thread-aware links. A reply is never in main history,
+  // so resolve its location by identity before starting main-timeline pagination.
+  const needsWorkSource = Boolean((fromWorkSource || workReturnUrl) && explicitLocator && !threadLocator &&
+    !(streamState.conversation_id === conversationId && streamState.messages.some(message => message.id === explicitLocator && !message.thread_root_message_id)));
+  const workSource = useQuery({
+    queryKey: ["chat", "work-source", selfUserId, conversationId, explicitLocator, location.key, cleanupRevision],
+    enabled: needsWorkSource && Boolean(selfUserId && activeConversation),
+    queryFn: async ({signal}) => (await getMessageDetail(conversationId!, explicitLocator!, signal)).message.thread_root_message_id ?? null,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: false,
+  });
+  const workSourceRoot = needsWorkSource && activeConversation && workSource.data;
+  useEffect(() => {
+    if (!workSourceRoot || useAuthStore.getState().user?.id !== selfUserId) return;
+    const params = new URLSearchParams(location.search);
+    params.set("thread", workSourceRoot);
+    navigate({pathname: location.pathname, search: params.toString(), hash: location.hash}, {replace: true, state: location.state});
+  }, [workSourceRoot, selfUserId, location, navigate]);
+  let workSourceNotice = "";
+  let retryWorkSource = false;
+  if (needsWorkSource && activeConversation) {
+    if (workSource.isFetching || workSource.isPending || workSourceRoot) {
+      workSourceNotice = "正在定位原消息…";
+    } else if (workSource.isError) {
+      if ((workSource.error as {status?: number}).status === 404) {
+        // The message lookup can return 404 even when the chat is still readable.
+        workSourceNotice = "聊天已打开，但原消息已不可定位";
+      } else if (isAccessDenied(workSource.error)) {
+        workSourceNotice = "无法读取此聊天";
+      } else {
+        workSourceNotice = "无法定位原消息，请重试";
+        retryWorkSource = true;
+      }
+    }
+  }
+  const visibleLocatorNotice = workSourceNotice || locatorNotice;
+  const locatorMessageId = threadLocator || (needsWorkSource && !(workSource.isSuccess && workSource.data === null))
     ? null
     : explicitLocator ??
       (cleanupAnchor?.conversationId === conversationId
@@ -1509,7 +1549,11 @@ export function ChatWorkspacePage() {
   return (
     <AvatarIdentities actors={workspaceActors} source="members">
     <div className="chat-workspace" ref={chatRootRef}>
-      {(workReturnUrl || locatorNotice) && <div className="im-work-chat-navigation" role="status">{workReturnUrl && <button type="button" onClick={() => navigate(workReturnUrl)}>{t("agents.work.← 返回工作")}</button>}{locatorNotice && <span>{t(`agents.work.${locatorNotice}`, {defaultValue:locatorNotice})}</span>}</div>}
+      {(workReturnUrl || visibleLocatorNotice) && <div className="im-work-chat-navigation" role="status">
+        {workReturnUrl && <button type="button" onClick={() => navigate(workReturnUrl)}>{t("agents.work.← 返回工作")}</button>}
+        {visibleLocatorNotice && <span>{t(`agents.work.${visibleLocatorNotice}`, {defaultValue:visibleLocatorNotice})}</span>}
+        {retryWorkSource && <button type="button" onClick={() => void workSource.refetch()}>{t("common.retry")}</button>}
+      </div>}
       {forkToast && (
         <div className="fork-toast show" role="status" aria-live="polite">
           <div className="min-w-0 flex-1">
@@ -1628,9 +1672,13 @@ export function ChatWorkspacePage() {
             focusMessageId={locatorMessageId}
             initialThreadId={threadLocator}
             threadMessageId={explicitLocator}
-            onOpenThread={id => navigate(`${location.pathname}?thread=${encodeURIComponent(id)}`, {
-              state: {...location.state, fromThreadTimeline: true}
-            })}
+            onOpenThread={id => {
+              if (id === threadLocator) return;
+              navigate(`${location.pathname}?thread=${encodeURIComponent(id)}`, {
+                replace: Boolean(threadLocator),
+                state: threadLocator ? location.state : {...location.state, fromThreadTimeline: true},
+              });
+            }}
             onCloseLocatedThread={() => location.state?.fromThreadTimeline
               ? navigate(-1) : navigate(location.pathname, {replace: true, state: location.state})}
             cooperationAgent={messagesQuery.isSuccess && !messagesQuery.isFetching && hasMoreHistory === false && messagesQuery.data.items.length === 0 ? cooperationAgent : undefined}

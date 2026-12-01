@@ -780,6 +780,29 @@ describe("MessagePane", () => {
       expect(composer.value).toBe("");
     });
 
+    it.each([
+      { isComposing: true, keyCode: 13 },
+      { isComposing: false, keyCode: 229 },
+    ])("leaves an IME confirmation Enter to the input method (%j)", async (imeEvent) => {
+      const user = userEvent.setup();
+      const onSend = vi.fn();
+      render(<MessagePane conversation={DIRECT_CONV} messages={BASE_MESSAGES} mentionCandidates={[]} onSend={onSend} />);
+      const composer = screen.getByRole("textbox");
+      await user.type(composer, "confirmed draft");
+
+      await act(async () => {
+        expect(fireEvent.keyDown(composer, { key: "Enter", ...imeEvent })).toBe(true);
+        fireEvent.keyDown(composer, { key: "Enter", keyCode: 13, repeat: true });
+      });
+      expect(onSend).not.toHaveBeenCalled();
+      expect(composer).toHaveValue("confirmed draft");
+
+      fireEvent.keyUp(composer, { key: "Enter", keyCode: 13 });
+      await user.keyboard("{Enter}");
+      expect(onSend).toHaveBeenCalledExactlyOnceWith("confirmed draft", [], undefined, expect.any(String));
+      expect(composer).toHaveValue("");
+    });
+
     it("keeps the draft when the asynchronous send fails", async () => {
       const user = userEvent.setup();
       const onSend = vi.fn().mockRejectedValue(new Error("send failed"));
@@ -983,6 +1006,23 @@ describe("MessagePane", () => {
       await user.keyboard("{Enter}");
       expect(onSend).not.toHaveBeenCalled();
       expect(composer.value).toBe("/\n");
+    });
+
+    it("does not let a held IME confirmation Enter select a chat mention", async () => {
+      const user = userEvent.setup();
+      const onSend = vi.fn();
+      render(<MessagePane conversation={GROUP_CONV} messages={[]} mentionCandidates={MENTION_CANDIDATES} onSend={onSend} />);
+      const composer = screen.getByRole("textbox");
+      await user.type(composer, "@Pla");
+
+      expect(fireEvent.keyDown(composer, { key: "Enter", keyCode: 229 })).toBe(true);
+      fireEvent.keyDown(composer, { key: "Enter", keyCode: 13, repeat: true });
+      expect(composer).toHaveValue("@Pla");
+
+      fireEvent.keyUp(composer, { key: "Enter", keyCode: 13 });
+      await user.keyboard("{Enter}");
+      expect(composer).toHaveValue("@Planner ");
+      expect(onSend).not.toHaveBeenCalled();
     });
 
     it("keeps mobile Enter as newline while mention candidates are open", async () => {

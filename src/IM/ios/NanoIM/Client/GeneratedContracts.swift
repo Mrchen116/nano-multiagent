@@ -105,7 +105,6 @@ enum UserNotificationKindContract: String, Codable, CaseIterable, Sendable, Hash
     case mention
     case messageCompleted = "message_completed"
     case chatPermission = "chat_permission"
-    case workPermission = "work_permission"
 }
 
 /// Server-projected per-recipient notification directive on `/im/ws/user`.

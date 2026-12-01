@@ -5,6 +5,7 @@ import { useLocation } from "react-router-dom";
 
 import type { Conversation } from "../chat-types";
 import { getConversation, listConversations } from "../chat-api";
+import { isDesktopClient } from "../../../desktop/desktop-context";
 import { i18n } from "../../../i18n";
 import { useAuthStore } from "../../auth/auth-store";
 import { subscribeUserStream, type UserStreamEvent } from "../../../realtime/user-stream";
@@ -241,7 +242,6 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
   const queryClient = useQueryClient();
   const location = useLocation();
   const pathnameRef = useRef(location.pathname);
-  const searchRef = useRef(location.search);
   const selfUserId = useAuthStore((s) => s.user?.id ?? null);
   const selfUserIdRef = useRef<string | null>(selfUserId);
   /** 按会话记录已处理 event_id，避免重复 toast。 */
@@ -252,12 +252,11 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
 
   useEffect(() => {
     pathnameRef.current = location.pathname;
-    searchRef.current = location.search;
     const viewedConversationId = location.pathname.startsWith("/chat/")
       ? location.pathname.slice("/chat/".length)
       : null;
     if (viewedConversationId) clearLocalUnreadFeedback(viewedConversationId);
-  }, [location.pathname, location.search]);
+  }, [location.pathname]);
 
   useEffect(() => {
     selfUserIdRef.current = selfUserId;
@@ -299,43 +298,6 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
                 : item
             )
           );
-          return;
-        }
-
-        if (event.eventType === "agent.work.updated") {
-          const hint = event.notificationHint;
-          if (!hint || !hint.eligible || hint.replayed || hint.kind !== "work_permission") return;
-          if (
-            hint.agent_id &&
-            pathnameRef.current === `/settings/agents/${hint.agent_id}` &&
-            searchRef.current.includes("view=work")
-          ) {
-            return;
-          }
-          if (globalNotifiedKeysRef.current.has(hint.dedupe_key)) return;
-          globalNotifiedKeysRef.current.add(hint.dedupe_key);
-          const agentTitle = hint.sender_name || hint.agent_id || i18n.t("chat.toast.agent");
-          const preview = i18n.language.startsWith("en")
-            ? "Tool approval needed — click to open Agent Work"
-            : "等待工具授权，点击打开助手 Work 处理";
-          setToast({
-            id: hint.dedupe_key,
-            conversationId: "",
-            targetRoute: hint.target_route,
-            senderName: agentTitle,
-            preview,
-            titleOverride: agentTitle,
-            isGroupOverride: false
-          });
-          setAgentCompletionCandidate({
-            conversationId: "",
-            senderUserId: hint.agent_id ? `agent:${hint.agent_id}` : "agent",
-            senderName: agentTitle,
-            messageKey: hint.dedupe_key,
-            messageId: hint.dedupe_key,
-            preview,
-            targetRoute: hint.target_route
-          });
           return;
         }
 
@@ -451,7 +413,8 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
             setAgentCompletionCandidate(bgCandidate);
           }
 
-          if (viewingConversation) return;
+          // The desktop host owns native notifications for messages and approvals; keep sidebar/unread updates only.
+          if (viewingConversation || isDesktopClient()) return;
           state.notifiedMessageKeys.add(hint.dedupe_key);
           globalNotifiedKeysRef.current.add(hint.dedupe_key);
           setToast({
@@ -467,7 +430,7 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
           return;
         }
 
-        // Fallback branch for synthetic test events without server `notification_hint`
+        // Compatibility for older streams without server `notification_hint`.
         const conversations = queryClient.getQueryData<Conversation[]>(["chat", "conversations"]);
         const cachedConversation = conversations?.find((conversation) => conversation.id === conversationId);
         const mentionsSelf = mentionsUserInContent(payload, selfUserIdRef.current);
@@ -511,6 +474,7 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
             ?.find((item) => item.id === conversationId);
           if (
             viewingConversation ||
+            isDesktopClient() ||
             resolvedSelfAuthored ||
             (Boolean(latestConv?.is_muted) && !mentionsSelf) ||
             state.notifiedMessageKeys.has(candidate.messageKey)

@@ -876,8 +876,15 @@ export function MessagePane({
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (isMobile && e.key === "Enter") {
-      // Preserve the keyboard's native newline/IME action, including with pickers open.
+    // An IME confirmation can arrive after compositionend, with isComposing false but keyCode 229.
+    if (e.key === "Enter" && (isMobile || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)) {
+      // Keep the native action without letting the app's pickers claim this Enter.
+      e.stopPropagation();
+      return;
+    }
+    if (e.key === "Enter" && !e.shiftKey && e.repeat) {
+      // A held confirmation key is not a second press after the IME finishes.
+      e.preventDefault();
       e.stopPropagation();
       return;
     }
@@ -889,12 +896,12 @@ export function MessagePane({
     // feat-430: while the slash picker is open it owns Arrow/Enter/Tab/Esc (its own
     // window keydown handler). Here we only stop Enter from sending the raw `/...` text.
     if (slashMatch !== null) {
-      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
       }
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === "Enter" && !e.shiftKey) {
       if (mentionQuery !== null) return;
       e.preventDefault();
       void commit(draft);
@@ -1263,6 +1270,10 @@ export function MessagePane({
     setActorCardAnchor(null);
     setPersonAnchor(null);
   }, [conversation.id]);
+  useEffect(() => {
+    setActivityAnchor(current => current?.element.isConnected ? current : null);
+    setPersonAnchor(current => current?.element.isConnected ? current : null);
+  }, [openThreadId]);
   const openActivity = useCallback((next: AgentActivityAnchor) => {
     setActorCardAnchor(null);
     setPersonAnchor(null);
@@ -1351,6 +1362,38 @@ export function MessagePane({
     if (!uid || uid === selfUserId || !visibleHumansById.has(uid)) return null;
     return uid;
   }
+
+  function renderMessageAvatar(message: Message, surface: "timeline" | "thread") {
+    const { sender } = message;
+    const name = sender.display_name ?? sender.id;
+    // The same root message can be visible in both panes at once.
+    const anchorKey = `${surface}:${message.id}`;
+    const avatar = <span className="chat-bubble-avatar" data-testid={`${surface === "thread" ? "thread-" : ""}message-avatar-${message.id}`}>
+      <Avatar id={sender.avatar_id ?? message.sender_user_id} size={30} />
+    </span>;
+
+    if (sender.type === "agent" && !message.work_record_deleted && globalAgentIds.includes(sender.id)) {
+      return <button type="button" className="chat-agent-activity-trigger"
+        aria-label={t("chat.agentActivity.trigger", {name})}
+        aria-haspopup="dialog" aria-expanded={activityAnchor?.element.dataset.activityAnchor === anchorKey}
+        data-activity-anchor={anchorKey}
+        onClick={event => openActivity({agentId: sender.id, name, element: event.currentTarget})}
+      >{avatar}</button>;
+    }
+
+    const userId = eligibleHumanSenderId(message);
+    if (userId) {
+      return <button type="button" className="chat-person-popover-trigger"
+        aria-label={t("chat.personPopover.trigger", {name})}
+        aria-haspopup="dialog" aria-expanded={personAnchor?.element.dataset.personAnchor === anchorKey}
+        data-person-anchor={anchorKey}
+        onClick={event => openPersonPopover({userId, element: event.currentTarget})}
+      >{avatar}</button>;
+    }
+
+    return avatar;
+  }
+
   const directAgent = conversation.type === "direct" ? conversation.participants.find(participant =>
     participant.type === "agent" && !participant.is_deleted && globalAgentIds.includes(participant.id)) : undefined;
   const chatActors = useMemo(() => [
@@ -1386,9 +1429,29 @@ export function MessagePane({
     ? messages.find((m) => m.id === activeSurface.messageId)
     : null;
 
+  function closeThread() {
+    if (!openThreadId) return;
+    const origin = document.getElementById(`chat-message-${openThreadId}`);
+    setOpenThreadId(null);
+    if (initialThreadId) onCloseLocatedThread?.();
+    requestAnimationFrame(() => {
+      const target = origin?.querySelector<HTMLElement>(".chat-thread-entry")
+        ?? origin?.querySelector<HTMLElement>(".chat-bubble-card");
+      target?.focus({ preventScroll: true });
+      if (isMobile) target?.scrollIntoView?.({block: "nearest"});
+    });
+  }
+
   return (
     <AvatarIdentities actors={chatActors}>
-    <section className={["chat-pane", activeSurface ? "chat-pane--message-actions-open" : "", openThreadId ? "chat-pane--with-thread" : ""].filter(Boolean).join(" ")} aria-label={conversation.title}>
+    <section className={["chat-pane", activeSurface ? "chat-pane--message-actions-open" : "", openThreadId ? "chat-pane--with-thread" : ""].filter(Boolean).join(" ")} aria-label={conversation.title}
+      onKeyDown={event => {
+        if (!openThreadId || conversation.external_source || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        // The window-level slash picker handles Escape in the main composer.
+        if (slashOpen && event.target === composerRef.current) return;
+        event.preventDefault();
+        closeThread();
+      }}>
       <div className="chat-pane-main">
       <header className="chat-pane-header">
         {onBack && (
@@ -1484,12 +1547,8 @@ export function MessagePane({
                     historyProcess={historyProcess}
                     selfUserId={selfUserId}
                     workHref={workHrefFor(m)}
-                    onActivity={m.sender.type === "agent" && !m.work_record_deleted && globalAgentIds.includes(m.sender.id) ? openActivity : undefined}
+                    avatar={renderMessageAvatar(m, "timeline")}
                     onActorClick={openActorCard}
-                    activityExpanded={activityAnchor?.element.dataset.activityAnchor === m.id}
-                    personUserId={eligibleHumanSenderId(m)}
-                    onPerson={openPersonPopover}
-                    personExpanded={personAnchor?.element.dataset.personAnchor === m.id}
                     interactiveMentionIds={interactiveMentionIds}
                     onMentionClick={conversation.external_source || !onStartDirectChat ? undefined : handleMentionChipClick}
                     conversationId={conversation.id}
@@ -1695,6 +1754,7 @@ export function MessagePane({
         <ThreadColumn key={openThreadId} conversation={conversation} rootId={openThreadId}
           targetId={openThreadId === initialThreadId ? threadMessageId : null} selfUserId={selfUserId}
           mentionCandidates={mentionCandidates} isMobile={isMobile} onRead={onReadMessage}
+          renderAvatar={message => renderMessageAvatar(message, "thread")}
           renderQuote={quote => replyPreview(quote, conversation.participants, zh)}
           renderBody={(message, sendCard, submittedMessageId, locate) => <MessageContents message={message}
             participants={conversation.participants} onActorClick={openActorCard} readOnly={conversation.can_write===false} isGroup={isGroup}
@@ -1705,17 +1765,7 @@ export function MessagePane({
             onMentionClick={conversation.external_source || !onStartDirectChat ? undefined : handleMentionChipClick} />}
           renderReceipt={message => message.sender_user_id === selfUserId && Boolean(message.receipts?.length) &&
               <MessageReceipt receipts={message.receipts ?? []} load={historyProcess && (signal => historyProcess.load(message.id,signal))} />}
-          onClose={() => {
-            const origin = document.getElementById(`chat-message-${openThreadId}`);
-            setOpenThreadId(null);
-            if (initialThreadId) onCloseLocatedThread?.();
-            requestAnimationFrame(() => {
-              const target = origin?.querySelector<HTMLElement>(".chat-thread-entry")
-                ?? origin?.querySelector<HTMLElement>(".chat-bubble-card");
-              target?.focus({ preventScroll: true });
-              if (isMobile) target?.scrollIntoView?.({block: "nearest"});
-            });
-          }}
+          onClose={closeThread}
           onSent={message => onRecoveredRef.current?.(message)} />
       )}
     </section>
@@ -2076,12 +2126,8 @@ function MessageBubble({
   historyProcess,
   selfUserId,
   workHref,
-  onActivity,
+  avatar,
   onActorClick,
-  activityExpanded,
-  personUserId,
-  onPerson,
-  personExpanded,
   interactiveMentionIds,
   onMentionClick,
   availableMessageIds,
@@ -2110,12 +2156,8 @@ function MessageBubble({
   onInteractionSend(input: InteractionReplyInput, key: string): Promise<unknown>;
   selfUserId?: string | null;
   workHref?: string;
-  onActivity?(anchor: AgentActivityAnchor): void;
+  avatar: React.ReactNode;
   onActorClick?(actor: Actor, element: HTMLElement): void;
-  activityExpanded?: boolean;
-  personUserId?: string | null;
-  onPerson?(anchor: PersonPopoverAnchor): void;
-  personExpanded?: boolean;
   interactiveMentionIds?: ReadonlySet<string>;
   onMentionClick?(targetId: string, element: HTMLElement): void;
   availableMessageIds?: ReadonlySet<string>;
@@ -2298,10 +2340,6 @@ function MessageBubble({
         : null
     : null;
 
-  const messageAvatar = <span className="chat-bubble-avatar" data-testid={`message-avatar-${message.id}`}>
-    <Avatar id={message.sender.avatar_id ?? message.sender_user_id} size={30} />
-  </span>;
-
   if (isSystem) {
     const noticeText = formatSystemNotice(t, message.system_notice, isDirectChat);
     const parsedOperator =
@@ -2349,23 +2387,7 @@ function MessageBubble({
       data-thread-selected={threadSelected || undefined}
       className={`chat-bubble chat-bubble--${isUser ? "user" : "agent"} flex ${rowFlex} gap-2 items-end`}
     >
-      {onActivity ? <button
-        type="button"
-        className="chat-agent-activity-trigger"
-        aria-label={t("chat.agentActivity.trigger", {name: message.sender.display_name ?? message.sender.id})}
-        aria-haspopup="dialog"
-        aria-expanded={Boolean(activityExpanded)}
-        data-activity-anchor={message.id}
-        onClick={event => onActivity({agentId: message.sender.id, name: message.sender.display_name ?? message.sender.id, element: event.currentTarget})}
-      >{messageAvatar}</button> : personUserId && onPerson ? <button
-        type="button"
-        className="chat-person-popover-trigger"
-        aria-label={t("chat.personPopover.trigger", {name: message.sender.display_name ?? message.sender.id})}
-        aria-haspopup="dialog"
-        aria-expanded={Boolean(personExpanded)}
-        data-person-anchor={message.id}
-        onClick={event => onPerson({userId: personUserId, element: event.currentTarget})}
-      >{messageAvatar}</button> : messageAvatar}
+      {avatar}
       <div className="chat-bubble-column flex flex-col min-w-0">
         {(!isUser || message.pa_agent_id) && (showSender || message.pa_agent_id || message.delegation) && (
           <div className="chat-bubble-meta" aria-label={message.pa_agent_id ? t('pa.senderLabel', {name:message.sender.display_name ?? message.sender.id}) : undefined}>

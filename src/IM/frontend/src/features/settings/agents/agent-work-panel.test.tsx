@@ -300,7 +300,7 @@ describe("Agent work view", () => {
     expect(screen.getAllByTestId("process-item")).toHaveLength(1);
     fireEvent.click(screen.getByRole("link", { name: "原消息" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/chat/group-a"));
-    expect(router.state.location.search).toBe("?message_id=m-a");
+    expect(router.state.location.search).toBe("?message_id=m-a&work_source=1");
     fireEvent.click(screen.getByRole("button", { name: "Return to work" }));
     expect(await screen.findByText("Actual message")).toBeVisible();
   });
@@ -392,7 +392,7 @@ describe("Agent work view", () => {
     expect(screen.getByText("Actual scheduled report")).toBeVisible();
     fireEvent.click(screen.getByRole("link", { name: "投递聊天 · 原消息" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/chat/target-chat"));
-    expect(router.state.location.search).toBe("?message_id=sent-message");
+    expect(router.state.location.search).toBe("?message_id=sent-message&work_source=1");
   });
 
   it("labels a registered workflow execution using its real scope", async () => {
@@ -475,11 +475,11 @@ it("loads a newly available process page, refreshes its tools and restores it af
   expect(await screen.findByText("Later page message")).toBeVisible();
 });
 
-it("lets the online Gateway validate an unresolved permission after IM recovery", async () => {
+it("keeps historical Work permission items read-only even when the node is online", async () => {
   view = {...view,main_execution:"unknown",turns:[{...view.turns[0],status:"unknown",items:[{item_id:"permission:p",seq:1,kind:"permission",payload:{request_id:"p",tool_name:"bash",tool_input:{command:"pwd"},question:"Allow execution?",status:"pending",options:[{id:"allow_once",label:"Allow",description:""}]}}]}]};
   renderWork();
   fireEvent.click(await screen.findByText("Inbox 唤醒"));
-  expect(screen.getByRole("button",{name:"允许"})).toBeEnabled();
+  expect(screen.getByRole("button",{name:"允许"})).toBeDisabled();
 });
 
 it("shows repeated reasoning from one model output once while retaining its body and tool", async () => {
@@ -725,7 +725,7 @@ it("reads only visible Work previews and loads the exact tool body when expanded
   expect(mocks.fetch.mock.calls.some(([url]) => url.includes("/items?view=preview&after_seq=0"))).toBe(true);
   expect(mocks.fetch.mock.calls.some(([url]) => url.endsWith("/items/tool%3Aread"))).toBe(false);
   const sentRow = screen.getByRole("button", {name: /send_message.*调用完成/}).closest("li")!;
-  expect(within(sentRow).getByRole("link", {name: "原消息"})).toHaveAttribute("href", "/chat/group-a?message_id=committed");
+  expect(within(sentRow).getByRole("link", {name: "原消息"})).toHaveAttribute("href", "/chat/group-a?message_id=committed&work_source=1");
   fireEvent.click(read);
   expect(await screen.findByText("actual stored report body")).toBeVisible();
   expect(screen.getByText("/report.md")).toBeVisible();
@@ -874,7 +874,7 @@ it("opens saved Cron delivery from the on-demand history in delegation", async (
   deliveries.open = true;
   const receipt = within(deliveries).getAllByText("Cron 实际投递")[0].closest("details")!;
   receipt.open = true;
-  expect(within(receipt).getByRole("link", {name: "投递聊天 · 原消息"})).toHaveAttribute("href", "/chat/target-chat?message_id=sent-message");
+  expect(within(receipt).getByRole("link", {name: "投递聊天 · 原消息"})).toHaveAttribute("href", "/chat/target-chat?message_id=sent-message&work_source=1");
 });
 
 it("retains saved records through transient refresh failure and hides them when Work access is revoked", async () => {

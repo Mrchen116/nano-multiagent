@@ -1000,6 +1000,8 @@
       "未执行": "Not executed",
       "← 返回工作": "← Back to work",
       "已定位原消息": "Original message located",
+      "正在定位原消息…": "Locating original message…",
+      "无法定位原消息，请重试": "Could not locate the original message. Try again.",
       "无法读取此聊天": "Unable to read this chat",
       "正在加载原消息所在历史…": "Loading original message history…",
       "历史读取失败，请重新打开链接重试": "Unable to load history. Reopen the link to retry.",
@@ -1131,6 +1133,11 @@
     }
   },
   "chat": {
+    "browserVersion": {
+      "title": "Update your browser to open chat",
+      "description": "Your browser version is too old to display chat. Update to Safari 16.4 or later, or open Crewden in the latest Chrome on your computer.",
+      "backToChats": "Back to chats"
+    },
     "deletedAgent": "Agent deleted",
     "toast": {
       "newMessage": "New message",

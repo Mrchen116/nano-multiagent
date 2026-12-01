@@ -9,7 +9,7 @@ Adapted from DSH's `cordis-plugin-development`; provenance and adaptation scope 
 
 ## Nano scope
 
-The current destination is this Agent's workspace. Nano owns identity, approvals, credentials, Inbox delivery, node lifecycle and its Web IM/iOS/Feishu clients. DSH Web UI slots and MCP templates are not supported Nano destinations. Plugins are trusted local code, not an OS sandbox. Respect disabled Skills and existing tool choices. Use existing tools for one-off work, Skills for reusable knowledge and Workflow/Cron for orchestration.
+The current destination is this Agent's workspace. Nano owns identity, approvals, credentials, Inbox delivery, node lifecycle and its Web IM/Desktop/iOS/Feishu/WeChat clients. DSH Web UI slots and MCP templates are not supported Nano destinations. Plugins are trusted local code, not an OS sandbox. Respect disabled Skills and existing tool choices. Use existing tools for one-off work, Skills for reusable knowledge and Workflow/Cron for orchestration.
 
 ## Design or review
 
@@ -25,7 +25,7 @@ Inspect the proposed or existing plugin against current APIs. Report design choi
 
 ## Knowledge sources, in order
 
-1. The finite `describe_api` result locates the currently installed public interfaces; it substitutes for DSH's broad Host/Client inspection tools in Nano.
+1. `plugin_manager(action: describe_api)` locates the currently installed public package READMEs and declarations for supported Nano topics. When `cordis_inspect_list` and `cordis_inspect_query` are enabled on a root session or explicit `subagent_fork` with a workspace (bundled with the `plugin_management` Feature or enabled individually), use them for read-only inspection of registered host services, events, plugin config schemas, and visible tool contracts; they do not open dynamic code execution or Host profile editing.
 2. Read those package READMEs and the relevant public types. Do not guess paths from a profile or copy another version's API.
 3. Start source-level diagnosis from a concrete installation or runtime failure. Missing browser control or a failed optional output is not a reason to repair the environment, inspect credentials or unrelated sessions, or modify the host.
 
