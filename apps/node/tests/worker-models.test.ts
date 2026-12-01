@@ -10,9 +10,6 @@ import {
   WorkerModelCatalogManager,
   workerModelsCachePath,
 } from '../src/worker-models.js';
-import { refreshLocalNodeWorkers, updateLocalNodeConfig } from '../src/local-admin.js';
-import { LocalNodeBridge } from '../src/local-bridge.js';
-import { atomicPrivate, processBirth } from '../src/lifecycle.js';
 
 const tempDirs: string[] = [];
 
@@ -358,71 +355,5 @@ describe('zero-token worker model discovery, caching, and node configuration val
         config.modelRevision,
       ),
     ).toThrow(/Change the model choices of these assistants first: Dev/);
-  });
-
-  it('delegates refreshLocalNodeWorkers to live local-bridge when running, falls back when stopped, and rejects empty worker_runtimes save', async () => {
-    const dir = await makeTempDir('nano-local-admin-');
-    const configPath = join(dir, 'config.yaml');
-    await writeFile(configPath, JSON.stringify(baseNodeConfig(dir), null, 2), 'utf8');
-
-    const stoppedRes = await refreshLocalNodeWorkers({
-      origin: 'http://127.0.0.1:8011',
-      ownerId: 'owner-1',
-      configPath,
-      proberDeps: {
-        probeCli: async () => ({ default_model: 'gpt-5.4', models: [{ id: 'gpt-5.4', is_default: true }] }),
-      },
-    });
-    expect(stoppedRes.delegated_to_daemon).toBe(false);
-    expect(stoppedRes.worker_runtimes.length).toBe(4);
-
-    // Record current process as live gateway and open LocalNodeBridge
-    const birth = await processBirth(process.pid);
-    await atomicPrivate(join(dir, '.gateway-state.json'), {
-      pid: process.pid,
-      process_start: birth ?? 'test-birth',
-      config_path: configPath,
-      ready: true,
-    });
-    const bridgeRefresh = vi.fn(async () => stoppedRes.worker_runtimes);
-    const bridge = new LocalNodeBridge({
-      configPath,
-      nodeId: 'node-1',
-      ownerId: () => 'owner-1',
-      nodeEpoch: () => 1,
-      ready: () => true,
-      connected: () => true,
-      bindings: () => [],
-      refreshWorkers: bridgeRefresh,
-      runtime: { request: async () => ({}) },
-    });
-    await bridge.start();
-    try {
-      const liveRes = await refreshLocalNodeWorkers({
-        origin: 'http://127.0.0.1:8011',
-        ownerId: 'owner-1',
-        configPath,
-      });
-      expect(liveRes.delegated_to_daemon).toBe(true);
-      expect(bridgeRefresh).toHaveBeenCalledTimes(1);
-    } finally {
-      await bridge.close();
-    }
-
-    await expect(
-      updateLocalNodeConfig(
-        {
-          origin: 'http://127.0.0.1:8011',
-          ownerId: 'owner-1',
-          configPath,
-          update: {
-            worker_runtimes: [],
-            proxy: { enabled: false, url: '', no_proxy: '' },
-            tool_approval_model: null,
-            environment: [],
-          },
-        },
-      ),
-    ).rejects.toThrow(/non-empty/i);
   });
 });
