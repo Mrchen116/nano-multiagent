@@ -1,6 +1,6 @@
 # Private services and local observation
 
-Query `service`, and `events` when observing calls. Follow the public Cordis interfaces. These are DSH composition rules: scope controls contributions and event visibility; `isolate` controls service instances. A preset plugin that provides a service isolates its provider and all consumers together.
+Query `describe_api` with topic `service`, and `events` when observing calls; when `cordis_inspect_list` and `cordis_inspect_query` are enabled, you can also inspect live host services, events, and plugin configuration schemas read-only. Follow the public Cordis interfaces. These are DSH composition rules: scope controls contributions and event visibility; `isolate` controls service instances. A preset plugin that provides a service isolates its provider and all consumers together.
 
 ```yaml
 - insert:

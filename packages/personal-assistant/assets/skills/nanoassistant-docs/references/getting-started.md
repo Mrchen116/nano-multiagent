@@ -1,8 +1,16 @@
 # 启动与首次聊天
 
-按“先 IM，后 Gateway，再绑定并聊天”的顺序启动。
+日常终端用户推荐优先通过 **Desktop 客户端（macOS Apple Silicon / Windows x64）** 零命令行接入，或在登录 IM 后从官网/应用入口安装原生 iOS 客户端；自托管或开发者 checkout 环境则按“先 IM，后 Gateway，再绑定并聊天”的顺序启动。
 
-## 1. 准备环境和 Gateway 配置
+## 方式 A：Desktop 客户端零命令行接入
+
+- 安装并打开桌面客户端后，按向导登录账号并选择是否将本机接入为运行节点；无需手工安装 Node.js 或编写 `config.yaml`。
+- 桌面端负责本机节点准备、登录自启、常驻菜单栏/托盘、平滑接管已有后台节点，以及在图形界面中管理模型服务、节点状态、日志、代理、Worker 与日常 Chrome 配对。
+- 如只需纯聊天（使用已绑定的其他电脑节点），也可直接通过 Web IM、Desktop 或 iOS 客户端登录使用。
+
+## 方式 B：自托管 / 仓库环境启动
+
+### 1. 准备环境和 Gateway 配置
 
 项目要求 Node.js 22.19+（或 24+）和仓库锁定的 pnpm。先执行 `pnpm install --frozen-lockfile && pnpm build`；Web 静态资源在 `src/IM/frontend` 执行 `npm ci && npm run build`。默认 Gateway 配置位于 `~/.nanoassistant/config.yaml`。最小结构如下：
 
@@ -43,7 +51,7 @@ llm:
 - 省略 `agents[].workspace_root` 时，默认使用 `~/.nanoassistant/workspaces/<agent_id>/` 并自动创建。
 - 配置、密钥、状态文件和日志属于本机运行数据，不应作为普通项目文件分享。
 
-## 2. 启动 IM
+### 2. 启动 IM
 
 在项目 checkout 中运行：
 
@@ -58,7 +66,7 @@ pnpm im --host 0.0.0.0 --port 8011
 
 先用 `http://127.0.0.1:8011/health` 判断 HTTP 是否可达。若健康检查可达但页面不存在，检查当前安装或 checkout 是否包含已经构建的 Web IM 静态资源。
 
-## 3. 启动 Gateway
+### 3. 启动 Gateway
 
 ```bash
 pnpm pa
@@ -78,9 +86,9 @@ macOS 默认使用当前用户的 LaunchAgent，登录后启动并在异常退�
 
 `Gateway started (pid=...)` 只证明 Gateway 已创建有效运行态且当时存活，不证明 IM、Agent 或渠道已经就绪。继续检查 `gateway.log` 和 Web IM 节点状态。若同时显示 `Autostart: failed`，Gateway 虽已降级运行，但命令会返回非零；应保留错误并排查 LaunchAgent。
 
-## 4. 绑定并聊天
+### 4. 绑定并聊天
 
 - 首次连接未绑定节点时，按终端显示的链接打开绑定页，并在本机终端确认设备及 Agent 移交。
-- 节点已绑定且 online 后，打开 `/chat` 发送消息。
+- 节点已绑定且 online 后，打开 `/chat` 发送消息；首次与 PA 或全局助手私聊时，可在对话中顺便商定长期职责（`.nanoassistant/ROLE.md`），也可先直接交办第一件具体任务。
 - 输入区显示 `Chat unavailable` 时，按卡片提示先完成绑定或恢复 Gateway online。
-- 发送瞬间节点失效时，Web IM 保留草稿并显示失败，不要求重新输入。
+- 发送瞬间节点失效时，客户端保留草稿并显示失败，不要求重新输入。
