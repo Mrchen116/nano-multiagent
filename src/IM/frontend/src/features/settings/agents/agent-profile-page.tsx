@@ -152,6 +152,7 @@ export function AgentProfilePage() {
               {id: "overview", label: t("agents.detail.sections.overview")},
               {id: "config", label: t("agents.detail.sections.config")},
               {id: "channels", label: t("agents.detail.sections.channels")},
+              ...(agent.work_mode === "global" ? [{id: "events", label: t("agents.detail.sections.events")}] : []),
               {id: "skills", label: t("agents.detail.sections.skills")},
               {id: "plugins", label: t("agents.detail.sections.plugins")},
               {id: "sessions", label: t("agents.detail.sections.sessions")},

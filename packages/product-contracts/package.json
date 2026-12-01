@@ -67,6 +67,10 @@
     "./client-parity": {
       "types": "./lib/client-parity.d.ts",
       "default": "./lib/client-parity.js"
+    },
+    "./event-sources": {
+      "types": "./lib/event-sources.d.ts",
+      "default": "./lib/event-sources.js"
     }
   },
   "scripts": {

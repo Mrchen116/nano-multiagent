@@ -93,6 +93,9 @@ export class AgentLifecycles {
         const unsupported=connection&&!connection.agent_lifecycle_v1;
         this.ctx.db.prepare(`UPDATE agent_lifecycle SET desired=?,revision=?,disabled_through_revision=?,request_id=?,actor_user_id=?,requested_at=?,observed=?,confirmed_at=NULL,error_code=?,error_detail=? WHERE agent_id=?`).run(
           intent,revision,intent==='disabled'?revision:current.disabled_through_revision,input.request_id,userId,now(),intent==='enabled'?'enabling':unsupported?'stop_unconfirmed':'stopping',unsupported?'node_upgrade_required':null,unsupported?'Update this node to confirm all managed execution has stopped':null,agentId);
+        if(intent==='disabled') {
+          this.ctx.db.prepare("UPDATE agent_event_deliveries SET status='dropped_disabled',delivered_at=? WHERE agent_id=? AND status='queued'").run(now(),agentId);
+        }
         withdrawals=revokeLostTaskContextAccess(this.ctx.db,before,userId);
       }
       if(retry&&current.observed==='stop_unconfirmed'&&current.error_code!=='node_upgrade_required') {

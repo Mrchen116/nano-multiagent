@@ -84,6 +84,11 @@ const results: Record<string, [string, string]> = {
   'channel.runtime_metadata': ['channel.runtime_metadata.result', 'request_id'],
   'channel.reconcile.result': ['channels.reconcile.result.ack', 'request_id'],
   'channels.bootstrap': ['channels.bootstrap.result', 'request_id'],
+  'event_source.reconcile.result': ['event_source.reconcile.result.ack', 'request_id'],
+  'event_source.status': ['event_source.status.result', 'request_id'],
+  'event.delivery.ack': ['event.delivery.ack.result', 'request_id'],
+  'event.recent_report': ['event.recent_report.result', 'request_id'],
+  'event_source.proposal.create': ['event_source.proposal.create.result', 'request_id'],
 };
 
 /** Owns the existing IM socket protocol; durable delivery and retry decisions belong to its caller. */

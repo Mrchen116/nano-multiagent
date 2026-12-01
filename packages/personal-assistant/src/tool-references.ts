@@ -36,7 +36,7 @@ export const MAX_AGENT_ID_LENGTH = 8;
 const PROJECTED_RESULT_METHODS = new Set([
   'inbox', 'conversations', 'read_messages', 'search_messages', 'threads',
   'send_message', 'send_user_message', 'send_message.context', 'send_user_message.context',
-  'download_attachment', 'task_graph', 'personal_sources',
+  'download_attachment', 'task_graph', 'personal_sources', 'propose_event_source',
 ]);
 const NATIVE_ATTACHMENT_URL_RE = /^\/im\/v1\/conversations\/([^/]+)\/(images|attachments)\/([\w-]+)$/;
 

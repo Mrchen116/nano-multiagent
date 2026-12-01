@@ -229,7 +229,6 @@ export class ProactiveCoordinator {
       if (!this.options.available(config.agentId) || !this.options.store.lifecycle.allowed(config.agentId)) return;
       const state = this.options.store.proactiveState(config.agentId);
       if (state.lastActivitySeq <= 0 || state.lastActivityAt <= 0) return;
-
       const timeZone = this.effectiveTimeZone();
       const parts = zonedParts(nowMs, timeZone);
       const quietMs = Math.max(0, nowMs - state.lastActivityAt);
@@ -239,7 +238,7 @@ export class ProactiveCoordinator {
       const inNightWindow = parts.hour >= PROACTIVE_NIGHT_START_HOUR && parts.hour < PROACTIVE_NIGHT_END_HOUR;
       const cycleKey = nightlyCycleSlotKey(nowMs, timeZone, PROACTIVE_NIGHT_START_HOUR);
 
-      if (inNightWindow && state.lastActivitySeq > state.lastNightlySeq && state.lastNightlyCycle !== cycleKey) {
+      if (inNightWindow && state.lastNightlyCycle !== cycleKey && state.lastActivitySeq > state.lastNightlySeq) {
         if (quietMs < this.nightlyQuietMs) return;
         await this.submitWake(config, {
           channel: 'proactive_nightly',
@@ -310,6 +309,9 @@ export class ProactiveCoordinator {
       title: source.name,
       count: source.unread,
     }));
-    return { synced_count: Math.max(0, after - before), unread_conversations };
+    return {
+      synced_count: Math.max(0, after - before),
+      unread_conversations,
+    };
   }
 }

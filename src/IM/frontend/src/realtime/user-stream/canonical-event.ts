@@ -19,6 +19,7 @@ const CHAT_STREAM_EVENT_TYPES = new Set([
   "permission.request",
   "permission.resolved",
   "permission.submitted",
+  "event_source.proposal.resolved",
   "agent.config.changed"
 ]);
 
@@ -192,5 +193,10 @@ export function validateCanonicalUserStreamEvent(
     case "permission.submitted":
     case "permission.resolved":
       if (!isText(payload.request_id) || !isText(payload.decision)) malformed(eventType);
+      return;
+    case "event_source.proposal.resolved":
+      if (!isRecord(payload.proposal) || !isText(payload.proposal.proposal_id) || !isText(payload.proposal.status)) {
+        malformed(eventType);
+      }
   }
 }
