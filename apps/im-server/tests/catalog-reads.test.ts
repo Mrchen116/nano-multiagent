@@ -1,4 +1,6 @@
+import Fastify from 'fastify';
 import {afterEach, expect, it, vi} from 'vitest';
+import {registerControlRoutes} from '../src/control-routes.js';
 import {inspectionTimeouts} from '@nano/product-contracts';
 import {CatalogReads, catalogReads} from '../src/catalog-reads.js';
 import {readNodeCapabilitiesRaw} from '../src/agent-creation.js';
@@ -110,4 +112,28 @@ it.each([false, true])('shares a superseding refresh while respecting the origin
   expect(await later).toMatchObject({tools:[]});
   if (expires) await first;
   else expect(await first).toMatchObject({tools:[]});
+});
+
+it('adds only a confirmed catalog to the requesting owner’s opted-in node directory', async () => {
+  const f = fixture();
+  const connection = connectFixtureGateway(f);
+  const app = Fastify();
+  registerControlRoutes(app, f.ctx);
+  const url = '/im/v1/nodes?include=creation_capabilities';
+  const rpc = vi.spyOn(f.ctx.gateway, 'request');
+  try {
+    expect((await app.inject(url)).json()[0]).not.toHaveProperty('creation_capabilities');
+    await catalogReads(f.ctx).read({owner_id:'o1', node_id:'n', node_epoch:1, connection},
+      async () => ({models:['provider:model'], tools:[], skills:[]}));
+    const live = await app.inject('/im/v1/nodes/n/capabilities');
+    expect(live.statusCode).toBe(200);
+    const directory = await app.inject(url);
+    expect(directory.headers['cache-control']).toBe('private, no-store');
+    expect(directory.json()[0].creation_capabilities).toEqual(live.json());
+    expect((await app.inject('/im/v1/nodes')).json()[0]).not.toHaveProperty('creation_capabilities');
+    expect((await app.inject({url, headers:{'x-user':'u2'}})).json()).toEqual([]);
+    expect(rpc).not.toHaveBeenCalled();
+  } finally {
+    await app.close();
+  }
 });
