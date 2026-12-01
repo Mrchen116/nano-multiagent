@@ -3,7 +3,7 @@ import { captureTaskContextAccess } from './task-context-access.js';
 import { sortedJsonUtf8 } from '@nano/product-contracts/serialization';
 import {createHash, randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {parseAgentConfigurationFields, type AgentConfigurationFields, type ConfigurationResult} from '@nano/product-contracts';
+import {normalizeAgentWorkerPolicy, parseAgentConfigurationFields, type AgentConfigurationFields, type AgentWorkerPolicy, type ConfigurationResult} from '@nano/product-contracts';
 import {definitionsForRole, effectiveFeatures, validateCapabilities} from '@nano/product-contracts/capabilities';
 import {chatId, fail, now, transaction} from './context.js';
 import {defaultSpace, accountEnabled, canAccessSpace, isPersonalAgent, ownerAccount} from './identity.js';
@@ -52,6 +52,7 @@ export const gatewayKeys: (keyof AgentConfigurationFields)[] = [
   "reasoning_effort",
   "approval_mode",
   "work_mode",
+  "worker_policy",
   "workspace_root",
   "features",
   "heartbeat_json",
@@ -73,6 +74,7 @@ export function gatewayCandidate(c: AgentConfigurationFields): AgentConfiguratio
     // Normalization shared with candidate fingerprints: a candidate without a
     // mode is a pre-existing record, so keep hashes comparable across upgrades.
     work_mode: c.work_mode || "single_thread",
+    worker_policy: normalizeAgentWorkerPolicy(c.worker_policy),
     workspace_root: optionalText(c.workspace_root),
     features: Object.fromEntries(
       Object.entries(c.features ?? {}).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean" && !["memory_curation", "skill_creation"].includes(entry[0])),
@@ -93,8 +95,10 @@ export function gatewayCandidate(c: AgentConfigurationFields): AgentConfiguratio
 export function candidateFingerprint(c: AgentConfigurationFields): string {
   const p = gatewayCandidate(c);
   if (p.heartbeat_json === "{}") p.heartbeat_json = null;
-  // Null keeps pre-strategy operation receipts valid during upgrade/recovery.
-  const keys = gatewayKeys.filter(k => k !== "approval_mode" || p.approval_mode !== null);
+  // Null keeps pre-strategy and inherited-worker-policy operation receipts valid during upgrade/recovery.
+  const keys = gatewayKeys.filter(
+    k => (k !== "approval_mode" || p.approval_mode !== null) && (k !== "worker_policy" || p.worker_policy !== null),
+  );
   if(p.personal_agent) keys.push("personal_agent");
   return createHash("sha256")
     .update(serializeCandidateJson(Object.fromEntries(keys.map((k) => [k, p[k] ?? null]))))
@@ -111,6 +115,7 @@ export interface AgentProfileView extends Omit<ConfigurationCandidate, 'initial_
   reasoning_effort: string | null;
   approval_mode: 'cc' | 'codex' | null;
   work_mode: string;
+  worker_policy: AgentWorkerPolicy | null;
   workspace_root: string | null;
   profile_version: number;
   updated_at: string;
@@ -141,7 +146,7 @@ export function profileResponse(p: AgentProfileRecord, mirror = false): AgentPro
     ...(p.avatar_variant == null ? {} : {avatar_variant:p.avatar_variant}),
     display_name:p.display_name, description:p.description, collaboration_scope:p.collaboration_scope,
     default_model:p.default_model, reasoning_effort:p.reasoning_effort, approval_mode:p.approval_mode,
-    work_mode:p.work_mode, workspace_root:p.workspace_root, profile_version:p.profile_version,
+    work_mode:p.work_mode, worker_policy:p.worker_policy_json ? normalizeAgentWorkerPolicy(JSON.parse(p.worker_policy_json)) : null, workspace_root:p.workspace_root, profile_version:p.profile_version,
     updated_at:p.updated_at, heartbeat_json:p.heartbeat_json,
     skills:skills?.filter(name => name !== 'skill-creator') ?? null, skills_selection_mode:mirror ? skillMode : selection(skillMode, skills),
     tool_allowlist:storedStrings(p.tool_allowlist_json), model_fallbacks:storedStrings(p.model_fallbacks_json),
@@ -482,13 +487,14 @@ export class ConfigOperations {
         c.workspace_is_default == null ? null : +c.workspace_is_default,
         JSON.stringify(c.features ?? {}),
         c.heartbeat_json ?? null,
+        c.worker_policy ? JSON.stringify(normalizeAgentWorkerPolicy(c.worker_policy)) : null,
       ];
       if (existing) {
         const scopeChanged = (existing.collaboration_scope ?? "team") !== (c.collaboration_scope ?? "team");
         const beforeTaskAccess = scopeChanged ? captureTaskContextAccess(db, { agentIds: [op.agent_id] }) : undefined;
         const changed = db
           .prepare(
-            "UPDATE agent_profiles SET display_name=?,description=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,collaboration_scope=?,default_model=?,model_fallbacks_json=?,reasoning_effort=?,approval_mode=?,work_mode=?,workspace_root=?,workspace_is_default=?,features_json=?,heartbeat_json=?,profile_version=profile_version+1,registration_seed=0,pending_create_operation_id=NULL,updated_at=? WHERE agent_id=? AND profile_version=?",
+            "UPDATE agent_profiles SET display_name=?,description=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,collaboration_scope=?,default_model=?,model_fallbacks_json=?,reasoning_effort=?,approval_mode=?,work_mode=?,workspace_root=?,workspace_is_default=?,features_json=?,heartbeat_json=?,worker_policy_json=?,profile_version=profile_version+1,registration_seed=0,pending_create_operation_id=NULL,updated_at=? WHERE agent_id=? AND profile_version=?",
           )
           .run(...vals, now(), op.agent_id, existing.profile_version);
         if (!changed.changes) fail(409, "profile_version conflict");
@@ -505,7 +511,7 @@ export class ConfigOperations {
         }
       } else
         db.prepare(
-          "INSERT INTO agent_profiles(display_name,description,skills_json,skills_selection_mode,tool_allowlist_json,collaboration_scope,default_model,model_fallbacks_json,reasoning_effort,approval_mode,work_mode,workspace_root,workspace_is_default,features_json,heartbeat_json,agent_id,owner_id,node_id,profile_version,created_at,updated_at,space_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
+          "INSERT INTO agent_profiles(display_name,description,skills_json,skills_selection_mode,tool_allowlist_json,collaboration_scope,default_model,model_fallbacks_json,reasoning_effort,approval_mode,work_mode,workspace_root,workspace_is_default,features_json,heartbeat_json,worker_policy_json,agent_id,owner_id,node_id,profile_version,created_at,updated_at,space_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
         ).run(...vals, op.agent_id, op.owner_id, op.node_id, now(), now(), defaultSpace(ownerAccount(db, op.owner_id)!));
       db.prepare(
         "INSERT OR IGNORE INTO users(id,username,display_name,owner_id,created_at) VALUES(?,?,?,?,?)",

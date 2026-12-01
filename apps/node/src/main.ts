@@ -25,10 +25,12 @@ import { ModelSetup } from './model-setup.js';
 import {CapabilityRequests} from './capability-requests.js';
 import { NodeTrajectory } from './trajectory.js';
 import { LocalNodeBridge } from './local-bridge.js';
+import { probeDesktopWorkers } from './local-admin.js';
+import { registeredDshModelDescriptors, WorkerModelCatalogManager, type ExternalCliRuntime } from './worker-models.js';
 import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
 import { WorkSync, NodeStore, TaskExecution, TaskContext, ScheduleDeletions, SingleThread, WorkerApprovals, GlobalAgent, InboxStore, ConfigurationOperations, Heartbeat, ProactiveCoordinator, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, installBuiltinSkills, needsAttention, type HeartbeatSettings, type ProductCall } from '@nano/personal-assistant';
-import {inspectionTimeouts, type AgentConfiguration, type AgentDeletionIntent, type AgentLifecycleSnapshot, type ProactiveSyncObservationsInput, type RelayInput} from '@nano/product-contracts';
+import {inspectionTimeouts, type AgentConfiguration, type AgentDeletionIntent, type AgentLifecycleSnapshot, type ProactiveSyncObservationsInput, type RelayInput, type WorkerModelOption} from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector } from '@nano/dsh-integration/client';
 import { LogicalClockController } from './logical-clock.js';
 
@@ -58,6 +60,36 @@ if (!config.node.user_id || !config.im_service.token) throw new Error('Bind this
 const home = join(dirname(configPath), '.dsh-runtime', config.node.node_id);
 await mkdir(home, { recursive: true });
 const { providers, env } = providerProfiles(config.llm);
+const workerPath = process.platform === 'win32'
+  ? Object.entries(config.gateway?.environment ?? {}).findLast(([key]) => key.toUpperCase() === 'PATH')?.[1]
+  : config.gateway?.environment?.PATH;
+const workerModelCatalog = new WorkerModelCatalogManager(
+  () => configuration.ownerRoot,
+  () => config,
+  () => probeDesktopWorkers(workerPath),
+  () => ({ ...process.env, ...(config.gateway?.environment ?? {}) }),
+);
+async function fanOutWorkerCatalog(catalog?: Awaited<ReturnType<typeof workerModelCatalog.snapshot>>) {
+  const resolvedCatalog = catalog ?? (await workerModelCatalog.snapshot());
+  const registeredDshModels = registeredDshModelDescriptors(config);
+  await Promise.all(
+    [...runtime.partitions.values()].map(partition =>
+      partition.runtime.available
+        ? partition.runtime.request('runtime.workers.catalog.updated', {
+            workerCatalog: resolvedCatalog,
+            registeredDshModels,
+          }).catch(reportError)
+        : Promise.resolve(),
+    ),
+  );
+  return resolvedCatalog;
+}
+async function refreshWorkerCatalogAndBroadcast() {
+  const catalog = await workerModelCatalog.refresh();
+  await fanOutWorkerCatalog(catalog);
+  publishCatalogChange();
+  return catalog;
+}
 const modelEnvironment = await readFile(join(home, '.env'), 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
 Object.assign(env, parseEnv(modelEnvironment));
 const inspector = new ConfigurationInspector({root:join(home,'.configuration-inspections'),env,onLog:text=>process.stderr.write(text)});
@@ -203,10 +235,13 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
           return [agent.agentId, {revision:state.revision, disabled:state.desired==='disabled', disabledThroughRevision:state.disabled_through_revision}];
         }));
         const stops = store.controls().filter(intent => intent.action === 'task-stop' && partition.agents.some(agent => agent.agentId === intent.binding.agentId));
+        const workerCatalog = await workerModelCatalog.snapshot();
         await rpc.request('initialize', { protocol: 1, recoveryMarkers: true,
           ownerTimezone: proactiveCoordinator.effectiveTimeZone(),
           ...(logicalClock ? { initialLogicalNowMs: logicalClock.now() } : {}),
           blockedScheduleIds: frozen.flatMap(frame => frame.payload.schedule_ids ?? []), lifecycle: states, taskStopFences:stops.map(i=>({sessionId:i.binding.sessionId,stoppedAt:i.stoppedAt??i.input.message.created_at})), taskStops:stops.filter(i=>!i.text).map(i=>i.binding.sessionId), packageManager: installedPackageManager(release), agents: partition.agents,
+          workerCatalog,
+          registeredDshModels: registeredDshModelDescriptors(config),
           providers: providerProfiles(config.llm).providers,
           pendingConfigurations: operations?.pending().filter(item => partition.agents.some(agent => agent.agentId === item.candidate.agent_id)).map(item => ({operationId: item.intent.operation_id, fingerprint: item.intent.candidate_fingerprint, config: configuration.runtime(item.candidate)})) ?? [],
           bindings: store.bindings().filter(binding => partition.agents.some(agent => agent.agentId === binding.agentId)).map(({ conversationId: _, ...binding }) => binding) });
@@ -253,6 +288,28 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
         if (typeof s.sessionId === 'string' && s.sessionId) {
           if (s.status === 'running') partitionRunning.add(s.sessionId);
           else partitionRunning.delete(s.sessionId);
+        }
+      } else if (method === 'runtime.workers.models.observed') {
+        const payload = value as {
+          runtime?: string;
+          models?: WorkerModelOption[];
+          defaultModel?: string | null;
+          resolvedPath?: string | null;
+        };
+        if (
+          (payload.runtime === 'codex' || payload.runtime === 'claude' || payload.runtime === 'antigravity') &&
+          Array.isArray(payload.models) &&
+          payload.models.length > 0
+        ) {
+          void workerModelCatalog
+            .observe(payload.runtime as ExternalCliRuntime, payload.models, payload.defaultModel ?? null, payload.resolvedPath)
+            .then(async changed => {
+              if (changed) {
+                await fanOutWorkerCatalog();
+                publishCatalogChange();
+              }
+            })
+            .catch(reportError);
         }
       }
     });
@@ -411,7 +468,12 @@ const relay = new WebRelayConnection({
   onError: reportError,
   onDiagnostic: event => { process.stderr.write(`${JSON.stringify({ ...event, node_id: config.node.node_id, component: 'im_relay' })}\n`); },
 });
-const capabilityRequests = new CapabilityRequests({configuration,inspector,packageManager:installedPackageManager(release)});
+const capabilityRequests = new CapabilityRequests({
+  configuration,
+  inspector,
+  packageManager: installedPackageManager(release),
+  workerCatalogSnapshot: () => workerModelCatalog.snapshot(),
+});
 function handleConfiguration(kind:'create'|'apply',input:NodeParams<'agent.create'>) {
   return operations.handle(kind,input).catch(error=>{reportError(error);return operations.status(input.operation_id);});
 }
@@ -430,6 +492,13 @@ const handlers:NodeHandlers = {
   'agent.config.get':input=>({agent_id:input.agent_id,agent:configuration.current(input.agent_id) ?? null}),
   'agent.capabilities.resolve':(input,context,reply)=>capabilityRequests.catalog(input,context,reply),
   'node.capabilities.resolve':(input,context,reply)=>capabilityRequests.catalog(input,context,reply),
+  'node.workers.refresh':async()=>{
+    try {
+      return { worker_runtimes: await refreshWorkerCatalogAndBroadcast() };
+    } catch (error) {
+      return { error_code: 'worker_refresh_failed', message: error instanceof Error ? error.message : String(error) };
+    }
+  },
   'agent.prompt.preview.request':(input,context,reply)=>capabilityRequests.preview(input,context,reply),
   'node.prompt.preview.request':(input,context,reply)=>capabilityRequests.preview(input,context,reply),
   'node.approval.resolve':input=>({inherited_approval_rules:configuration.inheritedApproval(resolve(input.workspace_root)).rules}),
@@ -517,7 +586,10 @@ function publishCatalogChange(modelRevision?: string) {
     node_id: config.node.node_id, ...(modelRevision ? {model_revision: modelRevision} : {}),
   }).catch(reportError);
 }
-configuration.onModelsChanged = publishCatalogChange;
+configuration.onModelsChanged = modelRevision => {
+  publishCatalogChange(modelRevision);
+  void fanOutWorkerCatalog().catch(reportError);
+};
 trajectory = new NodeTrajectory({ imUrl: config.im_service.url, runtime, valid: scope => {
   const binding = store.bindings().find(binding => binding.sessionId === scope.rootSessionId);
   return relay.ready && scope.nodeId === config.node.node_id && scope.ownerId === config.node.user_id
@@ -689,9 +761,10 @@ runtime.handle('product.call', value=>{
 });
 operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
   current: agentId => configuration.current(agentId),
-  resolve: (candidate, creating) => {
+  resolve: async (candidate, creating) => {
     if (deletionLedger.read(candidate.agent_id)) throw new Error('Agent deletion requested');
-    return configuration.resolve(candidate, creating);
+    const workerCatalog = await workerModelCatalog.snapshot().catch(() => undefined);
+    return configuration.resolve(candidate, creating, workerCatalog);
   },
   persist: candidate => configuration.persist(candidate),
   prepare: async (candidate, intent) => {
@@ -911,6 +984,7 @@ const localBridge = new LocalNodeBridge({
   connected: () => relay.ready,
   bindings: () => store.bindings(),
   runtime,
+  refreshWorkers: () => refreshWorkerCatalogAndBroadcast(),
   activeTasks: () => {
     let runningSessions = 0;
     for (const set of runningSessionsByPartition.values()) runningSessions += set.size;
@@ -933,6 +1007,10 @@ workSync.start();
 // management host while the center is unreachable.
 if (!agents.length) await runtime.start();
 if (logicalClock) await logicalClock.start();
+void workerModelCatalog.snapshot().then(items => {
+  const needsWarm = items.some(item => item.runtime !== 'dsh' && item.available && item.model_probe_status === 'unprobed');
+  if (needsWarm && !stopping) return refreshWorkerCatalogAndBroadcast();
+}).catch(reportError);
 void relay.start().catch(reportError);
 heartbeat.start();
 proactiveCoordinator.start();

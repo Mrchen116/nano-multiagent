@@ -11,6 +11,7 @@ import { ToolSelection } from './capabilities.js';
 import { mountExtensions } from './extensions.js';
 import * as GlobalMode from './global-mode.js';
 import * as ContextOrder from './context-order.js';
+import { effectiveAllowedRuntimes } from './local-workers/policy.js';
 import * as TaskGraphs from './features/task-graphs.js';
 import * as Heartbeat from './features/heartbeat.js';
 import * as IntelligentUI from './features/intelligent-ui.js';
@@ -204,12 +205,17 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
   }
   private async mountDelegation(scope: AgentScope) {
     const {config, agent} = scope;
-    const computerUse = config.toolAllowlist?.includes('computer_use') === true &&
-      !!config.workerRuntime && config.workerRuntime !== 'dsh';
-    const key = JSON.stringify([config.workerRuntime,computerUse]);
+    const allowed = effectiveAllowedRuntimes(config, this.host.nanoWorkers?.getWorkerCatalog() ?? []);
+    const hasCliRuntime = allowed.some(rt => rt !== 'dsh');
+    const computerUse = config.toolAllowlist?.includes('computer_use') === true && hasCliRuntime;
+    const key = JSON.stringify([computerUse]);
     if (key === scope.delegationConfig) return;
     await scope.delegation?.dispose();
-    scope.delegation = agent.ctx.plugin(GlobalMode.delegation, {workerRuntime:config.workerRuntime,computerUse});
+    scope.delegation = agent.ctx.plugin(GlobalMode.delegation, {
+      workerRuntime: config.workerRuntime,
+      getConfig: () => scope.config,
+      computerUse,
+    });
     await scope.delegation.await();
     scope.delegationConfig = key;
   }
@@ -228,12 +234,13 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
         if (config.skillSelection?.mode === 'explicit_allowlist') config.skillSelection.names = config.skillSelection.names.filter(name => !next.skillSelection!.names.includes(name));
         else config.skillSelection = { mode: 'explicit_denylist', names: [...new Set([...(config.skillSelection?.mode === 'explicit_denylist' ? config.skillSelection.names : []), ...next.skillSelection.names])] };
       }
+      if (next.workerRuntimes !== undefined) config.workerRuntimes = [...next.workerRuntimes];
+      if (next.workerPolicy !== undefined) config.workerPolicy = next.workerPolicy;
+      if (next.workerRuntime !== undefined) config.workerRuntime = next.workerRuntime;
       Skills.invalidateSkills(config);
     }
-    if (!next.toolAllowlist?.includes('computer_use')) {
-      for (const scope of this.agents.values()) if (scope.delegation && scope.config.agentId === next.agentId)
-        await this.mountDelegation(scope);
-    }
+    for (const scope of this.agents.values()) if (scope.delegation && scope.config.agentId === next.agentId)
+      await this.mountDelegation(scope);
     this.tools.update(next.agentId);
   }
   async setConfiguration(next: AgentConfiguration): Promise<void> {

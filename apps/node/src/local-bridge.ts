@@ -1,7 +1,7 @@
 import net from 'node:net';
 import { chmod, rm } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
-import { encodeTrajectoryValue, type SessionBinding, type TrajectoryScope } from '@nano/product-contracts';
+import { encodeTrajectoryValue, type SessionBinding, type TrajectoryScope, type WorkerRuntimeCatalogItem } from '@nano/product-contracts';
 import { localNodeBridgeEndpoint } from './platform-io.js';
 import type { PartitionRuntime } from './runtime-partitions.js';
 
@@ -17,6 +17,7 @@ export interface LocalNodeBridgeOptions {
   bindings: () => readonly SessionBinding[];
   runtime: Pick<PartitionRuntime, 'request'>;
   activeTasks?: () => number;
+  refreshWorkers?: () => Promise<WorkerRuntimeCatalogItem[]>;
 }
 
 /** Same-user local IPC server for Crewden Desktop trajectory streaming and live status reads. */
@@ -141,6 +142,30 @@ export class LocalNodeBridge {
           active_tasks: this.options.activeTasks?.() ?? 0,
         },
       });
+      return;
+    }
+
+    if (method === 'local.workers.refresh') {
+      const ownerId = String(msg.ownerId ?? '');
+      if (!ownerId || ownerId !== this.options.ownerId()) {
+        await sendFrame({ id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' });
+        return;
+      }
+      if (!this.options.refreshWorkers) {
+        await sendFrame({ id: rpcId, ok: false, code: 'unsupported', message: 'Worker refresh is unavailable on this node' });
+        return;
+      }
+      try {
+        const workerRuntimes = await this.options.refreshWorkers();
+        await sendFrame({ id: rpcId, ok: true, result: { worker_runtimes: workerRuntimes } });
+      } catch (error) {
+        await sendFrame({
+          id: rpcId,
+          ok: false,
+          code: 'worker_refresh_failed',
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
       return;
     }
 

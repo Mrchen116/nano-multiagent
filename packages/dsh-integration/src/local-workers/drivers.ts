@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { WorkerRuntime, RuntimeWorkerDetail, WorkUsage } from '@nano/product-contracts';
+import type { WorkerModelOption, WorkerRuntime, RuntimeWorkerDetail, WorkUsage } from '@nano/product-contracts';
 import { WorkerTurnDetails, codexItem, type CodexItem } from './work-details.js';
 import { findWindowsWorker, isWindowsBatch } from './worker-executable.js';
 import { nativeCliEnvironment } from './cli-environment.js';
@@ -21,10 +21,12 @@ export interface CliWorkerOptions {
   runtime: Exclude<WorkerRuntime, 'dsh'>;
   cwd: string;
   sessionId?: string;
+  model?: string;
   instructions: string;
   mcp: WorkerMcpLaunch;
   computer?: WorkerMcpLaunch;
   onPermission?: WorkerPermissionHandler;
+  onModelsObserved?: (models: WorkerModelOption[], defaultModel: string | null) => void;
   onReport(id: string, message: string): Promise<void>;
   onDetail(id: string, detail: RuntimeWorkerDetail): Promise<void>;
   onEnd(id: string, state: CliEndState, text: string): Promise<void>;
@@ -387,6 +389,7 @@ async function codex(options: CliWorkerOptions, executable: string) {
     await proc.write({ method: 'initialized' });
     const common = {
       cwd: options.cwd,
+      ...(options.model ? { model: options.model } : {}),
       developerInstructions: options.instructions,
       sandbox: 'workspace-write',
       approvalPolicy: 'on-request',
@@ -489,6 +492,7 @@ async function claude(options: CliWorkerOptions, executable: string) {
     ...hosted.flatMap(({ server, tools }) => tools.map((tool) => `mcp__${server}__${tool}`)),
     '--mcp-config',
     config,
+    ...(options.model ? ['--model', options.model] : []),
     options.sessionId ? '--resume' : '--session-id',
     sessionId,
   ];
@@ -1200,8 +1204,31 @@ async function antigravity(options: CliWorkerOptions, executable: string) {
       throw new Error('Antigravity CLI does not offer auto permission mode');
     }
     await request('session/set_mode', { sessionId, modeId: 'auto' });
-    const selectedModel = setup.configOptions?.find((entry) => entry?.id === 'model')?.currentValue;
-    if (typeof selectedModel === 'string' && selectedModel) {
+    const modelConfigOption = setup.configOptions?.find((entry) => entry?.id === 'model');
+    const selectedModel = modelConfigOption?.currentValue;
+    if (modelConfigOption && Array.isArray((modelConfigOption as { options?: unknown[] }).options)) {
+      const observed: WorkerModelOption[] = [];
+      const flatten = (entries: unknown[]) => {
+        for (const item of entries) {
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as Record<string, unknown>;
+          if (Array.isArray(rec.options)) { flatten(rec.options); continue; }
+          const id = typeof rec.value === 'string' ? rec.value.trim() : '';
+          if (!id) continue;
+          const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : undefined;
+          observed.push({ id, ...(name && name !== id ? { display_name: name } : {}), ...(id === selectedModel ? { is_default: true } : {}) });
+        }
+      };
+      flatten((modelConfigOption as { options: unknown[] }).options);
+      if (observed.length > 0) options.onModelsObserved?.(observed, typeof selectedModel === 'string' && selectedModel ? selectedModel : null);
+    }
+    if (options.model) {
+      if (options.model !== selectedModel) {
+        await request('session/set_config_option', { sessionId, configId: 'model', value: options.model });
+      }
+      model = options.model;
+      events.details.model = model;
+    } else if (typeof selectedModel === 'string' && selectedModel) {
       model = selectedModel;
       events.details.model = model;
     }

@@ -46,7 +46,8 @@ function agentCapabilities(profile: Row, capabilities: NodeCapabilities | undefi
   return {agent_id:profile.agent_id,node_id:profile.node_id,workspace_root:profile.workspace_root,
     models:modelOptions(capabilities.models),skills:allowlistOptions(capabilities.skills),tools:allowlistOptions(capabilities.tools),
     inherited_approval_rules:capabilities.inherited_approval_rules ?? null,
-    commands:capabilities.commands ?? [],features:featureOptions(capabilities.features, workMode),fixed_tools:stringList(capabilities.fixed_tools),platform_default_model:capabilities.platform_default_model ?? null};
+    commands:capabilities.commands ?? [],features:featureOptions(capabilities.features, workMode),fixed_tools:stringList(capabilities.fixed_tools),platform_default_model:capabilities.platform_default_model ?? null,
+    ...(Array.isArray(capabilities.worker_runtimes) ? {worker_runtimes:capabilities.worker_runtimes} : {})};
 }
 function settingsError(code: string) {
   return {code,message:code === 'offline' ? 'The Agent computer is offline.' : code === 'timeout' ? 'The computer did not respond in time.' : 'Settings could not be confirmed. Refresh to try again.'};
@@ -138,6 +139,32 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       payload: { node: updated },
     });
     return updated;
+  });
+  app.post("/im/v1/nodes/:node_id/workers/refresh", async (req, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    const u = await user(req);
+    const nodeId = controlRouteId(req, "node_id");
+    requireNode(ctx, nodeId, u.owner_id);
+    if (!ctx.gateway.nodes.has(nodeId)) fail(503, "target_node_id is not connected");
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(Object.assign(new Error("Worker refresh timed out"), { statusCode: 504 })),
+      20_000,
+    );
+    try {
+      const response = await ctx.gateway.request(nodeId, "node.workers.refresh", {}, controller.signal);
+      if (!response) fail(503, "target_node_id is not connected");
+      if ("error_code" in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
+        fail(502, response.message || "Worker model refresh failed");
+      }
+      catalogs.invalidateNode(nodeId);
+      return { node_id: nodeId, worker_runtimes: response.worker_runtimes ?? [] };
+    } catch (error) {
+      if (controller.signal.aborted) fail(504, "Worker refresh timed out");
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
   });
   app.get("/im/v1/nodes/:node_id/approval", async (req) => {
     const u = await user(req), id = controlRouteId(req, 'node_id');
@@ -341,6 +368,10 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         features: b.features ?? previous.features,
       };
       if ("approval_mode" in b) c.approval_mode = b.approval_mode;
+      if ("worker_policy" in b) {
+        if (c.work_mode === "single_thread" && b.worker_policy != null) fail(422, "invalid worker_policy");
+        c.worker_policy = b.worker_policy;
+      }
       for (const k of ["reasoning_effort", "heartbeat_json"] as const)
         if (k in b && (k === "reasoning_effort" || b[k] !== null)) c[k] = b[k];
       if (b.heartbeat != null && !("heartbeat_json" in b))

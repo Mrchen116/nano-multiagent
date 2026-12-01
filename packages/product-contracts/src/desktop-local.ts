@@ -1,5 +1,5 @@
 import type { MacDistribution } from './node-update.js';
-import type { WorkerRuntime } from './worker-runtimes.js';
+import type { WorkerModelOption, WorkerModelProbeStatus, WorkerRuntime } from './worker-runtimes.js';
 
 /** Managed proxy environment keys synchronized atomically from the Desktop proxy form. */
 export const DESKTOP_PROXY_MANAGED_KEYS = [
@@ -57,6 +57,10 @@ export interface DesktopWorkerProbeItem {
   available: boolean;
   resolved_path: string | null;
   detail: string;
+  model_probe_status?: WorkerModelProbeStatus;
+  default_model?: string | null;
+  models?: WorkerModelOption[];
+  checked_at?: string | null;
 }
 
 export type DesktopBrowserPairingState =
@@ -110,6 +114,7 @@ export interface DesktopLocalInspectResponse {
   version?: string;
   autostart?: boolean;
   worker_runtime?: WorkerRuntime;
+  worker_runtimes?: WorkerRuntime[];
   workers?: DesktopWorkerProbeItem[];
   browser?: DesktopBrowserStatus;
   proxy?: DesktopProxySettings;
@@ -121,7 +126,8 @@ export interface DesktopLocalInspectResponse {
 }
 
 export interface DesktopLocalConfigInput {
-  worker_runtime: WorkerRuntime;
+  worker_runtime?: WorkerRuntime;
+  worker_runtimes?: WorkerRuntime[];
   proxy: DesktopProxySettings;
   tool_approval_model: string | null;
   environment: { key: string; value: string }[];

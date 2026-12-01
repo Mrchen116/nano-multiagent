@@ -92,6 +92,14 @@ enum WorkerRuntimeContract: String, Codable, CaseIterable, Sendable, Hashable {
     case antigravity
 }
 
+/// Freshness state of a worker runtime discovered model catalog.
+enum WorkerModelProbeStatusContract: String, Codable, CaseIterable, Sendable, Hashable {
+    case ready
+    case cached
+    case unavailable
+    case unprobed
+}
+
 /// Confirmed per-recipient message delivery/read progress.
 enum MessageReceiptStatusContract: String, Codable, CaseIterable, Sendable, Hashable {
     case sent

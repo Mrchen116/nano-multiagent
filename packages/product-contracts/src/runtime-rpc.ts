@@ -83,6 +83,10 @@ const methods = {
   'task.execution.block': rpc(input({...session, blocked: bool}), ok),
   'task.execution.changed': rpc(input({...agent, reset: bool.optional()}), ok),
   'runtime.timezone': rpc(input({timezone: id}), ok),
+  'runtime.workers.catalog.updated': rpc(input({
+    workerCatalog: z.array(z.unknown()),
+    registeredDshModels: z.array(z.unknown()).optional(),
+  }), ok),
   'runtime.clock.advance': rpc(
     input({nowMs: z.number().int().nonnegative(), settle: bool.optional()}),
     z.object({nowMs: z.number().int().nonnegative()}),

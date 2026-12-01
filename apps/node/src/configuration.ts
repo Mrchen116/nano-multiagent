@@ -10,14 +10,15 @@ import { homedir } from 'node:os';
 import { load, dump } from 'js-yaml';
 import { defaultReasoning } from './providers.js';
 import { readApproval } from './approval.js';
-import type { AgentConfiguration, CanonicalAgentConfiguration, AgentWorkspaceWitness } from '@nano/product-contracts';
+import type { AgentConfiguration, AgentWorkerPolicy, CanonicalAgentConfiguration, AgentWorkspaceWitness, WorkerRuntime, WorkerRuntimeCatalogItem } from '@nano/product-contracts';
 import {canonicalAgentConfiguration, agentConfigurationFingerprint} from '@nano/product-contracts/configuration';
 import {normalizeKnowledge} from '@nano/product-contracts/knowledge';
-import {workerRuntimes} from '@nano/product-contracts/worker-runtimes';
+import {defaultWorkerRuntimeFor, normalizeNodeWorkerRuntimes} from '@nano/product-contracts/worker-runtimes';
 
 export interface LocalAgent extends Record<string, unknown> {
   agent_id: string; workspace_root: string; work_mode?: 'single_thread' | 'global';
   approval_mode?: 'cc' | 'codex' | null;
+  worker_policy?: AgentWorkerPolicy | null;
   default_model?: string; features?: Record<string, boolean>;
   collaboration_scope?: string; reasoning_effort?: string; heartbeat?: Record<string, unknown>;
 }
@@ -25,7 +26,7 @@ export interface NodeConfigurationFile {
   node: { node_id: string; node_name?: string; user_id: string; workspace_base?: string };
   im_service: { url: string; token: string;username?:string;password?:string;refresh_token?:string };
   agents: LocalAgent[];
-  gateway?: {worker_runtime?:import('@nano/product-contracts').WorkerRuntime;autostart?:boolean;environment?:Record<string,string>;startup_timeout_seconds?:number;shutdown_grace_seconds?:number;poll_interval_seconds?:number};
+  gateway?: {worker_runtime?:WorkerRuntime;worker_runtimes?:WorkerRuntime[];autostart?:boolean;environment?:Record<string,string>;startup_timeout_seconds?:number;shutdown_grace_seconds?:number;poll_interval_seconds?:number};
   display?: { runtime_footer?: { enabled?: boolean }; platforms?: { feishu?: { runtime_footer?: { enabled?: boolean } }; wechat?: { runtime_footer?: { enabled?: boolean } } } };
   channels?: { name: string; enabled?: boolean; settings: Record<string, string> }[];
   llm: ModelConfiguration;
@@ -47,9 +48,7 @@ export class NodeConfiguration {
   private constructor(readonly path: string, readonly value: NodeConfigurationFile) {}
   static async read(path: string, deletions: ReadonlyMap<string,boolean> = new Map()) {
     const value=load(await readFile(path,'utf8')) as NodeConfigurationFile;const config=new NodeConfiguration(path,value);
-    const runtime=value.gateway?.worker_runtime;
-    if (runtime!==undefined && !(workerRuntimes as readonly string[]).includes(runtime))
-      throw new Error('gateway.worker_runtime must be dsh, codex, claude, or antigravity');
+    normalizeNodeWorkerRuntimes(value.gateway?.worker_runtimes, value.gateway?.worker_runtime);
     value.agents=value.agents.filter(agent=>deletions.get(agent.agent_id)!==true);
     for (const agent of value.agents) {
       agent.workspace_root=resolve(agent.workspace_root??config.defaultWorkspace(agent.agent_id));
@@ -59,12 +58,13 @@ export class NodeConfiguration {
     }
     return config;
   }
+  /** Return normalized enabled worker runtimes for this node (backward-compatible with single worker_runtime). */
+  enabledWorkerRuntimes(candidate: NodeConfigurationFile = this.value): WorkerRuntime[] {
+    return normalizeNodeWorkerRuntimes(candidate.gateway?.worker_runtimes, candidate.gateway?.worker_runtime);
+  }
   /** Validate node-scoped runtime and approval settings even when the node has zero Agents. */
   validateNodeSettings(candidate: NodeConfigurationFile = this.value): void {
-    const runtime = candidate.gateway?.worker_runtime;
-    if (runtime !== undefined && !(workerRuntimes as readonly string[]).includes(runtime)) {
-      throw new Error('gateway.worker_runtime must be dsh, codex, claude, or antigravity');
-    }
+    normalizeNodeWorkerRuntimes(candidate.gateway?.worker_runtimes, candidate.gateway?.worker_runtime);
     if (candidate.llm.tool_approval_model) {
       const reviewer = candidate.llm.providers.find(provider =>
         provider.models.some(model => model.name === candidate.llm.tool_approval_model),
@@ -136,7 +136,9 @@ export class NodeConfiguration {
     }
     // A missing mode here is a pre-existing local record, not a new Agent: keep
     // reading it as single_thread so an upgrade cannot silently convert it.
-    return { agentId: agent.agent_id, workerRuntime:this.value.gateway?.worker_runtime ?? 'dsh', displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id), workspace: agent.workspace_root!, mode: agent.work_mode as AgentConfiguration['mode'] || 'single_thread',
+    const enabledRuntimes = this.enabledWorkerRuntimes();
+    const effectiveDefaultRuntime = canonical.worker_policy?.default_runtime ?? defaultWorkerRuntimeFor(enabledRuntimes);
+    return { agentId: agent.agent_id, workerRuntime: effectiveDefaultRuntime, workerRuntimes: enabledRuntimes, workerPolicy: canonical.worker_policy, displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id), workspace: agent.workspace_root!, mode: agent.work_mode as AgentConfiguration['mode'] || 'single_thread',
       executionNode: { id: this.value.node.node_id, name: this.value.node.node_name },
       ...(canonical.personal_agent ? {personal: canonical.personal_agent} : {}),
       revision: agentConfigurationFingerprint({ ...agent, display_name: 'title' in agent ? agent.title : agent.display_name }), provider: provider.name, model: selected.id ?? model,
@@ -161,9 +163,52 @@ export class NodeConfiguration {
       ],
     };
   }
-  async resolve(candidate: CanonicalAgentConfiguration, creating: boolean): Promise<CanonicalAgentConfiguration> {
+  async resolve(
+    candidate: CanonicalAgentConfiguration,
+    creating: boolean,
+    workerCatalog?: readonly WorkerRuntimeCatalogItem[],
+  ): Promise<CanonicalAgentConfiguration> {
     if (!candidate.agent_id || !/^[a-zA-Z0-9_.-]+$/.test(candidate.agent_id)) throw new Error('Invalid Agent identity');
     if (!['single_thread', 'global'].includes(candidate.work_mode)) throw new Error('Invalid work mode');
+    if (candidate.work_mode === 'single_thread' && candidate.worker_policy !== null) {
+      throw Object.assign(new Error('SingleThread agents do not support worker_policy'), { error_code: 'invalid_agent_config' });
+    }
+    if (candidate.worker_policy !== null) {
+      const enabledRuntimes = new Set(this.enabledWorkerRuntimes());
+      const disallowed = candidate.worker_policy.allowed_runtimes.filter(rt => !enabledRuntimes.has(rt));
+      if (disallowed.length > 0) {
+        throw Object.assign(
+          new Error(`Worker runtime(s) not enabled on this node: ${disallowed.join(', ')}`),
+          { error_code: 'invalid_agent_config' },
+        );
+      }
+      const registeredDsh = new Set(this.value.llm.providers.flatMap(provider => provider.models.map(model => model.name)));
+      const catalogByRuntime = new Map((workerCatalog ?? []).map(item => [item.runtime, item]));
+      for (const [runtime, modelPolicy] of Object.entries(candidate.worker_policy.runtime_models ?? {}) as [WorkerRuntime, NonNullable<AgentWorkerPolicy['runtime_models']>[WorkerRuntime]][]) {
+        if (!modelPolicy) continue;
+        if (runtime === 'dsh') {
+          if (modelPolicy.default_model && !registeredDsh.has(modelPolicy.default_model)) {
+            throw Object.assign(new Error(`DSH worker default_model is not registered: ${modelPolicy.default_model}`), { error_code: 'invalid_agent_config' });
+          }
+          for (const modelId of modelPolicy.allowed_models ?? []) {
+            if (!registeredDsh.has(modelId)) {
+              throw Object.assign(new Error(`DSH worker allowed model is not registered: ${modelId}`), { error_code: 'invalid_agent_config' });
+            }
+          }
+        }
+        if (modelPolicy.allowed_models && modelPolicy.allowed_models.length > 0 && !modelPolicy.default_model) {
+          const runtimeDefault = runtime === 'dsh'
+            ? (candidate.default_model || this.value.llm.default_model)
+            : (catalogByRuntime.get(runtime)?.default_model ?? null);
+          if (!runtimeDefault || !modelPolicy.allowed_models.includes(runtimeDefault)) {
+            throw Object.assign(
+              new Error(`Worker ${runtime} restricts allowed_models without including its default model; specify an explicit default_model inside allowed_models`),
+              { error_code: 'invalid_agent_config' },
+            );
+          }
+        }
+      }
+    }
     const previous = this.current(candidate.agent_id);
     if (!creating && !previous) throw new Error('Agent does not exist on this node');
     if (previous && JSON.stringify(previous.personal_agent ?? null) !== JSON.stringify(candidate.personal_agent ?? null)) throw new Error('Personal binding is immutable');
@@ -285,7 +330,12 @@ export class NodeConfiguration {
     const names = new Set(llm.providers.flatMap(provider => provider.models.map(model => model.name)));
     const dependencies = this.value.agents.filter(agent => {
       const current = this.current(agent.agent_id)!;
-      return [agent.default_model || this.value.llm.default_model, ...(current.model_fallbacks ?? [])].some(name => !names.has(name));
+      const dshPolicy = current.worker_policy?.runtime_models?.dsh;
+      const dshPolicyModels = [
+        ...(dshPolicy?.default_model ? [dshPolicy.default_model] : []),
+        ...(dshPolicy?.allowed_models ?? []),
+      ];
+      return [agent.default_model || this.value.llm.default_model, ...(current.model_fallbacks ?? []), ...dshPolicyModels].some(name => !names.has(name));
     }).map(agent => ({agent_id: agent.agent_id, display_name: String(agent.title ?? agent.display_name ?? agent.agent_id)}));
     if (dependencies.length) throw new ModelSetupError('in_use', `Change the model choices of these assistants first: ${dependencies.map(item => item.display_name).join(', ')}`, dependencies);
     if (this.value.llm.tool_approval_model && !names.has(this.value.llm.tool_approval_model)) throw new ModelSetupError('in_use', 'This model is used for tool approvals. Change the node approval model before removing it.');
@@ -329,8 +379,10 @@ export class NodeConfiguration {
     const agent: LocalAgent = { ...previous, ...candidate, ...local, work_mode: candidate.work_mode as LocalAgent['work_mode'],
       workspace_root: candidate.workspace_root!, title: candidate.display_name, default_model: candidate.default_model ?? undefined,
       reasoning_effort: candidate.reasoning_effort ?? undefined,
+      worker_policy: candidate.worker_policy ?? undefined,
       heartbeat: candidate.heartbeat_json ? JSON.parse(candidate.heartbeat_json) as Record<string, unknown> : undefined };
     delete agent.heartbeat_json;
+    if (candidate.worker_policy === null) delete agent.worker_policy;
     const created = this.preparedWorkspaces.get(agent.agent_id)?.created;
     if (created) agent.workspace_deletion_identity=created;
     else if (previous?.workspace_root!==agent.workspace_root) delete agent.workspace_deletion_identity;

@@ -197,6 +197,7 @@ export async function readNodeCreationCapabilities(ctx: ImContext, id: string, o
     inherited_approval_rules: r.inherited_approval_rules ?? null,
     platform_default_model: r.platform_default_model ?? null,
     default_workspace_template: r.default_workspace_template ?? null,
+    ...(Array.isArray(r.worker_runtimes) ? { worker_runtimes: r.worker_runtimes } : {}),
   };
 }
 

@@ -1,5 +1,5 @@
 import {definitionsForRole, featureClosure, fixedTools} from '@nano/product-contracts/capabilities';
-import type { AgentConfiguration } from "@nano/product-contracts";
+import type { AgentConfiguration, WorkerRuntimeCatalogItem } from "@nano/product-contracts";
 import type { NodeConfigurationFile } from "./configuration.js";
 
 interface Catalog {
@@ -24,6 +24,7 @@ export function projectCapabilities(
   catalog: Catalog,
   node: NodeConfigurationFile,
   agent?: AgentConfiguration,
+  workerRuntimesCatalog?: readonly WorkerRuntimeCatalogItem[],
 ) {
   const workflowEnabled =
     catalog.tools.some((tool) => tool.name === "workflow") &&
@@ -41,6 +42,7 @@ export function projectCapabilities(
     config_sync: true,
     channel_bootstrap: true,
     platform_default_model: node.llm.default_model,
+    ...(workerRuntimesCatalog ? { worker_runtimes: [...workerRuntimesCatalog] } : {}),
     models: node.llm.providers.flatMap((provider) =>
       provider.models.map((model) => ({
         name: model.name,
