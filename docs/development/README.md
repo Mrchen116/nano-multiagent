@@ -45,6 +45,7 @@
 | [`coding-guidelines.md`](coding-guidelines.md) | 跨模块通用代码编写规范；当前包含 public API docstring、意图注释和 TODO/FIXME |
 | [`agent-context-engineering.md`](agent-context-engineering.md) | Nano 运行时落点与场景；链接通用设计方法和取证入口 |
 | [`llm-integration.md`](llm-integration.md) | 本地 LLM 代理配置、协议、日志和验证方法 |
+| [`prospective-intentions.md`](prospective-intentions.md) | 前瞻意图引擎的设计、生命周期不变量、安全守卫与后续特性扩展点 |
 
 ## 开发反馈顺序
 
