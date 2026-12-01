@@ -19,6 +19,7 @@ import { Link, useBlocker, useNavigate, useParams } from "react-router-dom";
 import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useTranslation } from "../../../i18n";
+import { useNodeDirectoryEvents } from "../nodes/use-node-directory-events";
 import { createNodesQuery, creationStateQuery, defaultCreationNode } from "./agent-create-queries";
 import { AgentsRailDesktop } from "./agents-rail-desktop";
 import {
@@ -396,8 +397,15 @@ export function AgentCreatePage() {
   const [hasSubmitted, setHasSubmitted] = useState(false);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [isDirty, setIsDirty] = useState(false);
-  const nodesQuery = useQuery(createNodesQuery);
-  const noDevices = nodesQuery.isSuccess && nodesQuery.data.length === 0 && !selectedNodeId;
+  useNodeDirectoryEvents();
+  const nodesQuery = useQuery({
+    ...createNodesQuery,
+    refetchOnMount: query => {
+      const target = nodeId ? query.state.data?.find(node => node.node_id === nodeId) : defaultCreationNode(query.state.data);
+      return target?.status === "online" ? true : "always";
+    },
+  });
+  const noDevices = nodesQuery.isSuccess && !nodesQuery.isFetching && nodesQuery.data.length === 0 && !selectedNodeId;
   useDesktopUnsavedForm(isDirty && !noDevices);
   const allowExitRef = useRef(false);
   const autoDefaultToolsRef = useRef<string[]>([]);
@@ -407,8 +415,9 @@ export function AgentCreatePage() {
   useEffect(() => {
     if (selectedNodeId || !nodesQuery.data || nodesQuery.data.length === 0) return;
     const defaultNode = defaultCreationNode(nodesQuery.data);
+    if (defaultNode?.status === "offline" && nodesQuery.isFetching) return;
     setSelectedNodeId(defaultNode?.node_id ?? "");
-  }, [nodesQuery.data, selectedNodeId]);
+  }, [nodesQuery.data, nodesQuery.isFetching, selectedNodeId]);
 
   useEffect(() => {
     toolsEditedRef.current = false;
@@ -461,7 +470,8 @@ export function AgentCreatePage() {
   const nodeLabel = selectedNode?.alias ?? selectedNode?.node_name ?? capabilities?.node_name ?? selectedNodeId;
   const nodeStatus = (selectedNode?.status ?? "unknown").toLowerCase();
   const isNodeOnline = nodeStatus === "online";
-  const canCreate = !!capabilities && isNodeOnline && !nodesQuery.isError;
+  const configurationError = nodesQuery.isError || createStateQuery.isError;
+  const canCreate = !!capabilities && isNodeOnline && !configurationError && !createStateQuery.isFetching;
   const resolvedDefaultWorkspacePath = capabilities?.default_workspace_template
     ? capabilities.default_workspace_template.replace(
         "{agent_id}",
@@ -643,7 +653,6 @@ export function AgentCreatePage() {
     );
   }
 
-  const configurationError = nodesQuery.isError || createStateQuery.isError;
   const configurationNotice = configurationError ? (
       <section className="im-agent-card" role="alert">
         <div className="space-y-1">
@@ -795,7 +804,7 @@ export function AgentCreatePage() {
           </div>
         </section>
 
-        {capabilities && !nodesQuery.isError ? <>
+        {capabilities && !configurationError ? <>
         <section className="im-agent-card">
           <h3 className="im-agent-card-title">{t("agents.redesign.workMode")}</h3>
           <div className="im-create-modes">

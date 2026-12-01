@@ -8,7 +8,7 @@ import { DesktopNodeOnboardingBanner } from '../../../desktop/desktop-node-onboa
 import { DesktopLocalComputerCard } from '../../../desktop/desktop-local-computer-card';
 import { useIsMobile } from '../../../hooks/use-is-mobile';
 import { useTranslation } from '../../../i18n';
-import { subscribeUserStream } from '../../../realtime/user-stream';
+import { useNodeDirectoryEvents } from "./use-node-directory-events";
 import { useAuthStore } from '../../auth/auth-store';
 import { listNodes, updateNode, type NodeSettingsProfile } from '../im-settings-api';
 import { NodeUpdatePanel, nodeUpdateActive, nodeUpdateNeedsRecovery, nodeUpdateSwitching } from './node-update-panel';
@@ -59,23 +59,7 @@ export function NodesPage() {
       ]);
     }
   });
-  useEffect(() => subscribeUserStream({
-    onRecovery: async () => { await client.invalidateQueries({ queryKey: ['settings', 'nodes'] }); },
-    onEvent: event => {
-      if (event.eventType === 'node.update_changed') { void client.invalidateQueries({ queryKey: ['settings', 'nodes'] }); return; }
-      if (event.eventType !== 'node.status_changed') return;
-      const p = event.payload as Partial<NodeSettingsProfile>;
-      if (typeof p.node_id !== 'string' || typeof p.status !== 'string') return;
-      // Only live fields change here; an open rename form owns its alias draft.
-      const rows = client.getQueryData<NodeSettingsProfile[]>(['settings', 'nodes']);
-      if (!rows?.some(n => n.node_id === p.node_id)) { void client.invalidateQueries({ queryKey: ['settings', 'nodes'] }); return; }
-      client.setQueryData<NodeSettingsProfile[]>(['settings', 'nodes'], current => current?.map(n => n.node_id !== p.node_id ? n : {
-        ...n, status: p.status!,
-        last_heartbeat_at: typeof p.last_heartbeat_at === 'string' ? p.last_heartbeat_at : n.last_heartbeat_at,
-        last_error: p.last_error === null || typeof p.last_error === 'string' ? p.last_error : n.last_error
-      }));
-    }
-  }), [client]);
+  useNodeDirectoryEvents();
   const pairBrowserParam = new URLSearchParams(search).get('pair_browser');
   const localDesktopPairOpen =
     Boolean(desktopMode && localNodeId && (pairBrowserParam === '1' || pairBrowserParam === localNodeId));

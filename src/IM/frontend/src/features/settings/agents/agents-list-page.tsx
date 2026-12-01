@@ -11,6 +11,7 @@ import { useAgentStatusBroadcastConsumer } from "./agent-status-ws-consumer";
 import { listPublicAgents } from "./public-agents";
 import { useAuthStore } from "../../auth/auth-store";
 
+import { useNodeDirectoryEvents } from "../nodes/use-node-directory-events";
 import { createNodesQuery, creationStateQuery, defaultCreationNode } from "./agent-create-queries";
 
 export function AgentsListPage() {
@@ -29,6 +30,7 @@ export function AgentsListPage() {
   const personalBinding = configuredPersonalAgent(personal.data);
   const nodes: [] = [];
   const client = useQueryClient();
+  useNodeDirectoryEvents();
   const directory = useQuery(createNodesQuery);
   const defaultNode = defaultCreationNode(directory.data);
   const onlineDefaultId = defaultNode?.status === "online" ? defaultNode.node_id : undefined;
