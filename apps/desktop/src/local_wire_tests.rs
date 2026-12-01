@@ -170,7 +170,7 @@ async fn desktop_node_cli_pipe_and_web_boot_roundtrip() {
 
     // Exercise the production Web API, with the same origin and TTL checks as ordinary user requests.
     let im = axum::Router::new()
-        .route("/im/v1/me", get(|| async { Json(json!({"id":"owner"})) }))
+        .route(desktop_http::IM_ME.path, get(|| async { Json(json!({"id":"owner"})) }))
         .fallback(|| async { StatusCode::BAD_GATEWAY });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let im_origin = format!("http://{}", listener.local_addr().unwrap());

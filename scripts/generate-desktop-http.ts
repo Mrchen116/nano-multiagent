@@ -4,6 +4,7 @@ import {desktopEventConstants, renderWKOperations} from './render-window-bridge.
 import { renderDesktopLocal, validator } from './render-desktop-local.js';
 import { desktopHttp, desktopUpstreamHttp, type DesktopHttpOperation } from '../packages/product-contracts/src/desktop-http.js';
 import { trajectoryHttp } from '../packages/product-contracts/src/im-trajectory-http.js';
+import { nodeUpdateHttp } from '../packages/product-contracts/src/im-node-update-http.js';
 import { identityHttp } from '../packages/product-contracts/src/im-identity-http.js';
 
 const handlers = {
@@ -41,7 +42,31 @@ const constant = (name: string, {method, path, body}: {method: string; path: str
   `pub(crate) const ${rustName(name)}: Endpoint<${body === 'json' || body === 'optional-json'}> = Endpoint { method: Method::${method}, path: "${path}" };`;
 const clients = (['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','context',
   'authLogin','authRegister','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op]));
-for (const [name, route] of Object.entries(desktopUpstreamHttp)) clients.push(constant(name, route));
+for (const [name, route] of Object.entries(desktopUpstreamHttp)) {
+  if (name === 'nodeUpdate' || name === 'cancelNodeUpdate') {
+    const start = name === 'nodeUpdate';
+    const schema = start ? nodeUpdateHttp.begin.bodySchema : nodeUpdateHttp.cancel.bodySchema;
+    const type = start ? 'BeginNodeUpdate' : 'CancelNodeUpdate';
+    const fields = Object.entries(schema.shape).map(([key, field]) => {
+      if (!(field instanceof z.ZodString)) throw Error('Unsupported node update request field: ' + key);
+      return '    pub(crate) ' + key + ': String,';
+    });
+    clients.push('#[derive(serde::Serialize)]\npub(crate) struct ' + type + ' {\n' + fields.join('\n') + '\n}');
+    clients.push('pub(crate) const ' + rustName(name) + ': KeyedUpdate<' + type + '> = KeyedUpdate(Endpoint { method: Method::'
+      + route.method + ', path: "' + route.path + '" }, std::marker::PhantomData);');
+  } else clients.push(constant(name, route));
+}
+const progress = nodeUpdateHttp.begin.response.pick({id:true,state:true,cancel_requested:true});
+const updateStates = progress.shape.state.options;
+const progressFields = Object.entries(progress.shape).map(([name, field]) => {
+  let type: string;
+  if (field instanceof z.ZodString) type = 'String';
+  else if (field instanceof z.ZodBoolean) type = 'bool';
+  else if (name === 'state' && field instanceof z.ZodEnum) type = 'UpdateState';
+  else throw Error('Unsupported Desktop node update reply field: ' + name);
+  const attribute = name === 'id' && type === 'String' ? '    #[serde(deserialize_with = "nonempty")]\n' : '';
+  return attribute + `    pub(crate) ${name}: ${type},`;
+}).join('\n');
 
 interface Schema {
   type?: string | string[];
@@ -120,6 +145,29 @@ impl Endpoint<true> {
         client.request(self.method.clone(), format!("{}{}", origin, path)).json(body)
     }
 }
+pub(crate) struct KeyedUpdate<T>(Endpoint<true>, std::marker::PhantomData<T>);
+impl<T: serde::Serialize> KeyedUpdate<T> {
+    pub(crate) fn with_id(&self, client: &reqwest::Client, origin: &str, id: &str, body: &T) -> reqwest::RequestBuilder {
+        self.0.with_id(client, origin, id, body)
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct UpdateProgress {
+${progressFields}
+}
+#[derive(Deserialize)]
+pub(crate) enum UpdateState {
+${updateStates.map(state => '    #[serde(rename = "' + state + '")]\n    '+ state.split('_').map(word=>word[0].toUpperCase()+word.slice(1)).join('') + ',').join('\n')}
+}
+impl UpdateState {
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+${updateStates.map(state => '            Self::'+ state.split('_').map(word=>word[0].toUpperCase()+word.slice(1)).join('') + ' => "' + state + '",').join('\n')}
+        }
+    }
+}
+
 ${clients.join('\n')}
 
 ${[...replySchemas].map(([schema,name]) => 'pub(super) ' + validator(name,schema)).join('\n\n')}

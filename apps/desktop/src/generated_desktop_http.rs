@@ -100,6 +100,69 @@ impl Endpoint<true> {
         client.request(self.method.clone(), format!("{}{}", origin, path)).json(body)
     }
 }
+pub(crate) struct KeyedUpdate<T>(Endpoint<true>, std::marker::PhantomData<T>);
+impl<T: serde::Serialize> KeyedUpdate<T> {
+    pub(crate) fn with_id(&self, client: &reqwest::Client, origin: &str, id: &str, body: &T) -> reqwest::RequestBuilder {
+        self.0.with_id(client, origin, id, body)
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct UpdateProgress {
+    #[serde(deserialize_with = "nonempty")]
+    pub(crate) id: String,
+    pub(crate) state: UpdateState,
+    pub(crate) cancel_requested: bool,
+}
+#[derive(Deserialize)]
+pub(crate) enum UpdateState {
+    #[serde(rename = "requested")]
+    Requested,
+    #[serde(rename = "downloading")]
+    Downloading,
+    #[serde(rename = "installing")]
+    Installing,
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "switching")]
+    Switching,
+    #[serde(rename = "verifying")]
+    Verifying,
+    #[serde(rename = "succeeded")]
+    Succeeded,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "rolling_back")]
+    RollingBack,
+    #[serde(rename = "rolled_back")]
+    RolledBack,
+    #[serde(rename = "interrupted")]
+    Interrupted,
+    #[serde(rename = "recovery_required")]
+    RecoveryRequired,
+}
+impl UpdateState {
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Requested => "requested",
+            Self::Downloading => "downloading",
+            Self::Installing => "installing",
+            Self::Waiting => "waiting",
+            Self::Switching => "switching",
+            Self::Verifying => "verifying",
+            Self::Succeeded => "succeeded",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+            Self::RollingBack => "rolling_back",
+            Self::RolledBack => "rolled_back",
+            Self::Interrupted => "interrupted",
+            Self::RecoveryRequired => "recovery_required",
+        }
+    }
+}
+
 pub(crate) const BOOTSTRAP: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/bootstrap" };
 pub(crate) const INTERNAL_STATUS: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/internal/status" };
 pub(crate) const INTERNAL_DEEP_LINK: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/internal/deep-link" };
@@ -119,8 +182,18 @@ pub(crate) const CONVERSATIONS: Endpoint<false> = Endpoint { method: Method::GET
 pub(crate) const WS_TICKET: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/ws-ticket" };
 pub(crate) const USER_SOCKET: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/ws/user" };
 pub(crate) const NODES: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/nodes" };
-pub(crate) const NODE_UPDATE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/update" };
-pub(crate) const CANCEL_NODE_UPDATE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/update/cancel" };
+#[derive(serde::Serialize)]
+pub(crate) struct BeginNodeUpdate {
+    pub(crate) version: String,
+    pub(crate) sha256: String,
+    pub(crate) request_id: String,
+}
+pub(crate) const NODE_UPDATE: KeyedUpdate<BeginNodeUpdate> = KeyedUpdate(Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/update" }, std::marker::PhantomData);
+#[derive(serde::Serialize)]
+pub(crate) struct CancelNodeUpdate {
+    pub(crate) operation_id: String,
+}
+pub(crate) const CANCEL_NODE_UPDATE: KeyedUpdate<CancelNodeUpdate> = KeyedUpdate(Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/update/cancel" }, std::marker::PhantomData);
 pub(crate) const WINDOWS_MANIFEST: Endpoint<false> = Endpoint { method: Method::GET, path: "/install/manifest.desktop-win32-x64.json" };
 pub(crate) const MAC_MANIFEST: Endpoint<false> = Endpoint { method: Method::GET, path: "/install/manifest.desktop-darwin-arm64.json" };
 

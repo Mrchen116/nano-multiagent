@@ -845,9 +845,13 @@ async fn handle_put_updater_preferences(
     }
 }
 
+#[derive(Deserialize)]
+struct EmptyUpdaterBody {}
+
 async fn handle_post_updater_apply(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
+    Json(_body): Json<EmptyUpdaterBody>,
 ) -> Response {
     if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
@@ -862,6 +866,7 @@ async fn handle_post_updater_apply(
 async fn handle_post_updater_cancel(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
+    Json(_body): Json<EmptyUpdaterBody>,
 ) -> Response {
     if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
@@ -876,6 +881,7 @@ async fn handle_post_updater_cancel(
 async fn handle_post_updater_open_installer(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
+    Json(_body): Json<EmptyUpdaterBody>,
 ) -> Response {
     if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
@@ -2897,13 +2903,18 @@ mod tests {
     #[test]
     fn upstream_node_operation_encodes_one_id_and_its_json_body() {
         let request = desktop_http::NODE_UPDATE.with_id(
-            &reqwest::Client::new(), "http://127.0.0.1", "node/a%2Fb", &json!({"request_id":"test"})
+            &reqwest::Client::new(), "http://127.0.0.1", "node/a%2Fb", &desktop_http::BeginNodeUpdate {request_id:"test".into(),version:"1.0.0".into(),sha256:"a".repeat(64)}
         ).build().unwrap();
         assert_eq!(request.method(), Method::POST);
         assert_eq!(request.url().path(), "/im/v1/nodes/node%2Fa%252Fb/update");
         assert_eq!(request.headers()["content-type"], "application/json");
         let payload: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
-        assert_eq!(payload, json!({"request_id":"test"}));
+        assert_eq!(payload, json!({"request_id":"test","version":"1.0.0","sha256":"a".repeat(64)}));
+        for broken in [json!({"state":"waiting","cancel_requested":false}),json!({"id":"op","cancel_requested":false}),json!({"id":"op","state":"unknown","cancel_requested":false})] {
+            assert!(serde_json::from_value::<desktop_http::UpdateProgress>(broken).is_err());
+        }
+        let reply:desktop_http::UpdateProgress = serde_json::from_value(json!({"id":"op","state":"waiting","cancel_requested":false})).unwrap();
+        assert_eq!(reply.state.as_str(),"waiting");
     }
 
     #[tokio::test]
