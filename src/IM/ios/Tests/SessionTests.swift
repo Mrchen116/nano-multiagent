@@ -53,7 +53,7 @@ final class SessionTests: XCTestCase {
     }
     func testSwiftDTOAndDictionaryFieldDriftStopsBeforeTokenRefresh() async throws {
         let transport = SessionTestTransport(refreshData: try pair(user()))
-        let vault = SessionTestCredentials(StoredSession(refresh_token: "old", user: user()))
+        let vault = LockedMemoryCredentials(StoredSession(refresh_token: "old", user: user()))
         let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: attemptStore)
         let client = IMClient(baseURL: origin, session: session)
         do {
@@ -70,7 +70,7 @@ final class SessionTests: XCTestCase {
 
     func testInvalidOperationsAndBodyModesFailBeforeTransport() async throws {
         let transport = SessionTestTransport(refreshData: try pair(user()))
-        let session = Session(baseURL: origin, transport: transport, credentials: SessionTestCredentials(StoredSession(refresh_token: "old", user: user())), sendAttempts: attemptStore)
+        let session = Session(baseURL: origin, transport: transport, credentials: LockedMemoryCredentials(StoredSession(refresh_token: "old", user: user())), sendAttempts: attemptStore)
         let json = Data("{}".utf8)
         let calls: [(String, String, IMHTTPPayload)] = [
             ("GET", "/im/v1/company/join", .none),
@@ -97,7 +97,7 @@ final class SessionTests: XCTestCase {
 
     func testEncodedParameterAndFileBytesSurviveTheProductionRequestBuilder() async throws {
         let transport = SessionTestTransport(refreshData: try pair(user()))
-        let session = Session(baseURL: origin, transport: transport, credentials: SessionTestCredentials(StoredSession(refresh_token: "old", user: user())), sendAttempts: attemptStore)
+        let session = Session(baseURL: origin, transport: transport, credentials: LockedMemoryCredentials(StoredSession(refresh_token: "old", user: user())), sendAttempts: attemptStore)
         let binary = Data([0, 255, 10])
         let client = IMClient(baseURL: origin, session: session)
         _ = try await client.protectedResource("/im/v1/conversations/a%2Fb/attachments/id%20with%20spaces?filename=a%26b")
@@ -124,14 +124,14 @@ final class SessionTests: XCTestCase {
         guard base.host() == "127.0.0.1", let port = base.port, port > 1024 else { return XCTFail("Expected a loopback test listener") }
         let username = "ios-" + UUID().uuidString.lowercased()
         let password = UUID().uuidString
-        let applicant = Session(baseURL: base, credentials: SessionTestCredentials(nil), sendAttempts: attemptStore)
+        let applicant = Session(baseURL: base, credentials: LockedMemoryCredentials(nil), sendAttempts: attemptStore)
         let registered = try await applicant.login(username: username, password: password, displayName: "iOS applicant")
         let applicantClient = IMClient(baseURL: base, session: applicant)
         let joined = try await applicantClient.joinCompany()
         XCTAssertEqual(joined.id, registered.id)
         XCTAssertEqual(joined.membership_status, "pending")
 
-        let admin = Session(baseURL: base, credentials: SessionTestCredentials(nil), sendAttempts: attemptStore)
+        let admin = Session(baseURL: base, credentials: LockedMemoryCredentials(nil), sendAttempts: attemptStore)
         let adminUser = try await admin.login(username: "ios-contract-admin", password: "isolated-contract-password")
         XCTAssertTrue(adminUser.is_company_admin)
         let adminClient = IMClient(baseURL: base, session: admin)

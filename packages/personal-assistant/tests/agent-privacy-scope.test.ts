@@ -1,8 +1,8 @@
+import { createExternalChannels, channelConnection } from './external-channel-fixture.js';
+import { createSingleThread } from './agent-test-ports.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { CHAT_BACKGROUND_DELAY_MS, type AgentConfiguration, type RelayInput, type RuntimePort, type SessionBinding } from '@nano/product-contracts';
-import { SingleThread } from '../src/single-thread.js';
 import { PersonalAssistant } from '../src/personal-assistant.js';
-import { ExternalChannels } from '../src/external.js';
 import { NodeStore } from '../src/store.js';
 import { InboxStore } from '../src/inbox.js';
 import type { ProductCall } from '../src/global-agent.js';
@@ -23,16 +23,13 @@ it('keeps SingleThread canonical heartbeat session isolated from owner_internal 
   };
   const submissions: Array<{ sessionId: string; inputId: string; mode: string; source: Record<string, unknown> }> = [];
   const frames: Array<Record<string, unknown>> = [];
-  const product = new SingleThread({
+  const product = createSingleThread({
     nodeId: 'n',
-    ownerId: 'owner',
     store,
     agents: [config],
-    onError: error => { throw error; },
     image: async () => 'img',
     relay: { async request(type, frame) { frames.push({ type, ...frame }); return { type: 'ack', payload: { message_id: 'm' } }; } },
     runtime: {
-      onNotification: () => () => {},
       async request(method, params) {
         if (method === 'session.submit') submissions.push(params as any);
         if (method === 'session.lookup') return { accepted: submissions.some(item => item.inputId === (params as { inputId: string }).inputId) };
@@ -121,24 +118,18 @@ it('blocks owner_only Feishu outbound sends and streaming turn_start before any 
   let platformSends = 0;
   let isPrivate = false;
 
-  const external = new ExternalChannels(':memory:', {
+  const external = createExternalChannels(':memory:', {
     nodeId: 'node',
-    ownerId: 'owner',
     store,
     ownerOnly: () => isPrivate,
     relay: { ready: true, async request(_type, payload) { mirrored.push(payload); return { type: 'ack', payload: { message_id: 'im-msg' } }; } },
     im: async (_path, options) => ({ id: `shadow-${JSON.parse(String(options?.body)).external_chat_id}` }),
     receive: async input => { accepted.push(input); },
-    permission: async () => {},
-    onError: () => {},
   });
-  external.add('a', {
+  external.add('a', channelConnection({
     config: { appId: 'app', ownerOpenId: 'ou-owner' },
     send: async () => { platformSends++; return `plat-${platformSends}`; },
-    reaction: async () => undefined,
-    image: async () => ({ data: Buffer.alloc(0), mediaType: 'image/png' }),
-    updateCard: async () => {},
-  });
+  }));
 
   try {
     await external.receive('a', { messageId: 'm-owner', chatId: 'chat-owner', senderId: 'ou-owner', isGroup: false, mentioned: false, time: '1000', parts: [{ type: 'text', text: 'hi' }] });

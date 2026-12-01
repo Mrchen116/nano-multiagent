@@ -1,55 +1,12 @@
-import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
-import { createServer } from '../src/server.js';
+import { setupPersonalAgentNode } from './agent-scope-fixture.js';
+import { expect, it, vi } from 'vitest';
 import { TaskGraphService } from '../src/task-graphs.js';
-import type { Connection } from '../src/gateway.js';
-
-const cleanups: Array<() => unknown | Promise<unknown>> = [];
-afterEach(async () => {
-  for (const close of cleanups.splice(0).reverse()) await close();
-});
-
-async function createTestEnv() {
-  const dir = mkdtempSync(join(tmpdir(), 'im-privacy-grp-'));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  const app = await createServer({ dbPath: join(dir, 'im.db'), publicUrl: 'http://localhost', jwtSecret: 'privacy-test-secret' });
-  cleanups.push(() => app.close());
-
-  const alice = await app.im.identity.register('alice', 'password-123', 'Alice');
-  app.im.identity.initializeCompany(alice.user.id);
-  const bob = await app.im.identity.register('bob', 'password-123', 'Bob');
-  app.im.db.prepare("UPDATE users SET membership_status='active' WHERE id=?").run(bob.user.id);
-
-  const request = (token: string, method: any, url: string, payload?: any) =>
-    app.inject({ method, url, payload, headers: { authorization: `Bearer ${token}` } });
-
-  const attachOnlineNode = (nodeId: string, ownerId: string, epoch = 1) => {
-    const now = new Date().toISOString();
-    app.im.db.prepare(
-      "INSERT OR REPLACE INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version) VALUES(?,?,?,'online',?,2,'2.5.0')",
-    ).run(nodeId, ownerId, nodeId, now);
-    app.im.db.prepare("INSERT OR REPLACE INTO node_binding_state(node_id,owner_id,node_epoch) VALUES(?,?,?)").run(nodeId, ownerId, epoch);
-    const sentFrames: Array<{ type: string; payload: any }> = [];
-    const socket = Object.assign(new EventEmitter(), {
-      readyState: 1,
-      send: (raw: string) => { sentFrames.push(JSON.parse(raw)); },
-      close: vi.fn(),
-    });
-    const connection = { node_id: nodeId, owner_id: ownerId, node_epoch: epoch, socket: socket as any } as Connection;
-    app.im.gateway.nodes.set(nodeId, connection);
-    return { connection, sentFrames };
-  };
-
-  return { app, db: app.im.db, alice, bob, request, attachOnlineNode };
-}
+import { createTeamFixture } from './server-fixture.js';
 
 it('supports same-owner mixed-space internal groups and agent-agent 1:1, enforces group mutual exclusion, and handles team <-> owner_only transitions cleanly', async () => {
-  const { app, db, alice, bob, request, attachOnlineNode } = await createTestEnv();
+  const { app, db, alice, bob, request, attachOnlineNode } = await createTeamFixture();
   db.prepare("UPDATE users SET personal_space_enabled=1 WHERE id=?").run(alice.user.id);
-  const { connection: aliceNode, sentFrames } = attachOnlineNode('node-alice', alice.user.owner_id, 1);
+  const { connection: aliceNode, sentFrames } = attachOnlineNode('node-alice', alice.user.owner_id);
   const now = new Date().toISOString();
 
   // Legacy company-space private Agent X + personal-space private Agent Y owned by Alice.
@@ -244,21 +201,10 @@ it('supports same-owner mixed-space internal groups and agent-agent 1:1, enforce
 });
 
 it('keeps private PA silent observer events while blocking PA send_message and send_user_message to external chats with structured code', async () => {
-  const { app, db, alice, bob, request, attachOnlineNode } = await createTestEnv();
-  const { connection: aliceNode } = attachOnlineNode('node-alice', alice.user.owner_id, 1);
+  const { app, db, alice, bob, request, attachOnlineNode } = await createTeamFixture();
+  const { connection: aliceNode } = attachOnlineNode('node-alice', alice.user.owner_id);
 
-  vi.spyOn(app.im.gateway, 'request').mockImplementation(async (_node, method, payload: any) => {
-    if (method === 'node.capabilities.resolve') return { capabilities: { tools: [{ name: 'send_message', default_on: true }] } };
-    if (method === 'agent.create') {
-      return {
-        status: 'applied',
-        operation_id: payload.operation_id,
-        candidate_fingerprint: payload.candidate_fingerprint,
-        agent: { ...payload.agent, workspace_root: `/ws/${payload.agent.agent_id}`, workspace_is_default: true },
-      };
-    }
-    return null;
-  });
+  setupPersonalAgentNode(app.im.gateway);
 
   const paRes = await request(alice.access_token, 'POST', '/im/v1/personal-agent', {
     request_key: 'pa-stealth',

@@ -1,6 +1,6 @@
+import { createSingleThread } from './agent-test-ports.js';
 import { expect, it, vi } from 'vitest';
 import type { ModelRunProjection, RelayInput, RuntimeEvent } from '@nano/product-contracts';
-import { SingleThread } from '../src/single-thread.js';
 import { NodeStore } from '../src/store.js';
 
 it.each(['chat', 'owner:owner'])('keeps a failed attempt pending and delivers fallback notices/body to %s', async conversation => {
@@ -10,17 +10,13 @@ it.each(['chat', 'owner:owner'])('keeps a failed attempt pending and delivers fa
   let lookups = 0;
   let events: RuntimeEvent[] = [];
   const runs: ModelRunProjection[] = [];
-  const product = new SingleThread({
+  const product = createSingleThread({
     nodeId: 'n',
-    ownerId: 'owner',
     store,
     agents: [
       { agentId: 'a', revision: '1', mode: 'single_thread', provider: 'p', model: 'primary', workspace: '/tmp' },
     ],
     runtime: {
-      onNotification() {
-        return () => {};
-      },
       async request(method) {
         if (method === 'session.submit') accepted = true;
         if (method === 'session.lookup') {
@@ -37,10 +33,6 @@ it.each(['chat', 'owner:owner'])('keeps a failed attempt pending and delivers fa
         frames.push(payload);
         return { type: 'ack', payload: { message_id: payload.idempotency_key, conversation_id: 'chat' } };
       },
-    },
-    image: async () => '',
-    onError: (error) => {
-      throw error;
     },
   });
   const input: RelayInput = {
@@ -140,9 +132,8 @@ it.each([false, true])('merges queued deltas and settles the complete native ans
   });
   let deltaEntered = false, attempts = 0;
   const errors: unknown[] = [];
-  const product = new SingleThread({
+  const product = createSingleThread({
     nodeId: 'n',
-    ownerId: 'owner',
     store,
     agents: [
       { agentId: 'a', revision: '1', mode: 'single_thread', provider: 'p', model: 'm', workspace: '/tmp' },
@@ -171,7 +162,6 @@ it.each([false, true])('merges queued deltas and settles the complete native ans
         return { type: 'ack', payload: { message_id: 'bubble' } };
       },
     },
-    image: async () => '',
     onError: error => { errors.push(error); },
   });
   try {
@@ -231,11 +221,10 @@ it.each(['modelCheck', 'stop', 'cancel'] as const)('handles buffered text before
   let notify: (method: string, value: unknown) => void = () => {};
   const binding = store.bind({agentId:'a',sessionId:'buffered',conversationId:'chat',ownerId:'owner',revision:'1',cwd:'/tmp'});
   store.receive(binding.sessionId, {agent_id:'a',conversation_id:'chat',relay_task_id:'input',idempotency_key:'input',metadata:{conversation_type:'direct'},message:{id:'m',content:'reply',sender_type:'user',sender_user_id:'owner',attachments:[]}});
-  const product = new SingleThread({nodeId:'n',ownerId:'owner',store,
+  const product = createSingleThread({nodeId:'n',store,
     agents:[{agentId:'a',revision:'1',mode:'single_thread',provider:'p',model:'m',workspace:'/tmp'}],
     runtime:{onNotification(listener){notify=listener;return()=>{};},async request(method){return method==='session.lookup'?{accepted:true,turn:1}:{durable:true,events:[]};}},
     relay:{async request(_type,payload){frames.push(payload);return{type:'ack',payload:{message_id:'bubble'}};}},
-    image:async()=>'',onError:error=>{throw error;},
   });
   try {
     await product.recover();

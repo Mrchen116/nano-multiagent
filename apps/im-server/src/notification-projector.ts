@@ -126,8 +126,10 @@ interface BatchSnapshot {
   threadDeliveries: Map<string, Set<string>>;
 }
 
+const mentionTag = /<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g;
+
 function hasViewerMention(content: string, viewerId: string): boolean {
-  for (const match of content.matchAll(/<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g)) {
+  for (const match of content.matchAll(mentionTag)) {
     if (match[1] === viewerId) return true;
   }
   return false;
@@ -135,15 +137,12 @@ function hasViewerMention(content: string, viewerId: string): boolean {
 
 function formatPreviewText(content: string, members: readonly Row[]): string | undefined {
   if (!content) return undefined;
-  const names = new Map(members.map(user => [String(user.id), String(user.display_name || user.id)]));
-  const rendered = content
-    .replace(
-      /<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g,
-      (_tag, targetId: string) => `@${names.get(targetId) || 'unknown'}`,
-    )
-    .replace(/\s+/g, ' ')
-    .trim();
-  return rendered ? rendered.slice(0, 160) : undefined;
+  if (content.includes('<mention')) {
+    const names = new Map<string, string>();
+    for (const user of members) names.set(String(user.id), String(user.display_name || user.id));
+    content = content.replace(mentionTag, (_tag, id: string) => `@${names.get(id) || 'unknown'}`);
+  }
+  return content.replace(/\s+/g, ' ').trim().slice(0, 160) || undefined;
 }
 
 function buildConversationRoute(conversationId: string, threadRootId?: string): string {
@@ -432,38 +431,14 @@ function projectSingleHint(
     'completed';
   const previewText = formatPreviewText(rawContent, members);
 
-  if (eventType === 'message.completed') {
-    if (senderType === 'user' || deliveryStatus === 'failed' || hasPermissionCards || !threadAllowed) {
-      return { eligible: false, dedupe_key: dedupeKey, ...baseFields };
-    }
-    return {
-      eligible: true,
-      kind: 'message_completed',
-      dedupe_key: dedupeKey,
-      ...baseFields,
-      ...(previewText ? { preview_text: previewText } : {}),
-      ...(hasInteractiveCard ? { has_interactive_card: true } : {}),
-      ...(attachmentName ? { attachment_name: attachmentName } : {}),
-    };
-  }
-
-  // `message.created` or legacy `message.sent`
-  if (senderType === 'agent') {
-    if (deliveryStatus !== 'completed' || hasPermissionCards || !threadAllowed) {
-      return { eligible: false, dedupe_key: dedupeKey, ...baseFields };
-    }
-    return {
-      eligible: true,
-      kind: 'message_completed',
-      dedupe_key: dedupeKey,
-      ...baseFields,
-      ...(previewText ? { preview_text: previewText } : {}),
-      ...(hasInteractiveCard ? { has_interactive_card: true } : {}),
-      ...(attachmentName ? { attachment_name: attachmentName } : {}),
-    };
-  }
-
-  if (senderType === 'user') {
+  let kind: UserNotificationKind | undefined;
+  if (eventType === 'message.completed' || senderType === 'agent') {
+    // A slim completion frame may omit its sender and final delivery status.
+    const complete = eventType === 'message.completed'
+      ? senderType !== 'user' && deliveryStatus !== 'failed'
+      : deliveryStatus === 'completed';
+    if (complete && !hasPermissionCards && threadAllowed) kind = 'message_completed';
+  } else if (senderType === 'user') {
     const senderSourceId =
       (typeof data.sender_source_id === 'string' && data.sender_source_id) ||
       storedMsg?.sender_source_id ||
@@ -478,22 +453,21 @@ function projectSingleHint(
         Boolean(storedMsg?.in_owner_direct);
       isSelfAuthored = isOwnerMirror;
     }
-    if (isSelfAuthored || contextOnly || !threadAllowed) {
-      return { eligible: false, dedupe_key: dedupeKey, ...baseFields };
+    if (!isSelfAuthored && !contextOnly && threadAllowed) {
+      kind = mentionsViewer ? 'mention' : 'human_message';
     }
-    const kind: UserNotificationKind = mentionsViewer ? 'mention' : 'human_message';
-    return {
-      eligible: true,
-      kind,
-      dedupe_key: dedupeKey,
-      ...baseFields,
-      ...(previewText ? { preview_text: previewText } : {}),
-      ...(hasInteractiveCard ? { has_interactive_card: true } : {}),
-      ...(attachmentName ? { attachment_name: attachmentName } : {}),
-    };
   }
 
-  return { eligible: false, dedupe_key: dedupeKey, ...baseFields };
+  if (!kind) return { eligible: false, dedupe_key: dedupeKey, ...baseFields };
+  return {
+    eligible: true,
+    kind,
+    dedupe_key: dedupeKey,
+    ...baseFields,
+    ...(previewText ? { preview_text: previewText } : {}),
+    ...(hasInteractiveCard ? { has_interactive_card: true } : {}),
+    ...(attachmentName ? { attachment_name: attachmentName } : {}),
+  };
 }
 
 /** Batch-project per-recipient `notification_hint` directives for a single broadcast frame. */

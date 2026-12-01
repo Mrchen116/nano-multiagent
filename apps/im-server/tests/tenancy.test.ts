@@ -1,24 +1,12 @@
-import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { createServer } from '../src/server.js';
+import { createServerFixture, temporaryDirectory } from './server-fixture.js';
 import { openDatabase } from '../src/db.js';
 import { TaskGraphService } from '../src/task-graphs.js';
 import { EventEmitter } from 'node:events';
 
-const cleanups: Array<() => unknown | Promise<unknown>> = [];
-afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); });
-async function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'im-tenancy-'));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  const app = await createServer({ dbPath: join(dir, 'im.db'), publicUrl: 'http://localhost', jwtSecret: 'tenancy-test-secret' });
-  cleanups.push(() => app.close());
-  const register = async (name: string) => app.im.identity.register(name, 'password-123', name);
-  const request = (token: string, method: any, url: string, payload?: any) => app.inject({ method, url, payload, headers: { authorization: `Bearer ${token}` } });
-  return { app, db: app.im.db, register, request };
-}
 function agent(db: DatabaseSync, id: string, owner: string, space: string) {
   db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES(?,?,?,'online')").run(id, owner, id);
   db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,space_id,work_mode,tool_allowlist_json,created_at,updated_at) VALUES(?,?,?,?,?,'global','[\"task_graph\"]','2026-01-01','2026-01-01')").run(id, owner, id, id, space);
@@ -26,7 +14,7 @@ function agent(db: DatabaseSync, id: string, owner: string, space: string) {
 }
 
 it('registers a usable private account, keeps join explicit and never publishes private resources after approval', async () => {
-  const { app, db, register, request } = await fixture();
+  const { app, db, register, request } = await createServerFixture();
   const a = await register('alice'), b = await register('bob'), admin = await register('admin');
   expect(a.user).toMatchObject({ membership_status: 'none', personal_space_enabled: true, account_status: 'active', is_company_admin: false });
   db.prepare("UPDATE users SET personal_space_enabled=0,membership_status='active',is_company_admin=1 WHERE id=?").run(admin.user.id);
@@ -62,7 +50,7 @@ it('registers a usable private account, keeps join explicit and never publishes 
 });
 
 it('keeps the registered personal assistant and private history through company application and approval', async () => {
-  const { app, db, register, request } = await fixture();
+  const { app, db, register, request } = await createServerFixture();
   const admin = await register('pa-admin');
   app.im.identity.initializeCompany(admin.user.id);
   const registration = await app.inject({ method: 'POST', url: '/im/v1/auth/register', payload: { username: 'pa-new-owner', password: 'password-123', display_name: 'New owner' } });
@@ -107,8 +95,7 @@ it('keeps the registered personal assistant and private history through company 
 });
 
 it('upgrades old rows once without activating pending or suspended accounts or changing resource identifiers', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'im-migration-')), path = join(dir, 'old.db');
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(temporaryDirectory('im-migration-'), 'old.db');
   const old = new DatabaseSync(path);
   const schema = readFileSync(new URL('../src/schema.sql', import.meta.url), 'utf8')
     .replace(/personal_space_enabled INTEGER NOT NULL DEFAULT 0,\s*/g, '')
@@ -126,7 +113,7 @@ it('upgrades old rows once without activating pending or suspended accounts or c
 });
 
 it('filters live events, replay and native trajectory by current space after company revocation', async () => {
-  const { app, db, register, request } = await fixture();
+  const { app, db, register, request } = await createServerFixture();
   const a = await register('stream-owner'), b = await register('stream-outsider'), admin = await register('stream-admin');
   db.prepare("UPDATE users SET membership_status='active' WHERE id IN (?,?)").run(a.user.id, admin.user.id);
   db.prepare("UPDATE users SET is_company_admin=1 WHERE id=?").run(admin.user.id);
@@ -167,7 +154,7 @@ it('filters live events, replay and native trajectory by current space after com
 });
 
 it('applies the replay count and age limits only to the signed-in user’s visible events', async () => {
-  const {app, db, register, request} = await fixture();
+  const {app, db, register, request} = await createServerFixture();
   const [reader, other] = await Promise.all([register('replay-reader'), register('replay-other')]);
   async function privateChat(account: typeof reader, suffix: string) {
     agent(db, suffix, account.user.id, `personal:${account.user.id}`);
@@ -206,7 +193,7 @@ it('applies the replay count and age limits only to the signed-in user’s visib
 });
 
 it('does not replay old private task mutation receipts after the Agent changes private owner', async () => {
-  const { app, db, register, request } = await fixture();
+  const { app, db, register, request } = await createServerFixture();
   const before = await register('before-transfer'), after = await register('after-transfer');
   agent(db, 'transferred', before.user.id, `personal:${before.user.id}`);
   const chat = (await request(before.access_token, 'POST', '/im/v1/conversations', {title:'Transfer task chat',type:'direct',participants:[{type:'agent',id:'transferred'}]})).json();
@@ -223,7 +210,7 @@ it('does not replay old private task mutation receipts after the Agent changes p
 });
 
 it('acknowledges revoked company work without blocking the shared private journal or replaying dropped content', async () => {
-  const { app, db, register } = await fixture();
+  const { app, db, register } = await createServerFixture();
   const owner = await register('mixed-owner');
   agent(db, 'mixed-private', owner.user.id, `personal:${owner.user.id}`);
   agent(db, 'mixed-company', owner.user.id, 'company:default');
@@ -241,7 +228,7 @@ it('acknowledges revoked company work without blocking the shared private journa
 });
 
 it('closes revoked company trajectory reads while the same node remains usable for personal work', async () => {
-  const { app, db, register } = await fixture();
+  const { app, db, register } = await createServerFixture();
   const owner = await register('native-owner'), reader = await register('native-reader');
   db.prepare("UPDATE users SET membership_status='active' WHERE id IN (?,?)").run(owner.user.id, reader.user.id);
   db.prepare('UPDATE users SET is_company_admin=1 WHERE id=?').run(reader.user.id);
@@ -289,7 +276,7 @@ it('closes revoked company trajectory reads while the same node remains usable f
 });
 
 it('resumes both spaces after a revoked mixed node is handed to an approved owner', async () => {
-  const {app, db, register} = await fixture();
+  const {app, db, register} = await createServerFixture();
   const before = await register('handoff-old'), after = await register('handoff-new');
   agent(db, 'handoff-private', before.user.id, `personal:${before.user.id}`);
   agent(db, 'handoff-company', before.user.id, 'company:default');
@@ -308,7 +295,7 @@ it('resumes both spaces after a revoked mixed node is handed to an approved owne
 });
 
 it('lets both real Agent owners observe existing direct history and events without acquiring membership or write rights', async () => {
-  const { app, db, register, request } = await fixture();
+  const { app, db, register, request } = await createServerFixture();
   const alice = await register('observer-alice'), bob = await register('observer-bob'), outsider = await register('observer-admin');
   db.prepare("UPDATE users SET membership_status='active',is_company_admin=1").run();
   agent(db, 'left', alice.user.id, 'company:default');

@@ -17,7 +17,7 @@ import { basename, dirname, extname, join } from "node:path";
 import { once } from "node:events";
 import type { Readable } from "node:stream";
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
-import { isRasterImageMime, RASTER_IMAGE_MIME_TYPES } from "@nano/product-contracts";
+import { isRasterImageMime, nativeAttachmentMimeType, RASTER_IMAGE_MIME_TYPES } from "@nano/product-contracts";
 import { all, one, fail, params, query, body, type Row, type ImContext } from "./context.js";
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024,
@@ -26,47 +26,6 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024,
   SERVICE_LIMIT = 10 * 1024 ** 3;
 const IMAGES = RASTER_IMAGE_MIME_TYPES;
 const MIME_TYPE_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i;
-const EXTENSION_MIME_MAP: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".svg": "image/svg+xml",
-  ".pdf": "application/pdf",
-  ".txt": "text/plain",
-  ".log": "text/plain",
-  ".md": "text/markdown",
-  ".markdown": "text/markdown",
-  ".json": "application/json",
-  ".csv": "text/csv",
-  ".tsv": "text/tab-separated-values",
-  ".yaml": "text/yaml",
-  ".yml": "text/yaml",
-  ".xml": "application/xml",
-  ".html": "text/html",
-  ".htm": "text/html",
-  ".zip": "application/zip",
-  ".gz": "application/gzip",
-  ".tgz": "application/gzip",
-  ".tar": "application/x-tar",
-  ".patch": "text/plain",
-  ".diff": "text/plain",
-  ".py": "text/plain",
-  ".ts": "text/plain",
-  ".tsx": "text/plain",
-  ".js": "text/javascript",
-  ".mjs": "text/javascript",
-  ".sh": "text/plain",
-  ".sql": "text/plain",
-  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  ".mp3": "audio/mpeg",
-  ".wav": "audio/wav",
-  ".mp4": "video/mp4",
-  ".webm": "video/webm",
-};
 function screenshotKey(agent: string, key: string): string {
   return `screenshot:${agent}:${key}`;
 }
@@ -77,7 +36,7 @@ function normalizeUploadedMime(fileName: string, rawHeader: string | undefined):
   const declared = (rawHeader ?? "").split(";")[0]!.trim().toLowerCase();
   const validDeclared = declared && MIME_TYPE_RE.test(declared) ? declared : "";
   if (validDeclared && validDeclared !== "application/octet-stream") return validDeclared;
-  return EXTENSION_MIME_MAP[extname(fileName).toLowerCase()] ?? "application/octet-stream";
+  return nativeAttachmentMimeType(extname(fileName));
 }
 function asciiFallbackFilename(fileName: string): string {
   const safe = fileName

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { classifyChatDelivery, type ChatMessage } from '@nano/product-contracts';
-import { all, fail, now, one, type ImContext, type Row } from './context.js';
+import { all, fail, now, one, transaction, type ImContext, type Row } from './context.js';
 import { agentAvailable, canCollaborateWithAgent, ownerAccount } from './identity.js';
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
 import { discardThreadUnread } from './threads.js';
@@ -309,15 +309,11 @@ export function applyCollaborationScopeTransitionInTx(
       .filter(c => !isFeishuBoundOwnerShadow(db, c, profile));
 
     if (exitGroups.length) {
-      const groupIds = exitGroups.map(c => c.id);
-      const recipientsByGroup = new Map<string, string[]>();
-      for (const gid of groupIds) {
-        recipientsByGroup.set(gid, all(db, 'SELECT user_id FROM conversation_participants WHERE conversation_id=?', gid).map(r => r.user_id));
-      }
-      for (const gid of groupIds) {
-        db.prepare('DELETE FROM conversation_participants WHERE conversation_id=? AND user_id=?').run(gid, agentUser.id);
-        db.prepare('DELETE FROM thread_follows WHERE conversation_id=? AND user_id=?').run(gid, agentUser.id);
-        effects.membershipBroadcasts.push({ conversationId: gid, recipients: recipientsByGroup.get(gid) ?? [] });
+      const updates = exitGroups.map(c => membershipUpdate(db, c.id));
+      for (const update of updates) {
+        db.prepare('DELETE FROM conversation_participants WHERE conversation_id=? AND user_id=?').run(update.conversationId, agentUser.id);
+        db.prepare('DELETE FROM thread_follows WHERE conversation_id=? AND user_id=?').run(update.conversationId, agentUser.id);
+        effects.membershipBroadcasts.push(update);
       }
     }
     if (before.length) {
@@ -325,8 +321,7 @@ export function applyCollaborationScopeTransitionInTx(
     }
 
     for (const d of frozenDirects) {
-      const recipients = all(db, 'SELECT user_id FROM conversation_participants WHERE conversation_id=?', d.id).map(r => r.user_id);
-      effects.membershipBroadcasts.push({ conversationId: d.id, recipients });
+      effects.membershipBroadcasts.push(membershipUpdate(db, d.id));
     }
 
     const cleanupConvIds = [...new Set([...exitGroups.map(c => c.id), ...frozenDirects.map(c => c.id), ...externalShadows.map(c => c.id)])];
@@ -341,54 +336,64 @@ export function applyCollaborationScopeTransitionInTx(
       db.prepare('UPDATE agent_profiles SET collaboration_scope=? WHERE agent_id=?').run(next, agentId);
       profile = one(db, 'SELECT * FROM agent_profiles WHERE agent_id=?', agentId)!;
     }
-    const restoredDirects = all(db, `SELECT c.* FROM conversations c
-      JOIN conversation_participants p ON p.conversation_id=c.id
-      WHERE p.user_id=? AND c.type='direct' AND c.external_source IS NULL AND c.dissolved_at IS NULL`, agentUser.id)
-      .filter(c => !isOwnerInternalConversation(db, c.id, profile!.owner_id) && canAgentAccessConversation(db, profile, c));
-    for (const d of restoredDirects) {
-      const recipients = all(db, 'SELECT user_id FROM conversation_participants WHERE conversation_id=?', d.id).map(r => r.user_id);
-      effects.membershipBroadcasts.push({ conversationId: d.id, recipients });
+    for (const id of accessibleExternalDirectIds(db, profile, agentUser.id)) {
+      effects.membershipBroadcasts.push(membershipUpdate(db, id));
     }
   }
 
   return effects;
 }
 
-/** Snapshot currently accessible external 1:1 directs for `project` Agents in a private group before removing a member or dissolving the group. */
-export function snapshotProjectGroupDirects(db: DatabaseSync, groupId: string): {
-  projectAgentIds: string[];
-  accessibleDirectsByAgent: Map<string, string[]>;
-  allDirectConversationIds: string[];
-} {
-  const projectAgents = all(db, `SELECT ap.*, u.id AS agent_user_id FROM conversation_participants cp
-    JOIN users u ON u.id=cp.user_id
-    JOIN agent_profiles ap ON u.username='agent:'||ap.agent_id
+function membershipUpdate(db: DatabaseSync, conversationId: string) {
+  return {conversationId, recipients: all(db, 'SELECT user_id FROM conversation_participants WHERE conversation_id=?', conversationId).map(row => row.user_id)};
+}
+
+/** Return the native 1:1 chats outside the owner's internal set that the Agent can read now. */
+function accessibleExternalDirectIds(db: DatabaseSync, profile: Row, userId: string): string[] {
+  return all(db, `SELECT c.* FROM conversations c JOIN conversation_participants p ON p.conversation_id=c.id
+    WHERE p.user_id=? AND c.type='direct' AND c.external_source IS NULL AND c.dissolved_at IS NULL`, userId)
+    .filter(c => !isOwnerInternalConversation(db, c.id, profile.owner_id) && canAgentAccessConversation(db, profile, c))
+    .map(c => c.id);
+}
+
+/** Enumerate one live project Agent at a time, including those with no accessible directs. */
+export function* projectGroupDirects(db: DatabaseSync, groupId: string): Generator<[string, string[]]> {
+  const agents = all(db, `SELECT ap.*, u.id AS agent_user_id FROM conversation_participants cp
+    JOIN users u ON u.id=cp.user_id JOIN agent_profiles ap ON u.username='agent:'||ap.agent_id
     WHERE cp.conversation_id=? AND ap.is_stale=0 AND ap.collaboration_scope='project'`, groupId);
-  const accessibleDirectsByAgent = new Map<string, string[]>();
-  const allDirectSet = new Set<string>();
-  for (const agent of projectAgents) {
-    const directs = all(db, `SELECT c.* FROM conversations c
-      JOIN conversation_participants p ON p.conversation_id=c.id
-      WHERE p.user_id=? AND c.type='direct' AND c.external_source IS NULL AND c.dissolved_at IS NULL`, agent.agent_user_id)
-      .filter(c => !isOwnerInternalConversation(db, c.id, agent.owner_id) && canAgentAccessConversation(db, agent, c));
-    accessibleDirectsByAgent.set(agent.agent_id, directs.map(d => d.id));
-    for (const d of directs) allDirectSet.add(d.id);
-  }
-  return {
-    projectAgentIds: projectAgents.map(a => a.agent_id),
-    accessibleDirectsByAgent,
-    allDirectConversationIds: [...allDirectSet],
-  };
+  for (const agent of agents) yield [agent.agent_id, accessibleExternalDirectIds(db, agent, agent.agent_user_id)];
+}
+
+/** Capture authority before a membership loss, then reconcile its effects in the same transaction as its write. */
+export function changeGroupMembership<T>(
+  db: DatabaseSync, group: Row, actorUserId: string, removedAgentId: string | undefined, write: () => T,
+) {
+  return transaction(db, () => {
+    const snapshot = group.visibility === 'private' ? [...projectGroupDirects(db, group.id)] : [];
+    const conversationIds = [group.id];
+    if (snapshot.length) {
+      const directIds = new Set<string>();
+      for (const [, directs] of snapshot) {
+        for (const id of directs) directIds.add(id);
+      }
+      for (const id of directIds) conversationIds.push(id);
+    }
+    const before = captureTaskContextAccess(db, {conversationIds});
+    const value = write();
+    const effects = reconcileProjectGroupLossInTx(db, group.id, snapshot, removedAgentId);
+    return {value, effects, notices: revokeLostTaskContextAccess(db, before, actorUserId)};
+  });
 }
 
 /** Reconcile newly frozen 1:1 directs and exited group state for `project` Agents after a private-group participant removal or dissolution. */
-export function reconcileProjectGroupLossInTx(
+function reconcileProjectGroupLossInTx(
   db: DatabaseSync,
   groupId: string,
-  snapshot: ReturnType<typeof snapshotProjectGroupDirects>,
+  snapshot: [string, string[]][],
   removedAgentId?: string,
 ): Map<string, ScopeTransitionEffects> {
   const byAgent = new Map<string, ScopeTransitionEffects>();
+  if (!snapshot.length && !removedAgentId) return byAgent;
   const ensureEffects = (agentId: string): ScopeTransitionEffects => {
     let eff = byAgent.get(agentId);
     if (!eff) {
@@ -397,11 +402,11 @@ export function reconcileProjectGroupLossInTx(
     }
     return eff;
   };
-  for (const agentId of snapshot.projectAgentIds) {
+  for (const [agentId, directs] of snapshot) {
     const profile = one(db, 'SELECT * FROM agent_profiles WHERE agent_id=?', agentId);
     const agentUser = one(db, 'SELECT * FROM users WHERE username=?', `agent:${agentId}`);
     if (!profile || !agentUser) continue;
-    const lostDirectIds = (snapshot.accessibleDirectsByAgent.get(agentId) ?? []).filter(cid => {
+    const lostDirectIds = directs.filter(cid => {
       const conv = one(db, 'SELECT * FROM conversations WHERE id=?', cid);
       return !canAgentAccessConversation(db, profile, conv);
     });
@@ -409,8 +414,7 @@ export function reconcileProjectGroupLossInTx(
     if (!cleanupIds.length) continue;
     const eff = ensureEffects(agentId);
     for (const cid of lostDirectIds) {
-      const recipients = all(db, 'SELECT user_id FROM conversation_participants WHERE conversation_id=?', cid).map(r => r.user_id);
-      eff.membershipBroadcasts.push({ conversationId: cid, recipients });
+      eff.membershipBroadcasts.push(membershipUpdate(db, cid));
     }
     eff.revokedConversationIds.push(...cleanupIds);
     cleanupRevokedConversationsInTx(db, agentId, agentUser.id, cleanupIds, eff);

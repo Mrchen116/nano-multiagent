@@ -14,6 +14,7 @@ it('recovers the original upload after the response and local file are gone', as
   try {
     await writeFile(path, 'original image bytes');
     const request: Parameters<typeof uploadScreenshot>[0] = async (url, options) => {
+      expect(new URL(url, 'http://im').pathname).toBe('/im/v1/conversations/chat/images');
       if (options?.method === 'POST') {
         expect(new URL(url,'http://im').searchParams.get('screenshot')).toBe('1');
         expect(new Headers(options.headers).get('idempotency-key')).toBe('main:send:0');
@@ -23,6 +24,7 @@ it('recovers the original upload after the response and local file are gone', as
         await rm(path);
         throw new Error('Response lost');
       }
+      expect(options?.method).toBe('GET');
       expect(new URL(url,'http://im').searchParams.get('upload_key')).toBe('main:send:0');
       return {attachment:saved ? image : null};
     };

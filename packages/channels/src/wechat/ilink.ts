@@ -342,66 +342,60 @@ function combineAbort(timeoutMs: number | undefined, external?: AbortSignal): { 
   };
 }
 
-export async function wechatGet(params: {
-  baseUrl: string;
-  endpoint: string;
+interface RequestOptions {
   timeoutMs?: number;
   abortSignal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
-}): Promise<string> {
+}
+type BotSession = RequestOptions & { baseUrl: string; token: string };
+type Endpoint = RequestOptions & { baseUrl: string; endpoint: string };
+type JsonPost = { body: Record<string, unknown>; token?: string };
+
+async function request(params: Endpoint, post?: JsonPost): Promise<string> {
   const base = params.baseUrl.endsWith('/') ? params.baseUrl : `${params.baseUrl}/`;
   const url = assertWeChatAllowedUrl(new URL(params.endpoint, base).toString(), params.env);
   const { signal, cleanup } = combineAbort(params.timeoutMs, params.abortSignal);
+  const method = post ? 'POST' : 'GET';
   try {
     const res = await fetch(url, {
-      method: 'GET',
-      headers: commonHeaders(),
+      method,
+      headers: post ? postHeaders(post.token) : commonHeaders(),
+      ...(post ? { body: JSON.stringify(post.body) } : {}),
       redirect: 'error',
       ...(signal ? { signal } : {}),
     });
     const text = await res.text();
-    if (!res.ok) throw new Error(`WeChat GET ${params.endpoint} failed (${res.status})`);
+    if (!res.ok) throw new Error(`WeChat ${method} ${params.endpoint} failed (${res.status})`);
     return text;
   } finally {
     cleanup();
   }
 }
 
-export async function wechatPost(params: {
-  baseUrl: string;
-  endpoint: string;
-  body: Record<string, unknown>;
-  token?: string;
-  timeoutMs?: number;
-  abortSignal?: AbortSignal;
-  env?: NodeJS.ProcessEnv;
-}): Promise<string> {
-  const base = params.baseUrl.endsWith('/') ? params.baseUrl : `${params.baseUrl}/`;
-  const url = assertWeChatAllowedUrl(new URL(params.endpoint, base).toString(), params.env);
-  const { signal, cleanup } = combineAbort(params.timeoutMs, params.abortSignal);
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: postHeaders(params.token),
-      body: JSON.stringify(params.body),
-      redirect: 'error',
-      ...(signal ? { signal } : {}),
-    });
-    const text = await res.text();
-    if (!res.ok) throw new Error(`WeChat POST ${params.endpoint} failed (${res.status})`);
-    return text;
-  } finally {
-    cleanup();
-  }
+export function wechatGet(params: Endpoint): Promise<string> {
+  return request(params);
 }
 
-export async function fetchBotQrCode(params: {
+export function wechatPost(params: Endpoint & JsonPost): Promise<string> {
+  return request(params, params);
+}
+
+function botPost(session: BotSession, endpoint: string, body: Record<string, unknown>, defaultTimeout: number) {
+  return wechatPost({
+    baseUrl: session.baseUrl,
+    endpoint: `ilink/bot/${endpoint}`,
+    body: { ...body, base_info: baseInfo() },
+    token: session.token,
+    timeoutMs: session.timeoutMs ?? defaultTimeout,
+    abortSignal: session.abortSignal,
+    env: session.env,
+  });
+}
+
+export async function fetchBotQrCode(params: RequestOptions & {
   baseUrl?: string;
   botType?: string;
   localTokenList?: string[];
-  timeoutMs?: number;
-  abortSignal?: AbortSignal;
-  env?: NodeJS.ProcessEnv;
 }): Promise<WeChatQrCodeResp> {
   const baseUrl = resolveWeChatBaseUrl(params.baseUrl, params.env);
   const botType = params.botType ?? DEFAULT_ILINK_BOT_TYPE;
@@ -416,13 +410,10 @@ export async function fetchBotQrCode(params: {
   return parseWeChatApiJson<WeChatQrCodeResp>(raw);
 }
 
-export async function pollQrCodeStatus(params: {
+export async function pollQrCodeStatus(params: RequestOptions & {
   baseUrl: string;
   qrcode: string;
   verifyCode?: string;
-  timeoutMs?: number;
-  abortSignal?: AbortSignal;
-  env?: NodeJS.ProcessEnv;
 }): Promise<WeChatQrStatusResp> {
   let endpoint = `ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(params.qrcode)}`;
   if (params.verifyCode) {
@@ -446,27 +437,13 @@ export async function pollQrCodeStatus(params: {
   }
 }
 
-export async function getWeChatUpdates(params: {
-  baseUrl: string;
-  token: string;
+export async function getWeChatUpdates(params: BotSession & {
   cursor: string;
-  timeoutMs?: number;
-  abortSignal?: AbortSignal;
-  env?: NodeJS.ProcessEnv;
 }): Promise<WeChatGetUpdatesResp> {
   try {
-    const raw = await wechatPost({
-      baseUrl: params.baseUrl,
-      endpoint: 'ilink/bot/getupdates',
-      body: {
-        get_updates_buf: params.cursor,
-        base_info: baseInfo(),
-      },
-      token: params.token,
-      timeoutMs: params.timeoutMs ?? 35_000,
-      abortSignal: params.abortSignal,
-      env: params.env,
-    });
+    const raw = await botPost(params, 'getupdates', {
+      get_updates_buf: params.cursor,
+    }, 35_000);
     return parseWeChatApiJson<WeChatGetUpdatesResp>(raw);
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
@@ -476,37 +453,23 @@ export async function getWeChatUpdates(params: {
   }
 }
 
-export async function sendWeChatItem(params: {
-  baseUrl: string;
-  token: string;
+export async function sendWeChatItem(params: BotSession & {
   toUserId: string;
   contextToken: string;
   clientId: string;
   item: WeChatMessageItem;
-  timeoutMs?: number;
-  abortSignal?: AbortSignal;
-  env?: NodeJS.ProcessEnv;
 }): Promise<{ message_id?: string }> {
-  const raw = await wechatPost({
-    baseUrl: params.baseUrl,
-    endpoint: 'ilink/bot/sendmessage',
-    body: {
-      msg: {
-        from_user_id: '',
-        to_user_id: params.toUserId,
-        client_id: params.clientId,
-        message_type: WeChatMessageType.BOT,
-        message_state: WeChatMessageState.FINISH,
-        item_list: [params.item],
-        context_token: params.contextToken,
-      },
-      base_info: baseInfo(),
+  const raw = await botPost(params, 'sendmessage', {
+    msg: {
+      from_user_id: '',
+      to_user_id: params.toUserId,
+      client_id: params.clientId,
+      message_type: WeChatMessageType.BOT,
+      message_state: WeChatMessageState.FINISH,
+      item_list: [params.item],
+      context_token: params.contextToken,
     },
-    token: params.token,
-    timeoutMs: params.timeoutMs ?? 15_000,
-    abortSignal: params.abortSignal,
-    env: params.env,
-  });
+  }, 15_000);
   const resp = parseWeChatApiJson<{ message_id?: string; ret?: number; errcode?: number; errmsg?: string }>(raw);
   if ((resp.ret !== undefined && resp.ret !== 0) || (resp.errcode !== undefined && resp.errcode !== 0)) {
     throw new Error(`WeChat sendmessage rejected (ret=${resp.ret ?? 0}, errcode=${resp.errcode ?? 0})`);
@@ -514,82 +477,39 @@ export async function sendWeChatItem(params: {
   return resp;
 }
 
-export async function getWeChatConfig(params: {
-  baseUrl: string;
-  token: string;
+export async function getWeChatConfig(params: BotSession & {
   ilinkUserId: string;
   contextToken?: string;
-  timeoutMs?: number;
-  abortSignal?: AbortSignal;
-  env?: NodeJS.ProcessEnv;
 }): Promise<{ ret?: number; typing_ticket?: string }> {
-  const raw = await wechatPost({
-    baseUrl: params.baseUrl,
-    endpoint: 'ilink/bot/getconfig',
-    body: {
-      ilink_user_id: params.ilinkUserId,
-      context_token: params.contextToken,
-      base_info: baseInfo(),
-    },
-    token: params.token,
-    timeoutMs: params.timeoutMs ?? 10_000,
-    abortSignal: params.abortSignal,
-    env: params.env,
-  });
+  const raw = await botPost(params, 'getconfig', {
+    ilink_user_id: params.ilinkUserId,
+    context_token: params.contextToken,
+  }, 10_000);
   return parseWeChatApiJson<{ ret?: number; typing_ticket?: string }>(raw);
 }
 
-export async function sendWeChatTyping(params: {
-  baseUrl: string;
-  token: string;
+export async function sendWeChatTyping(params: BotSession & {
   ilinkUserId: string;
   typingTicket: string;
   status: 1 | 2;
-  timeoutMs?: number;
-  abortSignal?: AbortSignal;
-  env?: NodeJS.ProcessEnv;
 }): Promise<void> {
-  await wechatPost({
-    baseUrl: params.baseUrl,
-    endpoint: 'ilink/bot/sendtyping',
-    body: {
-      ilink_user_id: params.ilinkUserId,
-      typing_ticket: params.typingTicket,
-      status: params.status,
-      base_info: baseInfo(),
-    },
-    token: params.token,
-    timeoutMs: params.timeoutMs ?? 10_000,
-    abortSignal: params.abortSignal,
-    env: params.env,
-  });
+  await botPost(params, 'sendtyping', {
+    ilink_user_id: params.ilinkUserId,
+    typing_ticket: params.typingTicket,
+    status: params.status,
+  }, 10_000);
 }
 
-export async function getWeChatUploadUrl(params: WeChatUploadUrlReq & {
-  baseUrl: string;
-  token: string;
-  timeoutMs?: number;
-  abortSignal?: AbortSignal;
-  env?: NodeJS.ProcessEnv;
-}): Promise<WeChatUploadUrlResp> {
-  const raw = await wechatPost({
-    baseUrl: params.baseUrl,
-    endpoint: 'ilink/bot/getuploadurl',
-    body: {
-      filekey: params.filekey,
-      media_type: params.media_type,
-      to_user_id: params.to_user_id,
-      rawsize: params.rawsize,
-      rawfilemd5: params.rawfilemd5,
-      filesize: params.filesize,
-      no_need_thumb: params.no_need_thumb ?? true,
-      aeskey: params.aeskey,
-      base_info: baseInfo(),
-    },
-    token: params.token,
-    timeoutMs: params.timeoutMs ?? 15_000,
-    abortSignal: params.abortSignal,
-    env: params.env,
-  });
+export async function getWeChatUploadUrl(params: BotSession & WeChatUploadUrlReq): Promise<WeChatUploadUrlResp> {
+  const raw = await botPost(params, 'getuploadurl', {
+    filekey: params.filekey,
+    media_type: params.media_type,
+    to_user_id: params.to_user_id,
+    rawsize: params.rawsize,
+    rawfilemd5: params.rawfilemd5,
+    filesize: params.filesize,
+    no_need_thumb: params.no_need_thumb ?? true,
+    aeskey: params.aeskey,
+  }, 15_000);
   return parseWeChatApiJson<WeChatUploadUrlResp>(raw);
 }

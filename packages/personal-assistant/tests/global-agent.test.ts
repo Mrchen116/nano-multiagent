@@ -1,21 +1,18 @@
+import { agentSessionStores, agentStores, createGlobalAgent, testAgent } from './global-agent-fixture.js';
 import { expect, it, vi } from 'vitest';
-import { NodeStore } from '../src/store.js';
-import { InboxStore } from '../src/inbox.js';
-import { GlobalAgent, type ProductCall } from '../src/global-agent.js';
+import { type ProductCall } from '../src/global-agent.js';
 import { typedRuntimeRequest } from '@nano/product-contracts/runtime-rpc';
 import type { RelayInput } from '@nano/product-contracts';
 
 const quotedPublication = JSON.stringify({reply_to_message_id:'original',text:'收到'});
 
 it('resolves current group info from the ordinary root binding and preserves the peer projection', async () => {
-  const store = new NodeStore(':memory:', 'owner');
-  const inbox = new InboxStore(':memory:');
-  store.bind({agentId:'a',sessionId:'main',conversationId:'c_group',ownerId:'owner',cwd:'/tmp',revision:'1'});
+  const { store, inbox } = agentSessionStores({agentId:'a',sessionId:'main',conversationId:'c_group',ownerId:'owner',cwd:'/tmp',revision:'1'});
   const member = {user_id:'peer',execution_node:{id:'node-mini',name:'Mini'}};
   const request = vi.fn(async () => ({type:'conversation.query.result',payload:{ok:true,result:{target:'c_group',members:[member]}}}));
-  const product = new GlobalAgent({nodeId:'node',ownerId:'owner',
-    agents:[{agentId:'a',workspace:'/tmp',revision:'1',provider:'p',model:'m',mode:'single_thread'}],store,inbox,
-    runtime:{onNotification:()=>()=>{},request:async()=>({})},relay:{request},image:async()=>'',onError:()=>{}});
+  const product = createGlobalAgent({
+    agents:[testAgent('single_thread')],store,inbox,
+    runtime:{request:async()=>({})},relay:{request},onError:()=>{}});
   try {
     const result = await product.call({method:'conversations',args:{action:'info',target:'current'},operationId:'info',callId:'info',
       sessionId:'main',rootSessionId:'main',agentId:'a',ownerId:'owner'});
@@ -34,14 +31,13 @@ it.each([
  {found:true,body:quotedPublication,text:quotedPublication,callText:quotedPublication},
  {found:true,body:quotedPublication,text:quotedPublication,source:{text:quotedPublication,turn:8}},
 ])('reconciles a cold uncertain publication without resending (%#)',async ({found,body,text,callText,source})=>{
- const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
- store.bind({agentId:'a',sessionId:'main',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
+ const { store, inbox } = agentSessionStores();
  if (callText) store.recordEvents('main',[{seq:1,time:1,type:'tool/call',data:{turn:1,callId:'call',name:'send_message',arguments:JSON.stringify({target:'c',text:callText})}}]);
  inbox.preparePublication('main:call','c',body,undefined,source);inbox.settlePublication('main:call','sending');
  const requests:string[]=[];
- const product=new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[{agentId:'a',workspace:'/tmp',revision:'1',provider:'p',model:'m',mode:'global'}],store,inbox,
-  runtime:{onNotification:()=>()=>{},request:async method=>method==='session.work.children'?{children:[]}:{events:[],durable:true,status:'idle'}},
-  relay:{request:async(type,payload)=>{requests.push(type);return {type:'ack',payload:type==='agent.message.status'?{found,message_id:'original',conversation_id:'c'}:{}};}},image:async()=>'',onError:e=>{throw e;}});
+ const product=createGlobalAgent({agents:[testAgent('global')],store,inbox,
+  runtime:{request:async method=>method==='session.work.children'?{children:[]}:{events:[],durable:true,status:'idle'}},
+  relay:{request:async(type,payload)=>{requests.push(type);return {type:'ack',payload:type==='agent.message.status'?{found,message_id:'original',conversation_id:'c'}:{}};}}});
  try{
   await product.recover();await product.recover();
   expect(inbox.publication('main:call')?.state).toBe(found?'confirmed':'sending');
@@ -53,8 +49,7 @@ it.each([
 });
 
 it.each(['interrupted','user','completed','consumed','partially-consumed'])('recovers a cold Inbox wake only for unread interrupted work (%s)',async kind=>{
- const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
- store.bind({agentId:'a',sessionId:'main',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
+ const { store, inbox } = agentSessionStores();
  const input:RelayInput={agent_id:'a',conversation_id:'c',relay_task_id:'r',idempotency_key:'k',metadata:{conversation_type:'direct'},message:{id:'m',content:'do work',sender_type:'user',sender_user_id:'owner',attachments:[]}};
  inbox.acceptRelay(input,true);
  if(kind==='partially-consumed')inbox.acceptRelay({...input,conversation_id:'b',relay_task_id:'r2',idempotency_key:'k2',message:{...input.message,id:'m2'}},true);
@@ -62,12 +57,12 @@ it.each(['interrupted','user','completed','consumed','partially-consumed'])('rec
  if(kind==='partially-consumed'){const page=inbox.read('a','main','read-b',{target:'b'});inbox.commitRead('main','read-b',[{type:'text',text:JSON.stringify(page)}],false,1);}
  if(kind==='consumed'){const page=inbox.read('a','main','read',{target:'c'});inbox.commitRead('main','read',[{type:'text',text:JSON.stringify(page)}],false,1);}
  const submitted:string[]=[],evidence=new Map<string,any>([[base,{accepted:true,acceptedSeq:10,terminal:{kind:recover||kind==='consumed'?'interrupted':kind}}]]);
- const product=new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[{agentId:'a',workspace:'/tmp',revision:'1',provider:'p',model:'m',mode:'global'}],store,inbox,
-  runtime:{onNotification:()=>()=>{},request:async(method,args:any)=>{
+ const product=createGlobalAgent({agents:[testAgent('global')],store,inbox,
+  runtime:{request:async(method,args:any)=>{
    if(method==='session.lookup')return evidence.get(args.inputId)??{accepted:false};
    if(method==='session.submit'){submitted.push(args.inputId);const result={accepted:true,durable:true,acceptedSeq:20+submitted.length,pending:true};evidence.set(args.inputId,result);return result;}
    return method==='session.work.children'?{children:[]}:{events:[],durable:true,status:'idle'};
-  }},relay:{request:async(type,args:any)=>({type:'ack',payload:type==='conversation.query'?{ok:true,result:{conversations:args.targets.map((target:string)=>({target,name:target}))}}:{}})},image:async()=>'',onError:e=>{throw e;}});
+  }},relay:{request:async(type,args:any)=>({type:'ack',payload:type==='conversation.query'?{ok:true,result:{conversations:args.targets.map((target:string)=>({target,name:target}))}}:{}})}});
  try {
   await product.recover();await product.recover();
   expect(submitted).toEqual(recover?[`${base}:recovery:10`]:[]);
@@ -89,15 +84,14 @@ it.each([
   ['unmapped-feishu', 'external:unknown', {type:'direct',channel:'feishu'}, 'user'],
   ['unknown', 'c_unknown', undefined, 'unknown'],
 ] as const)('resolves %s message review identity from trusted product facts without sending', async (_label, target, info, expected) => {
-  const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
-  store.bind({agentId:'a',sessionId:'main',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
+  const { store, inbox } = agentSessionStores();
   let sends=0;
-  const product=new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[],store,inbox,
-    runtime:{onNotification:()=>()=>{},request:async()=>({})},relay:{async request(type){
+  const product=createGlobalAgent({agents:[],store,inbox,
+    runtime:{request:async()=>({})},relay:{async request(type){
       if(type==='agent.message')sends++;
       if(!info)throw new Error('No accessible target');
       return {type:'conversation.query.result',payload:{ok:true,result:info}};
-    }},image:async()=>'',onError:()=>{}});
+    }},onError:()=>{}});
   const call:ProductCall={method:'send_message.context',args:{target,owner_recipient:true},operationId:'review',callId:'send',sessionId:'main',rootSessionId:'main',agentId:'a',ownerId:'owner'};
   try{
     expect(await product.call(call)).toMatchObject({target,sender:{type:'agent',agent_id:'a'},recipient:{kind:expected}});
@@ -116,13 +110,12 @@ it.each([
   { label: 'Feishu shadow reply', type: 'direct', channel: 'feishu', requested: 'c_shadow', incoming: 'external:direct', resolved: 'external:direct' },
   { label: 'Feishu external reply to shadow input', type: 'direct', channel: 'feishu', requested: 'external:direct', incoming: 'c_shadow', resolved: 'external:direct' },
 ])('holds a $label draft before dispatch until newer input is read, preserving tool identity', async ({ type: conversationType, channel, requested, incoming, resolved }) => {
-  const store = new NodeStore(':memory:', 'owner'); const inbox = new InboxStore(':memory:');
-  const binding = store.bind({ agentId: 'alice', sessionId: 'main', conversationId: 'global:alice', ownerId: 'owner', cwd: '/tmp/alice', revision: '1' });
+  const { store, inbox, binding } = agentSessionStores({ agentId: 'alice', sessionId: 'main', conversationId: 'global:alice', ownerId: 'owner', cwd: '/tmp/alice', revision: '1' });
   store.aliasConversation('alice', 'c_shadow', 'external:direct');
   let sent = 0;
   const input: RelayInput = { agent_id: 'alice', conversation_id: incoming, relay_task_id: 'relay', idempotency_key: 'correction', metadata: { conversation_type: conversationType }, message: { id: 'correction', content: 'Change the date', sender_type: 'user', sender_user_id: 'human', attachments: [] } };
-  const product = new GlobalAgent({ nodeId: 'node', ownerId: 'owner', agents: [{ agentId: 'alice', workspace: '/tmp/alice', revision: '1', provider: 'test', model: 'test', mode: 'global' }], store, inbox,
-    runtime: { onNotification: () => () => {}, request: async method => method === 'session.work.children' ? {children:[]} : ({ events: [], durable: true, status: 'idle' }) },
+  const product = createGlobalAgent({ agents: [{ agentId: 'alice', workspace: '/tmp/alice', revision: '1', provider: 'test', model: 'test', mode: 'global' }], store, inbox,
+    runtime: { request: async method => method === 'session.work.children' ? {children:[]} : ({ events: [], durable: true, status: 'idle' }) },
     relay: { request: async (type, payload) => {
       if (type === 'agent.work.append') return { type: 'agent.work.ack', payload: { through_seq: (payload.events as { seq: number }[]).at(-1)!.seq } };
       if (type === 'conversation.query') { inbox.receive(input, true); return { type: 'conversation.query.result', payload: { ok: true, result: { type: conversationType, channel, target: resolved, name: 'Conversation' } } }; }
@@ -131,7 +124,7 @@ it.each([
         sent++;
       }
       return { type: 'ack', payload: { message_id: 'sent-message', conversation_id: 'c_group' } };
-    } }, image: async () => '', onError: error => { throw error; },
+    } },
   });
   const call: ProductCall = { method: 'send_message', args: { target: requested, text: 'old draft' }, operationId: 'main:call', callId: 'call', sessionId: binding.sessionId, rootSessionId: binding.sessionId, agentId: 'alice', ownerId: 'owner' };
   try {
@@ -155,7 +148,7 @@ it.each([
 });
 
 it('projects durable native child lineage and drafts into Work without a public send', async () => {
-  const store = new NodeStore(':memory:', 'owner'); const inbox = new InboxStore(':memory:'); let sends = 0;
+  const { store, inbox } = agentStores(); let sends = 0;
   const childEvents = [
     { seq: 1, time: 1, type: 'turn/start', data: { turn: 1 } },
     { seq: 2, time: 2, type: 'user/message', data: { source: { kind: 'subagent' } } },
@@ -163,12 +156,12 @@ it('projects durable native child lineage and drafts into Work without a public 
     { seq: 4, time: 4, type: 'assistant/message', data: { turn: 1, message: { id: 'draft', content: [{ type: 'text', text: 'private child draft' }] } } },
     { seq: 5, time: 5, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
   ];
-  const product = new GlobalAgent({ nodeId: 'node', ownerId: 'owner', agents: [{ agentId: 'alice', workspace: '/tmp/alice', revision: '1', provider: 'test', model: 'test', mode: 'global' }], store, inbox,
-    runtime: { onNotification: () => () => {}, async request(method, value) {
+  const product = createGlobalAgent({ agents: [{ agentId: 'alice', workspace: '/tmp/alice', revision: '1', provider: 'test', model: 'test', mode: 'global' }], store, inbox,
+    runtime: { async request(method, value) {
       if (method === 'session.work.children') return {children:[{ kind: 'child', id: 'child', parentId: (value as { sessionId: string }).sessionId, label: 'Research', throughSeq: 5 }]};
       if (method === 'session.work.child') return {durable:true,events:childEvents,throughSeq:5,modelRuns:[]};
       return { events: [], durable: true, status: 'idle' };
-    } }, relay: { ready: false, async request() { sends++; return { type: 'ack', payload: {} }; } }, image: async () => '', onError: () => {},
+    } }, relay: { ready: false, async request() { sends++; return { type: 'ack', payload: {} }; } }, onError: () => {},
   });
   try {
     await product.recover(); await product.recover();
@@ -182,13 +175,12 @@ it('projects durable native child lineage and drafts into Work without a public 
 });
 
 it('holds a single-thread same-group tool send until the accepted correction is consumed', async () => {
-  const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
-  const binding=store.bind({agentId:'a',sessionId:'chat',conversationId:'c_group',ownerId:'owner',cwd:'/tmp',revision:'1'});
+  const { store, inbox, binding } = agentSessionStores({agentId:'a',sessionId:'chat',conversationId:'c_group',ownerId:'owner',cwd:'/tmp',revision:'1'});
   const input=(id:string):RelayInput=>({agent_id:'a',conversation_id:'c_group',relay_task_id:id,idempotency_key:id,metadata:{conversation_type:'group'},message:{id,content:id,sender_type:'user',sender_user_id:'owner',attachments:[]}});
   store.receive('chat',input('original'));store.inputEvidence('a:original',{accepted:true,turn:1});
   let corrected=false,sends=0;
-  const product=new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[{agentId:'a',workspace:'/tmp',revision:'1',provider:'p',model:'m',mode:'single_thread'}],store,inbox,
-    runtime:{onNotification:()=>()=>{},async request(method,value){
+  const product=createGlobalAgent({agents:[testAgent('single_thread')],store,inbox,
+    runtime:{async request(method,value){
       if(method==='session.work.children')return {children:[]};
       if(method==='session.lookup')return {accepted:true,...((value as any).inputId==='a:original'?{turn:1}:corrected?{turn:2}:{})};
       return {durable:true,events:[{seq:corrected?2:1,time:1,type:'tool/call',data:{turn:corrected?2:1,callId:corrected?'new':'old'}}],status:'running'};
@@ -198,7 +190,7 @@ it('holds a single-thread same-group tool send until the accepted correction is 
       if(type==='agent.work.append')return {type:'agent.work.ack',payload:{through_seq:(payload.events as any[]).at(-1).seq}};
       if(type==='agent.message'){sends++;expect(payload.to).toBe('conversation:c_group');}
       return {type:'ack',payload:{message_id:'sent',conversation_id:'c_group'}};
-    }},image:async()=>'',onError:()=>{}});
+    }},onError:()=>{}});
   const call:ProductCall={method:'send_message',args:{target:'current',text:'old'},operationId:'chat:old',callId:'old',sessionId:'chat',rootSessionId:'chat',agentId:'a',ownerId:'owner'};
   try{
     expect(await product.call(call)).toMatchObject({status:'held_for_revalidation'});expect(sends).toBe(0);
@@ -210,12 +202,12 @@ it('holds a single-thread same-group tool send until the accepted correction is 
 
 
 it.each(['global', 'single_thread'] as const)('forwards approved %s task deletion without collecting another human confirmation', async mode => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
+  const { store, inbox } = agentStores();
   const binding = store.bind({agentId:'a',sessionId:'main',conversationId:mode==='global'?'global:a':'chat',ownerId:'owner',cwd:'/tmp',revision:'1'});
   const sent: Record<string, unknown>[] = [];
-  const product = new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[{agentId:'a',workspace:'/tmp',revision:'1',provider:'p',model:'m',mode}],store,inbox,
-    runtime:{onNotification:()=>()=>{},request:async method=>method==='session.work.children'?{children:[]}:{events:[],durable:true,status:'idle'}},
-    relay:{request:async(type,payload)=>{if(type==='task_graph.command')sent.push(payload);return{type:'ack',payload:{ok:true,result:{deleted_ids:['n2']}}};}},image:async()=>'',onError:error=>{throw error;}});
+  const product = createGlobalAgent({agents:[testAgent(mode)],store,inbox,
+    runtime:{request:async method=>method==='session.work.children'?{children:[]}:{events:[],durable:true,status:'idle'}},
+    relay:{request:async(type,payload)=>{if(type==='task_graph.command')sent.push(payload);return{type:'ack',payload:{ok:true,result:{deleted_ids:['n2']}}};}}});
   const args={action:'delete',graph_id:'graph',node_id:'n2',base_revision:3,request_key:'delete-child'};
   try {
     expect(await product.call({method:'task_graph',args,operationId:'main:delete',callId:'delete',sessionId:binding.sessionId,rootSessionId:binding.sessionId,agentId:'a',ownerId:'owner'})).toMatchObject({ok:true,result:{deleted_ids:['n2']}});
@@ -234,13 +226,12 @@ it.each([
   { mode: 'single_thread', conversationId: 'external:feishu:chat', target: undefined, expected: undefined },
   { mode: 'single_thread', conversationId: 'external:feishu:mapped', target: undefined, expected: 'c_shadow' },
 ] as const)('resolves task creation ownership from $mode / $conversationId / $target', async ({ mode, conversationId, target, expected }) => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
-  const binding = store.bind({ agentId: 'a', sessionId: 'main', conversationId, ownerId: 'owner', cwd: '/tmp', revision: '1' });
+  const { store, inbox, binding } = agentSessionStores({ agentId: 'a', sessionId: 'main', conversationId, ownerId: 'owner', cwd: '/tmp', revision: '1' });
   store.aliasConversation('a', 'c_shadow', 'external:feishu:mapped');
   const sent: Record<string, unknown>[] = [];
-  const product = new GlobalAgent({ nodeId: 'node', ownerId: 'owner', agents: [{ agentId: 'a', workspace: '/tmp', revision: '1', provider: 'p', model: 'm', mode }], store, inbox,
-    runtime: { onNotification: () => () => {}, request: async method => method === 'session.work.children' ? {children:[]} : { events: [], durable: true, status: 'idle' } },
-    relay: { request: async (type, payload) => { if (type === 'task_graph.command') sent.push(payload); return { type: 'ack', payload: { ok: true, result: { graph_id: 'tg_created' } } }; } }, image: async () => '', onError: error => { throw error; } });
+  const product = createGlobalAgent({ agents: [testAgent(mode)], store, inbox,
+    runtime: { request: async method => method === 'session.work.children' ? {children:[]} : { events: [], durable: true, status: 'idle' } },
+    relay: { request: async (type, payload) => { if (type === 'task_graph.command') sent.push(payload); return { type: 'ack', payload: { ok: true, result: { graph_id: 'tg_created' } } }; } } });
   try {
     const result = await product.call({ method: 'task_graph', args: { action: 'create', title: 'Goal', mode: 'dag', request_key: 'create', ...(target ? { target } : {}) }, operationId: 'main:create', callId: 'create', sessionId: binding.sessionId, rootSessionId: binding.sessionId, agentId: 'a', ownerId: 'owner' });
     if (expected) {
@@ -254,12 +245,11 @@ it.each([
 });
 
 it('forwards conversation discovery and membership actions with the registered identity and rejects child calls', async () => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
-  store.bind({ agentId: 'a', sessionId: 'main', conversationId: 'global:a', ownerId: 'owner', cwd: '/tmp', revision: '1' });
+  const { store, inbox } = agentSessionStores();
   const sent: Record<string, unknown>[] = [];
-  const product = new GlobalAgent({ nodeId: 'node', ownerId: 'owner', agents: [], store, inbox,
-    runtime: { onNotification: () => () => {}, request: async () => ({}) },
-    relay: { request: async (_type, payload) => { if(_type==='agent.session.ensure')return {type:'ack',payload:{}};sent.push(payload); return { type: 'conversation.query.result', payload: { ok: true, result: { id: 'c_group' } } }; } }, image: async () => '', onError: error => { throw error; } });
+  const product = createGlobalAgent({ agents: [], store, inbox,
+    runtime: { request: async () => ({}) },
+    relay: { request: async (_type, payload) => { if(_type==='agent.session.ensure')return {type:'ack',payload:{}};sent.push(payload); return { type: 'conversation.query.result', payload: { ok: true, result: { id: 'c_group' } } }; } } });
   const call: ProductCall = { method: 'conversations', args: {}, operationId: 'main:query', callId: 'query', sessionId: 'main', rootSessionId: 'main', agentId: 'a', ownerId: 'owner' };
   try {
     for (const args of [{ action: 'create', type: 'group', title: 'Team', visibility: 'public', participant_ids: ['user'] }, { action: 'join', target: 'c_group' }, { action: 'list', scope: 'public' }]) {
@@ -275,14 +265,14 @@ it.each([
   { mentioned: false, attention: false },
   { mentioned: true, attention: true },
 ] as const)('retains system task messages in team scope and wakes only with attention ($mentioned)', async ({ mentioned, attention }) => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
+  const { store, inbox } = agentStores();
   const submitted: Record<string, unknown>[] = []; let status = 'running', cancellations = 0;
-  const product = new GlobalAgent({ nodeId: 'node', ownerId: 'owner', agents: [{ agentId: 'a', workspace: '/tmp', revision: '1', provider: 'p', model: 'm', mode: 'global', collaborationScope: 'team' }], store, inbox,
-    runtime: { onNotification: () => () => {}, request: async (method, value) => {
+  const product = createGlobalAgent({ agents: [{ agentId: 'a', workspace: '/tmp', revision: '1', provider: 'p', model: 'm', mode: 'global', collaborationScope: 'team' }], store, inbox,
+    runtime: { request: async (method, value) => {
       if (method === 'session.submit') submitted.push(value as Record<string, unknown>);
       if (method === 'session.cancel') { cancellations++; return { wasRunning: true }; }
       return method === 'session.work.children' ? {children:[]} : { events: [], durable: true, status };
-    } }, relay: { request: async (type, payload) => ({ type: 'ack', payload: type === 'agent.work.append' ? { through_seq: (payload.events as { seq: number }[]).at(-1)!.seq } : type === 'agent.message' ? {message_id: 'command-reply'} : type === 'conversation.query' ? {ok:true,result:{conversations:(payload.targets as string[]).map(target=>({target,name:target}))}} : {} }) }, image: async () => '', onError: error => { throw error; } });
+    } }, relay: { request: async (type, payload) => ({ type: 'ack', payload: type === 'agent.work.append' ? { through_seq: (payload.events as { seq: number }[]).at(-1)!.seq } : type === 'agent.message' ? {message_id: 'command-reply'} : type === 'conversation.query' ? {ok:true,result:{conversations:(payload.targets as string[]).map(target=>({target,name:target}))}} : {} }) } });
   const input: RelayInput = { agent_id: 'a', conversation_id: 'c_group', relay_task_id: 'task-event', idempotency_key: 'task-event', metadata: { conversation_type: 'group', mentioned_agent_ids: mentioned ? ['a'] : [] }, message: { id: 'task-event', content: 'Assignment changed <mention type="user" target_id="a"/>', sender_type: 'system', sender_user_id: 'actor', attachments: [] } };
   try {
     await product.receive(input); await product.receive(input);
@@ -304,8 +294,7 @@ it.each([
 });
 
 it('retains completed Web receipts offline while reconciling external inputs, then delivers once connected', async () => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
-  store.bind({ agentId: 'a', sessionId: 'main', conversationId: 'global:a', ownerId: 'owner', cwd: '/tmp', revision: '1' });
+  const { store, inbox } = agentSessionStores();
   for (const id of ['web', 'external:feishu']) {
     inbox.receive({ agent_id: 'a', conversation_id: id, relay_task_id: id, idempotency_key: id,
       metadata: { conversation_type: 'direct' }, message: { id, content: id, sender_type: 'user', sender_user_id: 'owner', attachments: [] } }, true);
@@ -314,8 +303,8 @@ it('retains completed Web receipts offline while reconciling external inputs, th
   }
   let ready = false;
   const receipts: string[] = [];
-  const product = new GlobalAgent({ nodeId: 'node', ownerId: 'owner', agents: [{ agentId: 'a', workspace: '/tmp', revision: '1', provider: 'p', model: 'm', mode: 'global' }], store, inbox,
-    runtime: { onNotification: () => () => {}, async request(method) {
+  const product = createGlobalAgent({ agents: [testAgent('global')], store, inbox,
+    runtime: { async request(method) {
       if (method === 'session.work.children') return {children:[]};
       return { events: [{ seq: 1, time: 1, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }], durable: true, status: 'idle' };
     } }, relay: { get ready() { return ready; }, async request(type, payload) {
@@ -325,7 +314,7 @@ it('retains completed Web receipts offline while reconciling external inputs, th
         receipts.push(id);
       }
       return { type: 'ack', payload: type === 'agent.work.append' ? { through_seq: (payload.events as {seq: number}[]).at(-1)!.seq } : {} };
-    } }, image: async () => '', onError: error => { throw error; },
+    } },
   });
   try {
     await product.recover();
@@ -340,20 +329,20 @@ it('retains completed Web receipts offline while reconciling external inputs, th
 });
 
 it('keeps healthy Feishu receipts moving while an old App fails', async () => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
+  const { store, inbox } = agentStores();
   for (const id of ['external:old', 'external:healthy']) {
     inbox.acceptRelay({ agent_id: id, conversation_id: id, relay_task_id: id, idempotency_key: id,
       metadata: { conversation_type: 'direct', agent_receipt: true },
       message: { id, content: 'hello', sender_type: 'user', sender_user_id: 'owner', attachments: [] } }, true);
   }
   const received: string[] = [];
-  const product = new GlobalAgent({ nodeId: 'node', ownerId: 'owner', agents: [], store, inbox,
-    runtime: { onNotification: () => () => {}, request: async () => ({}) },
+  const product = createGlobalAgent({ agents: [], store, inbox,
+    runtime: { request: async () => ({}) },
     relay: { ready: false, async request(_type, payload) {
       if (payload.relay_task_id === 'external:old') throw new Error('External app is unavailable');
       received.push(String(payload.relay_task_id));
       return { type: 'ack', payload: {} };
-    } }, image: async () => '', onError: () => {},
+    } }, onError: () => {},
   });
   try {
     product.scheduleReceipts();
@@ -363,11 +352,11 @@ it('keeps healthy Feishu receipts moving while an old App fails', async () => {
 });
 
 it('recovers healthy ordinary work while an unavailable PA retains its pending source event',async()=>{
- const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
+ const { store, inbox } = agentStores();
  const calls:{method:string;args:any}[]=[],errors:unknown[]=[];
  const agents=[{agentId:'ordinary',workspace:'/tmp/ordinary',revision:'1',provider:'test',model:'test',mode:'global' as const},{agentId:'pa',workspace:'/tmp/pa',revision:'1',provider:'test',model:'test',mode:'global' as const,personal:{bindingId:'binding',ownerId:'owner',conversationId:'owner-chat',epoch:1}}];
- const product=new GlobalAgent({nodeId:'node',ownerId:'owner',agents,store,inbox,image:async()=>'',onError:error=>errors.push(error),
-  runtime:{onNotification:()=>()=>{},request:async(method,args:any)=>{calls.push({method,args});if(args?.agentId==='pa')throw new Error('personal host offline');return method==='session.work.children'?{children:[]}:{events:[],durable:true,status:'idle'};}},
+ const product=createGlobalAgent({agents,store,inbox,onError:error=>errors.push(error),
+  runtime:{request:async(method,args:any)=>{calls.push({method,args});if(args?.agentId==='pa')throw new Error('personal host offline');return method==='session.work.children'?{children:[]}:{events:[],durable:true,status:'idle'};}},
   relay:{ready:true,request:async(type)=>({type:type+'.result',payload:{ok:true,result:type==='pa.observations.read'?{items:[{event_id:1,kind:'policy.changed',payload:{}}]}:{}}})}});
  try {
   await product.recover();
@@ -377,11 +366,11 @@ it('recovers healthy ordinary work while an unavailable PA retains its pending s
 });
 
 it('keeps a failed observation pending while processing later policy events in the same batch',async()=>{
- const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
+ const { store, inbox } = agentStores();
  const acked:number[]=[],errors:unknown[]=[];let reads=0;
  const config={agentId:'pa',workspace:'/tmp/pa',revision:'1',provider:'test',model:'test',mode:'global' as const,personal:{bindingId:'binding',ownerId:'owner',conversationId:'owner-chat',epoch:1}};
- const product=new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[config],store,inbox,image:async()=>'',onError:e=>errors.push(e),
-  runtime:{onNotification:()=>()=>{},request:async(method,args:any)=>{if(method==='session.submit'&&args.inputId.endsWith(':1'))throw new Error('One source unavailable');return method==='session.work.children'?{children:[]}:{events:[],accepted:true,durable:true,status:'idle'};}},
+ const product=createGlobalAgent({agents:[config],store,inbox,onError:e=>errors.push(e),
+  runtime:{request:async(method,args:any)=>{if(method==='session.submit'&&args.inputId.endsWith(':1'))throw new Error('One source unavailable');return method==='session.work.children'?{children:[]}:{events:[],accepted:true,durable:true,status:'idle'};}},
   relay:{ready:true,request:async(type,payload:any)=>{if(type==='agent.work.append')return {type:'ack',payload:{through_seq:payload.events.at(-1).seq}};if(type==='pa.observations.ack')acked.push(...payload.event_ids);if(type==='pa.observations.read')reads++;return {type:type+'.result',payload:{ok:true,result:type==='pa.observations.read'?{items:Array.from({length:50},(_,i)=>({event_id:i+1,kind:'policy.changed',payload:{}}))}:type==='pa.sources'?{policy:{revision:1},items:[]}:{}}};}}});
  try {
   await product.recoverPersonalObservations();
@@ -390,13 +379,12 @@ it('keeps a failed observation pending while processing later policy events in t
 });
 
 it('revokes queued excluded sources without replacing the main context or removing schedules',async()=>{
- const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
- const binding=store.bind({agentId:'pa',ownerId:'owner',sessionId:'existing-main',conversationId:'global:pa',revision:'1'});
+ const { store, inbox, binding } = agentSessionStores({agentId:'pa',ownerId:'owner',sessionId:'existing-main',conversationId:'global:pa',revision:'1'});
  const methods:string[]=[];let delivered=false;
  const config={agentId:'pa',revision:'1',provider:'test',model:'test',mode:'global' as const,personal:{bindingId:'binding',ownerId:'owner',conversationId:'c_owner',epoch:1}};
  inbox.receive({agent_id:'pa',conversation_id:'c_excluded',relay_task_id:'old',idempotency_key:'old',metadata:{},message:{id:'old',content:'old source',sender_type:'user',sender_user_id:'peer',attachments:[]}},true);
- const product=new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[config],store,inbox,image:async()=>'',onError:e=>{throw e;},
-  runtime:{onNotification:()=>()=>{},request:async(method)=>{methods.push(method);return {events:[],accepted:true,durable:true,status:'idle'};}},
+ const product=createGlobalAgent({agents:[config],store,inbox,
+  runtime:{request:async(method)=>{methods.push(method);return {events:[],accepted:true,durable:true,status:'idle'};}},
   relay:{ready:true,request:async(type,payload:any)=>{
    if(type==='agent.work.append')return {type:'ack',payload:{through_seq:payload.events.at(-1).seq}};
    if(type==='pa.observations.read')return {type:'result',payload:{ok:true,result:{items:delivered?[]:[{event_id:1,kind:'policy.changed',payload:{excluded_conversation_ids:['c_excluded']}}]}}};
@@ -414,15 +402,15 @@ it('revokes queued excluded sources without replacing the main context or removi
 });
 
 it('notifies about messages received during an in-flight busy notification without waiting for idle', async () => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
+  const { store, inbox } = agentStores();
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
   const submitted: Record<string, unknown>[] = [];
-  const product = new GlobalAgent({ nodeId: 'node', ownerId: 'owner', agents: [{ agentId: 'a', workspace: '/tmp', revision: '1', provider: 'p', model: 'm', mode: 'global' }], store, inbox,
-    runtime: { onNotification: () => () => {}, request: async (method, value) => {
+  const product = createGlobalAgent({ agents: [testAgent('global')], store, inbox,
+    runtime: { request: async (method, value) => {
       if (method === 'session.submit') { submitted.push(value as Record<string, unknown>); if (submitted.length === 1) await held; }
       return method === 'session.work.children' ? {children:[]} : { events: [], durable: true, status: 'running' };
-    } }, relay: { request: async (type, payload) => ({ type: 'ack', payload: type === 'agent.work.append' ? { through_seq: (payload.events as { seq: number }[]).at(-1)!.seq } : type === 'agent.message' ? {message_id: 'command-reply'} : type === 'conversation.query' ? {ok:true,result:{conversations:(payload.targets as string[]).map(target=>({target,name:target}))}} : {} }) }, image: async () => '', onError: error => { throw error; } });
+    } }, relay: { request: async (type, payload) => ({ type: 'ack', payload: type === 'agent.work.append' ? { through_seq: (payload.events as { seq: number }[]).at(-1)!.seq } : type === 'agent.message' ? {message_id: 'command-reply'} : type === 'conversation.query' ? {ok:true,result:{conversations:(payload.targets as string[]).map(target=>({target,name:target}))}} : {} }) } });
   const input = (id: string): RelayInput => ({ agent_id: 'a', conversation_id: 'c_dm', relay_task_id: id, idempotency_key: id, metadata: { conversation_type: 'direct' }, message: { id, content: id, sender_type: 'user', sender_user_id: 'owner', attachments: [] } });
   try {
     const first = product.receive(input('first'));
@@ -440,14 +428,13 @@ it('notifies about messages received during an in-flight busy notification witho
 });
 
 it('replays a Feishu owner observation once with its original sender, channel and local time',async()=>{
- const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
- store.bind({agentId:'pa',ownerId:'owner',sessionId:'existing-main',conversationId:'global:pa',revision:'1'});
+ const { store, inbox } = agentSessionStores({agentId:'pa',ownerId:'owner',sessionId:'existing-main',conversationId:'global:pa',revision:'1'});
  const calls:string[]=[];
  const config={agentId:'pa',revision:'1',provider:'test',model:'test',mode:'global' as const,personal:{bindingId:'binding',ownerId:'owner',conversationId:'c_owner',epoch:1}};
  const event={event_id:1,conversation_id:'c_shadow',conversation_type:'direct',channel:'feishu',policy_revision:1,
   message:{id:'original-message',content:'Remind me later',sender_type:'user',sender_user_id:'owner',sender_source_id:'owner-open',created_at:'2026-10-20T01:00:00Z',timezone:'Asia/Shanghai',sender:{display_name:'J'}}};
- const product=new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[config],store,inbox,image:async()=>'',onError:e=>{throw e;},
-  runtime:{onNotification:()=>()=>{},request:async(method)=>{calls.push(method);return {events:[],durable:true,status:'idle'};}},
+ const product=createGlobalAgent({agents:[config],store,inbox,
+  runtime:{request:async(method)=>{calls.push(method);return {events:[],durable:true,status:'idle'};}},
   relay:{ready:true,request:async(type,payload:any)=>{
    if(type==='agent.work.append')return {type:'ack',payload:{through_seq:payload.events.at(-1).seq}};
    return {type:'result',payload:{ok:true,result:type==='pa.observations.read'?{items:[event]}:type==='pa.source.admit'?{allowed:true,is_owner:true,delivery:'participant',conversation_type:'direct',channel:'feishu'}:type==='conversation.query'?{conversations:payload.targets.map((target:string)=>({target,name:'Owner Feishu'}))}:{}}};
@@ -462,21 +449,20 @@ it('replays a Feishu owner observation once with its original sender, channel an
 });
 
 it.each(['task_graph', 'send_message'])('keeps %s source checks independent of pending child trajectory reads', async method => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
-  store.bind({agentId:'a',sessionId:'main',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
+  const { store, inbox } = agentSessionStores();
   let started!: () => void, release!: () => void;
   const childStarted = new Promise<void>(resolve => { started = resolve; });
   const held = new Promise(resolve => { release = () => resolve({children:[]}); });
   let durable = true;
   const deliveries: string[] = [];
-  const product = new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[{agentId:'a',workspace:'/tmp',revision:'1',provider:'p',model:'m',mode:'global'}],store,inbox,
-    runtime:{onNotification:()=>()=>{},request:async name=>{
+  const product = createGlobalAgent({agents:[testAgent('global')],store,inbox,
+    runtime:{request:async name=>{
       if(name==='session.work.children'){started();return held;}
       return {events:[],durable,status:'idle'};
     }},relay:{request:async type=>{
       deliveries.push(type);
       return {type:'ack',payload:type==='conversation.query'?{ok:true,result:{type:'direct',channel:'web'}}:{ok:true,result:{id:'graph'},message_id:'sent',conversation_id:'c'}};
-    }},image:async()=>'',onError:()=>{}});
+    }},onError:()=>{}});
   const recovery = product.recover();
   const call: ProductCall = {method,args:method==='send_message'?{target:'c_target',text:'reply'}:{action:'list'},operationId:'main:call',callId:'call',sessionId:'main',rootSessionId:'main',agentId:'a',ownerId:'owner'};
   try {
@@ -490,8 +476,7 @@ it.each(['task_graph', 'send_message'])('keeps %s source checks independent of p
 });
 
 it('replays a child terminal when model fallback completes at the already acknowledged native cursor', async () => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
-  store.bind({agentId:'a',sessionId:'main',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
+  const { store, inbox } = agentSessionStores();
   let complete = false;
   const acknowledgements: any[] = [];
   const events = [
@@ -503,15 +488,15 @@ it('replays a child terminal when model fallback completes at the already acknow
     {seq:5,time:5,type:'tool/result',data:{turn:2,message:{toolCallId:'read',content:[{type:'text',text:'result'}],isError:false}}},
     {seq:6,time:6,type:'turn/end',data:{turn:2,reason:{kind:'completed'}}},
   ];
-  const product = new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[{agentId:'a',workspace:'/tmp',revision:'1',provider:'p',model:'m',mode:'global'}],store,inbox,
-    runtime:{onNotification:()=>()=>{},request:async (method,args:any)=>{
+  const product = createGlobalAgent({agents:[testAgent('global')],store,inbox,
+    runtime:{request:async (method,args:any)=>{
       const modelVersion = complete?'completed':'switching';
       if(method==='session.work.children')return {children:[{kind:'child',id:'child',parentId:'main',throughSeq:6,modelVersion}]};
       if(method!=='session.work.child')return {events:[],durable:true,status:'idle'};
       acknowledgements.push(structuredClone(args));
       const runs = [{id:'run',sessionId:'child',turn:1,state:complete?'completed':'switching',attempts:[{turn:1,route:{model:'primary'}},{turn:2,route:{model:'backup'}}],terminal:{kind:complete?'completed':'error'}}];
       return {durable:true,throughSeq:6,modelVersion,modelRuns:runs,events:events.filter(e=>e.seq>(args.afterSeq??-1))};
-    }},relay:{request:async()=>({type:'ack',payload:{}})},image:async()=>'',onError:()=>{}});
+    }},relay:{request:async()=>({type:'ack',payload:{}})},onError:()=>{}});
   try {
     await product.recover();
     await expect.poll(()=>inbox.workProcessingPending).toBe(false);
@@ -530,8 +515,7 @@ it('replays a child terminal when model fallback completes at the already acknow
 });
 
 it('attributes a Global publication and its quote with one call lookup and preserves retry identity',async()=>{
- const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
- const binding=store.bind({agentId:'a',sessionId:'main',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
+ const { store, inbox, binding } = agentSessionStores();
  store.recordEvents(binding.sessionId,[
   {seq:1,time:1,type:'request/header',data:{header:{config:{model:'old'},system:'old request'}}},
   {seq:2,time:2,type:'tool/call',data:{turn:9,callId:'quoted',name:'send_message',arguments:'{}'}},
@@ -540,13 +524,13 @@ it('attributes a Global publication and its quote with one call lookup and prese
  const toolCall=vi.spyOn(store,'toolCall');
  const loadEvents=vi.spyOn(store,'events');
  const sent:any[]=[];
- const product=new GlobalAgent({nodeId:'node',ownerId:'owner',store,inbox,agents:[{agentId:'a',workspace:'/tmp',revision:'1',provider:'p',model:'m',mode:'global'}],
- runtime:{onNotification:()=>()=>{},request:async method=>method==='session.work.children'?{children:[]}:{events:[],durable:true,status:'idle'}},
+ const product=createGlobalAgent({store,inbox,agents:[testAgent('global')],
+ runtime:{request:async method=>method==='session.work.children'?{children:[]}:{events:[],durable:true,status:'idle'}},
  relay:{request:async(type,payload)=>{
   if(type==='conversation.query')return {type:'conversation.query.result',payload:{ok:true,result:{type:'group',channel:'web',target:'c_group'}}};
   if(type==='agent.message'){sent.push(payload);return {type:'ack',payload:{message_id:'sent',conversation_id:'c_group'}};}
   return {type:'ack',payload:{}};
- }},image:async()=>'',onError:e=>{throw e;}});
+ }}});
  const call:ProductCall={method:'send_message',args:{target:'c_group',text:'收到',reply_to_message_id:'original'},operationId:'quoted',callId:'quoted',sessionId:binding.sessionId,rootSessionId:binding.sessionId,agentId:'a',ownerId:'owner'};
  try {
   expect(await product.call(call)).toMatchObject({status:'sent'});
@@ -561,8 +545,7 @@ it('attributes a Global publication and its quote with one call lookup and prese
 });
 
 it.each(['im', 'feishu'])('completes Inbox work while the %s badge request is still in flight', async channel => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
-  store.bind({agentId:'a',sessionId:'main',conversationId:'global:a',ownerId:'owner',cwd:'/tmp',revision:'1'});
+  const { store, inbox } = agentSessionStores();
   const relayId = channel==='feishu' ? 'external:feishu' : 'web';
   inbox.acceptRelay({
     agent_id:'a', conversation_id:relayId, relay_task_id:relayId, idempotency_key:relayId,
@@ -577,10 +560,10 @@ it.each(['im', 'feishu'])('completes Inbox work while the %s badge request is st
   let unblock!: () => void;
   const gate = new Promise<void>(resolve => { unblock = resolve; });
   const receipts: string[] = [];
-  const product = new GlobalAgent({
-    nodeId:'node',ownerId:'owner',store,inbox,
-    agents:[{agentId:'a',workspace:'/tmp',revision:'1',provider:'p',model:'m',mode:'global'}],
-    runtime:{onNotification:()=>()=>{},async request(method) {
+  const product = createGlobalAgent({
+    store,inbox,
+    agents:[testAgent('global')],
+    runtime:{async request(method) {
       return method==='session.work.children' ? {children:[]} : {events,durable:true,status:'idle'};
     }},
     relay:{ready:true,async request(type,payload) {
@@ -590,7 +573,6 @@ it.each(['im', 'feishu'])('completes Inbox work while the %s badge request is st
       }
       return {type:'ack',payload:{}};
     }},
-    image:async()=>'',onError: error=>{throw error;},
   });
   try {
     let recovered = false;
@@ -605,8 +587,7 @@ it.each(['im', 'feishu'])('completes Inbox work while the %s badge request is st
 });
 
 it('refreshes the PA reader-relative name in its wake, Inbox check and Inbox read', async () => {
-  const store=new NodeStore(':memory:','owner'), inbox=new InboxStore(':memory:');
-  store.bind({agentId:'pa',ownerId:'owner',sessionId:'main',conversationId:'global:pa',revision:'1'});
+  const { store, inbox } = agentSessionStores({agentId:'pa',ownerId:'owner',sessionId:'main',conversationId:'global:pa',revision:'1'});
   inbox.updateTarget('pa','c_owner','Old assistant title');
   let name='Alice';
   const submitted: Record<string,any>[]=[];
@@ -614,8 +595,8 @@ it('refreshes the PA reader-relative name in its wake, Inbox check and Inbox rea
     personal:{bindingId:'binding',ownerId:'owner',conversationId:'c_owner',epoch:1}};
   const event={event_id:1,conversation_id:'c_owner',conversation_type:'direct',channel:'web',policy_revision:1,
     message:{id:'owner-message',content:'Please help',sender_type:'user',sender_user_id:'owner',created_at:'2026-11-18T00:00:00Z',sender:{display_name:'Alice'}}};
-  const product=new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[config],store,inbox,image:async()=>'',onError:e=>{throw e;},
-    runtime:{onNotification:()=>()=>{},request:async(method,args)=>{
+  const product=createGlobalAgent({agents:[config],store,inbox,
+    runtime:{request:async(method,args)=>{
       if(method==='session.submit')submitted.push(args);
       return {events:[],durable:true,status:'idle'};
     }},
@@ -641,17 +622,16 @@ it('refreshes the PA reader-relative name in its wake, Inbox check and Inbox rea
 
 
 it('returns the native schedule history rejection without querying admission or delivery evidence', async () => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
-  const binding = store.bind({agentId:'a', ownerId:'owner', sessionId:'root', conversationId:'global:a', cwd:'/tmp', revision:'1'});
+  const { store, inbox, binding } = agentSessionStores({agentId:'a', ownerId:'owner', sessionId:'root', conversationId:'global:a', cwd:'/tmp', revision:'1'});
   const methods: string[] = [];
-  const product = new GlobalAgent({nodeId:'node', ownerId:'owner', store, inbox,
+  const product = createGlobalAgent({ store, inbox,
     agents:[{agentId:'a', workspace:'/tmp', mode:'global', provider:'p', model:'m', revision:'1'}],
-    runtime:{onNotification:()=>()=>{}, request:typedRuntimeRequest(async (method, args) => {
+    runtime:{ request:typedRuntimeRequest(async (method, args) => {
       methods.push(method);
       expect(args).toMatchObject({agentId:'a', sessionId:'root', action:'history', args:{id:'missing'}});
       return {id:'missing', code:'schedule_not_found'};
     })},
-    relay:{request:async()=>{throw Error('Unexpected relay request');}}, image:async()=>'', onError:error=>{throw error;},
+    relay:{request:async()=>{throw Error('Unexpected relay request');}},
   });
   try {
     const result = await product.call({method:'schedule.history', args:{id:'missing'}, agentId:'a', ownerId:'owner',
@@ -664,8 +644,7 @@ it('returns the native schedule history rejection without querying admission or 
 });
 
 it('allows send_message without held_for_revalidation after durable read_messages covers unread plain-text messages, and still holds on newer mentions', async () => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
-  const binding = store.bind({ agentId: 'a', ownerId: 'owner', sessionId: 'root', conversationId: 'global:a', cwd: '/tmp', revision: '1' });
+  const { store, inbox, binding } = agentSessionStores({ agentId: 'a', ownerId: 'owner', sessionId: 'root', conversationId: 'global:a', cwd: '/tmp', revision: '1' });
   const committedReads: any[] = [];
   let sentCount = 0;
   const makeRelay = (id: string, text: string, mention: boolean) => ({
@@ -678,14 +657,11 @@ it('allows send_message without held_for_revalidation after durable read_message
   for (let i = 1; i <= 24; i++) inbox.receive(makeRelay(`log-${i}`, `log #${i}`, false), false);
   inbox.receive(makeRelay('ping-25', '@a list topics', true), true);
 
-  const product = new GlobalAgent({
-    nodeId: 'node',
-    ownerId: 'owner',
+  const product = createGlobalAgent({
     store,
     inbox,
     agents: [{ agentId: 'a', workspace: '/tmp', mode: 'global', provider: 'p', model: 'm', revision: '1' }],
     runtime: {
-      onNotification: () => () => {},
       request: typedRuntimeRequest(async (method, args: any) => {
         if (method === 'session.publication') {
           const matching = committedReads.filter(ev => args.readIds?.includes(ev.data.message.toolCallId));
@@ -724,8 +700,6 @@ it('allows send_message without held_for_revalidation after durable read_message
         return { type: 'result', payload: { ok: true, result: {} } };
       },
     },
-    image: async () => '',
-    onError: error => { throw error; },
   });
   const baseCall = { agentId: 'a', ownerId: 'owner', sessionId: binding.sessionId, rootSessionId: binding.sessionId };
   try {
@@ -755,8 +729,7 @@ it('allows send_message without held_for_revalidation after durable read_message
 });
 
 it('uploads local_files in deterministic order, recovers via receipt_of, and enforces root-only download_attachment', async () => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
-  const binding = store.bind({ agentId: 'a', ownerId: 'owner', sessionId: 'root', conversationId: 'global:a', cwd: '/tmp/ws', revision: '1' });
+  const { store, inbox, binding } = agentSessionStores({ agentId: 'a', ownerId: 'owner', sessionId: 'root', conversationId: 'global:a', cwd: '/tmp/ws', revision: '1' });
   const sentPayloads: Record<string, unknown>[] = [];
   const downloads: Record<string, unknown>[] = [];
   const uploadedImg = { url: '/im/v1/conversations/c_grp/images/img1', content_type: 'image/png', file_name: 'shot.png' };
@@ -765,10 +738,10 @@ it('uploads local_files in deterministic order, recovers via receipt_of, and enf
   let receiptAvailable = false;
   let fileUploads = 0;
   const { RelayDeliveryError } = await import('@nano/channels');
-  const product = new GlobalAgent({
-    nodeId: 'node', ownerId: 'owner', store, inbox,
+  const product = createGlobalAgent({
+    store, inbox,
     agents: [{ agentId: 'a', workspace: '/tmp/ws', mode: 'global', provider: 'p', model: 'm', revision: '1' }],
-    runtime: { onNotification: () => () => {}, request: async () => ({ events: [], durable: true, status: 'idle' }) },
+    runtime: { request: async () => ({ events: [], durable: true, status: 'idle' }) },
     relay: {
       ready: true,
       request: async (type, payload: any) => {
@@ -787,14 +760,12 @@ it('uploads local_files in deterministic order, recovers via receipt_of, and enf
         return { type: 'result', payload: { ok: true, result: {} } };
       },
     },
-    image: async () => '',
     uploadScreenshot: async () => uploadedImg,
     uploadAttachment: async req => { fileUploads++; expect(req.path).toBe('/tmp/ws/report.csv'); return uploadedFile; },
     downloadAttachment: async req => {
       downloads.push(req as unknown as Record<string, unknown>);
       return { local_path: '/tmp/ws/.nano-downloads/a_111111-report.csv', file_name: 'report.csv', content_type: 'text/csv', byte_size: 42 };
     },
-    onError: error => { throw error; },
   });
   const baseCall = { agentId: 'a', ownerId: 'owner', sessionId: binding.sessionId, rootSessionId: binding.sessionId };
   try {

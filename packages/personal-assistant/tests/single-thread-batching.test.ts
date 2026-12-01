@@ -1,6 +1,6 @@
+import { createSingleThread } from './agent-test-ports.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { CHAT_BACKGROUND_DELAY_MS, type AgentConfiguration, type RelayInput } from '@nano/product-contracts';
-import { SingleThread } from '../src/single-thread.js';
 import { NodeStore } from '../src/store.js';
 
 function message(id:string, chat:string, metadata:RelayInput['metadata'] = {}):RelayInput {
@@ -15,10 +15,9 @@ function fixture(store:NodeStore) {
   const frames:Record<string,unknown>[]=[];
   const receipts:string[]=[];
   const evidence:{providerDelivered?:boolean;turn?:number;consumedSeq?:number}={};
-  const product=new SingleThread({nodeId:'n',ownerId:'owner',store,agents:[config],onError:error=>{throw error;},
-    image:async()=> 'image-bytes',relay:{async request(type,frame){frames.push({type,...frame});return {type:'ack',payload:{message_id:'m'}};}},
+  const product=createSingleThread({nodeId:'n',store,agents:[config],image:async()=> 'image-bytes',relay:{async request(type,frame){frames.push({type,...frame});return {type:'ack',payload:{message_id:'m'}};}},
     queueMessageReceipt:(input,read)=>receipts.push(`${input.message.id}:${read?'read':'received'}`),
-    runtime:{onNotification:()=>()=>{},async request(method,params){
+    runtime:{async request(method,params){
       if(method==='session.submit')submissions.push(params as typeof submissions[number]);
       if(method==='session.lookup')return {...evidence, accepted:submissions.some(item=>item.inputId===(params as {inputId:string}).inputId)};
       return {durable:true,events:[]};

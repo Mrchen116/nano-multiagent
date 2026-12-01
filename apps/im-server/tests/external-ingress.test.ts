@@ -1,27 +1,19 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { openChannelNode, bindOwnerNode } from './channel-node-fixture.js';
+import { temporaryDirectory } from './server-fixture.js';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { ExternalChannels } from '../../../packages/personal-assistant/src/external.js';
-import { NodeStore } from '../../../packages/personal-assistant/src/store.js';
-import { requestIm } from '../../node/src/im-http.js';
-import { createServer } from '../src/server.js';
-import type { Connection } from '../src/gateway.js';
 
 it.each([true, false])('mirrors Feishu text and images over the Node HTTP adapter and recovers a lost receipt once (personal=%s)', async personal => {
-  const directory = await mkdtemp(join(tmpdir(), 'nano-external-http-'));
-  const app = await createServer({ dbPath: join(directory, 'im.sqlite3'), uploadDir: join(directory, 'uploads'),
-    publicUrl: 'http://127.0.0.1', jwtSecret: 'isolated-external-http-test-secret' });
-  const store = new NodeStore(join(directory, 'node.sqlite3'), 'owner');
+  const directory = temporaryDirectory('nano-external-http-');
+  const { app, store, connect, listen, close } = await openChannelNode(directory, 'isolated-external-http-test-secret');
   let external: ExternalChannels | undefined;
   try {
     const { db } = app.im, now = new Date().toISOString();
     db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at,membership_status) VALUES('owner','owner','Owner','owner',?,'active')").run(now);
-    db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES('node','owner','Node','online')").run();
-    db.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('node','owner',1)").run();
+    bindOwnerNode(db);
     db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,created_at,updated_at) VALUES('agent','owner','node','Assistant','/assistant',?,?)").run(now, now);
-    app.im.gateway.nodes.set('node', { node_id: 'node', owner_id: 'owner', node_epoch: 1, token: 'gateway-token',
-      socket: { readyState: 1, send() {}, close() {} } } as unknown as Connection);
+    connect({ send() {} });
     if (personal) {
       db.prepare("INSERT INTO conversations(id,title,type,created_at) VALUES('owner-chat','PA','direct',?)").run(now);
       db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('owner-chat','owner')").run();
@@ -29,14 +21,14 @@ it.each([true, false])('mirrors Feishu text and images over the Node HTTP adapte
       db.prepare("INSERT INTO pa_policies(binding_id) VALUES('binding')").run();
     }
     db.prepare("INSERT INTO agent_channels VALUES('channel','owner','agent','node','feishu',1,'{\"app_id\":\"app\"}','fp',1,'{\"owner_open_id\":\"sender\"}','{}','key',1,1,?,?)").run(now, now);
-    const base = await app.listen({ host: '127.0.0.1', port: 0 });
+    const nodeHttp = await listen();
     // Only the provider and runtime are doubles; HTTP, parsing, auth, routes and persistence are real.
     let loseReceipt = true;
     const errors: unknown[] = [];
     const options = { nodeId: 'node', ownerId: 'owner', store, personalAgent: () => personal,
       relay: { ready: true, request: async () => ({ type: 'ack', payload: {} }) },
       im: async (path: string, init?: RequestInit) => {
-        const result = await requestIm(base, 'gateway-token', path, init);
+        const result = await nodeHttp(path, init);
         if (loseReceipt && /\/(external-incoming|messages)\?/.test(path)) {
           loseReceipt = false;
           throw new Error('Response lost after IM committed');
@@ -75,8 +67,6 @@ it.each([true, false])('mirrors Feishu text and images over the Node HTTP adapte
     expect(errors.every(error => String(error).includes('Response lost after IM committed'))).toBe(true);
   } finally {
     await external?.stop();
-    store.close();
-    await app.close();
-    await rm(directory, { recursive: true, force: true });
+    await close();
   }
 });

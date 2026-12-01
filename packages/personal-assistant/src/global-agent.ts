@@ -1,3 +1,4 @@
+import { externalTaskCardText } from './external-task-cards.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import type { ExternalDelivery } from './external.js';
 import { PersonalAssistant } from './personal-assistant.js';
@@ -6,8 +7,8 @@ import { prepareLocalAttachments, unknownScreenshotReceipt, type AttachmentDownl
 import { SessionControls, sessionControl } from './session-controls.js';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
-import type { AgentPublication, WorkFact, WorkDraft, AgentConfiguration, RelayInput, RuntimeEvent, RuntimePort, SessionBinding, ModelRunProjection, RuntimePublicationEvidence, RuntimeWorkPage, RuntimeWorkCatalog, MessageApprovalContext, TaskCardRef } from '@nano/product-contracts';
-import { chatAttachments, chatTaskCards, interactiveResponse, TASK_STATUS_BADGE_LABELS, type TaskStatus } from '@nano/product-contracts';
+import type { AgentPublication, WorkFact, WorkDraft, AgentConfiguration, RelayInput, RuntimeEvent, RuntimePort, SessionBinding, ModelRunProjection, RuntimePublicationEvidence, RuntimeWorkPage, RuntimeWorkCatalog, MessageApprovalContext } from '@nano/product-contracts';
+import { chatAttachments, chatTaskCards, interactiveResponse } from '@nano/product-contracts';
 import { RelayDeliveryError, type ProtocolFrame } from '@nano/channels';
 import { needsAttention, controlText, chatDelivery } from './attention.js';
 import { NodeStore } from './store.js';
@@ -1252,7 +1253,7 @@ export class GlobalAgent {
     if (hasLocalMedia && (!reviewConversation || (info?.channel !== 'web' && !allowsExternalImages))) throw new Error('Local attachments require a writable Nano IM conversation');
     let outboundText = text;
     if (isExternalChannel && taskCards?.length) {
-      outboundText = await this.appendExternalTaskCardsSummary(binding.agentId, text, taskCards);
+      outboundText = await externalTaskCardText(this.options, binding.agentId, text, taskCards);
     }
     if (isExternalChannel && !outboundText.trim() && !(allowsExternalImages && hasLocalMedia)) throw new Error('This destination requires a text answer; interactive UI is not supported');
     const baseTargets = [reviewConversation, info?.target, reviewConversation && store.imConversation(binding.agentId, reviewConversation)];
@@ -1415,27 +1416,7 @@ export class GlobalAgent {
     if (typeof response.payload.message_id !== 'string' || !response.payload.message_id) throw new Error('Agent publication has no message identity');
     return {...response, payload: {...response.payload, message_id: response.payload.message_id}};
   }
-  private async appendExternalTaskCardsSummary(agentId: string, baseText: string, taskCards: TaskCardRef[]): Promise<string> {
-    const refs = taskCards.map(card => `${card.graph_id}:${card.node_id}`).join(',');
-    let lines: string[];
-    try {
-      const res = await this.options.relay.request('task_graph.command', {
-        node_id: this.options.nodeId, agent_id: agentId, request_id: randomUUID(), action: 'nodes', source_message_id: null, args: { refs },
-      });
-      const items = res.payload.ok ? ((res.payload.result as { items?: { graph_id: string; node_id: string; title: string; status: string }[] })?.items ?? []) : [];
-      const byKey = new Map(items.map(item => [`${item.graph_id}:${item.node_id}`, item]));
-      lines = taskCards.map(card => {
-        const hit = byKey.get(`${card.graph_id}:${card.node_id}`);
-        if (!hit) return `- ${card.graph_id}/${card.node_id}`;
-        const label = TASK_STATUS_BADGE_LABELS[hit.status as TaskStatus] ?? hit.status;
-        return `- [${label}] ${hit.title}`;
-      });
-    } catch {
-      lines = taskCards.map(card => `- ${card.graph_id}/${card.node_id}`);
-    }
-    const summary = `关联事项：\n${lines.join('\n')}`;
-    return baseText.trim() ? `${baseText.trimEnd()}\n\n${summary}` : summary;
-  }
+
   private confirmPublication(binding: SessionBinding,call: Pick<ProductCall,'operationId'|'callId'>,target:string,text:string,payload:Record<string,unknown>,position?:PublicationPosition) {
     const {inbox, store} = this.options;
     const publishedRoot = position?.threadRoot;

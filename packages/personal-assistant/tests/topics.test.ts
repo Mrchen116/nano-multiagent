@@ -1,3 +1,5 @@
+import { createSingleThread } from './agent-test-ports.js';
+import { agentSessionStores, createGlobalAgent } from './global-agent-fixture.js';
 import {expect, it} from 'vitest';
 import type {RelayInput, RuntimeEvent} from '@nano/product-contracts';
 import {NodeStore} from '../src/store.js';
@@ -73,8 +75,7 @@ it('wakes a followed PA observation without changing observer identity or owner-
 });
 
 it.each([true,false])('routes automatic text by the confirmed request topic using unified target after streaming began (sent=%s)',async sent=>{
-  const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
-  store.bind({agentId:'alice',sessionId:'session',conversationId:'c_chat',ownerId:'owner',revision:'1',cwd:'/tmp'});
+  const { store, inbox } = agentSessionStores({agentId:'alice',sessionId:'session',conversationId:'c_chat',ownerId:'owner',revision:'1',cwd:'/tmp'});
   const input={...topic,message:{...topic.message,id:'request'},metadata:{conversation_type:'direct'}};
   store.receive('session',input);
   const frames:Record<string,unknown>[]=[];
@@ -115,16 +116,15 @@ it.each([true,false])('routes automatic text by the confirmed request topic usin
 });
 
 it('sends strictly to the explicit target without silent rewriting and isolates held_for_revalidation per thread', async () => {
-  const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
-  store.bind({agentId:'alice',sessionId:'main',conversationId:'global:alice',ownerId:'owner',revision:'1',cwd:'/tmp'});
+  const { store, inbox } = agentSessionStores({agentId:'alice',sessionId:'main',conversationId:'global:alice',ownerId:'owner',revision:'1',cwd:'/tmp'});
   const publications:Record<string,unknown>[]=[];
-  const product=new GlobalAgent({nodeId:'n',ownerId:'owner',store,inbox,
+  const product=createGlobalAgent({nodeId:'n',store,inbox,
     agents:[{agentId:'alice',workspace:'/tmp',revision:'1',provider:'test',model:'test',mode:'global'}],
-    runtime:{onNotification:()=>()=>{},async request(method){return method==='session.work.children'?{children:[]}:{events:[],durable:true,status:'idle'};}},
+    runtime:{async request(method){return method==='session.work.children'?{children:[]}:{events:[],durable:true,status:'idle'};}},
     relay:{async request(type,payload){
       if(type==='agent.message'){publications.push(payload);return {type:'ack',payload:{message_id:`m_${publications.length}`,conversation_id:'c_chat'}};}
       return {type:'ack',payload:{ok:true,result:{type:'group',channel:'web',target:'c_chat'}}};
-    }},image:async()=>'',onError:error=>{throw error;}});
+    }}});
   try {
     // Unread message in thread "request" must block sending to c_chat:request,
     // but must NOT block sending to main timeline c_chat or another thread c_chat:other.
@@ -154,16 +154,14 @@ it('single-thread renders full thread context only on first encounter and uses c
   const store=new NodeStore(':memory:','owner');
   const submitted: string[] = [];
   const accepted = new Set<string>();
-  const single = new SingleThread({
-    nodeId:'n', ownerId:'owner', store,
+  const single = createSingleThread({
+    nodeId:'n', store,
     agents:[{agentId:'alice',revision:'1',mode:'single_thread',provider:'test',model:'test',workspace:'/tmp'}],
-    runtime:{onNotification:()=>()=>{}, async request(method, args: any){
+    runtime:{async request(method, args: any){
       if(method==='session.lookup') return {accepted:accepted.has(args.inputId)};
       if(method==='session.submit') { accepted.add(args.inputId); submitted.push(args.content.map((c: any) => c.text ?? '').join('\n')); return {accepted:true, durable:true}; }
       return {durable:true, events:[]};
     }},
-    relay:{async request(){return {type:'ack',payload:{}}; }},
-    image:async()=>'', onError:error=>{throw error;},
   });
   try {
     const longRoot = '3f4b1fd482a94c001122334455667788';
