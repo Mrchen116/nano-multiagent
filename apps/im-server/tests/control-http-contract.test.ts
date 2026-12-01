@@ -22,12 +22,7 @@ it('sends the Web settings and channel operations to the IM listener and rejects
       payload.on('data',chunk => frame.bytes.push(Buffer.from(chunk)));
       done(null,payload);
     });
-    fastify.addHook('onSend', async (request,reply,value) => {
-      if (!corruptProfile || reply.statusCode !== 200 || !request.url.includes('/config?')) return value;
-      const profile = JSON.parse(String(value));
-      delete profile.profile_version;
-      return JSON.stringify(profile);
-    });
+
   };
   let app: Awaited<ReturnType<typeof createServer>> | undefined;
   try {
@@ -46,7 +41,14 @@ it('sends the Web settings and channel operations to the IM listener and rejects
     const origin = await app.listen({host:'127.0.0.1',port:0});
     vi.stubGlobal('document',{getElementById:() => null});
     const realFetch = globalThis.fetch;
-    vi.stubGlobal('fetch',(url:string, init:RequestInit) => realFetch(new URL(url,origin),init));
+    vi.stubGlobal('fetch',async (url:string, init:RequestInit) => {
+      const response = await realFetch(new URL(url,origin),init);
+      if (!corruptProfile || !response.ok || !url.includes('/config?')) return response;
+      // Corrupt the reply after the provider's serializer so the independent Web decoder receives it.
+      const profile = await response.json();
+      delete profile.profile_version;
+      return Response.json(profile);
+    });
     useAuthStore.setState({accessToken:owner.access_token});
 
     expect(await getAgentConfig(agent)).toMatchObject({agent_id:agent,workspace_root:null,profile_version:1});

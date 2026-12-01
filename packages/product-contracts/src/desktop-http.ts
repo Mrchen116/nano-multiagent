@@ -1,3 +1,4 @@
+import { nodeUpdateHttp } from './im-node-update-http.js';
 import {z} from 'zod';
 import {desktopUpdaterSnapshot} from './desktop-local.js';
 import {desktopBootPayload, localAdminCommands} from './desktop-local-wire.js';
@@ -86,8 +87,8 @@ export const desktopUpstreamHttp = {
   wsTicket: upstream('/im/v1/auth/ws-ticket', 'POST'),
   userSocket: upstream('/im/ws/user', 'GET'),
   nodes: upstream('/im/v1/nodes', 'GET'),
-  nodeUpdate: upstream('/im/v1/nodes/:node_id/update', 'POST'),
-  cancelNodeUpdate: upstream('/im/v1/nodes/:node_id/update/cancel', 'POST'),
+  nodeUpdate: upstream(nodeUpdateHttp.begin.route.url, nodeUpdateHttp.begin.route.method),
+  cancelNodeUpdate: upstream(nodeUpdateHttp.cancel.route.url, nodeUpdateHttp.cancel.route.method),
   windowsManifest: upstream('/install/manifest.desktop-win32-x64.json', 'GET'),
   macManifest: upstream('/install/manifest.desktop-darwin-arm64.json', 'GET'),
 } as const;

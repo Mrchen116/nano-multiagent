@@ -232,7 +232,7 @@ it("applies configured proxy routing to initialized HTTP clients and inherited t
     origin = createHttpsServer({ key: await readFile(key), cert: await readFile(cert) }, (request, response) => response.end(request.url));
     const web = new WebSocketServer({ server: origin });
     web.on("connection", socket => socket.on("message", data => {
-      const frame=JSON.parse(data.toString()); socket.send(JSON.stringify({type:"ack",payload:{message_type:frame.type,probe:"websocket-through-proxy"}}));
+      const frame=JSON.parse(data.toString()); socket.send(JSON.stringify({type:"ack",payload:{message_type:frame.type,node_id:"proxy-test",gateway_access_token:"gateway-test",node_epoch:1,relay_request_ids:1,work_sync_http:1,agent_lifecycle_v1:1,agent_lifecycles:[],probe:"websocket-through-proxy"}}));
     }));
     await new Promise<void>(resolve => origin!.listen(0, "127.0.0.1", resolve));
     const originPort = (origin.address() as import("node:net").AddressInfo).port;
@@ -262,7 +262,7 @@ it("applies configured proxy routing to initialized HTTP clients and inherited t
       await get(direct+'/warm-http'); await (await fetch(direct+'/warm-fetch')).text();
       applyGatewayEnvironment({gateway:{environment:{NODE_USE_ENV_PROXY:'1',HTTP_PROXY:'http://127.0.0.1:${proxyPort}',HTTPS_PROXY:'http://127.0.0.1:${proxyPort}',NO_PROXY:'127.0.0.1',no_proxy:'127.0.0.1'}}});
       const result={http:await get(target+'/http'),fetch:await(await fetch(target+'/fetch')).text()};
-      const relay=new WebRelayConnection({url:target,credentials:()=>({accessToken:'fixture',registration:{node_id:'proxy-test'}}),onFrame(){},ackTimeoutMs:2000});result.websocket=(await relay.start()).probe;await relay.stop();
+      const relay=new WebRelayConnection({url:target,credentials:()=>({accessToken:'fixture',registration:{node_id:'proxy-test',agents:[]}}),onFrame(){},ackTimeoutMs:2000});result.websocket=(await relay.start()).probe;await relay.stop();
       result.tool=(await promisify(execFile)(process.execPath,['--input-type=module','-e',\`console.log(await(await fetch('https://proxy-only.invalid:${originPort}/tool')).text())\`],{env:process.env})).stdout.trim();
       result.bypass=await(await fetch(direct+'/no-proxy')).text();
       applyGatewayEnvironment({gateway:{environment:{HTTPS_PROXY:'http://127.0.0.1:9'}}});
