@@ -117,6 +117,7 @@ export class GlobalAgent {
       }
       if (method === 'session.status' && data.status === 'idle') {
         this.wake(config, binding).catch(options.onError);
+        this.wakeExternalEvents(config).catch(options.onError);
         this.reconcileRoot(binding).catch(options.onError);
       }
     });
@@ -148,17 +149,7 @@ export class GlobalAgent {
     const pending = this.eventInbox.pendingWakeEvents(config.agentId);
     if (!pending.length) return;
     const latest = pending[pending.length - 1]!;
-    const binding = await this.options.store.lifecycle.run(config.agentId, undefined, async () => {
-      const bound = this.binding(config);
-      await this.options.runtime.request('session.ensure', {
-        sessionId: bound.sessionId,
-        agentId: config.agentId,
-        ownerId: this.options.ownerId,
-        cwd: config.workspace,
-        revision: config.revision,
-      });
-      return bound;
-    });
+    const binding = await this.options.store.lifecycle.run(config.agentId, undefined, () => this.main(config));
     const inputId = `event-wake:${config.agentId}:${latest.seq}`;
     const envelope = {
       trust: 'untrusted_external_event',
