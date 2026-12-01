@@ -19,6 +19,8 @@ export function useNodeDirectoryEvents() {
       const previous = rows?.find(n => n.node_id === p.node_id);
       if (!previous) { void client.invalidateQueries({ queryKey: ['settings', 'nodes'] }); return; }
       if (previous.status !== p.status) {
+        // A directory response started before this transition can still be in flight.
+        void client.cancelQueries({ queryKey: ['settings', 'nodes'], exact: true });
         void client.resetQueries({ queryKey: ['settings', 'nodes', p.node_id, 'create-state'] });
       }
       client.setQueryData<NodeSettingsProfile[]>(['settings', 'nodes'], current => current?.map(n => n.node_id !== p.node_id ? n : {
