@@ -91,7 +91,7 @@ it("opens an old Work link at the exact reply, even when the root is absent from
   act(() => {
     for (const subscriber of userStream) subscriber.onEvent?.({
       eventType:"message.created", eventId:42,
-      payload:{...message("reply","root"), message_id:"reply"},
+      payload:{...message("reply","root"), message_id:"reply", tool_calls:[], token_usage:null},
     });
   });
   await act(async () => { resolve(response({message:message("reply","root")})); });
