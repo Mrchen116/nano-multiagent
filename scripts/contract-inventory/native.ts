@@ -1,5 +1,7 @@
+import {desktopBootGlobal, rustAdminCommands, rustBridgeMethods} from './desktop-local.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { desktopRustCalls } from './desktop-http.js';
 import type { SourceFinding } from './source.js';
 
 type RecordSite = (index: number, boundary: string, role: SourceFinding['role'], operation: string, symbol: string) => void;
@@ -130,6 +132,7 @@ function rustPath(arg: string, before: string): string {
 
 function discoverRust(doc: Document, add: RecordSite) {
   const { source, syntax } = doc;
+  for (const row of desktopRustCalls(syntax)) add(row.index, row.boundary, 'consumer', row.operation, row.symbol);
   for (const call of syntax.matchAll(/\.(route|fallback)\s*\(/g)) {
     const args = argumentsAt(doc, call.index + call[0].length - 1);
     const fallback = call[1] === 'fallback';
@@ -151,10 +154,12 @@ function discoverRust(doc: Document, add: RecordSite) {
     const args = argumentsAt(doc, call.index + call[0].length - 1);
     const name = call[1];
     if (name === 'forward_im_auth_establish') {
-      add(call.index, 'im-http', 'consumer', 'POST ' + (literal(args[2]) ?? dynamic(args[2])), name);
+      if (!/^desktop_http::[A-Z_]+$/.test(args[2]))
+        add(call.index, 'im-http', 'consumer', 'POST ' + (literal(args[2]) ?? dynamic(args[2])), name);
     } else {
       const command = args[name === 'run_local_admin_sync' ? 3 : 1];
-      add(call.index, 'desktop-local-cli', 'consumer', 'local-admin ' + (literal(command) ?? dynamic(command)), name);
+      const key = /^LocalAdminCommand::(\w+)$/.exec(command)?.[1];
+      add(call.index, 'desktop-local-cli', 'consumer', (key && rustAdminCommands.get(key)) || 'local-admin ' + (literal(command) ?? dynamic(command)), name);
     }
   }
   // The semantic "supervise" call is currently sent to Node as two positional arguments.
@@ -170,6 +175,13 @@ function discoverRust(doc: Document, add: RecordSite) {
   for (const ipc of syntax.matchAll(/UnixStream::connect\s*\(|named_pipe::ClientOptions::new\(\)\.open\s*\(/g)) {
     add(ipc.index, 'desktop-local-ipc', 'consumer', dynamic(argumentsAt(doc, ipc.index + ipc[0].length - 1)[0]), ipc[0].slice(0, -1));
   }
+  for (const call of syntax.matchAll(/\bwrite_local_bridge\s*\(/g)) {
+    const method = argumentsAt(doc,call.index + call[0].length - 1)[1];
+    const key = /^LocalBridgeMethod::(\w+)$/.exec(method ?? '')?.[1];
+    if (key) add(call.index, 'desktop-local-ipc', 'consumer', rustBridgeMethods.get(key) ?? key, 'write_local_bridge');
+  }
+  for (const writer of source.matchAll(/"<script>window\.\{\}=\{\};[^"]*"\s*,\s*generated_desktop_local::DESKTOP_BOOT_GLOBAL/g))
+    add(writer.index, 'host-bridge', 'provider', desktopBootGlobal, 'inject_desktop_boot_script');
   for (const frame of source.matchAll(/\\?"method\\?"\s*:\s*\\?"(local\.[\w.]+)\\?"/g)) {
     add(frame.index, 'desktop-local-ipc', 'consumer', frame[1], 'method');
   }

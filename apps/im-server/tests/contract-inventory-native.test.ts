@@ -9,6 +9,9 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 
 it('locates both Swift member actions, session modes, the desktop router, IPC, host bridges and the install command', () => {
   const host = 'apps/desktop/src/host_server.rs';
+  const routes = 'apps/desktop/src/generated_desktop_http.rs';
+  const tray = 'apps/desktop/src/tray.rs';
+  const updater = 'apps/desktop/src/updater.rs';
   const installer = 'apps/im-server/assets/install.sh';
   const desktopNode = 'apps/desktop/src/local_node.rs';
   const tunnel = 'scripts/prod_tunnel.py';
@@ -16,17 +19,20 @@ it('locates both Swift member actions, session modes, the desktop router, IPC, h
   const member = 'src/IM/ios/NanoIM/Features/Me/SettingsModels.swift';
   const auth = 'src/IM/ios/NanoIM/Client/Session.swift';
   const bridge = 'src/IM/ios/NanoIM/Features/Chat/InteractiveWebView.swift';
-  const rows = discoverNative(root, [host, desktopNode, installer, member, auth, bridge, tunnel, build]);
+  const rows = discoverNative(root, [host, routes, tray, updater, desktopNode, installer, member, auth, bridge, tunnel, build]);
   for (const [file, boundary, operation, marker] of [
     [member, 'im-http', 'POST /im/v1/company/members/{param}/approve', 'approve ?'],
     [member, 'im-http', 'POST /im/v1/company/members/{param}/suspend', 'approve ?'],
     [auth, 'im-http', 'POST /im/v1/auth/login', 'makeRequest'],
     [auth, 'im-http', 'POST /im/v1/auth/register', 'makeRequest'],
-    [host, 'desktop-http', 'PUT /desktop/v1/updater/preferences', '.route('],
-    [host, 'desktop-http', 'ANY /im/*path', '.route('],
+    [routes, 'desktop-http', 'PUT /desktop/v1/updater/preferences', '.route('],
+    [routes, 'desktop-http', 'ANY /im/*path', '.route('],
+    [tray, 'desktop-http', 'GET /desktop/bootstrap', 'desktop_http::BOOTSTRAP.path'],
+    [updater, 'im-http', 'POST /im/v1/nodes/:node_id/update', 'desktop_http::NODE_UPDATE'],
+    [host, 'im-http', 'POST /im/v1/auth/login', 'desktop_http::AUTH_LOGIN'],
     [host, 'desktop-local-cli', 'local-admin browser', 'invoke_local_admin'],
-    [host, 'desktop-local-ipc', 'local.ping', 'write_all'],
-    [desktopNode, 'desktop-local-cli', 'local-admin inspect supervision', 'cmd.args'],
+    [host, 'desktop-local-ipc', 'local.ping', 'write_local_bridge'],
+    [host, 'desktop-local-cli', 'local-admin inspect supervision', 'run_local_admin_sync'],
     [host, 'host-bridge', '__CREWDEN_DESKTOP__', '<script>'],
     [bridge, 'host-bridge', 'intelligentUI', 'addScriptMessageHandler'],
     [installer, 'im-http', 'GET /install/manifest.json', 'fetch'],

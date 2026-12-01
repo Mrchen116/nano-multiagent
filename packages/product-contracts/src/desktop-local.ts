@@ -1,5 +1,5 @@
 import type { MacDistribution } from './node-update.js';
-import type { WorkerRuntime } from './worker-runtimes.js';
+import type { DesktopProxySettings } from './desktop-local-wire.js';
 
 /** Managed proxy environment keys synchronized atomically from the Desktop proxy form. */
 export const DESKTOP_PROXY_MANAGED_KEYS = [
@@ -39,94 +39,10 @@ export const DESKTOP_BLOCKED_OPEN_EXTENSIONS = [
 
 export const DEFAULT_DESKTOP_NO_PROXY = 'localhost,127.0.0.1,::1';
 
-export interface DesktopProxySettings {
-  enabled: boolean;
-  url: string;
-  no_proxy: string;
-}
-
-export type DesktopLocalOwnership =
-  | 'unbound'
-  | 'takeover_available'
-  | 'managed_online'
-  | 'managed_stopped'
-  | 'foreign_owner';
-
-export interface DesktopWorkerProbeItem {
-  runtime: WorkerRuntime;
-  available: boolean;
-  resolved_path: string | null;
-  detail: string;
-}
-
-export type DesktopBrowserPairingState =
-  | 'unsupported'
-  | 'not_paired'
-  | 'paired'
-  | 'verified'
-  | 'reconnect';
-
-export interface DesktopBrowserProfileItem {
-  profile: string;
-  extension_installed: boolean;
-}
-
-export interface DesktopBrowserStatus {
-  supported: boolean;
-  state: DesktopBrowserPairingState;
-  chrome_installed: boolean;
-  chrome_running: boolean;
-  chrome_version_ok: boolean;
-  paired_profile?: string;
-  selected_profile: string;
-  extension_installed: boolean;
-  profiles: DesktopBrowserProfileItem[];
-  last_checked_at?: string;
-}
-
-export type DesktopBrowserActionInput =
-  | { action: 'status'; profile?: string }
-  | { action: 'open-guide'; profile?: string; target?: 'auto' | 'store' | 'token' }
-  | { action: 'pair'; profile?: string; token: string }
-  | { action: 'disconnect' };
-
-export interface DesktopBrowserActionResponse {
-  browser: DesktopBrowserStatus;
-  opened?: 'store' | 'token';
-}
-
-export interface DesktopLocalInspectResponse {
-  ownership: DesktopLocalOwnership;
-  node_id?: string;
-  node_name: string;
-  owner_id?: string;
-  desktop_managed?: boolean;
-  running?: boolean;
-  ready?: boolean;
-  connected?: boolean;
-  pid?: number;
-  runtime_pid?: number;
-  active_tasks?: number;
-  version?: string;
-  autostart?: boolean;
-  worker_runtime?: WorkerRuntime;
-  workers?: DesktopWorkerProbeItem[];
-  browser?: DesktopBrowserStatus;
-  proxy?: DesktopProxySettings;
-  tool_approval_model?: string | null;
-  registered_models?: { name: string; display_name: string }[];
-  environment?: { key: string; value: string }[];
-  agents?: { agent_id: string; display_name: string; workspace_root: string }[];
-  logs?: string[];
-}
-
-export interface DesktopLocalConfigInput {
-  worker_runtime: WorkerRuntime;
-  proxy: DesktopProxySettings;
-  tool_approval_model: string | null;
-  environment: { key: string; value: string }[];
-  confirm_restart?: boolean;
-}
+export type {
+  DesktopProxySettings, DesktopLocalOwnership, DesktopWorkerProbeItem, DesktopBrowserPairingState, DesktopBrowserProfileItem,
+  DesktopBrowserStatus, DesktopBrowserActionInput, DesktopBrowserActionResponse, DesktopLocalInspectResponse, DesktopLocalConfigInput,
+} from './desktop-local-wire.js';
 
 export interface DesktopTrajectoryAuthorizeResponse {
   authorized: true;

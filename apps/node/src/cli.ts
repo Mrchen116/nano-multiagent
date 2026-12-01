@@ -34,110 +34,13 @@ if (values.help) {
 } else
   try {
     if (action === "local-admin") {
-      const subcommand = positionals[1] ?? "inspect";
-      const origin = values.origin ?? values["im-service-url"];
-      if (!origin) throw new Error("local-admin requires --origin <IM URL>");
-      const {LocalAdminHttpError, inspectLocalNode} = await import("./local-connection.js");
-      const readStdinJson = async (): Promise<Record<string, unknown>> => {
-        if (process.stdin.isTTY) return {};
-        const chunks: Buffer[] = [];
-        for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
-        const text = Buffer.concat(chunks).toString("utf8").trim();
-        return text ? (JSON.parse(text) as Record<string, unknown>) : {};
-      };
-      try {
-        let payload: unknown;
-        if (subcommand === "inspect") {
-          payload = await inspectLocalNode({
-            supervisionOnly: positionals[2] === "supervision",
-            origin,
-            ownerId: values["owner-id"],
-            configPath: values.config,
-            logQuery: values["log-query"],
-          });
-        } else if (subcommand === "probe-workers") {
-          const {probeDesktopWorkers} = await import("./local-admin.js");
-          const input = await readStdinJson();
-          const current = await inspectLocalNode({ origin, ownerId: values["owner-id"], configPath: values.config });
-          if (current.ownership === "foreign_owner") {
-            throw new LocalAdminHttpError(403, "foreign_owner", "This computer belongs to another account");
-          }
-          payload = { workers: await probeDesktopWorkers(typeof input.path === "string" ? input.path : undefined) };
-        } else if (subcommand === "browser") {
-          const {manageLocalNodeBrowser} = await import("./local-admin.js");
-          const input = await readStdinJson();
-          payload = await manageLocalNodeBrowser({
-            origin,
-            ownerId: values["owner-id"] ?? "",
-            actionInput: input as unknown as import("@nano/product-contracts").DesktopBrowserActionInput,
-            configPath: values.config,
-          });
-        } else if (subcommand === "connect") {
-          const {connectLocalNode} = await import("./local-admin.js");
-          const input = await readStdinJson();
-          payload = await connectLocalNode({
-            origin,
-            ownerId: values["owner-id"] ?? "",
-            accessToken: String(input.access_token ?? ""),
-            confirmTransfer: Boolean(input.confirm_transfer),
-            configPath: values.config,
-            activeMetadata: input.active_metadata as Record<string, string> | undefined,
-          });
-        } else if (subcommand === "lifecycle") {
-          const {controlLocalNodeLifecycle} = await import("./local-admin.js");
-          const input = await readStdinJson();
-          const lifeAction = String(input.action ?? "");
-          if (!["start", "stop", "restart", "autostart-on", "autostart-off"].includes(lifeAction)) {
-            throw new LocalAdminHttpError(400, "invalid_action", "Unsupported lifecycle action");
-          }
-          payload = await controlLocalNodeLifecycle({
-            origin,
-            ownerId: values["owner-id"] ?? "",
-            action: lifeAction as "start" | "stop" | "restart" | "autostart-on" | "autostart-off",
-            preserveUserStopped: Boolean(input.preserve_user_stopped),
-            configPath: values.config,
-          });
-        } else if (subcommand === "config") {
-          const {updateLocalNodeConfig} = await import("./local-admin.js");
-          const input = await readStdinJson();
-          payload = await updateLocalNodeConfig({
-            origin,
-            ownerId: values["owner-id"] ?? "",
-            update: input as unknown as import("@nano/product-contracts").DesktopLocalConfigInput,
-            configPath: values.config,
-          });
-        } else if (subcommand === "resolve-workspace") {
-          const {resolveLocalWorkspaceTarget} = await import("./local-admin.js");
-          const input = await readStdinJson();
-          const mode = input.mode === "open" ? "open" : "reveal";
-          payload = await resolveLocalWorkspaceTarget({
-            origin,
-            ownerId: values["owner-id"] ?? "",
-            agentId: String(input.agent_id ?? ""),
-            targetPath: String(input.target_path ?? ""),
-            mode,
-            configPath: values.config,
-          });
-        } else {
-          throw new LocalAdminHttpError(400, "unknown_subcommand", `Unknown local-admin subcommand: ${subcommand}`);
-        }
-        process.stdout.write(JSON.stringify({ ok: true, status: 200, data: payload }) + "\n");
-        process.exit(0);
-      } catch (adminError) {
-        if (adminError instanceof LocalAdminHttpError) {
-          process.stdout.write(
-            JSON.stringify({
-              ok: false,
-              status: adminError.status,
-              error_code: adminError.errorCode,
-              message: adminError.message,
-              ...(adminError.details ?? {}),
-            }) + "\n",
-          );
-          process.exit(2);
-        }
-        throw adminError;
-      }
+      const {runLocalAdminCli} = await import('./local-admin-cli.js');
+      const exitCode = await runLocalAdminCli(positionals.slice(1), {
+        origin: values.origin ?? values["im-service-url"] ?? '', ownerId: values["owner-id"],
+        configPath: values.config, logQuery: values["log-query"],
+      });
+      await new Promise<void>(done => process.stdout.write('', () => done()));
+      process.exit(exitCode);
     }
     if (action === 'migrate') {
       if(!values['source-root']||!values.destination)throw new Error('Usage: pnpm pa migrate --source-root <old-owner-root> --destination <new-empty-directory>');

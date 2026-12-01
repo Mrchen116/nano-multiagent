@@ -1,3 +1,4 @@
+import {desktopBootGlobal, localAdminArgv} from './desktop-local.js';
 import { relative, resolve, sep } from 'node:path';
 import ts from 'typescript';
 import type { SourceFinding } from './source.js';
@@ -316,11 +317,23 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
       }
     }
     if (ts.isStringLiteralLike(node) && node.text.includes('<script')) embeddedMessages(node);
+    if (ts.isCallExpression(node) && node.expression.getText() === 'handle'
+        && node.getSourceFile().fileName.endsWith('/apps/node/src/local-admin-cli.ts') && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
+      add(node,'desktop-local-cli','provider',localAdminArgv(node.arguments[0].text) ?? 'local-admin ' + node.arguments[0].text,'handle');
+    }
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
-        && ts.isIdentifier(node.left) && ts.isStringLiteralLike(node.right) && node.left.text === 'method'
+        && ['method','msg.method'].includes(node.left.getText())
         && node.getSourceFile().fileName.endsWith('/apps/node/src/local-bridge.ts')
         && ts.findAncestor(node, n => ts.isMethodDeclaration(n) && n.name.getText() === 'dispatchLine')) {
-      add(node,'desktop-local-ipc','provider',node.right.text,'LocalNodeBridge.dispatchLine');
+      const value = checker.getTypeAtLocation(node.right);
+      if (value.isStringLiteral()) add(node,'desktop-local-ipc','provider',value.value,'LocalNodeBridge.dispatchLine');
+    }
+    if (ts.isElementAccessExpression(node) && node.expression.getText() === 'window' && node.argumentExpression) {
+      const key = checker.getTypeAtLocation(node.argumentExpression);
+      if (key.isStringLiteral() && key.value === desktopBootGlobal) {
+        const assigned = ts.isBinaryExpression(node.parent) && node.parent.left === node && node.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+        add(node, 'host-bridge', assigned ? 'provider' : 'consumer', desktopBootGlobal, compact(node));
+      }
     }
     if (ts.isPropertyAccessExpression(node)) {
       const key = node.name.text;
@@ -396,7 +409,12 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
       add(call, boundary, 'consumer', dynamic(input ?? args[0]), compact(expr));
     } else if (key === 'write' && receiver && /\/apps\/node\/src\/local-admin\.ts$/.test(call.getSourceFile().fileName) && args[0]) {
       const frame = ts.isBinaryExpression(args[0]) ? args[0].left : args[0];
-      if (ts.isCallExpression(frame) && frame.expression.getText() === 'JSON.stringify') add(call,'desktop-local-ipc','consumer',messageType(frame.arguments[0]),compact(expr));
+      if (ts.isCallExpression(frame) && frame.expression.getText() === 'JSON.stringify') {
+        const obj = frame.arguments[0];
+        const method = ts.isObjectLiteralExpression(obj) && property(obj, 'method');
+        const type = method && checker.getTypeAtLocation(method);
+        add(call,'desktop-local-ipc','consumer',type && type.isStringLiteral() ? type.value : messageType(obj),compact(expr));
+      }
     } else if (key === 'write' && receiver && /^(?:process\.(?:stdout|stderr)|[\w.]+\.stdin)$/.test(receiver.getText())) {
       add(call, 'stdio', 'provider', dynamic(args[0]), compact(expr));
     } else if (['request','handle','notify','onNotification','requestNode'].includes(key)) {

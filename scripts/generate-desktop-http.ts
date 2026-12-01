@@ -1,0 +1,135 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { z } from 'zod';
+import { renderDesktopLocal } from './render-desktop-local.js';
+import { desktopHttp, desktopUpstreamHttp, type DesktopHttpOperation } from '../packages/product-contracts/src/desktop-http.js';
+import { identityHttp } from '../packages/product-contracts/src/im-identity-http.js';
+
+const handlers = {
+  bootstrap: 'handle_bootstrap', internalStatus: 'handle_internal_status', internalReload: 'handle_internal_reload',
+  internalDeepLink: 'handle_internal_deep_link', internalAttention: 'handle_internal_attention', internalShutdown: 'handle_internal_shutdown',
+  context: 'handle_get_context', attention: 'handle_v1_attention', updater: 'handle_get_updater',
+  updaterCheck: 'handle_post_updater_check', updaterPreferences: 'handle_put_updater_preferences',
+  updaterApply: 'handle_post_updater_apply', updaterCancel: 'handle_post_updater_cancel',
+  updaterOpenInstaller: 'handle_post_updater_open_installer', updaterDismiss: 'handle_post_updater_dismiss',
+  switchServer: 'handle_put_server', dismissPendingServer: 'handle_dismiss_pending_server', seedRetry: 'handle_seed_retry',
+  openExternal: 'handle_open_external', localInspect: 'handle_local_inspect', localProbeWorkers: 'handle_local_probe_workers',
+  localBrowser: 'handle_local_browser', localConnect: 'handle_local_connect', localLifecycle: 'handle_local_lifecycle',
+  localConfig: 'handle_local_config', workspaceOpen: 'handle_workspace_open', trajectoryPrepare: 'handle_local_trajectory_prepare',
+  trajectorySocket: 'handle_local_trajectory_ws', authLogin: 'handle_im_auth_login', authRegister: 'handle_im_auth_register',
+  authRefresh: 'handle_im_auth_refresh', authLogout: 'handle_im_auth_logout', imWebSocketProxy: 'handle_im_ws_proxy',
+  imHttpProxy: 'handle_im_http_proxy', staticFallback: 'handle_static_or_spa',
+} satisfies Record<DesktopHttpOperation, string>;
+
+const operations = Object.keys(desktopHttp) as DesktopHttpOperation[];
+const mounts = operations.map(op => {
+  const {method, path} = desktopHttp[op];
+  const handler = `${method.toLowerCase()}(${handlers[op]})`;
+  return path === '<fallback>' ? `        .fallback(${handler})` : `        .route("${path}", ${handler})`;
+}).join('\n');
+
+const rustName = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
+const constant = (name: string, {method, path, body}: {method: string; path: string; body: string}) =>
+  `pub(crate) const ${rustName(name)}: Endpoint<${body === 'json' || body === 'optional-json'}> = Endpoint { method: Method::${method}, path: "${path}" };`;
+const clients = (['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','context',
+  'authLogin','authRegister','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op]));
+for (const [name, route] of Object.entries(desktopUpstreamHttp)) clients.push(constant(name, route));
+
+interface Schema {
+  type?: string | string[];
+  enum?: string[];
+  minLength?: number;
+  properties?: Record<string, Schema>;
+  required?: string[];
+  items?: Schema;
+}
+
+function authTypes(): string {
+  const definitions: string[] = [];
+  function rustType(name: string, s: Schema): string {
+    if (s.enum) {
+      const variants = s.enum.map(v => `    #[serde(rename = "${v}")]\n    ${v[0].toUpperCase() + v.slice(1)},`);
+      definitions.push(`#[derive(Deserialize)]\npub(super) enum ${name} {\n${variants.join('\n')}\n}`);
+      return name;
+    }
+    if (Array.isArray(s.type) && s.type.length === 2 && s.type.includes('null'))
+      return `Option<${rustType(name, {...s, type: s.type.find(v => v !== 'null')})}>`;
+    if (s.type === 'string') return 'String';
+    if (s.type === 'boolean') return 'bool';
+    if (s.type === 'array' && s.items) return `Vec<${rustType(name, s.items)}>`;
+    if (s.type !== 'object' || !s.properties) throw Error('Unsupported Desktop auth schema at ' + name);
+    const fields = Object.entries(s.properties).map(([key, p]) => {
+      let ty = rustType(name + key.split('_').map(s => s[0].toUpperCase() + s.slice(1)).join(''), p);
+      const required = s.required?.includes(key);
+      const nullable = ty.startsWith('Option<');
+      let attr = '';
+      if (required && nullable) attr = '#[serde(deserialize_with = "required_nullable")]';
+      if (!required && !nullable) { ty = `Option<${ty}>`; attr = '#[serde(default, deserialize_with = "optional_value")]'; }
+      if (p.minLength !== undefined) {
+        if (p.minLength !== 1 || !required || ty !== 'String') throw Error('Unsupported auth string constraint at ' + key);
+        attr = '#[serde(deserialize_with = "nonempty")]';
+      }
+      return (attr ? '    ' + attr + '\n' : '') + `    pub(super) ${key}: ${ty},`;
+    });
+    definitions.push(`#[allow(dead_code)]\n#[derive(Deserialize)]\npub(super) struct ${name} {\n${fields.join('\n')}\n}`);
+    return name;
+  }
+  rustType('ProgramSession', z.toJSONSchema(identityHttp.login.session.program) as Schema);
+  return definitions.join('\n\n');
+}
+
+const output = `// Generated by scripts/generate-desktop-http.ts from @nano/product-contracts. DO NOT EDIT.
+use super::*;
+
+pub(super) fn routes() -> Router<Arc<HostSharedState>> {
+    Router::new()
+${mounts}
+}
+
+#[cfg(test)]
+pub(super) const OPERATIONS: &[(&str, &str)] = &[
+${operations.map(op => `    ("${desktopHttp[op].method}", "${desktopHttp[op].path}"),`).join('\n')}
+];
+
+pub(crate) struct Endpoint<const JSON: bool> {
+    pub(crate) method: Method,
+    pub(crate) path: &'static str,
+}
+impl Endpoint<false> {
+    pub(crate) fn request(&self, client: &reqwest::Client, origin: &str) -> reqwest::RequestBuilder {
+        client.request(self.method.clone(), format!("{}{}", origin, self.path))
+    }
+}
+impl Endpoint<true> {
+    pub(crate) fn request(&self, client: &reqwest::Client, origin: &str, body: &impl serde::Serialize) -> reqwest::RequestBuilder {
+        client.request(self.method.clone(), format!("{}{}", origin, self.path)).json(body)
+    }
+    pub(super) fn encoded(&self, client: &reqwest::Client, origin: &str, body: bytes::Bytes) -> reqwest::RequestBuilder {
+        client.request(self.method.clone(), format!("{}{}", origin, self.path)).header("content-type", "application/json").body(body)
+    }
+    pub(crate) fn with_id(&self, client: &reqwest::Client, origin: &str, id: &str, body: &impl serde::Serialize) -> reqwest::RequestBuilder {
+        let path = self.path.split('/').map(|s| if s.starts_with(':') { urlencoding_segment(id) } else { s.to_owned() }).collect::<Vec<_>>().join("/");
+        client.request(self.method.clone(), format!("{}{}", origin, path)).json(body)
+    }
+}
+${clients.join('\n')}
+
+fn required_nullable<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    Option::deserialize(d)
+}
+fn optional_value<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+fn nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    if value.is_empty() { return Err(serde::de::Error::custom("empty session token")); }
+    Ok(value)
+}
+
+${authTypes()}
+`;
+for (const [filename, generated] of [['generated_desktop_http.rs',output],['generated_desktop_local.rs',renderDesktopLocal()]]) {
+  const file = new URL('../apps/desktop/src/' + filename, import.meta.url);
+  if (process.argv.includes('--check')) {
+    if (readFileSync(file, 'utf8') !== generated) throw new Error(`Stale ${filename}: pnpm exec tsx scripts/generate-desktop-http.ts`);
+  } else writeFileSync(file, generated);
+}

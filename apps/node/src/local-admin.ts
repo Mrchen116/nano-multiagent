@@ -1,3 +1,4 @@
+import { localBridgeRequests, localPingReply } from '@nano/product-contracts/desktop-local-wire';
 import { access, constants, lstat, readFile, realpath } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -106,7 +107,7 @@ async function pingBridgeActiveTasks(configPath: string): Promise<number> {
     }, 600);
     let buf = '';
     socket.once('connect', () => {
-      socket.write(JSON.stringify({ id: 'ping', method: 'local.ping' }) + '\n');
+      socket.write(JSON.stringify({ id: 'ping', method: localBridgeRequests.ping.shape.method.value }) + '\n');
     });
     socket.on('data', chunk => {
       buf += chunk.toString('utf8');
@@ -114,8 +115,8 @@ async function pingBridgeActiveTasks(configPath: string): Promise<number> {
       if (nl !== -1) {
         clearTimeout(timer);
         try {
-          const parsed = JSON.parse(buf.slice(0, nl));
-          resolvePromise(Number(parsed?.result?.active_tasks ?? 0));
+          const parsed = localPingReply.parse(JSON.parse(buf.slice(0, nl)));
+          resolvePromise(parsed.id === 'ping' ? parsed.result.active_tasks : 0);
         } catch {
           resolvePromise(0);
         }
@@ -261,7 +262,7 @@ export async function connectLocalNode(input: {
   accessToken: string;
   confirmTransfer?: boolean;
   configPath?: string;
-  activeMetadata?: { sha256?: string; version?: string; version_root?: string; ui_root?: string };
+  activeMetadata?: { sha256?: string | null; version?: string; version_root?: string; ui_root?: string };
 }): Promise<{ ok: true; node_id: string; node_name: string; ready: boolean; autostart: boolean; pid?: number }> {
   if (!input.ownerId || !input.accessToken) {
     throw new LocalAdminHttpError(401, 'unauthorized', 'Sign in before connecting this computer');

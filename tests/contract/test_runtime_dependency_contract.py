@@ -38,6 +38,8 @@ ALLOWED = {
     },
     "packages/trajectory-ui": {"@nano/product-contracts"},
     "src/IM/frontend": {
+        "@nano/product-contracts/desktop-http",
+        "@nano/product-contracts/desktop-local-wire",
         "@nano/product-contracts",
         "@nano/product-contracts/client-parity",
         "@nano/product-contracts/desktop-local",
@@ -62,6 +64,8 @@ ALLOWED = {
         "@nano/product-contracts/capabilities",
     },
     "apps/node": {
+        "@nano/product-contracts/desktop-http",
+        "@nano/product-contracts/desktop-local-wire",
         "@nano/channels/channel-credentials",
         "@nano/personal-assistant/builtin-skills",
         "@nano/product-contracts/approval",

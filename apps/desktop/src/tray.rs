@@ -1,9 +1,10 @@
+use crate::generated_desktop_local::LocalAdminCommand;
 use crate::autostart::get_desktop_login_autostart;
 use crate::config::{
     append_host_log, random_hex_token, show_error_dialog, show_fatal_startup_dialog_async,
     DesktopPaths,
 };
-use crate::host_server::{register_login, set_managed_login, HostSharedState};
+use crate::host_server::{desktop_http, register_login, set_managed_login, HostSharedState};
 use crate::local_node::{
     open_external_url, reconcile_webview_ui_cache, resolve_active_bundle, run_local_admin_sync,
 };
@@ -279,7 +280,7 @@ impl TauriUiCoordinator {
         cache_bust: Option<&str>,
     ) -> Option<url::Url> {
         let (port, ref nonce) = (*self.bootstrap_base.lock().unwrap()).clone()?;
-        let mut u = url::Url::parse(&format!("http://127.0.0.1:{}/desktop/bootstrap", port)).ok()?;
+        let mut u = url::Url::parse(&format!("http://127.0.0.1:{}{}", port, desktop_http::BOOTSTRAP.path)).ok()?;
         {
             let mut pairs = u.query_pairs_mut();
             pairs.append_pair("nonce", nonce).append_pair(
@@ -870,7 +871,7 @@ fn spawn_tray_lifecycle_action(
                 &paths,
                 &bundle,
                 &im_origin,
-                "lifecycle",
+                LocalAdminCommand::Lifecycle,
                 Some(&owner),
                 None,
                 Some(&json!({ "action": action })),

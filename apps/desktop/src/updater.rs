@@ -1,3 +1,4 @@
+use crate::generated_desktop_local::LocalAdminCommand;
 mod installer_download;
 
 use crate::config::{
@@ -5,7 +6,7 @@ use crate::config::{
     write_private_json, DesktopDefaultsFile, DesktopPaths, DesktopUiActiveFile,
     DesktopUiOriginPointer, ImOriginSecurity, UpdaterPrefsFile,
 };
-use crate::host_server::{refresh_stored_session_serialized, HostSharedState};
+use crate::host_server::{desktop_http, refresh_stored_session_serialized, HostSharedState};
 use crate::local_node::{
     configure_hidden_command, extract_tar_gz, file_sha256, launch_verified_installer,
     publish_seed_directory, resolve_active_bundle, resolve_active_ui_bundle,
@@ -1498,8 +1499,11 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
     }
 
     let expected_platform = format!("desktop-{}", current_desktop_platform_id());
-    let manifest_url = format!("{}/install/manifest.{}.json", im_origin, expected_platform);
-    let res = state.http_client.get(&manifest_url).send().await;
+    let res = if cfg!(target_os = "windows") {
+        desktop_http::WINDOWS_MANIFEST.request(&state.http_client, &im_origin)
+    } else {
+        desktop_http::MAC_MANIFEST.request(&state.http_client, &im_origin)
+    }.send().await;
 
     // Ensure server did not switch while fetching manifest.
     {
@@ -1512,7 +1516,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
     let response = match res {
         Ok(r) => r,
         Err(err) => {
-            append_host_log(Some(&state.paths), "WARN", &format!("Update check failed ({}): {}", manifest_url, err));
+            append_host_log(Some(&state.paths), "WARN", &format!("Update check failed ({} {}): {}", im_origin, expected_platform, err));
             let mut map = state.updater.by_origin.lock().unwrap();
             let rt = map.entry(im_origin.clone()).or_default();
             if manual || rt.phase.is_empty() || rt.phase == "checking" {
@@ -1792,8 +1796,7 @@ pub fn dismiss_updater_notice(state: &HostSharedState, kind: &str) -> DesktopUpd
 
 async fn obtain_im_access_token(state: &HostSharedState, im_origin: &str, bearer_override: Option<String>) -> Option<(String, String)> {
     if let Some(token) = bearer_override {
-        let me_url = format!("{}/im/v1/auth/me", im_origin);
-        if let Ok(res) = state.http_client.get(&me_url).bearer_auth(&token).send().await {
+        if let Ok(res) = desktop_http::IM_ME.request(&state.http_client, im_origin).bearer_auth(&token).send().await {
             if res.status().is_success() {
                 if let Ok(user) = res.json::<Value>().await {
                     let uid = user["id"].as_str().unwrap_or("");
@@ -2020,7 +2023,7 @@ async fn apply_desktop_update_internal(
                 &paths_cl,
                 &bundle,
                 &origin_cl,
-                "inspect",
+                LocalAdminCommand::Inspect,
                 Some(&owner_id),
                 None,
                 None,
@@ -2055,17 +2058,13 @@ async fn apply_desktop_update_internal(
         let Some(node_id) = local_node_id else {
             return Err("Local computer node_id missing".to_string());
         };
-        let update_url = format!("{}/im/v1/nodes/{}/update", im_origin, node_id);
         let req_id = format!("desktop-upd-{}", random_hex_token(8));
-        let res = state
-            .http_client
-            .post(&update_url)
-            .bearer_auth(&access_token)
-            .json(&json!({
+        let res = desktop_http::NODE_UPDATE.with_id(&state.http_client, &im_origin, &node_id, &json!({
                 "request_id": req_id,
                 "version": target.version,
                 "sha256": target.sha256,
             }))
+            .bearer_auth(&access_token)
             .send()
             .await
             .map_err(|e| format!("Failed to request node update: {e}"))?;
@@ -2184,8 +2183,7 @@ fn spawn_online_node_update_poller(
                     return;
                 }
             }
-            let nodes_url = format!("{}/im/v1/nodes", im_origin);
-            let Ok(res) = state.http_client.get(&nodes_url).bearer_auth(&token).send().await else {
+            let Ok(res) = desktop_http::NODES.request(&state.http_client, &im_origin).bearer_auth(&token).send().await else {
                 continue;
             };
             if res.status() == reqwest::StatusCode::UNAUTHORIZED {
@@ -2316,8 +2314,8 @@ pub async fn cancel_desktop_update(
     if let (Some(node_id), Some(op_id)) = (node_id_opt, op_id_opt) {
         let (token, _) = obtain_im_access_token(&state, &im_origin, bearer_override).await
             .ok_or_else(|| "Sign in to cancel the update".to_string())?;
-        state.http_client.post(format!("{}/im/v1/nodes/{}/update/cancel", im_origin, node_id))
-            .bearer_auth(token).json(&json!({ "operation_id": op_id }))
+        desktop_http::CANCEL_NODE_UPDATE.with_id(&state.http_client, &im_origin, &node_id, &json!({ "operation_id": op_id }))
+            .bearer_auth(token)
             .send().await.and_then(|response| response.error_for_status()).map_err(|e| e.to_string())?;
         // Keep tracking the operation until the node confirms cancellation or a competing switch.
 
