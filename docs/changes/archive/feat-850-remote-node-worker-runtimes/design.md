@@ -172,6 +172,16 @@ sequenceDiagram
 | G1：代码、热更新链路与契约增量审查 | 串行写队列（含 `persistModels` 保留权威 `tool_approval_model`）是否防竞态？内存 `agents[]`/分区投影、DSH `runtime-rpc.ts`/`ConfigurationScopes` 热更新与 Desktop `local-admin`/`host_server.rs` 分流是否无遗漏？delta-spec 是否与实现一致？ | `change-code-review`（Stage 4） | 审查 `feat-850` 完整 diff、单测与集成测试（`product-contracts`、`dsh-integration`、`apps/node`、`apps/im-server`、`apps/desktop`）及 3 份 delta-spec |
 | G2：Web / Desktop / iOS 体验与实机验证审查 | Web 节点详情抽屉（1280px/390px）、Desktop 本机热更新分流反馈、iOS 设备详情表单（含 `relay_gated` 与零引擎保护）是否清晰可用、端到端免重启生效？ | `frontend-experience-review` + `product-journey-review`（Stage 4 共享隔离栈） | 复用本 worktree 隔离测试栈（`http://127.0.0.1:53089`）走完「节点详情改引擎 + 改审批模型 → 删原模型成功 → Agent 页实时同步」旅程，并核对前端 Vitest、Desktop Cargo 与 iOS `xcodebuild` 单测 |
 
+## 五端对齐矩阵
+
+| 平台 | 处置方式 | 变更面与验证投影 |
+|---|---|---|
+| `Web` | `shared` | `src/IM/frontend/src/features/settings/nodes/node-runtime-settings-section.*` 与 `node-details.tsx` 在「设置 → 电脑 → 节点详情抽屉」新增「后台执行引擎与审批模型」在线管理区，支持 4 引擎多选、刷新模型、审批模型切换/清除与免重启热更新；投影到前端 Vitest 与真实浏览器 1280px/390px 验收 |
+| `Desktop (macOS)` | `native-sync` | 复用共享 WebView 界面；`apps/desktop/src/host_server.rs` 透传 `restarted` 标志，`desktop-local-computer-card.tsx` 区分仅改引擎/审批模型免重启热生效与改代理/环境变量走重启确认；投影到 Cargo 与 Desktop Vitest |
+| `Desktop (Windows)` | `native-sync` | 同 macOS 共享 `apps/desktop/src/host_server.rs`、`apps/node/src/local-admin.ts` 与 `local-bridge.ts` 命名管道热更新路径；投影到跨平台单测与 Windows 构建检查 |
+| `iOS` | `native-sync` | `NodeRuntimeSettingsView.swift`、`SettingsNodesView.swift`、`SettingsModels.swift`、`AgentModels.swift` 在「我的电脑 → 设备详情」提供对等的「后台执行引擎与审批模型」二级设置页；投影到 `xcodebuild AgentContractsTests` 验证 |
+| `Node (macOS / Windows / Linux)` | `native-sync` | `apps/node` 与 `packages/dsh-integration` 实现 `persistRuntimeSettings` 串行落盘、`persistModels`/`modelRevision` 竞态保护、全分区内存重投影与 `runtime.workers.catalog.updated` / `runtime.approval.reviewer.updated` 免重启热生效；投影到 Node / DSH Vitest 与真机隔离栈验证 |
+
 ## 契约层增量 (delta-spec)
 
 - `gateway (agent-capabilities)`: [docs/specs/gateway/agent-capabilities.md](../../../docs/specs/gateway/agent-capabilities.md) — [delta-specs/gateway-agent-capabilities.md](delta-specs/gateway-agent-capabilities.md)（新增 Requirement：在线节点免重启热更新 `worker_runtimes` 与 `tool_approval_model`，`capabilities` 暴露 `tool_approval_model`，保留原有多选与缓存/刷新条款及 Scenario）
