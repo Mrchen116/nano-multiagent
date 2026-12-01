@@ -178,9 +178,11 @@ export function controlDesktopLocalNode(input: {
   });
 }
 
-/** Validate, atomically persist, and restart (with automatic rollback on failure) local node config. */
-export function saveDesktopLocalNodeConfig(input: DesktopLocalConfigInput): Promise<DesktopLocalInspectResponse> {
-  return authedDesktopJson<DesktopLocalInspectResponse>("/desktop/v1/local-node/config", {
+/** Validate, atomically persist, and hot-apply or restart (with automatic rollback on failure) local node config. */
+export function saveDesktopLocalNodeConfig(
+  input: DesktopLocalConfigInput,
+): Promise<DesktopLocalInspectResponse & { restarted?: boolean }> {
+  return authedDesktopJson<DesktopLocalInspectResponse & { restarted?: boolean }>("/desktop/v1/local-node/config", {
     method: "PUT",
     body: JSON.stringify(input),
   });

@@ -1289,11 +1289,18 @@ export default class NanoRuntime {
         this.ownerTimezone = value.timezone;
         return { ok: true };
       },
-      'runtime.workers.catalog.updated': value => {
+      'runtime.workers.catalog.updated': async value => {
         workers.setWorkerCatalog(
           value.workerCatalog as import('@nano/product-contracts').WorkerRuntimeCatalogItem[],
           value.registeredDshModels as import('@nano/product-contracts').RegisteredDshModelDescriptor[] | undefined,
         );
+        if (value.workerRuntimes) {
+          await (await configuration).updateNodeWorkerRuntimes(value.workerRuntimes);
+        }
+        return { ok: true };
+      },
+      'runtime.approval.reviewer.updated': async value => {
+        (await configuration).updateApprovalReviewer(value.reviewer);
         return { ok: true };
       },
       'runtime.clock.advance': async value => {

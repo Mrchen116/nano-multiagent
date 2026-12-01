@@ -42,6 +42,7 @@ export function projectCapabilities(
     config_sync: true,
     channel_bootstrap: true,
     platform_default_model: node.llm.default_model,
+    tool_approval_model: node.llm.tool_approval_model ?? null,
     ...(workerRuntimesCatalog ? { worker_runtimes: [...workerRuntimesCatalog] } : {}),
     models: node.llm.providers.flatMap((provider) =>
       provider.models.map((model) => ({

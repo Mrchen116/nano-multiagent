@@ -11,6 +11,7 @@ import { ToolSelection } from './capabilities.js';
 import { mountExtensions } from './extensions.js';
 import * as GlobalMode from './global-mode.js';
 import * as ContextOrder from './context-order.js';
+import { defaultWorkerRuntimeFor, type WorkerRuntime } from '@nano/product-contracts';
 import { effectiveAllowedRuntimes } from './local-workers/policy.js';
 import * as TaskGraphs from './features/task-graphs.js';
 import * as Heartbeat from './features/heartbeat.js';
@@ -254,6 +255,29 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
       await scope.skills?.dispose(); scope.skills = scope.agent.ctx.plugin(Skills, {config: scope.config, isWorkWorker: scope.isWorkWorker, isInternalChild}); await scope.skills.await();
     }
     await this.setFeatures(next.agentId, next.features ?? {});
+  }
+  /** Hot-update node-enabled worker runtimes across all cached and live Agent scopes without restarting sessions. */
+  async updateNodeWorkerRuntimes(workerRuntimes: readonly WorkerRuntime[]): Promise<void> {
+    const nextList = [...workerRuntimes];
+    const nextDefault = defaultWorkerRuntimeFor(nextList);
+    for (const config of this.allConfigurations()) {
+      config.workerRuntimes = [...nextList];
+      config.workerRuntime = config.workerPolicy?.default_runtime ?? nextDefault;
+    }
+    for (const scope of this.agents.values()) {
+      if (scope.delegation) await this.mountDelegation(scope);
+    }
+  }
+  /** Hot-update the node approval reviewer model across all cached and live Agent scopes that enable approval. */
+  updateApprovalReviewer(reviewer: { provider: string; model: string } | null): void {
+    for (const config of this.allConfigurations()) {
+      if (!config.approval) continue;
+      if (reviewer) {
+        config.approval.reviewer = { provider: reviewer.provider, model: reviewer.model };
+      } else {
+        delete config.approval.reviewer;
+      }
+    }
   }
   private async features(scope: PresetScope) {
     // Historical branches may retain a Feature disabled in the current template.

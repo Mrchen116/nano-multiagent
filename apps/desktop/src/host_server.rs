@@ -1479,9 +1479,21 @@ async fn handle_local_config(
             Some(&body),
         )?;
         if !cfg_res.ok {
-            return Ok(cfg_res);
+            return Ok::<_, String>(cfg_res);
         }
-        run_local_admin_sync(&paths, &bundle, &im_origin, "inspect", Some(&owner_id), None, None)
+        let restarted = cfg_res
+            .body
+            .get("restarted")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let mut inspect_res =
+            run_local_admin_sync(&paths, &bundle, &im_origin, "inspect", Some(&owner_id), None, None)?;
+        if inspect_res.ok {
+            if let Some(obj) = inspect_res.body.as_object_mut() {
+                obj.insert("restarted".to_string(), serde_json::Value::Bool(restarted));
+            }
+        }
+        Ok(inspect_res)
     })
     .await;
 

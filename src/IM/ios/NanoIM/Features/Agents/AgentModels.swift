@@ -43,6 +43,33 @@ struct NodeWorkersRefreshResponse: Decodable, Sendable {
     var worker_runtimes: [WorkerRuntimeCatalogItem]
 }
 
+struct NodeRuntimeSettingsResponse: Decodable, Sendable, Equatable {
+    var node_id: String
+    var worker_runtimes: [WorkerRuntimeCatalogItem]
+    var tool_approval_model: String? = nil
+}
+
+struct NodeRuntimeSettingsDraft: Equatable, Sendable {
+    var worker_runtimes: [String] = ["dsh"]
+    var tool_approval_model: String = ""
+
+    var validationError: String? {
+        if worker_runtimes.isEmpty {
+            return L("至少需要保留 1 个后台执行引擎。", "Keep at least one background execution engine enabled.")
+        }
+        return nil
+    }
+
+    func payload() -> [String: JSONValue] {
+        let ordered = WorkerRuntimeOrder.all.filter { worker_runtimes.contains($0) }
+        let trimmedApproval = tool_approval_model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [
+            "worker_runtimes": .array(ordered.map(JSONValue.string)),
+            "tool_approval_model": trimmedApproval.isEmpty ? .null : .string(trimmedApproval),
+        ]
+    }
+}
+
 enum WorkerRuntimeOrder {
     static let all = ["dsh", "codex", "claude", "antigravity"]
     static func defaultRuntime(for allowed: [String]) -> String {
@@ -307,7 +334,7 @@ struct AgentCapabilities: Codable, Sendable {
     var inherited_approval_rules: String? = nil
     var fixed_tools: [String]? = nil
     var node_id: String; var models: [AgentModelOption]; var skills: [AgentOption]; var tools: [AgentOption]
-    var platform_default_model: String?; var default_workspace_template: String?; var features: [AgentFeature]
+    var platform_default_model: String?; var tool_approval_model: String? = nil; var default_workspace_template: String?; var features: [AgentFeature]
     var worker_runtimes: [WorkerRuntimeCatalogItem]? = nil
     func featuresForMode(mode: String, personal: Bool = false) -> [AgentFeature] {
         let role = personal ? "personal" : "root"

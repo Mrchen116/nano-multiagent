@@ -14,6 +14,7 @@ import {readAgentProfile, type AgentProfileRecord} from './configuration-records
 import {parseConfigurationInput, controlRouteId, configurationSource, parseSkillsMigration, type ConfigurationCandidate} from './configuration-input.js';
 import {gatewayRequest} from './node-rpc-request.js';
 import type {NodeCommand, NodeInput, NodeCapabilities} from '@nano/product-contracts/node-rpc';
+import {normalizeNodeWorkerRuntimes, type WorkerRuntime} from '@nano/product-contracts';
 import {isRecord} from './node-rpc-values.js';
 import {catalogReads, type CatalogRead, type CatalogScope} from './catalog-reads.js';
 function requireProfile(ctx: ImContext, agent: string, owner: string): AgentProfileRecord {
@@ -145,7 +146,8 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const u = await user(req);
     const nodeId = controlRouteId(req, "node_id");
     requireNode(ctx, nodeId, u.owner_id);
-    if (!ctx.gateway.nodes.has(nodeId)) fail(503, "target_node_id is not connected");
+    if (ctx.updates?.gate(nodeId)) fail(409, { code: "node_updating", message: "Computer update is in progress" });
+    if (!settingsConnection(ctx, { owner_id: u.owner_id, node_id: nodeId })) fail(503, "target_node_id is not connected");
     const controller = new AbortController();
     const timer = setTimeout(
       () => controller.abort(Object.assign(new Error("Worker refresh timed out"), { statusCode: 504 })),
@@ -161,6 +163,77 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       return { node_id: nodeId, worker_runtimes: response.worker_runtimes ?? [] };
     } catch (error) {
       if (controller.signal.aborted) fail(504, "Worker refresh timed out");
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+  app.patch("/im/v1/nodes/:node_id/runtime-settings", async (req, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    const u = await user(req);
+    const nodeId = controlRouteId(req, "node_id");
+    requireNode(ctx, nodeId, u.owner_id);
+    if (ctx.updates?.gate(nodeId)) fail(409, { code: "node_updating", message: "Computer update is in progress" });
+    if (!settingsConnection(ctx, { owner_id: u.owner_id, node_id: nodeId })) {
+      fail(503, { code: "node_offline", message: "target_node_id is not connected" });
+    }
+    const raw = body(req);
+    const hasRuntimes = Object.prototype.hasOwnProperty.call(raw, "worker_runtimes");
+    const hasApproval = Object.prototype.hasOwnProperty.call(raw, "tool_approval_model");
+    if (!hasRuntimes && !hasApproval) {
+      fail(422, { code: "invalid_node_runtime_settings", message: "Provide worker_runtimes or tool_approval_model" });
+    }
+    let workerRuntimesInput: WorkerRuntime[] | undefined;
+    if (hasRuntimes) {
+      if (!Array.isArray(raw.worker_runtimes)) {
+        fail(422, { code: "invalid_worker_runtimes", message: "worker_runtimes must be a non-empty list" });
+      }
+      try {
+        workerRuntimesInput = normalizeNodeWorkerRuntimes(raw.worker_runtimes);
+      } catch (error) {
+        fail(422, {
+          code: "invalid_worker_runtimes",
+          message: error instanceof Error ? error.message : "Invalid worker_runtimes",
+        });
+      }
+    }
+    let approvalModelInput: string | null | undefined;
+    if (hasApproval) {
+      if (raw.tool_approval_model !== null && typeof raw.tool_approval_model !== "string") {
+        fail(422, { code: "invalid_node_runtime_settings", message: "tool_approval_model must be a string or null" });
+      }
+      approvalModelInput = raw.tool_approval_model === null ? null : raw.tool_approval_model.trim() || null;
+    }
+
+    const payload: NodeInput<"node.runtime_settings.update"> = {
+      ...(workerRuntimesInput !== undefined ? { worker_runtimes: workerRuntimesInput as [WorkerRuntime, ...WorkerRuntime[]] } : {}),
+      ...(approvalModelInput !== undefined ? { tool_approval_model: approvalModelInput } : {}),
+    };
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(Object.assign(new Error("Node runtime settings update timed out"), { statusCode: 504 })),
+      15_000,
+    );
+    try {
+      const response = await ctx.gateway.request(nodeId, "node.runtime_settings.update", payload, controller.signal);
+      if (!response) fail(503, { code: "node_offline", message: "target_node_id is not connected" });
+      if ("error_code" in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
+        const code = response.error_code;
+        const message = response.message || "Failed to update node runtime settings";
+        if (code === "invalid_worker_runtimes" || code === "unregistered_approval_model" || code === "invalid_node_runtime_settings") {
+          fail(422, { code, message });
+        }
+        if (code === "node_updating") fail(409, { code, message });
+        fail(502, { code, message });
+      }
+      catalogs.invalidateNode(nodeId);
+      return {
+        node_id: nodeId,
+        worker_runtimes: response.worker_runtimes ?? [],
+        tool_approval_model: response.tool_approval_model ?? null,
+      };
+    } catch (error) {
+      if (controller.signal.aborted) fail(504, { code: "runtime_settings_timeout", message: "Node runtime settings update timed out" });
       throw error;
     } finally {
       clearTimeout(timer);

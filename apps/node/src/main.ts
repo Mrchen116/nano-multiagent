@@ -30,7 +30,7 @@ import { registeredDshModelDescriptors, WorkerModelCatalogManager, type External
 import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
 import { WorkSync, NodeStore, TaskExecution, TaskContext, ScheduleDeletions, SingleThread, WorkerApprovals, GlobalAgent, InboxStore, ConfigurationOperations, Heartbeat, ProactiveCoordinator, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, installBuiltinSkills, needsAttention, type HeartbeatSettings, type ProductCall } from '@nano/personal-assistant';
-import {inspectionTimeouts, type AgentConfiguration, type AgentDeletionIntent, type AgentLifecycleSnapshot, type ProactiveSyncObservationsInput, type RelayInput, type WorkerModelOption} from '@nano/product-contracts';
+import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type AgentDeletionIntent, type AgentLifecycleSnapshot, type ProactiveSyncObservationsInput, type RelayInput, type WorkerModelOption, type WorkerRuntime} from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector } from '@nano/dsh-integration/client';
 import { LogicalClockController } from './logical-clock.js';
 
@@ -69,7 +69,10 @@ const workerModelCatalog = new WorkerModelCatalogManager(
   () => probeDesktopWorkers(workerPath),
   () => ({ ...process.env, ...(config.gateway?.environment ?? {}) }),
 );
-async function fanOutWorkerCatalog(catalog?: Awaited<ReturnType<typeof workerModelCatalog.snapshot>>) {
+async function fanOutWorkerCatalog(
+  catalog?: Awaited<ReturnType<typeof workerModelCatalog.snapshot>>,
+  workerRuntimes?: WorkerRuntime[],
+) {
   const resolvedCatalog = catalog ?? (await workerModelCatalog.snapshot());
   const registeredDshModels = registeredDshModelDescriptors(config);
   await Promise.all(
@@ -78,6 +81,7 @@ async function fanOutWorkerCatalog(catalog?: Awaited<ReturnType<typeof workerMod
         ? partition.runtime.request('runtime.workers.catalog.updated', {
             workerCatalog: resolvedCatalog,
             registeredDshModels,
+            ...(workerRuntimes && workerRuntimes.length > 0 ? { workerRuntimes } : {}),
           }).catch(reportError)
         : Promise.resolve(),
     ),
@@ -89,6 +93,66 @@ async function refreshWorkerCatalogAndBroadcast(notifyCatalogChanged = false) {
   await fanOutWorkerCatalog(catalog);
   if (notifyCatalogChanged) publishCatalogChange();
   return catalog;
+}
+async function applyNodeRuntimeSettings(patch: {
+  worker_runtimes?: WorkerRuntime[];
+  tool_approval_model?: string | null;
+}) {
+  if (updateHolding) {
+    throw Object.assign(new Error('Node update is currently in progress'), { error_code: 'node_updating' });
+  }
+  admissions++;
+  try {
+    const applied = await configuration.persistRuntimeSettings(patch);
+    const nextDefaultRuntime = defaultWorkerRuntimeFor(applied.workerRuntimes);
+    const allProjectedAgents = new Set<AgentConfiguration>([
+      ...agents,
+      ...[...runtime.partitions.values()].flatMap(partition => partition.agents),
+    ]);
+    for (const agentCfg of allProjectedAgents) {
+      if (applied.workerRuntimesChanged) {
+        agentCfg.workerRuntimes = [...applied.workerRuntimes];
+        agentCfg.workerRuntime = agentCfg.workerPolicy?.default_runtime ?? nextDefaultRuntime;
+      }
+      if (applied.approvalModelChanged && agentCfg.approval) {
+        if (applied.approvalReviewer) {
+          agentCfg.approval.reviewer = { ...applied.approvalReviewer };
+        } else {
+          delete agentCfg.approval.reviewer;
+        }
+      }
+    }
+    const catalog = await workerModelCatalog.snapshot();
+    await fanOutWorkerCatalog(catalog, applied.workerRuntimesChanged ? applied.workerRuntimes : undefined);
+    if (applied.approvalModelChanged) {
+      await Promise.all(
+        [...runtime.partitions.values()].map(partition =>
+          partition.runtime.available
+            ? partition.runtime.request('runtime.approval.reviewer.updated', {
+                reviewer: applied.approvalReviewer,
+              }).catch(reportError)
+            : Promise.resolve(),
+        ),
+      );
+    }
+    if (applied.workerRuntimesChanged || applied.approvalModelChanged) {
+      publishCatalogChange();
+    }
+    const needsBackgroundProbe = applied.newlyEnabledRuntimes.some(rt => {
+      if (rt === 'dsh') return false;
+      const item = catalog.find(entry => entry.runtime === rt);
+      return Boolean(item?.available && item.model_probe_status === 'unprobed');
+    });
+    if (needsBackgroundProbe) {
+      void refreshWorkerCatalogAndBroadcast(true).catch(reportError);
+    }
+    return {
+      worker_runtimes: catalog,
+      tool_approval_model: applied.approvalModel,
+    };
+  } finally {
+    admissions--;
+  }
 }
 const modelEnvironment = await readFile(join(home, '.env'), 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
 Object.assign(env, parseEnv(modelEnvironment));
@@ -497,6 +561,17 @@ const handlers:NodeHandlers = {
       return { worker_runtimes: await refreshWorkerCatalogAndBroadcast() };
     } catch (error) {
       return { error_code: 'worker_refresh_failed', message: error instanceof Error ? error.message : String(error) };
+    }
+  },
+  'node.runtime_settings.update':async input=>{
+    try {
+      return await applyNodeRuntimeSettings(input);
+    } catch (error) {
+      const errorCode =
+        error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
+          ? (error as { error_code: string }).error_code
+          : 'runtime_settings_update_failed';
+      return { error_code: errorCode, message: error instanceof Error ? error.message : String(error) };
     }
   },
   'agent.prompt.preview.request':(input,context,reply)=>capabilityRequests.preview(input,context,reply),
@@ -985,6 +1060,8 @@ const localBridge = new LocalNodeBridge({
   bindings: () => store.bindings(),
   runtime,
   refreshWorkers: () => refreshWorkerCatalogAndBroadcast(true),
+  updateHolding: () => Boolean(updateHolding),
+  updateRuntimeSettings: applyNodeRuntimeSettings,
   activeTasks: () => {
     let runningSessions = 0;
     for (const set of runningSessionsByPartition.values()) runningSessions += set.size;

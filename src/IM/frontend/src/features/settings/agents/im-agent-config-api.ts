@@ -147,6 +147,7 @@ export interface CapabilitySnapshot {
   tools: AgentAllowlistOption[];
   model_options: ModelOption[];
   platform_default_model: string | null;
+  tool_approval_model?: string | null;
   default_workspace_template?: string | null;
   // feat-379-M3: feature toggle list; absent from older Gateway versions → treat as []
   features?: AgentFeature[];
@@ -358,6 +359,7 @@ interface AgentCapabilitiesWire {
   tools: Array<string | AgentAllowlistOption>;
   commands?: AgentCommandOption[];
   platform_default_model?: string | null;
+  tool_approval_model?: string | null;
   // feat-379-M3: feature toggle projection from FEATURE_REGISTRY
   features?: AgentFeature[];
   worker_runtimes?: WorkerRuntimeCatalogItem[];
@@ -375,6 +377,7 @@ interface NodeCapabilitiesWire {
   skills: Array<string | AgentAllowlistOption>;
   tools: Array<string | AgentAllowlistOption>;
   platform_default_model?: string | null;
+  tool_approval_model?: string | null;
   default_workspace_template?: string | null;
   // feat-379-M7 (ISSUE-1): node capabilities now carry FEATURE_REGISTRY projection
   // so the agent-create page can render feature toggles without a per-agent context.
@@ -471,6 +474,7 @@ function toCapabilitySnapshot(
     model_options: normalizeModelOptions(raw),
     inherited_approval_rules: raw.inherited_approval_rules ?? null,
     platform_default_model: raw.platform_default_model ?? null,
+    tool_approval_model: raw.tool_approval_model ?? null,
     default_workspace_template:
       "default_workspace_template" in raw ? raw.default_workspace_template ?? null : null,
     features: "features" in raw && Array.isArray(raw.features) ? raw.features.filter(feature => !['memory_curation', 'skill_creation'].includes(feature.key)) : [],
@@ -686,6 +690,24 @@ export async function refreshNodeWorkers(nodeId: string) {
     `/im/v1/nodes/${encodeURIComponent(nodeId)}/workers/refresh`,
     { method: "POST" },
   );
+}
+
+/** Hot-update node-level allowed worker runtimes and/or tool approval model without restarting the node. */
+export async function updateNodeRuntimeSettings(
+  nodeId: string,
+  payload: {
+    worker_runtimes?: WorkerRuntimeCatalogItem["runtime"][];
+    tool_approval_model?: string | null;
+  },
+) {
+  return requestJson<{
+    node_id: string;
+    worker_runtimes: WorkerRuntimeCatalogItem[];
+    tool_approval_model: string | null;
+  }>(`/im/v1/nodes/${encodeURIComponent(nodeId)}/runtime-settings`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function createNodeAgent(nodeId: string, next: NodeAgentCreateRequest) {

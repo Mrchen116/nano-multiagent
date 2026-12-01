@@ -1,7 +1,7 @@
 import net from 'node:net';
 import { chmod, rm } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
-import { encodeTrajectoryValue, type SessionBinding, type TrajectoryScope, type WorkerRuntimeCatalogItem } from '@nano/product-contracts';
+import { encodeTrajectoryValue, type SessionBinding, type TrajectoryScope, type WorkerRuntime, type WorkerRuntimeCatalogItem } from '@nano/product-contracts';
 import { localNodeBridgeEndpoint } from './platform-io.js';
 import type { PartitionRuntime } from './runtime-partitions.js';
 
@@ -18,6 +18,11 @@ export interface LocalNodeBridgeOptions {
   runtime: Pick<PartitionRuntime, 'request'>;
   activeTasks?: () => number;
   refreshWorkers?: () => Promise<WorkerRuntimeCatalogItem[]>;
+  updateHolding?: () => boolean;
+  updateRuntimeSettings?: (patch: {
+    worker_runtimes?: WorkerRuntime[];
+    tool_approval_model?: string | null;
+  }) => Promise<{ worker_runtimes: WorkerRuntimeCatalogItem[]; tool_approval_model: string | null }>;
 }
 
 /** Same-user local IPC server for Crewden Desktop trajectory streaming and live status reads. */
@@ -163,6 +168,41 @@ export class LocalNodeBridge {
           id: rpcId,
           ok: false,
           code: 'worker_refresh_failed',
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return;
+    }
+
+    if (method === 'local.runtime_settings.update') {
+      const ownerId = String(msg.ownerId ?? '');
+      if (!ownerId || ownerId !== this.options.ownerId()) {
+        await sendFrame({ id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' });
+        return;
+      }
+      if (this.options.updateHolding?.()) {
+        await sendFrame({ id: rpcId, ok: false, code: 'node_updating', message: 'Node update is currently in progress' });
+        return;
+      }
+      if (!this.options.updateRuntimeSettings) {
+        await sendFrame({ id: rpcId, ok: false, code: 'unsupported', message: 'Hot runtime settings update is unavailable on this node' });
+        return;
+      }
+      try {
+        const patch: { worker_runtimes?: WorkerRuntime[]; tool_approval_model?: string | null } = {};
+        if ('worker_runtimes' in msg) patch.worker_runtimes = msg.worker_runtimes as WorkerRuntime[];
+        if ('tool_approval_model' in msg) patch.tool_approval_model = msg.tool_approval_model as string | null;
+        const result = await this.options.updateRuntimeSettings(patch);
+        await sendFrame({ id: rpcId, ok: true, result });
+      } catch (error) {
+        const code =
+          error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
+            ? (error as { error_code: string }).error_code
+            : 'runtime_settings_update_failed';
+        await sendFrame({
+          id: rpcId,
+          ok: false,
+          code,
           message: error instanceof Error ? error.message : String(error),
         });
       }

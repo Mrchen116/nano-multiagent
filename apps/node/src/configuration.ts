@@ -347,7 +347,9 @@ export class NodeConfiguration {
 
   /** A persistent version also fences key-only edits and survives node restarts. */
   get modelRevision(): string {
-    return this.value.llm.revision ?? createHash('sha256').update(JSON.stringify(this.value.llm)).digest('hex');
+    if (this.value.llm.revision) return this.value.llm.revision;
+    const { tool_approval_model: _ignored, ...rest } = this.value.llm;
+    return createHash('sha256').update(JSON.stringify(rest)).digest('hex');
   }
   /** Reject removals still referenced by saved Agent or approval configuration. */
   assertModelUpdate(llm: ModelConfiguration, revision: string): void {
@@ -375,18 +377,117 @@ export class NodeConfiguration {
   persistModels(llm: ModelConfiguration, revision = this.modelRevision, effect?: {apply(): Promise<void>; rollback(): Promise<void>}): Promise<void> {
     const task = this.persistence.then(async () => {
       this.assertModelUpdate(llm, revision);
-      const next = {...llm, revision: randomUUID()};
+      // Preserve authoritative tool_approval_model from the serialized queue so concurrent runtime-settings edits are never clobbered by an older pre-probe draft.
+      const nextRevision = randomUUID();
+      const next: ModelConfiguration = { ...llm, revision: nextRevision };
+      if (this.value.llm.tool_approval_model) next.tool_approval_model = this.value.llm.tool_approval_model;
+      else delete next.tool_approval_model;
       try {
         await effect?.apply();
         await this.writeFile({ ...this.value, llm: next });
         this.value.llm = next;
-        this.onModelsChanged?.(next.revision);
+        this.onModelsChanged?.(nextRevision);
       } catch (error) {
         await effect?.rollback();
         throw error;
       }
     });
     this.persistence = task.catch(() => {});
+    return task;
+  }
+  /** Validate and atomically persist online node runtime settings (worker_runtimes and/or tool_approval_model) on the shared write queue. */
+  persistRuntimeSettings(patch: {
+    worker_runtimes?: readonly WorkerRuntime[];
+    tool_approval_model?: string | null;
+  }): Promise<{
+    workerRuntimes: WorkerRuntime[];
+    workerRuntimesChanged: boolean;
+    newlyEnabledRuntimes: WorkerRuntime[];
+    approvalModel: string | null;
+    approvalModelChanged: boolean;
+    approvalReviewer: { provider: string; model: string } | null;
+  }> {
+    const task = this.persistence.then(async () => {
+      const prevRuntimes = this.enabledWorkerRuntimes();
+      let nextRuntimes = prevRuntimes;
+      if (patch.worker_runtimes !== undefined) {
+        try {
+          nextRuntimes = normalizeNodeWorkerRuntimes(patch.worker_runtimes);
+        } catch (error) {
+          throw Object.assign(
+            new Error(error instanceof Error ? error.message : 'Invalid worker_runtimes'),
+            { error_code: 'invalid_worker_runtimes' },
+          );
+        }
+      }
+
+      const prevApproval = this.value.llm.tool_approval_model ?? null;
+      let nextApproval = prevApproval;
+      if (patch.tool_approval_model !== undefined) {
+        const trimmed = patch.tool_approval_model === null ? null : patch.tool_approval_model.trim() || null;
+        if (trimmed !== null) {
+          const exists = this.value.llm.providers.some(provider =>
+            provider.models.some(model => model.name === trimmed),
+          );
+          if (!exists) {
+            throw Object.assign(
+              new Error(`llm.tool_approval_model is not registered: ${trimmed}`),
+              { error_code: 'unregistered_approval_model' },
+            );
+          }
+        }
+        nextApproval = trimmed;
+      }
+
+      const prevSet = new Set(prevRuntimes);
+      const workerRuntimesChanged =
+        nextRuntimes.length !== prevRuntimes.length ||
+        nextRuntimes.some((rt, idx) => rt !== prevRuntimes[idx]);
+      const newlyEnabledRuntimes = nextRuntimes.filter(rt => !prevSet.has(rt));
+      const approvalModelChanged = nextApproval !== prevApproval;
+
+      const nextLlm: ModelConfiguration = { ...this.value.llm };
+      if (nextApproval) nextLlm.tool_approval_model = nextApproval;
+      else delete nextLlm.tool_approval_model;
+
+      const nextGateway = {
+        ...(this.value.gateway ?? {}),
+        worker_runtimes: nextRuntimes,
+        worker_runtime: nextRuntimes[0],
+      };
+
+      const nextValue: NodeConfigurationFile = {
+        ...this.value,
+        llm: nextLlm,
+        gateway: nextGateway,
+      };
+      this.validateNodeSettings(nextValue);
+
+      if (workerRuntimesChanged || approvalModelChanged) {
+        await this.writeFile(nextValue);
+        this.value.llm = nextLlm;
+        this.value.gateway = nextGateway;
+      }
+
+      let approvalReviewer: { provider: string; model: string } | null = null;
+      if (nextApproval) {
+        const provider = this.value.llm.providers.find(p => p.models.some(m => m.name === nextApproval));
+        const matched = provider?.models.find(m => m.name === nextApproval);
+        if (provider && matched) {
+          approvalReviewer = { provider: provider.name, model: matched.id ?? matched.name };
+        }
+      }
+
+      return {
+        workerRuntimes: nextRuntimes,
+        workerRuntimesChanged,
+        newlyEnabledRuntimes,
+        approvalModel: nextApproval,
+        approvalModelChanged,
+        approvalReviewer,
+      };
+    });
+    this.persistence = task.then(() => {}, () => {});
     return task;
   }
   async setWorkflowGuideline(agentId: string, guideline: string): Promise<AgentConfiguration> {

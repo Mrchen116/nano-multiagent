@@ -13,7 +13,7 @@ import {
   type DesktopLocalInspectResponse,
   type DesktopWorkerProbeItem,
 } from '@nano/product-contracts/desktop-local';
-import { normalizeNodeWorkerRuntimes, type WorkerRuntimeCatalogItem } from '@nano/product-contracts/worker-runtimes';
+import { normalizeNodeWorkerRuntimes, type WorkerRuntime, type WorkerRuntimeCatalogItem } from '@nano/product-contracts/worker-runtimes';
 import { bootstrapNode } from './bootstrap.js';
 import {
   BrowserPairingRequestError,
@@ -163,6 +163,98 @@ async function requestBridgeRefreshWorkers(
             result?: { worker_runtimes?: WorkerRuntimeCatalogItem[] };
           };
           resolvePromise(parsed?.ok && Array.isArray(parsed.result?.worker_runtimes) ? parsed.result.worker_runtimes : null);
+        } catch {
+          resolvePromise(null);
+        }
+        socket.end();
+      }
+    });
+    socket.on('error', () => {
+      clearTimeout(timer);
+      resolvePromise(null);
+    });
+  });
+}
+
+function sameEnvironment(
+  left: Record<string, string> | undefined,
+  right: Record<string, string> | undefined,
+): boolean {
+  const a = left ?? {};
+  const b = right ?? {};
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every(key => Object.prototype.hasOwnProperty.call(b, key) && a[key] === b[key]);
+}
+
+type BridgeRuntimeUpdateOutcome =
+  | { ok: true; worker_runtimes: WorkerRuntimeCatalogItem[]; tool_approval_model: string | null }
+  | { ok: false; status: number; code: string; message: string };
+
+async function requestBridgeUpdateRuntimeSettings(
+  configPath: string,
+  ownerId: string,
+  patch: { worker_runtimes?: WorkerRuntime[]; tool_approval_model?: string | null },
+  timeoutMs = 10_000,
+): Promise<BridgeRuntimeUpdateOutcome | null> {
+  const endpoint = localNodeBridgeEndpoint(configPath);
+  return new Promise<BridgeRuntimeUpdateOutcome | null>(resolvePromise => {
+    const socket = net.connect(endpoint);
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolvePromise(null);
+    }, timeoutMs);
+    let buf = '';
+    socket.once('connect', () => {
+      socket.write(
+        JSON.stringify({
+          id: 'update-runtime-settings',
+          method: 'local.runtime_settings.update',
+          ownerId,
+          ...patch,
+        }) + '\n',
+      );
+    });
+    socket.on('data', chunk => {
+      buf += chunk.toString('utf8');
+      const nl = buf.indexOf('\n');
+      if (nl !== -1) {
+        clearTimeout(timer);
+        try {
+          const parsed = JSON.parse(buf.slice(0, nl)) as {
+            ok?: boolean;
+            code?: string;
+            message?: string;
+            result?: { worker_runtimes?: WorkerRuntimeCatalogItem[]; tool_approval_model?: string | null };
+          };
+          if (parsed?.ok && parsed.result && Array.isArray(parsed.result.worker_runtimes)) {
+            resolvePromise({
+              ok: true,
+              worker_runtimes: parsed.result.worker_runtimes,
+              tool_approval_model: parsed.result.tool_approval_model ?? null,
+            });
+          } else if (parsed && parsed.ok === false) {
+            const code = typeof parsed.code === 'string' && parsed.code ? parsed.code : 'runtime_settings_update_failed';
+            const status =
+              code === 'foreign_owner'
+                ? 403
+                : code === 'node_updating'
+                  ? 409
+                  : code === 'invalid_worker_runtimes' ||
+                      code === 'unregistered_approval_model' ||
+                      code === 'invalid_node_runtime_settings'
+                    ? 422
+                    : 500;
+            resolvePromise({
+              ok: false,
+              status,
+              code,
+              message: typeof parsed.message === 'string' && parsed.message ? parsed.message : 'Failed to update node runtime settings',
+            });
+          } else {
+            resolvePromise(null);
+          }
         } catch {
           resolvePromise(null);
         }
@@ -582,6 +674,23 @@ export async function updateLocalNodeConfig(input: {
 
   const beforeState = await gatewayState(config.path);
   const wasRunning = Boolean(beforeState && (await processBirth(beforeState.pid)) === beforeState.process_start);
+  const envChanged = !sameEnvironment(config.value.gateway?.environment, mergedEnvironment);
+
+  // Hot-apply worker_runtimes and/or tool_approval_model without restarting the running daemon when proxy/env did not change.
+  if (wasRunning && !envChanged) {
+    const bridged = await requestBridgeUpdateRuntimeSettings(config.path, input.ownerId, {
+      worker_runtimes: normalizedWorkerRuntimes,
+      tool_approval_model: nextLlm.tool_approval_model ?? null,
+    });
+    if (bridged) {
+      if (!bridged.ok) {
+        throw new LocalAdminHttpError(bridged.status, bridged.code, bridged.message);
+      }
+      return { ok: true, restarted: false, running: true };
+    }
+    // Bridge socket unreachable/timed out: fall through to local file persist + restart gate below.
+  }
+
   if (wasRunning && !input.update.confirm_restart) {
     const activeTasks = await pingBridgeActiveTasks(config.path);
     if (activeTasks > 0) {

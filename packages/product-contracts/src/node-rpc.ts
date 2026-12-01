@@ -1,6 +1,7 @@
 /** Product commands initiated by IM. Transport correlation and authorization belong to their owners. */
 import {z} from 'zod';
 import {parseAgentConfigurationFields, type AgentConfigurationFields} from './configuration-rpc.js';
+import {workerRuntimes} from './worker-runtimes.js';
 
 // A valid result must carry one of the alternatives checked by its wire decoder.
 type WithField<T, K extends keyof T> = T & {[P in K]-?: Required<Pick<T, P>>}[K];
@@ -27,7 +28,7 @@ const writtenReceipt = receipt.extend({operation_id:id,status:z.enum(['pending',
 const capabilities = z.object({models:list.optional(),skills:list.optional(),tools:list.optional(),commands:list.optional(),
   features:list.optional(),fixed_tools:strings.optional(),platform_default_model:text.nullish(),
   default_workspace_template:text.nullish(),inherited_approval_rules:z.unknown().optional(),
-  worker_runtimes:list.optional()});
+  worker_runtimes:list.optional(),tool_approval_model:text.nullish()});
 export type NodeCapabilities = z.infer<typeof capabilities>;
 const catalogRead = capabilities.extend({capabilities:capabilities.optional(),...failure}).refine(value =>
   value.capabilities !== undefined || value.error_code !== undefined || Object.keys(capabilities.shape).some(key=>Object.hasOwn(value,key)));
@@ -158,6 +159,21 @@ export const nodeCommands = {
       (p): p is WithField<typeof p, 'worker_runtimes' | 'error_code'> => p.worker_runtimes !== undefined || !!p.error_code,
     ),
     {error_code:'worker_refresh_unavailable',message:'Worker model refresh could not be completed.'},
+  ),
+  'node.runtime_settings.update':command(
+    'node.runtime_settings.update.result',
+    z.object({
+      worker_runtimes:z.array(z.enum(workerRuntimes)).nonempty().optional(),
+      tool_approval_model:text.nullable().optional(),
+    }).refine(value => value.worker_runtimes !== undefined || value.tool_approval_model !== undefined),
+    z.object({
+      worker_runtimes:list.optional(),
+      tool_approval_model:text.nullish(),
+      ...failure,
+    }).refine(
+      (p): p is WithField<typeof p, 'worker_runtimes' | 'error_code'> => p.worker_runtimes !== undefined || !!p.error_code,
+    ),
+    {error_code:'invalid_node_runtime_settings',message:'Invalid node runtime settings update.'},
   ),
   'node.approval.resolve':command('node.approval.resolve.result',z.object({workspace_root:id}),z.object({inherited_approval_rules:z.unknown()})),
   'agent.prompt.preview.request':inspection('agent.prompt.preview',previewInput.extend({agent_id:id}),preview),
