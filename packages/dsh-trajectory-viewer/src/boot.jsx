@@ -1,14 +1,7 @@
 import {postViewerFrame, viewerHostMessage} from '@nano/product-contracts/window-bridge';
 import * as React from 'react';
-import * as Jsx from 'react/jsx-runtime';
-import * as Dom from 'react-dom';
-import * as DomClient from 'react-dom/client';
 import * as Cordis from '@deepseek-ai/cordis';
-import * as Store from '@deepseek-ai/dsh-client-store';
-import * as Slots from '@deepseek-ai/dsh-client-ui-slots';
-import * as Primitives from '@deepseek-ai/dsh-client-ui-primitives';
-import * as Dockkit from '@deepseek-ai/dsh-client-ui-dockkit';
-import * as Zod from 'zod';
+import { staticModules } from './static-modules.js';
 import sessionRemote from '@deepseek-ai/dsh-api-session-controller/remote';
 import trajectoryRemote from '@deepseek-ai/dsh-client-ui-trajectory/remote';
 import commandsRemote from '@deepseek-ai/dsh-commands/remote';
@@ -16,12 +9,6 @@ import subagentRemote from '@deepseek-ai/dsh-subagent/remote';
 import { createReadonlyConfigForms } from './config-forms';
 import { createReadonlyTransport } from './transport';
 
-const staticModules = {
-  'react': React, 'react/jsx-runtime': Jsx, 'react-dom': Dom, 'react-dom/client': DomClient,
-  '@deepseek-ai/cordis': Cordis, '@deepseek-ai/dsh-client-store': Store,
-  '@deepseek-ai/dsh-client-ui-slots': Slots, '@deepseek-ai/dsh-client-ui-primitives': Primitives,
-  '@deepseek-ai/dsh-client-ui-dockkit': Dockkit, 'zod': Zod,
-};
 const readonly = () => { throw new Error('Read-only trajectory viewer'); };
 // Native conversation stores UI preferences through localStorage. An opaque
 // sandbox cannot access origin storage, so keep those preferences in this

@@ -61,7 +61,7 @@ Node 仅通过 `@nano/dsh-integration/client` 管理 stdio 进程客户端；产
 - Node 装配 PA、Channels、product-contracts 与 integration 的公开进程 client。
 - 服务端只有 integration 可以导入 `@deepseek-ai/*`，且必须是已声明依赖的公开 exports。它不导入 PA、Channels 或 IM。
 - 浏览器组装例外为 `packages/dsh-trajectory-viewer`：使用锁定版本的官方公开 client/remote exports，原样打包其注册 bundle，并通过 `@nano/trajectory-ui` 公开入口装配本仓轨迹插件；UI 分叉消费官方轨迹投影与 product-contracts 运行事实，仅改变本地显示投影与交互状态；不持有 IM 凭据或执行权限。IM 前端只嵌入其隔离 iframe，不直接导入 DSH。
-- `packages/trajectory-ui` 是唯一允许本仓维护源码分叉的 DSH UI 包，源于官方 `dsh-client-ui-trajectory`；上游版本、commit 和原始文件摘要见该包 `upstream.json`，版权与许可原样保留。它以 Nano 包名独立构建，只使用声明的公开依赖，不修改安装的官方包或 DSH 参考仓库。
+- `packages/trajectory-ui` 是唯一允许本仓维护源码分叉的 DSH UI 包，源于官方 `dsh-client-ui-trajectory`；上游版本、commit 和原始文件摘要见该包 `upstream.json`，版权与许可原样保留。它以 Nano 包名独立构建。分叉直接复用锁定轨迹包通过 exports 公开的未修改 UI 源码；其相对依赖必须同属上游，涉及 Nano 定制的实现由分叉持有。主视图、表格、时间轴及其样式，以及请求头和历史快照构建器，均从已校验的公开发行源码和本地差异构建到本包目录。执行范围控件与导航模型由 Nano 维护。只使用声明的公开依赖，不修改安装的官方包或 DSH 参考仓库。
 - 不使用跨包相对路径或 private import，不添加 DSH 执行运行时补丁；除上述轨迹 UI 包外，不维护其他 DSH fork。
 
 这些规则由 [runtime dependency contract](tests/contract/test_runtime_dependency_contract.py) 验证。DSH 更新需明确升级锁文件、公开 export 验证及受影响真实旅程，不能靠旧工具名或参数兼容副本维持表面通过。
