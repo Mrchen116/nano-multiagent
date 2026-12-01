@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { imJsonOperation } from './im-json-operation.js';
 import { MESSAGE_RECEIPT_STATUSES, type ChatProcessSummary, type ChatThinking } from './chat.js';
 import type { InteractionDraft, InteractionReplyInput, MessageInteractive } from './interactive-types.js';
 import type { imHttpRoutes } from './im-http-routes.js';
@@ -208,3 +209,42 @@ export function chatRequest(name:ChatOperation, input:{params?:Record<string,str
     return value;
   }};
 }
+
+const threadPath = '/im/v1/conversations/:conversation_id/threads/:root_id';
+const syncCursor = z.looseObject({max_event_id:z.int().nonnegative(),execution_cleanup_revisions:z.record(string,z.int().nonnegative()).optional()});
+const userEventSocket = '/im/ws/user', nodeEventSocket = '/im/ws/gateway';
+const mirroredMessage = z.looseObject({
+  content:string,sender_source_id:string,sender_type:z.literal('user'),sender_user_id:string,sender_display_name:string.optional(),
+  attachments:z.array(attachment),provider_facts:z.record(string,z.unknown()).optional(),created_at:text,timezone:text,suppress_relay:bool.optional(),
+});
+const resultMessage = z.custom<z.output<typeof message>>(value => message.safeParse(value).success);
+const resultConversation = z.custom<z.output<typeof conversation>>(value => conversation.safeParse(value).success);
+const ack = z.object({ok:z.literal(true)});
+const receiptBody = z.object({message_ids:z.array(string).max(100)});
+// PA persists only the returned identity while IM publishes the full conversation or message projection.
+const mirrorReceipt = z.object({id:string.min(1)});
+
+/** Operations carried by the realtime and external chat adapters. Cursor-only and full sync have different success projections. */
+export const chatRelayHttp = {
+  wsTicket:imJsonOperation('/im/v1/auth/ws-ticket','POST',z.object({ticket:string.min(1),expires_in:number.positive()}),empty),
+  userSocket:imJsonOperation(userEventSocket,'GET',z.undefined()),
+  gatewaySocket:imJsonOperation(nodeEventSocket,'GET',z.undefined()),
+  sync:imJsonOperation('/im/v1/sync','GET',syncCursor.extend({items:z.array(resultConversation)})),
+  syncCursor:imJsonOperation('/im/v1/sync','GET',syncCursor),
+  receipts:{body:receiptBody,...imJsonOperation('/im/v1/message-receipts','POST',ack,receiptBody)},
+  thread:imJsonOperation(threadPath,'GET',z.object({root:resultMessage,following:bool,items:z.array(z.object({type:z.literal('message'),message:resultMessage}))})),
+  follow:imJsonOperation(`${threadPath}/follow`,'POST',z.object({following:bool}),z.object({following:bool})),
+  permission:imJsonOperation('/im/v1/conversations/:conversation_id/permissions/:request_id','POST',
+    z.looseObject({status:z.enum(['submitted','resolved']),request_id:string,decision:string,decided_by:text}),
+    z.object({message_id:string,decision:string,reason:string.optional()})),
+  externalChat:{receipt:mirrorReceipt,...imJsonOperation('/im/v1/conversations/external/find-or-create','POST',resultConversation,
+    z.object({agent_id:string,external_source:string,external_chat_id:string,title:string,is_group:bool.optional(),participant_ids:z.array(string).optional()}))},
+  externalIncoming:{receipt:mirrorReceipt,...imJsonOperation('/im/v1/conversations/:conversation_id/external-incoming','POST',resultMessage,mirroredMessage)},
+  gatewayMessage:{receipt:mirrorReceipt,...imJsonOperation(messages,'POST',resultMessage,mirroredMessage)},
+  externalTerminal:imJsonOperation('/im/v1/conversations/:conversation_id/external-agent-messages/:shadow_message_id','PUT',resultMessage,
+    z.looseObject({agent_id:string,lifecycle_revision:z.int().optional(),delivery_status:z.enum(['completed','failed']),elapsed_ms:z.int().nonnegative(),
+      content:string.optional(),thinking:z.array(z.unknown()).optional(),tool_calls:z.array(z.unknown()).optional(),token_usage:record.nullish(),kernel_message_id:text})),
+};
+
+export {isCanonicalChatStreamEventType,UserStreamRecoveryError,validateCanonicalUserStreamEvent} from './im-user-events.js';
+export {checkNodeChatOperation,nodeChatReceipt,receiptStatus,nodeRegistration,nodeRegistrationAck,nodeToImFrame,imToNodeFrame,userResume,userPing,userPong,userResync,userControl,userEventFrame,type ImGatewayFrame} from './im-chat-frames.js';

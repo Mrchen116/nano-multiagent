@@ -1,3 +1,4 @@
+import {chatRelayHttp,checkNodeChatOperation,imToNodeFrame,nodeToImFrame,nodeRegistrationAck,type ImGatewayFrame} from '@nano/product-contracts/im-chat-http';
 import {inspectionReplies} from '@nano/product-contracts/node-rpc';
 import WebSocket from 'ws';
 import {inspectionTimeouts} from '@nano/product-contracts';
@@ -6,10 +7,7 @@ import http from 'node:http';
 import https from 'node:https';
 
 /** Carries the existing IM envelope without translating business payloads. */
-export interface ProtocolFrame {
-  type: string;
-  payload: Record<string, unknown>;
-}
+export type ProtocolFrame = ImGatewayFrame;
 /** Preserves registration metadata returned by IM; node_epoch is optional on older IM. */
 export interface RegistrationAck extends Record<string, unknown> {
   gateway_access_token?: string;
@@ -177,7 +175,7 @@ export class WebRelayConnection {
       this.registrationPayload = credentials.registration;
       const url = new URL(this.options.url);
       url.protocol = url.protocol === 'https:' || url.protocol === 'wss:' ? 'wss:' : 'ws:';
-      url.pathname = '/im/ws/gateway'; url.search = ''; url.hash = '';
+      url.pathname = chatRelayHttp.gatewaySocket.route.url; url.search = ''; url.hash = '';
       // ws supplies createConnection, so Node otherwise bypasses its global agent.
       const socket = new WebSocket(url, { agent: url.protocol === 'wss:' ? https.globalAgent : http.globalAgent,
         headers: { Authorization: `Bearer ${credentials.accessToken}`, 'User-Agent': 'nano-multiagent-gateway' } });
@@ -202,8 +200,7 @@ export class WebRelayConnection {
         if (generation !== this.generation) return;
         try {
           const frame: unknown = JSON.parse(data.toString());
-          if (!frame || typeof frame !== 'object' || !('type' in frame) || typeof frame.type !== 'string' || !('payload' in frame) || !frame.payload || typeof frame.payload !== 'object' || Array.isArray(frame.payload)) throw new Error('Invalid IM frame');
-          this.receive(frame as ProtocolFrame, generation);
+          this.receive(imToNodeFrame(frame),generation);
         } catch { this.disconnect(generation, false, 'Invalid IM WebSocket frame'); }
       });
       socket.once('open', () => {
@@ -212,6 +209,7 @@ export class WebRelayConnection {
         this.diagnose('registering', 'register');
         void this.enqueue({ type: 'node.register', payload: credentials.registration }).then(frame => {
           if (generation !== this.generation) return;
+          nodeRegistrationAck.received.parse(frame.payload);
           clearTimeout(this.connectTimer); this.connectTimer = undefined;
           if (this.options.requiredCapabilities?.some(key=>frame.payload[key]!==1)) {
             this.running=false;this.generation++;this.clearTimers();this.failRequests('IM upgrade required');
@@ -242,6 +240,8 @@ export class WebRelayConnection {
     return String(frame.payload.agent_id ?? (typeof frame.payload.from_session_id === 'string' ? frame.payload.from_session_id.split('|')[0] : ''));
   }
   private enqueue(frame: ProtocolFrame, priority?:'control'|'normal'): Promise<ProtocolFrame> {
+    try { checkNodeChatOperation(frame.type,frame.payload); }
+    catch (error) { return Promise.reject(new RelayDeliveryError(`${frame.type}: ${error instanceof Error ? error.message : 'invalid payload'}`, 'not-sent')); }
     const control = priority==='control' || priority!=='normal' && (this.control(frame.type) || frame.type==='node.streaming_delta' && String(frame.payload.kind).startsWith('permission_'));
     // Server-initiated request IDs are retained in their response frames.
     frame = { type: frame.type, payload: { ...frame.payload, request_id: frame.payload.request_id ?? randomUUID() } };
@@ -276,7 +276,7 @@ export class WebRelayConnection {
         else this.pump();
       }, this.options.ackTimeoutMs ?? 10000);
       try {
-        this.socket.send(JSON.stringify(pending.frame), error => {
+        this.socket.send(JSON.stringify(nodeToImFrame(pending.frame)), error => {
           if (error) this.disconnect(generation, false, 'IM frame send failed');
         });
       } catch { this.disconnect(generation, false, 'IM frame send failed'); return; }

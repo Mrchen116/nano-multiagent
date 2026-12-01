@@ -17,7 +17,7 @@ export async function listContacts(q = "", kind?: Contact["kind"]): Promise<Cont
   let cursor: string | null = null;
   do {
     const request = chatRequest('listContacts',{query:{q,kind,cursor:cursor ?? undefined}});
-    const page: ChatResult<'listContacts'> = request.decode(await authFetchJson<unknown>(request.path,request.init));
+    const page: ChatResult<'listContacts'> = request.decode(await authFetchJson(request.path,request.init));
     items.push(...page.items);
     cursor = page.next_cursor;
   } while (cursor);
@@ -26,5 +26,5 @@ export async function listContacts(q = "", kind?: Contact["kind"]): Promise<Cont
 
 export async function getContact(userId: string): Promise<Contact> {
   const request = chatRequest('getContact',{params:{user_id:userId}});
-  return request.decode(await authFetchJson<unknown>(request.path,request.init));
+  return request.decode(await authFetchJson(request.path,request.init));
 }

@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLanguage } from "../../i18n";
 import { useAuthStore } from "../auth/auth-store";
 import { ChatWorkspacePage } from "./chat-workspace-page";
+// Load the real interactive renderer once so an isolated first card has the same setup as a warm test worker.
+import "./interactive/interactive-card";
 import { awaitWatermarkWrite, loadWatermarks, noteDraftFailed, noteDraftSaved, registerDraftHandle, resetInteractionBackground } from "./interaction-background";
 import type { Conversation } from "./chat-types";
 import { composerStoreFor, EMPTY_COMPOSER_SNAPSHOT, forgetComposerUser } from "./components/composer-draft-store";
@@ -485,7 +487,7 @@ describe("ChatWorkspacePage — integration", () => {
       }
       if (url.includes("/conversations/c2/messages?")) return jsonResponse({ items:messageRows(roots),next_before_message_id:null });
       const root = roots.find(message => url.endsWith(`/conversations/c2/threads/${message.id}`));
-      if (root) return jsonResponse({ root, following: true, items: [{ message: {
+      if (root) return jsonResponse({ root, following: true, items: [{ type:"message",message: {
         ...root, id: `${root.id}-reply`, content: `Reply ${root.id}`, thread: undefined, thread_root_message_id: root.id,
       } }] });
       if (url.includes("/im/v1/contacts?")) return jsonResponse({ items: [{
@@ -493,8 +495,8 @@ describe("ChatWorkspacePage — integration", () => {
         owner_id: "u-self", status: "online", work_mode: "global",
       }], next_cursor:null });
       if (url.endsWith("/a-planner/work/activity")) return jsonResponse({
-        revision: 1, main_execution: "running", node_connection_state: "online", record_sync_state: "current",
-        running_count: 0, sessions: [],
+        revision:1, main_execution:"running", node_connection_state:"online", record_sync_state:"current",
+        main_session_id:'main',next_cursor:null,latest_tool:null,waiting_permission_count:0,running_count:0,sessions:[],
       });
       return fetchSpy(input, init);
     }));

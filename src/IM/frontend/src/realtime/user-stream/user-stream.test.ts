@@ -250,7 +250,7 @@ describe("user stream runtime", () => {
 
     socket.message({ op: "event", event_type: "future.persisted", data: { event_id: 7, content: "hello" } });
     socket.message({ op: "event", event_type: "future.persisted", data: { event_id: 5 } });
-    socket.message({ op: "event", event_type: "node.status_changed", data: { node_id: "n-1" } });
+    socket.message({ op: "event", event_type: "node.status_changed", data: { node_id: "n-1",status:"online" } });
     socket.message({ op: "event", event_type: 42, data: { event_id: 100 } });
 
     expect(sessionStorage.getItem("cursor:user-a")).toBe("7");

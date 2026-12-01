@@ -1,3 +1,5 @@
+import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
+import { serviceHttp } from '@nano/product-contracts/im-service-http';
 import { settingsHttp } from '@nano/product-contracts/im-settings-http';
 import { deviceHttp } from '@nano/product-contracts/im-device-http';
 import { jsonRouteOptions } from './json-response.js';
@@ -155,12 +157,12 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
   } });
   app.route({ ...identityHttp.me.route, handler: async (request) =>
     identityHttp.me.response.parse(identity.authenticateRequest(request, false)) });
-  app.post("/im/v1/auth/ws-ticket", async (request) => {
+  app.route({ ...chatRelayHttp.wsTicket.route, handler: async (request) => {
     identity.authenticateRequest(request);
     const session = identity.accessSession(bearer(request));
     identity.rateLimit("ws-ticket:" + session.sid, 10, 60);
-    return { ticket: identity.issueTicket(session.sid), expires_in: 30 };
-  });
+    return chatRelayHttp.wsTicket.response.parse({ ticket: identity.issueTicket(session.sid), expires_in: 30 });
+  } });
   app.route({...jsonRouteOptions(settingsHttp.account), handler: async (request) => formatAccountProfile(identity.authenticateRequest(request))});
   app.route({...jsonRouteOptions(settingsHttp.timezone), handler: async request => {
     const user = identity.authenticateRequest(request);
@@ -191,7 +193,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     if (displayName !== user.display_name) broadcastUserProfileUpdated(ctx, updated);
     return formatAccountProfile(updated);
   }});
-  app.post("/im/v1/bind", async (request) => {
+  app.post(serviceHttp.bind.route.url, async (request) => {
     identity.authenticateRequest(request);
     const payload = body(request);
     if (!["start", "confirm"].includes(payload.action))

@@ -1,3 +1,4 @@
+import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { randomUuid } from "../../../random-uuid";
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -48,9 +49,12 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, menti
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const key = ["chat", "thread", conversation.id, rootId, selfUserId];
-  const path = `/im/v1/conversations/${encodeURIComponent(conversation.id)}/threads/${encodeURIComponent(rootId)}`;
+  const params = {conversation_id:conversation.id,root_id:rootId};
   const {data, isError, refetch} = useQuery({
-    queryKey: key, queryFn: ({signal}) => authFetchJson<ThreadPage>(path, {signal}, "readThread"), gcTime: 0
+    queryKey: key, queryFn: async ({signal}) => {
+      const op = chatRelayHttp.thread.request({params});
+      return op.decode(await authFetchJson(op.path,{...op.init,signal},"readThread"));
+    }, gcTime: 0
   });
   const store = composerStoreFor(selfUserId ?? null);
   const draftKey = threadDraftKey(conversation.id, rootId);
@@ -192,8 +196,9 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, menti
     setError("");
     try {
       const following = !data.following;
-      await authFetchJson(path + "/follow", {method: "POST", body: JSON.stringify({following})}, "followThread");
-      queryClient.setQueryData<ThreadPage>(key, page => page && {...page, following});
+      const op = chatRelayHttp.follow.request({params,body:{following}});
+      const result = op.decode(await authFetchJson(op.path,op.init,"followThread"));
+      queryClient.setQueryData<ThreadPage>(key, page => page && {...page, following:result.following});
       void queryClient.invalidateQueries({queryKey: ["chat", "conversations"]});
     } catch {
       setError(t("chat.messagePane.threadFollowError"));

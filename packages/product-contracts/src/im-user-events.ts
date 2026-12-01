@@ -1,3 +1,26 @@
+import { z } from 'zod';
+import { settingsHttp } from './im-settings-http.js';
+
+const id = z.string().min(1);
+const conversation = z.object({conversation_id:id});
+const preference = conversation.extend({unread_count:z.int().nonnegative(),is_muted:z.boolean(),is_pinned:z.boolean()});
+const presence = z.object({node_id:id, status:id});
+const stateEvents: Readonly<Record<string,z.ZodType>> = {
+  'agent.work.updated':z.object({agent_id:id,revision:z.int().nonnegative(),readiness_changed:z.boolean().optional()}),
+  'agent.lifecycle.changed':settingsHttp.lifecycle.response,
+  'agent.channel.status_changed':z.object({agent_id:id,channel_id:id}),
+  'agent.status_changed':presence.extend({agent_id:id}),
+  'node.status_changed':presence,
+  'node.update_changed':z.object({node_id:id}),
+  'node.update_wait_changed':conversation.extend({message_id:id,update_wait:z.enum(['updating','recovery_required']).nullable()}),
+  'conversation.membership_changed':conversation,
+  'conversation.execution_cleanup':conversation.extend({execution_cleanup_revision:z.int().nonnegative()}),
+  'conversation.preference_updated':preference,
+  'conversation.read':preference.extend({last_read_message_id:id.nullable()}),
+  'message.receipts_changed':conversation,
+  'user.profile_updated':z.object({user_id:id,display_name:z.string(),avatar_version:z.string().nullable()}),
+};
+
 /** Raised when a known canonical event cannot safely enter shared fan-out. */
 export class UserStreamRecoveryError extends Error {
   constructor(message: string) {
@@ -100,6 +123,10 @@ export function validateCanonicalUserStreamEvent(
   eventType: string,
   payload: Record<string, unknown>
 ): void {
+  if (Object.hasOwn(stateEvents,eventType)) {
+    if (!stateEvents[eventType]!.safeParse(payload).success) malformed(eventType);
+    return;
+  }
   if (eventType === "task_graph.changed") {
     if (!isOptionalText(payload.graph_id) || !isOptionalText(payload.conversation_id)) {
       malformed(eventType);

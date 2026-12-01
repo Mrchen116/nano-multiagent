@@ -1,3 +1,4 @@
+import { chatRelayHttp, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync } from '@nano/product-contracts/im-chat-http';
 import { cancelChatRelay, canAgentAccessConversation, chatAllowed } from './collaboration.js';
 import {registerWorkRedactions} from './work-sync.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
@@ -127,6 +128,17 @@ export class Gateway {
     if (socket.bufferedAmount > 4 * 1024 * 1024) {
       socket.close(1013, "outbound backlog");
       return false;
+    }
+    if (frame.op === 'event') {
+      // An old or malformed durable event must not abort the mutation or poison replay for this viewer.
+      try {
+        if (!userEventFrame(frame)) throw new TypeError('invalid IM user event');
+      } catch {
+        socket.send(JSON.stringify(userResync.frame('invalid_event')));
+        return false;
+      }
+    } else if (frame.type !== undefined) {
+      imToNodeFrame(frame);
     }
     socket.send(JSON.stringify(frame));
     return true;
@@ -347,10 +359,7 @@ export class Gateway {
     const cutoff = new Date(Date.now() - 15 * 60000).toISOString();
     const expired = cursor > 0 && heads.some(e => e.created_at < cutoff);
     if (heads.length > 2000 || expired) {
-      this.write(b.socket, {
-        op: "resync_required",
-        reason: heads.length > 2000 ? "gap_too_large" : "replay_window_expired",
-      });
+      this.write(b.socket,userResync.frame(heads.length > 2000 ? 'gap_too_large' : 'replay_window_expired'));
     } else if (heads.length) {
       const replayFrames: Row[] = [];
       for (const e of all(
@@ -399,7 +408,7 @@ export class Gateway {
   register(c: Connection, p: Row): Row {
     const db = this.ctx.db;
     if (p.node_id !== c.node_id || !this.valid(c)) fail(403, "node identity mismatch");
-    if (!Array.isArray(p.agents) || p.agents.some((x: unknown) => typeof x !== "string"))
+    if (!nodeRegistration.shape.agents.safeParse(p.agents).success)
       fail(400, "agents must be strings");
     // A restored PA no longer belongs to this node; keep its ordinary Agents reconnectable.
     p={...p,agents:p.agents.filter((id:string)=>{
@@ -716,7 +725,7 @@ export class Gateway {
     }
     if (type === "node.delivery_receipt") {
       if (typeof p.external_source_message_id === "string") {
-        if (!['sent','accepted','completed','failed','read'].includes(String(p.delivery_status))) fail(400,'invalid_delivery_status');
+        if (!receiptStatus.safeParse(p.delivery_status).success) fail(400,'invalid_delivery_status');
         const targetAgent = this.requireAgent(c, String(p.agent_id ?? ""));
         const m = one(
           db,
@@ -765,7 +774,7 @@ export class Gateway {
         s.delivery.receipt(c.node_id,p.relay_task_id);
         return ack({relay_task_id:p.relay_task_id});
       }
-      if (!['sent','accepted','completed','failed','read'].includes(p.delivery_status)) fail(400,'invalid_delivery_status');
+      if (!receiptStatus.safeParse(p.delivery_status).success) fail(400,'invalid_delivery_status');
       const scopeCancelled=relay.status==='cancelled' && relay.receipt_detail==='collaboration_scope' && relay.receipt_status!=='skipped';
       if (input.metadata?.agent_receipt && (relay.status !== 'cancelled'||scopeCancelled) && ['sent','read'].includes(p.delivery_status)) {
         const stage = p.delivery_status === 'read' ? 2 : 1;
@@ -1013,7 +1022,7 @@ export class Gateway {
 }
 export function registerSockets(app: FastifyInstance, ctx: ImContext) {
   const g = ctx.gateway;
-  app.get("/im/ws/gateway", { websocket: true }, (socket, req) => {
+  app.get(chatRelayHttp.gatewaySocket.route.url, { websocket: true }, (socket, req) => {
     const token = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
     const identity = ctx.identity.authenticateRuntime(token);
     if (!identity) {
@@ -1051,11 +1060,10 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
         let frame: Row = {};
         try {
           const decoded: unknown = JSON.parse(raw.toString());
-          if (!isRecord(decoded) || typeof decoded.type !== 'string'
-            || decoded.payload != null && !isRecord(decoded.payload)) fail(400, 'invalid_message');
-          frame = decoded;
+          frame = nodeToImFrame(decoded);
           if(frame.type!=='node.register')await registration;
           const result = await g.handle(c, frame.type, frame.payload ?? {});
+          if (frame.type === 'node.register' && result.type === 'ack') nodeRegistrationAck.provided.parse(result.payload);
           g.write(socket, {...result,payload:{...result.payload,request_id:frame.payload?.request_id}});
           if (frame.type === "node.register" && result.type === "ack") {
             ctx.updates?.reconnect(c);
@@ -1113,7 +1121,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
     });
     socket.on("close", () => g.disconnect(c));
   });
-  app.get("/im/ws/user", { websocket: true }, (socket, req) => {
+  app.get(chatRelayHttp.userSocket.route.url, { websocket: true }, (socket, req) => {
     const origin = req.headers.origin;
     if (
       ![
@@ -1173,14 +1181,14 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
         return;
       }
       try {
-        const p = JSON.parse(raw.toString());
-        if (p.op === "resume") {
+        const p = userControl(JSON.parse(raw.toString()));
+        if (p?.op === "resume") {
           clearTimeout(timer);
           g.replay(
             b,
-            Number.isSafeInteger(p.after_event_id) && p.after_event_id >= 0 ? p.after_event_id : 0,
+            p.after_event_id,
           );
-        } else if (p.op === "ping") g.write(socket, { op: "pong" });
+        } else if (p?.op === "ping") g.write(socket,userPong);
       } catch {
         socket.close(1003);
       }

@@ -1,3 +1,4 @@
+import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { workHttp } from '@nano/product-contracts/im-work-http';
 /**
  * PermissionCard: inline permission request card rendered inside agent message bubbles.
@@ -24,7 +25,6 @@ export interface PermissionCardProps {
   request: PermissionRequest;
   conversationId?: string;
   messageId?: string;
-  endpoint?: string;
   workAgentId?: string;
   disabled?: boolean;
   readOnly?: boolean;
@@ -86,7 +86,6 @@ export function PermissionCard({
   request,
   conversationId,
   messageId,
-  endpoint,
   workAgentId,
   disabled = false,
   readOnly = false,
@@ -113,10 +112,9 @@ export function PermissionCard({
     try {
       const body = {decision:option.id,...(carriesReason ? {reason:trimmedReason} : {})};
       const work = workAgentId ? workHttp.permission.request({params:{agent_id:workAgentId,request_id:request.request_id},body}) : undefined;
-      const resp = work ? await fetchFn(work.path,work.init) : await fetchFn(
-        endpoint ?? `/im/v1/conversations/${conversationId}/permissions/${request.request_id}`,
-        {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message_id:messageId,...body})}
-      );
+      const chat = work ? undefined : chatRelayHttp.permission.request({params:{conversation_id:conversationId!,request_id:request.request_id},body:{message_id:messageId!,...body}});
+      const op = work ?? chat!;
+      const resp = await fetchFn(op.path,op.init);
       if (!resp.ok) {
         const text = await resp.text().catch(() => "Unknown error");
         throw new Error(text.includes("decision_unconfirmed")
@@ -133,7 +131,7 @@ export function PermissionCard({
         setTransient({kind:'submitted',chosenId:option.id});
         onResolved(option.id);
       } else {
-        const result = value as {status:string;decision:string};
+        const result = chat!.decode(value);
         setTransient({kind:result.status === 'resolved' ? 'resolved' : 'submitted',chosenId:result.decision});
         onResolved(result.decision);
       }

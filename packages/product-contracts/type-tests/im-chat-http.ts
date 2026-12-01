@@ -1,6 +1,10 @@
-import { chatRequest } from '../src/im-chat-http.js';
+import { chatRelayHttp,chatRequest } from '../src/im-chat-http.js';
 
 function chatCalls() {
+  // @ts-expect-error the receipt endpoint transports message_ids as an array
+  chatRelayHttp.receipts.request({body:{message_ids:'message'}});
+  // @ts-expect-error the thread URL needs its root as well as its conversation
+  chatRelayHttp.thread.request({params:{conversation_id:'room'}});
   const params = {conversation_id:'c'};
   chatRequest('forkConversation',{params,body:{fork_message_id:'m'}}).decode({}).participants.map(actor => actor.id);
   // @ts-expect-error a read boundary requires the displayed message ID

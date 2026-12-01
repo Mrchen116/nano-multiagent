@@ -16,7 +16,7 @@ import type {
 } from "./chat-types";
 
 async function readChat<T>(request: ChatRequest<T>, label?: string): Promise<T> {
-  return request.decode(await authFetchJson<unknown>(request.path, request.init, label));
+  return request.decode(await authFetchJson(request.path, request.init, label));
 }
 
 export async function listConversations(): Promise<Conversation[]> {
