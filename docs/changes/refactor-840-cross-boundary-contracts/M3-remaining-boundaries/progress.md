@@ -14,3 +14,8 @@
 
 - `933cc1a98` 给 21 条 `/desktop/v1/` 操作绑定具体成功回包。Rust 在真实 Axum 挂载处核对序列化结果；Web API 与轨迹窗口使用对应操作的解码器。updater 状态和 local-admin 的工作器、浏览器、绑定、检查、工作区形状由两端共用。Web 测试 `npm --prefix src/IM/frontend test -- src/desktop src/features/settings/agents/agent-trajectory.test.tsx` 通过 42 项；`pnpm exec vitest run apps/desktop/tests/http-contracts.test.ts` 通过 3 项。类型负例、`pnpm check:client-contracts` 和运行时依赖边界 14 项通过。本机 Web 结果见 `/tmp/nano-r840-wk-ios-vweVoE/desktop-rerun.json`。
 - 新的跨端回归在原 Rust 测试中启动真实宿主和已构建的 Node CLI，由 Web 的业务 API 读取 context、attention、updater、本机 inspect 和轨迹回退，再删除三个实际回包的必需字段并检查业务入口拒绝结果。新版 `cargo test --offline --manifest-path apps/desktop/Cargo.toml --lib desktop_node_cli_pipe_and_web_boot_roundtrip -- --ignored --nocapture` 在本机编译依赖时触发 815 MiB 磁盘保护，尚未执行到测试。已回收该轮 1.0 GiB 独立 target，日志保存在 `/tmp/nano-r840-wk-ios-vweVoE/host-http.log`。最终 Rust 回包验证及 Windows 命名管道结果由本 PR 的 `Desktop wire contracts` 两个平台 job 提供。
+
+### 2026-12-01 Desktop 审查复验
+
+- `dc0be0f50` 在 macOS 隔离目录复用了 Cargo 缓存。此前受磁盘限制的真实宿主、Web API、Node 子进程和 Unix socket 已跑通。配套 IM listener 接受 Rust 的幂等升级请求和取消请求，Rust 拒绝缺少状态的成功回包和指向另一操作的取消回包。Axum 测试直接向 apply、cancel、open-installer 发送无正文请求，检查状态、取消信号和安装器动作记录；合法空对象可进入相应业务操作。安装器启动动作由测试记录器接收。
+- 在同一工作区运行 `cargo test --offline --manifest-path apps/desktop/Cargo.toml --lib` 通过 33 项；追加 `-- --ignored` 后，两个需要真实对端的测试通过。独立运行 `cargo test --offline --manifest-path apps/desktop/Cargo.toml --test im_auth -- --ignored`，程序会话注册、登录、刷新、登出通过。三次日志分别在本机 `/private/tmp/nano-r840-review-ledxwjkp/lib-final.log`、`peers-final.log` 和 `auth-final.log`。Windows 和最终 iOS WK 仍由对应 PR job 验收。
