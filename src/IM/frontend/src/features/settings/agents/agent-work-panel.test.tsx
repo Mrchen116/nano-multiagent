@@ -300,7 +300,7 @@ describe("Agent work view", () => {
     expect(screen.getAllByTestId("process-item")).toHaveLength(1);
     fireEvent.click(screen.getByRole("link", { name: "原消息" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/chat/group-a"));
-    expect(router.state.location.search).toBe("?message_id=m-a");
+    expect(router.state.location.search).toBe("?message_id=m-a&work_source=1");
     fireEvent.click(screen.getByRole("button", { name: "Return to work" }));
     expect(await screen.findByText("Actual message")).toBeVisible();
   });
@@ -392,7 +392,7 @@ describe("Agent work view", () => {
     expect(screen.getByText("Actual scheduled report")).toBeVisible();
     fireEvent.click(screen.getByRole("link", { name: "投递聊天 · 原消息" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/chat/target-chat"));
-    expect(router.state.location.search).toBe("?message_id=sent-message");
+    expect(router.state.location.search).toBe("?message_id=sent-message&work_source=1");
   });
 
   it("labels a registered workflow execution using its real scope", async () => {
@@ -725,7 +725,7 @@ it("reads only visible Work previews and loads the exact tool body when expanded
   expect(mocks.fetch.mock.calls.some(([url]) => url.includes("/items?view=preview&after_seq=0"))).toBe(true);
   expect(mocks.fetch.mock.calls.some(([url]) => url.endsWith("/items/tool%3Aread"))).toBe(false);
   const sentRow = screen.getByRole("button", {name: /send_message.*调用完成/}).closest("li")!;
-  expect(within(sentRow).getByRole("link", {name: "原消息"})).toHaveAttribute("href", "/chat/group-a?message_id=committed");
+  expect(within(sentRow).getByRole("link", {name: "原消息"})).toHaveAttribute("href", "/chat/group-a?message_id=committed&work_source=1");
   fireEvent.click(read);
   expect(await screen.findByText("actual stored report body")).toBeVisible();
   expect(screen.getByText("/report.md")).toBeVisible();
@@ -874,7 +874,7 @@ it("opens saved Cron delivery from the on-demand history in delegation", async (
   deliveries.open = true;
   const receipt = within(deliveries).getAllByText("Cron 实际投递")[0].closest("details")!;
   receipt.open = true;
-  expect(within(receipt).getByRole("link", {name: "投递聊天 · 原消息"})).toHaveAttribute("href", "/chat/target-chat?message_id=sent-message");
+  expect(within(receipt).getByRole("link", {name: "投递聊天 · 原消息"})).toHaveAttribute("href", "/chat/target-chat?message_id=sent-message&work_source=1");
 });
 
 it("retains saved records through transient refresh failure and hides them when Work access is revoked", async () => {
