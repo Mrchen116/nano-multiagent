@@ -28,7 +28,7 @@ import { probeDesktopWorkers } from './local-admin.js';
 import { registeredDshModelDescriptors, WorkerModelCatalogManager, type ExternalCliRuntime } from './worker-models.js';
 import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
-import { WorkSync, NodeStore, TaskExecution, TaskContext, ScheduleDeletions, SingleThread, WorkerApprovals, GlobalAgent, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, ProactiveCoordinator, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, installBuiltinSkills, needsAttention, type HeartbeatSettings, type ProductCall } from '@nano/personal-assistant';
+import { WorkSync, NodeStore, TaskExecution, TaskContext, ScheduleDeletions, SingleThread, WorkerApprovals, GlobalAgent, InboxStore, EventInboxStore, IntentionStore, IntentionEngine, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, ProactiveCoordinator, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, installBuiltinSkills, needsAttention, type HeartbeatSettings, type ProductCall } from '@nano/personal-assistant';
 import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type AgentDeletionIntent, type AgentLifecycleSnapshot, type EventDeliveryFrame, type EventSourceManifest, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type RelayInput, type WorkerModelOption, type WorkerRuntime} from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector } from '@nano/dsh-integration/client';
 import { LocalEventPluginRuntime } from './event-plugin-host.js';
@@ -175,6 +175,7 @@ const store = new NodeStore(join(home, 'node.sqlite3'), config.node.user_id);
 const inbox = new InboxStore(join(home, 'global.sqlite3'));
 inbox.attachToolReferences(store.toolReferences);
 const eventInbox = new EventInboxStore(join(home, 'event-inbox.sqlite3'));
+const intentionStore = new IntentionStore(join(home, 'intentions.sqlite3'));
 let agentLifecycle: NodeAgentLifecycle;
 let lifecycleSync: Promise<void> = Promise.resolve();
 const supervisors = new Map<string, RuntimeSupervisor>();
@@ -1044,6 +1045,16 @@ proactiveCoordinator = new ProactiveCoordinator({
   syncObservations: (agent, binding) => globalProduct.syncProactiveObservations(agent, binding),
   onError: reportError,
 });
+const intentionEngine = new IntentionEngine({
+  agents,
+  store,
+  intentions: intentionStore,
+  runtime: runtime.product,
+  binding: agent => globalProduct.heartbeatBinding(agent),
+  available: agentId => !updateHolding && runtime.availableFor(agentId) && relay.ready,
+  onError: reportError,
+});
+globalProduct.attachIntentions(intentionEngine);
 logicalClock = LogicalClockController.fromEnvironment({
   advancePartitions: async (nowMs, settle) => {
     await settlePartitions(
@@ -1055,13 +1066,15 @@ logicalClock = LogicalClockController.fromEnvironment({
   tickNode: async nowMs => {
     await heartbeat.tick(undefined, false, nowMs);
     await proactiveCoordinator.tick(nowMs);
+    await intentionEngine.tick(nowMs);
   },
-  isNodeBusy: () => admissions > 0 || product.busy || globalProduct.busy || heartbeat.busy || proactiveCoordinator.busy || knowledge.busy || workflows.busy,
+  isNodeBusy: () => admissions > 0 || product.busy || globalProduct.busy || heartbeat.busy || proactiveCoordinator.busy || intentionEngine.busy || knowledge.busy || workflows.busy,
 });
 if (logicalClock) {
   const readLogicalNow = () => logicalClock!.now();
   heartbeat.useClock(readLogicalNow);
   proactiveCoordinator.useClock(readLogicalNow);
+  intentionEngine.useClock(readLogicalNow);
 }
 runtime.onNotification((method, value) => { if (method === 'configuration.catalog.changed' || method === 'knowledge.changed') publishCatalogChange(); if (method === 'heartbeat.subscription') { const data = value as { agentId: string; enabled: boolean }; heartbeat.subscription(data.agentId, data.enabled); } });
 const updater = new NodeUpdater(configuration, {
@@ -1069,7 +1082,7 @@ const updater = new NodeUpdater(configuration, {
   prepare: async operationId => {
     if (updateHolding && updateHolding !== operationId) return false;
     updateHolding = operationId;
-    const busy = () => admissions > 0 || inspector.metrics().preview_active > 0 || modelSetup.busy || wechatLogin?.busy || product.busy || globalProduct.busy || heartbeat.busy || proactiveCoordinator.busy || operations.busy || knowledge.busy || workflows.busy;
+    const busy = () => admissions > 0 || inspector.metrics().preview_active > 0 || modelSetup.busy || wechatLogin?.busy || product.busy || globalProduct.busy || heartbeat.busy || proactiveCoordinator.busy || intentionEngine.busy || operations.busy || knowledge.busy || workflows.busy;
     if (!runtime.available || busy()) return false;
     const result = await runtime.request('update.prepare', {operationId}) as {ready: boolean};
     const ready = result.ready && !busy();
@@ -1122,6 +1135,7 @@ const deletions = new NodeAgentDeletions(deletionLedger,{
     await managed.purgeAgent(agentId);
     await managedEventSources.purgeAgent(agentId);
     eventInbox.purgeAgent(agentId);
+    intentionStore.purgeAgent(agentId);
     external.purgeAgent(agentId);
     heartbeat.purgeAgent(agentId);
     operations.purgeAgent(agentId);
@@ -1215,6 +1229,7 @@ void workerModelCatalog.snapshot().then(items => {
 void relay.start().catch(reportError);
 heartbeat.start();
 proactiveCoordinator.start();
+intentionEngine.start();
 const taskWatch=setInterval(()=>{
   if(relay.ready&&!updateHolding)void tasks.watch().catch(reportError);
 },60_000);taskWatch.unref();
@@ -1233,7 +1248,7 @@ async function stop() {
   for (const close of [
     ()=>logicalClock?.close(), ()=>capabilityRequests.cancelAll(), ()=>deletions.close(), ()=>inspector.close(),
     ()=>workSync.stop(), ()=>updater.close(), ()=>wechatLogin?.stop(), ()=>modelSetup.stop(), ()=>managed.stop(), ()=>managedEventSources.stop(),
-    ()=>proactiveCoordinator.stop(), ()=>heartbeat.stop(), ()=>knowledge.stop(), ()=>workflows.stop(),
+    ()=>proactiveCoordinator.stop(), ()=>intentionEngine.stop(), ()=>heartbeat.stop(), ()=>knowledge.stop(), ()=>workflows.stop(),
     ()=>runtime.shutdown(), ()=>workerApprovals.stop(),
   ]) await finish(close);
   for (const agent of agents) {
@@ -1242,7 +1257,7 @@ async function stop() {
   }
   for (const close of [
     ()=>relay.stop(), ()=>product.stop(), ()=>globalProduct.stop(), ()=>Promise.allSettled(readyRecoveryTasks),
-    ()=>operations.close(), ()=>external.stop(), ()=>inbox.close(), ()=>eventInbox.close(), ()=>store.close(),
+    ()=>operations.close(), ()=>external.stop(), ()=>inbox.close(), ()=>eventInbox.close(), ()=>intentionStore.close(), ()=>store.close(),
   ]) await finish(close);
   // A failed tree termination can leave an execution owner alive. Releasing the
   // foreground lock before its exit would admit another Gateway for this home.
