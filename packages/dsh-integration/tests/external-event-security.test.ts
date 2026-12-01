@@ -71,6 +71,7 @@ export function apply(ctx) {
           name: 'propose_event_source',
           arguments: JSON.stringify({
             action: 'create',
+            request_key: 'rk-ext-forbidden',
             source_message_id: 'fake1234',
             draft: { source_type: 'webhook', display_name: 'Injected Hook' }
           })
@@ -164,6 +165,7 @@ export function apply(ctx) {
       const afterExt1 = await client.rpc.request('session.observe', { sessionId: 's-global' }) as { events: { type: string; data?: any }[] };
       const propResult = afterExt1.events.find(e => e.type === 'tool/result' && e.data?.message?.toolCallId === 'tc-prop');
       expect(propResult?.data?.message?.isError).toBe(true);
+      expect(JSON.stringify(propResult?.data?.message?.content ?? '')).toMatch(/event_source_mutation_forbidden_in_external_event_turn|forbidden|denied/i);
 
       // 2) During an external_event turn, bash must NOT fall back to allow even when unattendedFallback === 'allow' and reviewer fails.
       await client.rpc.request('session.submit', {

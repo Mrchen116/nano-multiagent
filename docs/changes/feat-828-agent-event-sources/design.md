@@ -119,16 +119,17 @@ flowchart TD
 
 - **所有者管理接口**（`authenticateRequest` + `requireAgentProfile(owner_id)` + `profile.work_mode === 'global'`（否则 `409 event_sources_require_global_mode`）+ `canAccessSpace` + `agent_deletions`；写操作校验 `requireSettingsNodeOnline` 与 `source_revision` 乐观并发）：
   - `GET /im/v1/agents/:agent_id/event-sources` -> `{ sources: EventSourceView[], removals, recent_by_source, capabilities: { gmail_oauth_configured: boolean } }`（无明文令牌或密文信封）。
+  - `GET /im/v1/agents/:agent_id/event-sources/:source_id/recent` -> 查询单个事件源最近已脱敏事件摘要列表。
   - `POST /im/v1/agents/:agent_id/event-sources` -> 创建事件源；`webhook` 仅在本次 `201` 附带一次性 `{ endpoint_url, webhook_token }`。
-  - `PATCH /im/v1/agents/:agent_id/event-sources/:source_id` -> 更新名称、启停、过滤/结构化命令参数或节点注入凭据（`secret_mode: 'keep' | 'replace'`；不可变更 `source_type`）。
+  - `PUT /im/v1/agents/:agent_id/event-sources/:source_id` -> 更新名称、启停、过滤/结构化命令参数或节点注入凭据（`secret_mode: 'keep' | 'replace'`；不可变更 `source_type`）。
   - `DELETE /im/v1/agents/:agent_id/event-sources/:source_id` -> 写 tombstone 并下发 `event_source.reconcile`，不删除聊天历史。
-  - `POST /im/v1/agents/:agent_id/event-sources/:source_id/actions/rotate-token` -> 立即作废旧 Webhook 令牌并返回新一次性明文令牌。
-  - `POST /im/v1/agents/:agent_id/event-sources/:source_id/actions/retry` -> 经 `nodeCommands` RPC（`node.event_source.retry`）触发节点立即重试异常监听源。
-  - `POST /im/v1/agents/:agent_id/event-source-proposals/:proposal_id/confirm` / `cancel` -> 校验归属 `owner_id` 且 `status === 'pending'` 未过期；确认 Webhook 返回 `{ proposal, source, endpoint_url, webhook_token }` 供聊天页弹一次性令牌弹窗；确认 Gmail 返回 `{ proposal, source, oauth_start_url }`；确认 `local_plugin` 直接写入结构化 `{ command, args, cwd }` 配置并下发 `event_source.reconcile` 启动受管子进程；终态回写 `ChatMessage.event_source_proposals` 并参照 `WorkerPermissionCards` 广播既有 `message.completed`（携带完整更新后的 `ChatMessage`）、新增 `event_source.proposal.resolved` 与 `agent.event_source.status_changed`（Web `chat-stream-reducer.ts` 与 iOS 聊天流 reducer 显式合并更新 `event_source_proposals`）。
+  - `POST /im/v1/agents/:agent_id/event-sources/:source_id/rotate-token` -> 立即作废旧 Webhook 令牌并返回新一次性明文令牌。
+  - `POST /im/v1/agents/:agent_id/event-sources/:source_id/retry` -> 经 `nodeCommands` RPC（`node.event_source.retry`）触发节点立即重试异常监听源。
+  - `POST /im/v1/event-source-proposals/:proposal_id/confirm` / `cancel` -> 校验归属 `owner_id` 且 `status === 'pending'` 未过期；确认 Webhook 返回 `{ proposal, source, endpoint_url, webhook_token }` 供聊天页弹一次性令牌弹窗；确认 Gmail 返回 `{ proposal, source, oauth_start_url }`；确认 `local_plugin` 直接写入结构化 `{ command, args, cwd }` 配置并下发 `event_source.reconcile` 启动受管子进程；终态回写 `ChatMessage.event_source_proposals` 并参照 `WorkerPermissionCards` 广播既有 `message.completed`（携带完整更新后的 `ChatMessage`）、新增 `event_source.proposal.resolved` 与 `agent.event_source.status_changed`（Web `chat-stream-reducer.ts` 与 iOS 聊天流 reducer 显式合并更新 `event_source_proposals`）。
 - **公网受权 Webhook 入口**（`{ config: { selfManagedAuth: true } }`，按 `source_id` + IP 限流，最大请求体 64 KiB）：
   - `POST /hooks/events/:source_id`
   - 鉴权：`Authorization: Bearer <token>` 常量时间核对 `webhook_token_hash`，且源须 `enabled=1`、未删除、所属 Agent 为 `global`；失败返回 `401`/`403` 并仅累加脱敏的 `rejected_count` / `last_rejected_at`。
-  - 生命周期校验：读取 `state = lifecycle(db, agentId)`；若 `state.desired !== 'enabled'` 返回 `202 { accepted: false, reason: 'agent_disabled' }` 不入队；否则以 `lifecycle_revision = state.revision` 幂等写入 `agent_event_deliveries` + `agent_event_recent` 并唤醒 `EventDelivery` 排空。
+  - 生命周期校验：读取 `state = lifecycle(db, agentId)`；若 `state.desired !== 'enabled'` 返回 `409 agent_disabled` 不入队；否则以 `lifecycle_revision = state.revision` 幂等写入 `agent_event_deliveries` + `agent_event_recent` 并唤醒 `EventDelivery` 排空。
 - **Google OAuth 2.0 入口（M2）**：
   - `POST /im/v1/agents/:agent_id/event-sources/:source_id/oauth/gmail/start` -> 若服务端未配置 OAuth Client 返回 `503 gmail_oauth_not_configured`；否则签发防重放 `state` 返回授权 URL（仅申请只读 `gmail.readonly` + `access_type=offline&prompt=consent`）。
   - `GET /oauth/gmail/callback`（`{ config: { selfManagedAuth: true } }`）-> 校验一次性 `state`、换取 `refresh_token` 与邮箱地址、用 `node_credential_keys` X25519 封装写入 `secret_envelope_json`、推进 `manifest_revision` 下发 `event_source.reconcile`，重定向回 `/settings/agents/:agent_id?view=events&oauth=connected`。

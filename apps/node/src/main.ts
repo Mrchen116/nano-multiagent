@@ -927,7 +927,9 @@ const updater = new NodeUpdater(configuration, {
     const busy = () => admissions > 0 || inspector.metrics().preview_active > 0 || modelSetup.busy || wechatLogin?.busy || product.busy || globalProduct.busy || heartbeat.busy || proactiveCoordinator.busy || operations.busy || knowledge.busy || workflows.busy;
     if (!runtime.available || busy()) return false;
     const result = await runtime.request('update.prepare', {operationId}) as {ready: boolean};
-    return result.ready && !busy();
+    const ready = result.ready && !busy();
+    if (ready) await managedEventSources.pauseAll();
+    return ready;
   },
   resume: async operationId => {
     if (updateHolding && updateHolding !== operationId) return;
@@ -938,6 +940,7 @@ const updater = new NodeUpdater(configuration, {
       if (relay.ready) await tasks.recoverStops(agents.filter(agent => runtime.availableFor(agent.agentId)).map(agent => agent.agentId));
       await external.recover(); await product.recover(!relay.ready); await globalProduct.recover();
       await knowledge.recover(); await workflows.recover();
+      await managedEventSources.resumeAll();
     });
   },
 });

@@ -70,7 +70,8 @@
 .im-settings-conversation span { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--im-text-muted); }
 .im-agent-settings .im-agent-detail-footer { position: sticky; bottom: 0; z-index: 5; margin: 0; border-radius: 0; flex-shrink: 0; padding: 12px 28px; background: var(--im-surface); border: 0; border-top: 1px solid var(--im-border); box-shadow: none; }
 .im-agent-settings .im-agent-footer-status { font-size: 12px; }
-.im-agent-settings .im-agent-panel-body > [data-testid="agent-channels-panel"] { padding-top: 22px; }
+.im-agent-settings .im-agent-panel-body > [data-testid="agent-channels-panel"],
+.im-agent-settings .im-agent-panel-body > [data-testid="agent-event-sources-panel"] { padding-top: 22px; }
 .im-agent-settings .im-channel-connection-card { border-radius: 0; box-shadow: none; }
 .im-settings-plugins { padding-bottom: 16px; }
 .im-settings-plugin { border-top: 1px solid var(--im-border); padding: 16px 0; }

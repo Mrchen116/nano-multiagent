@@ -218,9 +218,9 @@ export class EventSourceProposals {
       const { profile, cid, owner, sender } = this.destination(input.agent_id, conn.node_id, conn.node_epoch, true);
       if (lifecycle(db, input.agent_id).desired !== 'enabled') fail(409, 'agent_lifecycle_revoked');
 
-      const previous = one(db, 'SELECT * FROM event_source_proposals WHERE request_key=?', input.request_key);
+      const previous = one(db, 'SELECT * FROM event_source_proposals WHERE agent_id=? AND request_key=?', input.agent_id, input.request_key);
       if (previous) {
-        if (previous.agent_id !== input.agent_id || previous.conversation_id !== cid) {
+        if (previous.conversation_id !== cid) {
           fail(409, 'proposal_request_key_conflict');
         }
         return {
@@ -231,7 +231,7 @@ export class EventSourceProposals {
         };
       }
 
-      // Verify provenance: source_message_id must be authored directly by the owner user.
+      // Verify provenance: source_message_id must be authored directly by the owner user (excluding PA-represented messages).
       const sourceMsg = one(
         db,
         `SELECT m.id, m.sender_user_id, m.sender_type, m.conversation_id, c.space_id
@@ -239,7 +239,10 @@ export class EventSourceProposals {
          WHERE m.id=?`,
         input.source_message_id,
       );
-      if (!sourceMsg || sourceMsg.sender_type !== 'user' || sourceMsg.sender_user_id !== owner) {
+      const isPaRepresented = Boolean(
+        one(db, 'SELECT 1 FROM pa_delegated_messages WHERE message_id=? AND representation_operation_id IS NOT NULL', input.source_message_id),
+      );
+      if (!sourceMsg || sourceMsg.sender_type !== 'user' || sourceMsg.sender_user_id !== owner || isPaRepresented) {
         fail(403, { code: 'proposal_owner_message_required', message: '事件源提案必须由主人直接发送的消息触发。' });
       }
       if (sourceMsg.space_id !== profile.space_id) {

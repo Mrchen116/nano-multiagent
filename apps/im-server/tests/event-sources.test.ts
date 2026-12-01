@@ -396,7 +396,7 @@ describe('IM Server Agent Event Sources (M1 + M2)', () => {
         error_code: 'invalid_grant',
         error_message: 'Gmail 授权已失效',
       });
-      // Duplicate status frame must NOT send a second DM alert
+      // Duplicate status frame OR transient 'starting' retry -> 'error' must NOT send a second DM alert
       await app.im.gateway.eventSourceHandler!(nodeConn, 'event_source.status', {
         request_id: 'st-2',
         source_id: gmailId,
@@ -404,6 +404,15 @@ describe('IM Server Agent Event Sources (M1 + M2)', () => {
         observed_revision: gmailView.source_revision,
         runtime_incarnation: 'inc-1',
         status_sequence: 2,
+        runtime_state: 'starting',
+      });
+      await app.im.gateway.eventSourceHandler!(nodeConn, 'event_source.status', {
+        request_id: 'st-3',
+        source_id: gmailId,
+        agent_id: 'pa-a',
+        observed_revision: gmailView.source_revision,
+        runtime_incarnation: 'inc-1',
+        status_sequence: 3,
         runtime_state: 'auth_expired',
         error_code: 'invalid_grant',
         error_message: 'Gmail 授权已失效',

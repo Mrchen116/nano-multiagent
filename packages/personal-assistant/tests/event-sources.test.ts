@@ -340,6 +340,12 @@ describe('GmailEventSourceDriver', () => {
       mode = '404';
       await driver.triggerSyncNow();
       expect(historyCalls).toBeGreaterThanOrEqual(2);
+      // Verify resetCursor removes persisted baseline so Agent re-enable re-bootstraps instead of replaying disabled-period mail.
+      await driver.resetCursor();
+      mode = 'normal';
+      emitted.length = 0;
+      await driver.start();
+      expect(emitted).toHaveLength(0);
       driver.stop();
 
       // Simulate invalid_grant on a fresh driver -> transitions immediately to auth_expired and stops.

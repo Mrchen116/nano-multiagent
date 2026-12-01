@@ -33,6 +33,8 @@ export interface EventSourceRuntime {
   start(): Promise<void>;
   stop(): Promise<void> | void;
   retry?(): Promise<void>;
+  /** Reset incremental baseline cursor when the owning Agent is disabled (distinct from normal Node restart). */
+  resetCursor?(): Promise<void> | void;
 }
 
 export interface EventSourceDiagnosticView {
@@ -149,11 +151,16 @@ export class ManagedEventSources {
     return this.serialize(() => this.applyManifest(manifest, true));
   }
 
-  /** Stop active runtimes for a disabled Agent without deleting its desired manifest. */
+  /** Stop active runtimes for a disabled Agent and reset incremental cursors so re-enable skips disabled-period backlog. */
   pauseAgent(agentId: string): Promise<void> {
     return this.serialize(async () => {
       for (const [sourceId, instance] of [...this.instances.entries()]) {
         if (instance.source.agent_id !== agentId) continue;
+        try {
+          await instance.runtime.resetCursor?.();
+        } catch (error) {
+          this.options.onError(error);
+        }
         await this.drop(sourceId);
         this.lastStatus.set(sourceId, {
           state: 'disabled',
@@ -161,6 +168,29 @@ export class ManagedEventSources {
           errorMessage: null,
           lastActivityAt: instance.lastActivityAt,
         });
+      }
+    });
+  }
+
+  /** Pause all active runtimes during self-update without resetting incremental cursors. */
+  pauseAll(): Promise<void> {
+    return this.serialize(async () => {
+      for (const sourceId of [...this.instances.keys()]) {
+        await this.drop(sourceId);
+      }
+    });
+  }
+
+  /** Resume all enabled runtimes after an aborted self-update. */
+  resumeAll(): Promise<void> {
+    return this.serialize(async () => {
+      if (this.closed || this.revoked) return;
+      const cached = this.get<EventSourceManifest>('manifest');
+      if (!cached) return;
+      for (const item of cached.sources) {
+        if (!item.enabled || this.instances.has(item.source_id)) continue;
+        if (!this.options.hasAgent(item.agent_id) || !this.options.isAgentEnabled(item.agent_id)) continue;
+        await this.startItem(cached, item);
       }
     });
   }

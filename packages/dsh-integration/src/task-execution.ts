@@ -12,7 +12,7 @@ const channel=(m:UserMessage)=>m.source.kind==='nano-system'?m.source.channel:un
 const automatic=(m:UserMessage)=>channel(m)==='task-execution';
 const change=(m:UserMessage)=>channel(m)==='task-change';
 const externalWake=(m:UserMessage)=>m.source.kind==='user'||m.source.kind==='schedule'||
-  m.source.kind==='nano-system'&&!['task-execution','task-change','task-human-control','task-context','task-reminder','task-context-limitation','schedule-change','revalidation','personal-state',subagentRecoveryChannel].includes(m.source.channel);
+  m.source.kind==='nano-system'&&!['task-execution','task-change','task-human-control','task-context','task-reminder','task-context-limitation','schedule-change','revalidation','personal-state','external_event',subagentRecoveryChannel].includes(m.source.channel);
 const freshWake=(message:UserMessage,stoppedAt:number|undefined)=>{const admittedAt=(message.source as {admittedAt?:number}).admittedAt;return externalWake(message)&&typeof admittedAt==='number'&&admittedAt>(stoppedAt??Infinity);};
 
 interface State {

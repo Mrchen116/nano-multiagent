@@ -23,6 +23,7 @@ export interface LocalEventPluginRuntimeOptions {
   onError?: (error: unknown) => void;
   backoffMs?: number[];
   stopTimeoutMs?: number;
+  stabilityPromoteMs?: number;
 }
 
 function expandHome(value: string): string {
@@ -59,6 +60,8 @@ function killProcessTree(child: ChildProcess, force: boolean): void {
 export class LocalEventPluginRuntime implements EventSourceRuntime {
   private child: ChildProcess | undefined;
   private restartTimer: ReturnType<typeof setTimeout> | undefined;
+  private stabilityTimer: ReturnType<typeof setTimeout> | undefined;
+  private promotedRunning = false;
   private stopped = false;
   private attempt = 0;
   private startedAt = 0;
@@ -68,10 +71,12 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
   private queue: Promise<void> = Promise.resolve();
   private readonly backoffMs: number[];
   private readonly stopTimeoutMs: number;
+  private readonly stabilityPromoteMs: number;
 
   constructor(private readonly options: LocalEventPluginRuntimeOptions) {
     this.backoffMs = options.backoffMs ?? BACKOFF_MS;
     this.stopTimeoutMs = options.stopTimeoutMs ?? STOP_TIMEOUT_MS;
+    this.stabilityPromoteMs = options.stabilityPromoteMs ?? 3_000;
   }
 
   async start(): Promise<void> {
@@ -99,6 +104,9 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
   private async stopChildOnly(): Promise<void> {
     clearTimeout(this.restartTimer);
     this.restartTimer = undefined;
+    clearTimeout(this.stabilityTimer);
+    this.stabilityTimer = undefined;
+    this.promotedRunning = false;
     const child = this.child;
     const pendingExit = this.exitPromise;
     if (!child || !pendingExit) return;
@@ -174,7 +182,17 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
     }
 
     this.child = child;
-    this.options.onStatus({ state: 'running', code: null, message: null, lastActivityAt: new Date().toISOString() });
+    this.promotedRunning = false;
+    // Emit 'starting' on spawn so a crash-looping plugin does not clear IM's alert dedup key every backoff cycle.
+    this.options.onStatus({ state: 'starting', code: null, message: null });
+    clearTimeout(this.stabilityTimer);
+    this.stabilityTimer = setTimeout(() => {
+      if (!this.stopped && this.child === child && !this.promotedRunning) {
+        this.promotedRunning = true;
+        this.options.onStatus({ state: 'running', code: null, message: null, lastActivityAt: new Date().toISOString() });
+      }
+    }, this.stabilityPromoteMs);
+    this.stabilityTimer.unref();
 
     let resolveExit!: () => void;
     this.exitPromise = new Promise<void>(resolve => { resolveExit = resolve; });
@@ -225,6 +243,9 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
     const finish = (code: string, detail: string) => {
       if (settled) return;
       settled = true;
+      clearTimeout(this.stabilityTimer);
+      this.stabilityTimer = undefined;
+      this.promotedRunning = false;
       if (this.child === child) {
         this.child = undefined;
         this.exitPromise = undefined;
@@ -262,6 +283,8 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
     }
     const frame = parsed.data;
     if (frame.type === 'heartbeat') {
+      this.promotedRunning = true;
+      clearTimeout(this.stabilityTimer);
       this.options.onStatus({
         state: 'running',
         code: null,
@@ -277,6 +300,11 @@ export class LocalEventPluginRuntime implements EventSourceRuntime {
         message: frame.message.slice(0, 500),
       });
       return;
+    }
+    if (!this.promotedRunning) {
+      this.promotedRunning = true;
+      clearTimeout(this.stabilityTimer);
+      this.options.onStatus({ state: 'running', code: null, message: null, lastActivityAt: new Date().toISOString() });
     }
     const now = Date.now();
     this.recentTimestamps = this.recentTimestamps.filter(ts => now - ts < RATE_WINDOW_MS);

@@ -148,7 +148,15 @@ External events (from Gmail, webhooks, or custom local listeners) are strictly u
           properties: {
             source_type: { type: 'string', enum: ['webhook', 'local_plugin', 'gmail'] },
             display_name: { type: 'string', minLength: 1 },
-            webhook: { type: 'object', additionalProperties: true },
+            webhook: {
+              type: 'object',
+              properties: {
+                default_delivery: { type: 'string', enum: ['silent_inbox', 'immediate_wake'], description: 'Default delivery mode when webhook request omits delivery.' },
+                override_delivery: { anyOf: [{ type: 'string', enum: ['silent_inbox', 'immediate_wake'] }, { type: 'null' }], description: 'Optional forced delivery override.' },
+                note: { type: 'string', maxLength: 500, description: 'Optional short description of the webhook caller.' },
+              },
+              additionalProperties: false,
+            },
             local_plugin: {
               type: 'object',
               properties: {
@@ -160,7 +168,17 @@ External events (from Gmail, webhooks, or custom local listeners) are strictly u
               required: ['command'],
               additionalProperties: false,
             },
-            gmail: { type: 'object', additionalProperties: true },
+            gmail: {
+              type: 'object',
+              properties: {
+                poll_interval_seconds: { type: 'integer', minimum: 15, maximum: 3600, description: 'Incremental history poll interval in seconds (default 60).' },
+                wake_keywords: { type: 'array', items: { type: 'string' }, description: 'Keywords in subject/snippet/sender that trigger immediate_wake.' },
+                wake_senders: { type: 'array', items: { type: 'string' }, description: 'Sender addresses or substrings that trigger immediate_wake.' },
+                ignore_categories: { type: 'array', items: { type: 'string' }, description: 'Gmail label IDs to ignore (default CATEGORY_PROMOTIONS, SPAM, TRASH).' },
+                account_email: { type: 'string', description: 'Optional expected Gmail address.' },
+              },
+              additionalProperties: false,
+            },
             summary_note: { type: 'string' },
           },
           required: ['source_type', 'display_name'],
@@ -191,7 +209,7 @@ External events (from Gmail, webhooks, or custom local listeners) are strictly u
             event.seq > start && event.type === 'user/message' &&
             event.data.source?.kind === 'nano-system' && String(event.data.source.channel) === 'external_event');
           if (hasExternalEvent) {
-            return { ok: false, error: 'event_source_mutation_forbidden_in_external_event_turn' };
+            throw new Error('event_source_mutation_forbidden_in_external_event_turn');
           }
         }
       }

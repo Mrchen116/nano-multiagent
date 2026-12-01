@@ -20,6 +20,9 @@ export interface EventSourceListResponse {
   agent_id: string;
   node_id: string;
   node_online: boolean;
+  capabilities?: {
+    gmail_oauth_configured: boolean;
+  };
   sources: EventSourceView[];
 }
 

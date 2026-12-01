@@ -215,17 +215,28 @@ export class EventSourceService {
     };
   }
 
-  list(profile: Row): { agent_id: string; node_id: string; node_online: boolean; sources: EventSourceView[] } {
+  list(profile: Row): {
+    agent_id: string;
+    node_id: string;
+    node_online: boolean;
+    capabilities: { gmail_oauth_configured: boolean };
+    sources: EventSourceView[];
+  } {
     const rows = all(
       this.ctx.db,
       'SELECT * FROM agent_event_sources WHERE agent_id=? AND owner_id=? ORDER BY created_at ASC, source_id ASC',
       profile.agent_id,
       profile.owner_id,
     );
+    const gmailOAuthConfigured = Boolean(
+      process.env.NANO_GOOGLE_OAUTH_CLIENT_ID?.trim() &&
+      process.env.NANO_GOOGLE_OAUTH_CLIENT_SECRET?.trim(),
+    );
     return {
       agent_id: profile.agent_id,
       node_id: profile.node_id,
       node_online: this.ctx.gateway.nodes.has(profile.node_id),
+      capabilities: { gmail_oauth_configured: gmailOAuthConfigured },
       sources: rows.map(row => this.view(row)),
     };
   }
@@ -729,6 +740,20 @@ export class EventSourceService {
     if (!source) fail(404, 'event_source_not_found');
     if (source.source_type !== 'gmail') fail(422, { code: 'not_a_gmail_source', message: '该事件源不是 Gmail 类型' });
 
+    let safeRedirectOrigin: string | null = null;
+    if (redirectOrigin) {
+      try {
+        const candidate = new URL(redirectOrigin);
+        const pub = new URL(this.ctx.publicUrl);
+        const isLoopback = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(candidate.hostname);
+        if ((candidate.protocol === 'http:' || candidate.protocol === 'https:') && (candidate.origin === pub.origin || isLoopback)) {
+          safeRedirectOrigin = candidate.origin;
+        }
+      } catch {
+        safeRedirectOrigin = null;
+      }
+    }
+
     const stateToken = randomBytes(24).toString('base64url');
     const at = now();
     const expiresAt = new Date(Date.now() + OAUTH_STATE_TTL_MS).toISOString();
@@ -737,7 +762,7 @@ export class EventSourceService {
         `INSERT INTO oauth_pending_states(state_token,owner_id,agent_id,node_id,source_id,provider,redirect_origin,expires_at,created_at)
          VALUES(?,?,?,?,?,'gmail',?,?,?)`,
       )
-      .run(stateToken, profile.owner_id, profile.agent_id, profile.node_id, sourceId, redirectOrigin ?? null, expiresAt, at);
+      .run(stateToken, profile.owner_id, profile.agent_id, profile.node_id, sourceId, safeRedirectOrigin, expiresAt, at);
 
     const authBase = (process.env.NANO_GOOGLE_OAUTH_AUTH_URL ?? 'https://accounts.google.com/o/oauth2/v2/auth').trim();
     const callbackUrl = `${this.ctx.publicUrl.replace(/\/$/, '')}/oauth/gmail/callback`;
@@ -876,8 +901,10 @@ export class EventSourceService {
     authHeader: string | undefined,
     rawBody: unknown,
     bodyBytes: number,
+    remoteIp = 'unknown',
   ): { status: 'accepted' | 'deduped'; delivery_id: string; external_event_id: string; delivery_mode: EventDeliveryMode } {
-    this.ctx.identity.rateLimit(`webhook:${sourceId}`, WEBHOOK_RATE_LIMIT, WEBHOOK_RATE_WINDOW_SEC);
+    this.ctx.identity.rateLimit(`webhook:${sourceId}:${remoteIp}`, WEBHOOK_RATE_LIMIT, WEBHOOK_RATE_WINDOW_SEC);
+    this.ctx.identity.rateLimit(`webhook:src:${sourceId}`, WEBHOOK_RATE_LIMIT * 5, WEBHOOK_RATE_WINDOW_SEC);
     if (bodyBytes > WEBHOOK_MAX_BYTES) {
       fail(413, { code: 'payload_too_large', message: 'Webhook 请求体不能超过 64 KiB' });
     }
@@ -886,22 +913,24 @@ export class EventSourceService {
       "SELECT * FROM agent_event_sources WHERE source_id=? AND source_type='webhook'",
       sourceId,
     );
+    const recordRejection = (target: Row) => {
+      const at = now();
+      this.ctx.db
+        .prepare(
+          `INSERT INTO agent_event_source_status(source_id,node_id,observed_revision,runtime_incarnation,status_sequence,runtime_state,rejected_count,last_rejected_at,received_at)
+           VALUES(?,?,?,'',0,?,1,?,?)
+           ON CONFLICT(source_id) DO UPDATE SET rejected_count=rejected_count+1, last_rejected_at=excluded.last_rejected_at`,
+        )
+        .run(target.source_id, target.node_id, Number(target.source_revision), target.enabled === 1 ? 'running' : 'disabled', at, at);
+      this.broadcastStatusChanged(target.owner_id, target.agent_id, target.source_id);
+    };
     const token = (authHeader ?? '').replace(/^Bearer\s+/i, '').trim();
     if (!source || !token || !source.webhook_token_hash || !source.webhook_token_salt || !verifyWebhookToken(token, source.webhook_token_salt, source.webhook_token_hash)) {
-      if (source) {
-        const at = now();
-        this.ctx.db
-          .prepare(
-            `INSERT INTO agent_event_source_status(source_id,node_id,observed_revision,runtime_incarnation,status_sequence,runtime_state,rejected_count,last_rejected_at,received_at)
-             VALUES(?,?,?,'',0,'running',1,?,?)
-             ON CONFLICT(source_id) DO UPDATE SET rejected_count=rejected_count+1, last_rejected_at=excluded.last_rejected_at`,
-          )
-          .run(source.source_id, source.node_id, Number(source.source_revision), at, at);
-        this.broadcastStatusChanged(source.owner_id, source.agent_id, source.source_id);
-      }
+      if (source) recordRejection(source);
       fail(401, { code: 'invalid_webhook_token', message: 'Webhook 令牌无效' });
     }
     if (source.enabled !== 1) {
+      recordRejection(source);
       fail(403, { code: 'event_source_disabled', message: '该事件源已停用' });
     }
     if (one(this.ctx.db, 'SELECT 1 FROM agent_deletions WHERE agent_id=?', source.agent_id)) {
@@ -1046,13 +1075,20 @@ export class EventSourceService {
     const at = now();
     let shouldAlert = false;
 
+    let ignored = false;
     transaction(this.ctx.db, () => {
       const existing = one(this.ctx.db, 'SELECT * FROM agent_event_source_status WHERE source_id=?', source.source_id);
+      if (existing && Number(frame.observed_revision) < Number(existing.observed_revision)) {
+        ignored = true;
+        return;
+      }
       if (
         existing &&
+        Number(frame.observed_revision) === Number(existing.observed_revision) &&
         existing.runtime_incarnation === frame.runtime_incarnation &&
         Number(existing.status_sequence) > Number(frame.status_sequence)
       ) {
+        ignored = true;
         return;
       }
       if (frame.account_email && source.source_type === 'gmail') {
@@ -1066,8 +1102,13 @@ export class EventSourceService {
       }
 
       const isFailure = frame.runtime_state === 'auth_expired' || frame.runtime_state === 'error';
-      const alertKey = isFailure ? `${frame.runtime_state}:${frame.error_code ?? 'error'}:${source.source_revision}` : null;
       const prevAlertKey = existing?.last_alert_key ?? null;
+      // Preserve last_alert_key across transient 'starting' retries so a crash-looping plugin cannot spam owner DM.
+      const alertKey = isFailure
+        ? `${frame.runtime_state}:${frame.error_code ?? 'error'}:${source.source_revision}`
+        : frame.runtime_state === 'running'
+          ? null
+          : prevAlertKey;
       if (isFailure && alertKey !== prevAlertKey) {
         shouldAlert = true;
       }
@@ -1104,6 +1145,7 @@ export class EventSourceService {
         );
     });
 
+    if (ignored) return { outcome: 'ignored' };
     this.broadcastStatusChanged(source.owner_id, source.agent_id, source.source_id);
     if (shouldAlert) {
       this.notifyOwnerFailure(source, frame);
@@ -1250,7 +1292,7 @@ export function registerEventSourceRoutes(app: FastifyInstance, ctx: ImContext, 
 
   app.post(
     '/hooks/events/:source_id',
-    { config: { selfManagedAuth: true } },
+    { bodyLimit: WEBHOOK_MAX_BYTES, config: { selfManagedAuth: true } },
     async (req, reply) => {
       reply.header('Cache-Control', 'no-store');
       const raw = req.body;
@@ -1261,6 +1303,7 @@ export function registerEventSourceRoutes(app: FastifyInstance, ctx: ImContext, 
         typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined,
         parsed,
         bodyBytes,
+        req.ip || 'unknown',
       );
       return reply.code(result.status === 'deduped' ? 200 : 202).send(result);
     },

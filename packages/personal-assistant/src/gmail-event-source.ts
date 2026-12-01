@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { EventDeliveryMode, GmailEventSourceConfig } from '@nano/product-contracts';
 import type { EmittedSourceEvent, EventSourceRuntime, EventSourceStatusUpdate } from './event-sources.js';
@@ -131,6 +131,11 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
     this.stopped = true;
     clearTimeout(this.timer);
     this.timer = undefined;
+  }
+
+  /** Clear persisted historyId baseline on Agent disable so re-enable does not replay disabled-period mail. */
+  async resetCursor(): Promise<void> {
+    await rm(this.cursorPath, { force: true });
   }
 
   private scheduleNext(): void {
@@ -284,6 +289,10 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
         if (msgRes.status === 404) continue;
         if (msgRes.status === 401) {
           this.handleAuthExpired('invalid_grant', 'Gmail 授权已失效或被撤销，请重新授权以恢复监听。');
+          return;
+        }
+        if (msgRes.status === 429 || msgRes.status >= 500) {
+          this.handleTransientError(msgRes.status, `Gmail message fetch transient error (${msgRes.status})`);
           return;
         }
         if (msgRes.status < 200 || msgRes.status >= 300) continue;

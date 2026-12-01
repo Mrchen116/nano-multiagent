@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { createPortal } from "react-dom";
+import { useTranslation } from "../../../i18n";
 
 export interface WebhookTokenModalProps {
   displayName: string;
@@ -16,9 +18,10 @@ export function WebhookTokenModal({
   rotated = false,
   onClose,
 }: WebhookTokenModalProps) {
+  const { t } = useTranslation();
   const [copiedField, setCopiedField] = useState<"url" | "token" | "curl" | null>(null);
 
-  const curlSnippet = `curl -X POST "${endpoint}" \\\n  -H "Authorization: Bearer ${token}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"title":"测试事件","summary":"来自外部系统的推送测试","delivery":"immediate_wake"}'`;
+  const curlSnippet = `curl -X POST "${endpoint}" \\\n  -H "Authorization: Bearer ${token}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"title":"Test event","summary":"External webhook test","delivery":"immediate_wake"}'`;
 
   const copyText = async (field: "url" | "token" | "curl", text: string) => {
     try {
@@ -30,30 +33,30 @@ export function WebhookTokenModal({
     }
   };
 
-  return (
+  const title = rotated
+    ? t("agents.eventSources.tokenModal.rotatedTitle")
+    : t("agents.eventSources.tokenModal.createdTitle");
+
+  const content = (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
       role="dialog"
       aria-modal="true"
-      aria-label={rotated ? "新的 Webhook 令牌" : "Webhook 推送凭据"}
+      aria-label={title}
       data-testid="webhook-token-modal"
     >
       <div className="w-full max-w-[540px] rounded-2xl border border-[var(--im-border)] bg-white p-6 shadow-xl">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h3 className="m-0 text-[16px] font-semibold text-slate-900">
-              {rotated ? "已生成新的 Webhook 令牌" : "Webhook 事件源已创建"}
-            </h3>
-            <p className="mt-1 mb-0 text-[13px] text-slate-500">
-              {displayName}
-            </p>
+            <h3 className="m-0 text-[16px] font-semibold text-slate-900">{title}</h3>
+            <p className="mt-1 mb-0 text-[13px] text-slate-500">{displayName}</p>
           </div>
           <button
             type="button"
             className="text-[13px] font-medium text-[var(--im-accent)] hover:underline"
             onClick={onClose}
           >
-            关闭
+            {t("agents.eventSources.actions.close")}
           </button>
         </div>
 
@@ -61,19 +64,23 @@ export function WebhookTokenModal({
           role="note"
           className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12px] text-amber-900"
         >
-          该令牌仅完整展示这一次，关闭弹窗后无法再次查看。请立即复制到你的快捷指令或外部服务中；如果遗失，可随时使用「轮换令牌」生成新令牌。
+          {t("agents.eventSources.tokenModal.warning")}
         </div>
 
         <div className="mt-4 space-y-3">
           <div>
             <div className="mb-1 flex items-center justify-between">
-              <span className="text-[12px] font-semibold text-slate-700">专属推送地址</span>
+              <span className="text-[12px] font-semibold text-slate-700">
+                {t("agents.eventSources.tokenModal.endpointLabel")}
+              </span>
               <button
                 type="button"
                 className="text-[12px] font-medium text-[var(--im-accent)] hover:underline"
                 onClick={() => void copyText("url", endpoint)}
               >
-                {copiedField === "url" ? "已复制" : "复制地址"}
+                {copiedField === "url"
+                  ? t("agents.eventSources.actions.copied")
+                  : t("agents.eventSources.tokenModal.copyUrl")}
               </button>
             </div>
             <code
@@ -86,13 +93,17 @@ export function WebhookTokenModal({
 
           <div>
             <div className="mb-1 flex items-center justify-between">
-              <span className="text-[12px] font-semibold text-slate-700">Bearer 令牌（仅显示一次）</span>
+              <span className="text-[12px] font-semibold text-slate-700">
+                {t("agents.eventSources.tokenModal.tokenLabel")}
+              </span>
               <button
                 type="button"
                 className="text-[12px] font-medium text-[var(--im-accent)] hover:underline"
                 onClick={() => void copyText("token", token)}
               >
-                {copiedField === "token" ? "已复制" : "复制令牌"}
+                {copiedField === "token"
+                  ? t("agents.eventSources.actions.copied")
+                  : t("agents.eventSources.tokenModal.copyToken")}
               </button>
             </div>
             <code
@@ -105,13 +116,17 @@ export function WebhookTokenModal({
 
           <div>
             <div className="mb-1 flex items-center justify-between">
-              <span className="text-[12px] font-semibold text-slate-700">快速测试示例 (curl)</span>
+              <span className="text-[12px] font-semibold text-slate-700">
+                {t("agents.eventSources.tokenModal.curlLabel")}
+              </span>
               <button
                 type="button"
                 className="text-[12px] font-medium text-[var(--im-accent)] hover:underline"
                 onClick={() => void copyText("curl", curlSnippet)}
               >
-                {copiedField === "curl" ? "已复制" : "复制命令"}
+                {copiedField === "curl"
+                  ? t("agents.eventSources.actions.copied")
+                  : t("agents.eventSources.tokenModal.copyCurl")}
               </button>
             </div>
             <pre className="m-0 overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] leading-relaxed text-slate-700">
@@ -126,10 +141,12 @@ export function WebhookTokenModal({
             className="rounded-lg bg-[var(--im-accent)] px-4 py-2 text-[13px] font-medium text-white hover:opacity-95"
             onClick={onClose}
           >
-            我已保存，关闭
+            {t("agents.eventSources.tokenModal.done")}
           </button>
         </div>
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(content, document.body) : content;
 }

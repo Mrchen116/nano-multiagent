@@ -187,7 +187,7 @@ struct AgentEventSourcesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .confirmationDialog(
-            L("删除这个外部事件源？已入箱的历史事件将同步清理。", "Delete this event source and stop its listener?"),
+            L("删除这个外部事件源并停止监听？既有聊天历史会保留。", "Delete this event source and stop its listener? Existing chat history is preserved."),
             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
             titleVisibility: .visible
         ) {
@@ -233,7 +233,7 @@ struct AgentEventSourcesView: View {
                 .foregroundStyle(.orange)
         } else if source.observed.runtime_state == "error" {
             VStack(alignment: .leading, spacing: 4) {
-                Text(L("事件源运行异常，可尝试重试或前往桌面端检查日志。", "Event source encountered an error. Retry or inspect diagnostics on Desktop."))
+                Text(L("事件源运行异常，可尝试重试或前往网页端/桌面端检查诊断。", "Event source encountered an error. Retry or inspect diagnostics on Web or Desktop."))
                     .font(.caption)
                     .foregroundStyle(.red)
                 if let msg = source.observed.error_message, !msg.isEmpty {

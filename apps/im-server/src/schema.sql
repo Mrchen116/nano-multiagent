@@ -956,7 +956,7 @@ CREATE TABLE IF NOT EXISTS event_source_proposals (
   agent_id TEXT NOT NULL,
   node_id TEXT NOT NULL,
   node_epoch INTEGER NOT NULL,
-  request_key TEXT NOT NULL UNIQUE,
+  request_key TEXT NOT NULL,
   source_message_id TEXT NOT NULL,
   conversation_id TEXT NOT NULL,
   message_id TEXT NOT NULL,
@@ -970,7 +970,8 @@ CREATE TABLE IF NOT EXISTS event_source_proposals (
   expires_at TEXT NOT NULL,
   resolved_at TEXT,
   created_source_id TEXT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  UNIQUE(agent_id, request_key)
 );
 CREATE INDEX IF NOT EXISTS event_source_proposals_message ON event_source_proposals(message_id);
 CREATE INDEX IF NOT EXISTS event_source_proposals_pending ON event_source_proposals(status, expires_at);
