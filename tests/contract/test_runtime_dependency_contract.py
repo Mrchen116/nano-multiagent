@@ -109,6 +109,7 @@ ALLOWED = {
         "@nano/product-contracts/worker-runtimes",
     },
     "apps/im-server": {
+        "@nano/product-contracts/im-http-routes",
         "@nano/product-contracts/window-bridge",
         "@nano/product-contracts/im-trajectory-http",
         "@nano/product-contracts/im-bootstrap",
