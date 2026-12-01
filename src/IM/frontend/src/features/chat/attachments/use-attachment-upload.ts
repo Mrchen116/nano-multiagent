@@ -4,6 +4,7 @@
 // owns the lifecycle for the composer; here we just need the network call
 // + typed error mapping so the caller can render i18n'd toasts.
 
+import { mediaHttp } from '@nano/product-contracts/im-media-http';
 import { readHttpError } from "../../auth/http-error";
 import { authFetch } from "../../auth/auth-fetch";
 import type { Attachment } from "../chat-types";
@@ -26,12 +27,11 @@ export class AttachmentUploadError extends Error {
 }
 
 export async function uploadOneAttachment(file: File, conversationId: string): Promise<Attachment> {
-  const qs = new URLSearchParams({ file_name: file.name, conversation_id: conversationId }).toString();
-  const res = await authFetch(`/im/v1/uploads?${qs}`, {
-    method: "POST",
-    body: file,
-    headers: { "Content-Type": file.type || "application/octet-stream" }
+  const request = mediaHttp.upload.request({
+    body: file, contentType: file.type || 'application/octet-stream',
+    query: new URLSearchParams({ file_name:file.name, conversation_id:conversationId }),
   });
+  const res = await authFetch(request.path, request.init);
   if (!res.ok) {
     const { detail } = await readHttpError(res);
     if (res.status === 507) throw new AttachmentUploadError("capacity", 507, detail);
@@ -41,7 +41,7 @@ export async function uploadOneAttachment(file: File, conversationId: string): P
     if (res.status === 413) throw new AttachmentUploadError("tooLarge", 413, detail);
     throw new AttachmentUploadError("network", res.status, detail);
   }
-  return (await res.json()) as Attachment;
+  return request.decode(await res.json());
 }
 
 /** Read pasted images once when browsers expose both clipboard representations. */

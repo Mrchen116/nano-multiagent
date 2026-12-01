@@ -1,3 +1,4 @@
+import { desktopManifest } from '../test/desktop-release';
 import "fake-indexeddb/auto";
 import userEvent from "@testing-library/user-event";
 import { screen, waitFor, within } from "@testing-library/react";
@@ -256,12 +257,12 @@ describe("Desktop update entry points", () => {
         last_error: null,
         update: {
           installation: "managed",
-          current: { version: "1.3.2", platform: "desktop-darwin-arm64" },
-          target: { version: "1.4.0", sha256: "a".repeat(64) },
+          current: { kind:"managed", version: "1.3.2", platform: "desktop-darwin-arm64" },
+          target: desktopManifest("1.4.0"),
           available: true,
           reason: "available",
           operation: {
-            id: "op-1",
+            id: "op-1", node_id:"node-1", owner_id:"user-1", node_epoch:1, target:desktopManifest("1.4.0"), updated_at:"2026-11-20T00:00:00Z",
             state: "interrupted",
             cancel_requested: false,
             relay_gated: true,

@@ -14,7 +14,7 @@ const scope = z.enum(COLLABORATION_SCOPES);
 const features = z.record(text,flag);
 const heartbeat = z.object({every:text.optional(),active_hours:z.object({start:text.optional(),end:text.optional(),timezone:text.optional()}).optional()});
 const summary = z.looseObject({
-  agent_id:text,owner_id:text,display_name:text,description:text,profile_version:z.int(),default_model:text.nullable(),
+  agent_id:text,user_id:text.nullish(),owner_id:text,display_name:text,description:text,profile_version:z.int(),default_model:text.nullable(),
   workspace_root:text.nullable(),workspace_is_default:flag.nullable(),node_id:text.nullish(),node_name:text.nullish(),
   node_status:text.nullish(),avatar_variant:z.int().nullish(),updated_at:text.nullish(),
 });

@@ -1,3 +1,4 @@
+import { desktopManifest } from '../test/desktop-release';
 import "fake-indexeddb/auto";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -124,8 +125,8 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       last_heartbeat_at: "2026-11-25T10:00:00Z",
       last_error: null,
       update: {
-        current: { version: "2.4.0", platform: "desktop-darwin-arm64" },
-        target: { version: "2.4.1", sha256: "a".repeat(64) },
+        installation:"managed", available:true, operation:null, current: { kind:"managed", version: "2.4.0", platform: "desktop-darwin-arm64" },
+        target: desktopManifest("2.4.1"),
         reason: "available",
         install_command: "",
       },

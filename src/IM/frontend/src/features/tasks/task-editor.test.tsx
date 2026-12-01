@@ -1,3 +1,4 @@
+import { conversationFixture } from '../../test/conversation';
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -10,7 +11,7 @@ import type { TaskGraph, TaskNode } from "./task-graphs-api";
 
 const root: TaskNode = { id: "n1", container_id: null, title: "Release", description: "Original", mode: "dag", status: "todo", result: "", derived_from_id: null, selected_candidate_id: null, selection_reason: "", links: [], order: 0, created_at: "2026-10-12", updated_at: "2026-10-12", updated_by: "Owner", last_chat_id: "group", last_chat_title: "Team", assignee: {type:"agent",id:"a"}, can_edit: true };
 const graph: TaskGraph = { schema_version:2, graph_id:"tg_test", root_node_id:"n1", revision:9, nodes:[root], dependencies:[], created_at:"2026-10-12", updated_at:"2026-10-12", updated_by:"Owner", relative_url:"/tasks/tg_test", conversation:{id:"group",title:"Team",visibility:"public",is_member:true,can_write:true,dissolved_at:null} };
-const members = { participants: [{type:"user",id:"u",display_name:"Human"},{type:"agent",id:"a",display_name:"Agent A"},{type:"agent",id:"stale",display_name:"Stale",is_stale:true}] };
+const members = conversationFixture("group","Team",{ participants: [{type:"user",id:"u",display_name:"Human"},{type:"agent",id:"a",display_name:"Agent A"},{type:"agent",id:"stale",display_name:"Stale",is_stale:true}] });
 let writes: Record<string, any>[];
 let rejectFirst: boolean;
 beforeEach(() => {
@@ -24,7 +25,7 @@ beforeEach(() => {
       return Response.json({graph_id:"tg_test",revision:11});
     }
     if (url.includes("/task-graphs/")) return Response.json({...graph,revision:10,nodes:[{...root,description:"A teammate changed this",assignee:{type:"user",id:"u"}}]});
-    if (url.endsWith("/conversations")) return Response.json({items:[{id:"group",title:"Team",can_write:true},{id:"readonly",title:"Read only",can_write:false}]});
+    if (url.endsWith("/conversations")) return Response.json({items:[conversationFixture("group","Team",{can_write:true}),conversationFixture("readonly","Read only",{can_write:false})]});
     return Response.json(members);
   }));
 });

@@ -1,3 +1,5 @@
+import { mediaHttp } from '@nano/product-contracts/im-media-http';
+import { jsonRouteOptions } from './json-response.js';
 import { requireLifecycle } from './agent-lifecycle.js';
 import { requireCompanyAdmin } from "./identity.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -146,9 +148,9 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
     }
     return reply.send(createReadStream(join(directory, resource.storage_name)));
   };
-  app.get("/im/v1/conversations/:conversation_id/images/:image_id", read);
-  app.get("/im/v1/conversations/:conversation_id/attachments/:resource_id", read);
-  app.get("/im/v1/attachments/capacity", (req) => {
+  app.route({...mediaHttp.readImage, handler: read});
+  app.route({...mediaHttp.readFile, handler: read});
+  app.route({ ...jsonRouteOptions(mediaHttp.capacity), handler: (req) => {
     const p = ctx.identity.authenticateRequest(req);
     requireCompanyAdmin(p);
     ctx.identity.requireSpace(p, "company:default");
@@ -181,8 +183,8 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
     for (const item of [service, ...owners.values()])
       item.full = item.used_bytes + item.reserved_bytes >= item.limit_bytes;
     return { service, owners: [...owners.values()] };
-  });
-  app.post("/im/v1/image-delivery/target", (req) => {
+  } });
+  app.route({ ...jsonRouteOptions(mediaHttp.target), handler: (req) => {
     const p = ctx.messaging.principal(req),
       b = body(req);
     if (p.kind !== "gateway") fail(401, "gateway credential required");
@@ -198,8 +200,8 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
     return {
       conversation_id: ctx.messaging.resolveTarget(b.agent_id, b.target),
     };
-  });
-  app.get("/im/v1/conversations/:conversation_id/images", (req) => {
+  } });
+  app.route({ ...jsonRouteOptions(mediaHttp.imageReceipt), handler: (req) => {
     const principal = ctx.messaging.principal(req), q = query(req), id = params(req).conversation_id;
     if (principal.kind !== "gateway") fail(401, "gateway credential required");
     ctx.messaging.access(principal, id, q.agent_id, "write");
@@ -211,8 +213,8 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
       url: `/im/v1/conversations/${id}/images/${resource.image_id}`,
       file_name: resource.file_name, content_type: resource.content_type,
     } : null};
-  });
-  app.get("/im/v1/conversations/:conversation_id/attachments", (req) => {
+  } });
+  app.route({ ...jsonRouteOptions(mediaHttp.fileReceipt), handler: (req) => {
     const principal = ctx.messaging.principal(req), q = query(req), id = params(req).conversation_id;
     if (principal.kind !== "gateway") fail(401, "gateway credential required");
     ctx.messaging.access(principal, id, q.agent_id, "write");
@@ -224,7 +226,7 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
       url: `/im/v1/conversations/${id}/attachments/${resource.image_id}`,
       file_name: resource.file_name, content_type: resource.content_type,
     } : null};
-  });
+  } });
   await app.register(async (uploads) => {
     uploads.removeAllContentTypeParsers();
     uploads.addContentTypeParser("*", (req, payload, done) => done(null, payload));
@@ -369,8 +371,8 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
         }
       }
     };
-    uploads.post("/im/v1/uploads", upload);
-    uploads.post("/im/v1/conversations/:conversation_id/images", upload);
-    uploads.post("/im/v1/conversations/:conversation_id/attachments", upload);
+    uploads.route({...jsonRouteOptions(mediaHttp.upload), handler: upload});
+    uploads.route({...jsonRouteOptions(mediaHttp.uploadImage), handler: upload});
+    uploads.route({...jsonRouteOptions(mediaHttp.uploadFile), handler: upload});
   });
 }

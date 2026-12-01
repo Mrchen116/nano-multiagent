@@ -1,3 +1,4 @@
+import type { TaskGraphOperation } from '@nano/product-contracts/im-task-http';
 import { randomUuid } from "../../../random-uuid";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -8,7 +9,7 @@ import {
   isTaskPrereqBlocked,
   taskGraphUrl,
   useTaskCardNodes,
-  writeTaskGraph,
+  applyTaskGraph,
   type TaskCardRef,
   type TaskGraphSummary,
 } from "../../tasks/task-graphs-api";
@@ -42,11 +43,11 @@ export function MessageTaskCards({
   );
   if (!uniqueRefs.length) return null;
 
-  async function applyCardOperation(card: TaskGraphSummary, operation: Record<string, unknown>, key: string) {
+  async function applyCardOperation(card: TaskGraphSummary, operation: TaskGraphOperation, key: string) {
     setPendingKey(key);
     setErrorMessage(null);
     try {
-      await writeTaskGraph(`/${encodeURIComponent(card.graph_id)}/apply`, {
+      await applyTaskGraph(card.graph_id, {
         base_revision: card.revision,
         request_key: randomUuid(),
         change_note: "",

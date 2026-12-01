@@ -1,3 +1,4 @@
+import { conversationFixture } from '../../test/conversation';
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -197,24 +198,9 @@ beforeEach(() => {
       if (url.includes("/conversations")) {
         return Response.json({
           items: [
-            {
-              id: "pa-dm",
-              title: "小满",
-              type: "direct",
-              can_write: true,
-              dissolved_at: null,
-              participants: [{ type: "agent", id: "pa-1", role: "personal", display_name: "小满" }],
-              participant_ids: ["pa-1"],
-            },
-            {
-              id: "team-1",
-              title: "产品周会群",
-              type: "group",
-              can_write: true,
-              dissolved_at: null,
-              participants: [],
-              participant_ids: [],
-            },
+            conversationFixture('pa-dm','小满',{type:'direct',can_write:true,dissolved_at:null,
+              participants:[{type:'agent',id:'pa-1',role:'personal',display_name:'小满'}],participant_ids:['pa-1']}),
+            conversationFixture('team-1','产品周会群',{can_write:true,dissolved_at:null}),
           ],
         });
       }

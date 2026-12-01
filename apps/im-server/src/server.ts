@@ -1,3 +1,6 @@
+import {trajectoryHttp} from '@nano/product-contracts/im-trajectory-http';
+import { serviceHttp } from '@nano/product-contracts/im-service-http';
+import { jsonRouteOptions } from './json-response.js';
 import { agentPage as agentPageBootstrap, publicInstall, renderBootstrap } from '@nano/product-contracts/im-bootstrap';
 import { identityHttp } from '@nano/product-contracts/im-identity-http';
 import { registerIntelligentUIResources } from './intelligent-ui-resources.js';
@@ -219,7 +222,7 @@ export async function createServer(options: ServerOptions = {}) {
   await registerUserAvatarRoutes(app, ctx);
   registerSockets(app, ctx);
   registerTrajectorySockets(app, ctx);
-  app.get("/im/v1/gateway/identity", (req) => {
+  app.route({ ...jsonRouteOptions(serviceHttp.gateway), handler: (req) => {
     const p = ctx.gateway.authenticate(
       (req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""),
     );
@@ -235,7 +238,7 @@ export async function createServer(options: ServerOptions = {}) {
         p.owner_id,
       ).map((a) => a.agent_id),
     };
-  });
+  } });
   const channels = new ChannelService(db);
   ctx.gateway.channelInitialize = (node) => {
     if (!one(db, "SELECT 1 FROM node_credential_keys WHERE node_id=?", node)) return;
@@ -304,8 +307,8 @@ export async function createServer(options: ServerOptions = {}) {
     fail(400, "unsupported channel message");
   };
 
-  app.get("/health", () => ({ status: "ok" }));
-  app.get("/healthz", () => ({ status: "ok" }));
+  app.route({ ...jsonRouteOptions(serviceHttp.health), handler: () => ({status:"ok"}) });
+  app.route({ ...jsonRouteOptions(serviceHttp.healthz), handler: () => ({status:"ok"}) });
   app.options("/*", (_req, reply) => reply.code(204).send());
   const dist = resolve(
       options.frontendDistDir ?? process.env.IM_FRONTEND_DIST_DIR ?? "src/IM/frontend/dist",
@@ -325,7 +328,7 @@ export async function createServer(options: ServerOptions = {}) {
   const trajectoryDist = resolve(options.trajectoryDistDir ?? process.env.IM_TRAJECTORY_DIST_DIR ?? 'packages/dsh-trajectory-viewer/dist');
   let trajectoryRevision: string | undefined;
   try { trajectoryRevision = JSON.parse(readFileSync(join(trajectoryDist, 'manifest.json'), 'utf8')).rev; } catch { /* viewer may not be installed */ }
-  app.get('/trajectory/*', (req, reply) => {
+  app.get(trajectoryHttp.assets.route.url, (req, reply) => {
     const relative = (req.params as { '*': string })['*'] || 'index.html';
     const file = resolve(trajectoryDist, relative);
     if (!file.startsWith(trajectoryDist + '/') || !existsSync(file) || !extname(file)) return reply.code(404).send({ detail: 'viewer asset not found' });
@@ -385,9 +388,10 @@ export async function createServer(options: ServerOptions = {}) {
             const focus = focusUrl ? data[focusUrl]?.focus : undefined;
             const selected = search.get('execution') || focus?.turn?.session_id || work?.main_session_id;
             if (search.get('work_view') === 'trajectory' && typeof selected === 'string' && work) {
-              const prepared = await app.inject({ method: 'POST', url: `${base}/trajectory/prepare`,
-                headers: { authorization: `Bearer ${session.access_token}` }, payload: { session_id: selected } });
-              if (prepared.statusCode === 200) data[`${base}/trajectory/prepare?session_id=${encodeURIComponent(selected)}`] = prepared.json();
+              const op = trajectoryHttp.prepare.request({params:{agent_id:decodeURIComponent(agentPage[1]!)},body:{session_id:selected}});
+              const prepared = await app.inject({method:trajectoryHttp.prepare.route.method, url:op.path, payload:op.init.body as string,
+                headers:{authorization:`Bearer ${session.access_token}`, 'content-type':'application/json'}});
+              if (prepared.statusCode === 200) data[`${op.path}?session_id=${encodeURIComponent(selected)}`] = op.decode(prepared.json());
             }
             ctx.identity.browserSession(cookie);
             const bootstrap = renderBootstrap(agentPageBootstrap, { session, data });

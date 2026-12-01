@@ -1,7 +1,8 @@
+import { mediaHttp } from '@nano/product-contracts/im-media-http';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { basename, isAbsolute } from 'node:path';
-import { chatAttachments, type ChatAttachment } from '@nano/product-contracts';
+import { type ChatAttachment } from '@nano/product-contracts';
 
 import type { ImRequestOptions } from './im-http.js';
 
@@ -21,12 +22,14 @@ export async function uploadScreenshot(im: ImRequest, input: {
   path: string; lifecycleRevision: number; signal: AbortSignal;
 }): Promise<ChatAttachment> {
   if (!isAbsolute(input.path)) throw new Error('Use an absolute local image path');
-  const endpoint = `/im/v1/conversations/${encodeURIComponent(input.conversationId)}/images`;
+  const params = { conversation_id:input.conversationId };
   const query = new URLSearchParams({agent_id:input.agentId, lifecycle_revision:String(input.lifecycleRevision)});
   const key = `${input.operationId}:${input.index}`;
   const recover = async () => {
-    const result = await im(`${endpoint}?${query}&upload_key=${encodeURIComponent(key)}`, {signal:input.signal}) as {attachment: unknown};
-    return result.attachment == null ? undefined : chatAttachments([result.attachment])[0];
+    const receiptQuery = new URLSearchParams(query);
+    receiptQuery.set('upload_key', key);
+    const request = mediaHttp.imageReceipt.request({ params, query: receiptQuery });
+    return request.decode(await im(request.path, { signal:input.signal })).attachment ?? undefined;
   };
   const existing = await recover();
   if (existing) return existing;
@@ -49,9 +52,8 @@ export async function uploadScreenshot(im: ImRequest, input: {
   query.set('file_name', name);
   query.set('screenshot', '1');
   try {
-    const result = await im(`${endpoint}?${query}`, {method:'POST', signal:input.signal, timeoutMs:60000, body:bytes,
-      headers:{'Content-Type':mime, 'Idempotency-Key':key}});
-    return chatAttachments([result])[0]!;
+    const request = mediaHttp.uploadImage.request({ params, query, body:bytes, contentType:mime, idempotencyKey:key });
+    return request.decode(await im(request.path, { ...request.init, signal:input.signal, timeoutMs:60000 }));
   } catch (error) {
     if (input.signal.aborted) throw error;
     const receipt = await recover().catch(() => undefined);

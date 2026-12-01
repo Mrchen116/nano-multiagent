@@ -1,10 +1,11 @@
+import { mediaHttp } from '@nano/product-contracts/im-media-http';
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, createWriteStream, existsSync, unlinkSync } from 'node:fs';
 import { mkdir, open, rename } from 'node:fs/promises';
 import { once } from 'node:events';
 import { basename, extname, isAbsolute, join, resolve } from 'node:path';
-import { chatAttachments, isRasterImageMime, type ChatAttachment } from '@nano/product-contracts';
+import { isRasterImageMime, type ChatAttachment } from '@nano/product-contracts';
 import type { ImRequestOptions } from './im-http.js';
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -94,12 +95,14 @@ export async function uploadAttachment(im: ImRequest, input: {
   path: string; lifecycleRevision: number; signal: AbortSignal;
 }): Promise<ChatAttachment> {
   if (!isAbsolute(input.path)) throw new Error('Use an absolute local file path');
-  const endpoint = `/im/v1/conversations/${encodeURIComponent(input.conversationId)}/attachments`;
+  const params = { conversation_id:input.conversationId };
   const query = new URLSearchParams({ agent_id: input.agentId, lifecycle_revision: String(input.lifecycleRevision) });
   const key = `${input.operationId}:file:${input.index}`;
   const recover = async () => {
-    const result = await im(`${endpoint}?${query}&upload_key=${encodeURIComponent(key)}`, { signal: input.signal }) as { attachment: unknown };
-    return result.attachment == null ? undefined : chatAttachments([result.attachment])[0];
+    const receiptQuery = new URLSearchParams(query);
+    receiptQuery.set('upload_key', key);
+    const request = mediaHttp.fileReceipt.request({ params, query: receiptQuery });
+    return request.decode(await im(request.path, { signal:input.signal })).attachment ?? undefined;
   };
   const existing = await recover();
   if (existing) return existing;
@@ -125,14 +128,8 @@ export async function uploadAttachment(im: ImRequest, input: {
   query.set('file_name', name);
   query.set('file', '1');
   try {
-    const result = await im(`${endpoint}?${query}`, {
-      method: 'POST',
-      signal: input.signal,
-      timeoutMs: TRANSFER_TIMEOUT_MS,
-      body: bytes,
-      headers: { 'Content-Type': mime, 'Idempotency-Key': key },
-    });
-    return chatAttachments([result])[0]!;
+    const request = mediaHttp.uploadFile.request({ params, query, body:bytes, contentType:mime, idempotencyKey:key });
+    return request.decode(await im(request.path, { ...request.init, signal:input.signal, timeoutMs:TRANSFER_TIMEOUT_MS }));
   } catch (error) {
     if (input.signal.aborted) throw error;
     const receipt = await recover().catch(() => undefined);

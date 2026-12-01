@@ -1,5 +1,7 @@
+import { mediaHttp } from '@nano/product-contracts/im-media-http';
 import { settingsHttp, nodeUpdateHttp } from '@nano/product-contracts/im-settings-http';
 import { controlHttp } from '@nano/product-contracts/im-control-http';
+import { onboardingHttp } from '@nano/product-contracts/im-onboarding-http';
 import type {
   DesktopBrowserActionInput,
   DesktopBrowserActionResponse,
@@ -74,7 +76,7 @@ export class SettingsRequestError extends Error {
   }
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+async function requestJson(path: string, init?: RequestInit): Promise<unknown> {
   const response = await authFetch(path, init);
   if (!response.ok) {
     const method = init?.method ?? "GET";
@@ -103,11 +105,11 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new SettingsRequestError({ status: response.status, detail, method, path, code });
   }
-  return (await response.json()) as T;
+  return response.json() as Promise<unknown>;
 }
 
 async function sendSettings<T>(request: { path:string; init:RequestInit; decode(value:unknown):T }): Promise<T> {
-  return request.decode(await requestJson<unknown>(request.path,request.init));
+  return request.decode(await requestJson(request.path,request.init));
 }
 
 export class NodeBrowserRequestError extends Error {
@@ -125,15 +127,13 @@ export async function manageNodeBrowser(
   nodeId: string,
   input: DesktopBrowserActionInput,
 ): Promise<DesktopBrowserActionResponse> {
-  const response = await authFetch(`/im/v1/nodes/${encodeURIComponent(nodeId)}/browser`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
+  const request = onboardingHttp.browser.request({params: {node_id: nodeId}, body: input});
+  const response = await authFetch(request.path, request.init);
   if (!response.ok) {
     const err = await readHttpError(response);
     throw new NodeBrowserRequestError(response.status, err.detail, err.code);
   }
-  return (await response.json()) as DesktopBrowserActionResponse;
+  return request.decode(await response.json());
 }
 
 export async function listNodes() {
@@ -160,19 +160,13 @@ export async function updateAccount(next: UpdateAccountInput) {
 }
 
 export async function uploadAccountAvatar(blob: Blob): Promise<AccountProfile> {
-  return requestJson<AccountProfile>("/im/v1/me/avatar", {
-    method: "PUT",
-    headers: {
-      "Content-Type": blob.type || "image/webp",
-    },
-    body: blob,
-  });
+  const request = mediaHttp.setAvatar.request({body:blob, contentType:blob.type || 'image/webp'});
+  return sendSettings(request);
 }
 
 export async function deleteAccountAvatar(): Promise<AccountProfile> {
-  return requestJson<AccountProfile>("/im/v1/me/avatar", {
-    method: "DELETE",
-  });
+  const request = mediaHttp.deleteAvatar.request({});
+  return sendSettings(request);
 }
 
 export async function getPolicies() {

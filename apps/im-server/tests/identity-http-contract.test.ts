@@ -124,3 +124,16 @@ it('sends the browser identity and membership operations over HTTP and enforces 
     await rm(dir,{recursive:true,force:true});
   }
 }, 45_000);
+
+it('rejects a missing JSON reply and a handler returning text through the real HTTP serializer', async () => {
+  const {default:Fastify} = await import('fastify');
+  const {serviceHttp} = await import('@nano/product-contracts/im-service-http');
+  const {jsonRouteOptions} = await import('../src/json-response.js');
+  const app = Fastify();
+  app.route({...jsonRouteOptions(serviceHttp.health), handler:(_request, reply) => reply.code(204).send()});
+  app.route({...jsonRouteOptions(serviceHttp.healthz), handler:() => 'ok'});
+  try {
+    const origin = await app.listen({host:'127.0.0.1',port:0});
+    for (const path of ['/health','/healthz']) expect((await fetch(origin + path)).status,path).toBe(500);
+  } finally { await app.close(); }
+});

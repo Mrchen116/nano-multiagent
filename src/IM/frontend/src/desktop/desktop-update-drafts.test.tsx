@@ -252,7 +252,7 @@ describe("Desktop draft and unsaved-form preservation", () => {
         return new Response(
           JSON.stringify({
             nodes: [{ node_id: "node-1", node_name: "Mac", status: "online", alias: null }],
-            install: { available: true, origin: "https://im.crewden.work", command: "curl" },
+            agents:[], install: { available: true, origin: "https://im.crewden.work", command: "curl", script_url:"https://im.crewden.work/install.sh" },
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
@@ -261,13 +261,13 @@ describe("Desktop draft and unsaved-form preservation", () => {
         return new Response(
           JSON.stringify({
             default_model: "gpt-5",
-            models: [{ model: "gpt-5", display_name: "GPT-5" }],
+            revision:"1", services:[], catalog:[], workspace_base:"/tmp/workspace", models:[{provider:"fixture",model:"gpt-5",display_name:"GPT-5"}],
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
       if (url === "/im/v1/personal-agent") {
-        return new Response(JSON.stringify({ binding: null, creation: null }), {
+        return new Response(JSON.stringify({ binding: null, policy:null, creation: null }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });

@@ -12,6 +12,22 @@
       "types": "./lib/desktop-local-wire.d.ts",
       "default": "./lib/desktop-local-wire.js"
     },
+    "./window-bridge": {
+      "types": "./lib/window-bridge.d.ts",
+      "default": "./lib/window-bridge.js"
+    },
+    "./im-trajectory-http": {
+      "types": "./lib/im-trajectory-http.d.ts",
+      "default": "./lib/im-trajectory-http.js"
+    },
+    "./im-service-http": {
+      "types": "./lib/im-service-http.d.ts",
+      "default": "./lib/im-service-http.js"
+    },
+    "./im-media-http": {
+      "types": "./lib/im-media-http.d.ts",
+      "default": "./lib/im-media-http.js"
+    },
     "./im-device-http": {
       "types": "./lib/im-device-http.d.ts",
       "default": "./lib/im-device-http.js"

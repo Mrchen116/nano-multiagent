@@ -46,7 +46,7 @@ import {
   type ConversationState
 } from "./chat-stream-reducer";
 import { pruneDiscardedHistory, retireChatReadCache } from "./chat-read-cache";
-import { authFetch } from "../auth/auth-fetch";
+import { listAgentSummaries, listNodes as fetchNodes } from "../settings/agents/im-agent-config-api";
 import { useAuthStore } from "../auth/auth-store";
 import { discardOnLeave, forgetInteractionBackground, loadWatermarks, resumeConversation, retryPendingDiscards, retryPrivateDrafts } from "./interaction-background";
 import { subscribeUserStream } from "../../realtime/user-stream";
@@ -239,9 +239,8 @@ function streamReducer(
 }
 
 async function fetchAgents(): Promise<AgentRow[]> {
-  const res = await authFetch("/im/v1/agents");
-  if (!res.ok) throw new Error(`listAgents failed: ${res.status}`);
-  return (await res.json()) as AgentRow[];
+  const agents = await listAgentSummaries();
+  return agents.map(agent => ({...agent, node_id:agent.node_id ?? undefined}));
 }
 
 interface NodeRow {
@@ -254,12 +253,6 @@ interface NodeRow {
 type DistillTargetScope = "agent" | "global";
 
 const DISTILL_SKILL_NAME = "conversation-skill-distiller";
-
-async function fetchNodes(): Promise<NodeRow[]> {
-  const res = await authFetch("/im/v1/nodes");
-  if (!res.ok) throw new Error(`listNodes failed: ${res.status}`);
-  return (await res.json()) as NodeRow[];
-}
 
 function resolveEnabledTools(
   allowlist: string[],

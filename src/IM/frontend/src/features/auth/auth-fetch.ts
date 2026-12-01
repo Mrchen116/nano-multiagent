@@ -47,11 +47,11 @@ export async function authFetch(path: string, init?: RequestInit): Promise<Respo
   return send(readiness.accessToken);
 }
 
-export async function authFetchJson<T>(
+export async function authFetchJson(
   path: string,
   init?: RequestInit,
   operationLabel?: string
-): Promise<T> {
+): Promise<unknown> {
   const res = await authFetch(path, init);
   if (!res.ok) {
     const { detail, code } = await readHttpError(res);
@@ -61,10 +61,10 @@ export async function authFetchJson<T>(
     }
     throw Object.assign(new Error(`${init?.method ?? "GET"} ${path} failed: ${res.status} (${detail})`), meta);
   }
-  return (await res.json()) as T;
+  return res.json() as Promise<unknown>;
 }
 
 /** Execute a domain operation through the browser's authenticated session and decode its actual reply. */
 export async function sendImJson<T>(request: {path: string; init: RequestInit; decode(value: unknown): T}, signal?: AbortSignal, operationLabel?: string): Promise<T> {
-  return request.decode(await authFetchJson<unknown>(request.path, {...request.init, signal}, operationLabel));
+  return request.decode(await authFetchJson(request.path, {...request.init, signal}, operationLabel));
 }

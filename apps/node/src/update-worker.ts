@@ -1,3 +1,4 @@
+import { desktopRequest } from '@nano/product-contracts/desktop-http';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
@@ -290,8 +291,9 @@ async function notifyDesktopHostReload(desktopHome: string, imUrl: string): Prom
     const stateRaw = await readFile(join(desktopHome, 'host-state.json'), 'utf8');
     const hostState = JSON.parse(stateRaw) as { port?: number; reload_token?: string };
     if (hostState.port && hostState.reload_token) {
-      await fetch(`http://127.0.0.1:${hostState.port}/desktop/internal/reload-assets`, {
-        method: 'POST',
+      const reload = desktopRequest('internalReload');
+      await fetch(new URL(reload.path, `http://127.0.0.1:${hostState.port}`), {
+        ...reload.init,
         headers: { 'x-crewden-reload-token': hostState.reload_token, 'x-crewden-im-origin': new URL(imUrl).origin },
         signal: AbortSignal.timeout(3000),
       }).catch(() => {});
