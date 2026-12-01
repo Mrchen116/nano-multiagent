@@ -19,14 +19,19 @@ const workers = controlHttp.refreshWorkers.response.parse({node_id:'node1',worke
   default_model:null,models:[],checked_at:null,
 }]});
 const settings = controlHttp.updateRuntimeSettings.response.parse({...workers,tool_approval_model:null});
+const unread = chatRelayHttp.unreadThreads.response.parse({unread_threads:[{
+  root_message_id:'root-thread', unread_count:2,
+  root_created_at:'2026-12-01T10:00:00Z', latest_reply_at:'2026-12-01T10:01:00Z',
+}]});
 const directory = mkdtempSync(join(tmpdir(), 'nano-ios-projections-'));
 try {
   const binary = join(directory, 'check');
   const sources = ['GeneratedContracts.swift','IMHTTPRoute.swift','IMNativePacket.swift','IMAuthModels.swift'].map(f => join(client, f));
+  sources.push(resolve(client, '../Features/Chat/UnreadThreadsResponse.swift'));
   sources.push(resolve(client, '../Features/Agents/WorkerRuntimeCatalog.swift'));
   if (process.platform === 'darwin') execFileSync('xcrun',['--sdk','macosx','swiftc',...sources,join(import.meta.dirname,'NativeHTTPFixture.swift'),'-o',binary], {stdio:'inherit'});
   else execFileSync('swiftc',[...sources,join(import.meta.dirname,'NativeHTTPFixture.swift'),'-o',binary], {stdio:'inherit'});
-  const output = JSON.parse(execFileSync(binary,[],{input:JSON.stringify({program,browser,permission,workers,settings}),encoding:'utf8'}));
+  const output = JSON.parse(execFileSync(binary,[],{input:JSON.stringify({program,browser,permission,workers,settings,unread}),encoding:'utf8'}));
   identityHttp.login.body.parse(output.login);
   identityHttp.register.body.parse(output.register);
   identityHttp.refresh.programBody.parse(output.refresh);

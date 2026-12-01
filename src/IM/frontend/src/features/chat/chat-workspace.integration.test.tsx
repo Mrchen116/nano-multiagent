@@ -2781,4 +2781,53 @@ describe("ChatWorkspacePage — integration", () => {
     });
     expect(screen.queryByRole("dialog", { name: /Group settings/i })).not.toBeInTheDocument();
   });
+
+  it("feat-849: returning to a conversation with cached messagesQuery preserves unread_threads jump pill", async () => {
+    const user = userEvent.setup();
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (/\/im\/v1\/conversations\/c2\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "m-c2-tail",
+                conversation_id: "c2",
+                sender_user_id: "user-uuid-planner",
+                sender_type: "agent",
+                sender: { type: "agent", id: "a-planner", display_name: "Planner" },
+                content: "Latest tail message",
+                attachments: [],
+                delivery_status: "completed",
+                created_at: "2026-05-01T00:10:00Z"
+              }
+            ],
+            next_before_message_id: "m-c2-tail",
+            unread_threads: [
+              {
+                root_message_id: "root-offscreen-1",
+                unread_count: 2,
+                root_created_at: "2026-05-01T00:00:00Z",
+                latest_reply_at: "2026-05-01T00:05:00Z"
+              }
+            ]
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return baseFetch(input, init);
+    }));
+
+    renderAtRoute("/chat/c2");
+    expect(await screen.findByTestId("thread-unread-jump-pill")).toHaveTextContent("1 unread thread");
+
+    await user.click(screen.getByRole("button", { name: /Planner/i }));
+    await screen.findByText("Hi Planner");
+    expect(screen.queryByTestId("thread-unread-jump-pill")).not.toBeInTheDocument();
+
+    // Return to c2 while messagesQuery.data is already warm in React Query cache.
+    await user.click(screen.getByRole("button", { name: /Research Squad/i }));
+    expect(await screen.findByTestId("thread-unread-jump-pill")).toHaveTextContent("1 unread thread");
+  });
 });

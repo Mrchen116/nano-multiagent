@@ -4,7 +4,9 @@ import { settingsHttp } from './im-settings-http.js';
 
 const id = z.string().min(1);
 const conversation = z.object({conversation_id:id});
-const preference = conversation.extend({unread_count:z.int().nonnegative(),is_muted:z.boolean(),is_pinned:z.boolean()});
+const count=z.int().nonnegative();
+const preference = conversation.extend({unread_count:count,main_unread_count:count.optional(),unread_thread_count:count.optional(),is_muted:z.boolean(),is_pinned:z.boolean()});
+const readCounts=preference.extend({thread_root_message_id:id.optional(),thread_unread_count:count.optional()});
 const presence = z.object({node_id:id, status:id});
 const stateEvents: Readonly<Record<string,z.ZodType>> = {
   'agent.work.updated':z.object({agent_id:id,revision:z.int().nonnegative(),readiness_changed:z.boolean().optional()}),
@@ -17,7 +19,10 @@ const stateEvents: Readonly<Record<string,z.ZodType>> = {
   'conversation.membership_changed':conversation,
   'conversation.execution_cleanup':conversation.extend({execution_cleanup_revision:z.int().nonnegative()}),
   'conversation.preference_updated':preference,
-  'conversation.read':preference.extend({last_read_message_id:id.nullable()}),
+  'conversation.read':z.union([
+    readCounts.extend({last_read_message_id:id.nullable()}),
+    readCounts.extend({thread_root_message_id:id,thread_unread_count:z.literal(0),last_read_message_id:z.undefined()}),
+  ]),
   'message.receipts_changed':conversation,
   'relay.delivery_receipt':conversation.extend({message_id:id,relay_task_id:id,delivery_status:id}),
   'relay.failed':conversation.extend({message_id:id,progress_state:z.literal('failed'),semantic:id,detail:z.string(),reason:id}),

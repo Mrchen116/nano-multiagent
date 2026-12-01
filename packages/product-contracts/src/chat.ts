@@ -151,6 +151,13 @@ export interface MessageReceipt {
   status: MessageReceiptStatus;
 }
 
+export interface UnreadThreadSummary {
+  root_message_id: string;
+  unread_count: number;
+  root_created_at: string;
+  latest_reply_at: string;
+}
+
 export interface ChatMessage {
   id: string; conversation_id: string; sender_user_id: string; sender_type: string; lifecycle_revision: number | null;
   content: string; delivery_status: string; created_at: string; timezone: string | null; elapsed_ms: number | null; kernel_message_id: string | null;
@@ -160,6 +167,7 @@ export interface ChatMessage {
   thread_root_message_id?: string;
   thread?: {
     reply_count: number;
+    unread_count?: number;
     recent_replies?: {id: string; sender_user_id: string; display_name: string; preview: string}[];
     latest_preview?: string;
     latest_at?: string;

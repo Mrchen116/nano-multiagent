@@ -1,7 +1,7 @@
 // Canonical REST client for the Chat surface. All calls share authFetch so
 // token refresh and retry semantics stay owned by the auth transport.
 
-import { chatRequest, type ChatBody, type ChatRequest, type ChatQuery, type ChatResult } from '@nano/product-contracts/im-chat-http';
+import { chatRelayHttp,chatRequest, type ChatBody, type ChatRequest, type ChatQuery, type ChatResult } from '@nano/product-contracts/im-chat-http';
 import { InteractionSubmissionError } from "./interactive/submission-error";
 import { authFetch, authFetchJson } from "../auth/auth-fetch";
 import { useAuthStore } from "../auth/auth-store";
@@ -15,8 +15,8 @@ import type {
   Message
 } from "./chat-types";
 
-async function readChat<T>(request: ChatRequest<T>, label?: string): Promise<T> {
-  return request.decode(await authFetchJson(request.path, request.init, label));
+async function readChat<T>(request: ChatRequest<T>, label?: string, signal?: AbortSignal): Promise<T> {
+  return request.decode(await authFetchJson(request.path, signal ? {...request.init,signal} : request.init, label));
 }
 
 export async function listConversations(): Promise<Conversation[]> {
@@ -37,6 +37,10 @@ export interface ListMessagesOptions {
 }
 
 export type ListMessagesResult = ChatResult<'listMessages'>;
+
+export function listUnreadThreads(conversationId: string, signal?: AbortSignal) {
+  return readChat(chatRelayHttp.unreadThreads.request({params:{conversation_id:conversationId}}),'listUnreadThreads',signal);
+}
 
 export async function listMessages(
   conversationId: string,

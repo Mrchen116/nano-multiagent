@@ -199,6 +199,7 @@ extension IMHTTPRoute {
         .init("/im/v1/conversations/:conversation_id/participants", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/read", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/task-activity", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/:conversation_id/unread-threads", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/nodes/:node_id/agents", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/approval", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/nodes/:node_id/browser", ["POST": .json]),
@@ -304,6 +305,7 @@ extension IMNativeOperation {
     static let chatRelayWsTicket = Self("chatRelay.wsTicket", "POST", "/im/v1/auth/ws-ticket")
     static let chatRelaySync = Self("chatRelay.sync", "GET", "/im/v1/sync")
     static let chatRelayReceipts = Self("chatRelay.receipts", "POST", "/im/v1/message-receipts")
+    static let chatRelayUnreadThreads = Self("chatRelay.unreadThreads", "GET", "/im/v1/conversations/:conversation_id/unread-threads")
     static let chatRelayThread = Self("chatRelay.thread", "GET", "/im/v1/conversations/:conversation_id/threads/:root_id")
     static let chatRelayFollow = Self("chatRelay.follow", "POST", "/im/v1/conversations/:conversation_id/threads/:root_id/follow")
     static let chatRelayPermission = Self("chatRelay.permission", "POST", "/im/v1/conversations/:conversation_id/permissions/:request_id")

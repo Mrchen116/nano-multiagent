@@ -45,6 +45,16 @@ it('round-trips the user socket, replay cursor, threads and correlated gateway c
     expect((await fetch(center.base + follow.path,{method:'POST',headers:{...bareHeaders,'content-type':'application/json'},body:'{}'})).status).toBe(400);
     expect((await read(chatRelayHttp.thread.request({params}))).following).toBe(false);
     expect(await read(chatRelayHttp.follow.request({params,body:{following:true}}))).toEqual({following:true});
+    await read(chatRequest('createMessage',{params:{conversation_id:room.id},body:{sender:{type:'user',id:'bob'},content:'Thread reply',thread_root_message_id:root.id,attachments:[],timezone:'UTC'}}),center.tokens.bob);
+    const unread=chatRelayHttp.unreadThreads.request({params:{conversation_id:room.id}});
+    expect((await read(unread)).unread_threads).toEqual([{root_message_id:root.id,unread_count:1,root_created_at:root.created_at,latest_reply_at:expect.any(String)}]);
+    const page=await read(chatRequest('listMessages',{params:{conversation_id:room.id},query:{}}));
+    expect(page.unread_threads?.[0].root_message_id).toBe(root.id);
+    expect(page.items[0]).toMatchObject({message:{id:root.id,thread:{unread_count:1}}});
+    expect(await read(chatRelayHttp.follow.request({params,body:{following:false}}))).toEqual({following:false});
+    const cleared=await browser.next(f=>f.event_type==='conversation.read'&&f.data.thread_root_message_id===root.id);
+    expect(userEventFrame(cleared)?.payload).toMatchObject({thread_unread_count:0,unread_thread_count:0,main_unread_count:0});
+    expect(await read(unread)).toEqual({unread_threads:[]});
     expect(await read(chatRelayHttp.receipts.request({body:{message_ids:[root.id]}}),center.tokens.bob)).toEqual({ok:true});
 
     g.socket.send(JSON.stringify({type:'node.heartbeat',payload:[]}));

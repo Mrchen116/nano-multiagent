@@ -2,6 +2,11 @@ import Foundation
 import Observation
 import os
 
+private struct MessageDetailEnvelope: IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.chatGetMessageDetail]
+    let message: ChatMessage
+}
+
 /// Projection of the local chat store plus the user's intents.
 ///
 /// The database is the durable truth; the arrays below are what the UI renders. Every write
@@ -24,6 +29,7 @@ final class ChatStore {
     private var notifiedDedupeKeys: [String] = []
     var taskCardsRevision = 0
     var timelines: [String: [TimelineItem]] = [:]
+    var unreadThreads: [String: [UnreadThreadSummary]] = [:]
     private var receivedTimelineResults: Set<String> = []
     var before: [String: String] = [:]
     /// Conversations with a known incomplete local window: older history needs the network.
@@ -549,7 +555,7 @@ final class ChatStore {
         queuedDrafts = [:]; dirtyDraftIDs = []
         stop()
         pendingDelivery.removeAll()
-        timelines = [:]; drafts = [:]; replies = [:]; messageLocation = nil; attachments = [:]; uploadDrafts = [:]; pending = [:]; conversations = []
+        timelines = [:]; unreadThreads = [:]; drafts = [:]; replies = [:]; messageLocation = nil; attachments = [:]; uploadDrafts = [:]; pending = [:]; conversations = []
         inspectedConversation = nil; before = [:]; olderNeedsNetwork = []; receivedTimelineResults = []
         interactionPending = [:]; interactionConversations = [:]; interactionSending = []; sending = []
         discarded = []; revokedChats = []; checkingAccess = []; selectedID = nil; interactionDrafts.clear(); composeRequest = nil; banner = nil
@@ -564,6 +570,25 @@ final class ChatStore {
         taskCardsRevision = 0
     }
 
+    func refreshUnreadThreads(_ id: String) async {
+        guard !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
+        if let response = try? await client.unreadThreads(id) {
+            unreadThreads[id] = response.unread_threads
+        }
+    }
+
+    func refreshThreadRoot(_ conversationID: String, rootID: String) async {
+        guard !revokedChats.contains(conversationID), !checkingAccess.contains(conversationID) else { return }
+        guard timelines[conversationID]?.contains(where: { $0.message?.id == rootID }) == true else { return }
+        let path = "/im/v1/conversations/\(conversationID.pathComponent)/messages/\(rootID.pathComponent)"
+        guard let updated = (try? await client.get(path) as MessageDetailEnvelope)?.message else { return }
+        if var timeline = timelines[conversationID],
+           let idx = timeline.firstIndex(where: { $0.message?.id == rootID }) {
+            timeline[idx].message = updated
+            timelines[conversationID] = timeline
+        }
+    }
+
     /// Resolve a pending thread jump scoped strictly to `conversationID`, decoding the
     /// `{ message, execution_cleanup_revision }` detail envelope when outside the loaded window.
     func resolvePendingThreadRoot(conversationID: String) async -> ChatMessage? {
@@ -571,10 +596,6 @@ final class ChatStore {
         if let found = timelines[conversationID]?.compactMap(\.message).first(where: { $0.id == target.rootMessageID }) {
             pendingThreadTarget = nil
             return found
-        }
-        struct MessageDetailEnvelope: Decodable, Sendable, IMHTTPReply {
-            static let imReplies: Set<IMNativeOperation> = [.chatGetMessageDetail]
-            let message: ChatMessage
         }
         let path = "/im/v1/conversations/\(conversationID.pathComponent)/messages/\(target.rootMessageID.pathComponent)"
         let loaded = (try? await client.get(path) as MessageDetailEnvelope)?.message
@@ -1029,6 +1050,9 @@ final class ChatStore {
                 $0.receipts_requested == true && $0.sender_user_id != user.id
             }.map(\.id))
             if older || before[id] == nil { before[id] = page.next_before_message_id }
+            if !older, let serverUnreadThreads = page.unread_threads {
+                unreadThreads[id] = serverUnreadThreads
+            }
             if !older, let anchor, pendingReadingPositions[id] == anchor {
                 pendingReadingPositions[id] = nil
                 if page.items.contains(where: { $0.id == anchor }) { restoreReadingPositions[id] = anchor }
@@ -1175,8 +1199,38 @@ final class ChatStore {
         if event.event_type == "conversation.read" || event.event_type == "conversation.preference_updated" {
             if let chat, let index = conversations.firstIndex(where: { $0.id == chat }) {
                 if let unread = data["unread_count"].intValue { conversations[index].unread_count = max(0, unread) }
+                if let mainUnread = data["main_unread_count"].intValue { conversations[index].main_unread_count = max(0, mainUnread) }
+                if let threadUnread = data["unread_thread_count"].intValue { conversations[index].unread_thread_count = max(0, threadUnread) }
                 if let muted = data["is_muted"].boolValue { conversations[index].is_muted = muted }
                 if let pinned = data["is_pinned"].boolValue { conversations[index].is_pinned = pinned }
+                let updated = conversations[index]
+                Task {
+                    if let request = try? await readRequest() {
+                        _ = try? await persistConversation(updated, request: request)
+                    }
+                }
+            }
+            if event.event_type == "conversation.read", let chat, let readRoot = data["thread_root_message_id"].stringValue {
+                let remaining = max(0, data["thread_unread_count"].intValue ?? 0)
+                if var list = unreadThreads[chat] {
+                    if remaining == 0 {
+                        list.removeAll { $0.root_message_id == readRoot }
+                    } else if let idx = list.firstIndex(where: { $0.root_message_id == readRoot }) {
+                        list[idx].unread_count = remaining
+                    }
+                    unreadThreads[chat] = list
+                }
+                if var items = timelines[chat] {
+                    var patched = false
+                    for i in items.indices where items[i].message?.id == readRoot {
+                        if items[i].message?.thread != nil {
+                            items[i].message?.thread?.unread_count = remaining
+                            patched = true
+                        }
+                    }
+                    if patched { timelines[chat] = items }
+                }
+                dirtyChats.insert(chat)
             }
             needsList = true
             scheduleRefresh()
@@ -1197,6 +1251,12 @@ final class ChatStore {
         needsList = true
         if let root = data["thread_root_message_id"].stringValue, root == openThreadRoot {
             threadRevision += 1
+        }
+        if let chat, chat == selectedID, let root = data["thread_root_message_id"].stringValue {
+            Task {
+                await refreshUnreadThreads(chat)
+                await refreshThreadRoot(chat, rootID: root)
+            }
         }
         let notifyUsers = data["thread_notify_user_ids"].arrayValue
         let shouldNotify = notifyUsers?.contains { $0.stringValue == user.id } ?? true

@@ -730,7 +730,7 @@ final class ChatRepositoryTests: XCTestCase {
         let schemaVer = try await rawQueue.read { db in
             try String.fetchOne(db, sql: "SELECT value FROM cache_meta WHERE key='schema.version'")
         }
-        XCTAssertEqual(schemaVer, "9")
+        XCTAssertEqual(schemaVer, "10")
         try rawQueue.close()
 
         let reopened = try open(location)

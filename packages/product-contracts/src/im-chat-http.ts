@@ -2,7 +2,7 @@ import { z } from 'zod';
 import {replyProcessItem} from './chat-codec.js';
 import type { RelayInput } from './index.js';
 import { imJsonOperation } from './im-json-operation.js';
-import { MESSAGE_RECEIPT_STATUSES, type ChatProcessSummary, type ChatThinking } from './chat.js';
+import { MESSAGE_RECEIPT_STATUSES, type UnreadThreadSummary, type ChatProcessSummary, type ChatThinking } from './chat.js';
 import type { InteractionDraft, InteractionReplyInput, MessageInteractive } from './interactive-types.js';
 import type { imHttpRoutes } from './im-http-routes.js';
 
@@ -24,6 +24,7 @@ const visibility = z.enum(['public','private']);
 const conversation = z.object({
   id:string,title:string,type:string,direct_kind:string.nullable(),participants:z.array(actor),participant_ids:z.array(string),
   owner_id:string,creator_id:string,created_at:string,is_pinned:bool,is_muted:bool,unread_count:number,
+  main_unread_count:z.int().nonnegative().optional(),unread_thread_count:z.int().nonnegative().optional(),
   last_message_preview:string.nullable(),last_message_at:string.nullable(),last_message_sender_name:text,
   last_message_card:z.object({title:string.nullable()}).nullish(),last_message_system_notice:notice.nullish(),
   visibility:visibility.optional(),is_member:bool.optional(),is_observer:bool.optional(),can_write:bool.optional(),
@@ -76,7 +77,7 @@ const message = z.object({
   delivery_status:z.enum(['pending','sent','running','completed','failed']),created_at:string,
   permission_requests:z.array(permission),reply_to:z.object({message_id:string,sender:actor,content:string,attachments:z.array(attachment)}).optional(),
   thread_root_message_id:string.optional(),thread:z.object({
-    reply_count:number,recent_replies:z.array(z.object({id:string,sender_user_id:string,display_name:string,preview:string})).optional(),
+    reply_count:number,unread_count:z.int().nonnegative().optional(),recent_replies:z.array(z.object({id:string,sender_user_id:string,display_name:string,preview:string})).optional(),
     latest_preview:string.optional(),latest_at:string.optional(),participants:z.array(z.object({id:string,display_name:string})).optional(),
   }).optional(),
   interactive:interactive.optional(),interaction_reply:interactionReply.extend({
@@ -122,7 +123,11 @@ const searchPage = z.object({
   messages:z.array(z.object({message_id:string,conversation_id:string,conversation_name:string,sender_name:string,created_at:string,snippet:string,thread_root_message_id:string.optional()})),
   next_cursor:string.optional(),
 });
-const historyPage = z.object({
+const unreadThread=z.object({
+  root_message_id:string,unread_count:z.int().positive(),root_created_at:string,latest_reply_at:string,
+}) satisfies z.ZodType<UnreadThreadSummary>;
+const unreadThreads=z.object({unread_threads:z.array(unreadThread)});
+const historyPage = unreadThreads.partial().extend({
   items:z.array(timeline),next_before_message_id:string.nullable(),direct_read_through_message_id:string.optional(),execution_cleanup_revision:number.optional(),
 });
 const named = z.object({name:string,description:string});
@@ -253,6 +258,7 @@ export const chatRelayHttp = {
   sync:imJsonOperation('/im/v1/sync','GET',syncCursor.extend({items:z.array(resultConversation)})),
   syncCursor:imJsonOperation('/im/v1/sync','GET',syncCursor),
   receipts:{body:receiptBody,...imJsonOperation('/im/v1/message-receipts','POST',ack,receiptBody)},
+  unreadThreads:imJsonOperation('/im/v1/conversations/:conversation_id/unread-threads','GET',unreadThreads),
   thread:imJsonOperation(threadPath,'GET',z.object({root:resultMessage,following:bool,items:z.array(z.object({type:z.literal('message'),message:resultMessage}))})),
   follow:imJsonOperation(`${threadPath}/follow`,'POST',z.object({following:bool}),z.object({following:bool})),
   permission:imJsonOperation('/im/v1/conversations/:conversation_id/permissions/:request_id','POST',

@@ -31,6 +31,7 @@ import {
   forkConversation,
   listConversations,
   listMessages,
+  listUnreadThreads,
   searchMessages,
   markConversationRead,
   getConversationCommands,
@@ -51,6 +52,7 @@ import { useAuthStore } from "../auth/auth-store";
 import { discardOnLeave, forgetInteractionBackground, loadWatermarks, resumeConversation, retryPendingDiscards, retryPrivateDrafts } from "./interaction-background";
 import { subscribeUserStream } from "../../realtime/user-stream";
 import { useLocalUnreadFeedback } from "../notifications/local-unread-feedback";
+import type { UnreadThreadJumpOutcome } from "./components/thread-unread-jump-pill";
 import {
   classifyConversationKind,
   type Attachment,
@@ -60,6 +62,7 @@ import {
   type Message,
   type PermissionRequest,
   type TimelineItem,
+  type UnreadThreadSummary,
   type WsEvent
 } from "./chat-types";
 import {
@@ -179,8 +182,37 @@ function streamReducer(
     | { type: "retire_history"; conversationId: string }
     | { type: "event"; event: WsEvent; sendersById?: Record<string, string | undefined> }
     | { type: "append_optimistic"; message: Message }
+    | { type: "patch_thread_unread"; rootMessageId: string; unreadCount: number }
+    | { type: "patch_thread_root"; message: Message }
 ): ConversationState {
   if (action.type === "retire_history") return { ...emptyConversationState, conversation_id: action.conversationId };
+  if (action.type === "patch_thread_unread") {
+    let changed = false;
+    const timeline = (state.timeline ?? []).map((item) => {
+      if (item.type !== "message" || item.message.id !== action.rootMessageId || !item.message.thread) return item;
+      if ((item.message.thread.unread_count ?? 0) === action.unreadCount) return item;
+      changed = true;
+      return {
+        type: "message" as const,
+        message: { ...item.message, thread: { ...item.message.thread, unread_count: action.unreadCount } },
+      };
+    });
+    return changed
+      ? { ...state, timeline, messages: timeline.flatMap((item) => item.type === "message" ? [item.message] : []) }
+      : state;
+  }
+  if (action.type === "patch_thread_root") {
+    if (action.message.conversation_id !== state.conversation_id) return state;
+    let found = false;
+    const timeline = (state.timeline ?? []).map((item) => {
+      if (item.type !== "message" || item.message.id !== action.message.id) return item;
+      found = true;
+      return { type: "message" as const, message: mergeMessageWithExisting(action.message, item.message) };
+    });
+    return found
+      ? { ...state, timeline, messages: timeline.flatMap((item) => item.type === "message" ? [item.message] : []) }
+      : state;
+  }
   if (action.type === "reset" || action.type === "prepend_history") {
     const targetConversationId = action.type === "reset" ? action.conversationId : state.conversation_id;
     if (targetConversationId === null) return state;
@@ -231,10 +263,15 @@ function streamReducer(
     // bugfix-419: sort the new list so a WS echo with a different created_at
     // (e.g. server clock vs. client optimistic timestamp) lands in order.
     const timeline = mergeTimelineItems(state.timeline ?? [], [{ type: "message", message: action.message }]);
-    return { ...state, readThroughMessageId: action.message.id, timeline, messages: timeline.flatMap((item) => item.type === "message" ? [item.message] : []) };
+    return {
+      ...state,
+      ...(action.message.thread_root_message_id ? {} : { readThroughMessageId: action.message.id }),
+      timeline,
+      messages: timeline.flatMap((item) => item.type === "message" ? [item.message] : []),
+    };
   }
   const next = applyWsEvent(state, action.event, { sendersById: action.sendersById });
-  return next !== state && action.event.type === "message.created"
+  return next !== state && action.event.type === "message.created" && !action.event.thread_root_message_id
     ? {...next, readThroughMessageId: action.event.message_id} : next;
 }
 
@@ -327,6 +364,10 @@ export function ChatWorkspacePage() {
   const workReturnUrl = typeof location.state?.workReturnUrl === "string" ? location.state.workReturnUrl : null;
   const [locatorNotice, setLocatorNotice] = useState("");
   const locatedRef = useRef("");
+  const [unreadThreads, setUnreadThreads] = useState<UnreadThreadSummary[]>([]);
+  const jumpAbortRef = useRef<AbortController | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
+  const threadRefreshTimersRef = useRef<Map<string, number>>(new Map());
   const chatRootRef = useRef<HTMLDivElement>(null);
   const isMobile = useIsMobile();
   const queryClient = useQueryClient();
@@ -782,12 +823,23 @@ export function ChatWorkspacePage() {
 
   useEffect(() => {
     historyRequestRef.current?.controller.abort();
+    jumpAbortRef.current?.abort();
+    jumpAbortRef.current = null;
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+    for (const timer of threadRefreshTimersRef.current.values()) {
+      window.clearTimeout(timer);
+    }
+    threadRefreshTimersRef.current.clear();
     if (deniedConversation.current !== conversationId) deniedConversation.current = undefined;
     conversationIdRef.current = conversationId;
     olderMessageIdsRef.current = null;
     setHistoryCursor(null);
     setHasMoreHistory(null);
     setIsLoadingHistory(false);
+    setUnreadThreads([]);
     historyRequestRef.current = null;
     pendingLiveMessageIdsRef.current.clear();
     pendingDiscardedMessageIdsRef.current.clear();
@@ -795,6 +847,16 @@ export function ChatWorkspacePage() {
       dispatch({ type: "reset", conversationId, timeline: [] });
     }
     return () => {
+      jumpAbortRef.current?.abort();
+      jumpAbortRef.current = null;
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = null;
+      }
+      for (const timer of threadRefreshTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      threadRefreshTimersRef.current.clear();
       if (conversationId) pruneDiscardedHistory(queryClient, conversationId, visitDiscards.current);
       visitDiscards.current.clear();
     };
@@ -837,9 +899,92 @@ export function ChatWorkspacePage() {
       }
     }
     dispatch({ type: "reset", conversationId, timeline: restored, readThroughMessageId: messagesQuery.data.direct_read_through_message_id, preserveMessageIds, discardedMessageIds });
+    if (messagesQuery.data.unread_threads !== undefined) {
+      setUnreadThreads(messagesQuery.data.unread_threads);
+    }
     pendingLiveMessageIdsRef.current.clear();
     pendingDiscardedMessageIdsRef.current.clear();
   }, [conversationId, Boolean(activeConversation), messagesQuery.data]);
+
+  const historyCursorRef = useRef<string | null>(null);
+  historyCursorRef.current = historyCursor;
+  const hasMoreHistoryRef = useRef<boolean | null>(null);
+  hasMoreHistoryRef.current = hasMoreHistory;
+  const streamMessagesRef = useRef<Message[]>([]);
+  streamMessagesRef.current = streamState.messages;
+
+  const flashLocatedRoot = useCallback((rootId: string): boolean => {
+    const element = Array.from(chatRootRef.current?.querySelectorAll<HTMLElement>("[data-message-id]") ?? []).find(
+      (node) => node.dataset.messageId === rootId
+    );
+    if (!element) return false;
+    chatRootRef.current?.querySelectorAll(".im-work-message-target").forEach((node) => {
+      node.classList.remove("im-work-message-target");
+    });
+    element.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    element.classList.add("im-work-message-target");
+    element.tabIndex = -1;
+    element.focus({ preventScroll: true });
+    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => {
+      element.classList.remove("im-work-message-target");
+      flashTimerRef.current = null;
+    }, 1800);
+    return true;
+  }, []);
+
+  const handleJumpToUnreadThread = useCallback(async (rootId: string): Promise<UnreadThreadJumpOutcome> => {
+    if (!conversationId || !activeConversation) return "failed";
+    if (streamMessagesRef.current.some((m) => m.id === rootId)) {
+      if (flashLocatedRoot(rootId)) return "located";
+    }
+    jumpAbortRef.current?.abort();
+    const controller = new AbortController();
+    jumpAbortRef.current = controller;
+    let cursor = historyCursorRef.current;
+    let hasMore = hasMoreHistoryRef.current === true;
+    const maxPages = 20;
+    try {
+      for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+        if (controller.signal.aborted || conversationIdRef.current !== conversationId) return "located";
+        if (!hasMore || !cursor) return "limit_exceeded";
+        const page = await listMessages(conversationId, {
+          limit: HISTORY_PAGE_SIZE,
+          beforeMessageId: cursor,
+          view: "summary",
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || conversationIdRef.current !== conversationId) return "located";
+        const olderIds = olderMessageIdsRef.current ?? new Set<string>();
+        olderMessageIdsRef.current = olderIds;
+        let foundInPage = false;
+        for (const item of page.items) {
+          const messageId = item.type === "message" ? item.message.id : !("type" in item) ? (item as Message).id : null;
+          if (!messageId) continue;
+          olderIds.add(messageId);
+          if (messageId === rootId) foundInPage = true;
+        }
+        dispatch({ type: "prepend_history", timeline: page.items });
+        cursor = page.next_before_message_id;
+        hasMore = page.next_before_message_id !== null;
+        setHistoryCursor(cursor);
+        setHasMoreHistory(hasMore);
+        if (foundInPage) {
+          await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+          if (!controller.signal.aborted && conversationIdRef.current === conversationId) {
+            flashLocatedRoot(rootId);
+          }
+          return "located";
+        }
+      }
+      return "limit_exceeded";
+    } catch {
+      if (controller.signal.aborted) return "located";
+      return "failed";
+    } finally {
+      if (jumpAbortRef.current === controller) jumpAbortRef.current = null;
+    }
+  }, [conversationId, Boolean(activeConversation), flashLocatedRoot]);
 
   const loadOlderMessages = useCallback(async () => {
     if (!conversationId || !activeConversation || !historyCursor || hasMoreHistory !== true || isLoadingHistory) return;
@@ -1085,10 +1230,51 @@ export function ChatWorkspacePage() {
           void queryClient.invalidateQueries({queryKey:['chat','messages',conversationIdRef.current]});
           void queryClient.invalidateQueries({queryKey:['chat','thread',conversationIdRef.current]});
         }
+        if (event.eventType === "conversation.read" && event.payload.conversation_id === conversationIdRef.current) {
+          const readRoot = event.payload.thread_root_message_id;
+          if (typeof readRoot === "string" && readRoot) {
+            const remaining = typeof event.payload.thread_unread_count === "number"
+              ? Math.max(0, Math.trunc(event.payload.thread_unread_count))
+              : 0;
+            dispatch({ type: "patch_thread_unread", rootMessageId: readRoot, unreadCount: remaining });
+            setUnreadThreads((prev) =>
+              remaining === 0
+                ? prev.filter((item) => item.root_message_id !== readRoot)
+                : prev.map((item) =>
+                    item.root_message_id === readRoot ? { ...item, unread_count: remaining } : item
+                  )
+            );
+          }
+        }
         const threadRoot = event.payload.thread_root_message_id;
         if (typeof threadRoot === "string" && event.payload.conversation_id === conversationIdRef.current &&
             ["message.created", "message.sent", "message.completed", "message.reconciled", "message.discarded", "permission.request", "permission.submitted", "permission.resolved"].includes(event.eventType)) {
           void queryClient.invalidateQueries({queryKey: ["chat", "thread", conversationIdRef.current, threadRoot]});
+          const activeCid = conversationIdRef.current;
+          if (activeCid && ["message.created", "message.sent", "message.completed", "message.reconciled", "message.discarded"].includes(event.eventType)) {
+            const refreshKey = `${activeCid}:${threadRoot}`;
+            const existingTimer = threadRefreshTimersRef.current.get(refreshKey);
+            if (existingTimer !== undefined) window.clearTimeout(existingTimer);
+            const timerId = window.setTimeout(() => {
+              threadRefreshTimersRef.current.delete(refreshKey);
+              if (conversationIdRef.current !== activeCid) return;
+              const controller = new AbortController();
+              void listUnreadThreads(activeCid, controller.signal)
+                .then((res) => {
+                  if (conversationIdRef.current === activeCid) setUnreadThreads(res.unread_threads);
+                })
+                .catch(() => undefined);
+              void getMessageDetail(activeCid, threadRoot, controller.signal)
+                .then((detail) => {
+                  if (conversationIdRef.current === activeCid) {
+                    dispatch({ type: "patch_thread_root", message: detail.message });
+                  }
+                })
+                .catch(() => undefined);
+              void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+            }, 120);
+            threadRefreshTimersRef.current.set(refreshKey, timerId);
+          }
         }
         const chatEvent = toChatWsEvent(event.eventType, event.payload, event.eventId);
         if (chatEvent?.type === "message.discarded") {
@@ -1665,6 +1851,8 @@ export function ChatWorkspacePage() {
             focusMessageId={locatorMessageId}
             initialThreadId={threadLocator}
             threadMessageId={explicitLocator}
+            unreadThreads={unreadThreads}
+            onJumpToUnreadThread={handleJumpToUnreadThread}
             onOpenThread={id => {
               if (id === threadLocator) return;
               navigate(`${location.pathname}?thread=${encodeURIComponent(id)}`, {

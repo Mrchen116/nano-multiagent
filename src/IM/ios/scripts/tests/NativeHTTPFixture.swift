@@ -18,6 +18,15 @@ import FoundationNetworking
         precondition((try? JSONDecoder().decode(TokenPair.self, from: browser)) == nil)
         try IMHTTPRoute.validateReply(data("program"), path: "/im/v1/auth/refresh", method: "POST", operations: TokenPair.imReplies)
         try rejects { try IMHTTPRoute.validateReply(browser, path: "/im/v1/auth/refresh", method: "POST", operations: TokenPair.imReplies) }
+        let unread = try JSONDecoder().decode(UnreadThreadsResponse.self, from: data("unread"))
+        precondition(unread.unread_threads.count == 1 && unread.unread_threads[0].id == "root-thread"
+                     && unread.unread_threads[0].unread_count == 2
+                     && unread.unread_threads[0].root_created_at == "2026-12-01T10:00:00Z"
+                     && unread.unread_threads[0].latest_reply_at == "2026-12-01T10:01:00Z")
+        var unreadRequest = URLRequest(url: URL(string: "http://fixture.invalid/im/v1/conversations/c%2F1/unread-threads")!)
+        unreadRequest.httpMethod = "GET"
+        try IMHTTPRoute.encode(.none, into: &unreadRequest, operations: UnreadThreadsResponse.imReplies)
+        try rejects { try IMHTTPRoute.encode(.none, into: &unreadRequest, operations: [.chatGetMessageDetail]) }
         let workers = try JSONDecoder().decode(NodeWorkersRefreshResponse.self, from: data("workers"))
         let settings = try JSONDecoder().decode(NodeRuntimeSettingsResponse.self, from: data("settings"))
         precondition(workers.node_id == "node1" && workers.worker_runtimes.first?.runtime == "dsh")

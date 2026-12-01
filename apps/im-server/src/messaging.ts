@@ -56,7 +56,7 @@ import {
 } from "./context.js";
 import { conversationAccess, conversationRowAccess, qualifiedUser, readableConversationIds } from "./conversation-access.js";
 import { searchMessages } from './message-search.js';
-import { assertThreadQuote, listUnread, markThreadRead, threadAddressesAgent, threadRelayMetadata, threadRootOrFail } from './threads.js';
+import { assertThreadQuote, clearThreadUnread, listUnread, listUnreadThreads, markThreadRead, threadAddressesAgent, threadRelayMetadata, threadRootOrFail, unreadThreadBreakdown } from './threads.js';
 import { validateTimeZone, type InteractionContext } from "@nano/product-contracts";
 import { Interactions } from './interactions.js';
 import { WorkerPermissionCards } from './worker-permission-cards.js';
@@ -347,6 +347,9 @@ export class Messaging {
       is_pinned: !!prefs.is_pinned,
       is_muted: !!prefs.is_muted,
       unread_count: prefs.unread_count ?? 0,
+      ...(readerId
+        ? unreadThreadBreakdown(this.db, id, readerId, prefs.unread_count ?? 0)
+        : { main_unread_count: prefs.unread_count ?? 0, unread_thread_count: 0 }),
       last_message_preview: preview,
       last_message_sender_name: senderName,
       last_message_card: !preview && lastMessage?.card_id ? {title: lastMessage.preview_title} : null,
@@ -1323,6 +1326,8 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
         data: {
           conversation_id: id,
           unread_count: updated.unread_count,
+          main_unread_count: updated.main_unread_count,
+          unread_thread_count: updated.unread_thread_count,
           is_muted: updated.is_muted,
           is_pinned: updated.is_pinned,
         },
@@ -1472,16 +1477,18 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       lastRead, id,
     );
     if (!m) fail(400, "message not found");
-    const grouped = one(db,'SELECT type FROM conversations WHERE id=?',id)?.type==='group';
-    const topic = grouped ? m.thread_root_id : null;
+    const conv = one(db, 'SELECT type, external_source FROM conversations WHERE id=?', id);
+    const tracksThreads = !conv?.external_source;
+    const topic = tracksThreads ? (m.thread_root_id ?? null) : null;
+    let remainingThreadUnread: number | undefined;
     const changed = transaction(db, () => {
-      if(topic) markThreadRead(db,id,topic,p.id,lastRead,m.rowid);
+      if (topic) remainingThreadUnread = markThreadRead(db, id, topic, p.id, lastRead, m.rowid);
       else db.prepare(`UPDATE conversation_participants SET last_read_message_id=?,unread_count=?
         WHERE conversation_id=? AND user_id=? AND coalesce((SELECT rowid FROM messages WHERE id=last_read_message_id),0)<=?`)
-        .run(lastRead,listUnread(db,id,p.id,m.rowid),id,p.id,m.rowid);
+        .run(lastRead, listUnread(db, id, p.id, m.rowid), id, p.id, m.rowid);
       return db.prepare(`UPDATE message_receipts SET status=2 WHERE recipient_id=? AND status<2 AND message_id IN
-        (SELECT id FROM messages WHERE conversation_id=? AND rowid<=?${grouped ? ' AND thread_root_id IS ?' : ''})`)
-        .run(p.id,id,m.rowid,...(grouped ? [topic] : [])).changes;
+        (SELECT id FROM messages WHERE conversation_id=? AND rowid<=?${tracksThreads ? ' AND thread_root_id IS ?' : ''})`)
+        .run(p.id, id, m.rowid, ...(tracksThreads ? [topic] : [])).changes;
     });
     if(changed) s.event(id,null,'message.receipts_changed',{});
     const updated = s.conversation(id, p.id);
@@ -1492,9 +1499,12 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       data: {
         conversation_id: id,
         unread_count: updated.unread_count,
+        main_unread_count: updated.main_unread_count,
+        unread_thread_count: updated.unread_thread_count,
         is_muted: updated.is_muted,
         is_pinned: updated.is_pinned,
         last_read_message_id: lastRead,
+        ...(topic ? { thread_root_message_id: topic, thread_unread_count: remainingThreadUnread ?? 0 } : {}),
       },
     });
     return attachHumanAvatars(db, updated);
@@ -1555,12 +1565,41 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     if (p.kind==='gateway') fail(403, 'Human viewer required');
     s.access(p, id, undefined, 'write');
     threadRootOrFail(db, id, root);
+    const chat = one(db, 'SELECT type FROM conversations WHERE id=?', id);
     const payload = chatRelayHttp.follow.bodySchema.safeParse(req.body);
     if (!payload.success) fail(400, 'following must be a boolean');
     const follow = payload.data.following;
-    db.prepare(`INSERT INTO thread_follows(conversation_id,root_message_id,user_id,following,unread_count) VALUES(?,?,?,?,0)
-      ON CONFLICT(conversation_id,root_message_id,user_id) DO UPDATE SET following=excluded.following`).run(id, root, p.id, follow ? 1 : 0);
+    if (!follow && chat?.type === 'direct') fail(422, 'direct_chat_thread_unfollow_not_supported');
+    const cleared = transaction(db, () => {
+      db.prepare(`INSERT INTO thread_follows(conversation_id,root_message_id,user_id,following,unread_count) VALUES(?,?,?,?,0)
+        ON CONFLICT(conversation_id,root_message_id,user_id) DO UPDATE SET following=excluded.following`).run(id, root, p.id, follow ? 1 : 0);
+      return follow ? 0 : clearThreadUnread(db, id, root, p.id);
+    });
+    if (!follow && cleared > 0) {
+      const updated = s.conversation(id, p.id);
+      ctx.gateway.broadcast([p.id], {
+        op: "event",
+        event_type: "conversation.read",
+        conversation_id: id,
+        data: {
+          conversation_id: id,
+          unread_count: updated.unread_count,
+          main_unread_count: updated.main_unread_count,
+          unread_thread_count: updated.unread_thread_count,
+          is_muted: updated.is_muted,
+          is_pinned: updated.is_pinned,
+          thread_root_message_id: root,
+          thread_unread_count: 0,
+        },
+      });
+    }
     return chatRelayHttp.follow.response.parse({following:follow});
+  } });
+  app.route({ ...chatRelayHttp.unreadThreads.route, handler: req => {
+    const p = s.principal(req), id = params(req).conversation_id;
+    s.access(p, id, query(req).agent_id);
+    const reader = p.kind === 'gateway' ? s.agentUser(query(req).agent_id).id : p.id;
+    return chatRelayHttp.unreadThreads.response.parse({unread_threads:listUnreadThreads(db,id,reader)});
   } });
   app.route({ ...chatRoute('listMessages'), handler: (req) => {
     const p = s.principal(req),
@@ -1568,7 +1607,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       q = query(req);
     s.access(p, id, q.agent_id);
     const directReadThrough = !q.before_message_id && one(db,
-      "SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.id=? AND c.type='direct' ORDER BY m.rowid DESC LIMIT 1",id)?.id;
+      "SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.id=? AND c.type='direct' AND m.thread_root_id IS NULL ORDER BY m.rowid DESC LIMIT 1",id)?.id;
     const limit = Math.min(100, Math.max(1, Number(q.limit ?? 50)));
     const before = q.before_message_id
       ? one(
@@ -1606,7 +1645,14 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       const message = q.view === "summary" ? s.records.historySummary(id,row.id) : s.message(row.id);
       items.push({ type: "message", message: s.records.senderView(message,p.id) });
     }
-    const res = { items, ...(directReadThrough ? {direct_read_through_message_id:directReadThrough} : {}), next_before_message_id: more ? page[0]!.id : null, execution_cleanup_revision:executionCleanupRevision(ctx,id) };
+    const unreadThreads = !q.before_message_id && p.kind !== "gateway" ? listUnreadThreads(db, id, p.id) : undefined;
+    const res = {
+      items,
+      ...(directReadThrough ? {direct_read_through_message_id:directReadThrough} : {}),
+      ...(unreadThreads !== undefined ? { unread_threads: unreadThreads } : {}),
+      next_before_message_id: more ? page[0]!.id : null,
+      execution_cleanup_revision:executionCleanupRevision(ctx,id),
+    };
     return p.kind === "gateway" ? res : attachHumanAvatars(db, res);
   } });
 }

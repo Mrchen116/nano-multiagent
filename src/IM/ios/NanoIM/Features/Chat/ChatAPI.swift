@@ -32,6 +32,9 @@ extension IMClient {
     func threadMessages(_ id: String, root: String) async throws -> ThreadPage {
         try await get("/im/v1/conversations/\(id.pathComponent)/threads/\(root.pathComponent)")
     }
+    func unreadThreads(_ id: String) async throws -> UnreadThreadsResponse {
+        try await get("/im/v1/conversations/\(id.pathComponent)/unread-threads")
+    }
     func sendThread(_ id: String, root: String, text: String, userID: String, replyTo: String? = nil) async throws -> ChatMessage {
         struct Body: Encodable, Sendable, IMHTTPBody {
             static let imRequests: Set<IMNativeOperation> = [.chatCreateMessage]

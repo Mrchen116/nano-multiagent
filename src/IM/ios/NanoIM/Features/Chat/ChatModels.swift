@@ -28,6 +28,63 @@ struct ChatPreviewNotice: Codable, Sendable, Hashable {
     }
 }
 
+struct ConversationUnreadSegments: Equatable, Sendable {
+    var main: Int
+    var threads: Int
+}
+
+enum UnreadThreadJumpDirection: String, Equatable, Sendable {
+    case above
+    case below
+}
+
+struct UnreadThreadJumpTarget: Equatable, Sendable {
+    var direction: UnreadThreadJumpDirection
+    var targetRootID: String
+    var totalUnreadThreads: Int
+}
+
+enum UnreadThreadJumpSelector {
+    static func select(
+        unreadThreadIDs: [String],
+        loadedRootIDs: [String],
+        visibleRootIDs: Set<String>
+    ) -> UnreadThreadJumpTarget? {
+        let total = unreadThreadIDs.count
+        guard total > 0 else { return nil }
+
+        var indexByID: [String: Int] = [:]
+        indexByID.reserveCapacity(loadedRootIDs.count)
+        for (idx, id) in loadedRootIDs.enumerated() {
+            indexByID[id] = idx
+        }
+
+        var lastVisibleIdx = -1
+        for (idx, id) in loadedRootIDs.enumerated() where visibleRootIDs.contains(id) {
+            lastVisibleIdx = idx
+        }
+
+        var above: [String] = []
+        var below: [String] = []
+        for rootID in unreadThreadIDs {
+            if visibleRootIDs.contains(rootID) { continue }
+            if let loadedIdx = indexByID[rootID], lastVisibleIdx != -1, loadedIdx > lastVisibleIdx {
+                below.append(rootID)
+            } else {
+                above.append(rootID)
+            }
+        }
+
+        if let firstBelow = below.first {
+            return UnreadThreadJumpTarget(direction: .below, targetRootID: firstBelow, totalUnreadThreads: total)
+        }
+        if let firstAbove = above.first {
+            return UnreadThreadJumpTarget(direction: .above, targetRootID: firstAbove, totalUnreadThreads: total)
+        }
+        return nil
+    }
+}
+
 struct Conversation: Codable, Identifiable, Sendable, Hashable {
     var id: String
     var title: String
@@ -40,6 +97,8 @@ struct Conversation: Codable, Identifiable, Sendable, Hashable {
     var is_pinned: Bool
     var is_muted: Bool
     var unread_count: Int
+    var main_unread_count: Int? = nil
+    var unread_thread_count: Int? = nil
     var last_message_preview: String?
     var last_message_sender_name: String?
     var last_message_card: ChatCardPreview?
@@ -68,6 +127,19 @@ struct Conversation: Codable, Identifiable, Sendable, Hashable {
     func rowUnreadBadge(localUnseen: Bool = false) -> Int {
         let base = max(0, unread_count)
         return localUnseen ? max(1, base) : base
+    }
+
+    func unreadSegments(localUnseen: Bool = false) -> ConversationUnreadSegments {
+        let total = rowUnreadBadge(localUnseen: localUnseen)
+        if main_unread_count == nil && unread_thread_count == nil {
+            return ConversationUnreadSegments(main: total, threads: 0)
+        }
+        let main = max(0, main_unread_count ?? 0)
+        let threads = max(0, unread_thread_count ?? 0)
+        if main == 0 && threads == 0 && total > 0 {
+            return ConversationUnreadSegments(main: total, threads: 0)
+        }
+        return ConversationUnreadSegments(main: main, threads: threads)
     }
 
     static func totalUnreadBadge(_ conversations: [Conversation], localUnseenIDs: Set<String> = []) -> Int {
@@ -186,7 +258,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     }
 }
 struct ThreadParticipant: Codable, Sendable { var actor: ActorRef?; var id: String; var display_name: String }
-struct ThreadSummary: Codable, Sendable { var reply_count: Int; var latest_preview: String?; var latest_at: String?; var participants: [ThreadParticipant]? }
+struct ThreadSummary: Codable, Sendable { var reply_count: Int; var unread_count: Int? = nil; var latest_preview: String?; var latest_at: String?; var participants: [ThreadParticipant]? }
 struct TimelineItem: Codable, Sendable, Identifiable {
     var type: String
     var message: ChatMessage?
@@ -201,6 +273,7 @@ struct TimelineItem: Codable, Sendable, Identifiable {
 struct ThreadPage: Codable, Sendable { var following: Bool; var items: [TimelineItem] }
 struct MessagePage: Codable, Sendable {
     var items: [TimelineItem]
+    var unread_threads: [UnreadThreadSummary]? = nil
     var next_before_message_id: String?
     var execution_cleanup_revision: Int?
 }

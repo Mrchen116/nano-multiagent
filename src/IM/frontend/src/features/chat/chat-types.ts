@@ -184,13 +184,9 @@ export interface PersonalDelegation {
 
 export interface ReplyReference {message_id:string;sender:Actor;content:string;attachments:Attachment[]}
 
-export interface MessageThreadSummary {
-  reply_count: number;
-  recent_replies?: { id: string; sender_user_id: string; display_name: string; preview: string }[];
-  latest_preview?: string;
-  latest_at?: string;
-  participants?: { id: string; display_name: string }[];
-}
+export type MessageThreadSummary = NonNullable<ChatResult<'createMessage'>['thread']>;
+
+export type { UnreadThreadSummary } from '@nano/product-contracts';
 
 /** HTTP projections keep historical optional process fields and legacy messages without a fork anchor. */
 export type Message = ChatResult<'createMessage'>;

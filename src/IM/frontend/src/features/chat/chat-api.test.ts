@@ -11,6 +11,7 @@ import {
   forkConversation,
   listConversations,
   listMessages,
+  listUnreadThreads,
   markConversationRead,
   removeParticipant,
   updateConversation
@@ -54,6 +55,17 @@ describe("chat-api", () => {
       sender_type:"user", content:"hello", attachments:[], delivery_status:"sent", created_at:"2026-01-01T00:00:02Z", permission_requests:[],
     };
   }
+
+  it("reads only validated unread threads and forwards cancellation through the authenticated transport", async () => {
+    const signal=new AbortController().signal;
+    const item={root_message_id:"root",unread_count:2,root_created_at:"creation",latest_reply_at:"reply"};
+    const fetcher=vi.mocked(fetch);
+    fetcher.mockResolvedValueOnce(jsonResponse({unread_threads:[item]}));
+    expect(await listUnreadThreads("room/one",signal)).toEqual({unread_threads:[item]});
+    expect(fetcher).toHaveBeenCalledWith(expect.stringContaining("/im/v1/conversations/room%2Fone/unread-threads"),expect.objectContaining({method:"GET",signal}));
+    fetcher.mockResolvedValueOnce(jsonResponse({unread_threads:[{...item,unread_count:"2"}]}));
+    await expect(listUnreadThreads("room/one")).rejects.toThrow();
+  });
 
   it("listConversations sends Bearer and parses items envelope", async () => {
     const f = fetch as unknown as ReturnType<typeof vi.fn>;
