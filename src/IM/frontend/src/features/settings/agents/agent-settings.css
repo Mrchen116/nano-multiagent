@@ -258,9 +258,11 @@
 
 /* feat-845: Progressive-disclosure worker engine & model policy field */
 .im-worker-policy-root {
+  grid-column: 1 / -1;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  margin-top: 4px;
 }
 
 .im-worker-policy-label {

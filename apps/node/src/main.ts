@@ -84,10 +84,10 @@ async function fanOutWorkerCatalog(catalog?: Awaited<ReturnType<typeof workerMod
   );
   return resolvedCatalog;
 }
-async function refreshWorkerCatalogAndBroadcast() {
+async function refreshWorkerCatalogAndBroadcast(notifyCatalogChanged = false) {
   const catalog = await workerModelCatalog.refresh();
   await fanOutWorkerCatalog(catalog);
-  publishCatalogChange();
+  if (notifyCatalogChanged) publishCatalogChange();
   return catalog;
 }
 const modelEnvironment = await readFile(join(home, '.env'), 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
@@ -984,7 +984,7 @@ const localBridge = new LocalNodeBridge({
   connected: () => relay.ready,
   bindings: () => store.bindings(),
   runtime,
-  refreshWorkers: () => refreshWorkerCatalogAndBroadcast(),
+  refreshWorkers: () => refreshWorkerCatalogAndBroadcast(true),
   activeTasks: () => {
     let runningSessions = 0;
     for (const set of runningSessionsByPartition.values()) runningSessions += set.size;
@@ -1008,8 +1008,8 @@ workSync.start();
 if (!agents.length) await runtime.start();
 if (logicalClock) await logicalClock.start();
 void workerModelCatalog.snapshot().then(items => {
-  const needsWarm = items.some(item => item.runtime !== 'dsh' && item.available && item.model_probe_status === 'unprobed');
-  if (needsWarm && !stopping) return refreshWorkerCatalogAndBroadcast();
+  const needsWarm = items.some(item => item.enabled && item.runtime !== 'dsh' && item.available && item.model_probe_status === 'unprobed');
+  if (needsWarm && !stopping) return refreshWorkerCatalogAndBroadcast(false);
 }).catch(reportError);
 void relay.start().catch(reportError);
 heartbeat.start();
