@@ -1,3 +1,4 @@
+import {controlHttp} from '@nano/product-contracts/im-control-http';
 import {parseAgentConfigurationFields, type AgentConfigurationFields} from '@nano/product-contracts';
 import {fail} from './context.js';
 import {isRecord} from './node-rpc-values.js';
@@ -77,10 +78,14 @@ export function parseConfigurationInput(value: unknown, create = false): CreateC
     ...(typeof p.description === 'string' ? {description:p.description} : {})};
   if (create) {
     if (typeof p.agent_id !== 'string') fail(422, 'agent_id is required');
-    return {...input,agent_id:p.agent_id,...(avatar === undefined ? {} : {avatar_variant:avatar}),...(typeof p.initial_role === 'string' ? {initial_role:p.initial_role} : {})};
+    const candidate = {...input,agent_id:p.agent_id,...(avatar === undefined ? {} : {avatar_variant:avatar}),...(typeof p.initial_role === 'string' ? {initial_role:p.initial_role} : {})};
+    if (!controlHttp.create.bodySchema.safeParse(candidate).success) fail(422, 'invalid configuration fields');
+    return candidate;
   }
   if (typeof p.profile_version !== 'number') fail(422, 'invalid profile_version');
-  return {...input,profile_version:p.profile_version,...('heartbeat' in p ? {heartbeat:p.heartbeat} : {})};
+  const patch = {...input,profile_version:p.profile_version,...('heartbeat' in p ? {heartbeat:p.heartbeat} : {})};
+  if (!controlHttp.configure.bodySchema.safeParse(patch).success) fail(422, 'invalid configuration fields');
+  return patch;
 }
 
 /** Decode our persisted candidate at its JSON storage boundary, not in each caller. */

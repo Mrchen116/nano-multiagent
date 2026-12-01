@@ -18,7 +18,7 @@ export function AgentPluginsPanel({agentId, readOnly = false}: {agentId: string;
     void client.invalidateQueries({queryKey: ['agent-capabilities']});
     void client.invalidateQueries({queryKey: ['chat', 'slash-candidates']});
   };
-  const query = useQuery({queryKey: key, queryFn: ({signal}) => getAgentSettingsSection<AgentPlugins>(agentId, "plugins", signal), retry: false,
+  const query = useQuery({queryKey: key, queryFn: ({signal}) => getAgentSettingsSection(agentId, "plugins", signal), retry: false,
     refetchInterval: state => state.state.data?.data?.pending ? 1000 : false});
   useEffect(() => {
     const hasPending = Boolean(query.data?.data?.pending);
@@ -69,7 +69,7 @@ export function AgentPluginsPanel({agentId, readOnly = false}: {agentId: string;
       <h4 className="font-semibold">{t('agents.plugins.empty')}</h4>
     </div>}
     {data?.entries.map(plugin => {
-      const title = local(plugin.display_name);
+      const title = local(plugin.display_name ?? plugin.name);
       const pending = data.pending?.target === plugin.name ? data.pending : undefined;
       return <article key={plugin.name} className="im-settings-plugin min-w-0">
         <div className="flex items-start gap-3">
@@ -81,7 +81,7 @@ export function AgentPluginsPanel({agentId, readOnly = false}: {agentId: string;
               <h4 className="text-sm font-semibold [overflow-wrap:anywhere]">{title}</h4>
               {plugin.version && <span className="text-xs text-slate-400">v{plugin.version}</span>}
             </div>
-            <p className="mt-1 text-sm leading-6 text-slate-500 [overflow-wrap:anywhere]">{local(plugin.description)}</p>
+            <p className="mt-1 text-sm leading-6 text-slate-500 [overflow-wrap:anywhere]">{local(plugin.description ?? "")}</p>
           </div>
           <div className="flex shrink-0 flex-col items-end gap-1.5 pt-0.5">
             <button type="button" role="switch" aria-checked={plugin.enabled} aria-label={title} disabled={blocked}
@@ -97,8 +97,8 @@ export function AgentPluginsPanel({agentId, readOnly = false}: {agentId: string;
           <summary className="w-fit cursor-pointer py-1 text-xs text-slate-500 hover:text-[var(--im-accent)]">{t('agents.plugins.details')}</summary>
           <div className="mt-3 grid min-w-0 gap-3 text-xs leading-5">
             {plugin.name !== title && <p className="break-all font-mono text-slate-500">{plugin.name}</p>}
-            {plugin.rows.length > 0 && <div><p className="font-semibold">{t('agents.plugins.entries')}</p><p className="break-words text-slate-500">{plugin.rows.map(row => local(row.name)).join(' · ')}</p></div>}
-            {plugin.diagnostics.map((diagnostic,index) => <pre key={index} className="whitespace-pre-wrap break-all rounded-lg bg-rose-50 p-3 text-rose-800">{diagnostic}</pre>)}
+            {Boolean(plugin.rows?.length) && <div><p className="font-semibold">{t('agents.plugins.entries')}</p><p className="break-words text-slate-500">{plugin.rows?.map(row => local(row.name)).join(' · ')}</p></div>}
+            {plugin.diagnostics?.map((diagnostic,index) => <pre key={index} className="whitespace-pre-wrap break-all rounded-lg bg-rose-50 p-3 text-rose-800">{diagnostic}</pre>)}
             {confirm === plugin.name ? <div className="rounded-lg border border-rose-200 bg-rose-50 p-3">
               <p className="font-semibold text-rose-900">{t('agents.plugins.confirmTitle',{name:title})}</p>
               <p className="mt-1 text-rose-800">{t('agents.plugins.confirmHelp')}</p>

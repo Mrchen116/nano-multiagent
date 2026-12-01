@@ -542,7 +542,7 @@ function ChannelDialog({
         onWeChatConfirmed(result.channel);
         return;
       }
-      setWechatSetupId(result.setup_id);
+      setWechatSetupId(result.setup_id ?? null);
       setWechatState(result.state);
       if (result.qr_svg) setWechatQrSvg(result.qr_svg);
       if (result.state === "failed") {

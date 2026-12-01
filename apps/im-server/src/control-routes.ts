@@ -1,3 +1,5 @@
+import { controlHttp, pluginWrite, settingsSections } from '@nano/product-contracts/im-control-http';
+import { jsonRouteOptions } from './json-response.js';
 import {allowlistOptions, modelOptions, featureOptions, readNodeCreationCapabilities, createAgent} from './agent-creation.js';
 import type {FastifyInstance, FastifyRequest} from 'fastify';
 import {all, one, fail, body, query, now, type ImContext, type Row} from './context.js';
@@ -112,13 +114,12 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     if (!response) fail(503, "target_node_id is not connected");
     return response;
   };
-  app.get("/im/v1/nodes", async (req) =>
+  app.route({...jsonRouteOptions(controlHttp.nodes), handler: async (req) =>
     all(
       ctx.db,
       "SELECT * FROM nodes WHERE owner_id=? ORDER BY node_id",
       (await user(req)).owner_id,
-    ).map(node => ({...nodeResponse(node), ...(ctx.updates ? {update: ctx.updates.view(node)} : {})})),
-  );
+    ).map(node => ({...nodeResponse(node), ...(ctx.updates ? {update: ctx.updates.view(node)} : {})}))});
   app.patch("/im/v1/nodes/:node_id/config", async (req) => {
     const u = await user(req),
       p = {node_id:controlRouteId(req, 'node_id')},
@@ -139,15 +140,15 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     });
     return updated;
   });
-  app.get("/im/v1/nodes/:node_id/approval", async (req) => {
+  app.route({...jsonRouteOptions(controlHttp.nodeApproval), handler: async (req) => {
     const u = await user(req), id = controlRouteId(req, 'node_id');
     requireNode(ctx, id, u.owner_id);
     const workspace = optionalText(query(req).workspace_root);
     if (!workspace) fail(422, "workspace_root is required");
     const result = await rpc(id, "node.approval.resolve", {workspace_root: workspace});
     return {inherited_approval_rules: result.inherited_approval_rules ?? null};
-  });
-  app.get("/im/v1/nodes/:node_id/capabilities", async (req) => {
+  }});
+  app.route({...jsonRouteOptions(controlHttp.nodeCatalog), handler: async (req) => {
     const u = await user(req),
       id = controlRouteId(req, 'node_id');
     requireNode(ctx, id, u.owner_id);
@@ -156,8 +157,8 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     requireNode(ctx,id,current.owner_id);
     if(current.owner_id!==u.owner_id)fail(503,'Catalog read superseded');
     return result;
-  });
-  app.post("/im/v1/nodes/:node_id/prompt-preview", async (req) => {
+  }});
+  app.route({...jsonRouteOptions(controlHttp.nodePreview), handler: async (req) => {
     const u = await user(req),
       id = controlRouteId(req, 'node_id');
     requireNode(ctx, id, u.owner_id);
@@ -183,16 +184,16 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       );
     }
     return previewResponse(r.preview);
-  });
-  app.post("/im/v1/nodes/:node_id/agents", async (req, reply) => {
+  }});
+  app.route({...jsonRouteOptions(controlHttp.create), handler: async (req, reply) => {
     const u = await user(req),
       id = controlRouteId(req, 'node_id'),
       b = parseConfigurationInput(req.body, true);
     requireNode(ctx, id, u.owner_id);
     const result = await createAgent(ctx,u.owner_id,id,b);
     return reply.code(201).send(result);
-  });
-  app.get("/im/v1/agents", async (req) => {
+  }});
+  app.route({...jsonRouteOptions(controlHttp.agents), handler: async (req) => {
     const u = await user(req);
     return all(
       ctx.db,
@@ -220,7 +221,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       ),
       workspace_is_default: p.workspace_is_default == null ? null : !!p.workspace_is_default,
     }));
-  });
+  }});
   const settingsProfile = (req: FastifyRequest) => {
     const identity = user(req);
     return requireProfile(ctx, controlRouteId(req, 'agent_id'), identity.owner_id);
@@ -228,7 +229,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
   const activeOperation = (profile: Row) => one(ctx.db,
     "SELECT operation_id,status FROM agent_config_operations WHERE agent_id=? AND owner_id=? AND status IN ('pending','gateway_applied') ORDER BY rowid DESC LIMIT 1",
     profile.agent_id, profile.owner_id) ?? null;
-  app.get('/im/v1/agents/:agent_id/settings', async (req, reply) => {
+  app.route({...jsonRouteOptions(controlHttp.settings), handler: async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     let profile = settingsProfile(req);
     const connection = settingsConnection(ctx, profile);
@@ -260,14 +261,15 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     if (error) display.error = error;
     return {config:profileResponse(profile,true),node:{node_id:profile.node_id,state:!profile.node_id?'unknown':settingsConnection(ctx,profile)?'online':'offline'},
       display,live_capabilities:live,pending_operation:pendingOperation ?? activeOperation(profile),ready:!!live && !activeOperation(profile)};
-  });
-  app.get('/im/v1/agents/:agent_id/settings/sections/:section', async (req, reply) => {
+  }});
+  app.route({...settingsSections.plugins.route, handler: async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     let profile = settingsProfile(req);
     const section = controlRouteId(req, 'section') as Exclude<SettingsSection,'configuration'>;
     if (!['plugins','cron','usage'].includes(section)) fail(404, 'Settings section not found');
     const connection = settingsConnection(ctx, profile);
-    if (!connection) return {...readSettingsSnapshot(ctx,profile,section),error:settingsError('offline')};
+    const checked = (result: SettingsRead) => { settingsSections[section].response.parse(result); return result; };
+    if (!connection) return checked({...readSettingsSnapshot(ctx,profile,section),error:settingsError('offline')});
     const before = profile;
     let data: Row | Row[] | null = null, error: SettingsRead['error'] = null;
     try {
@@ -275,17 +277,19 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         ? await ctx.gateway.request(profile.node_id ?? '', 'node.plugins.request', {agent_id:profile.agent_id,action:'list_bundles'})
         : await ctx.gateway.request(profile.node_id ?? '', section === 'cron' ? 'node.cron.jobs.request' : 'node.skills.usage.request', {agent_id:profile.agent_id,workspace_root:requiredWorkspace(profile)});
       if (response?.error) fail(502, 'Settings read failed');
-      data = settingsSectionDisplay(section,profile,response);
+      const projection = settingsSectionDisplay(section,profile,response);
+      settingsSections[section].response.shape.data.parse(projection);
+      data = projection;
     } catch (failure) { error = settingsError((failure as Row).statusCode === 504 ? 'timeout' : 'read_failed'); }
     profile = settingsProfile(req);
     if (!settingsReadCurrent(ctx,before,profile,connection)) { data = null; error = settingsError('read_failed'); }
     if (data !== null) {
       const capturedAt = now(); writeSettingsSnapshot(ctx,profile,section,data,capturedAt);
-      return {source:'current',captured_at:capturedAt,data,error:null};
+      return checked({source:'current',captured_at:capturedAt,data,error:null});
     }
-    return {...readSettingsSnapshot(ctx,profile,section),error};
-  });
-  app.get("/im/v1/agents/:agent_id/config", async (req) => {
+    return checked({...readSettingsSnapshot(ctx,profile,section),error});
+  }});
+  app.route({...jsonRouteOptions(controlHttp.config), handler: async (req) => {
     const id = controlRouteId(req, 'agent_id'),
       source = configurationSource(req);
     const runtime = ctx.gateway.authenticate(bearer(req));
@@ -320,8 +324,8 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       }
       return r;
     });
-  });
-  app.patch("/im/v1/agents/:agent_id/config", async (req) => {
+  }});
+  app.route({...jsonRouteOptions(controlHttp.configure), handler: async (req) => {
     const u = await user(req),
       id = controlRouteId(req, 'agent_id'),
       b = parseConfigurationInput(req.body);
@@ -375,7 +379,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       requireSettingsNodeOnline(ctx, p);
       return ops.update(p, candidateFor(p), u.owner_id);
     });
-  });
+  }});
   app.post("/im/v1/agents/:agent_id/skills/migrate", async (req) => {
     const runtime = ctx.gateway.authenticate(bearer(req));
     if (!runtime) fail(401, "gateway identity required");
@@ -399,20 +403,18 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       return ops.update(p, c, runtime.owner_id);
     });
   });
-  for (const method of ['GET', 'POST'] as const) app.route({method, url: '/im/v1/agents/:agent_id/plugins', handler: async req => {
+  for (const operation of [controlHttp.plugins, controlHttp.managePlugins]) app.route({...jsonRouteOptions(operation), handler: async req => {
+    const method = operation.route.method;
     const u = await user(req), p = requireProfile(ctx, controlRouteId(req, 'agent_id'), u.owner_id);
     const b = method === 'GET' ? {action: 'list_bundles'} : body(req);
-    if (method === 'POST' && (Object.keys(b).some(key => !['action', 'target', 'enabled'].includes(key))
-      || !['set_bundle', 'remove_bundle'].includes(b.action) || typeof b.target !== 'string' || !b.target.trim()
-      || b.action === 'set_bundle' && typeof b.enabled !== 'boolean'
-      || b.action === 'remove_bundle' && b.enabled !== undefined)) fail(422, 'Invalid plugin command');
+    if (method === 'POST' && !pluginWrite.safeParse(b).success) fail(422, 'Invalid plugin command');
     if (method === 'POST') requireSettingsNodeOnline(ctx,p);
     const result = await rpc(p.node_id ?? '', 'node.plugins.request', {...b,agent_id: p.agent_id,action:b.action});
     if (result.error) fail(409, result.error);
     if (method === 'POST') catalogs.invalidateNode(p.node_id ?? '');
     return result.plugins;
   }});
-  app.get("/im/v1/agents/:agent_id/capabilities", async (req) => {
+  app.route({...jsonRouteOptions(controlHttp.agentCatalog), handler: async (req) => {
     const u = await user(req),
       p = requireProfile(ctx, controlRouteId(req, 'agent_id'), u.owner_id);
     const connection = settingsConnection(ctx,p);
@@ -433,8 +435,8 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       inherited_approval_rules: r.inherited_approval_rules ?? null,
       platform_default_model: r.platform_default_model ?? null,
     };
-  });
-  app.get('/im/v1/agents/:agent_id/capability-usage', async req => {
+  }});
+  app.route({...jsonRouteOptions(controlHttp.capabilityUsage), handler: async req => {
     const u = await user(req), p = requireProfile(ctx, controlRouteId(req, 'agent_id'), u.owner_id);
     let response: Row | null;
     try { response = await gatewayRequest(ctx,p.node_id ?? '','agent.capability-usage.request',{agent_id:p.agent_id}); }
@@ -444,8 +446,8 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       fail(503,{code:'capability_usage_unavailable',message:'Cannot confirm capability usage right now'});
     }
     return {checked_at:usage.checked_at,active_schedules:usage.active_schedules,busy:usage.busy,active_tasks:activeTaskCount(ctx.db,p.agent_id)};
-  });
-  app.post("/im/v1/agents/:agent_id/prompt-preview", async (req) => {
+  }});
+  app.route({...jsonRouteOptions(controlHttp.agentPreview), handler: async (req) => {
     const u = await user(req),
       p = requireProfile(ctx, controlRouteId(req, 'agent_id'), u.owner_id);
     const b = body(req),
@@ -459,8 +461,8 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       cron_enabled: b.cron_enabled ?? !!features.cron_scheduling,
     });
     return previewResponse(r.preview);
-  });
-  app.route({method: ['GET', 'PUT'], url: '/im/v1/agents/:agent_id/role', handler: async req => {
+  }});
+  for (const operation of [controlHttp.role, controlHttp.saveRole]) app.route({...jsonRouteOptions(operation), handler: async req => {
     const profile = settingsProfile(req);
     const connection = settingsConnection(ctx, profile);
     const node = profile.node_id;
@@ -469,11 +471,10 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     if (!node || !connection || ctx.updates?.gate(node)) fail(503, unavailable);
     const command: NodeInput<'node.agent.role.request'> = {agent_id: profile.agent_id};
     if (req.method === 'PUT') {
-      const input = req.body;
-      if (!isRecord(input) || typeof input.content !== 'string' || input.version !== null && typeof input.version !== 'string'
-        || Object.keys(input).some(key => key !== 'content' && key !== 'version')) fail(422, 'A role agreement and its file version are required.');
-      if (input.content.length > 2000) fail(422, tooLong);
-      command.update = {content: input.content, version: input.version};
+      const parsed = controlHttp.saveRole.response.strict().safeParse(req.body);
+      if (!parsed.success) fail(422, 'A role agreement and its file version are required.');
+      if (parsed.data.content.length > 2000) fail(422, tooLong);
+      command.update = parsed.data;
     }
     const result = await gatewayRequest(ctx, node, 'node.agent.role.request', command);
     if (!result || !settingsBindingCurrent(ctx, profile, settingsProfile(req), connection)) fail(503, unavailable);
@@ -484,7 +485,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     }
     return {content: result.role.content, version: result.role.version};
   }});
-  app.get("/im/v1/agents/:agent_id/heartbeat-md", async (req) => {
+  app.route({...jsonRouteOptions(controlHttp.heartbeat), handler: async (req) => {
     const u = await user(req),
       p = requireProfile(ctx, controlRouteId(req, 'agent_id'), u.owner_id);
     if (!p.node_id) return { content: "", node_online: false };
@@ -493,8 +494,8 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       workspace_root: requiredWorkspace(p),
     });
     return { content: r?.content ?? "", node_online: !!r };
-  });
-  app.get("/im/v1/agents/:agent_id/cron/jobs", async (req) => {
+  }});
+  app.route({...jsonRouteOptions(controlHttp.cron), handler: async (req) => {
     const u = await user(req),
       p = requireProfile(ctx, controlRouteId(req, 'agent_id'), u.owner_id);
     if (!settingsConnection(ctx,p)) fail(503, {code:'agent_node_offline',message:'The Agent computer is offline.'});
@@ -504,8 +505,8 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     });
     if (!Array.isArray(r?.jobs)) fail(502, "Cron result is unavailable");
     return r.jobs;
-  });
-  app.delete("/im/v1/agents/:agent_id/cron/jobs/:job_id", async (req, reply) => {
+  }});
+  app.route({...jsonRouteOptions(controlHttp.deleteJob), handler: async (req, reply) => {
     const u = await user(req),
       p = requireProfile(ctx, controlRouteId(req, 'agent_id'), u.owner_id);
     requireSettingsNodeOnline(ctx,p);
@@ -519,8 +520,8 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     if (!r || typeof r.deleted !== "boolean") fail(502, "Cron deletion result is unavailable");
     if (!r.deleted) fail(404, "job_id not found");
     return reply.code(204).send();
-  });
-  app.get("/im/v1/agents/:agent_id/skills/usage", async (req) => {
+  }});
+  app.route({...jsonRouteOptions(controlHttp.skillUsage), handler: async (req) => {
     const u = await user(req),
       p = requireProfile(ctx, controlRouteId(req, 'agent_id'), u.owner_id),
       { usage: r } = await rpc(p.node_id ?? '', "node.skills.usage.request", {
@@ -528,7 +529,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         workspace_root: requiredWorkspace(p),
       });
     return settingsSectionDisplay('usage', p, {usage:r});
-  });
+  }});
   app.get("/im/v1/policies", async (req) => {
     const u = await user(req);
     ctx.identity.requireSpace(u, "company:default");
