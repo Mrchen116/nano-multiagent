@@ -15,7 +15,7 @@
 
 ## Findings 与关闭
 
-- P1（confirmed，范围回归）：初稿在无 hint 分支连带拦截了 `permission.request` 的已有审批浮层。复审版本收窄判断并在 `message-toast-source.test.tsx` 补无 hint 待审批样例；收口前两端红、收口后通过，独立复审确认 closed。无存活 findings。
+- P1（confirmed，初轮范围回归 → 后续按用户决策调整）：初轮原范围为保留审批浮层，因此曾在 `f4e5e5b9e` 补齐无 hint 审批豁免。后续产品评审中用户明确指出桌面端不应保留应用内左上角审批浮窗，且核实实际运行时所有人工审批均落在聊天内（`work_permission` 无真实运行时生产者），已与用户对齐改为在 Desktop 端彻底停用全部 `InAppToast`（覆盖新消息、提及、Agent 回复、`chat_permission`、无 hint `permission.request` 及 `work_permission`），保留聊天未读预览、原生系统通知与 Web 浮层，并同步更新契约与定向回归测试。无存活 findings。
 
 ## 流程收口
 

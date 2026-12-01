@@ -319,15 +319,17 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
           const preview = i18n.language.startsWith("en")
             ? "Tool approval needed — click to open Agent Work"
             : "等待工具授权，点击打开助手 Work 处理";
-          setToast({
-            id: hint.dedupe_key,
-            conversationId: "",
-            targetRoute: hint.target_route,
-            senderName: agentTitle,
-            preview,
-            titleOverride: agentTitle,
-            isGroupOverride: false
-          });
+          if (!isDesktopClient()) {
+            setToast({
+              id: hint.dedupe_key,
+              conversationId: "",
+              targetRoute: hint.target_route,
+              senderName: agentTitle,
+              preview,
+              titleOverride: agentTitle,
+              isGroupOverride: false
+            });
+          }
           setAgentCompletionCandidate({
             conversationId: "",
             senderUserId: hint.agent_id ? `agent:${hint.agent_id}` : "agent",
@@ -452,10 +454,8 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
             setAgentCompletionCandidate(bgCandidate);
           }
 
-          // The desktop host owns new-message alerts; keep inline approval prompts and sidebar updates.
-          const isMessageAlert =
-            hint.kind === "human_message" || hint.kind === "mention" || hint.kind === "message_completed";
-          if (viewingConversation || (isMessageAlert && isDesktopClient())) return;
+          // The desktop host owns native notifications for messages and approvals; keep sidebar/unread updates only.
+          if (viewingConversation || isDesktopClient()) return;
           state.notifiedMessageKeys.add(hint.dedupe_key);
           globalNotifiedKeysRef.current.add(hint.dedupe_key);
           setToast({
@@ -515,7 +515,7 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
             ?.find((item) => item.id === conversationId);
           if (
             viewingConversation ||
-            (event.eventType !== "permission.request" && isDesktopClient()) ||
+            isDesktopClient() ||
             resolvedSelfAuthored ||
             (Boolean(latestConv?.is_muted) && !mentionsSelf) ||
             state.notifiedMessageKeys.has(candidate.messageKey)

@@ -62,7 +62,7 @@ it.each([
 });
 
 it.each<DesktopPlatformId | null>(["darwin-arm64", "win32-x64", null])(
-  "keeps message unread updates and approval prompts while only Web renders message toasts (%s)",
+  "keeps unread and preview updates while only Web renders in-app notification toasts (%s)",
   async (platform) => {
     setDesktopBootContextForTest(platform ? { platform, imOrigin: "https://im.example.test", contextEpoch: 1 } : null);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -102,15 +102,37 @@ it.each<DesktopPlatformId | null>(["darwin-arm64", "win32-x64", null])(
     else expect(screen.getByText("Message without a hint")).toBeInTheDocument();
 
     act(() => onEvent({ eventType: "permission.request", eventId: 5, payload,
-      notificationHint: { ...hint, kind: "chat_permission", dedupe_key: "approval:p1", preview_text: "Approval needed" }
+      notificationHint: { ...hint, kind: "chat_permission", dedupe_key: "approval:p1", preview_text: "Approval needed", conversation_unread: 4 }
     }));
-    expect(screen.getByText("Approval needed")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "View message" })).toHaveAttribute("href", "/chat/room");
+    expect(client.getQueryData(listKey)).toMatchObject([{ unread_count: 4, last_message_preview: "Approval needed" }]);
+    if (platform) {
+      expect(screen.queryByText("Approval needed")).not.toBeInTheDocument();
+    } else {
+      expect(screen.getByText("Approval needed")).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "View message" })).toHaveAttribute("href", "/chat/room");
+    }
 
     act(() => onEvent({ eventType: "permission.request", eventId: 6,
       payload: { conversation_id: "room", permission_request: { request_id: "p2", status: "pending", question: "Legacy approval needed" } }
     }));
-    expect(screen.getByText("Legacy approval needed")).toBeInTheDocument();
+    expect(client.getQueryData(listKey)).toMatchObject([{ unread_count: 4, last_message_preview: "Legacy approval needed" }]);
+    if (platform) expect(screen.queryByText("Legacy approval needed")).not.toBeInTheDocument();
+    else expect(screen.getByText("Legacy approval needed")).toBeInTheDocument();
+
+    act(() => onEvent({ eventType: "agent.work.updated",
+      payload: { agent_id: "pa-main" },
+      notificationHint: {
+        eligible: true, is_muted: false, mentions_viewer: false,
+        kind: "work_permission", dedupe_key: "work-perm:pa-main:s1:t1",
+        agent_id: "pa-main", sender_name: "PA Main", target_route: "/settings/agents/pa-main?view=work",
+      }
+    }));
+    if (platform) {
+      expect(screen.queryByText(/Tool approval needed|等待工具授权/)).not.toBeInTheDocument();
+    } else {
+      expect(screen.getByText(/Tool approval needed|等待工具授权/)).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "View message" })).toHaveAttribute("href", "/settings/agents/pa-main?view=work");
+    }
     client.clear();
   }
 );
