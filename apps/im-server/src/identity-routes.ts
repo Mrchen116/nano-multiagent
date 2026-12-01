@@ -1,3 +1,4 @@
+import { settingsHttp } from '@nano/product-contracts/im-settings-http';
 import { deviceHttp } from '@nano/product-contracts/im-device-http';
 import { jsonRouteOptions } from './json-response.js';
 import { browserSessionHeader, identityHttp, type IdentityBodySchema } from '@nano/product-contracts/im-identity-http';
@@ -160,15 +161,95 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     identity.rateLimit("ws-ticket:" + session.sid, 10, 60);
     return { ticket: identity.issueTicket(session.sid), expires_in: 30 };
   });
-  app.get("/im/v1/me", async (request) => formatAccountProfile(identity.authenticateRequest(request)));
-  app.patch("/im/v1/me/timezone", async request => {
+  app.addHook("preHandler", async (request) => {
+    const path = request.url.split("?")[0]!;
+    if (path === identityHttp.register.route.url) {
+      identity.rateLimit("register:source:" + source(request), 5, 900);
+      identity.rateLimit("register:service", 100, 3600);
+    } else if (path === identityHttp.login.route.url)
+      identity.rateLimit("login:source:" + source(request), 30, 300);
+    else if (path === identityHttp.refresh.route.url)
+      identity.rateLimit("refresh:source:" + source(request), 60, 60);
+    else if (path.startsWith("/im/v1/device-binding/"))
+      identity.rateLimit("bind:source:" + source(request), 60, 60);
+    if (
+      browser(request) &&
+      [
+        identityHttp.register.route.url,
+        identityHttp.login.route.url,
+        identityHttp.refresh.route.url,
+        identityHttp.logout.route.url,
+      ].some(url => url === path)
+    ) {
+      const allowed = [
+        new URL(ctx.publicUrl).origin,
+        ...(process.env.IM_BROWSER_ORIGINS ?? "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      ];
+      if (typeof request.headers.origin !== "string" || !allowed.includes(request.headers.origin))
+        throw new IdentityError(403, "browser origin not allowed");
+    }
+  });
+  app.route({ ...identityHttp.register.route, handler: async (request, reply) => {
+    const payload = decodeInput(identityHttp.register.body, body(request));
+    const pair = await identity.register(payload.username, payload.password, payload.display_name, payload.locale);
+    reply.code(201);
+    return respond(identityHttp.register, pair, request, reply);
+  } });
+  app.route({ ...identityHttp.login.route, handler: async (request, reply) => {
+    const {username, password} = decodeInput(identityHttp.login.body, body(request));
+    const accountName = username.trim().toLowerCase(),
+      failureKey = "login:failure:" + source(request) + ":" + accountName;
+    identity.rateLimit(failureKey, 10, 900, false);
+    identity.rateLimit("login:target:" + accountName, 1, 1);
+    let pair;
+    try {
+      pair = await identity.login(username, password, request.headers["user-agent"] ?? "");
+    } catch (error) {
+      if (error instanceof IdentityError && error.statusCode === 401)
+        identity.rateLimit(failureKey, 10, 900);
+      throw error;
+    }
+    identity.clearLimit(failureKey);
+    return respond(identityHttp.login, pair, request, reply);
+  } });
+  app.route({ ...identityHttp.refresh.route, handler: async (request, reply) => {
+    const token = credential(identityHttp.refresh, request);
+    if (!token) throw new IdentityError(401, "missing refresh cookie");
+    identity.rateLimit("refresh:credential:" + token, 20, 60);
+    return respond(identityHttp.refresh, browser(request) ? identity.refreshBrowser(token) : identity.refresh(token), request, reply);
+  } });
+  app.route({ ...identityHttp.logout.route, handler: async (request, reply) => {
+    const token = credential(identityHttp.logout, request);
+    try {
+      if (token) await ctx.gateway.closeSession(browser(request) ? identity.logoutBrowser(token) : identity.logout(token));
+    } catch (error) {
+      if (!(error instanceof IdentityError) || !browser(request)) throw error;
+    }
+    reply.header("Cache-Control", "no-store");
+    if (browser(request)) reply.header("Set-Cookie", cookie("", 0));
+    return identityHttp.logout.response.parse({ ok: true });
+  } });
+  app.route({ ...identityHttp.me.route, handler: async (request) =>
+    identityHttp.me.response.parse(identity.authenticateRequest(request, false)) });
+  app.route({ ...chatRelayHttp.wsTicket.route, handler: async (request) => {
+    identity.authenticateRequest(request);
+    const session = identity.accessSession(bearer(request));
+    identity.rateLimit("ws-ticket:" + session.sid, 10, 60);
+    return chatRelayHttp.wsTicket.response.parse({ ticket: identity.issueTicket(session.sid), expires_in: 30 });
+  } });
+  app.route({...jsonRouteOptions(settingsHttp.account), handler: async (request) => formatAccountProfile(identity.authenticateRequest(request))});
+  app.route({...jsonRouteOptions(settingsHttp.timezone), handler: async request => {
     const user = identity.authenticateRequest(request);
     return { timezone: ctx.messaging.updateUserTimezone(user.id, body(request).timezone) };
-  });
-  app.patch("/im/v1/me", async (request) => {
-    const user = identity.authenticateRequest(request),
-      payload = body(request),
-      displayName = string(payload, "display_name", 1);
+  }});
+  app.route({...jsonRouteOptions(settingsHttp.updateAccount), handler: async (request) => {
+    const user = identity.authenticateRequest(request);
+    const input = settingsHttp.updateAccount.bodySchema.safeParse(body(request));
+    if (!input.success) throw new IdentityError(422, String(input.error.issues[0]?.path[0] ?? 'profile') + ' has invalid length or type');
+    const payload = input.data, displayName = string(payload, "display_name", 1);
     if (!displayName.trim()) throw new IdentityError(400, "display_name must be non-empty");
     const defaultNode =
       payload.default_entry_node_id == null
@@ -188,7 +269,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     const updated = identity.user(user.id)!;
     if (displayName !== user.display_name) broadcastUserProfileUpdated(ctx, updated);
     return formatAccountProfile(updated);
-  });
+  }});
   app.post("/im/v1/bind", async (request) => {
     identity.authenticateRequest(request);
     const payload = body(request);

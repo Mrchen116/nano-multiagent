@@ -1,3 +1,4 @@
+import {settingsHttp} from '@nano/product-contracts/im-settings-http';
 import {controlHttp} from '@nano/product-contracts/im-control-http';
 import {parseAgentConfigurationFields, type AgentConfigurationFields} from '@nano/product-contracts';
 import {fail} from './context.js';
@@ -113,8 +114,9 @@ export function configurationSource(request: {query: unknown}): unknown {
 
 /** Skill migration has a deliberately smaller write contract than profile editing. */
 export function parseSkillsMigration(value: unknown): {profile_version: number} {
-  if (!isRecord(value) || Object.keys(value).some(key => key !== 'profile_version') || typeof value.profile_version !== 'number' || !Number.isInteger(value.profile_version)) fail(422, 'Invalid skills');
-  return {profile_version:value.profile_version};
+  const parsed = settingsHttp.migrateSkills.bodySchema.safeParse(value);
+  if (!parsed.success) fail(422, 'Invalid skills');
+  return parsed.data;
 }
 
 /** Validate the optional preset selected by the owner at creation. */

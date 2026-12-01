@@ -1,3 +1,5 @@
+import {controlHttp} from '@nano/product-contracts/im-control-http';
+import {settingsHttp} from '@nano/product-contracts/im-settings-http';
 import type { AgentConfiguration, RuntimePort } from '@nano/product-contracts';
 import type { ProtocolFrame } from '@nano/channels';
 import type { NodeStore } from './store.js';
@@ -107,10 +109,10 @@ export class KnowledgeUpdates {
     for (const agent of this.options.agents) {
       if (agent.personal || agent.skillSelection?.mode === 'explicit_denylist') continue;
       try {
-        const path = `/im/v1/agents/${encodeURIComponent(agent.agentId)}`;
-        const profile = await this.options.im(`${path}/config?source=mirror`) as { profile_version: number; skills: string[] };
-        await this.options.im(`${path}/skills/migrate`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ profile_version: profile.profile_version }) });
+        const read = controlHttp.config.request(agent.agentId,'mirror');
+        const profile = read.decode(await this.options.im(read.path,read.init));
+        const migrate = settingsHttp.migrateSkills.request({params:{agent_id:agent.agentId},body:{profile_version:profile.profile_version}});
+        migrate.decode(await this.options.im(migrate.path,migrate.init));
       } catch (error) {
         // Keep the legacy selection for a later reconnect, without failing runtime recovery.
         this.options.onError(error);

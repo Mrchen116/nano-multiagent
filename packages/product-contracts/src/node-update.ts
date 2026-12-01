@@ -264,8 +264,11 @@ export interface NodeRelease {
   data_epoch?: number;
   shell_protocol?: number;
 }
-export type NodeUpdateState = 'requested' | 'downloading' | 'installing' | 'waiting' | 'switching' | 'verifying'
-  | 'succeeded' | 'cancelled' | 'failed' | 'rolling_back' | 'rolled_back' | 'interrupted' | 'recovery_required';
+export const nodeUpdateStates = [
+  'requested', 'downloading', 'installing', 'waiting', 'switching', 'verifying', 'succeeded',
+  'cancelled', 'failed', 'rolling_back', 'rolled_back', 'interrupted', 'recovery_required',
+] as const;
+export type NodeUpdateState = (typeof nodeUpdateStates)[number];
 export const nodeUpdateTerminal = (state: NodeUpdateState) =>
   ['succeeded', 'cancelled', 'failed', 'rolled_back', 'interrupted', 'recovery_required'].includes(state);
 export const nodeUpdateCancellable = (state: NodeUpdateState) =>

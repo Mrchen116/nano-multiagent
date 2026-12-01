@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./im-settings-http": {
+      "types": "./lib/im-settings-http.d.ts",
+      "default": "./lib/im-settings-http.js"
+    },
     "./desktop-local-wire": {
       "types": "./lib/desktop-local-wire.d.ts",
       "default": "./lib/desktop-local-wire.js"

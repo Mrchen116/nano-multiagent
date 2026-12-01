@@ -1,3 +1,5 @@
+import { settingsHttp, nodeUpdateHttp } from '@nano/product-contracts/im-settings-http';
+import { controlHttp } from '@nano/product-contracts/im-control-http';
 import type {
   DesktopBrowserActionInput,
   DesktopBrowserActionResponse,
@@ -104,6 +106,10 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+async function sendSettings<T>(request: { path:string; init:RequestInit; decode(value:unknown):T }): Promise<T> {
+  return request.decode(await requestJson<unknown>(request.path,request.init));
+}
+
 export class NodeBrowserRequestError extends Error {
   readonly status: number;
   readonly code?: string;
@@ -131,48 +137,26 @@ export async function manageNodeBrowser(
 }
 
 export async function listNodes() {
-  return requestJson<NodeSettingsProfile[]>("/im/v1/nodes");
+  return sendSettings(controlHttp.nodes.request({}));
 }
 
 export function startNodeUpdate(nodeId: string, input: {request_id: string; version: string; sha256: string}) {
-  return requestJson(`/im/v1/nodes/${encodeURIComponent(nodeId)}/update`, {method:'POST', body:JSON.stringify(input)});
+  return sendSettings(nodeUpdateHttp.begin.request({params:{node_id:nodeId},body:input}));
 }
 export function cancelNodeUpdate(nodeId: string, operationId: string) {
-  return requestJson(`/im/v1/nodes/${encodeURIComponent(nodeId)}/update/cancel`, {method:'POST', body:JSON.stringify({operation_id:operationId})});
+  return sendSettings(nodeUpdateHttp.cancel.request({params:{node_id:nodeId},body:{operation_id:operationId}}));
 }
 
-export async function confirmBindToken(bindToken: string) {
-  return requestJson<{ node_id: string }>("/im/v1/bind", {
-    method: "POST",
-    body: JSON.stringify({ action: "confirm", bind_token: bindToken })
-  });
-}
-
-export async function updateNode(
-  nodeId: string,
-  patch: Pick<NodeSettingsProfile, "alias" | "relay_enabled" | "reporting_enabled">
-) {
-  return requestJson<NodeSettingsProfile>(`/im/v1/nodes/${nodeId}/config`, {
-    method: "PATCH",
-    body: JSON.stringify(patch)
-  });
+export async function updateNode(nodeId: string, patch: Pick<NodeSettingsProfile, "alias" | "relay_enabled" | "reporting_enabled">) {
+  return sendSettings(settingsHttp.nodeConfig.request({params:{node_id:nodeId},body:patch}));
 }
 
 export async function getAccount() {
-  // owner_id is derived from the Bearer token server-side; no query parameter needed.
-  return requestJson<AccountProfile>(`/im/v1/me`);
+  return sendSettings(settingsHttp.account.request({}));
 }
 
 export async function updateAccount(next: UpdateAccountInput) {
-  const body: Record<string, unknown> = {
-    display_name: next.display_name,
-    default_entry_node_id: next.default_entry_node_id
-  };
-  if (next.locale !== undefined) body.locale = next.locale;
-  return requestJson<AccountProfile>(`/im/v1/me`, {
-    method: "PATCH",
-    body: JSON.stringify(body)
-  });
+  return sendSettings(settingsHttp.updateAccount.request({body:next}));
 }
 
 export async function uploadAccountAvatar(blob: Blob): Promise<AccountProfile> {
@@ -192,12 +176,9 @@ export async function deleteAccountAvatar(): Promise<AccountProfile> {
 }
 
 export async function getPolicies() {
-  return requestJson<PolicyProfile>("/im/v1/policies");
+  return sendSettings(settingsHttp.policies.request({}));
 }
 
 export async function updatePolicies(next: PolicyProfile) {
-  return requestJson<PolicyProfile>("/im/v1/policies", {
-    method: "PATCH",
-    body: JSON.stringify(next)
-  });
+  return sendSettings(settingsHttp.updatePolicies.request({body:next}));
 }

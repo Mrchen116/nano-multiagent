@@ -39,7 +39,7 @@ describe("im-settings-api", () => {
       jsonResponse(200, {
         id: "user-1",
         user_id: "user-1",
-        username: "alex",
+        username: "alex", locale: "en",
         display_name: "Alex",
         owner_id: "user-1",
         membership_status: "active" as const,
@@ -83,7 +83,7 @@ describe("im-settings-api", () => {
       jsonResponse(200, {
         id: "user-1",
         user_id: "user-1",
-        username: "alex",
+        username: "alex", locale: "en",
         display_name: "Alex 2",
         owner_id: "user-1",
         membership_status: "active" as const,

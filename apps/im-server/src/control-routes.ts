@@ -1,3 +1,4 @@
+import { settingsHttp } from '@nano/product-contracts/im-settings-http';
 import { controlHttp, pluginWrite, settingsSections } from '@nano/product-contracts/im-control-http';
 import { jsonRouteOptions } from './json-response.js';
 import {allowlistOptions, modelOptions, featureOptions, readNodeCreationCapabilities, createAgent} from './agent-creation.js';
@@ -120,11 +121,14 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       "SELECT * FROM nodes WHERE owner_id=? ORDER BY node_id",
       (await user(req)).owner_id,
     ).map(node => ({...nodeResponse(node), ...(ctx.updates ? {update: ctx.updates.view(node)} : {})}))});
-  app.patch("/im/v1/nodes/:node_id/config", async (req) => {
+  app.route({...jsonRouteOptions(settingsHttp.nodeConfig), handler: async (req) => {
     const u = await user(req),
       p = {node_id:controlRouteId(req, 'node_id')},
-      b = body(req);
+      input = body(req);
     const n = requireNode(ctx, p.node_id, u.owner_id);
+    const checked = settingsHttp.nodeConfig.bodySchema.safeParse(input);
+    if (!checked.success) fail(422,'Invalid node configuration');
+    const b = checked.data;
     ctx.db
       .prepare("UPDATE nodes SET alias=?,relay_enabled=?,reporting_enabled=? WHERE node_id=?")
       .run(
@@ -139,7 +143,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       payload: { node: updated },
     });
     return updated;
-  });
+  }});
   app.route({...jsonRouteOptions(controlHttp.nodeApproval), handler: async (req) => {
     const u = await user(req), id = controlRouteId(req, 'node_id');
     requireNode(ctx, id, u.owner_id);
@@ -380,7 +384,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       return ops.update(p, candidateFor(p), u.owner_id);
     });
   }});
-  app.post("/im/v1/agents/:agent_id/skills/migrate", async (req) => {
+  app.route({...jsonRouteOptions(settingsHttp.migrateSkills), handler: async (req) => {
     const runtime = ctx.gateway.authenticate(bearer(req));
     if (!runtime) fail(401, "gateway identity required");
     const id = controlRouteId(req, 'agent_id'),
@@ -402,7 +406,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       c.skills_selection_mode = "explicit_denylist";
       return ops.update(p, c, runtime.owner_id);
     });
-  });
+  }});
   for (const operation of [controlHttp.plugins, controlHttp.managePlugins]) app.route({...jsonRouteOptions(operation), handler: async req => {
     const method = operation.route.method;
     const u = await user(req), p = requireProfile(ctx, controlRouteId(req, 'agent_id'), u.owner_id);
@@ -530,7 +534,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       });
     return settingsSectionDisplay('usage', p, {usage:r});
   }});
-  app.get("/im/v1/policies", async (req) => {
+  app.route({...jsonRouteOptions(settingsHttp.policies), handler: async (req) => {
     const u = await user(req);
     ctx.identity.requireSpace(u, "company:default");
     const { singleton_key: _key, ...result } = one(
@@ -538,33 +542,19 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       "SELECT * FROM settings_policies LIMIT 1",
     )!;
     return result;
-  });
-  app.patch("/im/v1/policies", async (req) => {
+  }});
+  app.route({...jsonRouteOptions(settingsHttp.updatePolicies), handler: async (req) => {
     const u = await user(req);
     requireCompanyAdmin(u);
     ctx.identity.requireSpace(u, "company:default");
-    const b = body(req),
-      fields = [
-        "default_model",
-        "max_turn_per_run",
-        "max_attachment_size_mb",
-        "retention_days",
-        "audit_level",
-        "rate_limit_per_min",
-      ];
-    if (
-      !optionalText(b.default_model) ||
-      !["off", "basic", "strict"].includes(b.audit_level) ||
-      fields
-        .filter((k) => !["default_model", "audit_level"].includes(k))
-        .some((k) => !Number.isInteger(b[k]) || b[k] < 1)
-    )
-      fail(422, "Invalid settings policy");
+    const parsed = settingsHttp.updatePolicies.bodySchema.safeParse(req.body);
+    if (!parsed.success || !parsed.data.default_model.trim()) fail(422, "Invalid settings policy");
+    const b = parsed.data, fields = Object.keys(b) as (keyof typeof b)[];
     ctx.db
       .prepare(`UPDATE settings_policies SET ${fields.map((k) => `${k}=?`).join(",")}`)
       .run(...fields.map((k) => b[k]));
     return Object.fromEntries(fields.map((k) => [k, b[k]]));
-  });
+  }});
   registerTaskGraphRoutes(app, ctx);
   registerChannelRoutes(app, ctx);
 }

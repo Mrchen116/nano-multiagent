@@ -1,10 +1,11 @@
+import {nodeUpdateHttp, type NodeUpdateEvent} from '@nano/product-contracts/im-settings-http';
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { spawn } from 'node:child_process';
 import { open, readFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nodeUpdateTerminal, type NodeUpdateReport, type NodeUpdateState } from '@nano/product-contracts';
-import type { NodeConfiguration } from './configuration.js';
+import type { NodeConfiguration, NodeConfigurationFile } from './configuration.js';
 import { windowsHost } from './windows-platform.js';
 import { atomicPrivate, processBirth } from './lifecycle.js';
 
@@ -25,15 +26,14 @@ export async function validLease(lease: UpdateLease): Promise<boolean> {
   return Date.now() - lease.heartbeat < 15000 && await processBirth(lease.worker_pid) === lease.worker_birth;
 }
 /** Send only the authenticated operation protocol, never a caller-supplied package URL. */
-export async function reportUpdate(config: NodeConfiguration, operation: string, action: string,
-  extra: {state?: NodeUpdateState; error_code?: string; resumed?: boolean} = {}): Promise<NodeUpdateReport> {
-  const response = await fetchImHttp(new URL('/im/v1/node-update/report', config.value.im_service.url), {
-    method: 'POST', headers: {'Content-Type': 'application/json', Authorization: `Bearer ${config.value.im_service.token}`},
-    body: JSON.stringify({node_id: config.value.node.node_id, operation_id: operation, action, ...extra}),
+export async function reportUpdate(config: Pick<NodeConfigurationFile,"node" | "im_service">, operation: string, event: NodeUpdateEvent): Promise<NodeUpdateReport> {
+  const request = nodeUpdateHttp.report.request({body:{node_id:config.node.node_id,operation_id:operation,...event}});
+  const response = await fetchImHttp(new URL(request.path, config.im_service.url), {
+    ...request.init, headers:{...request.init.headers,Authorization: `Bearer ${config.im_service.token}`},
     signal: AbortSignal.timeout(10000),
   });
   if (!response.ok) throw new Error(`Update report rejected (${response.status})`);
-  return await response.json() as NodeUpdateReport;
+  return request.decode(await response.json());
 }
 
 /** Own the local admission barrier; a detached worker exclusively owns the update journal. */
@@ -83,8 +83,8 @@ export class NodeUpdater {
         const marker = `dead:${lease.operation_id}`;
         if (this.handled === marker) return;
         await this.release(lease.operation_id);
-        if (!nodeUpdateTerminal(lease.state)) await reportUpdate(this.config, lease.operation_id, 'terminal',
-          {state: ['switching', 'verifying', 'rolling_back'].includes(lease.state) ? 'recovery_required' : 'interrupted', resumed: true, error_code: 'worker_lost'});
+        if (!nodeUpdateTerminal(lease.state)) await reportUpdate(this.config.value, lease.operation_id,
+          {action:'terminal',state: ['switching', 'verifying', 'rolling_back'].includes(lease.state) ? 'recovery_required' : 'interrupted', resumed: true, error_code: 'worker_lost'});
         this.handled = marker;
         return;
       }

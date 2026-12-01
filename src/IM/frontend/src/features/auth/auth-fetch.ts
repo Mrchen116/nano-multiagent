@@ -65,6 +65,6 @@ export async function authFetchJson<T>(
 }
 
 /** Execute a domain operation through the browser's authenticated session and decode its actual reply. */
-export async function sendImJson<T>(request: {path: string; init: RequestInit; decode(value: unknown): T}, signal?: AbortSignal): Promise<T> {
-  return request.decode(await authFetchJson<unknown>(request.path, {...request.init, signal}));
+export async function sendImJson<T>(request: {path: string; init: RequestInit; decode(value: unknown): T}, signal?: AbortSignal, operationLabel?: string): Promise<T> {
+  return request.decode(await authFetchJson<unknown>(request.path, {...request.init, signal}, operationLabel));
 }

@@ -20,7 +20,7 @@ const capabilities = {
   skills: ["tdd-execution-worker", "playwright", "plan"].map(name => ({name, description: name})),
   tools: ["bash", "read_file", "task"].map(name => ({name, description: name})),
   inherited_approval_rules: "codex", features: [],
-  model_options: [{name: "codex_oauth:gpt-5.5", provider: "openai_compat", reasoning: {kind: "selectable", default: "high", levels: ["high", "max"]}}],
+  fixed_tools: [], models: [{name: "codex_oauth:gpt-5.5", provider: "openai_compat", reasoning: {kind: "selectable", default: "high", levels: ["high", "max"]}}],
   platform_default_model: "codex_oauth:gpt-5.5",
 };
 let config: AgentConfig;
@@ -341,7 +341,7 @@ it("keeps independently captured heartbeat and prompt bodies after online read f
     const url = String(input);
     if (url.endsWith("/heartbeat-md") || url.endsWith("/prompt-preview")) {
       if (fail) return Promise.resolve(json({detail: "temporary read failure"}, 503));
-      return Promise.resolve(json(url.endsWith("/heartbeat-md") ? {node_online: true, content: "Remember weekly review"} : {prompt: "Confirmed stable prompt"}));
+      return Promise.resolve(json(url.endsWith("/heartbeat-md") ? {node_online: true, content: "Remember weekly review"} : {prompt:"Confirmed stable prompt",section_count:1}));
     }
     return original(input, init);
   });
@@ -366,7 +366,7 @@ it.each(["transport", "envelope"] as const)("preserves a last successful usage r
   let fail = false;
   const original = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation((input, init) => {
-    if (String(input).endsWith("/settings/sections/usage")) return fail && failure === "transport" ? Promise.reject(new Error("usage transport failed")) : Promise.resolve(json({source: fail ? "last_known" : "current", captured_at: "2026-10-23T00:00:00Z", error: fail ? {code: "read_failed", message: "RPC timeout"} : null, data: {agent_id: config.agent_id, node_id: "node-1", node_online: true, skills: [], heatmap_data: [], health: {created_auto_total: 0, active_auto_total: 0, used_auto_total: 0}}}));
+    if (String(input).endsWith("/settings/sections/usage")) return fail && failure === "transport" ? Promise.reject(new Error("usage transport failed")) : Promise.resolve(json({source: fail ? "last_known" : "current", captured_at: "2026-10-23T00:00:00Z", error: fail ? {code: "read_failed", message: "RPC timeout"} : null, data: {agent_id: config.agent_id, node_id: "node-1", node_online:true,statistics_since:null,period_start:"2026-09-24",period_end:"2026-10-23",skills:[],heatmap_data:[],health: {created_auto_total: 0, active_auto_total: 0, used_auto_total: 0}}}));
     return original(input, init);
   });
   const user = userEvent.setup(); open(); await screen.findByLabelText("Display Name");

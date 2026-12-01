@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {COLLABORATION_SCOPES} from './collaboration.js';
+import {nodeUpdateView} from './im-node-update-http.js';
 import {nodeCommands} from './node-rpc.js';
 
 const text = z.string();
@@ -25,7 +26,7 @@ export const profile = summary.extend({
 export const summaries = z.union([z.array(summary),z.object({items:z.array(summary)})]);
 export const nodeInfo = z.looseObject({
   node_id:text,owner_id:text,node_name:text,status:text,last_heartbeat_at:text,agent_count:z.int(),version:text,
-  relay_enabled:flag,reporting_enabled:flag,alias:text.nullable(),last_error:text.nullable(),
+  relay_enabled:flag,reporting_enabled:flag,alias:text.nullable(),last_error:text.nullable(),update:nodeUpdateView.optional(),
 });
 const write = z.object({
   display_name:text,description:text.optional(),workspace_root:text.nullish(),skills:strings.optional(),

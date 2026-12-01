@@ -12,12 +12,12 @@ afterEach(() => fetchMock.mockReset());
 
 describe("nodes page", () => {
   it("offers an offline Windows computer a native reconnect on its own platform", async () => {
-    const node = {node_id:"win",node_name:"Studio",owner_id:"owner-1",status:"offline",agent_count:0,
-      update:{current:{version:"1.2.3",platform:"win32-x64"},target:null,reason:"offline",install_command:""}};
+    const node = {node_id:"win",node_name:"Studio",owner_id:"owner-1",status:"offline",agent_count:0,alias:null,relay_enabled:true,reporting_enabled:true,last_error:null,last_heartbeat_at:"",version:"1.2.3",
+      update:{installation:"managed",current:{kind:"managed",version:"1.2.3",platform:"win32-x64"},available:false,operation:null,target:null,reason:"offline",install_command:""}};
     const windows = {connect_url:"crewden://connect?origin=https%3A%2F%2Fim.example",download_url:"https://example.test/setup.exe"};
     fetchMock.mockImplementation(async input => {
       if (input === "/im/v1/nodes") return jsonResponse([node]);
-      if (input === "/im/v1/onboarding") return jsonResponse({nodes:[node],agents:[],install:{available:false,windows_x64:windows}});
+      if (input === "/im/v1/onboarding") return jsonResponse({nodes:[node],agents:[],install:{available:false,origin:"https://im.example",command:"",script_url:"",windows_x64:windows}});
       return jsonResponse({items:[]});
     });
     renderRouter({routes:appRoutes,initialEntries:["/settings/nodes"]});
@@ -116,7 +116,7 @@ it('keeps an alias draft after rejected saving and changes the list only on succ
       node = { ...node, alias: JSON.parse(String(init.body)).alias }; return Promise.resolve(jsonResponse(node));
     }
     if (url === '/im/v1/nodes') return Promise.resolve(jsonResponse([node]));
-    if (url === '/im/v1/onboarding') return Promise.resolve(jsonResponse({ agents: [], install: { available: false } }));
+    if (url === '/im/v1/onboarding') return Promise.resolve(jsonResponse({nodes:[],agents:[],install:{available:false,command:'',origin:'https://my-im.example',script_url:''}}));
     return Promise.resolve(jsonResponse({ items: [], max_event_id: 0 }));
   });
   renderRouter({ routes: appRoutes, initialEntries: ['/settings/nodes'] });
@@ -142,7 +142,7 @@ it('copies this service installation command and exposes manual copy when clipbo
   const command = 'curl -fsSL https://my-im.example/install.sh | sh';
   fetchMock.mockImplementation(input => {
     if (String(input) === '/im/v1/nodes') return Promise.resolve(jsonResponse([]));
-    if (String(input) === '/im/v1/onboarding') return Promise.resolve(jsonResponse({ agents: [], install: { available: true, command, origin: 'https://my-im.example' } }));
+    if (String(input) === '/im/v1/onboarding') return Promise.resolve(jsonResponse({nodes:[],agents:[],install:{available:true,command,origin:'https://my-im.example',script_url:'https://my-im.example/install.sh'}}));
     return Promise.resolve(jsonResponse({ items: [], max_event_id: 0 }));
   });
   renderRouter({ routes: appRoutes, initialEntries: ['/settings/nodes'] });
