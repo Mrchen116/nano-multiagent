@@ -112,11 +112,12 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     if (!response) fail(503, "target_node_id is not connected");
     return response;
   };
-  app.get("/im/v1/nodes", async (req) => {
+  app.get("/im/v1/nodes", async (req, reply) => {
     const owner = (await user(req)).owner_id;
     const nodes: Row[] = all(ctx.db, "SELECT * FROM nodes WHERE owner_id=? ORDER BY node_id", owner)
       .map(node => ({...nodeResponse(node), ...(ctx.updates ? {update: ctx.updates.view(node)} : {})}));
     if (query(req).include === "creation_capabilities") {
+      reply.header("Cache-Control", "private, no-store");
       const target = nodes.find(node => node.status !== "offline");
       if (target?.status === "online") {
         const cached = cachedNodeCreationCapabilities(ctx, target.node_id, owner);

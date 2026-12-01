@@ -7,15 +7,16 @@ import type { NodeSettingsProfile } from "../im-settings-api";
 /** Keep the shared device directory in sync with the owner's live connections. */
 export function useNodeDirectoryEvents() {
   const client = useQueryClient();
+  async function refreshAfterRecovery() {
+    const directory = ['settings', 'nodes'];
+    await client.invalidateQueries({ queryKey: directory, refetchType: 'none' });
+    // Confirm the default catalog in the directory read, independently of opening the chat socket.
+    await client.refetchQueries({ queryKey: directory, exact: true, type: 'active' });
+    await client.refetchQueries({ queryKey: directory, type: 'active', stale: true,
+      predicate: query => query.queryKey.length > directory.length });
+  }
   useEffect(() => subscribeUserStream({
-    onRecovery: async () => {
-      const directory = ['settings', 'nodes'];
-      await client.invalidateQueries({ queryKey: directory, refetchType: 'none' });
-      // A fresh directory response can confirm the default node's catalog in the same read.
-      await client.refetchQueries({ queryKey: directory, exact: true, type: 'active' });
-      await client.refetchQueries({ queryKey: directory, type: 'active', stale: true,
-        predicate: query => query.queryKey.length > directory.length });
-    },
+    onRecovery: () => { void refreshAfterRecovery(); },
     onEvent: event => {
       if (event.eventType === 'node.update_changed') { void client.invalidateQueries({ queryKey: ['settings', 'nodes'], exact: true }); return; }
       if (event.eventType !== 'node.status_changed') return;

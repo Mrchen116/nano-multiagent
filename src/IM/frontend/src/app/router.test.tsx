@@ -63,7 +63,7 @@ describe("app routes", () => {
         user_id: "agent-user", kind: "agent", agent_id: "route-agent", owner_id: "user-1",
         display_name: "Route Planner", node_name: "Route Mini", status: "online", work_mode: "single_thread"
       }], next_cursor: null});
-      if (url.endsWith("/im/v1/nodes")) return Response.json(nodes);
+      if (url.split("?")[0].endsWith("/im/v1/nodes")) return Response.json(nodes);
       if (url.endsWith("/im/v1/me")) return Response.json({
         ...TEST_AUTH_USER,
         user_id: TEST_AUTH_USER.id,
@@ -194,6 +194,7 @@ describe("app routes", () => {
     expect(form.getByRole("heading", {name: "New agent"})).toBeVisible();
     expect(form.getByRole("textbox", {name: /Agent ID/})).toBeEnabled();
     expect(form.getByRole("textbox", {name: /Display name/i})).toBeEnabled();
+    await form.findByRole("option", {name: /Route Mini/});
     expect(form.getByRole("combobox", {name: /Owning node/i})).toHaveValue("node-2");
     expect(screen.queryByText("Could not load agents.")).not.toBeInTheDocument();
   });
