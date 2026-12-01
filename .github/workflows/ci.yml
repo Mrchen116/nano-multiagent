@@ -76,16 +76,7 @@ jobs:
               or path.startswith("packages/product-contracts/src/interactive-")
               for path in paths
           )
-          contract_or_test_changed = any(
-              path == ".github/workflows/ci.yml"
-              or path.startswith("src/IM/ios/Tests/")
-              or path.startswith("src/IM/shared/")
-              or path.startswith("packages/product-contracts/src/")
-              or path == "scripts/generate-client-contracts.ts"
-              for path in paths
-          )
           ui_required = is_push or ui_changed
-          unit_required = ui_required or contract_or_test_changed
           archive_required = is_push or any(
               path == ".github/workflows/ci.yml"
               or path == "src/IM/ios/scripts/build.sh"
@@ -96,7 +87,7 @@ jobs:
           tasks: list[str] = []
           if ui_required:
               tasks.append("test")
-          elif unit_required:
+          else:
               tasks.append("unit-test")
           if archive_required:
               tasks.append("archive")
@@ -192,6 +183,9 @@ jobs:
       - name: Check generated native and desktop client contracts
         if: matrix.shard == 1
         run: pnpm check:client-contracts
+      - name: Check current IM routes and product HTTP transports
+        if: matrix.shard == 1
+        run: pnpm inventory:contracts
       - name: Check packaged native interactive runtime
         if: matrix.shard == 1
         run: pnpm check:ios-runtime
@@ -247,5 +241,9 @@ jobs:
         run: npx tsc -b
       - name: Bundle Web IM for browser
         run: npx vite build
+      - name: Verify team membership through Chromium and IM
+        run: |
+          npx playwright install --with-deps chromium
+          npx tsx tests/team-membership.browser.ts
       - name: vitest run
         run: npm run test

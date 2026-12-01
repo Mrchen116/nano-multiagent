@@ -1,6 +1,7 @@
 import {desktopBootGlobal, localAdminArgv} from './desktop-local.js';
 import { relative, resolve, sep } from 'node:path';
 import ts from 'typescript';
+import { imHttpRequestBody, matchImHttpRoute } from '@nano/product-contracts/im-http-routes';
 import type { SourceFinding } from './source.js';
 
 type Call = ts.CallExpression | ts.NewExpression;
@@ -10,6 +11,7 @@ type Transport = {
   role: SourceFinding['role'];
   argument: number;
   method?: Method;
+  directBody?: boolean;
   message?: boolean;
 };
 
@@ -235,6 +237,22 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
       else if (/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::[^/]*)?\/desktop\//.test(route)) boundary = 'desktop-http';
       else if (/^https?:\/\/[a-z0-9.-]+(?::\d+)?(?:\/|$)/i.test(route)) boundary = 'external-http';
     }
+    if (method && wire.directBody && wire.method && 'options' in wire.method && wire.role === 'consumer') {
+      const options = args[wire.method.options];
+      const value = options && (initializer(options) ?? options);
+      // Only diagnose omissions we can prove. An opaque spread or body expression is checked at send time.
+      if (value && ts.isObjectLiteralExpression(value) &&
+        value.properties.every(field => !ts.isSpreadAssignment(field) && field.name && !ts.isComputedPropertyName(field.name) && field.name.getText().replace(/['"]/g, '') !== 'body')) {
+        for (const targetPath of routes) {
+          const sample = targetPath.split('?')[0].replace(/<dynamic: encodeURIComponent\([^>]+\)>/g, 'param');
+          if (!sample.startsWith('/im/') || sample.includes('<dynamic:')) continue;
+          const template = matchImHttpRoute(method.text, sample);
+          if (template && imHttpRequestBody(method.text, template) === 'json') {
+            add(call, 'missing-json-body', 'consumer', method.text + ' ' + template, compact(call.expression));
+          }
+        }
+      }
+    }
     for (const variant of routes) add(call, boundary, wire.role, method ? `${method.text} ${variant}` : variant, compact(call.expression));
 
     const param = target && parameter(target);
@@ -243,13 +261,17 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
     const name = fn.name ?? ((ts.isVariableDeclaration(fn.parent) || ts.isPropertyAssignment(fn.parent)) ? fn.parent.name : undefined);
     const symbol = name && checker.getSymbolAtLocation(name);
     if (!symbol) return;
-    const next: Transport = {...wire, argument: fn.parameters.indexOf(param)};
+    const next: Transport = {...wire, argument: fn.parameters.indexOf(param), directBody: false};
     if (method) {
       const forwarded = method.source && parameter(method.source);
       if (forwarded?.parent === fn) {
         const index = fn.parameters.indexOf(forwarded);
         const fallback = forwarded.initializer ? methodValue(forwarded.initializer, Boolean(method.options)).text : undefined;
         next.method = method.options ? {options: index, fallback} : {value: index, fallback};
+        // Only an unchanged options parameter lets the caller prove that the wrapper omitted the body.
+        if (wire.directBody && wire.method && 'options' in wire.method && method.source === args[wire.method.options]) {
+          next.directBody = true;
+        }
       } else next.method = {fixed: method.text};
     }
     const key = JSON.stringify(next);
@@ -307,6 +329,16 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
   }
 
   function visit(node: ts.Node) {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)
+      && node.moduleSpecifier.text.startsWith('@nano/')) {
+      const dependency = node.moduleSpecifier.text;
+      const names = ts.isImportDeclaration(node) ? node.importClause?.namedBindings : node.exportClause;
+      if (names && (ts.isNamedImports(names) || ts.isNamedExports(names))) {
+        for (const item of names.elements) {
+          add(item,'package-export','consumer',dependency + '#' + (item.propertyName ?? item.name).text,item.name.text);
+        }
+      } else add(node,'package-export','consumer',dependency,dependency);
+    }
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) calls.push(node);
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
         && ts.isPropertyAccessExpression(node.left) && ['pathname','href'].includes(node.left.name.text)) {
@@ -370,8 +402,18 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
     const builtin = (pkg: string) => origin.endsWith(`/@types/node/${pkg}.d.ts`) || origin.endsWith(`/@types/node/${pkg}/promises.d.ts`);
     const receiver = ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr) ? expr.expression : undefined;
     const enqueue = (boundary: string, role: SourceFinding['role'], argument = 0, message = false) => queue.push({call, wire:{boundary, role, argument, message}});
-    if (name === 'fetch' && (browser || origin.includes('/@types/node/web-globals/fetch') || origin.includes('/undici-types/'))) {
-      queue.push({call, wire:{boundary:'http', role:'consumer', argument:0, method:{options:1}}});
+    if (/\/im-bootstrap(?:\.d)?\.ts$/.test(origin) && (name === 'renderBootstrap' || name === 'readBootstrap')) {
+      const contract = args[name === 'renderBootstrap' ? 0 : 1];
+      const id = contract && checker.getTypeAtLocation(contract).getProperty('id');
+      const type = id && checker.getTypeOfSymbolAtLocation(id, contract);
+      add(call, 'host-bridge', name === 'renderBootstrap' ? 'provider' : 'consumer',
+        type?.isStringLiteral() ? type.value : dynamic(contract), compact(expr));
+    } else if (name === 'fetchImHttp' && /\/im-http-wire(?:\.d)?\.ts$/.test(origin)
+      || (name === 'authFetch' || name === 'authFetchJson') && origin.endsWith('/features/auth/auth-fetch.ts')) {
+      queue.push({call, wire:{boundary:'im-http',role:'consumer',argument:0,method:{options:1},directBody:true}});
+    } else if (name === 'fetch' && (browser || origin.includes('/@types/node/web-globals/fetch') || origin.includes('/undici-types/'))) {
+      add(call, 'raw-fetch', 'consumer', path(args[0]), compact(expr));
+      queue.push({call, wire:{boundary:'http', role:'consumer', argument:0, method:{options:1},directBody:true}});
     } else if (ts.isNewExpression(call) && ((name === 'WebSocket' && browser) || /\/@types\/ws\//.test(origin) && ['WebSocket','default'].includes(name))) {
       enqueue('websocket', 'consumer');
     } else if (ts.isNewExpression(call) && browser && ['BroadcastChannel', 'MessageChannel'].includes(name)) {

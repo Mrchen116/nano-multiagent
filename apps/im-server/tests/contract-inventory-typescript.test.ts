@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { discoverTypeScript } from '../../../scripts/contract-inventory/typescript.js';
+import { findFetchBypasses } from '../../../scripts/contract-inventory/http-boundary.js';
 
 it('follows bound imports, re-exports, local aliases and forwarding wrappers, and keeps unknown targets visible', () => {
   const root = mkdtempSync(join(tmpdir(), 'nano-ts-inventory-'));
@@ -27,12 +28,20 @@ it('follows bound imports, re-exports, local aliases and forwarding wrappers, an
         '  return api.wire(`/im/v1/members/${id}/${action}`, {method: "PUT"});',
         '}',
       ].join('\n'),
+      'apps/node/src/fresh.ts': [
+        'const send = globalThis.fetch;',
+        'send("/im/v1/company/join", { method: "POST" });',
+        'send("/im/v1/agents/a/channels/c/actions/reconnect", { method: "POST" });',
+      ].join('\n'),
     };
     for (const [name, code] of Object.entries(sources)) {
       mkdirSync(dirname(join(root, name)), {recursive:true});
       writeFileSync(join(root, name), code);
     }
     const all = discoverTypeScript(root, Object.keys(sources));
+    expect(all.filter(row => row.boundary === 'missing-json-body' && row.file.endsWith('/fresh.ts')).map(row => row.operation))
+      .toEqual(['POST /im/v1/company/join']);
+    expect(findFetchBypasses(all).filter(row => row.file.endsWith('/fresh.ts')).map(row => row.line)).toEqual([2, 3]);
     const script = all.filter(row => row.file === 'scripts/run.mjs');
     expect(script).toContainEqual({file:'scripts/run.mjs',line:4,boundary:'im-http',role:'consumer',operation:'POST /im/v1/company/join',symbol:'write'});
     expect(script.find(row => row.line === 5)?.operation).toBe('<dynamic: configureRequest()> <dynamic: getRuntimeUrl()>');
@@ -71,4 +80,4 @@ it('finds both ends of actual HTML/iOS bridges, socket registration, local IPC a
   contains(files[8],'provider','websocket','/im/ws/gateway');
   contains(files[9],'provider','desktop-local-ipc','local.ping');
   contains(files[10],'consumer','desktop-local-ipc','local.ping');
-});
+}, 120_000); // Resolves real producer and consumer symbols through their installed dependency trees.
