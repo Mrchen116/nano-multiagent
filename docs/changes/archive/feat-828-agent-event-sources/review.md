@@ -54,3 +54,12 @@
 1. **iOS Simulator Runtime UI Verification**: `xcrun simctl` is not installed on this development host, so iOS verification covers full Swift/Xcode simulator compilation (`BUILD SUCCEEDED`), platform parity (`check_platform_parity.py`), and static code/copy audit of `AgentEventSourcesView.swift`, `PersonalAgentManagementView.swift`, `AgentsView.swift`, `AgentConfigView.swift`, and `ChatMessageView.swift`. Interactive iOS Simulator gesture testing should be run on a host with CoreSimulator runtimes installed.
 2. **Live `EventSourceProposalCard` in Chat Pane & Real-LLM Wire Logs**: `EventSourceProposalCard` and `WebhookTokenModal` were verified via unit tests and static inspection; live E2E browser runs tested Settings CRUD, Webhook delivery, and `local_plugin` execution without invoking a live external LLM provider to organically generate a proposal card mid-chat.
 3. **Real Google OAuth Production Credentials**: Live E2E verified graceful 503 degradation without server Google OAuth credentials; full OAuth callback, state anti-replay, X25519 sealing, and incremental Gmail sync were verified against local mock OAuth/Gmail endpoints in integration tests (`apps/im-server/tests/event-sources.test.ts` and `packages/personal-assistant/tests/event-sources.test.ts`).
+
+---
+
+## 4. Post-Review Orthogonal Decoupling (User-Directed)
+
+Following live end-to-end review with the user, `silent_inbox` consumption was decoupled to be strictly orthogonal from `schedule`, `heartbeat`, `proactive_review`, and `proactive_nightly`:
+- Removed automatic 1-line unread event hint injection from `ProactiveCoordinator`, `Heartbeat`, and DSH `schedule-observation-sync`, as well as `ProactiveSyncObservationsResult.unread_events`, `formatUnreadEventsHint`, and `event_nightly` zero-chat wake coupling.
+- `silent_inbox` events persist in `EventInboxStore` and are consumed strictly on demand via `events` (on user follow-up or inside dedicated `schedule` jobs created by the Agent itself), or batched source-side into `immediate_wake`.
+- Updated `docs/specs/gateway/event-sources.md`, `nano-event-source-development/SKILL.md`, and regression tests in `packages/personal-assistant/tests/event-sources.test.ts`.

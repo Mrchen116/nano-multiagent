@@ -1,7 +1,6 @@
 import {
   definitionsForRole,
   effectiveFeatures,
-  formatUnreadEventsHint,
   type AgentConfiguration,
   type ProactiveSyncObservationsInput,
   type ProactiveSyncObservationsResult,
@@ -10,7 +9,6 @@ import {
 } from '@nano/product-contracts';
 import type { NodeStore } from './store.js';
 import type { InboxStore } from './inbox.js';
-import type { EventInboxStore } from './event-inbox.js';
 
 export const DEFAULT_PROACTIVE_REVIEW_QUIET_MS = 12 * 60_000;
 export const DEFAULT_PROACTIVE_NIGHTLY_QUIET_MS = 30 * 60_000;
@@ -22,7 +20,6 @@ export interface ProactiveCoordinatorOptions {
   agents: AgentConfiguration[];
   store: NodeStore;
   inbox: InboxStore;
-  eventInbox?: EventInboxStore;
   runtime: RuntimePort;
   binding(agent: AgentConfiguration): Promise<SessionBinding>;
   available(agentId: string): boolean;
@@ -231,34 +228,26 @@ export class ProactiveCoordinator {
       if (!isProactivePlanningEnabled(config)) return;
       if (!this.options.available(config.agentId) || !this.options.store.lifecycle.allowed(config.agentId)) return;
       const state = this.options.store.proactiveState(config.agentId);
+      if (state.lastActivitySeq <= 0 || state.lastActivityAt <= 0) return;
       const timeZone = this.effectiveTimeZone();
       const parts = zonedParts(nowMs, timeZone);
-      const hasChatActivity = state.lastActivitySeq > 0 && state.lastActivityAt > 0;
-      const quietMs = hasChatActivity ? Math.max(0, nowMs - state.lastActivityAt) : this.nightlyQuietMs;
+      const quietMs = Math.max(0, nowMs - state.lastActivityAt);
       const quietMinutes = Math.floor(quietMs / 60_000);
       const localTime = formatZonedIso(nowMs, timeZone);
       const quietHours = parts.hour >= 22 || parts.hour < 8;
       const inNightWindow = parts.hour >= PROACTIVE_NIGHT_START_HOUR && parts.hour < PROACTIVE_NIGHT_END_HOUR;
       const cycleKey = nightlyCycleSlotKey(nowMs, timeZone, PROACTIVE_NIGHT_START_HOUR);
-      const hasNightlyEvents = this.options.eventInbox?.hasUnreviewedNightlyEvents(config.agentId, cycleKey) ?? false;
-      const hasNewChatForNightly = hasChatActivity && state.lastActivitySeq > state.lastNightlySeq;
 
-      if (inNightWindow && state.lastNightlyCycle !== cycleKey && (hasNewChatForNightly || hasNightlyEvents)) {
-        if (hasChatActivity && quietMs < this.nightlyQuietMs) return;
-        const wakeSeq = hasNewChatForNightly ? state.lastActivitySeq : Math.max(state.lastNightlySeq, 0);
+      if (inNightWindow && state.lastNightlyCycle !== cycleKey && state.lastActivitySeq > state.lastNightlySeq) {
+        if (quietMs < this.nightlyQuietMs) return;
         await this.submitWake(config, {
           channel: 'proactive_nightly',
-          inputId: `proactive-nightly:${config.agentId}:${cycleKey}:${wakeSeq}${hasNightlyEvents ? ':events' : ''}`,
+          inputId: `proactive-nightly:${config.agentId}:${cycleKey}:${state.lastActivitySeq}`,
           text: renderProactiveNightlyWake({ localTime, quietMinutes, quietHours: true, personal: Boolean(config.personal) }),
-          onAccepted: () => {
-            this.options.store.advanceProactiveNightly(config.agentId, wakeSeq, cycleKey);
-            this.options.eventInbox?.markNightlyReviewed(config.agentId, cycleKey);
-          },
+          onAccepted: () => this.options.store.advanceProactiveNightly(config.agentId, state.lastActivitySeq, cycleKey),
         });
         return;
       }
-
-      if (!hasChatActivity) return;
 
       if (state.lastActivitySeq > state.lastReviewedSeq && quietMs >= this.reviewQuietMs) {
         await this.submitWake(config, {
@@ -289,14 +278,12 @@ export class ProactiveCoordinator {
           wake.onAccepted();
           return;
         }
-        const unreadHint = formatUnreadEventsHint(this.options.eventInbox?.unreadSummary(config.agentId));
-        const wakeText = unreadHint ? `${wake.text}\n\n${unreadHint}` : wake.text;
         const submitted = await this.options.runtime.request('session.submit', {
           sessionId: binding.sessionId,
           inputId: wake.inputId,
           mode: 'followup',
           onlyIfIdle: true,
-          content: [{ type: 'text', text: wakeText }],
+          content: [{ type: 'text', text: wake.text }],
           source: { kind: 'system', actorId: config.agentId, channel: wake.channel, messageId: wake.inputId },
         });
         if (submitted.accepted) wake.onAccepted();
@@ -322,11 +309,9 @@ export class ProactiveCoordinator {
       title: source.name,
       count: source.unread,
     }));
-    const unread_events = this.options.eventInbox?.unreadSummary(config.agentId);
     return {
       synced_count: Math.max(0, after - before),
       unread_conversations,
-      ...(unread_events && unread_events.total > 0 ? { unread_events } : {}),
     };
   }
 }

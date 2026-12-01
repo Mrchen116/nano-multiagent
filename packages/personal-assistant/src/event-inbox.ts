@@ -113,11 +113,6 @@ export class EventInboxStore {
         agent_id TEXT PRIMARY KEY,
         watermark INTEGER NOT NULL DEFAULT 0
       );
-      CREATE TABLE IF NOT EXISTS event_nightly (
-        agent_id TEXT PRIMARY KEY,
-        last_cycle TEXT NOT NULL DEFAULT '',
-        last_seq INTEGER NOT NULL DEFAULT 0
-      );
     `);
   }
 
@@ -171,28 +166,6 @@ export class EventInboxStore {
       total,
       by_source: rows.map(row => ({ source_id: row.source_id, display_name: row.display_name, count: Number(row.count) })),
     };
-  }
-
-  /** Whether unread external events exist that have not yet been synthesized in this nightly cycle. */
-  hasUnreviewedNightlyEvents(agentId: string, cycleKey: string): boolean {
-    const nightly = this.db.prepare('SELECT last_cycle, last_seq FROM event_nightly WHERE agent_id=?').get(agentId) as
-      | { last_cycle: string; last_seq: number }
-      | undefined;
-    if (nightly?.last_cycle === cycleKey) return false;
-    const minSeq = nightly?.last_seq ?? 0;
-    const row = this.db.prepare(
-      "SELECT 1 FROM external_events WHERE agent_id=? AND status='unread' AND seq>? LIMIT 1",
-    ).get(agentId, minSeq);
-    return Boolean(row);
-  }
-
-  /** Record the current unread watermark as covered by this nightly planning cycle. */
-  markNightlyReviewed(agentId: string, cycleKey: string): void {
-    const maxRow = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM external_events WHERE agent_id=?').get(agentId) as { max_seq: number };
-    this.db.prepare(`
-      INSERT INTO event_nightly(agent_id, last_cycle, last_seq) VALUES(?, ?, ?)
-      ON CONFLICT(agent_id) DO UPDATE SET last_cycle=excluded.last_cycle, last_seq=excluded.last_seq
-    `).run(agentId, cycleKey, Number(maxRow.max_seq));
   }
 
   /** Return immediate-wake events newer than the agent's wake watermark. */
@@ -359,7 +332,6 @@ export class EventInboxStore {
   purgeAgent(agentId: string): void {
     this.db.prepare('DELETE FROM external_events WHERE agent_id=?').run(agentId);
     this.db.prepare('DELETE FROM event_wakes WHERE agent_id=?').run(agentId);
-    this.db.prepare('DELETE FROM event_nightly WHERE agent_id=?').run(agentId);
   }
 
   close(): void {

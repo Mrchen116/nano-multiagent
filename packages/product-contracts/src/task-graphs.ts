@@ -118,5 +118,4 @@ export interface ProactiveSyncObservationsInput {
 export interface ProactiveSyncObservationsResult {
   synced_count: number;
   unread_conversations: { conversation_id: string; title: string; count: number }[];
-  unread_events?: import('./event-sources.js').UnreadEventsSummary;
 }

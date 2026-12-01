@@ -884,7 +884,6 @@ heartbeat = new Heartbeat(join(home, 'heartbeat.sqlite3'), { agents, runtime: ru
   settings: agentId => ({ ...(config.agents.find(agent => agent.agent_id === agentId)?.heartbeat ?? {}), timezone: store.ownerTimezone }) as HeartbeatSettings,
   binding: agent => agent.mode === 'global' ? globalProduct.heartbeatBinding(agent) : product.heartbeatBinding(agent),
   beforeAdmit: (agent, binding) => globalProduct.syncProactiveObservations(agent, binding),
-  unreadEventSummary: agentId => eventInbox.unreadSummary(agentId),
   available: agentId => !updateHolding && runtime.availableFor(agentId) && (relay.ready || external.available(agentId) && (agents.find(agent => agent.agentId === agentId)?.mode === 'global' || store.canonical(agentId)?.conversationId.startsWith('external:') === true)),
 });
 proactiveCoordinator = new ProactiveCoordinator({
@@ -892,7 +891,6 @@ proactiveCoordinator = new ProactiveCoordinator({
   agents,
   store,
   inbox,
-  eventInbox,
   runtime: runtime.product,
   binding: agent => globalProduct.heartbeatBinding(agent),
   available: agentId => !updateHolding && runtime.availableFor(agentId) && relay.ready,

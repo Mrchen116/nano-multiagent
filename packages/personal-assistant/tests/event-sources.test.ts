@@ -68,7 +68,6 @@ describe('EventInboxStore', () => {
       const summary = store.unreadSummary('pa');
       expect(summary.total).toBe(2);
       expect(summary.by_source).toHaveLength(2);
-      expect(store.hasUnreviewedNightlyEvents('pa', '2026-12-01')).toBe(true);
 
       const listed = store.list('pa', { status: 'unread' });
       expect(listed.events).toHaveLength(2);
@@ -371,8 +370,8 @@ describe('GmailEventSourceDriver', () => {
   });
 });
 
-describe('ProactiveCoordinator and Heartbeat unread external event hints', () => {
-  it('triggers PA nightly review on zero-chat day when unread external events exist and injects 1-line summary into Heartbeat', async () => {
+describe('EventInboxStore orthogonality from ProactiveCoordinator and Heartbeat', () => {
+  it('keeps silent_inbox strictly orthogonal from proactive planning and heartbeat wakes', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'nano-hb-events-'));
     const opsWorkspace = join(dir, 'ops');
     await mkdir(join(opsWorkspace, '.nanoassistant'), { recursive: true });
@@ -445,29 +444,33 @@ describe('ProactiveCoordinator and Heartbeat unread external event hints', () =>
       agents: [pa],
       store,
       inbox,
-      eventInbox,
       runtime,
-      binding: agent => ({ agentId: agent.agentId, sessionId: `root:${agent.agentId}`, conversationId: `global:${agent.agentId}`, ownerId: 'owner', cwd: agent.workspace, revision: '1' }),
+      binding: async agent => ({ agentId: agent.agentId, sessionId: `root:${agent.agentId}`, conversationId: `global:${agent.agentId}`, ownerId: 'owner', cwd: agent.workspace, revision: '1' }),
       available: () => true,
+      syncObservations: async () => {},
       onError: err => { throw err; },
     });
     coordinator.useClock(() => nightlyMs);
     await coordinator.tick(nightlyMs);
-    expect(submitted.some(item => item.channel === 'proactive_nightly' && item.text.includes('未读外部事件：1 条（个人 Gmail 1 条）'))).toBe(true);
+    expect(submitted.filter(item => item.channel === 'proactive_nightly')).toHaveLength(0);
 
     const hb = new Heartbeat(':memory:', {
       agents: [ordinaryGlobal],
       runtime,
       lifecycle: store.lifecycle,
       settings: () => ({ every: '1m', timezone: 'Asia/Shanghai' }),
-      binding: agent => ({ agentId: agent.agentId, sessionId: `root:${agent.agentId}`, conversationId: `global:${agent.agentId}`, ownerId: 'owner', cwd: agent.workspace, revision: '1' }),
-      unreadEventSummary: agentId => eventInbox.unreadSummary(agentId),
+      binding: async agent => ({ agentId: agent.agentId, sessionId: `root:${agent.agentId}`, conversationId: `global:${agent.agentId}`, ownerId: 'owner', cwd: agent.workspace, revision: '1' }),
       available: () => true,
       onError: err => { throw err; },
     });
     hb.subscription('ops-bot', true);
     await hb.tick('ops-bot', true, nightlyMs);
-    expect(submitted.some(item => item.channel === 'heartbeat' && item.text.includes('未读外部事件：1 条（监控告警 1 条）'))).toBe(true);
+    expect(submitted.some(item => item.channel === 'heartbeat')).toBe(true);
+    expect(submitted.some(item => item.text.includes('未读外部事件'))).toBe(false);
+
+    // Silent inbox events remain persisted for on-demand retrieval via the events tool.
+    expect(eventInbox.list('pa', { status: 'unread' }).events).toHaveLength(1);
+    expect(eventInbox.list('ops-bot', { status: 'unread' }).events).toHaveLength(1);
 
     hb.stop();
     coordinator.stop();

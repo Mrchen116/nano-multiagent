@@ -28,7 +28,7 @@ import { recordToolPresentations } from './tool-presentation.js';
 import { scheduleEvidence } from './schedule-evidence.js';
 import { isHumanSource } from './input-source.js';
 import { CapabilityState, capabilityDraft, needsSchedules, configurationBlocks } from './capability-state.js';
-import {formatUnreadEventsHint, workObject, type ProactiveSyncObservationsResult, type RuntimeEvent} from '@nano/product-contracts';
+import {workObject, type ProactiveSyncObservationsResult, type RuntimeEvent} from '@nano/product-contracts';
 import type { RuntimePublicationEvidence, RuntimeWorkCatalog, RuntimeWorkChild, RuntimeWorkPage } from '@nano/product-contracts';
 import { childToolLaunches, historicalToolLaunches, jsonBytes, workPage, workPageBytes, workPageItems, WorkCatalogPages } from './work-page.js';
 import { definitionsForRole, effectiveFeatures, type CapabilityTarget } from '@nano/product-contracts/capabilities';
@@ -387,14 +387,8 @@ export default class NanoRuntime {
             }) as Promise<ProactiveSyncObservationsResult>,
             new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('sync_observations_timeout')), 5000); timer.unref(); }),
           ]);
-          const unreadEventHint = formatUnreadEventsHint(synced?.unread_events);
-          if (synced?.unread_conversations?.length || unreadEventHint) {
+          if (synced?.unread_conversations?.length) {
             const msgId = MessageId(`schedule-observation-sync:${agent.id}:${turn}`);
-            const parts: string[] = [];
-            if (synced?.unread_conversations?.length) {
-              parts.push(`Fresh observation sync completed before this scheduled check. Unread conversations in your Inbox (read relevant targets with inbox(action="read", target=...) before sending any reminder or follow-up):\n${JSON.stringify(synced.unread_conversations)}`);
-            }
-            if (unreadEventHint) parts.push(unreadEventHint);
             messages.push(freezeMessage({
               id: msgId,
               role: 'user',
@@ -407,7 +401,7 @@ export default class NanoRuntime {
               },
               content: [{
                 type: 'text',
-                text: parts.join('\n\n'),
+                text: `Fresh observation sync completed before this scheduled check. Unread conversations in your Inbox (read relevant targets with inbox(action="read", target=...) before sending any reminder or follow-up):\n${JSON.stringify(synced.unread_conversations)}`,
               }],
             }));
           }

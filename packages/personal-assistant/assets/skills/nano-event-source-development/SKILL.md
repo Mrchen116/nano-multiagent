@@ -12,8 +12,8 @@ Use this guide when the owner asks you to build a proactive event listener for a
 - Your listener runs as a **supervised child process** managed by the Nano node (`shell: false`, isolated from the Agent runtime).
 - **Your script owns domain filtering, source-side deduplication, and delivery classification**:
   - Ignore noise completely (do not print anything to `stdout`).
-  - Print `delivery: "silent_inbox"` for routine updates that should be recorded without interrupting the user.
-  - Print `delivery: "immediate_wake"` only for urgent or explicitly watched changes that deserve an immediate wake.
+  - Print `delivery: "silent_inbox"` for routine updates that should be recorded quietly in the event inbox (consumed on demand via the `events` tool when the owner asks, or via a dedicated `schedule` job you create if the owner wants a periodic digest).
+  - Print `delivery: "immediate_wake"` only for urgent, explicitly watched, or script-aggregated changes that deserve an immediate wake.
 - The Nano node handles process supervision, restart recovery, backoff, idempotent ingestion, and security boundaries.
 
 ## 2. Where to Put Script & State

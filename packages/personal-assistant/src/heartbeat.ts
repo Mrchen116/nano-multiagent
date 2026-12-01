@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { formatLocalTime, formatUnreadEventsHint, type AgentConfiguration, type RuntimePort, type SessionBinding, type UnreadEventsSummary } from '@nano/product-contracts';
+import { formatLocalTime, type AgentConfiguration, type RuntimePort, type SessionBinding } from '@nano/product-contracts';
 import { heartbeatDue, heartbeatTasks, withinActiveHours, type HeartbeatSettings } from './heartbeat-policy.js';
 
 interface Options {
@@ -12,7 +12,6 @@ interface Options {
   binding(agent: AgentConfiguration): Promise<SessionBinding>;
   available(agentId: string): boolean; onError(error: unknown): void;
   beforeAdmit?(agent: AgentConfiguration, binding: SessionBinding): Promise<void>;
-  unreadEventSummary?(agentId: string): UnreadEventsSummary | undefined;
 }
 interface Intent { generation?:number; lifecycle_revision?:number; agentId: string; task: string; due: number; sessionId: string; inputId: string; content: { type: 'text'; text: string }[]; source: { kind: 'system'; actorId: string; channel: 'heartbeat'; messageId: string }; mode: 'followup'; onlyIfIdle: true }
 
@@ -103,9 +102,8 @@ export class Heartbeat {
         if (due === undefined || !manual && reset.time!==undefined && due<=reset.time) continue;
         const hash = createHash('sha256').update(task.name + '\0' + task.prompt).digest('hex').slice(0, 16);
         const inputId = `heartbeat:${agent.agentId}:${due}:${hash}`;
-        const unreadHint = agent.mode === 'global' ? formatUnreadEventsHint(this.options.unreadEventSummary?.(agent.agentId)) : null;
         const intent: Intent = { generation:reset.generation,lifecycle_revision:revision,agentId: agent.agentId, task: task.name, due, sessionId: binding.sessionId, inputId, mode: 'followup', onlyIfIdle: true,
-          content: [{ type: 'text', text: `Current time: ${formatLocalTime(now, timezone)}${timezone ? ` (${timezone})` : ' (user timezone unknown)'}.\nRead .nanoassistant/HEARTBEAT.md if it exists (workspace context). Follow it strictly. Do not infer or repeat old tasks from prior chats. If nothing needs attention, reply HEARTBEAT_OK.\n\n${task.prompt}${unreadHint ? `\n\n${unreadHint}` : ''}` }],
+          content: [{ type: 'text', text: `Current time: ${formatLocalTime(now, timezone)}${timezone ? ` (${timezone})` : ' (user timezone unknown)'}.\nRead .nanoassistant/HEARTBEAT.md if it exists (workspace context). Follow it strictly. Do not infer or repeat old tasks from prior chats. If nothing needs attention, reply HEARTBEAT_OK.\n\n${task.prompt}` }],
           source: { kind: 'system', actorId: agent.agentId, channel: 'heartbeat', messageId: inputId } };
         if (this.holds.has(agent.agentId)) break;
         this.db.prepare('INSERT INTO pending VALUES(?,?)').run(agent.agentId, JSON.stringify(intent));
