@@ -20,14 +20,14 @@ description: "回答当前安装版 Nano Personal Assistant 的产品用法、�
 
 | 用户问题 | 必读资料 |
 |---|---|
-| PA 是什么、核心组件和概念 | [`references/overview.md`](references/overview.md) |
-| 安装配置、启动 IM/Gateway、绑定并开始聊天 | [`references/getting-started.md`](references/getting-started.md) |
-| Web IM、会话、消息、权限、Agent 创建与修改、模型 | [`references/web-im-and-agents.md`](references/web-im-and-agents.md) |
+| PA / Crewden 是什么、多端形态、核心组件和概念 | [`references/overview.md`](references/overview.md) |
+| 桌面端零命令行接入、或源码环境配置与启动 IM/Gateway、绑定并开始聊天 | [`references/getting-started.md`](references/getting-started.md) |
+| Web/Desktop/iOS IM、个人/公司空间与协作权限、PA 与 Global/SingleThread、ROLE.md、Agent 创建与修改、模型、交互卡片与 Work 视图 | [`references/web-im-and-agents.md`](references/web-im-and-agents.md) |
 | Workflow、多 Agent 协作、ultracode、运行状态、暂停/恢复/保存 | [`references/workflows.md`](references/workflows.md) |
-| Skills、tools、执行权限、Web 搜索、memory、会话连续性 | [`references/skills-tools-memory.md`](references/skills-tools-memory.md) |
-| Gateway/节点状态、飞书和外部渠道 | [`references/gateway-and-channels.md`](references/gateway-and-channels.md) |
-| Heartbeat、Cron、主动任务选择 | [`references/automation.md`](references/automation.md) |
-| 启动失败、离线、绑定、能力为空、LLM 或飞书故障 | [`references/troubleshooting.md`](references/troubleshooting.md) |
+| Skills、Tools、Feature 依赖、执行权限、Web 搜索、文档记忆与 Dreaming、自建插件 | [`references/skills-tools-memory.md`](references/skills-tools-memory.md) |
+| Gateway/节点状态、飞书与个人微信外部渠道 | [`references/gateway-and-channels.md`](references/gateway-and-channels.md) |
+| 主动筹划（Proactive Planning）、任务图（Task Graph）、Dreaming、Cron 与 Heartbeat 选择 | [`references/automation.md`](references/automation.md) |
+| 启动失败、离线、绑定、能力为空、LLM、飞书或微信故障 | [`references/troubleshooting.md`](references/troubleshooting.md) |
 
 读取相对路径时，以本 `SKILL.md` 所在目录为基准解析成绝对路径后调用 `read`。各 reference 都由入口直接链接，不要通过多层引用猜测资料位置。
 
