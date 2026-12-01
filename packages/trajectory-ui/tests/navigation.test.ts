@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TrajectoryRun } from '@nano/product-contracts';
-import type { TrajectorySnapshot } from '../src/client/trajectory-contract';
+import type { TrajectorySnapshot } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-contract.ts';
 import { withLaunches, executionFocus, verifiedRun, runTitle } from '../src/client/navigation-model';
 
 const run = { runId: 'epoch-old', sessionId: 'child', parentSessionId: 'parent', kind: 'tool', provider: 'fork', state: 'completed', startSeq: 40, endSeq: 60, startedAt: 1000 } as TrajectoryRun;

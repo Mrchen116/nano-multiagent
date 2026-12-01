@@ -19,72 +19,16 @@ Then point every ``llm.providers[].base_url`` in an isolated Gateway config at
 
 from __future__ import annotations
 
-import http.server
 import json
 import os
 import sys
 import threading
 
-
-def _sse_ok(
-    text: str,
-    *,
-    message_start_usage: dict[str, object] | None,
-    message_delta_usage: dict[str, object],
-) -> bytes:
-    message: dict[str, object] = {"role": "assistant", "content": []}
-    if message_start_usage is not None:
-        message["usage"] = message_start_usage
-    frames = [
-        {
-            "event": "message_start",
-            "data": {
-                "type": "message_start",
-                "message": message,
-            },
-        },
-        {
-            "event": "content_block_start",
-            "data": {
-                "type": "content_block_start",
-                "index": 0,
-                "content_block": {"type": "text", "text": ""},
-            },
-        },
-        {
-            "event": "content_block_delta",
-            "data": {
-                "type": "content_block_delta",
-                "index": 0,
-                "delta": {"type": "text_delta", "text": text},
-            },
-        },
-        {
-            "event": "content_block_stop",
-            "data": {"type": "content_block_stop", "index": 0},
-        },
-        {
-            "event": "message_delta",
-            "data": {
-                "type": "message_delta",
-                "delta": {"stop_reason": "end_turn"},
-                "usage": message_delta_usage,
-            },
-        },
-        {
-            "event": "message_stop",
-            "data": {"type": "message_stop"},
-        },
-    ]
-    out = bytearray()
-    for frame in frames:
-        out.extend(
-            f"event: {frame['event']}\r\ndata: {json.dumps(frame['data'])}\r\n\r\n".encode()
-        )
-    return bytes(out)
+from anthropic_sse import text_response as _sse_ok
+from anthropic_sse_http import RecordingHandler, append_record, serve_recording
 
 
-class _Handler(http.server.BaseHTTPRequestHandler):
+class _Handler(RecordingHandler):
     record_path: str = ""
     message_start_usage: dict[str, object] | None = None
     message_delta_usage: dict[str, object] = {"input_tokens": 1, "output_tokens": 1}
@@ -102,13 +46,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         with self._lock:
             type(self)._count += 1
             n = type(self)._count
-            with open(self.record_path, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(body, ensure_ascii=False) + "\n")
+            append_record(self.record_path, body)
 
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache")
-        self.end_headers()
+        self.start_sse(no_cache=True)
         self.wfile.write(
             _sse_ok(
                 f"ACK-{n}",
@@ -117,9 +57,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             )
         )
         self.wfile.flush()
-
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
-        return
 
 
 def main() -> int:
@@ -135,19 +72,7 @@ def main() -> int:
     _Handler.message_delta_usage = _read_usage_env(
         "NANO_FIXTURE_MESSAGE_DELTA_USAGE"
     ) or {"input_tokens": 1, "output_tokens": 1}
-    # Truncate any prior run so callers can treat the file as this process's log.
-    open(record_path, "w", encoding="utf-8").close()
-    server = http.server.HTTPServer(("127.0.0.1", port), _Handler)
-    sys.stderr.write(
-        f"anthropic_sse_ok_recording fixture listening on 127.0.0.1:{port} "
-        f"record={record_path}\n"
-    )
-    sys.stderr.flush()
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    return 0
+    return serve_recording(_Handler, port, record_path, "anthropic_sse_ok_recording")
 
 
 def _read_usage_env(name: str) -> dict[str, object] | None:

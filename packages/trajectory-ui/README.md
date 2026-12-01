@@ -12,8 +12,15 @@ is retained and embedded in the generated client bundle.
 
 This package is a browser UI fork. Its Host entry has no behavior. Session,
 Conversation, Slots, Renderer and shared UI dependencies remain official,
-version-pinned public packages. Only this package's source is independently
-maintained; the repository-wide boundary is in [SPEC.md](../../SPEC.md).
+version-pinned public packages. The fork imports the ordinary record types,
+layout, search, timeline calculations and event definitions from the pinned
+trajectory package's public source exports, alongside the locale dictionaries,
+unchanged CSS modules, toolbar and selected tool-result watcher. The navigation projection owns records with
+child launches. The request-header definition and snapshot builder retain the
+identity of contributions hidden by history paging. The published modules'
+relative dependencies must also come from the pinned package. The provenance
+hashes and dependency contract check this boundary on updates.
+See [SPEC.md](../../SPEC.md) for the architecture.
 
 ## Build and integration status
 
@@ -36,6 +43,24 @@ No second record renderer, inspector or runtime loop is introduced.
 CSS module identifiers remain descriptive because this bundle and its host are
 built independently; independently shortened class names would collide.
 
+## Editing the customized browser sources
+
+Nano keeps unified diffs in `patches/`. A workspace install, package build or
+package typecheck reconstructs all six customized files (table, timeline,
+timeline CSS, main view, request-header definition and snapshot builder) in
+`src/client/generated/`. Nano execution controls live in
+`src/client/run-scope.tsx`. All six inputs come from pinned public exports. Each input must match its recorded SHA-256 and patch coordinates.
+Edit a generated file, then record its diff from the package directory:
+
+```sh
+node materialize-fork.mjs --record TrajectoryTable.tsx
+```
+
+Repeat for each edited file, review the changes in `patches/` and commit them.
+The build reports unrecorded edits. If a branch switch changes a diff while its
+generated file has local edits, save those edits outside the generated directory,
+remove that generated file, rebuild and reapply the edits to the new version.
+
 ## Validation and maintenance
 
 The initial source import passed typecheck and an independent build. The native
@@ -51,10 +76,9 @@ The original feasibility probe documents the public upstream slot limitations;
 Nano additions use this fork's explicit navigation face. Behavioral tests run with
 `pnpm exec vitest run packages/trajectory-ui/tests`.
 
-`tests/upstream/` retains the original upstream test sources as reference. Those
-files assume the original monorepo's paths, private test fixtures and runner;
-they are not part of Nano's default test command and are not reported as passing.
-Port the affected tests as behavior is changed, alongside final viewer acceptance.
+The [original upstream test sources](tests/upstream/README.md) document the
+initial fork's behavior. Port affected cases into the Nano test suite as behavior
+changes and verify the resulting viewer.
 
 Future upstream synchronization is deliberate: select a source commit, inspect
 its UI and dependency changes, then update the baseline and affected tests.

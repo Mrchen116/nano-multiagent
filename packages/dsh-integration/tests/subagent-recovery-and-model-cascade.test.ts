@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +7,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { ToolExecution } from '@deepseek-ai/dsh-tools';
 import { ApprovalSources } from '../src/policy/sources.js';
 import type { SessionDeletionPlan } from '../src/agent-deletion.js';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { childProbe, nativeChildren } from './helpers/native-child-probe.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
@@ -63,14 +65,14 @@ it('classifies nano-runtime-* subagents.prompt inputs as system_source rather th
 });
 
 it('keeps TaskContextDriver stoppingSessions active across new_context turn-stopping rollover and isolates Workflow workChildren from InterruptedWork and send_message', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'turn-stopping-and-wf-guard-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('turn-stopping-and-wf-guard-');
   const workspace = join(home, 'workspace');
   let client: RuntimeClient | undefined;
   let logs = '';
   let prepareCalls = 0;
   try {
     await mkdir(workspace, { recursive: true });
-    await writeFile(join(home, 'fixture.mjs'), `import { writeFile } from 'node:fs/promises';
+    await installTestPlugin('rollover-wf-fixture', 'fixture.mjs', `import { writeFile } from 'node:fs/promises';
 export const name = 'rollover-wf-fixture';
 export const inject = ['llm', 'agents'];
 export function apply(ctx) {
@@ -105,7 +107,6 @@ export function apply(ctx) {
     yield { type: 'finish', reason: { kind: 'stop' } };
   });
 }`);
-    await prepareProfile(home, [{ insert: [{ id: 'rollover-wf-fixture', name: join(home, 'fixture.mjs') }] }]);
     const config = {
       agentId: 'a',
       revision: '1',
@@ -118,7 +119,7 @@ export function apply(ctx) {
       approval: { dangerouslySkipPermissions: true },
     };
     const binding = { sessionId: 'root', agentId: 'a', revision: '1', ownerId: 'owner', cwd: workspace };
-    client = new RuntimeClient({ home, cwd: workspace, onLog: text => { logs += text; } });
+    client = startClient({ cwd: workspace, onLog: text => { logs += text; } });
     client.rpc.handle('product.task_context.prepare', () => {
       prepareCalls++;
       return { messages: [], revoked: [] };
@@ -130,35 +131,17 @@ export function apply(ctx) {
 
     // 1. new_context rollover runs in agent/turn-stopping: must NOT trigger an extra product.task_context.prepare!
     prepareCalls = 0;
-    await client.rpc.request('session.submit', {
-      sessionId: 'root',
-      inputId: 'turn-nc',
-      mode: 'followup',
-      content: [{ type: 'text', text: 'TRIGGER_NEW_CONTEXT' }],
-      source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: 'turn-nc' },
-    });
+    await submitOwnerText(client, 'root', 'turn-nc', 'TRIGGER_NEW_CONTEXT');
     await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId: 'turn-nc' }) as { terminal?: { kind: string } }).terminal?.kind).toBe('completed');
     // Exactly 2 real steps ran (step 1 calling new_context, step 2 final text); turn-stopping rollover must add 0 extra prepare calls.
     expect(prepareCalls).toBe(2);
 
     // 2. Workflow step child is blocked from direct send_message({ agent }) both by catalog name and sessionId.
-    await client.rpc.request('session.submit', {
-      sessionId: 'root',
-      inputId: 'turn-wf',
-      mode: 'followup',
-      content: [{ type: 'text', text: 'TRIGGER_WORKFLOW' }],
-      source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: 'turn-wf' },
-    });
+    await submitOwnerText(client, 'root', 'turn-wf', 'TRIGGER_WORKFLOW');
     await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId: 'turn-wf' }) as { terminal?: { kind: string } }).terminal?.kind, { timeout: 15_000 }).toBe('completed');
     await expect.poll(async () => ((await client!.rpc.request('workflow.read', { sessionId: 'root' })) as { state?: string }[])[0]?.state, { timeout: 15_000 }).toBe('completed');
     const wfChildId = await readFile(join(home, 'wf-child-id'), 'utf8');
-    await client.rpc.request('session.submit', {
-      sessionId: 'root',
-      inputId: 'turn-send-wf',
-      mode: 'followup',
-      content: [{ type: 'text', text: `SEND_TO_WF_STEP:${wfChildId}` }],
-      source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: 'turn-send-wf' },
-    });
+    await submitOwnerText(client, 'root', 'turn-send-wf', `SEND_TO_WF_STEP:${wfChildId}`);
     await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId: 'turn-send-wf' }) as { terminal?: { kind: string } }).terminal?.kind).toBe('completed');
     const obs = await client.rpc.request('session.observe', { sessionId: 'root' }) as { events: { type: string; data: any }[] };
     const blockedSend = obs.events.find(e => e.type === 'tool/result' && e.data.message.toolCallId === 'send-wf-1');
@@ -167,8 +150,7 @@ export function apply(ctx) {
   } catch (error) {
     throw new Error(`${String(error)}\n${logs}`, { cause: error });
   } finally {
-    await client?.shutdown();
-    await rm(home, { recursive: true, force: true });
+    await removeHome(client, 'shutdown');
   }
 }, 30_000);
 
@@ -232,13 +214,7 @@ export function apply(ctx) {
     };
 
     await start();
-    await client!.rpc.request('session.submit', {
-      sessionId: 'root',
-      inputId: 'kickoff',
-      mode: 'followup',
-      content: [{ type: 'text', text: 'Run worker' }],
-      source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: 'kickoff' },
-    });
+    await submitOwnerText(client!, 'root', 'kickoff', 'Run worker');
     await expect.poll(() => readFile(join(home, 'child-running'), 'utf8').catch(() => '')).not.toBe('');
     const childId = await readFile(join(home, 'child-running'), 'utf8');
 

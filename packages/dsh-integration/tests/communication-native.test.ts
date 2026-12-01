@@ -1,26 +1,26 @@
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { submitOwnerText } from './helpers/native-session.js';
+import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 it('delivers structured UI repair diagnostics to the next native model request', async () => {
-  const home=await mkdtemp(join(tmpdir(),'nano-ui-diagnostics-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-ui-diagnostics-');
   let client:RuntimeClient|undefined;
   const detail={code:'invalid_interactive_source',message:'UI was not published. Correct and retry.',errors:[{source:'parser',code:'type-mismatch',component:'Title',statementId:'heading',path:'/size',message:'Invalid size',hint:'Use sm or md'}]};
   try {
-    await writeFile(join(home,'fixture.mjs'), `import {writeFile} from 'node:fs/promises';
+    await installTestPlugin('ui-error-fixture', 'fixture.mjs', `import {writeFile} from 'node:fs/promises';
 export const name='ui-error-fixture';export const inject=['llm'];export function apply(ctx){let step=0;ctx.on('llm/stream',async function*(o){
 if(step++===0){yield{type:'block-end',index:0,block:{type:'tool-call',id:'invalid-ui',name:'send_message',arguments:JSON.stringify({target:'current',text:'Summary',interactive:{source:'root = Title("Hello", "huge")'}})}};yield{type:'finish',reason:{kind:'tool-calls'}};}
 else{await writeFile(${JSON.stringify(join(home,'repair-context.json'))},JSON.stringify(o.messages));yield{type:'block-end',index:0,block:{type:'text',text:'I received the repair diagnostics.'}};yield{type:'finish',reason:{kind:'stop'}};}
 });}`);
-    await prepareProfile(home,[{insert:[{id:'ui-error-fixture',name:join(home,'fixture.mjs')}]}]);
-    client=new RuntimeClient({home,cwd:home});registerNoopTaskHosts(client);
+    client=startClient();registerNoopTaskHosts(client);
     client.rpc.handle('product.call',()=>{throw new Error(JSON.stringify(detail));});
     await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',revision:'1',workspace:home,mode:'single_thread',provider:'deepseek-official',model:'deepseek-flash',toolAllowlist:['send_message'],features:{intelligent_ui:true},approval:{dangerouslySkipPermissions:true}}],bindings:[]});
     await client.rpc.request('session.ensure',{sessionId:'chat',agentId:'a',revision:'1',ownerId:'owner',cwd:home});
-    await client.rpc.request('session.submit',{sessionId:'chat',inputId:'human',mode:'followup',content:[{type:'text',text:'Send the UI'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'human'}});
+    await submitOwnerText(client, 'chat', 'human', 'Send the UI');
     await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'chat',inputId:'human'}) as any).terminal).toBeTruthy();
     const messages=JSON.parse(await readFile(join(home,'repair-context.json'),'utf8'));
     const result=messages.find((message:any)=>message.role==='tool'&&message.toolCallId==='invalid-ui');
@@ -28,16 +28,15 @@ else{await writeFile(${JSON.stringify(join(home,'repair-context.json'))},JSON.st
     const text=JSON.stringify(result.content);
     for(const value of ['invalid_interactive_source','type-mismatch','heading','/size','Use sm or md'])expect(text).toContain(value);
     await client.shutdown();client=undefined;
-  } finally {if(client){client.process.kill('SIGKILL');await client.exited;}await rm(home,{recursive:true,force:true});}
+  } finally { await removeHome(client, 'SIGKILL'); }
 },15000);
 
 it('routes single-thread public send fields through the product bridge', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-communication-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-communication-');
   let client: RuntimeClient | undefined;
   try {
-    await writeFile(join(home, 'fixture.mjs'), `export const name='send-fixture';export const inject=['llm'];export function apply(ctx){let sent=false;ctx.on('llm/stream',async function*(){if(!sent){sent=true;yield {type:'block-end',index:0,block:{type:'tool-call',id:'public-send',name:'send_message',arguments:JSON.stringify({target:'current',text:'public reply',reply_to_message_id:'original-im-message'})}};yield {type:'finish',reason:{kind:'tool-calls'}};}else{yield {type:'block-end',index:0,block:{type:'text',text:'done'}};yield {type:'finish',reason:{kind:'stop'}};}});}`);
-    await prepareProfile(home, [{insert:[{id:'send-fixture',name:join(home,'fixture.mjs')}]}]);
-    client = new RuntimeClient({home,cwd:home});
+    await installTestPlugin('send-fixture', 'fixture.mjs', `export const name='send-fixture';export const inject=['llm'];export function apply(ctx){let sent=false;ctx.on('llm/stream',async function*(){if(!sent){sent=true;yield {type:'block-end',index:0,block:{type:'tool-call',id:'public-send',name:'send_message',arguments:JSON.stringify({target:'current',text:'public reply',reply_to_message_id:'original-im-message'})}};yield {type:'finish',reason:{kind:'tool-calls'}};}else{yield {type:'block-end',index:0,block:{type:'text',text:'done'}};yield {type:'finish',reason:{kind:'stop'}};}});}`);
+    client = startClient();
     registerNoopTaskHosts(client);
     const calls: any[] = [];
     client.rpc.handle('product.call', value => {calls.push(value);return {status:'sent',message_id:'public-message'};});
@@ -52,15 +51,15 @@ it('routes single-thread public send fields through the product bridge', async (
     expect(await prompt()).not.toContain('nano-interactive-replies');
     await client.rpc.request('configuration.apply', config);
     expect(await prompt()).toContain('nano-interactive-replies');
-    await client.rpc.request('session.submit',{sessionId:'chat',inputId:'human',mode:'followup',content:[{type:'text',text:'send the public reply'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'human'}});
+    await submitOwnerText(client, 'chat', 'human', 'send the public reply');
     await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'chat',inputId:'human'}) as any).terminal).toBeTruthy();
     expect(calls).toContainEqual(expect.objectContaining({method:'send_message',args:{target:'current',text:'public reply',reply_to_message_id:'original-im-message'},rootSessionId:'chat',agentId:'a'}));
     await client.shutdown();client=undefined;
-  }finally{if(client){client.process.kill('SIGKILL');await client.exited;}await rm(home,{recursive:true,force:true});}
+  }finally{ await removeHome(client, 'SIGKILL'); }
 },15000);
 
 it('retries empty global responses without replaying delivery and preserves terminal failures', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-empty-retry-'));
+  const { home, startClient, removeHome } = await nativeRuntimeHome('nano-empty-retry-');
   let client: RuntimeClient | undefined;
   let logs = '';
   try {
@@ -73,7 +72,7 @@ it('retries empty global responses without replaying delivery and preserves term
         yield{type:'finish',reason:{kind:'error',failure:{code:o.sessionId==='failure'?'AUTH':'EMPTY_RESPONSE',message:'fixture terminal response'}}};
       });}`);
     await prepareProfile(home, [{id:'llm-pi-ai',config:{providers:{fixture:{api:'openai-completions',baseURL:'http://127.0.0.1:9',apiKeyEnv:'NANO_TEST_KEY',models:[{id:'fixture',contextWindow:100000}],retryPolicy:{mode:'normal',maxRetries:1,backoff:{initialDelayMs:1,maxDelayMs:1,jitterRatio:0}}}}}},{insert:[{id:'empty-fixture',name:join(home,'fixture.mjs')}]}]);
-    client = new RuntimeClient({home,cwd:home,onLog:text=>{logs+=text;}});
+    client = startClient({ onLog:text=>{logs+=text;} });
     registerNoopTaskHosts(client);
     const calls: any[] = [];
     client.rpc.handle('product.call', value => {calls.push(value);return {status:'sent',message_id:'delivered'};});
@@ -81,7 +80,7 @@ it('retries empty global responses without replaying delivery and preserves term
     await client.rpc.request('initialize',{protocol:1,agents:['global','single_thread'].map(mode=>({agentId:mode,knowledge:{memoryMode:'legacy'},revision:'1',mode,provider:'fixture',model:'fixture',toolAllowlist:['send_message'],approval:{dangerouslySkipPermissions:true}})),bindings:[]});
     for(const [sessionId,mode,expected] of [['sent','global','completed'],['noop','global','completed'],['exhausted','global','error'],['failure','global','error'],['single','single_thread','error']]){
       await client.rpc.request('session.ensure',{sessionId,agentId:mode,revision:'1',ownerId:'owner',cwd:home});
-      await client.rpc.request('session.submit',{sessionId,inputId:sessionId,mode:'followup',content:[{type:'text',text:'Handle this turn'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:sessionId}});
+      await submitOwnerText(client, sessionId, sessionId, 'Handle this turn');
       await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId,inputId:sessionId}) as any).terminal).toMatchObject({kind:expected});
       const events=(await client.rpc.request('session.observe',{sessionId}) as any).events;
       const retries=events.filter((e:any)=>e.type==='llm/retry');
@@ -94,5 +93,5 @@ it('retries empty global responses without replaying delivery and preserves term
     expect(calls.filter(call=>call.method==='send_message')).toHaveLength(1);
     await client.shutdown();client=undefined;
   }catch(error){throw new Error(`${error}\n${logs}`,{cause:error});}
-  finally{if(client){client.process.kill('SIGKILL');await client.exited;}await rm(home,{recursive:true,force:true});}
+  finally{ await removeHome(client, 'SIGKILL'); }
 },15000);

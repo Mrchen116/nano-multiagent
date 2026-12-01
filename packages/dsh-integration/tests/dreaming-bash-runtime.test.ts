@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -36,7 +37,7 @@ export function apply(ctx){
     await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',workspace:home,revision:'1',provider:'deepseek-official',model:'deepseek-flash',features:{dreaming:false},toolAllowlist:['memory_maintenance','bash'],approval:{dangerouslySkipPermissions:true}}],bindings:[binding]});
     await client.rpc.request('session.ensure',binding);
     for(const inputId of ['experience','maintain']){
-      await client.rpc.request('session.submit',{sessionId:'root',inputId,mode:'followup',content:[{type:'text',text:inputId}],source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId}});
+      await submitOwnerText(client, 'root', inputId, inputId);
       await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'root',inputId}) as any).terminal,{timeout:10000}).toBeTruthy();
     }
     const allRequests=(await readFile(join(home,'requests.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));

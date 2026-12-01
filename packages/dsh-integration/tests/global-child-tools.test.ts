@@ -1,4 +1,6 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import {childProbe, nativeChildren} from './helpers/native-child-probe.js';
+import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
 import { workDescendants } from './helpers/work-history.js';
 import {createServer} from 'node:http';
 import {registerNoopTaskContext} from './helpers/noop-task-context.js';
@@ -51,8 +53,7 @@ ctx.on('llm/stream',async function*(o){
       await client.rpc.request('session.ensure', binding);
     };
     const submit = async (id: string, text: string) => {
-      await client!.rpc.request('session.submit', { sessionId: 'root', inputId: id, mode: 'followup',
-        content: [{ type: 'text', text }], source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: id } });
+      await submitOwnerText(client!, 'root', id, text);
       await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId: id }) as any).terminal, { timeout: 15000 }).toBeTruthy();
     };
     await start(); await submit('work', 'Delegate independent work');
@@ -172,15 +173,9 @@ it.each([false,true])('gives Global workers native work tools and native nested 
       calls=[['send_message',{agent:nested.id,message:'Recheck the same delegated fact'}]];
     }
     const blocks=calls.length?calls.map(([name,input],index)=>({type:'tool_use',id:id+'-'+wire.length+'-'+index,name,input})):[{type:'text',text:'Done'}];
-    res.writeHead(200,{'content-type':'text/event-stream'});
-    const emit=(type:string,data:object)=>res.write(`event: ${type}\ndata: ${JSON.stringify({type,...data})}\n\n`);
-    emit('message_start',{message:{id:'fixture',type:'message',role:'assistant',model:body.model,content:[],stop_reason:null,usage:{input_tokens:20,output_tokens:0}}});
-    blocks.forEach((block:any,index:number)=>{
-      emit('content_block_start',{index,content_block:block.type==='tool_use'?{...block,input:{}}:block});
-      if(block.type==='tool_use')emit('content_block_delta',{index,delta:{type:'input_json_delta',partial_json:JSON.stringify(block.input)}});
-      emit('content_block_stop',{index});
-    });
-    emit('message_delta',{delta:{stop_reason:calls.length?'tool_use':'end_turn',stop_sequence:null},usage:{output_tokens:5}});emit('message_stop',{});res.end();
+    const reply = beginAnthropicReply(res, 'fixture', { model: body.model });
+    reply.blocks(blocks);
+    reply.finish(calls.length?'tool_use':'end_turn',5);
   });
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
   const config={agentId:'worker-owner',displayName:'ROOT_IDENTITY_SENTINEL',revision:'1',mode:'global',workspace:home,
@@ -210,7 +205,7 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o,next){const age
     await start();
     const caps=await client!.rpc.request('session.capabilities',{sessionId:'root'}) as any;
     expect(caps.tools).not.toContain('subagent_fork');expect(caps.tools).toContain('read');
-    const submit=(inputId:string,text:string)=>client!.rpc.request('session.submit',{sessionId:'root',inputId,mode:'followup',content:[{type:'text',text}],source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId}});
+    const submit=(inputId:string,text:string)=>submitOwnerText(client!, 'root', inputId, text);
     await submit('delegate','Do one complete task');
     await expect.poll(()=>wire.some(row=>row.depth===1)).toBe(true);
     const root=wire.find(row=>row.depth===0)!;
@@ -383,7 +378,7 @@ yield{type:'block-end',index:0,block:{type:'text',text:'done'}};yield{type:'fini
     client.rpc.handle('product.task_execution.snapshot',()=>({kind:'quiescent',tasks:[]}));
     await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[]});
     await client.rpc.request('session.ensure',{sessionId:'root',agentId:'a',revision:'1',ownerId:'owner',cwd:home});
-    const submit=(inputId:string,text:string)=>client!.rpc.request('session.submit',{sessionId:'root',inputId,mode:'followup',content:[{type:'text',text}],source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId}});
+    const submit=(inputId:string,text:string)=>submitOwnerText(client!, 'root', inputId, text);
     await submit('task','Read an independent item');
     await expect.poll(()=>readFile(join(home,'child-reading'),'utf8').catch(()=>'' )).toBe('yes');
     const usage=await client.rpc.request('configuration.usage',{agentId:'a'}) as any;

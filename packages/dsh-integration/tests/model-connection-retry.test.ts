@@ -1,4 +1,6 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { createServer } from 'node:http';
+import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
 import { createServer as createTcpServer } from 'node:net';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -35,11 +37,7 @@ async function observeRoot(client: RuntimeClient) {
 }
 
 function submit(client: RuntimeClient, inputId: string) {
-  return client.rpc.request('session.submit', {
-    sessionId: 'root', inputId, mode: 'followup',
-    content: [{ type: 'text', text: inputId }],
-    source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: inputId },
-  });
+  return submitOwnerText(client, 'root', inputId, inputId);
 }
 
 it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %s connections and resumes original work', async fault => {
@@ -63,14 +61,10 @@ it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %
     if (phase === 'delegate' && !delegate) {
       parked.add(session);
       if (session !== 'root') {
-        res.writeHead(200, { 'content-type': 'text/event-stream' });
-        res.write(`event: message_start\ndata: ${JSON.stringify({ type: 'message_start', message: {
-          id: 'unfinished', type: 'message', role: 'assistant', model: 'fixture', content: [],
-          stop_reason: null, usage: { input_tokens: 20, output_tokens: 0 },
-        } })}\n\n`);
-        res.write(`event: content_block_start\ndata: ${JSON.stringify({ type: 'content_block_start', index: 0,
+        const reply = beginAnthropicReply(res, 'unfinished');
+        reply.event('content_block_start', { index: 0,
           content_block: { type: 'tool_use', id: 'unfinished', name: 'subagent', input: {} },
-        })}\n\n`);
+        });
       }
       return;
     }
@@ -83,21 +77,16 @@ it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %
       return;
     }
     if (phase === 'recovered' && !recovered.has(session)) recovered.set(session, messages);
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
-    const emit = (type: string, data: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({type, ...data})}\n\n`);
-    emit('message_start', { message: { id: 'fixture', type: 'message', role: 'assistant', model: 'fixture', content: [], stop_reason: null, usage: { input_tokens: 20, output_tokens: 0 } } });
+    const reply = beginAnthropicReply(res, 'fixture');
     if (phase === 'incomplete') { res.end(); return; }
-    const block = delegate
-      ? { type: 'tool_use', id: `delegate-${session}`, name: session === 'root' ? 'delegate_worker' : 'subagent', input: {} }
-      : { type: 'text', text: 'Completed original work.' };
-    emit('content_block_start', { index: 0, content_block: block });
-    if (delegate) emit('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(session === 'root' ? {action:'start',label:'fixture delegation',message:'Complete delegated work from root'} : {
-      prompt: `Complete delegated work from ${session}`, description: 'fixture delegation', run_in_background: true,
-    }) } });
-    emit('content_block_stop', { index: 0 });
-    emit('message_delta', { delta: { stop_reason: delegate ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } });
-    emit('message_stop', {});
-    res.end();
+    if (delegate) reply.blocks([{ type: 'tool_use', id: `delegate-${session}`,
+      name: session === 'root' ? 'delegate_worker' : 'subagent',
+      input: session === 'root' ? {action:'start',label:'fixture delegation',message:'Complete delegated work from root'} : {
+        prompt: `Complete delegated work from ${session}`, description: 'fixture delegation', run_in_background: true,
+      },
+    }]);
+    else reply.text('Completed original work.');
+    reply.finish(delegate ? 'tool_use' : 'end_turn', 5);
   });
   const listen = (port: number) => new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
   const close = () => new Promise<void>(resolve => {
@@ -294,17 +283,10 @@ it('keeps Dreaming on its original step through connection loss and permits canc
         return;
       }
     }
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
-    const emit = (type: string, data: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
-    emit('message_start', { message: { id: 'fixture', type: 'message', role: 'assistant', model: 'fixture', content: [], stop_reason: null, usage: { input_tokens: 20, output_tokens: 0 } } });
-    emit('content_block_start', { index: 0, content_block: call
-      ? { type: 'tool_use', id: call.id, name: call.name, input: {} }
-      : { type: 'text', text: 'Completed original work.' } });
-    if (call) emit('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(call.input) } });
-    emit('content_block_stop', { index: 0 });
-    emit('message_delta', { delta: { stop_reason: call ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } });
-    emit('message_stop', {});
-    res.end();
+    const reply = beginAnthropicReply(res, 'fixture');
+    if (call) reply.blocks([{ type: 'tool_use', id: call.id, name: call.name, input: call.input }]);
+    else reply.text('Completed original work.');
+    reply.finish(call ? 'tool_use' : 'end_turn', 5);
   });
   const observeChild = async () => ({ events: (await readFile(join(home, 'events.jsonl'), 'utf8'))
     .trim().split('\n').map(line => JSON.parse(line)).filter(row => row.sessionId === children.get(inputId)).map(row => row.event) as Awaited<ReturnType<typeof observeRoot>>['events'] });

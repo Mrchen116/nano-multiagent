@@ -64,7 +64,8 @@ export async function makePlan(config: EvaluationConfiguration, idsFile: string)
     exec('git', ['rev-parse', 'HEAD'], { cwd: repository }), exec('git', ['status', '--porcelain'], { cwd: repository }),
     readFile(join(repository, 'pnpm-lock.yaml')).then(sha256), treeHash(join(repository, 'packages/dsh-integration/lib')),
     treeHash(join(repository, 'packages/personal-assistant/lib')),
-    Promise.all(['nano.ts', 'nano-product.ts'].map(file => readFile(join(repository, 'evals/memory', file)).then(sha256))).then(digest),
+    Promise.all(['memory/nano.ts', 'memory/nano-product.ts', 'memory/dataset.ts', 'owner-chat-product.ts']
+      .map(file => readFile(join(repository, 'evals', file)).then(sha256))).then(digest),
     treeHash(join(repository, 'packages/personal-assistant/assets/skills')),
     treeHash(join(repository, 'apps/im-server/lib')),
   ]);

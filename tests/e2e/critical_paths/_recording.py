@@ -9,7 +9,9 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
+from functools import partial
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -188,6 +190,16 @@ def _wait_process_gone(pid: int, *, timeout: float = 5.0) -> None:
     raise AssertionError(f"fixture teardown left process {pid} alive")
 
 
+def _stop_stub(stub_proc: subprocess.Popen[str]) -> None:
+    if stub_proc.poll() is None:
+        stub_proc.terminate()
+        try:
+            stub_proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            stub_proc.kill()
+            stub_proc.wait(timeout=5)
+
+
 def _cleanup_stub_stack(
     wt_dir: Path,
     stub_proc: subprocess.Popen[str],
@@ -205,13 +217,127 @@ def _cleanup_stub_stack(
             text=True,
         )
     finally:
-        if stub_proc.poll() is None:
-            stub_proc.terminate()
+        _stop_stub(stub_proc)
+
+
+def _free_stub_port() -> int:
+    return int(subprocess.check_output([str(_FREE_PORTS), "1"], text=True).split()[0])
+
+
+def _wait_stub(stub_proc: subprocess.Popen[str], port: int, label: str) -> None:
+    # stub 就绪探活:端口可连即可(它只处理 POST)。
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if stub_proc.poll() is not None:
+            err = stub_proc.stderr.read() if stub_proc.stderr else ""
+            pytest.fail(f"{label} stub exited early: {err}")
         try:
-            stub_proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            stub_proc.kill()
-            stub_proc.wait(timeout=5)
+            with httpx.Client(timeout=0.3) as probe:
+                # GET 会 501,但证明端口已 listen。
+                probe.get(f"http://127.0.0.1:{port}/")
+            return
+        except httpx.HTTPError:
+            time.sleep(0.05)
+    stub_proc.kill()
+    pytest.fail(f"{label} stub did not listen in time")
+
+
+def _start_stack(wt_dir: Path, config: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(_E2E_UP), "--wt", str(wt_dir), "--main-config", str(config)],
+        cwd=_REPO_ROOT,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "PATH": f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}",
+        },
+    )
+
+
+def _stack_metadata(wt_dir: Path, record_path: Path, stub_port: int) -> StubLLMStack:
+    values = _parse_ports_env(wt_dir / ".e2e-ports.env")
+    return StubLLMStack(
+        im_url=values["IM_URL"],
+        im_port=values["IM_PORT"],
+        node_id=values.get("NODE_ID", ""),
+        wt_dir=str(wt_dir),
+        llm_model=_selected_llm_model(wt_dir / ".gateway-config.yaml"),
+        record_path=str(record_path),
+        stub_port=stub_port,
+    )
+
+
+@contextmanager
+def _running_recording_stack(
+    script: Path,
+    record_path: Path,
+    stub_port: int,
+    config: Path,
+    write_config: Callable[[Path, str], None],
+    *,
+    label: str = "recording",
+    extra_env: Mapping[str, str] | None = None,
+    verify_teardown: bool = True,
+) -> Iterator[StubLLMStack]:
+    wt_dir = config.parent / "stack"
+    with ExitStack() as resources:
+        stub_proc = resources.enter_context(
+            subprocess.Popen(
+                [sys.executable, str(script), str(stub_port)],
+                env={
+                    **os.environ,
+                    "NANO_FIXTURE_RECORD_PATH": str(record_path),
+                    **(extra_env or {}),
+                },
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        )
+        resources.callback(_stop_stub, stub_proc)
+        _wait_stub(stub_proc, stub_port, label)
+        write_config(config, f"http://127.0.0.1:{stub_port}")
+        wt_dir.mkdir()
+
+        try:
+            up = _start_stack(wt_dir, config)
+            if up.returncode == 0:
+                stack = _stack_metadata(wt_dir, record_path, stub_port)
+        except BaseException:
+            _cleanup_stub_stack(wt_dir, stub_proc, preserve_logs=True)
+            raise
+        if up.returncode != 0:
+            down = _cleanup_stub_stack(wt_dir, stub_proc, preserve_logs=True)
+            message = f"e2e-up.sh failed (rc={up.returncode}):\n"
+            if verify_teardown:
+                pytest.fail(
+                    f"{message}--- stdout ---\n{up.stdout}\n--- stderr ---\n{up.stderr}\n"
+                    f"--- teardown stderr ---\n{down.stderr}"
+                )
+            pytest.fail(f"{message}{up.stdout}\n{up.stderr}")
+
+        try:
+            yield stack
+        finally:
+            if verify_teardown:
+                gateway_pid = _read_pid(wt_dir / ".gateway.pid")
+                im_pid = _read_pid(wt_dir / ".im.pid")
+            down = _cleanup_stub_stack(wt_dir, stub_proc, preserve_logs=False)
+            if verify_teardown:
+                assert down.returncode == 0, down.stderr
+                for pid in (gateway_pid, im_pid):
+                    if pid is None:
+                        continue
+                    _wait_process_gone(pid)
+                _wait_port_closed(int(stack.im_port))
+                _wait_port_closed(stack.stub_port)
+                for generated in (".gateway.pid", ".im.pid"):
+                    assert not (wt_dir / generated).exists(), (
+                        f"fixture teardown left PID: {generated}"
+                    )
+                # Runtime configuration and evidence remain available for diagnosis/restart.
+                assert (wt_dir / ".gateway-config.yaml").exists()
 
 
 @pytest.fixture
@@ -221,10 +347,7 @@ def stub_llm_stack(
     """起 recording Anthropic stub + 真 IM/Gateway;Gateway 的 llm 全指向 stub。"""
     assert _E2E_CONFIG.is_file(), f"repository E2E config missing: {_E2E_CONFIG}"
 
-    stub_port = int(
-        subprocess.check_output([str(_FREE_PORTS), "1"], text=True).split()[0]
-    )
-    record_path = tmp_path / "llm-requests.jsonl"
+    stub_port = _free_stub_port()
     options = getattr(request, "param", {})
     if not isinstance(options, dict):
         raise ValueError("stub_llm_stack parameter must be a mapping")
@@ -254,110 +377,25 @@ def stub_llm_stack(
         raise ValueError("message_start_usage must be a mapping")
     if delta_usage is not None and not isinstance(delta_usage, dict):
         raise ValueError("message_delta_usage must be a mapping")
-    stub_proc = subprocess.Popen(
-        [sys.executable, str(recording_stub), str(stub_port)],
-        env={
-            **os.environ,
-            "NANO_FIXTURE_RECORD_PATH": str(record_path),
-            **{str(key): str(value) for key, value in extra_env.items()},
-            **(
-                {"NANO_FIXTURE_MESSAGE_START_USAGE": json.dumps(start_usage)}
-                if start_usage is not None
-                else {}
-            ),
-            **(
-                {"NANO_FIXTURE_MESSAGE_DELTA_USAGE": json.dumps(delta_usage)}
-                if delta_usage is not None
-                else {}
-            ),
-        },
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    # stub 就绪探活:端口可连即可(它只处理 POST)。
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline:
-        if stub_proc.poll() is not None:
-            err = stub_proc.stderr.read() if stub_proc.stderr else ""
-            pytest.fail(f"recording stub exited early: {err}")
-        try:
-            with httpx.Client(timeout=0.3) as probe:
-                # GET 会 501,但证明端口已 listen。
-                probe.get(f"http://127.0.0.1:{stub_port}/")
-            break
-        except httpx.HTTPError:
-            time.sleep(0.05)
-    else:
-        stub_proc.kill()
-        pytest.fail("recording stub did not listen in time")
-
-    main_for_up = tmp_path / "main-config-stubbed.yaml"
-    _rewrite_llm_to_stub(
-        _E2E_CONFIG,
-        main_for_up,
-        f"http://127.0.0.1:{stub_port}",
-        provider_name=provider_name,
-        context_window=context_window,
-    )
-
-    wt_dir = tmp_path / "stack"
-    wt_dir.mkdir()
-    up = subprocess.run(
-        [
-            "bash",
-            str(_E2E_UP),
-            "--wt",
-            str(wt_dir),
-            "--main-config",
-            str(main_for_up),
-        ],
-        cwd=str(_REPO_ROOT),
-        capture_output=True,
-        text=True,
-        env={
-            **os.environ,
-            # e2e-up 里的 python 回退路径需要 PyYAML;确保用到仓库 venv。
-            "PATH": f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}",
-        },
-    )
-    if up.returncode != 0:
-        down = _cleanup_stub_stack(wt_dir, stub_proc, preserve_logs=True)
-        pytest.fail(
-            f"e2e-up.sh failed (rc={up.returncode}):\n"
-            f"--- stdout ---\n{up.stdout}\n--- stderr ---\n{up.stderr}\n"
-            f"--- teardown stderr ---\n{down.stderr}"
-        )
-
-    values = _parse_ports_env(wt_dir / ".e2e-ports.env")
-    stack = StubLLMStack(
-        im_url=values["IM_URL"],
-        im_port=values["IM_PORT"],
-        node_id=values.get("NODE_ID", ""),
-        wt_dir=str(wt_dir),
-        llm_model=_selected_llm_model(wt_dir / ".gateway-config.yaml"),
-        record_path=str(record_path),
-        stub_port=stub_port,
-    )
-    try:
+    stub_env = {str(key): str(value) for key, value in extra_env.items()}
+    if start_usage is not None:
+        stub_env["NANO_FIXTURE_MESSAGE_START_USAGE"] = json.dumps(start_usage)
+    if delta_usage is not None:
+        stub_env["NANO_FIXTURE_MESSAGE_DELTA_USAGE"] = json.dumps(delta_usage)
+    with _running_recording_stack(
+        recording_stub,
+        tmp_path / "llm-requests.jsonl",
+        stub_port,
+        tmp_path / "main-config-stubbed.yaml",
+        partial(
+            _rewrite_llm_to_stub,
+            _E2E_CONFIG,
+            provider_name=provider_name,
+            context_window=context_window,
+        ),
+        extra_env=stub_env,
+    ) as stack:
         yield stack
-    finally:
-        gateway_pid = _read_pid(wt_dir / ".gateway.pid")
-        im_pid = _read_pid(wt_dir / ".im.pid")
-        down = _cleanup_stub_stack(wt_dir, stub_proc, preserve_logs=False)
-        assert down.returncode == 0, down.stderr
-        for pid in (gateway_pid, im_pid):
-            if pid is None:
-                continue
-            _wait_process_gone(pid)
-        _wait_port_closed(int(stack.im_port))
-        _wait_port_closed(stack.stub_port)
-        for generated in (".gateway.pid", ".im.pid"):
-            assert not (wt_dir / generated).exists(), (
-                f"fixture teardown left PID: {generated}"
-            )
-        # Runtime configuration and evidence remain available for diagnosis/restart.
-        assert (wt_dir / ".gateway-config.yaml").exists()
 
 
 @pytest.fixture

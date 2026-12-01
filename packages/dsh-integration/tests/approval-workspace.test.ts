@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { mkdtemp, mkdir, symlink, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -65,7 +66,7 @@ export function apply(ctx) {
     await client.rpc.request('initialize', { protocol: 1, agents: [{ agentId: 'agent', revision: '1', provider: 'fixture', model: 'fixture', mode: 'global', toolAllowlist: ['write'], approval: { ...approvalDefaults, rules: 'nano', globalRoot: home } }], bindings: [] });
     await client.rpc.request('session.ensure', { sessionId: 'test', agentId: 'agent', revision: '1', ownerId: 'owner', cwd: workspace });
     for (const [id, path] of [['ordinary', 'proof.txt'], ['blocked', 'blocked.txt'], ['outside', join(home, 'outside.txt')], ['symlink', 'looks-local.txt']]) {
-      await client.rpc.request('session.submit', { sessionId: 'test', inputId: id, mode: 'followup', content: [{ type: 'text', text: path }], source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: id } });
+      await submitOwnerText(client, 'test', id, path);
       await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'test', inputId: id }) as { terminal?: unknown }).terminal).toBeTruthy();
     }
     expect(await readFile(join(workspace, 'proof.txt'), 'utf8')).toBe('proof');

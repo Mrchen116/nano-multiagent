@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import assert from 'node:assert/strict';
 import {expect,it} from 'vitest';
 import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
@@ -46,9 +47,9 @@ ctx.on('llm/stream',async function*(o){
  product=new GlobalAgent({image:async()=>'',nodeId:'node',ownerId:'owner',agents:[config],store,inbox,onError:e=>errors.push(String(e)),runtime:{request:async(m,p)=>{const r=await client.rpc.request(m,p);if(m==='pa.review')executionEvidence.push(p);return r;},onNotification:()=>()=>{}},relay:{request:async(m,p)=>{calls.push({m,p});const result=m==='pa.action.prepare'?{proposal_ref:'p',payload_digest:'frozen',evidence_digest:'evidence',state:'prepared',evidence:{owner_user_id:'owner',recipient:{conversation_id:'c_peer',name:'Peer',conversation_type:'direct',channel:'web',members:[{id:'peer',user_id:'peer',display_name:'Peer',type:'user'}]},policy:{excluded_conversation_ids:[]},sources:[],recipient_risks:[],payload:{content:p.content??'Shared task change',...(p.task?{task:p.task}:{})}}}:m==='pa.action.review-result'?{verdict_ref:'v'}:m==='pa.action.commit'?{state:'confirmed',message_id:'delivered',result:{id:'graph'}}:{};return{type:m+'.result',payload:{ok:true,result}};}}});
  client.rpc.handle('product.call',async(call:any)=>{assert.equal(call.rootSessionId,'root');assert.equal(call.agentId,'pa');assert.equal(call.ownerId,'owner');return product!.call(call);});
  await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[]});await client.rpc.request('session.ensure',binding);
- await client.rpc.request('session.submit',{sessionId:'root',inputId:'seed',mode:'followup',content:[{type:'text',text:'Coordinate through a child'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'seed'}});
+ await submitOwnerText(client, 'root', 'seed', 'Coordinate through a child');
  await expect.poll(async()=>(await client.rpc.request('session.lookup',{sessionId:'root',inputId:'seed'})).terminal).toBeTruthy();
- await client.rpc.request('session.submit',{sessionId:'root',inputId:'root-work',mode:'followup',content:[{type:'text',text:'Coordinate through a child'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'root-work'}});
+ await submitOwnerText(client, 'root', 'root-work', 'Coordinate through a child');
  let result:any;const end=Date.now()+15000;while(Date.now()<end){try{result=JSON.parse(await readFile(join(home,'result.json'),'utf8'));break;}catch{}await new Promise(r=>setTimeout(r,50));}assert(result,'child result missing');assert(result.names.includes('send_message'));
  expect(result.names).toContain('send_user_message');
  expect(result.representation).toContain('Only the bound root PA');

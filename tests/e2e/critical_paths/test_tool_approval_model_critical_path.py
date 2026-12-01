@@ -2,40 +2,32 @@
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import shutil
-import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
-import httpx
 import pytest
 import yaml
 
 from ._im_client import IMClient, restart_gateway
-from ._recording import _cleanup_stub_stack
-from .conftest import E2EStack, _parse_ports_env, _selected_llm_model
+from ._recording import (
+    StubLLMStack,
+    _E2E_CONFIG,
+    _FIXTURE_DIR,
+    _REPO_ROOT,
+    _free_stub_port,
+    _load_records,
+    _running_recording_stack,
+)
 
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-_E2E_UP = _REPO_ROOT / "scripts/e2e-up.sh"
-_FREE_PORTS = _REPO_ROOT / "scripts/free-ports.sh"
-_STUB = _REPO_ROOT / "scripts/fixtures/anthropic_sse_tool_approval_recording.py"
-_E2E_CONFIG = _REPO_ROOT / "config/e2e/gateway.yaml"
+_STUB = _FIXTURE_DIR / "anthropic_sse_tool_approval_recording.py"
 _MODELS = ("model-a", "model-b", "model-c", "model-d", "approval-fail")
-
-
-@dataclass
-class ApprovalStack(E2EStack):
-    """One isolated true-process stack backed by the approval recording stub."""
-
-    record_path: str
-    stub_port: int
 
 
 def _write_config(
@@ -77,106 +69,36 @@ def _write_config(
     )
 
 
-def _wait_stub(stub_proc: subprocess.Popen[str], port: int) -> None:
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline:
-        if stub_proc.poll() is not None:
-            error = stub_proc.stderr.read() if stub_proc.stderr else ""
-            pytest.fail(f"tool approval stub exited early: {error}")
-        try:
-            httpx.get(f"http://127.0.0.1:{port}/", timeout=0.3)
-            return
-        except httpx.HTTPError:
-            time.sleep(0.05)
-    pytest.fail("tool approval stub did not listen in time")
-
-
 @contextmanager
 def _running_stack(
     tmp_path: Path, *, tool_approval_model: str | None
-) -> Iterator[ApprovalStack]:
-    stub_port = int(
-        subprocess.check_output([str(_FREE_PORTS), "1"], text=True).split()[0]
-    )
-    record_path = tmp_path / "approval-requests.jsonl"
-    stub_proc = subprocess.Popen(
-        [sys.executable, str(_STUB), str(stub_port)],
-        env={**os.environ, "NANO_FIXTURE_RECORD_PATH": str(record_path)},
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    _wait_stub(stub_proc, stub_port)
-
-    main_config = tmp_path / "gateway.yaml"
-    _write_config(
-        main_config,
-        f"http://127.0.0.1:{stub_port}",
-        tool_approval_model=tool_approval_model,
-    )
-    wt_dir = tmp_path / "stack"
-    wt_dir.mkdir()
-    up = subprocess.run(
-        [
-            "bash",
-            str(_E2E_UP),
-            "--wt",
-            str(wt_dir),
-            "--main-config",
-            str(main_config),
-        ],
-        cwd=_REPO_ROOT,
-        capture_output=True,
-        text=True,
-        env={
-            **os.environ,
-            "PATH": f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}",
-        },
-    )
-    if up.returncode != 0:
-        _cleanup_stub_stack(wt_dir, stub_proc, preserve_logs=True)
-        pytest.fail(f"e2e-up.sh failed (rc={up.returncode}):\n{up.stdout}\n{up.stderr}")
-
-    values = _parse_ports_env(wt_dir / ".e2e-ports.env")
-    stack = ApprovalStack(
-        im_url=values["IM_URL"],
-        im_port=values["IM_PORT"],
-        node_id=values.get("NODE_ID", ""),
-        wt_dir=str(wt_dir),
-        llm_model=_selected_llm_model(wt_dir / ".gateway-config.yaml"),
-        record_path=str(record_path),
-        stub_port=stub_port,
-    )
-    try:
+) -> Iterator[StubLLMStack]:
+    with _running_recording_stack(
+        _STUB,
+        tmp_path / "approval-requests.jsonl",
+        _free_stub_port(),
+        tmp_path / "gateway.yaml",
+        partial(_write_config, tool_approval_model=tool_approval_model),
+        label="tool approval",
+        verify_teardown=False,
+    ) as stack:
         yield stack
-    finally:
-        _cleanup_stub_stack(wt_dir, stub_proc, preserve_logs=False)
 
 
-def _load_records(stack: ApprovalStack) -> list[dict]:
+def _wait_records(stack: StubLLMStack, minimum: int) -> list[dict]:
     path = Path(stack.record_path)
-    if not path.exists():
-        return []
-    return [
-        json.loads(line)
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-
-
-def _wait_records(stack: ApprovalStack, minimum: int) -> list[dict]:
     deadline = time.monotonic() + 60.0
     while time.monotonic() < deadline:
-        records = _load_records(stack)
+        records = _load_records(path)
         if len(records) >= minimum:
             return records
         time.sleep(0.2)
     raise AssertionError(
-        f"expected at least {minimum} requests, got {len(_load_records(stack))}"
+        f"expected at least {minimum} requests, got {len(_load_records(path))}"
     )
 
 
-def _login(stack: ApprovalStack) -> IMClient:
+def _login(stack: StubLLMStack) -> IMClient:
     client = IMClient(stack.im_url)
     client.register_or_login("nano", "nano1234", display_name="Test User")
     return client
@@ -197,8 +119,8 @@ def _agent_ids(client: IMClient) -> tuple[str, str]:
     return "e2e", "e2e-peer"
 
 
-def _run_tool_turn(client: IMClient, stack: ApprovalStack, agent_id: str) -> list[dict]:
-    before = len(_load_records(stack))
+def _run_tool_turn(client: IMClient, stack: StubLLMStack, agent_id: str) -> list[dict]:
+    before = len(_load_records(Path(stack.record_path)))
     conversation = client.create_direct_conversation(agent_id)
     ws = client.connect_ws()
     try:

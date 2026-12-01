@@ -1,4 +1,5 @@
-import { createServer } from 'node:net';
+import { evaluationApps } from './mcp-apps.js';
+import { listenForEvaluationControl, capEvaluationOutput } from './control.js';
 import { execFile } from 'node:child_process';
 import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
@@ -9,7 +10,6 @@ import { SessionId } from '@deepseek-ai/dsh-session';
 import type {} from '@deepseek-ai/dsh-agent';
 import type {} from '@deepseek-ai/dsh-subagent';
 import type { EvaluationLimits } from '@nano/product-contracts';
-import { RpcPeer } from '../rpc.js';
 import type {} from '../owned-sessions.js';
 import type {} from '../knowledge/runtime.js';
 import { MemoryDocuments } from '../knowledge/memory-documents.js';
@@ -49,23 +49,7 @@ export interface HaloRuntimeConfig {
   saveRawRequests?: boolean;
 }
 
-/** Command specification for mounting the isolated HALO MCP sandbox server. */
-export interface HaloAppServerSpec {
-  command: string;
-  args: string[];
-  env?: Record<string, string>;
-  cwd?: string;
-}
-
-function sanitizeJsonSchema(schema: unknown): Record<string, unknown> {
-  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
-    return { type: 'object', properties: {} };
-  }
-  const copy = { ...(schema as Record<string, unknown>) };
-  delete copy.$schema;
-  if (!copy.type) copy.type = 'object';
-  return copy;
-}
+export type { EvaluationAppServer as HaloAppServerSpec } from './mcp-apps.js';
 
 function resolveExistingOrChildRealpath(targetAbs: string): string {
   const pendingSegments: string[] = [];
@@ -121,8 +105,6 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
   let deniedTools = 0;
   let budgetExhausted = false;
   let turnCallLimit = config.limits.maxModelCalls;
-  let closeApps: (() => Promise<void>) | undefined;
-  const activeMcpTools = new Set<string>();
   const activeChildren = new Set<string>();
   let wakeIdleCheck: (() => void) | undefined;
 
@@ -142,6 +124,12 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
   const logEvent = (event: Record<string, unknown>) => {
     appendFileSync(timelinePath, JSON.stringify({ at: Date.now(), ...event }) + '\n');
   };
+  const apps = evaluationApps(ctx, {
+    clientName: 'nano-halo-eval', transport: spec => ({ cwd: spec.cwd, stderr: 'pipe' }),
+    description: name => `HALO sandbox tool ${name}`, failure: name => `HALO MCP tool ${name} failed`,
+    renderContent: normalizeTextContent,
+    mounted: tools => logEvent({ event: 'mount_apps', tools }),
+  });
 
   const persistUsage = () => {
     writeFileSync(
@@ -166,13 +154,8 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
   };
   persistUsage();
 
-  ctx.on('agent/request', async (_payload, next) => {
-    const request = await next();
-    return {
-      ...request,
-      maxTokens: Math.min(request.maxTokens ?? config.limits.maxOutputTokens, config.limits.maxOutputTokens),
-    };
-  }, { prepend: true });
+  ctx.on('agent/request', async (_payload, next) =>
+    capEvaluationOutput(await next(), config), { prepend: true });
 
   ctx.on('llm/stream', async function* (options, next) {
     const sid = String(options.sessionId ?? '');
@@ -260,7 +243,7 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
     if (sid.startsWith('dreaming-')) return;
 
     const name = execution.name;
-    if (contextTools.has(name) || allowedProductTools.has(name) || activeMcpTools.has(name)) {
+    if (contextTools.has(name) || allowedProductTools.has(name) || apps.names.has(name)) {
       return;
     }
 
@@ -317,81 +300,8 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
     return;
   });
 
-  const peers = new Set<RpcPeer>();
-  const server = createServer(socket => {
-    const peer = new RpcPeer(socket, socket);
-    peers.add(peer);
-    socket.once('close', () => peers.delete(peer));
-
-    peer.handle('mountApps', async value => {
-      if (closeApps) {
-        await closeApps();
-        closeApps = undefined;
-      }
-      const spec = value as HaloAppServerSpec;
-      const [{ Client }, { StdioClientTransport }] = await Promise.all([
-        import('@modelcontextprotocol/client'),
-        import('@modelcontextprotocol/client/stdio'),
-      ]);
-      const client = new Client({ name: 'nano-halo-eval', version: '1.0.0' });
-      const transport = new StdioClientTransport({
-        command: spec.command,
-        args: spec.args,
-        cwd: spec.cwd,
-        env: { ...(process.env as Record<string, string>), ...(spec.env ?? {}) },
-        stderr: 'pipe',
-      });
-      await client.connect(transport);
-      const listed = await client.listTools();
-      const disposers: Array<() => void> = [];
-      activeMcpTools.clear();
-      for (const tool of listed.tools) {
-        activeMcpTools.add(tool.name);
-        const dispose = ctx.tools.register({
-          name: tool.name,
-          description: tool.description ?? `HALO sandbox tool ${tool.name}`,
-          parameters: sanitizeJsonSchema(tool.inputSchema),
-          output: {
-            schema: {
-              type: 'object',
-              properties: { text: { type: 'string' } },
-              required: ['text'],
-              additionalProperties: false,
-            },
-            render: (_args, out) => [{ type: 'text', text: (out as { text: string }).text }],
-          },
-          timeoutMs: 120_000,
-          execute: async (args, exec) => {
-            const callRes = await client.callTool(
-              { name: tool.name, arguments: (args ?? {}) as Record<string, unknown> },
-              { signal: exec.signal },
-            );
-            const blocks = Array.isArray(callRes.content) ? callRes.content : [];
-            const text = normalizeTextContent(blocks);
-            if (callRes.isError) throw new Error(text || `HALO MCP tool ${tool.name} failed`);
-            return { text };
-          },
-        });
-        disposers.push(dispose);
-      }
-      closeApps = async () => {
-        for (const dispose of disposers.reverse()) {
-          try { dispose(); } catch { /* ignore */ }
-        }
-        activeMcpTools.clear();
-        try { await client.close(); } catch { /* ignore */ }
-      };
-      logEvent({ event: 'mount_apps', tools: [...activeMcpTools] });
-      return { tools: [...activeMcpTools] };
-    });
-
-    peer.handle('unmountApps', async () => {
-      if (closeApps) {
-        await closeApps();
-        closeApps = undefined;
-      }
-      return { ok: true };
-    });
+  listenForEvaluationControl(ctx, config.socket, peer => {
+    apps.bind(peer);
 
     peer.handle('beginTurn', async value => {
       const { maxModelCalls } = (value ?? {}) as { maxModelCalls?: number };
@@ -402,33 +312,27 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
     peer.handle('idle', async () => {
       const rootId = SessionId(config.rootSessionId);
       let agent = ctx.agents.get(rootId);
-      if (!agent) {
-        if (!(await ctx.sessionPersistence.stat(rootId))) {
-          await ctx.nanoKnowledge.dreaming.whenIdle(config.agentId);
-          return {
-            status: 'idle',
-            budgetExhausted,
-            deniedTools,
-            usage: { modelCalls, inputTokens, outputTokens, cachedTokens },
-            dreamUsage: { modelCalls: dreamCalls, inputTokens: dreamInput, outputTokens: dreamOutput, cachedTokens: dreamCached },
-          };
-        }
+      if (!agent && await ctx.sessionPersistence.stat(rootId)) {
         agent = await ctx.nanoSessions.resolve(config.rootSessionId);
       }
-      for (;;) {
-        await agent.whenIdle();
-        await ctx.nanoKnowledge.dreaming.whenIdle(config.agentId);
-        if (!activeChildren.size && agent.status === 'idle' && !agent.inbox.nextTurn.length && !agent.inbox.nextStep.length) {
-          break;
+      if (agent) {
+        for (;;) {
+          await agent.whenIdle();
+          await ctx.nanoKnowledge.dreaming.whenIdle(config.agentId);
+          if (!activeChildren.size && agent.status === 'idle' && !agent.inbox.nextTurn.length && !agent.inbox.nextStep.length) {
+            break;
+          }
+          await new Promise<void>(resolveWait => {
+            wakeIdleCheck = resolveWait;
+            setTimeout(resolveWait, 40).unref();
+          });
         }
-        await new Promise<void>(resolveWait => {
-          wakeIdleCheck = resolveWait;
-          setTimeout(resolveWait, 40).unref();
-        });
+        await ctx.sessions.flush(agent.session);
+      } else {
+        await ctx.nanoKnowledge.dreaming.whenIdle(config.agentId);
       }
-      await ctx.sessions.flush(agent.session);
       return {
-        status: agent.status,
+        status: agent?.status ?? 'idle',
         budgetExhausted,
         deniedTools,
         usage: { modelCalls, inputTokens, outputTokens, cachedTokens },
@@ -511,12 +415,5 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
         },
       };
     });
-  });
-
-  server.listen(config.socket);
-  ctx.effect(() => () => {
-    if (closeApps) void closeApps();
-    for (const peer of peers) peer.close();
-    server.close();
   });
 }
