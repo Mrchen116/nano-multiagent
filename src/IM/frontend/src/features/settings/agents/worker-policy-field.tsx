@@ -1,0 +1,775 @@
+import {
+  defaultWorkerRuntimeFor,
+  workerRuntimes as ALL_WORKER_RUNTIMES,
+  type AgentWorkerPolicy,
+  type WorkerModelOption,
+  type WorkerRuntime,
+  type WorkerRuntimeCatalogItem,
+  type WorkerRuntimeModelPolicy,
+} from "@nano/product-contracts/worker-runtimes";
+import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "../../../i18n";
+import type { ModelOption } from "./im-agent-config-api";
+
+const RUNTIME_LABELS: Record<WorkerRuntime, { zh: string; en: string }> = {
+  dsh: { zh: "内置默认引擎", en: "Built-in default engine" },
+  codex: { zh: "Codex CLI", en: "Codex CLI" },
+  claude: { zh: "Claude Code", en: "Claude Code" },
+  antigravity: { zh: "Antigravity CLI", en: "Antigravity CLI" },
+};
+
+export function runtimeDisplayName(runtime: WorkerRuntime, zh: boolean): string {
+  return zh ? RUNTIME_LABELS[runtime].zh : RUNTIME_LABELS[runtime].en;
+}
+
+function enabledCatalogItems(catalog: readonly WorkerRuntimeCatalogItem[]): WorkerRuntimeCatalogItem[] {
+  const enabled = catalog.filter((item) => item.enabled);
+  if (enabled.length > 0) return enabled;
+  // Backward compatibility when older Gateway omits worker_runtimes.
+  return [
+    {
+      runtime: "dsh",
+      enabled: true,
+      available: true,
+      resolved_path: null,
+      detail: "",
+      model_probe_status: "ready",
+      default_model: null,
+      models: [],
+      checked_at: null,
+    },
+  ];
+}
+
+function modelsForRuntime(
+  runtime: WorkerRuntime,
+  entry: WorkerRuntimeCatalogItem | undefined,
+  dshModelOptions: readonly ModelOption[],
+  platformDefaultModel: string | null,
+): { models: WorkerModelOption[]; defaultModel: string | null; probeStatus: WorkerRuntimeCatalogItem["model_probe_status"] } {
+  if (runtime === "dsh") {
+    if (entry && entry.models.length > 0) {
+      return {
+        models: entry.models,
+        defaultModel: entry.default_model ?? platformDefaultModel,
+        probeStatus: entry.model_probe_status,
+      };
+    }
+    const mapped: WorkerModelOption[] = dshModelOptions.map((m) => ({
+      id: m.name,
+      ...(m.display_name && m.display_name !== m.name ? { display_name: m.display_name } : {}),
+      ...(m.name === platformDefaultModel ? { is_default: true } : {}),
+    }));
+    return {
+      models: mapped,
+      defaultModel: platformDefaultModel ?? mapped[0]?.id ?? null,
+      probeStatus: "ready",
+    };
+  }
+  return {
+    models: entry?.models ?? [],
+    defaultModel: entry?.default_model ?? null,
+    probeStatus: entry?.model_probe_status ?? "unprobed",
+  };
+}
+
+/** Return configured runtimes that are no longer enabled on the node. */
+export function computeRevokedRuntimes(
+  policy: AgentWorkerPolicy | null | undefined,
+  catalog: readonly WorkerRuntimeCatalogItem[],
+  serverRevoked?: readonly WorkerRuntime[],
+): WorkerRuntime[] {
+  if (!policy) return [];
+  if (catalog.length > 0) {
+    const enabledSet = new Set(catalog.filter((item) => item.enabled).map((item) => item.runtime));
+    return policy.allowed_runtimes.filter((rt) => !enabledSet.has(rt));
+  }
+  if (serverRevoked && serverRevoked.length > 0) {
+    return policy.allowed_runtimes.filter((rt) => serverRevoked.includes(rt));
+  }
+  return [];
+}
+
+/** Validate a draft AgentWorkerPolicy before allowing Save/Create. */
+export function validateWorkerPolicyDraft(
+  policy: AgentWorkerPolicy | null | undefined,
+  catalog: readonly WorkerRuntimeCatalogItem[],
+  workMode: "global" | "single_thread" | undefined,
+  zh: boolean,
+  serverRevoked?: readonly WorkerRuntime[],
+): string | null {
+  if (workMode === "single_thread" || !policy) return null;
+  const text = (cn: string, en: string) => (zh ? cn : en);
+  if (!Array.isArray(policy.allowed_runtimes) || policy.allowed_runtimes.length === 0) {
+    return text("至少需要保留 1 个允许使用的执行引擎。", "At least one background engine must be enabled.");
+  }
+  const revoked = computeRevokedRuntimes(policy, catalog, serverRevoked);
+  if (revoked.length > 0) {
+    const names = revoked.map((rt) => runtimeDisplayName(rt, zh)).join(zh ? "、" : ", ");
+    return text(
+      `以下引擎已被节点停用：${names}。请先移除已停用引擎后再保存。`,
+      `The following engines were disabled on this node: ${names}. Remove them before saving.`,
+    );
+  }
+  if (!policy.allowed_runtimes.includes(policy.default_runtime)) {
+    return text("默认执行引擎必须在已勾选的引擎范围内。", "Default engine must be one of the enabled engines.");
+  }
+  for (const rt of policy.allowed_runtimes) {
+    const mp = policy.runtime_models?.[rt];
+    if (!mp) continue;
+    const whitelist = mp.allowed_models;
+    if (whitelist !== undefined && whitelist !== null) {
+      if (whitelist.length === 0) {
+        return text(
+          `${runtimeDisplayName(rt, zh)} 已开启模型白名单，请至少选择或添加 1 个允许模型。`,
+          `${runtimeDisplayName(rt, zh)} uses an allowlist; add at least one allowed model.`,
+        );
+      }
+      const catalogEntry = catalog.find((item) => item.runtime === rt);
+      const effectiveDefault = mp.default_model ?? catalogEntry?.default_model ?? null;
+      if (mp.default_model && !whitelist.includes(mp.default_model)) {
+        return text(
+          `${runtimeDisplayName(rt, zh)} 的默认模型「${mp.default_model}」不在允许白名单内。`,
+          `${runtimeDisplayName(rt, zh)} default model "${mp.default_model}" must be in the allowlist.`,
+        );
+      }
+      if (!effectiveDefault || !whitelist.includes(effectiveDefault)) {
+        return text(
+          `${runtimeDisplayName(rt, zh)} 的允许白名单不包含引擎默认模型，请在白名单中指定一个默认模型。`,
+          `${runtimeDisplayName(rt, zh)} allowlist excludes the engine default; pick a default model from the allowlist.`,
+        );
+      }
+    }
+  }
+  return null;
+}
+
+function cleanRuntimeModels(
+  allowedRuntimes: readonly WorkerRuntime[],
+  raw?: Partial<Record<WorkerRuntime, WorkerRuntimeModelPolicy>>,
+): Partial<Record<WorkerRuntime, WorkerRuntimeModelPolicy>> | undefined {
+  if (!raw) return undefined;
+  const out: Partial<Record<WorkerRuntime, WorkerRuntimeModelPolicy>> = {};
+  for (const rt of allowedRuntimes) {
+    const entry = raw[rt];
+    if (!entry) continue;
+    const defaultModel = entry.default_model?.trim() || null;
+    const allowedModels = Array.isArray(entry.allowed_models)
+      ? Array.from(new Set(entry.allowed_models.map((item) => item.trim()).filter(Boolean)))
+      : null;
+    if (defaultModel !== null || allowedModels !== null) {
+      out[rt] = {
+        ...(defaultModel !== null ? { default_model: defaultModel } : {}),
+        ...(allowedModels !== null ? { allowed_models: allowedModels } : {}),
+      };
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export interface WorkerPolicyFieldProps {
+  workMode?: "global" | "single_thread";
+  value: AgentWorkerPolicy | null | undefined;
+  nodeCatalog: readonly WorkerRuntimeCatalogItem[];
+  dshModelOptions: readonly ModelOption[];
+  platformDefaultModel: string | null;
+  serverRevokedRuntimes?: readonly WorkerRuntime[];
+  disabled?: boolean;
+  offlineNotice?: boolean;
+  onChange: (next: AgentWorkerPolicy | null) => void;
+  onRefreshWorkers?: () => Promise<unknown>;
+  refreshing?: boolean;
+  refreshError?: string | null;
+}
+
+/** Progressive-disclosure engine & model policy control for Global/PA Agent creation and settings. */
+export function WorkerPolicyField({
+  workMode = "global",
+  value,
+  nodeCatalog,
+  dshModelOptions,
+  platformDefaultModel,
+  serverRevokedRuntimes,
+  disabled = false,
+  offlineNotice = false,
+  onChange,
+  onRefreshWorkers,
+  refreshing = false,
+  refreshError = null,
+}: WorkerPolicyFieldProps) {
+  const { i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
+  const text = (cn: string, en: string) => (zh ? cn : en);
+
+  const policy = value ?? null;
+  const revokedRuntimes = useMemo(
+    () => computeRevokedRuntimes(policy, nodeCatalog, serverRevokedRuntimes),
+    [policy, nodeCatalog, serverRevokedRuntimes],
+  );
+  const [expanded, setExpanded] = useState(false);
+  const [openDrawer, setOpenDrawer] = useState<WorkerRuntime | null>(null);
+  const [customModelInputs, setCustomModelInputs] = useState<Partial<Record<WorkerRuntime, string>>>({});
+
+  // Auto-expand when revoked runtimes need user attention so the warning and cleanup action are immediately visible.
+  useEffect(() => {
+    if (revokedRuntimes.length > 0) setExpanded(true);
+  }, [revokedRuntimes.length]);
+
+  if (workMode === "single_thread") return null;
+
+  const nodeEnabledItems = enabledCatalogItems(nodeCatalog);
+  const nodeEnabledRuntimes = nodeEnabledItems.map((item) => item.runtime);
+  const effectiveAllowed: WorkerRuntime[] = policy ? policy.allowed_runtimes : nodeEnabledRuntimes;
+  const effectiveDefault: WorkerRuntime = policy
+    ? policy.default_runtime
+    : defaultWorkerRuntimeFor(nodeEnabledRuntimes);
+
+  // Show node-enabled runtimes plus any revoked runtimes currently referenced by the saved policy.
+  const visibleRuntimes: WorkerRuntime[] = ALL_WORKER_RUNTIMES.filter(
+    (rt) => nodeEnabledRuntimes.includes(rt) || (policy?.allowed_runtimes.includes(rt) ?? false),
+  );
+
+  const validationError = validateWorkerPolicyDraft(policy, nodeCatalog, workMode, zh, serverRevokedRuntimes);
+  const hasModelOverrides = Boolean(policy?.runtime_models && Object.keys(policy.runtime_models).length > 0);
+
+  function ensureExplicitPolicy(): AgentWorkerPolicy {
+    if (policy) {
+      return {
+        allowed_runtimes: [...policy.allowed_runtimes],
+        default_runtime: policy.default_runtime,
+        ...(policy.runtime_models ? { runtime_models: { ...policy.runtime_models } } : {}),
+      };
+    }
+    return {
+      allowed_runtimes: [...nodeEnabledRuntimes],
+      default_runtime: defaultWorkerRuntimeFor(nodeEnabledRuntimes),
+    };
+  }
+
+  function updatePolicy(next: AgentWorkerPolicy | null) {
+    if (!next) {
+      onChange(null);
+      return;
+    }
+    const ordered = ALL_WORKER_RUNTIMES.filter((rt) => next.allowed_runtimes.includes(rt));
+    const runtimeModels = cleanRuntimeModels(ordered, next.runtime_models);
+    onChange({
+      allowed_runtimes: ordered,
+      default_runtime: next.default_runtime,
+      ...(runtimeModels ? { runtime_models: runtimeModels } : {}),
+    });
+  }
+
+  function handleToggleRuntime(runtime: WorkerRuntime) {
+    const base = ensureExplicitPolicy();
+    const currentlyIncluded = base.allowed_runtimes.includes(runtime);
+    const nextAllowed = currentlyIncluded
+      ? base.allowed_runtimes.filter((item) => item !== runtime)
+      : ALL_WORKER_RUNTIMES.filter((item) => item === runtime || base.allowed_runtimes.includes(item));
+    const nextDefault = nextAllowed.includes(base.default_runtime)
+      ? base.default_runtime
+      : nextAllowed.length > 0
+        ? defaultWorkerRuntimeFor(nextAllowed)
+        : base.default_runtime;
+    if (currentlyIncluded && openDrawer === runtime) setOpenDrawer(null);
+    updatePolicy({
+      ...base,
+      allowed_runtimes: nextAllowed,
+      default_runtime: nextDefault,
+    });
+  }
+
+  function handleSetDefaultRuntime(runtime: WorkerRuntime) {
+    const base = ensureExplicitPolicy();
+    if (!base.allowed_runtimes.includes(runtime)) return;
+    updatePolicy({ ...base, default_runtime: runtime });
+  }
+
+  function handleRemoveRevoked() {
+    if (!policy) return;
+    const revokedSet = new Set(revokedRuntimes);
+    const remaining = policy.allowed_runtimes.filter((rt) => !revokedSet.has(rt));
+    if (remaining.length === 0) {
+      onChange(null);
+      return;
+    }
+    const nextDefault = remaining.includes(policy.default_runtime)
+      ? policy.default_runtime
+      : defaultWorkerRuntimeFor(remaining);
+    updatePolicy({
+      allowed_runtimes: remaining,
+      default_runtime: nextDefault,
+      runtime_models: policy.runtime_models,
+    });
+  }
+
+  function updateRuntimeModelPolicy(runtime: WorkerRuntime, nextEntry: WorkerRuntimeModelPolicy | null) {
+    const base = ensureExplicitPolicy();
+    const nextModels = { ...(base.runtime_models ?? {}) };
+    if (!nextEntry) {
+      delete nextModels[runtime];
+    } else {
+      nextModels[runtime] = nextEntry;
+    }
+    updatePolicy({
+      ...base,
+      runtime_models: nextModels,
+    });
+  }
+
+  const allowedNamesSummary = effectiveAllowed.map((rt) => runtimeDisplayName(rt, zh)).join(zh ? "、" : ", ");
+
+  return (
+    <div className="im-worker-policy-root" data-testid="worker-policy-field">
+      <div className="im-worker-policy-header">
+        <div>
+          <span className="im-worker-policy-label">
+            {text("后台执行引擎与模型", "Background execution engines & models")}
+          </span>
+          <p className="im-agent-field-help" style={{ margin: "2px 0 0" }}>
+            {text(
+              "仅对当前多任务助手生效；默认跟随节点开放的全部引擎与各自默认模型，无需额外配置。",
+              "Applies to this Global assistant. By default it inherits all engines enabled on the node and their default models.",
+            )}
+          </p>
+        </div>
+      </div>
+
+      <div className={`im-worker-summary-bar${revokedRuntimes.length > 0 || validationError ? " has-warning" : ""}`}>
+        <div className="im-worker-summary-main">
+          <div className="im-worker-summary-headline">
+            <span className={`im-worker-chip ${policy ? "accent" : "ok"}`}>
+              {policy ? text("已自定义", "Customized") : text("跟随节点默认", "Inheriting node defaults")}
+            </span>
+            {revokedRuntimes.length > 0 && (
+              <span className="im-worker-chip warn">
+                {text(`${revokedRuntimes.length} 项已被节点停用`, `${revokedRuntimes.length} disabled on node`)}
+              </span>
+            )}
+            {hasModelOverrides && (
+              <span className="im-worker-chip muted">{text("含模型自定义", "Model overrides")}</span>
+            )}
+          </div>
+          <div className="im-worker-summary-meta">
+            {text(
+              `默认引擎：${runtimeDisplayName(effectiveDefault, zh)} · 已开放 ${effectiveAllowed.length} 个引擎（${allowedNamesSummary || "无"}）`,
+              `Default: ${runtimeDisplayName(effectiveDefault, zh)} · ${effectiveAllowed.length} enabled (${allowedNamesSummary || "none"})`,
+            )}
+          </div>
+        </div>
+        <button
+          type="button"
+          className="im-worker-btn"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          {expanded
+            ? text("收起", "Collapse")
+            : text("自定义引擎与模型", "Customize engines & models")}
+        </button>
+      </div>
+
+      {offlineNotice && (
+        <div className="im-worker-alert warn" role="status" style={{ marginTop: 8 }}>
+          <span>
+            {text(
+              "当前节点离线，仅展示上次同步的引擎策略摘要；节点恢复在线后方可修改或刷新可用模型。",
+              "Node is offline. Showing last known engine summary; reconnect the node to edit or refresh models.",
+            )}
+          </span>
+        </div>
+      )}
+
+      {expanded && (
+        <div className="im-worker-editor-panel" data-testid="worker-policy-editor">
+          <div className="im-worker-editor-toolbar">
+            <span className="im-worker-toolbar-note">
+              {policy
+                ? text("当前已锁定为下方勾选的引擎子集（节点后续新增引擎不会自动加入）", "Locked to the selected subset below")
+                : text("当前自动跟随节点开放的全部引擎；勾选任意项或配置模型后将切换为自定义", "Following all node-enabled engines; edit any item to customize")}
+            </span>
+            <div className="im-worker-toolbar-actions">
+              {policy && (
+                <button
+                  type="button"
+                  className="im-worker-btn link"
+                  disabled={disabled}
+                  onClick={() => {
+                    setOpenDrawer(null);
+                    onChange(null);
+                  }}
+                >
+                  {text("恢复跟随节点默认", "Reset to node defaults")}
+                </button>
+              )}
+              {onRefreshWorkers && (
+                <button
+                  type="button"
+                  className="im-worker-btn"
+                  disabled={disabled || refreshing}
+                  onClick={() => void onRefreshWorkers()}
+                >
+                  {refreshing
+                    ? text("正在刷新模型…", "Refreshing models…")
+                    : text("刷新节点引擎与模型", "Refresh node engines & models")}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {refreshError && (
+            <div className="im-worker-alert err" role="alert" style={{ margin: "10px 14px 0" }}>
+              <span>{refreshError}</span>
+            </div>
+          )}
+
+          {revokedRuntimes.length > 0 && (
+            <div className="im-worker-alert warn" role="alert" style={{ margin: "10px 14px 0" }}>
+              <span>
+                {text(
+                  `节点已停用 ${revokedRuntimes.map((rt) => runtimeDisplayName(rt, zh)).join("、")}，移除后即可保存新配置。`,
+                  `${revokedRuntimes.map((rt) => runtimeDisplayName(rt, zh)).join(", ")} disabled on node. Remove before saving.`,
+                )}
+              </span>
+              <button
+                type="button"
+                className="im-worker-btn"
+                disabled={disabled}
+                onClick={handleRemoveRevoked}
+              >
+                {text("移除已停用引擎", "Remove disabled engines")}
+              </button>
+            </div>
+          )}
+
+          <div className="im-worker-list">
+            {visibleRuntimes.map((rt) => {
+              const catalogEntry = nodeCatalog.find((item) => item.runtime === rt);
+              const isRevoked = revokedRuntimes.includes(rt);
+              const isChecked = effectiveAllowed.includes(rt);
+              const isDefault = isChecked && effectiveDefault === rt;
+              const isAvailable = rt === "dsh" ? true : Boolean(catalogEntry?.available);
+              const { models, defaultModel: catalogDefaultModel, probeStatus } = modelsForRuntime(
+                rt,
+                catalogEntry,
+                dshModelOptions,
+                platformDefaultModel,
+              );
+              const modelPolicy = policy?.runtime_models?.[rt];
+              const isRestricted = Array.isArray(modelPolicy?.allowed_models);
+              const drawerOpen = openDrawer === rt && isChecked && !isRevoked;
+
+              const modelSummaryLine = isRevoked
+                ? text("该引擎已在节点停用，无法被新任务调度", "Disabled on node; cannot be scheduled")
+                : !isAvailable
+                  ? text("本机尚未检测到该引擎 CLI，安装并刷新后可用", "CLI not found on this node")
+                  : probeStatus === "ready" || probeStatus === "cached"
+                    ? text(
+                        `已发现 ${models.length} 个可用模型${catalogDefaultModel ? ` · 引擎默认 ${catalogDefaultModel}` : ""}${isRestricted ? ` · 已收紧至 ${modelPolicy!.allowed_models!.length} 个` : ""}`,
+                        `${models.length} models available${catalogDefaultModel ? ` · default ${catalogDefaultModel}` : ""}${isRestricted ? ` · allowlist (${modelPolicy!.allowed_models!.length})` : ""}`,
+                      )
+                    : text(
+                        "暂无法列出模型（未填写模型时仍可正常使用引擎默认模型）",
+                        "Model list unavailable (omitting model still uses engine default)",
+                      );
+
+              const effectiveWhitelist = modelPolicy?.allowed_models ?? [];
+              const whitelistExcludesRuntimeDefault =
+                isRestricted && (!catalogDefaultModel || !effectiveWhitelist.includes(catalogDefaultModel));
+              const selectableDefaultOptions = isRestricted
+                ? effectiveWhitelist.map((id) => {
+                    const match = models.find((m) => m.id === id);
+                    return { id, display_name: match?.display_name };
+                  })
+                : models;
+
+              return (
+                <div
+                  key={rt}
+                  className={`im-worker-row${isRevoked ? " invalid" : ""}`}
+                  data-testid={`worker-row-${rt}`}
+                >
+                  <div className="im-worker-row-top">
+                    <label className="im-worker-row-left">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        disabled={disabled}
+                        aria-label={runtimeDisplayName(rt, zh)}
+                        onChange={() => handleToggleRuntime(rt)}
+                      />
+                      <div className="im-worker-row-meta">
+                        <div className="im-worker-row-title-line">
+                          <span className="im-worker-row-title">{runtimeDisplayName(rt, zh)}</span>
+                          <span className={`im-worker-chip ${isRevoked ? "err" : isAvailable ? "ok" : "warn"}`}>
+                            {isRevoked
+                              ? text("节点已停用", "Disabled on node")
+                              : isAvailable
+                                ? text("可用", "Ready")
+                                : text("未安装", "Not installed")}
+                          </span>
+                        </div>
+                        <span className="im-worker-row-sub">{modelSummaryLine}</span>
+                      </div>
+                    </label>
+
+                    <div className="im-worker-row-actions">
+                      {isChecked && !isRevoked && (
+                        <>
+                          <button
+                            type="button"
+                            className={`im-worker-default-pill${isDefault ? " active" : ""}`}
+                            disabled={disabled || effectiveAllowed.length <= 1}
+                            aria-pressed={isDefault}
+                            onClick={() => handleSetDefaultRuntime(rt)}
+                          >
+                            {isDefault ? text("默认引擎", "Default") : text("设为默认", "Set default")}
+                          </button>
+                          <button
+                            type="button"
+                            className="im-worker-btn link"
+                            disabled={disabled}
+                            aria-expanded={drawerOpen}
+                            onClick={() => setOpenDrawer(drawerOpen ? null : rt)}
+                          >
+                            {drawerOpen ? text("收起模型 ▴", "Hide models ▴") : text("配置模型 ▾", "Models ▾")}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {drawerOpen && (
+                    <div className="im-worker-model-drawer" data-testid={`worker-model-drawer-${rt}`}>
+                      <div className="im-worker-drawer-field">
+                        <label htmlFor={`worker-default-model-${rt}`}>
+                          {text("该引擎默认模型覆盖", "Default model override for this engine")}
+                        </label>
+                        {selectableDefaultOptions.length > 0 ? (
+                          <select
+                            id={`worker-default-model-${rt}`}
+                            className="im-input"
+                            disabled={disabled}
+                            value={modelPolicy?.default_model ?? ""}
+                            onChange={(event) => {
+                              const nextVal = event.target.value || null;
+                              updateRuntimeModelPolicy(rt, {
+                                ...(nextVal ? { default_model: nextVal } : {}),
+                                ...(isRestricted ? { allowed_models: effectiveWhitelist } : {}),
+                              });
+                            }}
+                          >
+                            {!whitelistExcludesRuntimeDefault && (
+                              <option value="">
+                                {catalogDefaultModel
+                                  ? text(`跟随引擎默认（${catalogDefaultModel}）`, `Follow engine default (${catalogDefaultModel})`)
+                                  : text("跟随引擎默认（不显式传参）", "Follow engine default (omit parameter)")}
+                              </option>
+                            )}
+                            {selectableDefaultOptions.map((opt) => (
+                              <option key={opt.id} value={opt.id}>
+                                {opt.display_name && opt.display_name !== opt.id
+                                  ? `${opt.display_name} (${opt.id})`
+                                  : opt.id}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            id={`worker-default-model-${rt}`}
+                            type="text"
+                            className="im-input im-agent-input-mono"
+                            disabled={disabled}
+                            value={modelPolicy?.default_model ?? ""}
+                            placeholder={text(
+                              "留空以跟随引擎默认，或手动输入模型 ID",
+                              "Leave empty for engine default, or enter model ID",
+                            )}
+                            onChange={(event) => {
+                              const nextVal = event.target.value;
+                              updateRuntimeModelPolicy(rt, {
+                                ...(nextVal.trim() ? { default_model: nextVal } : {}),
+                                ...(isRestricted ? { allowed_models: effectiveWhitelist } : {}),
+                              });
+                            }}
+                          />
+                        )}
+                      </div>
+
+                      <div className="im-worker-drawer-field">
+                        <span className="im-worker-drawer-sublabel">
+                          {text("允许助手调用的模型范围", "Allowed models for this engine")}
+                        </span>
+                        <div className="im-worker-mode-radios" role="radiogroup" aria-label={text("允许模型范围", "Allowed models scope")}>
+                          <label>
+                            <input
+                              type="radio"
+                              name={`worker-model-mode-${rt}`}
+                              checked={!isRestricted}
+                              disabled={disabled}
+                              onChange={() => {
+                                updateRuntimeModelPolicy(
+                                  rt,
+                                  modelPolicy?.default_model ? { default_model: modelPolicy.default_model } : null,
+                                );
+                              }}
+                            />
+                            <span>{text("开放该引擎全部可用模型（默认）", "Allow all available models (default)")}</span>
+                          </label>
+                          <label>
+                            <input
+                              type="radio"
+                              name={`worker-model-mode-${rt}`}
+                              checked={isRestricted}
+                              disabled={disabled}
+                              onChange={() => {
+                                const initialList =
+                                  models.length > 0
+                                    ? [catalogDefaultModel && models.some((m) => m.id === catalogDefaultModel) ? catalogDefaultModel : models[0]!.id]
+                                    : modelPolicy?.default_model
+                                      ? [modelPolicy.default_model]
+                                      : [];
+                                const nextDefault =
+                                  modelPolicy?.default_model && initialList.includes(modelPolicy.default_model)
+                                    ? modelPolicy.default_model
+                                    : catalogDefaultModel && initialList.includes(catalogDefaultModel)
+                                      ? undefined
+                                      : initialList[0];
+                                updateRuntimeModelPolicy(rt, {
+                                  ...(nextDefault ? { default_model: nextDefault } : {}),
+                                  allowed_models: initialList,
+                                });
+                              }}
+                            />
+                            <span>{text("收紧为指定白名单", "Restrict to allowlist")}</span>
+                          </label>
+                        </div>
+
+                        {isRestricted && (
+                          <div className="im-worker-whitelist-box">
+                            {models.length > 0 && (
+                              <div className="im-worker-whitelist-checks">
+                                {models.map((opt) => {
+                                  const checked = effectiveWhitelist.includes(opt.id);
+                                  return (
+                                    <label key={opt.id} className="im-worker-whitelist-item">
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        disabled={disabled}
+                                        onChange={() => {
+                                          const nextList = checked
+                                            ? effectiveWhitelist.filter((id) => id !== opt.id)
+                                            : [...effectiveWhitelist, opt.id];
+                                          let nextDefault = modelPolicy?.default_model ?? undefined;
+                                          if (nextDefault && !nextList.includes(nextDefault)) {
+                                            nextDefault = nextList[0];
+                                          }
+                                          if (!nextDefault && (!catalogDefaultModel || !nextList.includes(catalogDefaultModel))) {
+                                            nextDefault = nextList[0];
+                                          }
+                                          updateRuntimeModelPolicy(rt, {
+                                            ...(nextDefault ? { default_model: nextDefault } : {}),
+                                            allowed_models: nextList,
+                                          });
+                                        }}
+                                      />
+                                      <span>
+                                        {opt.display_name && opt.display_name !== opt.id
+                                          ? `${opt.display_name} (${opt.id})`
+                                          : opt.id}
+                                      </span>
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            {/* Chips for manually added models not in discovered list */}
+                            {effectiveWhitelist.some((id) => !models.some((m) => m.id === id)) && (
+                              <div className="im-worker-custom-chips">
+                                {effectiveWhitelist
+                                  .filter((id) => !models.some((m) => m.id === id))
+                                  .map((customId) => (
+                                    <span key={customId} className="im-worker-chip accent">
+                                      <code>{customId}</code>
+                                      <button
+                                        type="button"
+                                        aria-label={text(`移除 ${customId}`, `Remove ${customId}`)}
+                                        disabled={disabled}
+                                        onClick={() => {
+                                          const nextList = effectiveWhitelist.filter((id) => id !== customId);
+                                          let nextDefault = modelPolicy?.default_model ?? undefined;
+                                          if (nextDefault && !nextList.includes(nextDefault)) nextDefault = nextList[0];
+                                          if (!nextDefault && (!catalogDefaultModel || !nextList.includes(catalogDefaultModel))) {
+                                            nextDefault = nextList[0];
+                                          }
+                                          updateRuntimeModelPolicy(rt, {
+                                            ...(nextDefault ? { default_model: nextDefault } : {}),
+                                            allowed_models: nextList,
+                                          });
+                                        }}
+                                      >
+                                        ×
+                                      </button>
+                                    </span>
+                                  ))}
+                              </div>
+                            )}
+
+                            {rt !== "dsh" && (
+                              <div className="im-worker-manual-add">
+                                <input
+                                  type="text"
+                                  className="im-input im-agent-input-mono"
+                                  disabled={disabled}
+                                  value={customModelInputs[rt] ?? ""}
+                                  placeholder={text("手动添加模型 ID（如 o4-mini）", "Add model ID manually (e.g. o4-mini)")}
+                                  aria-label={text("手动添加允许模型 ID", "Add allowed model ID manually")}
+                                  onChange={(event) =>
+                                    setCustomModelInputs((prev) => ({ ...prev, [rt]: event.target.value }))
+                                  }
+                                />
+                                <button
+                                  type="button"
+                                  className="im-worker-btn"
+                                  disabled={disabled || !(customModelInputs[rt] ?? "").trim()}
+                                  onClick={() => {
+                                    const id = (customModelInputs[rt] ?? "").trim();
+                                    if (!id) return;
+                                    const nextList = Array.from(new Set([...effectiveWhitelist, id]));
+                                    let nextDefault = modelPolicy?.default_model ?? undefined;
+                                    if (!nextDefault && (!catalogDefaultModel || !nextList.includes(catalogDefaultModel))) {
+                                      nextDefault = nextList[0];
+                                    }
+                                    updateRuntimeModelPolicy(rt, {
+                                      ...(nextDefault ? { default_model: nextDefault } : {}),
+                                      allowed_models: nextList,
+                                    });
+                                    setCustomModelInputs((prev) => ({ ...prev, [rt]: "" }));
+                                  }}
+                                >
+                                  {text("添加", "Add")}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {validationError && (
+        <p className="im-agent-field-error" role="alert" style={{ marginTop: 8 }}>
+          {validationError}
+        </p>
+      )}
+    </div>
+  );
+}

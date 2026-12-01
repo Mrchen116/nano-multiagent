@@ -61,7 +61,10 @@ struct AgentConfigView: View {
                 if let settingsRead, settingsRead.source != "current" {
                     offlineDetails(settingsRead)
                 }
+                let serverRevoked = settingsRead?.data?["revoked_runtimes"].agentArray.map(\.agentString).filter { !$0.isEmpty } ?? []
                 AgentEditorFields(draft: $draft, capabilities: capabilities, onCapabilityChange: changeCapabilities, personal: personal,
+                                  client: client, nodeID: config.node_id ?? capabilities?.node_id, serverRevokedRuntimes: serverRevoked,
+                                  onWorkersRefreshed: { refreshed in capabilities?.worker_runtimes = refreshed },
                                   configurationDisabled: !ready || pending || busy || conflicted || deleting,
                                   roleEditor: AgentRoleEditor(client: client, agentID: agentID,
                                                               online: lifecycleContact?.status == "online" && !deleting,
@@ -127,8 +130,10 @@ struct AgentConfigView: View {
         .contentMargins(.top, 12, for: .scrollContent).scrollContentBackground(.hidden).background(NanoTheme.canvas)
         .navigationTitle(L("Agent 配置", "Agent configuration")).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .toolbar { ToolbarItem(placement: .confirmationAction) {
+            let serverRevoked = settingsRead?.data?["revoked_runtimes"].agentArray.map(\.agentString).filter { !$0.isEmpty } ?? []
+            let workerPolicyInvalid = draft.workerPolicyValidationError(capabilities: capabilities, personal: personal, serverRevoked: serverRevoked) != nil
             Button(busy ? L("保存中", "Saving") : L("保存", "Save")) { Task { await save() } }
-                .fontWeight(.semibold).disabled(!ready || busy || pending || conflicted || deleting || !dirty || draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .fontWeight(.semibold).disabled(!ready || busy || pending || conflicted || deleting || !dirty || workerPolicyInvalid || draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } }
         .navigationBarBackButtonHidden(dirty || pending || roleHasUnsavedChanges)
         .toolbar { if dirty || pending || roleHasUnsavedChanges { ToolbarItem(placement: .navigation) { Button(L("返回", "Back")) { confirmLeave = true } } } }
@@ -285,6 +290,10 @@ struct AgentEditorFields: View {
     let capabilities: AgentCapabilities?
     var onCapabilityChange: (([CapabilityAction]) -> Void)? = nil
     var personal = false
+    var client: IMClient? = nil
+    var nodeID: String? = nil
+    var serverRevokedRuntimes: [String] = []
+    var onWorkersRefreshed: (([WorkerRuntimeCatalogItem]) -> Void)? = nil
     var approvalRules: String? = nil
     var customApprovalWorkspace = false
     var showProfile = true
@@ -371,7 +380,18 @@ struct AgentEditorFields: View {
             }.disabled(capabilities == nil)
             .onChange(of: addingFallback) { _, value in if !value.isEmpty { draft.model_fallbacks.append(value); addingFallback = "" } }
             }
-        } }
+        }
+            AgentWorkerPolicySection(
+                draft: $draft,
+                capabilities: capabilities,
+                client: client,
+                nodeID: nodeID ?? capabilities?.node_id,
+                personal: personal,
+                serverRevokedRuntimes: serverRevokedRuntimes,
+                disabled: configurationDisabled,
+                onWorkersRefreshed: onWorkersRefreshed
+            )
+        }
         }.disabled(configurationDisabled)
         if let roleEditor { roleEditor }
         if showCapabilities { Group {

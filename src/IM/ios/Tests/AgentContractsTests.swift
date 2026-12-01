@@ -211,6 +211,49 @@ struct AgentContractsTests {
         #expect(projConv.write_blocked_reason == "agent_project_restricted")
     }
 
+    @Test func workerPolicyDecodesSerializesAndValidatesNodeSubsetsAndWhitelistCoupling() throws {
+        let capsJSON = #"{"node_id":"n","models":[{"name":"deepseek:chat","provider":"deepseek"}],"skills":[],"tools":[],"features":[],"platform_default_model":"deepseek:chat","worker_runtimes":[{"runtime":"dsh","enabled":true,"available":true,"resolved_path":null,"detail":"Ready","model_probe_status":"ready","default_model":"deepseek:chat","models":[{"id":"deepseek:chat","is_default":true}]},{"runtime":"codex","enabled":true,"available":true,"resolved_path":"/bin/codex","detail":"Found","model_probe_status":"ready","default_model":"gpt-5.4","models":[{"id":"gpt-5.4","is_default":true},{"id":"o4-mini"}]},{"runtime":"claude","enabled":false,"available":true,"resolved_path":"/bin/claude","detail":"Found","model_probe_status":"ready","default_model":"claude-sonnet-4-6","models":[]}]}"#
+        let caps = try JSONDecoder().decode(AgentCapabilities.self, from: Data(capsJSON.utf8))
+        #expect(caps.worker_runtimes?.count == 3)
+
+        // Inherited global agent serializes worker_policy: null
+        var draft = AgentDraft()
+        draft.display_name = "Dev"
+        draft.work_mode = "global"
+        #expect(draft.payload(version: 1)["worker_policy"] == .null)
+        #expect(draft.workerPolicyValidationError(capabilities: caps) == nil)
+
+        // Single-thread omits worker_policy
+        draft.work_mode = "single_thread"
+        #expect(draft.payload(version: 1)["worker_policy"] == nil)
+
+        // Customized global policy with revoked claude blocks validation
+        draft.work_mode = "global"
+        draft.worker_policy = AgentWorkerPolicy(allowed_runtimes: ["dsh", "claude"], default_runtime: "claude", runtime_models: nil)
+        #expect(draft.revokedWorkerRuntimes(capabilities: caps) == ["claude"])
+        #expect(draft.workerPolicyValidationError(capabilities: caps) != nil)
+
+        // Whitelist excluding runtime default without explicit default_model blocks validation
+        draft.worker_policy = AgentWorkerPolicy(
+            allowed_runtimes: ["dsh", "codex"],
+            default_runtime: "codex",
+            runtime_models: ["codex": WorkerRuntimeModelPolicy(default_model: nil, allowed_models: ["o4-mini"])]
+        )
+        #expect(draft.workerPolicyValidationError(capabilities: caps) != nil)
+
+        // Adding matching default_model passes validation and encodes properly
+        draft.worker_policy = AgentWorkerPolicy(
+            allowed_runtimes: ["dsh", "codex"],
+            default_runtime: "codex",
+            runtime_models: ["codex": WorkerRuntimeModelPolicy(default_model: "o4-mini", allowed_models: ["o4-mini"])]
+        )
+        #expect(draft.workerPolicyValidationError(capabilities: caps) == nil)
+        let encoded = try JSONEncoder().encode(draft.payload(version: 2))
+        let body = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let wp = try #require(body["worker_policy"] as? [String: Any])
+        #expect(wp["default_runtime"] as? String == "codex")
+        #expect(wp["allowed_runtimes"] as? [String] == ["dsh", "codex"])
+    }
 }
 
 @Test func previewUsesUnsavedHeartbeatAndCronSwitches() {

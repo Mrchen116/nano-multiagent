@@ -42,10 +42,12 @@ import { AgentWorkPanel } from "./agent-work-panel";
 import { AgentChannelsPanel } from "./agent-channels-panel";
 import { useAgentSettingsState } from "./use-agent-settings-state";
 import { SettingsReadNotice } from "./settings-read-notice";
+import { validateWorkerPolicyDraft, WorkerPolicyField } from "./worker-policy-field";
 import {
   AgentAllowlistOption,
   AgentConfig,
   AgentFeature,
+  type AgentDetailState,
   type CapabilitySnapshot,
   CronJobSummary,
   ModelOption,
@@ -60,6 +62,7 @@ import {
   deleteAgentCronJob,
   promptPreview,
   isConfigApplyPendingError,
+  refreshNodeWorkers,
   updateAgentConfig
 } from "./im-agent-config-api";
 
@@ -97,6 +100,7 @@ function normalizeAgentConfig(
     default_model: defaultModel,
     model_fallbacks: fallbacksAfterPrimaryChange(config.model_fallbacks ?? [], defaultModel),
     reasoning_effort: config.reasoning_effort,
+    worker_policy: config.work_mode === "single_thread" ? null : (config.worker_policy ?? null),
   };
 }
 
@@ -1356,8 +1360,10 @@ export function AgentDetailPage({ personal = false, inactive = false }: { person
 function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: string; personal: boolean; inactive: boolean }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
   const isMobile = useIsMobile();
+  const [refreshWorkersError, setRefreshWorkersError] = useState<string | null>(null);
   const [draft, setDraft] = useState<AgentConfigFormState | null>(null);
   const [pendingAgent, setPendingAgent] = useState<string | null>(null);
   const baseConfig = useRef<AgentConfigFormState | null>(null);
@@ -1465,7 +1471,42 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   }
 
   const [confirmingScopeWiden, setConfirmingScopeWiden] = useState(false);
-  const configSaveBlocked = readOnly || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching || versionConflict || catalogInvalid || hasStaleReasoning;
+  const workerPolicyError = useMemo(
+    () =>
+      validateWorkerPolicyDraft(
+        draft?.worker_policy,
+        capabilities?.worker_runtimes ?? [],
+        draft?.work_mode,
+        zh,
+        detailQuery.data?.display.data?.revoked_runtimes,
+      ),
+    [draft?.worker_policy, capabilities?.worker_runtimes, draft?.work_mode, zh, detailQuery.data?.display.data?.revoked_runtimes],
+  );
+  const activeNodeIdForRefresh = draft?.node_id ?? capabilities?.node_id ?? "";
+  const refreshWorkersMutation = useMutation({
+    mutationFn: () => refreshNodeWorkers(activeNodeIdForRefresh),
+    onSuccess: (res) => {
+      setRefreshWorkersError(null);
+      queryClient.setQueryData<AgentDetailState>(
+        ["settings", "agents", agentId, "detail-state"],
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                capabilities: {
+                  ...prev.capabilities,
+                  worker_runtimes: res.worker_runtimes,
+                },
+              }
+            : prev,
+      );
+      void detailQuery.refetch();
+    },
+    onError: (err) => {
+      setRefreshWorkersError(err instanceof Error ? err.message : "Failed to refresh worker models");
+    },
+  });
+  const configSaveBlocked = readOnly || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching || versionConflict || catalogInvalid || hasStaleReasoning || Boolean(workerPolicyError);
   const mutation = useMutation({
     mutationFn: (next: AgentConfigFormState & { confirm_scope_widen?: boolean }) => {
       if (settings.readOnly || confirmationPending || deleting || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching || versionConflict) throw new Error(t("agents.settings.refreshing"));
@@ -1955,6 +1996,24 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
               setErrorMessage(null);
               setDraft({ ...draft, reasoning_effort: reasoningEffort });
             }}
+          />
+          <WorkerPolicyField
+            workMode={draft.work_mode ?? "global"}
+            value={draft.worker_policy ?? null}
+            nodeCatalog={capabilities.worker_runtimes ?? []}
+            dshModelOptions={availableModels}
+            platformDefaultModel={platformDefaultModel}
+            serverRevokedRuntimes={detailQuery.data?.display.data?.revoked_runtimes}
+            disabled={readOnly}
+            offlineNotice={settings.nodeState === "offline"}
+            onChange={(workerPolicy) => {
+              setSaved(false);
+              setErrorMessage(null);
+              setDraft({ ...draft, worker_policy: workerPolicy });
+            }}
+            onRefreshWorkers={activeNodeIdForRefresh ? () => refreshWorkersMutation.mutateAsync() : undefined}
+            refreshing={refreshWorkersMutation.isPending}
+            refreshError={refreshWorkersError}
           />
           </div>
         </section>
