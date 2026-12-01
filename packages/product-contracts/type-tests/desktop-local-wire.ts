@@ -11,3 +11,9 @@ const unknown: LocalAdminCommand = 'disconnect-all';
 ({method:'local.trajectory.request',observerId:'o',request:{type:'call',method:'session/page'}}) satisfies LocalBridgeRequest;
 // @ts-expect-error a boot context cannot omit the active origin
 ({contextEpoch:1,platform:'win32-x64'}) satisfies DesktopBootPayload;
+
+({method:'local.runtime_settings.update', ownerId:'owner', worker_runtimes:['codex'], tool_approval_model:null}) satisfies LocalBridgeRequest;
+// @ts-expect-error a worker refresh result carries the catalog as well as the legacy projection
+({workers:[], delegated_to_daemon:true}) satisfies LocalAdminOutput<'refresh-workers'>;
+// @ts-expect-error the daemon accepts known worker runtime ids
+({method:'local.runtime_settings.update', ownerId:'owner', worker_runtimes:['new-runtime']}) satisfies LocalBridgeRequest;

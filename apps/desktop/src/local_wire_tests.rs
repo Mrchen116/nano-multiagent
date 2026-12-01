@@ -183,7 +183,8 @@ async fn desktop_node_cli_pipe_and_web_boot_roundtrip() {
     let mut child = fixture("host-http").spawn().unwrap();
     let input = json!({
         "url": format!("http://127.0.0.1:{}/", host.port),
-        "cookie": format!("__crewden_desktop_cap={}", host.state.cap_token)
+        "cookie": format!("__crewden_desktop_cap={}", host.state.cap_token),
+        "configPath": host.state.paths.connection_config_path(&im_origin).unwrap(),
     }).to_string();
     child.stdin.take().unwrap().write_all(input.as_bytes()).await.unwrap();
     let status = tokio::time::timeout(Duration::from_secs(60), child.wait()).await.unwrap().unwrap();

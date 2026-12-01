@@ -24,10 +24,11 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/v1/open-external", post(handle_open_external).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/local-node/inspect", get(handle_local_inspect).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_inspect_reply))))
         .route("/desktop/v1/local-node/probe-workers", post(handle_local_probe_workers).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_probe_workers_reply))))
+        .route("/desktop/v1/local-node/refresh-workers", post(handle_local_refresh_workers).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_refresh_workers_reply))))
         .route("/desktop/v1/local-node/browser", post(handle_local_browser).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_browser_reply))))
         .route("/desktop/v1/local-node/connect", post(handle_local_connect).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_connect_reply))))
         .route("/desktop/v1/local-node/lifecycle", post(handle_local_lifecycle).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_inspect_reply))))
-        .route("/desktop/v1/local-node/config", put(handle_local_config).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_inspect_reply))))
+        .route("/desktop/v1/local-node/config", put(handle_local_config).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_config_reply))))
         .route("/desktop/v1/workspace/open", post(handle_workspace_open).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_workspace_open_reply))))
         .route("/desktop/v1/trajectory/prepare", post(handle_local_trajectory_prepare).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_trajectory_prepare_reply))))
         .route("/desktop/ws/trajectory", get(handle_local_trajectory_ws))
@@ -63,6 +64,7 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/desktop/v1/open-external"),
     ("GET", "/desktop/v1/local-node/inspect"),
     ("POST", "/desktop/v1/local-node/probe-workers"),
+    ("POST", "/desktop/v1/local-node/refresh-workers"),
     ("POST", "/desktop/v1/local-node/browser"),
     ("POST", "/desktop/v1/local-node/connect"),
     ("POST", "/desktop/v1/local-node/lifecycle"),
@@ -265,11 +267,21 @@ pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
         && obj.get("version").is_none_or(|v| v.is_string())
         && obj.get("autostart").is_none_or(|v| v.is_boolean())
         && obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))))
         && obj.get("workers").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
-        && obj.get("detail").is_some_and(|v| v.is_string())))))
+        && obj.get("detail").is_some_and(|v| v.is_string())
+        && obj.get("model_probe_status").is_none_or(|v| matches!(v.as_str(), Some("ready" | "cached" | "unavailable" | "unprobed")))
+        && obj.get("default_model").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("is_default").is_none_or(|v| v.is_boolean())
+        && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("browser").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("supported").is_some_and(|v| v.is_boolean())
         && obj.get("state").is_some_and(|v| matches!(v.as_str(), Some("unsupported" | "not_paired" | "paired" | "verified" | "reconnect")))
@@ -307,7 +319,50 @@ pub(super) fn valid_local_probe_workers_reply(v: &Value) -> bool {
         obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
-        && obj.get("detail").is_some_and(|v| v.is_string()))))))
+        && obj.get("detail").is_some_and(|v| v.is_string())
+        && obj.get("model_probe_status").is_none_or(|v| matches!(v.as_str(), Some("ready" | "cached" | "unavailable" | "unprobed")))
+        && obj.get("default_model").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("is_default").is_none_or(|v| v.is_boolean())
+        && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null()))))))
+}
+
+pub(super) fn valid_local_refresh_workers_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("workers").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        && obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("detail").is_some_and(|v| v.is_string())
+        && obj.get("model_probe_status").is_none_or(|v| matches!(v.as_str(), Some("ready" | "cached" | "unavailable" | "unprobed")))
+        && obj.get("default_model").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("is_default").is_none_or(|v| v.is_boolean())
+        && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("worker_runtimes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        && obj.get("enabled").is_some_and(|v| v.is_boolean())
+        && obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("detail").is_some_and(|v| v.is_string())
+        && obj.get("model_probe_status").is_some_and(|v| matches!(v.as_str(), Some("ready" | "cached" | "unavailable" | "unprobed")))
+        && obj.get("default_model").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("models").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("is_default").is_none_or(|v| v.is_boolean())
+        && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())))))
+        && obj.get("delegated_to_daemon").is_some_and(|v| v.is_boolean()))
 }
 
 pub(super) fn valid_local_browser_reply(v: &Value) -> bool {
@@ -337,6 +392,69 @@ pub(super) fn valid_local_connect_reply(v: &Value) -> bool {
         && obj.get("autostart").is_some_and(|v| v.is_boolean())
         && obj.get("pid").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
         && obj.get("ownership").is_some_and(|v| v.as_str() == Some("managed_online")))
+}
+
+pub(super) fn valid_local_config_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ownership").is_some_and(|v| matches!(v.as_str(), Some("unbound" | "takeover_available" | "managed_online" | "managed_stopped" | "foreign_owner")))
+        && obj.get("node_name").is_some_and(|v| v.is_string())
+        && obj.get("node_id").is_none_or(|v| v.is_string())
+        && obj.get("owner_id").is_none_or(|v| v.is_string())
+        && obj.get("desktop_managed").is_none_or(|v| v.is_boolean())
+        && obj.get("running").is_none_or(|v| v.is_boolean())
+        && obj.get("ready").is_none_or(|v| v.is_boolean())
+        && obj.get("connected").is_none_or(|v| v.is_boolean())
+        && obj.get("pid").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("runtime_pid").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("active_tasks").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("version").is_none_or(|v| v.is_string())
+        && obj.get("autostart").is_none_or(|v| v.is_boolean())
+        && obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))))
+        && obj.get("workers").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        && obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("detail").is_some_and(|v| v.is_string())
+        && obj.get("model_probe_status").is_none_or(|v| matches!(v.as_str(), Some("ready" | "cached" | "unavailable" | "unprobed")))
+        && obj.get("default_model").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("is_default").is_none_or(|v| v.is_boolean())
+        && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("browser").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("supported").is_some_and(|v| v.is_boolean())
+        && obj.get("state").is_some_and(|v| matches!(v.as_str(), Some("unsupported" | "not_paired" | "paired" | "verified" | "reconnect")))
+        && obj.get("chrome_installed").is_some_and(|v| v.is_boolean())
+        && obj.get("chrome_running").is_some_and(|v| v.is_boolean())
+        && obj.get("chrome_version_ok").is_some_and(|v| v.is_boolean())
+        && obj.get("paired_profile").is_none_or(|v| v.is_string())
+        && obj.get("selected_profile").is_some_and(|v| v.is_string())
+        && obj.get("extension_installed").is_some_and(|v| v.is_boolean())
+        && obj.get("profiles").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("profile").is_some_and(|v| v.is_string())
+        && obj.get("extension_installed").is_some_and(|v| v.is_boolean())))))
+        && obj.get("last_checked_at").is_none_or(|v| v.is_string())))
+        && obj.get("proxy").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("enabled").is_some_and(|v| v.is_boolean())
+        && obj.get("url").is_some_and(|v| v.is_string())
+        && obj.get("no_proxy").is_some_and(|v| v.is_string())))
+        && obj.get("tool_approval_model").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("registered_models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("name").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_some_and(|v| v.is_string())))))
+        && obj.get("environment").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("key").is_some_and(|v| v.is_string())
+        && obj.get("value").is_some_and(|v| v.is_string())))))
+        && obj.get("agents").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("agent_id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_some_and(|v| v.is_string())
+        && obj.get("workspace_root").is_some_and(|v| v.is_string())))))
+        && obj.get("logs").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("restarted").is_some_and(|v| v.is_boolean()))
 }
 
 pub(super) fn valid_workspace_open_reply(v: &Value) -> bool {

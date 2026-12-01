@@ -1,7 +1,7 @@
 import {z} from 'zod';
 import {
   desktopBootGlobal, desktopBootPayload, localAdminCommands, localAdminFailure, localAdminSuccess,
-  localBridgeRequests, localBridgeReplies,
+  desktopBridgeRequests, desktopBridgeReplies,
 } from '../packages/product-contracts/src/desktop-local-wire.js';
 
 type Schema = z.core.JSONSchema.BaseSchema;
@@ -75,7 +75,7 @@ export function renderDesktopLocal(): string {
     checks.set(name, validator(name,schema));
     return name + '(v)';
   };
-  const admin = Object.entries(localAdminCommands), requests = Object.entries(localBridgeRequests), replies = Object.entries(localBridgeReplies);
+  const admin = Object.entries(localAdminCommands), requests = Object.entries(desktopBridgeRequests), replies = Object.entries(desktopBridgeReplies);
   function enumType(name:string, keys:string[], methods:string) {
     return `#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub enum ${name} { ${keys.map(pascal).join(', ')} }\nimpl ${name} {\n${methods}\n}`;
   }

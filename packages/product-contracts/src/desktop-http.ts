@@ -56,10 +56,11 @@ export const desktopHttp = {
   openExternal: jsonRoute('POST', '/desktop/v1/open-external', 'json', ok),
   localInspect: jsonRoute('GET', '/desktop/v1/local-node/inspect', 'none', inspect),
   localProbeWorkers: jsonRoute('POST', '/desktop/v1/local-node/probe-workers', 'json', localAdminCommands['probe-workers'].output),
+  localRefreshWorkers: jsonRoute('POST', '/desktop/v1/local-node/refresh-workers', 'optional-json', localAdminCommands['refresh-workers'].output),
   localBrowser: jsonRoute('POST', '/desktop/v1/local-node/browser', 'json', localAdminCommands.browser.output),
   localConnect: jsonRoute('POST', '/desktop/v1/local-node/connect', 'json', connect),
   localLifecycle: jsonRoute('POST', '/desktop/v1/local-node/lifecycle', 'json', inspect),
-  localConfig: jsonRoute('PUT', '/desktop/v1/local-node/config', 'json', inspect),
+  localConfig: jsonRoute('PUT', '/desktop/v1/local-node/config', 'json', inspect.extend({restarted: z.boolean()})),
   workspaceOpen: jsonRoute('POST', '/desktop/v1/workspace/open', 'json', localAdminCommands['resolve-workspace'].output),
   trajectoryPrepare: jsonRoute('POST', '/desktop/v1/trajectory/prepare', 'json', trajectory),
   trajectorySocket: route('GET', '/desktop/ws/trajectory', 'none'),
@@ -107,6 +108,7 @@ interface Bodies {
   updaterDismiss: DesktopUpdaterDismissInput;
   switchServer: {im_origin: string};
   openExternal: {url: string};
+  localRefreshWorkers: EmptyAction;
   localProbeWorkers: {extra_path?: string; path?: string};
   localBrowser: DesktopBrowserActionInput;
   localConnect: {confirm_transfer?: boolean; node_name?: string};

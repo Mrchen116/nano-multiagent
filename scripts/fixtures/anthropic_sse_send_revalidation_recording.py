@@ -11,10 +11,11 @@ import sys
 import threading
 
 from anthropic_sse_collaboration_recording import _json_result, _results, _text, _tool
+from anthropic_sse_http import RecordingHandler, append_record
 from anthropic_sse_tool_approval_recording import _sse_text
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
+class Handler(RecordingHandler):
     record_path = os.environ["NANO_FIXTURE_RECORD_PATH"]
     lock = threading.Lock()
     gates = {key: threading.Event() for key in ["A:0", "B:0", "C:0", "D:0", "D:1"]}
@@ -33,7 +34,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.end_headers()
             return
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        body = self.read_json()
         guardian = _text(body.get("system", [])).startswith(
             "You are judging one planned coding-agent action."
         ) or any(tool["name"].startswith("guardian_") for tool in body.get("tools", []))
@@ -42,17 +43,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         )
         role = re.search(r"COUNTING_AGENT ([ABCD])", context)
         with self.lock:
-            with open(self.record_path, "a", encoding="utf-8") as handle:
-                handle.write(
-                    json.dumps(
-                        {
-                            "role": role[1] if role else None,
-                            "guardian": guardian,
-                            "request": body,
-                        }
-                    )
-                    + "\n"
-                )
+            append_record(
+                self.record_path,
+                {
+                    "role": role[1] if role else None,
+                    "guardian": guardian,
+                    "request": body,
+                },
+                ensure_ascii=True,
+            )
         try:
             response = (
                 _sse_text('{"outcome":"allow"}')
@@ -68,10 +67,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 ).encode()
             )
             return
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.end_headers()
-        self.wfile.write(response)
+        self.send_sse(response, flush=False)
 
     def count(self, body: dict, role: str) -> bytes:
         results = _results(body)
@@ -121,9 +117,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if status != "held_for_revalidation":
                 raise ValueError(f"unexpected send status: {status}")
         raise ValueError("unexpected fourth draft")
-
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
-        return
 
 
 if __name__ == "__main__":

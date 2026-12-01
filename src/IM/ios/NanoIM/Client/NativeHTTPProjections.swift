@@ -94,7 +94,7 @@ extension Conversation: IMHTTPReply {
 }
 
 extension EmptyResponse: IMHTTPBody, IMHTTPCheckedReply {
-    static let imRequests: Set<IMNativeOperation> = [.chatJoinConversation, .chatRelayWsTicket]
+    static let imRequests: Set<IMNativeOperation> = [.chatJoinConversation, .chatRelayWsTicket, .controlRefreshWorkers]
     static let imReplies: Set<IMNativeOperation> = [.chatDeleteConversation, .chatDiscardInteractionBackground, .chatRemoveParticipant, .controlDeleteJob, .nodeUpdateBegin, .nodeUpdateCancel]
 }
 
@@ -248,6 +248,14 @@ extension Dictionary: IMHTTPBody where Key == String, Value: IMHTTPDictionaryVal
 
 extension Dictionary: IMHTTPReply where Key == String, Value == Bool {
     static var imReplies: Set<IMNativeOperation> { [.chatRelayFollow] }
+}
+
+extension NodeRuntimeSettingsDraft: IMHTTPBody {
+    static let imRequests: Set<IMNativeOperation> = [.controlUpdateRuntimeSettings]
+
+    func encode(to encoder: Encoder) throws {
+        try payload().encode(to: encoder)
+    }
 }
 
 extension Optional: IMHTTPReply where Wrapped: IMHTTPReply {

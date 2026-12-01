@@ -4,6 +4,7 @@ import type { TaskWaitInspection } from './task-execution.js';
 import { bool, count, cursor, dataObject, evidence, id, ids, input, rpc, text } from './runtime-rpc-schema.js';
 import { scheduleActions, type ScheduleAction, type ScheduleInput, type ScheduleOutput } from './runtime-rpc-schedule.js';
 import { modelRun, runtimeEvent, runtimeWork } from './runtime-rpc-work.js';
+import { workerRuntimes } from './worker-runtimes.js';
 
 export type {ScheduleAction, ScheduleInput, ScheduleOutput} from './runtime-rpc-schedule.js';
 
@@ -83,6 +84,14 @@ const methods = {
   'task.execution.block': rpc(input({...session, blocked: bool}), ok),
   'task.execution.changed': rpc(input({...agent, reset: bool.optional()}), ok),
   'runtime.timezone': rpc(input({timezone: id}), ok),
+  'runtime.workers.catalog.updated': rpc(input({
+    workerCatalog: z.array(z.unknown()),
+    registeredDshModels: z.array(z.unknown()).optional(),
+    workerRuntimes: z.array(z.enum(workerRuntimes)).nonempty().optional(),
+  }), ok),
+  'runtime.approval.reviewer.updated': rpc(input({
+    reviewer: z.object({ provider: id, model: id }).nullable(),
+  }), ok),
   'runtime.clock.advance': rpc(
     input({nowMs: z.number().int().nonnegative(), settle: bool.optional()}),
     z.object({nowMs: z.number().int().nonnegative()}),

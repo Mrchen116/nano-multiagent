@@ -2,7 +2,7 @@ import net from 'node:net';
 import { localBridgeReply, localBridgeRequest, localBridgeRequests } from '@nano/product-contracts/desktop-local-wire';
 import { chmod, rm } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
-import { encodeTrajectoryValue, type SessionBinding, type TrajectoryScope } from '@nano/product-contracts';
+import { encodeTrajectoryValue, type SessionBinding, type TrajectoryScope, type WorkerRuntime, type WorkerRuntimeCatalogItem } from '@nano/product-contracts';
 import { localNodeBridgeEndpoint } from './platform-io.js';
 import type { PartitionRuntime } from './runtime-partitions.js';
 
@@ -18,6 +18,12 @@ export interface LocalNodeBridgeOptions {
   bindings: () => readonly SessionBinding[];
   runtime: Pick<PartitionRuntime, 'request'>;
   activeTasks?: () => number;
+  refreshWorkers?: () => Promise<WorkerRuntimeCatalogItem[]>;
+  updateHolding?: () => boolean;
+  updateRuntimeSettings?: (patch: {
+    worker_runtimes?: WorkerRuntime[];
+    tool_approval_model?: string | null;
+  }) => Promise<{ worker_runtimes: WorkerRuntimeCatalogItem[]; tool_approval_model: string | null }>;
 }
 
 /** Same-user local IPC server for Crewden Desktop trajectory streaming and live status reads. */
@@ -148,6 +154,64 @@ export class LocalNodeBridge {
           active_tasks: this.options.activeTasks?.() ?? 0,
         },
       }));
+      return;
+    }
+
+    if (msg.method === localBridgeRequests.refreshWorkers.shape.method.value) {
+      if (!msg.ownerId || msg.ownerId !== this.options.ownerId()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' }));
+        return;
+      }
+      if (!this.options.refreshWorkers) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'unsupported', message: 'Worker refresh is unavailable on this node' }));
+        return;
+      }
+      try {
+        const workerRuntimes = await this.options.refreshWorkers();
+        await sendFrame(localBridgeReply('refreshWorkers', {id:rpcId, ok:true, result:{worker_runtimes:workerRuntimes}}));
+      } catch (error) {
+        await sendFrame(localBridgeReply('failure', {
+          id: rpcId,
+          ok: false,
+          code: 'worker_refresh_failed',
+          message: error instanceof Error ? error.message : String(error),
+        }));
+      }
+      return;
+    }
+
+    if (msg.method === localBridgeRequests.updateRuntimeSettings.shape.method.value) {
+      if (!msg.ownerId || msg.ownerId !== this.options.ownerId()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' }));
+        return;
+      }
+      if (this.options.updateHolding?.()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'node_updating', message: 'Node update is currently in progress' }));
+        return;
+      }
+      if (!this.options.updateRuntimeSettings) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'unsupported', message: 'Hot runtime settings update is unavailable on this node' }));
+        return;
+      }
+      try {
+        const patch = {
+          ...(msg.worker_runtimes !== undefined ? {worker_runtimes:msg.worker_runtimes} : {}),
+          ...(msg.tool_approval_model !== undefined ? {tool_approval_model:msg.tool_approval_model} : {}),
+        };
+        const result = await this.options.updateRuntimeSettings(patch);
+        await sendFrame(localBridgeReply('updateRuntimeSettings', {id:rpcId, ok:true, result}));
+      } catch (error) {
+        const code =
+          error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
+            ? (error as { error_code: string }).error_code
+            : 'runtime_settings_update_failed';
+        await sendFrame(localBridgeReply('failure', {
+          id: rpcId,
+          ok: false,
+          code,
+          message: error instanceof Error ? error.message : String(error),
+        }));
+      }
       return;
     }
 

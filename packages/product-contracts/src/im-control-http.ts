@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {workerRuntimeCatalogItemSchema} from './worker-runtimes.js';
 import {imJsonOperation} from './im-json-operation.js';
 import {nodeCommands} from './node-rpc.js';
 import {scheduleActions} from './runtime-rpc-schedule.js';
@@ -39,7 +40,11 @@ export const settingsSections = {
   cron:settingsSection('cron',cron),
   usage:settingsSection('usage',usage),
 };
+const refreshedWorkers = z.object({node_id:text,worker_runtimes:z.array(workerRuntimeCatalogItemSchema)});
 export const controlHttp = {
+  refreshWorkers:imJsonOperation(`${node}/workers/refresh`,'POST',refreshedWorkers),
+  updateRuntimeSettings:imJsonOperation(`${node}/runtime-settings`,'PATCH',refreshedWorkers.extend({tool_approval_model:text.nullable()}),
+    rpc['node.runtime_settings.update'].input),
   agents:imJsonOperation('/im/v1/agents','GET',summaries),
   nodes:imJsonOperation('/im/v1/nodes','GET',nodeInfo.array()),
   config:{...configOperation, request(agentId:string, source:"live" | "mirror") {

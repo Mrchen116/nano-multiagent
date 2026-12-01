@@ -92,6 +92,14 @@ enum WorkerRuntimeContract: String, Codable, CaseIterable, Sendable, Hashable {
     case antigravity
 }
 
+/// Freshness state of a worker runtime discovered model catalog.
+enum WorkerModelProbeStatusContract: String, Codable, CaseIterable, Sendable, Hashable {
+    case ready
+    case cached
+    case unavailable
+    case unprobed
+}
+
 /// Confirmed per-recipient message delivery/read progress.
 enum MessageReceiptStatusContract: String, Codable, CaseIterable, Sendable, Hashable {
     case sent
@@ -197,6 +205,7 @@ extension IMHTTPRoute {
         .init("/im/v1/nodes/:node_id/capabilities", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/nodes/:node_id/config", ["PATCH": .json]),
         .init("/im/v1/nodes/:node_id/prompt-preview", ["POST": .json]),
+        .init("/im/v1/nodes/:node_id/runtime-settings", ["PATCH": .json]),
         .init("/im/v1/nodes/:node_id/setup", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/update", ["POST": .json]),
         .init("/im/v1/task-graphs/:graph_id/apply", ["POST": .json]),
@@ -216,6 +225,7 @@ extension IMHTTPRoute {
         .init("/im/v1/agents/:agent_id/work/sessions", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/workspace/authorize", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/interaction-background/discard", ["POST": .json]),
+        .init("/im/v1/nodes/:node_id/workers/refresh", ["POST": .optionalJSON]),
         .init("/im/v1/nodes/:node_id/update/cancel", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/channels/wechat/setup", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/cron/jobs/:job_id", ["DELETE": .none]),
@@ -250,6 +260,8 @@ extension IMNativeOperation {
     static let channelsRemove = Self("channels.remove", "DELETE", "/im/v1/agents/:agent_id/channels/:channel_id")
     static let channelsReconnect = Self("channels.reconnect", "POST", "/im/v1/agents/:agent_id/channels/:channel_id/actions/reconnect")
     static let channelsRetryRemoval = Self("channels.retryRemoval", "POST", "/im/v1/agents/:agent_id/channel-removals/:channel_id/actions/retry")
+    static let controlRefreshWorkers = Self("control.refreshWorkers", "POST", "/im/v1/nodes/:node_id/workers/refresh")
+    static let controlUpdateRuntimeSettings = Self("control.updateRuntimeSettings", "PATCH", "/im/v1/nodes/:node_id/runtime-settings")
     static let controlNodes = Self("control.nodes", "GET", "/im/v1/nodes")
     static let controlConfig = Self("control.config", "GET", "/im/v1/agents/:agent_id/config")
     static let controlConfigure = Self("control.configure", "PATCH", "/im/v1/agents/:agent_id/config")
@@ -362,8 +374,9 @@ extension IMNativeOperation {
     static let packetFields = try! JSONDecoder().decode([String: IMNativePacket].self, from: Data(#"""
 {"channels.create":{"body":[{"required":["config","credentials","provider"],"fields":{"config":["object","object"],"credentials":["object","object"],"provider":["string"],"enabled":["boolean"]}}]},
 "channels.edit":{"body":[{"required":["config","credentials","channel_revision","enabled"],"fields":{"config":["object","object"],"credentials":["object","object"],"channel_revision":["integer"],"enabled":["boolean"]}}]},
-"control.configure":{"body":[{"required":["display_name","profile_version"],"fields":{"display_name":["string"],"description":["string"],"workspace_root":["string","null"],"skills":["array"],"skills_selection_mode":["string=default_discovery","string=explicit_allowlist","string=explicit_denylist","null"],"tool_allowlist":["array"],"collaboration_scope":["string=team","string=project","string=owner_only"],"default_model":["string","null"],"model_fallbacks":["array"],"reasoning_effort":["string","null"],"approval_mode":["string=cc","string=codex","null"],"features":["object","null"],"work_mode":["string=single_thread","string=global","null"],"heartbeat_json":["string","null"],"confirm_existing_workspace":["boolean"],"confirm_scope_widen":["boolean"],"profile_version":["integer"],"heartbeat":["object","null"]}}]},
-"control.create":{"body":[{"required":["display_name","agent_id"],"fields":{"display_name":["string"],"description":["string"],"workspace_root":["string","null"],"skills":["array"],"skills_selection_mode":["string=default_discovery","string=explicit_allowlist","string=explicit_denylist","null"],"tool_allowlist":["array"],"collaboration_scope":["string=team","string=project","string=owner_only"],"default_model":["string","null"],"model_fallbacks":["array"],"reasoning_effort":["string","null"],"approval_mode":["string=cc","string=codex","null"],"features":["object","null"],"work_mode":["string=single_thread","string=global","null"],"heartbeat_json":["string","null"],"confirm_existing_workspace":["boolean"],"confirm_scope_widen":["boolean"],"agent_id":["string"],"owner_id":["string"],"avatar_variant":["integer","null"],"initial_role":["string"]}}]},
+"control.updateRuntimeSettings":{"body":[{"required":[],"fields":{"worker_runtimes":["array"],"tool_approval_model":["string","null"]}}]},
+"control.configure":{"body":[{"required":["display_name","profile_version"],"fields":{"worker_policy":["object","null"],"display_name":["string"],"description":["string"],"workspace_root":["string","null"],"skills":["array"],"skills_selection_mode":["string=default_discovery","string=explicit_allowlist","string=explicit_denylist","null"],"tool_allowlist":["array"],"collaboration_scope":["string=team","string=project","string=owner_only"],"default_model":["string","null"],"model_fallbacks":["array"],"reasoning_effort":["string","null"],"approval_mode":["string=cc","string=codex","null"],"features":["object","null"],"work_mode":["string=single_thread","string=global","null"],"heartbeat_json":["string","null"],"confirm_existing_workspace":["boolean"],"confirm_scope_widen":["boolean"],"profile_version":["integer"],"heartbeat":["object","null"]}}]},
+"control.create":{"body":[{"required":["display_name","agent_id"],"fields":{"worker_policy":["object","null"],"display_name":["string"],"description":["string"],"workspace_root":["string","null"],"skills":["array"],"skills_selection_mode":["string=default_discovery","string=explicit_allowlist","string=explicit_denylist","null"],"tool_allowlist":["array"],"collaboration_scope":["string=team","string=project","string=owner_only"],"default_model":["string","null"],"model_fallbacks":["array"],"reasoning_effort":["string","null"],"approval_mode":["string=cc","string=codex","null"],"features":["object","null"],"work_mode":["string=single_thread","string=global","null"],"heartbeat_json":["string","null"],"confirm_existing_workspace":["boolean"],"confirm_scope_widen":["boolean"],"agent_id":["string"],"owner_id":["string"],"avatar_variant":["integer","null"],"initial_role":["string"]}}]},
 "control.nodeApproval":{"reply":[{"required":["inherited_approval_rules"],"fields":{"inherited_approval_rules":["string=codex","string=nano","string=dsh","null"]}}]},
 "control.nodePreview":{"body":[{"required":[],"fields":{"features":["object"],"tool_ids":["array"],"skill_ids":["array"],"skills_selection_mode":["string=default_discovery","string=explicit_allowlist","string=explicit_denylist"],"scenario":["string"],"work_mode":["string=single_thread","string=global"],"workspace_root":["string","null"],"workspace_mode":["string"],"agent_id_hint":["string","null"],"heartbeat_enabled":["boolean"],"cron_enabled":["boolean"]}}]},
 "control.agentPreview":{"body":[{"required":[],"fields":{"features":["object"],"tool_ids":["array"],"skill_ids":["array"],"skills_selection_mode":["string=default_discovery","string=explicit_allowlist","string=explicit_denylist"],"scenario":["string"],"work_mode":["string=single_thread","string=global"],"workspace_root":["string","null"],"workspace_mode":["string"],"agent_id_hint":["string","null"],"heartbeat_enabled":["boolean"],"cron_enabled":["boolean"]}}]},

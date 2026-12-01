@@ -16,7 +16,7 @@ const handlers = {
   updaterOpenInstaller: 'handle_post_updater_open_installer', updaterDismiss: 'handle_post_updater_dismiss',
   switchServer: 'handle_put_server', dismissPendingServer: 'handle_dismiss_pending_server', seedRetry: 'handle_seed_retry',
   openExternal: 'handle_open_external', localInspect: 'handle_local_inspect', localProbeWorkers: 'handle_local_probe_workers',
-  localBrowser: 'handle_local_browser', localConnect: 'handle_local_connect', localLifecycle: 'handle_local_lifecycle',
+  localRefreshWorkers: 'handle_local_refresh_workers', localBrowser: 'handle_local_browser', localConnect: 'handle_local_connect', localLifecycle: 'handle_local_lifecycle',
   localConfig: 'handle_local_config', workspaceOpen: 'handle_workspace_open', trajectoryPrepare: 'handle_local_trajectory_prepare',
   trajectorySocket: 'handle_local_trajectory_ws', authLogin: 'handle_im_auth_login', authRegister: 'handle_im_auth_register',
   authRefresh: 'handle_im_auth_refresh', authLogout: 'handle_im_auth_logout', imWebSocketProxy: 'handle_im_ws_proxy',

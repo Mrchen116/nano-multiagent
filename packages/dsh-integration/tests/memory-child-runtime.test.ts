@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import {expect,it} from 'vitest';
 import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -26,9 +27,9 @@ if(child&&n<2){await writeFile(process.env.DSH_HOME+'/waiting-'+n,'ready');while
     const binding={sessionId:'root',agentId:'a',ownerId:'owner',cwd:home,revision:'1'};
     await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',workspace:home,revision:'1',provider:'deepseek-official',model:'deepseek-flash',features:{dreaming:false},toolAllowlist:['read','write','subagent']}],bindings:[]});
     await client.rpc.request('session.ensure',binding);
-    await client.rpc.request('session.submit',{sessionId:'root',inputId:'seed',mode:'followup',content:[{type:'text',text:'Prepare for work'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'seed'}});
+    await submitOwnerText(client, 'root', 'seed', 'Prepare for work');
     await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'root',inputId:'seed'}) as any).terminal,{timeout:10000}).toBeTruthy();
-    await client.rpc.request('session.submit',{sessionId:'root',inputId:'work',mode:'followup',content:[{type:'text',text:'Continue work through one child'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'work'}});
+    await submitOwnerText(client, 'root', 'work', 'Continue work through one child');
     await expect.poll(()=>readFile(join(home,'waiting-0'),'utf8').catch(()=>''),{timeout:10000}).toBe('ready');
     await writeFile(join(home,'.nanoassistant/memory/MEMORY.md'),'# Expert memory\nCURRENT: private only.');
     await client.rpc.request('knowledge.sources.pending',{agentId:'a'});

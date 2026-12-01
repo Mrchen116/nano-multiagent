@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {join, resolve} from 'node:path';
+import {dirname, join, resolve} from 'node:path';
+import {mkdir, writeFile, rm} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 
 if (process.argv[2] === 'bridge') {
@@ -35,7 +36,7 @@ if (process.argv[2] === 'bridge') {
 } else if (process.argv[2] === 'host-http') {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
-  const {url, cookie} = JSON.parse(Buffer.concat(chunks));
+  const {url, cookie, configPath} = JSON.parse(Buffer.concat(chunks));
   const {JSDOM} = await import('jsdom');
   const dom = new JSDOM('<html></html>', {url});
   globalThis.window = dom.window;
@@ -74,6 +75,30 @@ if (process.argv[2] === 'bridge') {
     const localNode = await api.inspectDesktopLocalNode();
     assert.equal(localNode.ownership, 'unbound');
     assert.ok(localNode.node_name);
+    const {LocalNodeBridge} = await import('../../node/lib/local-bridge.js');
+    const {atomicPrivate, processBirth} = await import('../../node/lib/lifecycle.js');
+    const directory = dirname(configPath);
+    const gatewayState = join(directory, '.gateway-state.json');
+    const model = {id:'fixture-model', reasoning_efforts:['low','high'], default_reasoning_effort:'low'};
+    const catalog = [{runtime:'dsh', enabled:true, available:true, resolved_path:null, detail:'Fixture catalog',
+      checked_at:null, default_model:model.id, models:[model], model_probe_status:'ready'}];
+    await mkdir(directory,{recursive:true});
+    await writeFile(configPath,JSON.stringify({node:{node_id:'workstation', node_name:'Workstation',user_id:'owner'},
+      im_service:{url:context.im_origin,token:'fixture'}, agents:[], gateway:{worker_runtimes:['dsh']}}));
+    await atomicPrivate(gatewayState,{pid:process.pid,process_start:await processBirth(process.pid),config_path:configPath,ready:true});
+    const daemon = new LocalNodeBridge({configPath, nodeId:'workstation', ownerId:()=>'owner', nodeEpoch:()=>1,
+      ready:()=>true, connected:()=>true, bindings:()=>[], runtime:{request:async()=>({})},refreshWorkers:async()=>catalog});
+    await daemon.start();
+    try {
+      const refreshed = await api.refreshDesktopWorkers();
+      assert.equal(refreshed.delegated_to_daemon,true);
+      assert.deepEqual(refreshed.worker_runtimes,catalog);
+      assert.deepEqual(refreshed.workers[0].models,[model]);
+    } finally {
+      await daemon.close();
+      await rm(gatewayState,{force:true});
+      await rm(configPath,{force:true});
+    }
     const prepared = await api.prepareDesktopLocalTrajectory({agent_id:'a', session_id:'root'});
     assert.deepEqual(prepared, {mode:'remote'});
     for (const [field, call] of [['context_epoch',api.getDesktopContext], ['phase',api.getDesktopUpdaterSnapshot], ['node_name', api.inspectDesktopLocalNode]]) {

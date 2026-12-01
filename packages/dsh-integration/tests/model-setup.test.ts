@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -62,12 +63,12 @@ it('configures a real empty DSH through settings and credentials, probes native 
     await client!.rpc.request('configuration.apply', { agentId: 'test-agent', revision: '1', provider: 'nano-fixture', model: 'test', workspace: home, features: { intelligent_ui: false, task_graph: false, memory_curation: false, skill_creation: false } });
     const binding = { sessionId: 'setup-persisted', agentId: 'test-agent', revision: '1', ownerId: 'owner', cwd: home };
     await client!.rpc.request('session.ensure', binding);
-    await client!.rpc.request('session.submit', { sessionId: binding.sessionId, inputId: 'message', mode: 'followup', content: [{ type: 'text', text: 'Reply READY' }], source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: 'message' } });
+    await submitOwnerText(client!, binding.sessionId, 'message', 'Reply READY');
     await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: binding.sessionId, inputId: 'message' }) as { terminal?: unknown }).terminal).toBeTruthy();
     expect(calls.at(-1)?.authorization).toBe('Bearer local-fixture-secret');
     await client!.rpc.request('model.setup.stage', {id: 'edit-commit', providers, provider: 'nano-fixture', api_key: 'rotated-fixture-secret'});
     await client!.rpc.request('model.setup.finish', {commit: true});
-    await client!.rpc.request('session.submit', {sessionId: binding.sessionId, inputId: 'after-edit', mode: 'followup', content: [{type: 'text', text: 'Reply READY again'}], source: {kind: 'human', actorId: 'owner', channel: 'test', messageId: 'after-edit'}});
+    await submitOwnerText(client!, binding.sessionId, 'after-edit', 'Reply READY again');
     await expect.poll(async () => (await client!.rpc.request('session.lookup', {sessionId: binding.sessionId, inputId: 'after-edit'}) as {terminal?: unknown}).terminal).toBeTruthy();
     expect(calls.at(-1)?.authorization).toBe('Bearer rotated-fixture-secret');
     await client!.rpc.request('model.setup.stage', {id: 'remove', providers: {}, provider: 'nano-fixture'});

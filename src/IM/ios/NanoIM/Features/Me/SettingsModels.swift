@@ -150,6 +150,15 @@ extension IMClient {
     func saveSettingsNode(_ id: String, update: SettingsNodeUpdate) async throws -> SettingsNode {
         try await send("/im/v1/nodes/\(settingsPathComponent(id))/config", method: "PATCH", body: update)
     }
+    func nodeCapabilities(nodeID: String) async throws -> AgentCapabilities {
+        try await get("/im/v1/nodes/\(settingsPathComponent(nodeID))/capabilities")
+    }
+    func refreshNodeWorkers(nodeID: String) async throws -> NodeWorkersRefreshResponse {
+        try await send("/im/v1/nodes/\(settingsPathComponent(nodeID))/workers/refresh", body: EmptyResponse())
+    }
+    func updateNodeRuntimeSettings(nodeID: String, draft: NodeRuntimeSettingsDraft) async throws -> NodeRuntimeSettingsResponse {
+        try await send("/im/v1/nodes/\(settingsPathComponent(nodeID))/runtime-settings", method: "PATCH", body: draft)
+    }
     func settingsPolicies() async throws -> SettingsPolicy { try await get("/im/v1/policies") }
     func saveSettingsPolicies(_ policy: SettingsPolicy) async throws -> SettingsPolicy {
         try await send("/im/v1/policies", method: "PATCH", body: policy)

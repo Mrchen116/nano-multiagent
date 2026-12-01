@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { codexFileAllowed } from '../src/policy/file-approval.js';
 import { approvalDefaults } from '../../product-contracts/src/approval.js';
+import { fixtureCompletionModels } from './helpers/fixture-completion-models.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 import {childProbe, nativeChildren} from './helpers/native-child-probe.js';
@@ -60,10 +61,7 @@ export function apply(ctx) {
 }
 `);
   await prepareProfile(home, [
-    { id:'llm-pi-ai', config:{ providers:{ fixture:{
-      api:'openai-completions', baseURL:'http://127.0.0.1:9', apiKeyEnv:'NANO_TEST_KEY',
-      models:['main', 'review-before', 'review-after'].map(id => ({ id, contextWindow:100000 })),
-    } } } },
+    fixtureCompletionModels(['main', 'review-before', 'review-after'].map(id => ({ id, contextWindow:100000 }))),
     { insert:[childProbe,{ id:'file-approval-fixture', name:plugin }] },
   ]);
   const binding = { sessionId:'root', agentId:'agent', revision:'1', ownerId:'owner', cwd };

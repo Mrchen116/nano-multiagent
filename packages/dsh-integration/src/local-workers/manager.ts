@@ -4,7 +4,15 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import { SessionId, SessionLogOffset, type Session } from '@deepseek-ai/dsh-session';
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
-import { workerRuntimes, type ModelRunProjection, type RuntimeWorkerChange, type RuntimeWorkerDetail } from '@nano/product-contracts';
+import {
+  workerRuntimes,
+  type ModelRunProjection,
+  type RegisteredDshModelDescriptor,
+  type RuntimeWorkerChange,
+  type RuntimeWorkerDetail,
+  type WorkerModelOption,
+  type WorkerRuntimeCatalogItem,
+} from '@nano/product-contracts';
 import { z } from 'zod';
 import { jsonBytes, workPageBytes } from '../work-page.js';
 import { openCliWorker, type CliWorkerOptions } from './drivers.js';
@@ -33,6 +41,10 @@ const recordSchema = z.object({
   state: z.enum(['starting', 'running', 'completed', 'failed', 'interrupted']),
   sessionId: z.string().optional(),
   activationId: z.string().optional(),
+  requestedModel: z.string().optional(),
+  resolvedModel: z.string().optional(),
+  requestedReasoningEffort: z.string().optional(),
+  resolvedReasoningEffort: z.string().optional(),
 });
 export type WorkerRecord = z.infer<typeof recordSchema>;
 const turnUsage = z.object({ id: z.string(), totalTokens: z.number().int().nonnegative().nullable() });
@@ -140,7 +152,11 @@ export class LocalWorkers {
   private readonly muted = new Set<string>();
   private readonly dshUsage = new Map<string, WorkerUsageSnapshot & { rootId: string }>();
   private readonly cold: Promise<Set<string>>;
+  private workerCatalog: WorkerRuntimeCatalogItem[] = [];
+  private registeredDshModels: RegisteredDshModelDescriptor[] = [];
   readonly inspector: WorkerInspector;
+  onPinDshModel?: (workerId: string, root: Agent, route: { provider: string; model: string; reasoningEffort?: string }) => Promise<void>;
+  onModelsObserved?: (runtime: Exclude<WorkerRecord['runtime'], 'dsh'>, models: WorkerModelOption[], defaultModel: string | null) => void;
   constructor(
     private readonly ctx: Context,
     private readonly report: Report,
@@ -153,11 +169,13 @@ export class LocalWorkers {
       const stale = new Set<string>();
       for (const [id, r] of domain.table('workers').entries()) {
         if (r.runtime === 'dsh') {
+          const model = r.resolvedModel ?? r.requestedModel;
           this.dshUsage.set(id, {
             rootId: r.rootId,
             turnCount: r.turnCount ?? 0,
             ...(r.totalTokens !== undefined ? { totalTokens: r.totalTokens } : {}),
             ...(r.tokensPartial ? { tokensPartial: true } : {}),
+            ...(model ? { model } : {}),
           });
         } else if (['starting', 'running'].includes(r.state)) {
           stale.add(id);
@@ -184,6 +202,25 @@ export class LocalWorkers {
       await Promise.allSettled([...this.deliveries.values(), ...this.changes.values()]);
       await (await this.domain).close();
     });
+  }
+
+  /** Replace node-owned worker catalog and registered DSH models snapshot for this partition. */
+  setWorkerCatalog(
+    catalog: readonly WorkerRuntimeCatalogItem[],
+    registeredDshModels?: readonly RegisteredDshModelDescriptor[],
+  ): void {
+    this.workerCatalog = [...catalog];
+    if (registeredDshModels !== undefined) {
+      this.registeredDshModels = [...registeredDshModels];
+    }
+  }
+
+  getWorkerCatalog(): readonly WorkerRuntimeCatalogItem[] {
+    return this.workerCatalog;
+  }
+
+  getRegisteredDshModels(): readonly RegisteredDshModelDescriptor[] {
+    return this.registeredDshModels;
   }
 
   /** The worker domain covers all new delegations, including cold DSH children. */
@@ -225,6 +262,7 @@ export class LocalWorkers {
           ? { totalTokens: existing.totalTokens }
           : {}),
       ...(snapshot.tokensPartial || existing.tokensPartial ? { tokensPartial: true } : {}),
+      ...(existing.model ? { model: existing.model } : {}),
     });
   }
 
@@ -236,6 +274,7 @@ export class LocalWorkers {
       turnCount: entry.turnCount,
       ...(entry.totalTokens !== undefined ? { totalTokens: entry.totalTokens } : {}),
       ...(entry.tokensPartial ? { tokensPartial: true } : {}),
+      ...(entry.model ? { model: entry.model } : {}),
     };
   }
 
@@ -371,11 +410,13 @@ export class LocalWorkers {
     };
     await (await this.domain).table('workers').put(row.workerId, updated);
     if (row.runtime === 'dsh') {
+      const model = updated.resolvedModel ?? updated.requestedModel ?? this.dshUsage.get(row.workerId)?.model;
       this.dshUsage.set(row.workerId, {
         rootId: row.rootId,
         turnCount,
         ...(totalTokens !== undefined ? { totalTokens } : {}),
         ...(tokensPartial ? { tokensPartial: true } : {}),
+        ...(model ? { model } : {}),
       });
     }
     this.workChanged(row.rootId);
@@ -499,6 +540,13 @@ export class LocalWorkers {
     text: string,
     exec: ToolRunContext,
     computerRequestRef?: string,
+    modelSelection?: {
+      cliModel?: string;
+      cliReasoningEffort?: string;
+      dshRoute?: { provider: string; model: string; reasoningEffort?: string };
+      resolvedModel?: string;
+      resolvedReasoningEffort?: string;
+    },
   ) {
     if (computerRequestRef && runtime === 'dsh') throw new Error('Computer assignment requires a CLI worker');
     if (!this.bound(root.id)) throw new Error('Worker dispatch requires the bound Global root');
@@ -521,13 +569,25 @@ export class LocalWorkers {
         label,
         runtime,
         state: 'starting',
+        ...(modelSelection?.cliModel ? { requestedModel: modelSelection.cliModel } : {}),
+        ...(modelSelection?.resolvedModel ? { resolvedModel: modelSelection.resolvedModel } : {}),
+        ...(modelSelection?.cliReasoningEffort ? { requestedReasoningEffort: modelSelection.cliReasoningEffort } : {}),
+        ...(modelSelection?.resolvedReasoningEffort ? { resolvedReasoningEffort: modelSelection.resolvedReasoningEffort } : {}),
       };
       if (runtime === 'dsh') {
-        this.dshUsage.set(workerId, { rootId: root.id, turnCount: 0 });
+        const dshModel = modelSelection?.resolvedModel;
+        this.dshUsage.set(workerId, {
+          rootId: root.id,
+          turnCount: 0,
+          ...(dshModel ? { model: dshModel } : {}),
+        });
       }
       await this.change(row, { createdAt: now, updatedAt: now, turnCount: 0 });
       try {
         if (runtime === 'dsh') {
+          if (modelSelection?.dshRoute && this.onPinDshModel) {
+            await this.onPinDshModel(workerId, root, modelSelection.dshRoute);
+          }
           await this.ctx.subagents.startActivation({
             provider: 'spawn',
             childId: SessionId(workerId),
@@ -660,10 +720,12 @@ export class LocalWorkers {
       });
 
       if (source === 'turn-end' && !wakeText.includes('[Worker usage:')) {
+        const resolvedWakeModel = updatedRow.resolvedModel ?? updatedRow.requestedModel;
         const trailer = formatWorkerUsage({
           turnCount: updatedRow.turnCount ?? 0,
           ...(updatedRow.totalTokens !== undefined ? { totalTokens: updatedRow.totalTokens } : {}),
           ...(updatedRow.tokensPartial ? { tokensPartial: true } : {}),
+          ...(resolvedWakeModel ? { model: resolvedWakeModel } : {}),
         });
         wakeText = `${wakeText}\n${trailer}`;
       }
@@ -752,9 +814,14 @@ export class LocalWorkers {
         runtime: row.runtime,
         cwd,
         sessionId: row.sessionId,
+        model: row.requestedModel,
+        reasoningEffort: row.requestedReasoningEffort,
         instructions,
         mcp: bridge.mcp,
         computer: bridge.computer,
+        onModelsObserved: (models, defaultModel) => {
+          if (row.runtime !== 'dsh') this.onModelsObserved?.(row.runtime, models, defaultModel);
+        },
         onPermission: (action, signal) =>
           currentPermission ? currentPermission(action, signal) : Promise.resolve({ allow: false, reason: 'No live worker approval is available.' }),
         onReport: (id, message) => notify(id, message, undefined, 'system-notice', message),
@@ -778,6 +845,9 @@ export class LocalWorkers {
           };
 
           const fact = detail.fact;
+          if (fact.type === 'turn_started' && typeof fact.payload.model_id === 'string' && fact.payload.model_id.trim()) {
+            nextWorker = { ...nextWorker, resolvedModel: fact.payload.model_id.trim() };
+          }
           if (fact.type === 'message') {
             const { role, text } = fact.payload;
             if (role === 'user') {

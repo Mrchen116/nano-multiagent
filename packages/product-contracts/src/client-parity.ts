@@ -7,7 +7,7 @@ import {
 import { MESSAGE_RECEIPT_STATUSES } from './chat.js';
 import { COLLABORATION_SCOPES } from './collaboration.js';
 import { TASK_MODES, TASK_STATUSES } from './task-graphs.js';
-import { workerRuntimes } from './worker-runtimes.js';
+import { workerModelProbeStatuses, workerRuntimes } from './worker-runtimes.js';
 
 export const USER_NOTIFICATION_KINDS = [
   'human_message',
@@ -54,6 +54,11 @@ export const CLIENT_CONTRACT_ENUM_SPECS: readonly ClientContractEnumSpec[] = [
     name: 'WorkerRuntimeContract',
     doc: 'Supported first-level delegated worker runtimes.',
     values: workerRuntimes,
+  },
+  {
+    name: 'WorkerModelProbeStatusContract',
+    doc: 'Freshness state of a worker runtime discovered model catalog.',
+    values: workerModelProbeStatuses,
   },
   {
     name: 'MessageReceiptStatusContract',

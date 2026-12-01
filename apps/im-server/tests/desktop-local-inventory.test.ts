@@ -19,6 +19,11 @@ it('identifies a missing Node subcommand, Rust IPC sender, or boot writer indepe
     }
     const inspect = () => compareDesktopLocalSources([...discoverTypeScript(root,ts),...discoverNative(root,native)]);
     expect(inspect()).toEqual([]);
+    const admin = 'apps/node/src/local-admin.ts';
+    const initial = readFileSync(admin, 'utf8');
+    writeFileSync(join(root,admin),initial.replace('method: localBridgeRequests.refreshWorkers.shape.method.value', "method: 'local.workers.unregistered'"));
+    expect(inspect()).toEqual(expect.arrayContaining([expect.stringContaining('missing consumer local.workers.refresh'),expect.stringContaining('undeclared desktop-local-ipc local.workers.unregistered')]));
+    writeFileSync(join(root,admin),initial);
     writeFileSync(join(root,cli),readFileSync(cli,'utf8').replace("config: handle('config'", "config: handle('unregistered-action'"));
     expect(inspect()).toEqual(expect.arrayContaining([expect.stringContaining('missing provider local-admin config'),expect.stringContaining('undeclared desktop-local-cli local-admin unregistered-action')]));
     writeFileSync(join(root,cli),readFileSync(cli));

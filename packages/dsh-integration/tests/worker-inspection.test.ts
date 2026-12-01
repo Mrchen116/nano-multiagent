@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -58,6 +59,9 @@ it('redacts common secrets while preserving ordinary identifiers and file paths'
   expect(result.text).toContain('69da1e44-eb8e-4c6f-8390-f8740b6fa5d3');
   expect(redactSecrets('plain status update with no secrets').redacted).toBe(false);
   expect(formatWorkerUsage({ turnCount: 2, totalTokens: 18420 })).toBe('[Worker usage: turns=2, tokens=18420]');
+  expect(formatWorkerUsage({ model: 'gpt-5.4', turnCount: 2, totalTokens: 18420 })).toBe(
+    '[Worker usage: model=gpt-5.4, turns=2, tokens=18420]',
+  );
   expect(formatWorkerUsage({ turnCount: 2, totalTokens: 1200, tokensPartial: true })).toBe(
     '[Worker usage: turns=2, tokens=1200, partial]',
   );
@@ -295,13 +299,7 @@ export function apply(ctx) {
       await client.rpc.request('session.ensure', binding);
     };
     const submit = async (id: string, text: string) => {
-      await client!.rpc.request('session.submit', {
-        sessionId: 'root',
-        inputId: id,
-        mode: 'followup',
-        content: [{ type: 'text', text }],
-        source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: id },
-      });
+      await submitOwnerText(client!, 'root', id, text);
       await expect
         .poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId: id }) as any).terminal, { timeout: 15_000 })
         .toBeTruthy();
@@ -325,7 +323,7 @@ export function apply(ctx) {
     const obsBefore = (await client!.rpc.request('session.observe', { sessionId: 'root' })) as { events: any[] };
     const settledNotice = obsBefore.events.find((e) => e.type === 'user/message' && e.data.source?.kind === 'subagent-settled');
     const settledText = settledNotice.data.content.map((b: any) => b.text).join('\n');
-    expect(settledText).toContain('[Worker usage: turns=1, tokens=57]');
+    expect(settledText).toContain('[Worker usage: model=deepseek-flash, turns=1, tokens=57]');
     expect(settledText.match(/\[Worker usage:/g)?.length).toBe(1);
 
     // Global root send_message({ agent }) must be rejected cleanly before product.call.

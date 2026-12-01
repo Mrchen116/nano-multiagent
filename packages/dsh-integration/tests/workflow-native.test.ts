@@ -1,10 +1,11 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { workDescendants } from './helpers/work-history.js';
-import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { deriveTurnTokenUsage } from "@deepseek-ai/dsh-token-meter/client";
 import { outputTokens } from "../src/workflow/budget.js";
+import { nativeRuntimeHome } from "./helpers/native-runtime-home.js";
 import { prepareProfile, RuntimeClient } from "../lib/client.js";
 import { registerNoopTaskHosts } from "./helpers/noop-task-hosts.js";
 
@@ -12,7 +13,7 @@ const until = (fn: () => unknown, options = {}) =>
   expect.poll(fn, { timeout: 10000, ...options });
 
 it("executes native JavaScript and children, recovers durable prefixes, and keeps shared budget ownership", async () => {
-  const home = await mkdtemp(join(tmpdir(), "nano-workflow-"));
+  const { home, startClient, removeHome } = await nativeRuntimeHome("nano-workflow-");
   let client: RuntimeClient | undefined;
   let logs = "";
   const meta = {
@@ -70,9 +71,7 @@ export async function apply(ctx) {
       cwd: home,
     };
     const initialize = async (bindings: unknown[], appendChild?:string, pauseAttempt=false) => {
-      client = new RuntimeClient({
-        home,
-        cwd: home,
+      client = startClient({
         env: { NANO_OWNER_CONFIG_ROOT: join(home, "owner"), ...(appendChild?{NANO_FIXTURE_APPEND_CHILD:appendChild}:{}), ...(pauseAttempt?{NANO_FIXTURE_PAUSE_ATTEMPT:"1"}:{}) },
         onLog: (text) => (logs += text),
       });
@@ -94,18 +93,7 @@ export async function apply(ctx) {
     };
     await initialize([]);
     await client!.rpc.request("session.ensure", binding);
-    await client!.rpc.request("session.submit", {
-      sessionId: "workflow",
-      inputId: "launch",
-      mode: "followup",
-      content: [{ type: "text", text: "launch" }],
-      source: {
-        kind: "human",
-        actorId: "owner",
-        channel: "test",
-        messageId: "launch",
-      },
-    });
+    await submitOwnerText(client!, "workflow", "launch", "launch");
     const read = () =>
       client!.rpc.request("workflow.read", {
         sessionId: "workflow",
@@ -212,20 +200,7 @@ export async function apply(ctx) {
       argument: first.id + " save personal saved-acceptance",
     })) as { text: string };
     expect(JSON.parse(saved.text).name).toBe("saved-acceptance");
-    await client!.rpc.request("session.submit", {
-      sessionId: "workflow",
-      inputId: "saved-invocation",
-      mode: "followup",
-      content: [
-        { type: "text", text: '/saved-acceptance {"topic":"from slash"}' },
-      ],
-      source: {
-        kind: "human",
-        actorId: "owner",
-        channel: "test",
-        messageId: "saved-invocation",
-      },
-    });
+    await submitOwnerText(client!, "workflow", "saved-invocation", '/saved-acceptance {"topic":"from slash"}');
     await until(
       async () =>
         (await read()).find((r) => r.meta.name === "saved-acceptance")?.state,
@@ -253,10 +228,7 @@ export async function apply(ctx) {
     const crashBinding={...binding,sessionId:'workflow-crash'};
     await initialize([],undefined,true);
     await client!.rpc.request('session.ensure',crashBinding);
-    await client!.rpc.request('session.submit',{
-      sessionId:crashBinding.sessionId,inputId:'launch-crash',mode:'followup',
-      content:[{type:'text',text:'launch'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'launch-crash'},
-    });
+    await submitOwnerText(client!, crashBinding.sessionId, 'launch-crash', 'launch');
     const marker=join(home,'before-attempt.jsonl');
     await until(async()=>!!(await readFile(marker,'utf8').catch(()=>''))).toBe(true);
     client!.process.kill('SIGKILL');await client!.exited;client=undefined;
@@ -292,10 +264,6 @@ export async function apply(ctx) {
       { cause: error },
     );
   } finally {
-    if (client) {
-      client.process.kill("SIGKILL");
-      await client.exited;
-    }
-    await rm(home, { recursive: true, force: true });
+    await removeHome(client, 'SIGKILL');
   }
 }, 40000);

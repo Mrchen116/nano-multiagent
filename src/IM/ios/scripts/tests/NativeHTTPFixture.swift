@@ -18,6 +18,14 @@ import FoundationNetworking
         precondition((try? JSONDecoder().decode(TokenPair.self, from: browser)) == nil)
         try IMHTTPRoute.validateReply(data("program"), path: "/im/v1/auth/refresh", method: "POST", operations: TokenPair.imReplies)
         try rejects { try IMHTTPRoute.validateReply(browser, path: "/im/v1/auth/refresh", method: "POST", operations: TokenPair.imReplies) }
+        let workers = try JSONDecoder().decode(NodeWorkersRefreshResponse.self, from: data("workers"))
+        let settings = try JSONDecoder().decode(NodeRuntimeSettingsResponse.self, from: data("settings"))
+        precondition(workers.node_id == "node1" && workers.worker_runtimes.first?.runtime == "dsh")
+        precondition(settings.worker_runtimes == workers.worker_runtimes && settings.tool_approval_model == nil)
+        var workersRequest = URLRequest(url: URL(string: "http://fixture.invalid/im/v1/nodes/node1/workers/refresh")!)
+        workersRequest.httpMethod = "POST"
+        try IMHTTPRoute.encode(.json(Data("{}".utf8)), into: &workersRequest, operations: NodeWorkersRefreshResponse.imReplies)
+        try rejects { try IMHTTPRoute.encode(.json(Data("{}".utf8)), into: &workersRequest, operations: NodeRuntimeSettingsResponse.imReplies) }
         let permissionPath = "/im/v1/conversations/chat/permissions/request"
         try IMHTTPRoute.validateReply(data("permission"), path: permissionPath, method: "POST", operations: [.chatRelayPermission])
         try rejects { try IMHTTPRoute.validateReply(Data("{}".utf8), path: permissionPath, method: "POST", operations: [.chatRelayPermission]) }

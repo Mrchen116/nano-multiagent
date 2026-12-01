@@ -31,6 +31,10 @@ const handlers = {
     if (current.ownership === 'foreign_owner') throw new LocalAdminHttpError(403, 'foreign_owner', 'This computer belongs to another account');
     return {workers: await probeDesktopWorkers(input.path ?? undefined)};
   }),
+  'refresh-workers': handle('refresh-workers', async (_, opts) => {
+    const {refreshLocalNodeWorkers} = await import('./local-admin.js');
+    return refreshLocalNodeWorkers({...opts, ownerId:opts.ownerId ?? ''});
+  }),
   browser: handle('browser', async (actionInput, opts) => {
     const {manageLocalNodeBrowser} = await import('./local-admin.js');
     return manageLocalNodeBrowser({...opts, ownerId:opts.ownerId ?? '', actionInput});
@@ -61,7 +65,7 @@ export async function runLocalAdminCli(words: string[], opts: Options): Promise<
     if (!key) throw new LocalAdminHttpError(400, 'unknown_subcommand', `Unknown local-admin subcommand: ${words.join(' ')}`);
     if (!opts.origin) throw new LocalAdminHttpError(400, 'invalid_origin', 'local-admin requires --origin <IM URL>');
     let input: unknown = {};
-    if (key !== 'inspect' && key !== 'supervise' && !process.stdin.isTTY) {
+    if (key !== 'inspect' && key !== 'supervise' && key !== 'refresh-workers' && !process.stdin.isTTY) {
       const chunks: Buffer[] = [];
       for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
       const raw = Buffer.concat(chunks).toString('utf8').trim();

@@ -3,116 +3,36 @@
 
 from __future__ import annotations
 
-import http.server
 import json
 import os
 import sys
 import threading
 from typing import Any
 
-
-def _frames_bytes(frames: list[dict[str, Any]]) -> bytes:
-    output = bytearray()
-    for frame in frames:
-        output.extend(
-            f"event: {frame['event']}\r\ndata: {json.dumps(frame['data'])}\r\n\r\n".encode()
-        )
-    return bytes(output)
-
-
-def _message_start(input_tokens: int) -> dict[str, Any]:
-    return {
-        "event": "message_start",
-        "data": {
-            "type": "message_start",
-            "message": {
-                "role": "assistant",
-                "content": [],
-                "usage": {"input_tokens": input_tokens},
-            },
-        },
-    }
-
-
-def _message_end(stop_reason: str) -> list[dict[str, Any]]:
-    return [
-        {
-            "event": "message_delta",
-            "data": {
-                "type": "message_delta",
-                "delta": {"stop_reason": stop_reason},
-                "usage": {"output_tokens": 1},
-            },
-        },
-        {"event": "message_stop", "data": {"type": "message_stop"}},
-    ]
+from anthropic_sse import text_response, tool_response
+from anthropic_sse_http import RecordingHandler, append_record, serve_recording
 
 
 def _sse_text(text: str, *, input_tokens: int) -> bytes:
-    return _frames_bytes(
-        [
-            _message_start(input_tokens),
-            {
-                "event": "content_block_start",
-                "data": {
-                    "type": "content_block_start",
-                    "index": 0,
-                    "content_block": {"type": "text", "text": ""},
-                },
-            },
-            {
-                "event": "content_block_delta",
-                "data": {
-                    "type": "content_block_delta",
-                    "index": 0,
-                    "delta": {"type": "text_delta", "text": text},
-                },
-            },
-            {
-                "event": "content_block_stop",
-                "data": {"type": "content_block_stop", "index": 0},
-            },
-            *_message_end("end_turn"),
-        ]
+    return text_response(
+        text,
+        message_start_usage={"input_tokens": input_tokens},
+        message_delta_usage={"output_tokens": 1},
+    )
+
+
+def _tool(call_id: str, name: str, arguments: dict) -> bytes:
+    return tool_response(
+        call_id,
+        name,
+        arguments,
+        message_start_usage={"input_tokens": 100},
+        message_delta_usage={"output_tokens": 1},
     )
 
 
 def _sse_read_call() -> bytes:
-    arguments = json.dumps({"file_path": "compaction-source.txt"})
-    return _frames_bytes(
-        [
-            _message_start(100),
-            {
-                "event": "content_block_start",
-                "data": {
-                    "type": "content_block_start",
-                    "index": 0,
-                    "content_block": {
-                        "type": "tool_use",
-                        "id": "compaction-read-1",
-                        "name": "read",
-                        "input": {},
-                    },
-                },
-            },
-            {
-                "event": "content_block_delta",
-                "data": {
-                    "type": "content_block_delta",
-                    "index": 0,
-                    "delta": {
-                        "type": "input_json_delta",
-                        "partial_json": arguments,
-                    },
-                },
-            },
-            {
-                "event": "content_block_stop",
-                "data": {"type": "content_block_stop", "index": 0},
-            },
-            *_message_end("tool_use"),
-        ]
-    )
+    return _tool("compaction-read-1", "read", {"file_path": "compaction-source.txt"})
 
 
 def _tool_pair_ids(body: dict[str, Any]) -> tuple[set[str], set[str]]:
@@ -142,7 +62,7 @@ def _is_summary_request(body: dict[str, Any]) -> bool:
     )
 
 
-class _Handler(http.server.BaseHTTPRequestHandler):
+class _Handler(RecordingHandler):
     record_path = ""
     sentinel = ""
     _lock = threading.Lock()
@@ -164,11 +84,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 kind = "classifier"
             else:
                 kind = "tool_call"
-            with open(self.record_path, "a", encoding="utf-8") as handle:
-                handle.write(
-                    json.dumps({"kind": kind, "request": body}, ensure_ascii=False)
-                    + "\n"
-                )
+            append_record(self.record_path, {"kind": kind, "request": body})
 
             if kind == "summary":
                 calls, results = _tool_pair_ids(body)
@@ -207,15 +123,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             else:
                 response = _sse_read_call()
 
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache")
-        self.end_headers()
-        self.wfile.write(response)
-        self.wfile.flush()
-
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
-        return
+        self.send_sse(response, no_cache=True)
 
 
 def main() -> int:
@@ -229,18 +137,7 @@ def main() -> int:
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 19995
     _Handler.record_path = record_path
     _Handler.sentinel = sentinel
-    with open(record_path, "w", encoding="utf-8"):
-        pass
-    server = http.server.HTTPServer(("127.0.0.1", port), _Handler)
-    sys.stderr.write(
-        f"compaction fixture listening on 127.0.0.1:{port} record={record_path}\n"
-    )
-    sys.stderr.flush()
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    return 0
+    return serve_recording(_Handler, port, record_path, "compaction")
 
 
 if __name__ == "__main__":

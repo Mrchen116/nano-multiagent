@@ -5,13 +5,14 @@ use serde_json::Value;
 pub(crate) const DESKTOP_BOOT_GLOBAL: &str = "__CREWDEN_DESKTOP__";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LocalAdminCommand { Inspect, Supervise, ProbeWorkers, Browser, Connect, Lifecycle, Config, ResolveWorkspace }
+pub enum LocalAdminCommand { Inspect, Supervise, ProbeWorkers, RefreshWorkers, Browser, Connect, Lifecycle, Config, ResolveWorkspace }
 impl LocalAdminCommand {
     pub(crate) fn argv(self) -> &'static [&'static str] {
         match self {
             Self::Inspect => &["inspect"],
             Self::Supervise => &["inspect", "supervision"],
             Self::ProbeWorkers => &["probe-workers"],
+            Self::RefreshWorkers => &["refresh-workers"],
             Self::Browser => &["browser"],
             Self::Connect => &["connect"],
             Self::Lifecycle => &["lifecycle"],
@@ -24,6 +25,7 @@ impl LocalAdminCommand {
             Self::Inspect => admin_inspect_input(v),
             Self::Supervise => admin_inspect_input(v),
             Self::ProbeWorkers => admin_probe_workers_input(v),
+            Self::RefreshWorkers => admin_inspect_input(v),
             Self::Browser => admin_browser_input(v),
             Self::Connect => admin_connect_input(v),
             Self::Lifecycle => admin_lifecycle_input(v),
@@ -36,6 +38,7 @@ impl LocalAdminCommand {
             Self::Inspect => admin_inspect_output(v),
             Self::Supervise => admin_inspect_output(v),
             Self::ProbeWorkers => admin_probe_workers_output(v),
+            Self::RefreshWorkers => admin_refresh_workers_output(v),
             Self::Browser => admin_browser_output(v),
             Self::Connect => admin_connect_output(v),
             Self::Lifecycle => admin_lifecycle_output(v),
@@ -177,7 +180,8 @@ fn admin_lifecycle_input(v: &Value) -> bool {
 
 fn admin_config_input(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
-        obj.get("worker_runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))))
         && obj.get("proxy").is_some_and(|v| v.as_object().is_some_and(|obj|
         obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("url").is_some_and(|v| v.is_string())
@@ -213,11 +217,21 @@ fn admin_inspect_output(v: &Value) -> bool {
         && obj.get("autostart").is_none_or(|v| v.is_boolean())
         && obj.get("scheduled_at_login").is_none_or(|v| v.is_boolean())
         && obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))))
         && obj.get("workers").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
-        && obj.get("detail").is_some_and(|v| v.is_string())))))
+        && obj.get("detail").is_some_and(|v| v.is_string())
+        && obj.get("model_probe_status").is_none_or(|v| matches!(v.as_str(), Some("ready" | "cached" | "unavailable" | "unprobed")))
+        && obj.get("default_model").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("is_default").is_none_or(|v| v.is_boolean())
+        && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("browser").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("supported").is_some_and(|v| v.is_boolean())
         && obj.get("state").is_some_and(|v| matches!(v.as_str(), Some("unsupported" | "not_paired" | "paired" | "verified" | "reconnect")))
@@ -255,7 +269,50 @@ fn admin_probe_workers_output(v: &Value) -> bool {
         obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
-        && obj.get("detail").is_some_and(|v| v.is_string()))))))
+        && obj.get("detail").is_some_and(|v| v.is_string())
+        && obj.get("model_probe_status").is_none_or(|v| matches!(v.as_str(), Some("ready" | "cached" | "unavailable" | "unprobed")))
+        && obj.get("default_model").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("is_default").is_none_or(|v| v.is_boolean())
+        && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null()))))))
+}
+
+fn admin_refresh_workers_output(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("workers").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        && obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("detail").is_some_and(|v| v.is_string())
+        && obj.get("model_probe_status").is_none_or(|v| matches!(v.as_str(), Some("ready" | "cached" | "unavailable" | "unprobed")))
+        && obj.get("default_model").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("is_default").is_none_or(|v| v.is_boolean())
+        && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("worker_runtimes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        && obj.get("enabled").is_some_and(|v| v.is_boolean())
+        && obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("detail").is_some_and(|v| v.is_string())
+        && obj.get("model_probe_status").is_some_and(|v| matches!(v.as_str(), Some("ready" | "cached" | "unavailable" | "unprobed")))
+        && obj.get("default_model").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("models").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("is_default").is_none_or(|v| v.is_boolean())
+        && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())))))
+        && obj.get("delegated_to_daemon").is_some_and(|v| v.is_boolean()))
 }
 
 fn admin_browser_output(v: &Value) -> bool {

@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -101,18 +102,7 @@ export function apply(ctx) {
       cwd: home,
     });
     for (const action of ["search", "raw", "extract", "fallback"]) {
-      await client.rpc.request("session.submit", {
-        sessionId: "web",
-        inputId: action,
-        mode: "followup",
-        content: [{ type: "text", text: action }],
-        source: {
-          kind: "human",
-          actorId: "owner",
-          channel: "test",
-          messageId: action,
-        },
-      });
+      await submitOwnerText(client, "web", action, action);
       await expect
         .poll(
           async () =>

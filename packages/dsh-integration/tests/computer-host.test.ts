@@ -1,13 +1,15 @@
-import { mkdtemp, readFile, rm, writeFile, mkdir, copyFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { submitOwnerText } from './helpers/native-session.js';
+import { readFile, writeFile, mkdir, copyFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { approvalDefaults } from '@nano/product-contracts';
+import { fixtureCompletionModels } from './helpers/fixture-completion-models.js';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { RuntimeClient, prepareProfile } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 it('gates the real outbound tools, allows one explicitly requested clipboard read, and reviews a write once', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-computer-host-'));
+  const { home, startClient, removeHome } = await nativeRuntimeHome('nano-computer-host-');
   let client: RuntimeClient | undefined;
   let logs = '';
   const inputs = ['ordinary', 'off', 'worker', 'describe', 'clipboard', 'unrelated', 'write', 'global'];
@@ -62,24 +64,10 @@ export function apply(ctx){
 }`,
     );
     await prepareProfile(home, [
-      {
-        id: 'llm-pi-ai',
-        config: {
-          providers: {
-            fixture: {
-              api: 'openai-completions',
-              baseURL: 'http://127.0.0.1:9',
-              apiKeyEnv: 'NANO_TEST_KEY',
-              models: [{ id: 'fixture' }],
-            },
-          },
-        },
-      },
+      fixtureCompletionModels([{ id: 'fixture' }]),
       { insert: [{ id: 'computer-probe', name: join(home, 'probe.mjs') }] },
     ]);
-    client = new RuntimeClient({
-      home,
-      cwd: home,
+    client = startClient({
       env: { NANO_TEST_KEY: 'test' },
       onLog: (line) => {
         logs += line;
@@ -152,13 +140,7 @@ export function apply(ctx){
       toolAllowlist: ['read'],
     });
     expect(applied, JSON.stringify(applied)).toMatchObject({ effective: true });
-    await client.rpc.request('session.submit', {
-      sessionId: 'global',
-      inputId: 'withdrawn',
-      mode: 'followup',
-      content: [{ type: 'text', text: 'Ordinary chat after disabling computer use' }],
-      source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: 'withdrawn' },
-    });
+    await submitOwnerText(client, 'global', 'withdrawn', 'Ordinary chat after disabling computer use');
     await expect
       .poll(
         async () =>
@@ -202,8 +184,7 @@ export function apply(ctx){
   } catch (error) {
     throw new Error(String(error) + '\n' + logs.slice(-4500));
   } finally {
-    await client?.shutdown();
-    await rm(home, { recursive: true, force: true });
+    await removeHome(client, 'shutdown');
   }
 }, 60_000);
 

@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -53,7 +54,7 @@ export function apply(ctx){
     await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',revision:'1',workspace:home,mode:'global',provider:'deepseek-official',model:'deepseek-flash',features:{dreaming:false},knowledge:{memoryMode:mode},skillRoots:[{path:skillRoot,source:'builtin'}],toolAllowlist:['read','write','edit','memory','memory_maintenance','skill','delegate_worker'],approval:{dangerouslySkipPermissions:true}}],bindings:[binding]});
     await client.rpc.request('session.ensure',binding);
     const submit=async(id:string,text=id)=>{
-      await client!.rpc.request('session.submit',{sessionId:'root',inputId:id,mode:'followup',content:[{type:'text',text}],source:{kind:'human',actorId:'owner',channel:'test',messageId:id}});
+      await submitOwnerText(client!, 'root', id, text);
       await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'root',inputId:id}) as any).terminal,{timeout:20000}).toBeTruthy();
     };
     await submit('conditions',conditions+' ROOT_ONLY_CONTEXT_SENTINEL: unrelated private root context.');

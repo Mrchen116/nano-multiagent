@@ -1251,6 +1251,24 @@ async fn handle_local_probe_workers(
     .await
 }
 
+async fn handle_local_refresh_workers(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    _input: Option<Json<EmptyUpdaterBody>>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    if let Err(err) = require_seed_ready(&state) {
+        return err;
+    }
+    let (_, caller) = match authenticate_caller(&state, &headers).await {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    invoke_local_admin(state, LocalAdminCommand::RefreshWorkers, Some(caller.owner_id), None, None).await
+}
+
 async fn handle_local_browser(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
@@ -1429,9 +1447,14 @@ async fn handle_local_config(
             Some(&body),
         )?;
         if !cfg_res.ok {
-            return Ok(cfg_res);
+            return Ok::<_, String>(cfg_res);
         }
-        run_local_admin_sync(&paths, &bundle, &im_origin, LocalAdminCommand::Inspect, Some(&owner_id), None, None)
+        let mut inspect_res =
+            run_local_admin_sync(&paths, &bundle, &im_origin, LocalAdminCommand::Inspect, Some(&owner_id), None, None)?;
+        if inspect_res.ok {
+            inspect_res.body["restarted"] = cfg_res.body["restarted"].clone();
+        }
+        Ok(inspect_res)
     })
     .await;
 

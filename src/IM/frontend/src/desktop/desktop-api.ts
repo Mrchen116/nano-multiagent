@@ -92,9 +92,14 @@ export function inspectDesktopLocalNode(logQuery?: string) {
   return authedDesktopJson({ ...request, path: request.path + suffix });
 }
 
-/** Probe DSH / Codex CLI / Claude Code availability against candidate `PATH`. */
+/** Probe DSH / Codex CLI / Claude Code / Antigravity CLI availability against candidate `PATH`. */
 export function probeDesktopWorkers(extraPath?: string) {
   return authedDesktopJson(desktopRequest('localProbeWorkers', { extra_path: extraPath }));
+}
+
+/** Refresh the local model catalog through the daemon when it is running. */
+export function refreshDesktopWorkers() {
+  return authedDesktopJson(desktopRequest('localRefreshWorkers', {}));
 }
 
 /** Inspect, open guided setup tabs, pair, or disconnect the local daily Chrome extension. */
@@ -121,7 +126,7 @@ export function controlDesktopLocalNode(input: {
   return authedDesktopJson(desktopRequest('localLifecycle', input));
 }
 
-/** Validate, atomically persist, and restart (with automatic rollback on failure) local node config. */
+/** Validate, atomically persist, and hot-apply or restart (with automatic rollback on failure) local node config. */
 export function saveDesktopLocalNodeConfig(input: DesktopLocalConfigInput) {
   return authedDesktopJson(desktopRequest('localConfig', input));
 }
