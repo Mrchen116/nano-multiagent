@@ -162,7 +162,7 @@ actor Session {
         var fields = ["username": username, "password": password]
         if let displayName { fields["display_name"] = displayName; fields["locale"] = locale }
         let path = displayName == nil ? "/im/v1/auth/login" : "/im/v1/auth/register"
-        let request = try makeRequest(path: path, method: "POST", body: JSONEncoder().encode(fields))
+        let request = try makeRequest(path: path, method: "POST", body: .json(try JSONEncoder().encode(fields)))
         let (data, _) = try await tracked(request, expected: expected)
         let pair = try JSONDecoder().decode(TokenPair.self, from: data)
         try install(pair, expected: expected)
@@ -185,7 +185,7 @@ actor Session {
         let rotated = try? await flight?.value
         guard let refresh = rotated?.refresh_token ?? old else { return removed }
         do {
-            let request = try makeRequest(path: "/im/v1/auth/logout", method: "POST", body: JSONEncoder().encode(["refresh_token": refresh]))
+            let request = try makeRequest(path: "/im/v1/auth/logout", method: "POST", body: .json(try JSONEncoder().encode(["refresh_token": refresh])))
             _ = try await Self.perform(request, transport: transport)
             return removed
         } catch { return false }
@@ -205,15 +205,15 @@ actor Session {
         return user
     }
 
-    func request(path: String, method: String = "GET", body: Data? = nil,
-                 query: [URLQueryItem] = [], headers: [String: String] = [:]) async throws -> (Data, HTTPURLResponse) {
+    func request(path: String, method: String = "GET", body: IMHTTPPayload = .none,
+                 query: [URLQueryItem] = [], idempotencyKey: String? = nil) async throws -> (Data, HTTPURLResponse) {
         let expected = generation
         if stored == nil { stored = try credentials.load() }
         guard stored != nil else { throw APIError(status: 401, detail: L("请重新登录。", "Please sign in again.")) }
+        var request = try makeRequest(path: path, method: method, body: body, query: query)
         if access == nil { _ = try await refresh() }
         guard generation == expected else { throw CancellationError() }
-        var request = try makeRequest(path: path, method: method, body: body, query: query)
-        for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+        if let idempotencyKey { request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key") }
         request.setValue("Bearer \(access ?? "")", forHTTPHeaderField: "Authorization")
         do { return try await tracked(request, expected: expected) }
         catch let error as APIError where error.status == 401 {
@@ -230,7 +230,7 @@ actor Session {
         let flight: (id: UUID, task: Task<TokenPair, Error>)
         if let existing = refreshFlight { flight = existing }
         else {
-            let request = try makeRequest(path: "/im/v1/auth/refresh", method: "POST", body: JSONEncoder().encode(["refresh_token": stored.refresh_token]))
+            let request = try makeRequest(path: "/im/v1/auth/refresh", method: "POST", body: .json(try JSONEncoder().encode(["refresh_token": stored.refresh_token])))
             let transport = self.transport
             flight = (UUID(), Task {
                 let (data, _) = try await Self.perform(request, transport: transport)
@@ -281,7 +281,7 @@ actor Session {
         guard expected == generation else { throw CancellationError() }
         return result
     }
-    private func makeRequest(path: String, method: String, body: Data?, query: [URLQueryItem] = []) throws -> URLRequest {
+    private func makeRequest(path: String, method: String, body: IMHTTPPayload, query: [URLQueryItem] = []) throws -> URLRequest {
         guard path.hasPrefix("/im/"), !path.hasPrefix("//"),
               var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
         // Feature paths are composed from server IDs; preserve explicit query strings for resource URLs.
@@ -292,9 +292,9 @@ actor Session {
         guard let url = components.url else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.httpMethod = method; request.httpBody = body
+        request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        try IMHTTPRoute.encode(body, into: &request)
         return request
     }
     private static func perform(_ request: URLRequest, transport: any HTTPTransport) async throws -> (Data, HTTPURLResponse) {

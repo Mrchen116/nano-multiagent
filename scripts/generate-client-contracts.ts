@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { imHttpRoutes, imHttpRequestBody, imHttpMaxParamLength } from '../packages/product-contracts/src/im-http-routes.ts';
 import {
   CLIENT_CONTRACT_ENUM_SPECS,
   type ClientContractEnumSpec,
@@ -39,6 +40,26 @@ function renderSwiftEnum(spec: ClientContractEnumSpec): string {
   return `/// ${spec.doc}
 enum ${spec.name}: String, Codable, CaseIterable, Sendable, Hashable {
 ${cases}
+}`;
+}
+
+function renderSwiftHttpRoutes(): string {
+  const rows = Object.entries(imHttpRoutes).filter(([path, route]) => path.startsWith('/im/') && !('websocket' in route));
+  // Fastify gives literal path segments priority over parameters at the same depth.
+  const precedence = (path: string) => path.split('/').map(segment => segment === '*' ? '2' : segment.startsWith(':') ? '1' : '0').join('');
+  rows.sort(([a], [b]) => precedence(a).localeCompare(precedence(b)));
+  const entries = rows.map(([path, route]) => {
+    const methods = route.methods.map(method => {
+      const mode = imHttpRequestBody(method, path as keyof typeof imHttpRoutes);
+      return `"${method}": .${mode === 'optional-json' ? 'optionalJSON' : mode}`;
+    });
+    return `        .init("${path}", [${methods.join(', ')}]),`;
+  });
+  return `extension IMHTTPRoute {
+    static let maxParamLength = ${imHttpMaxParamLength}
+    static let generated: [IMHTTPRoute] = [
+${entries.join('\n')}
+    ]
 }`;
 }
 
@@ -89,6 +110,8 @@ enum WireEnum<Known: RawRepresentable & CaseIterable & Sendable & Hashable>: Cod
 }
 
 ${enums}
+
+${renderSwiftHttpRoutes()}
 
 /// Server-projected per-recipient notification directive on \`/im/ws/user\`.
 struct UserStreamNotificationHint: Codable, Sendable, Equatable {

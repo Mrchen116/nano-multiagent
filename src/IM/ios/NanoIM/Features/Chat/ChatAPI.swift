@@ -41,7 +41,7 @@ extension IMClient {
         let frozen = try prepareMessage(draft, userID: userID, participants: participants)
         do {
             return try await request("/im/v1/conversations/\(id.pathComponent)/messages", method: "POST",
-                                     body: frozen.requestBody, headers: ["Idempotency-Key": frozen.key])
+                                     body: frozen.requestBody.map(IMHTTPPayload.json) ?? .none, idempotencyKey: frozen.key)
         } catch let error as APIError where error.status == 422 && error.code == "interaction_background_too_large" {
             throw APIError(status: error.status, detail: L(
                 "待发送的卡片背景过大，消息尚未发送。请缩减卡片内容后重试；如需清除待发背景，请在做过改动的设备上离开此聊天。正文和卡片编辑都会保留。",
@@ -60,8 +60,7 @@ extension IMClient {
         catch let error as APIError where error.status == 404 { return nil }
     }
     func upload(_ data: Data, fileName: String, contentType: String, conversationID: String) async throws -> ChatAttachment {
-        try await request("/im/v1/uploads", method: "POST", body: data,
-                          query: [.init(name: "file_name", value: fileName), .init(name: "conversation_id", value: conversationID)],
-                          headers: ["Content-Type": contentType])
+        try await request("/im/v1/uploads", method: "POST", body: .binary(data, contentType: contentType),
+                          query: [.init(name: "file_name", value: fileName), .init(name: "conversation_id", value: conversationID)])
     }
 }

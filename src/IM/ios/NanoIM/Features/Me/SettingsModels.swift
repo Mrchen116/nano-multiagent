@@ -142,7 +142,7 @@ extension IMClient {
         try await send("/im/v1/me", method: "PATCH", body: account)
     }
     func uploadSettingsAvatar(_ data: Data, mimeType: String) async throws -> SettingsAccount {
-        try await request("/im/v1/me/avatar", method: "PUT", body: data, headers: ["Content-Type": mimeType])
+        try await request("/im/v1/me/avatar", method: "PUT", body: .binary(data, contentType: mimeType))
     }
     func deleteSettingsAvatar() async throws -> SettingsAccount {
         try await delete("/im/v1/me/avatar")
@@ -155,6 +155,9 @@ extension IMClient {
         try await send("/im/v1/policies", method: "PATCH", body: policy)
     }
     func settingsCapacity() async throws -> SettingsCapacity { try await get("/im/v1/attachments/capacity") }
+    func joinCompany() async throws -> AuthUser {
+        try await send("/im/v1/company/join", body: SettingsActionBody())
+    }
     func settingsMembers(cursor: String = "") async throws -> SettingsMemberPage {
         try await get("/im/v1/company/members", query: [URLQueryItem(name: "cursor", value: cursor)])
     }

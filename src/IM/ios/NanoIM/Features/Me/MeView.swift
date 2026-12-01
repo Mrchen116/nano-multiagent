@@ -170,7 +170,7 @@ struct MeView: View {
         guard !applying else { return }
         applying = true; defer { applying = false }
         do {
-            let _: AuthUser = try await client.send("/im/v1/company/join", body: SettingsActionBody())
+            _ = try await client.joinCompany()
             membershipError = nil; onAccountUpdated()
         } catch { membershipError = settingsError(error) }
     }

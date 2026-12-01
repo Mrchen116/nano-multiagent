@@ -564,21 +564,3 @@ private struct InteractiveCardCollection: View {
         return AnyView(Button { runtime.activate(node, form: form) } label: { content }.buttonStyle(.plain).disabled(runtime.busy))
     }
 }
-
-/// Public card images never receive the authenticated IM transport.
-private struct InteractiveImage: View {
-    let client: IMClient
-    let source: String
-    let label: String
-    var body: some View {
-        if let url = URL(string: source), let scheme = url.scheme, ["http", "https"].contains(scheme.lowercased()), !ServerOrigin.same(client.baseURL, url) {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case .success(let image): image.resizable().scaledToFit().frame(maxHeight: 260)
-                case .failure: Label(label.isEmpty ? L("图片暂不可用", "Image unavailable") : label, systemImage: "photo").font(.caption)
-                default: ProgressView().frame(minHeight: 44)
-                }
-            }.accessibilityLabel(label)
-        } else { ProtectedImageView(client: client, source: source, label: label) }
-    }
-}

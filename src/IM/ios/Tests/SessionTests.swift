@@ -51,6 +51,96 @@ final class SessionTests: XCTestCase {
         }
         XCTAssertEqual(try vault.load()?.refresh_token, "rotated")
     }
+    func testInvalidOperationsAndBodyModesFailBeforeTransport() async throws {
+        let transport = SessionTestTransport(refreshData: try pair(user()))
+        let session = Session(baseURL: origin, transport: transport, credentials: SessionTestCredentials(StoredSession(refresh_token: "old", user: user())), sendAttempts: attemptStore)
+        let json = Data("{}".utf8)
+        let calls: [(String, String, IMHTTPPayload)] = [
+            ("GET", "/im/v1/company/join", .none),
+            ("GET", "/im/v1/unregistered", .none),
+            ("GET", "/im/ws/user", .none),
+            ("POST", "/im/v1/company/join", .none),
+            ("POST", "/im/v1/company/join", .json(Data("{".utf8))),
+            ("POST", "/im/v1/company/join", .binary(json, contentType: "application/json")),
+            ("POST", "/im/v1/uploads", .json(json)),
+            ("GET", "/im/v1/nodes", .json(json)),
+            ("GET", "/im/v1/agents/" + String(repeating: "a", count: 101) + "/role", .none),
+        ]
+        for (method, path, payload) in calls {
+            do {
+                _ = try await session.request(path: path, method: method, body: payload)
+                XCTFail("Unexpected dispatch of " + method + " " + path)
+            } catch let error as IMHTTPContractError {
+                XCTAssertTrue(error.operation.hasPrefix(method + " "))
+            }
+        }
+        let recorded = await transport.recorded()
+        XCTAssertTrue(recorded.isEmpty)
+    }
+
+    func testEncodedParameterAndFileBytesSurviveTheProductionRequestBuilder() async throws {
+        let transport = SessionTestTransport(refreshData: try pair(user()))
+        let session = Session(baseURL: origin, transport: transport, credentials: SessionTestCredentials(StoredSession(refresh_token: "old", user: user())), sendAttempts: attemptStore)
+        let binary = Data([0, 255, 10])
+        let client = IMClient(baseURL: origin, session: session)
+        _ = try await client.protectedResource("/im/v1/conversations/a%2Fb/attachments/id%20with%20spaces?filename=a%26b")
+        _ = try await session.request(path: "/im/v1/uploads", method: "POST", body: .binary(binary, contentType: "application/json"))
+        _ = try await session.request(path: "/im/v1/auth/ws-ticket", method: "POST")
+        let requests = await transport.recorded()
+        let read = try XCTUnwrap(requests.first { $0.url?.path(percentEncoded: true).hasSuffix("/attachments/id%20with%20spaces") == true })
+        XCTAssertEqual(read.url?.path(percentEncoded: true), "/im/v1/conversations/a%2Fb/attachments/id%20with%20spaces")
+        XCTAssertEqual(URLComponents(url: try XCTUnwrap(read.url), resolvingAgainstBaseURL: false)?.queryItems, [.init(name: "filename", value: "a&b")])
+        let upload = try XCTUnwrap(requests.first { $0.url?.path == "/im/v1/uploads" })
+        XCTAssertEqual(upload.value(forHTTPHeaderField: "Content-Type"), "application/json")
+        XCTAssertEqual(upload.httpBody, binary)
+        let ticket = try XCTUnwrap(requests.first { $0.url?.path == "/im/v1/auth/ws-ticket" })
+        XCTAssertNil(ticket.httpBody)
+        XCTAssertNil(ticket.value(forHTTPHeaderField: "Content-Type"))
+    }
+
+    /// A same-revision IM test listener owns these disposable users. All calls use the live URLSession.
+    func testProgramLoginAndCompanyActionsAgainstLocalIM() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let endpoint = environment["NANO_IOS_CONTRACT_ORIGIN"] else { throw XCTSkip("Requires the isolated IM contract fixture") }
+        let base = try XCTUnwrap(URL(string: endpoint))
+        XCTAssertEqual(base.host(), "127.0.0.1")
+        guard base.host() == "127.0.0.1", let port = base.port, port > 1024 else { return XCTFail("Expected a loopback test listener") }
+        let username = "ios-" + UUID().uuidString.lowercased()
+        let password = UUID().uuidString
+        let applicant = Session(baseURL: base, credentials: SessionTestCredentials(nil), sendAttempts: attemptStore)
+        let registered = try await applicant.login(username: username, password: password, displayName: "iOS applicant")
+        let applicantClient = IMClient(baseURL: base, session: applicant)
+        let joined = try await applicantClient.joinCompany()
+        XCTAssertEqual(joined.id, registered.id)
+        XCTAssertEqual(joined.membership_status, "pending")
+
+        let admin = Session(baseURL: base, credentials: SessionTestCredentials(nil), sendAttempts: attemptStore)
+        let adminUser = try await admin.login(username: "ios-contract-admin", password: "isolated-contract-password")
+        XCTAssertTrue(adminUser.is_company_admin)
+        let adminClient = IMClient(baseURL: base, session: admin)
+        let approved = try await adminClient.changeSettingsMember(registered.id, approve: true)
+        XCTAssertEqual(approved.membership_status, "active")
+        let room = try await adminClient.createConversation(title: "Contract file transfer", type: "group",
+                                                            participants: [.init(type: "user", id: registered.id)],
+                                                            userID: adminUser.id, visibility: "private")
+        let fileBytes = Data("{  \"file\" : true }\n".utf8)
+        let attachment = try await applicantClient.upload(fileBytes, fileName: "file & sample.json", contentType: "application/json", conversationID: room.id)
+        XCTAssertEqual(attachment.file_name, "file & sample.json")
+        let (download, mimeType) = try await applicantClient.protectedResource(attachment.url)
+        XCTAssertEqual(download, fileBytes)
+        XCTAssertEqual(mimeType, "application/json")
+        let suspended = try await adminClient.changeSettingsMember(registered.id, approve: false)
+        XCTAssertEqual(suspended.membership_status, "suspended")
+        do {
+            _ = try await applicantClient.protectedResource(attachment.url)
+            XCTFail("The old company session still read its protected attachment after suspension")
+        } catch let error as APIError {
+            XCTAssertEqual(error.status, 401)
+        }
+        let signedInAgain = try await applicant.login(username: username, password: password)
+        XCTAssertEqual(signedInAgain.membership_status, "suspended")
+    }
+
     func testForegroundClientAutomaticallyReportsSystemTimezoneOnEachActivation() async throws {
         let transport = SessionTestTransport(refreshData: try pair(user()))
         let session = Session(baseURL: origin, transport: transport, credentials: SessionTestCredentials(StoredSession(refresh_token: "old", user: user())), sendAttempts: attemptStore)
@@ -103,6 +193,9 @@ final class SessionTests: XCTestCase {
         }
     }
     func testProtectedResourceRejectsForeignOriginBeforeTransport() throws {
+        XCTAssertNil(ExternalImageURL(origin.appending(path: "/im/v1/me"), imOrigin: origin))
+        XCTAssertNil(ExternalImageURL(URL(string: "file:///tmp/image.png")!, imOrigin: origin))
+        XCTAssertNotNil(ExternalImageURL(URL(string: "https://images.example.test/a.png")!, imOrigin: origin))
         XCTAssertThrowsError(try ServerOrigin.resource("https://evil.test/im/v1/uploads/x", base: origin))
         XCTAssertThrowsError(try ServerOrigin.resource("https://im.example.test:9443/im/v1/uploads/x", base: origin))
         XCTAssertEqual(try ServerOrigin.resource("/im/v1/conversations/c/images/i", base: origin).host, origin.host)
