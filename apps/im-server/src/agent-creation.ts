@@ -186,7 +186,18 @@ export async function readNodeCapabilitiesRaw(
  *   Confirmed public models, Skills, tools, Features and inherited defaults.
  */
 export async function readNodeCreationCapabilities(ctx: ImContext, id: string, owner: string): Promise<Row> {
-  const r = await readNodeCapabilitiesRaw(ctx, id, owner);
+  return creationCapabilitiesResponse(id, await readNodeCapabilitiesRaw(ctx, id, owner));
+}
+
+/** Include only an already confirmed, still-bound catalog in the owner’s initial page reads. */
+export function cachedNodeCreationCapabilities(ctx: ImContext, id: string, owner: string): Row | undefined {
+  const connection = settingsConnection(ctx, { owner_id: owner, node_id: id });
+  if (!connection) return;
+  const cached = catalogReads(ctx).peek({ owner_id: owner, node_id: id, node_epoch: connection.node_epoch, connection });
+  return cached && creationCapabilitiesResponse(id, cached.capabilities);
+}
+
+function creationCapabilitiesResponse(id: string, r: NodeCapabilities): Row {
   return {
     node_id: id,
     models: modelOptions(r.models),
@@ -196,7 +207,9 @@ export async function readNodeCreationCapabilities(ctx: ImContext, id: string, o
     fixed_tools: stringList(r.fixed_tools),
     inherited_approval_rules: r.inherited_approval_rules ?? null,
     platform_default_model: r.platform_default_model ?? null,
+    tool_approval_model: r.tool_approval_model ?? null,
     default_workspace_template: r.default_workspace_template ?? null,
+    ...(Array.isArray(r.worker_runtimes) ? { worker_runtimes: r.worker_runtimes } : {}),
   };
 }
 
@@ -277,6 +290,7 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
       reasoning_effort: b.reasoning_effort ?? null,
       approval_mode: b.approval_mode ?? null,
       work_mode: b.work_mode ?? "global",
+      worker_policy: b.worker_policy ?? null,
       workspace_root: b.workspace_root ?? null,
       heartbeat_json: null,
       confirm_existing_workspace: b.confirm_existing_workspace === true,

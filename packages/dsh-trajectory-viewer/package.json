@@ -58,6 +58,7 @@
     "@nano/trajectory-ui": "workspace:*"
   },
   "devDependencies": {
+    "@tanstack/react-virtual": "3.14.9",
     "esbuild": "0.25.0"
   }
 }

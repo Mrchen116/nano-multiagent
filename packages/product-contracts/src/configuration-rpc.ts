@@ -1,5 +1,6 @@
 import { isCollaborationScope, type CollaborationScope } from './collaboration.js';
 import type { PersonalAgentIdentity } from './personal-agent.js';
+import { normalizeAgentWorkerPolicy, type AgentWorkerPolicy } from './worker-runtimes.js';
 
 /** Public configuration fields carried by the existing node configuration protocol.
  *
@@ -18,6 +19,7 @@ export type AgentConfigurationFields = {
   reasoning_effort?: string | null;
   approval_mode?: 'cc' | 'codex' | null;
   work_mode?: string;
+  worker_policy?: AgentWorkerPolicy | null;
   workspace_root?: string | null;
   features?: Record<string, boolean>;
   heartbeat_json?: string | null;
@@ -71,6 +73,9 @@ export function parseAgentConfigurationFields(value: unknown): AgentConfiguratio
   field(p, 'collaboration_scope', isCollaborationScope);
   field(p, 'skills', value => value === null || strings(value));
   field(p, 'approval_mode', value => value === null || value === 'cc' || value === 'codex');
+  field(p, 'worker_policy', value => {
+    try { normalizeAgentWorkerPolicy(value); return true; } catch { return false; }
+  });
   field(p, 'features', value => isRecord(value) && Object.values(value).every(boolean));
   field(p, 'workspace_is_default', value => value === null || boolean(value));
   field(p, 'confirm_existing_workspace', boolean);

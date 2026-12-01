@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -77,7 +78,7 @@ export function apply(ctx){
     await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',revision:'1',workspace:home,mode:'single_thread',provider:'deepseek-official',model:'deepseek-flash',features:{dreaming:false},knowledge:{dreaming:{maxSteps:24,maxRunMs:1}},toolAllowlist:['read','write','edit','memory_maintenance','subagent','subagent_fork'],approval:{dangerouslySkipPermissions:true}}],bindings:[binding]});
     await client.rpc.request('session.ensure',binding);
     const submit=async(id:string,text=id)=>{
-      await client!.rpc.request('session.submit',{sessionId:'root',inputId:id,mode:'followup',content:[{type:'text',text}],source:{kind:'human',actorId:'owner',channel:'test',messageId:id}});
+      await submitOwnerText(client!, 'root', id, text);
       await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'root',inputId:id}) as any).terminal,{timeout:20000}).toBeTruthy();
     };
     await submit('conditions','Budget 5000, parents can travel Saturday; hotel must have free cancellation. Do not book.');
@@ -190,7 +191,7 @@ export function apply(ctx){
     await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',revision:'1',workspace:home,provider:'fixture',model:'test',features:{dreaming:false},knowledge:{dreaming:{maxInputTokens:oversized?5000:9000}},toolAllowlist:['read','write','edit','memory_maintenance','subagent','subagent_fork'],approval:{dangerouslySkipPermissions:true}}],bindings:[binding]});
     await client.rpc.request('session.ensure',binding);
     const submit=async(id:string,text=id)=>{
-      await client!.rpc.request('session.submit',{sessionId:'root',inputId:id,mode:'followup',content:[{type:'text',text}],source:{kind:'human',actorId:'owner',channel:'test',messageId:id}});
+      await submitOwnerText(client!, 'root', id, text);
       await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'root',inputId:id}) as any).terminal,{timeout:30000}).toBeTruthy();
     };
     await submit('launch','GLOBAL-START\n'+'原始证据。'.repeat(5000)+'\nGLOBAL-END');

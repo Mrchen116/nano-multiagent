@@ -1,7 +1,9 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { mkdtemp, rm, writeFile, readFile, readlink, symlink, unlink, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
@@ -75,24 +77,22 @@ it('refreshes retained profile links and cold-recovers a durably accepted input'
 
 
 it('emits liveness from a real running native Agent while the model is silent', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-liveness-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-liveness-');
   let client: RuntimeClient | undefined;
   try {
-    await writeFile(join(home, 'quiet.mjs'), `export const name='quiet'; export const inject=['llm']; export function apply(ctx){ctx.on('llm/stream',async function*(o){await new Promise(resolve=>{const timer=setTimeout(resolve,60000);o.signal.addEventListener('abort',()=>{clearTimeout(timer);resolve();},{once:true});});o.signal.throwIfAborted();yield{type:'finish',reason:{kind:'stop'}};});}`);
-    await prepareProfile(home, [{insert:[{id:'quiet',name:join(home,'quiet.mjs')}]}]);
-    client = new RuntimeClient({home,cwd:home});
+    await installTestPlugin('quiet', 'quiet.mjs', `export const name='quiet'; export const inject=['llm']; export function apply(ctx){ctx.on('llm/stream',async function*(o){await new Promise(resolve=>{const timer=setTimeout(resolve,60000);o.signal.addEventListener('abort',()=>{clearTimeout(timer);resolve();},{once:true});});o.signal.throwIfAborted();yield{type:'finish',reason:{kind:'stop'}};});}`);
+    client = startClient();
     registerNoopTaskHosts(client);
     const notifications: {method: string; data: unknown}[] = [];
     client.rpc.onNotification((method,data)=>notifications.push({method,data}));
     await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',revision:'1',provider:'deepseek-official',model:'deepseek-flash'}],bindings:[]});
     await client.rpc.request('session.ensure',{sessionId:'quiet',agentId:'a',revision:'1',ownerId:'owner',cwd:home});
-    await client.rpc.request('session.submit',{sessionId:'quiet',inputId:'input',mode:'followup',content:[{type:'text',text:'Wait'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'input'}});
+    await submitOwnerText(client, 'quiet', 'input', 'Wait');
     await expect.poll(()=>notifications.filter(item=>item.method==='session.liveness'),{timeout:20000}).toEqual([{method:'session.liveness',data:{sessionId:'quiet'}}]);
     expect(await client.rpc.request('session.observe',{sessionId:'quiet'})).toMatchObject({status:'running'});
     await client.shutdown(); client=undefined;
   } finally {
-    if(client){client.process.kill('SIGKILL');await client.exited;}
-    await rm(home,{recursive:true,force:true});
+    await removeHome(client, 'SIGKILL');
   }
 },30000);
 
@@ -112,12 +112,12 @@ it.each(['file', 'directory'])('preserves a non-symlink %s at a managed profile 
 });
 
 it('records the runtime decision to stop when its control input closes', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-dsh-stdio-close-'));
+  const { home, startClient, removeHome } = await nativeRuntimeHome('nano-dsh-stdio-close-');
   let client: RuntimeClient | undefined;
   let log = '';
   try {
     await prepareProfile(home);
-    client = new RuntimeClient({home, cwd: home, onLog: text => { log += text; }});
+    client = startClient({ onLog: text => { log += text; } });
     await client.rpc.request('initialize', {protocol: 1, agents: [], bindings: []});
     client.process.stdin.end();
     await client.exited;
@@ -125,7 +125,6 @@ it('records the runtime decision to stop when its control input closes', async (
     const line = log.split('\n').find(value => value.startsWith('{"event":"dsh.rpc_self_stop"'))!;
     expect(JSON.parse(line)).toMatchObject({pid: client.process.pid, source: 'input_closed'});
   } finally {
-    if (client) { client.process.kill('SIGKILL'); await client.exited; }
-    await rm(home, {recursive: true, force: true});
+    await removeHome(client, 'SIGKILL');
   }
 }, 15_000);

@@ -7,14 +7,17 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
 import yaml
 
+from . import _recording
+from .test_tool_approval_model_critical_path import _running_stack
 from ._recording import (
     _E2E_CONFIG,
     _E2E_DOWN,
-    _E2E_UP,
     _cleanup_stub_stack,
     _read_pid,
+    _start_stack,
     _wait_process_gone,
 )
 
@@ -35,23 +38,7 @@ def test_partial_stack_start_failure_reaps_im_and_stub(tmp_path: Path) -> None:
         start_new_session=True,
     )
     try:
-        up = subprocess.run(
-            [
-                "bash",
-                str(_E2E_UP),
-                "--wt",
-                str(runtime),
-                "--main-config",
-                str(invalid_config),
-            ],
-            cwd=str(_E2E_UP.parents[1]),
-            capture_output=True,
-            text=True,
-            env={
-                **os.environ,
-                "PATH": f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}",
-            },
-        )
+        up = _start_stack(runtime, invalid_config)
         assert up.returncode != 0
         im_pid = _read_pid(runtime / ".im.pid")
         if im_pid is not None:
@@ -73,3 +60,14 @@ def test_partial_stack_start_failure_reaps_im_and_stub(tmp_path: Path) -> None:
         if stub_proc.poll() is None:
             stub_proc.kill()
         stub_proc.wait(timeout=5)
+
+
+def test_approval_stack_preserves_test_failure_when_down_reports_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wrapper = tmp_path / "down.sh"
+    wrapper.write_text(f'bash "{_E2E_DOWN}" "$@" || exit $?\nexit 23\n')
+    monkeypatch.setattr(_recording, "_E2E_DOWN", wrapper)
+    with pytest.raises(RuntimeError, match="original approval failure"):
+        with _running_stack(tmp_path, tool_approval_model=None):
+            raise RuntimeError("original approval failure")

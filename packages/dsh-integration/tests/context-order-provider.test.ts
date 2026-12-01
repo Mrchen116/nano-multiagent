@@ -1,4 +1,6 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { createServer } from 'node:http';
+import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,15 +38,9 @@ it('orders native environment updates on Anthropic HTTP wire without rewriting r
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     requests.push({ raw: Buffer.concat(chunks).toString('utf8'), method: req.method, path: req.url,
       root: String(req.headers['x-session-id']), session: String(req.headers['x-agent-session-id']) });
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
-    const emit = (type: string, data: object) => res.write(
-      `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
-    emit('message_start', { message: { id: 'wire-fixture', type: 'message', role: 'assistant', model: 'fixture', content: [], stop_reason: null, usage: { input_tokens: 20, output_tokens: 0 } } });
-    emit('content_block_start', { index: 0, content_block: { type: 'text', text: `WIRE_ANSWER_${requests.length}` } });
-    emit('content_block_stop', { index: 0 });
-    emit('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 4 } });
-    emit('message_stop', {});
-    res.end();
+    const reply = beginAnthropicReply(res, 'wire-fixture');
+    reply.text(`WIRE_ANSWER_${requests.length}`);
+    reply.finish('end_turn', 4);
   });
   let client: RuntimeClient | undefined;
   let logs = '';
@@ -72,8 +68,7 @@ it('orders native environment updates on Anthropic HTTP wire without rewriting r
   const observe = async () => (await client!.rpc.request('session.observe', { sessionId: binding.sessionId }) as { events: Event[] }).events;
   const submit = async (inputId: string, value: string) => {
     const count = requests.length;
-    await client!.rpc.request('session.submit', { sessionId: binding.sessionId, inputId, mode: 'followup', content: [{ type: 'text', text: value }],
-      source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: inputId } });
+    await submitOwnerText(client!, binding.sessionId, inputId, value);
     await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: binding.sessionId, inputId }) as { terminal?: unknown }).terminal, { timeout: 10_000 }).toBeTruthy();
     expect(requests).toHaveLength(count + 1);
     return requests[count]!;

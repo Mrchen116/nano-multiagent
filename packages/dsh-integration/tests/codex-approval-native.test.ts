@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { expect, it } from 'vitest';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -61,15 +62,15 @@ export function apply(ctx){
     await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[]});
     await client.rpc.request('session.ensure',{sessionId:'parent',agentId:'a',revision:'1',ownerId:'owner',cwd:home});
     for(const scenario of ['first','inspect','parallel','invalid','after-failure','overflow','retry','exhausted','connection-exhausted']){
-      await client.rpc.request('session.submit',{sessionId:'parent',inputId:scenario,mode:'followup',content:[{type:'text',text:scenario}],source:{kind:'human',actorId:'owner',channel:'test',messageId:scenario}});
+      await submitOwnerText(client, 'parent', scenario, scenario);
       await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'parent',inputId:scenario}) as any).terminal,{timeout:10000}).toBeTruthy();
     }
-    await client.rpc.request('session.submit',{sessionId:'parent',inputId:'cancel',mode:'followup',content:[{type:'text',text:'cancel'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'cancel'}});
+    await submitOwnerText(client, 'parent', 'cancel', 'cancel');
     await expect.poll(()=>readFile(join(home,'waiting.jsonl'),'utf8').catch(()=>''),{timeout:10000}).not.toBe('');
     await client.rpc.request('session.cancel',{sessionId:'parent'});
     await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'parent',inputId:'cancel'}) as any).terminal,{timeout:10000}).toBeTruthy();
     const deadlineStart=Date.now();
-    await client.rpc.request('session.submit',{sessionId:'parent',inputId:'deadline',mode:'followup',content:[{type:'text',text:'deadline'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'deadline'}});
+    await submitOwnerText(client, 'parent', 'deadline', 'deadline');
     await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'parent',inputId:'deadline'}) as any).terminal,{timeout:10000}).toBeTruthy();
     expect(Date.now()-deadlineStart).toBeGreaterThanOrEqual(2900);
     const observation:any=await client.rpc.request('session.observe',{sessionId:'parent'});
@@ -131,7 +132,7 @@ export function apply(ctx) {
     const config = {agentId:'pa',revision:'1',workspace:home,mode:'global',provider:'fixture',model:'main',personal:{bindingId:'binding',ownerId:'owner',conversationId:'dm',epoch:1},approval:{...approvalDefaults,globalRoot:home,reviewer:{provider:'fixture',model:'review'}}};
     await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[]});
     await client.rpc.request('session.ensure',{sessionId:'parent',agentId:'pa',revision:'1',ownerId:'owner',cwd:home});
-    await client.rpc.request('session.submit',{sessionId:'parent',inputId:'owner',mode:'followup',content:[{type:'text',text:'群里现在什么进展？要催下。'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'owner'}});
+    await submitOwnerText(client, 'parent', 'owner', '群里现在什么进展？要催下。');
     await expect.poll(async () => (await client!.rpc.request('session.lookup',{sessionId:'parent',inputId:'owner'}) as any).terminal).toBeTruthy();
     const card = {format:'openui',catalog_version:'nano-iui-1',source:'root = Text("Complete outbound card")',supersedes_message_id:'prior-card'};
     const review = (content: string) => client!.rpc.request('pa.review',{agentId:'pa',kind:'action',sessionId:'parent',evidence:{owner_user_id:'owner',owner_guard:'INTERNAL_FRESHNESS_GUARD',last_owner_message_id:'OLD_GROUP_MESSAGE',policy:{revision:1,excluded_conversation_ids:[]},sources:[],recipient_risks:[],recipient:{conversation_id:'group',name:'Team',conversation_type:'group',channel:'web',members:[{id:'owner',user_id:'owner',type:'user',display_name:'Owner'}]},payload:{content,interactive:card},recipient_ids:['owner']}}) as Promise<any>;

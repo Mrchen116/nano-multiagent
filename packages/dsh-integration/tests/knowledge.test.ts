@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -185,7 +186,7 @@ export function apply(ctx) {
     await client!.shutdown(); client=undefined; await start();
     expect((await facts()).facts).toHaveLength(2); expect((await facts()).reviews.every(review=>review.status==='completed')).toBe(true);
     const invoke = async (inputId: string) => {
-      await client!.rpc.request('session.submit', { sessionId:'knowledge-b',inputId,mode:'followup',content:[{type:'text',text:'/skill:reviewed-workflow'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId} });
+      await submitOwnerText(client!, 'knowledge-b', inputId, '/skill:reviewed-workflow');
       await expect.poll(async () => (await client!.rpc.request('session.lookup',{sessionId:'knowledge-b',inputId}) as {terminal?:unknown}).terminal).toBeTruthy();
     };
     phase('invoke selected and excluded Skills');

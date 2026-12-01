@@ -1,0 +1,591 @@
+import SwiftUI
+
+/// Progressive-disclosure summary row for Global/PA background execution engines & models (feat-845).
+struct AgentWorkerPolicySection: View {
+    @Binding var draft: AgentDraft
+    let capabilities: AgentCapabilities?
+    var client: IMClient? = nil
+    var nodeID: String? = nil
+    var personal = false
+    var serverRevokedRuntimes: [String] = []
+    var disabled = false
+    var onWorkersRefreshed: (([WorkerRuntimeCatalogItem]) -> Void)? = nil
+
+    private var nodeEnabledRuntimes: [String] {
+        let enabled = (capabilities?.worker_runtimes ?? []).filter(\.enabled).map(\.runtime)
+        return enabled.isEmpty ? ["dsh"] : enabled
+    }
+
+    private var effectiveAllowed: [String] {
+        draft.worker_policy?.allowed_runtimes ?? nodeEnabledRuntimes
+    }
+
+    private var effectiveDefault: String {
+        draft.worker_policy?.default_runtime ?? WorkerRuntimeOrder.defaultRuntime(for: nodeEnabledRuntimes)
+    }
+
+    private var revokedRuntimes: [String] {
+        draft.revokedWorkerRuntimes(capabilities: capabilities, serverRevoked: serverRevokedRuntimes)
+    }
+
+    var body: some View {
+        if draft.work_mode != "single_thread" || personal {
+            Section(L("后台执行引擎与模型", "Background execution engines & models")) {
+                NavigationLink {
+                    AgentWorkerPolicyDetailView(
+                        draft: $draft,
+                        capabilities: capabilities,
+                        client: client,
+                        nodeID: nodeID,
+                        personal: personal,
+                        serverRevokedRuntimes: serverRevokedRuntimes,
+                        disabled: disabled,
+                        onWorkersRefreshed: onWorkersRefreshed
+                    )
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(draft.worker_policy == nil ? L("跟随节点默认", "Inheriting node defaults") : L("已自定义", "Customized"))
+                                .font(.subheadline.weight(.semibold))
+                            if !revokedRuntimes.isEmpty {
+                                Text(L("\(revokedRuntimes.count) 项已停用", "\(revokedRuntimes.count) disabled"))
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange.opacity(0.18), in: Capsule())
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                        Text(
+                            L("默认：", "Default: ") + WorkerRuntimeOrder.displayName(effectiveDefault)
+                            + " · " + L("已开放 \(effectiveAllowed.count) 个引擎", "\(effectiveAllowed.count) enabled")
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+                }
+                if let validationError = draft.workerPolicyValidationError(capabilities: capabilities, personal: personal, serverRevoked: serverRevokedRuntimes) {
+                    Text(validationError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+    }
+}
+
+/// Level 1 native SwiftUI screen: allowed engine subset, default engine, revoked cleanup, and model refresh.
+struct AgentWorkerPolicyDetailView: View {
+    @Binding var draft: AgentDraft
+    let capabilities: AgentCapabilities?
+    var client: IMClient? = nil
+    var nodeID: String? = nil
+    var personal = false
+    var serverRevokedRuntimes: [String] = []
+    var disabled = false
+    var onWorkersRefreshed: (([WorkerRuntimeCatalogItem]) -> Void)? = nil
+
+    @State private var localCatalog: [WorkerRuntimeCatalogItem]? = nil
+    @State private var refreshing = false
+    @State private var refreshError: String? = nil
+
+    private var catalog: [WorkerRuntimeCatalogItem] {
+        localCatalog ?? capabilities?.worker_runtimes ?? []
+    }
+
+    private var nodeEnabledRuntimes: [String] {
+        let enabled = catalog.filter(\.enabled).map(\.runtime)
+        return enabled.isEmpty ? ["dsh"] : enabled
+    }
+
+    private var visibleRuntimes: [String] {
+        let allowed = Set(draft.worker_policy?.allowed_runtimes ?? [])
+        let enabled = Set(nodeEnabledRuntimes)
+        return WorkerRuntimeOrder.all.filter { enabled.contains($0) || allowed.contains($0) }
+    }
+
+    private var revokedRuntimes: [String] {
+        guard let policy = draft.worker_policy else { return [] }
+        if !catalog.isEmpty {
+            let enabled = Set(catalog.filter(\.enabled).map(\.runtime))
+            return policy.allowed_runtimes.filter { !enabled.contains($0) }
+        }
+        return draft.revokedWorkerRuntimes(capabilities: capabilities, serverRevoked: serverRevokedRuntimes)
+    }
+
+    private var effectiveAllowed: [String] {
+        draft.worker_policy?.allowed_runtimes ?? nodeEnabledRuntimes
+    }
+
+    private var effectiveDefault: String {
+        draft.worker_policy?.default_runtime ?? WorkerRuntimeOrder.defaultRuntime(for: nodeEnabledRuntimes)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Text(
+                    draft.worker_policy == nil
+                    ? L("当前自动跟随节点开放的全部引擎与默认模型；调整下方任意项后将切换为自定义子集。", "Automatically inherits all engines enabled on this computer; edit any item below to customize.")
+                    : L("当前已锁定为下方勾选的引擎子集；可随时恢复跟随节点默认。", "Locked to the selected engines below; you can reset to node defaults anytime.")
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+                if draft.worker_policy != nil {
+                    Button(L("恢复跟随节点默认", "Reset to node defaults")) {
+                        draft.worker_policy = nil
+                    }
+                    .disabled(disabled)
+                }
+
+                if let client, let nodeID, !nodeID.isEmpty {
+                    Button {
+                        Task { await refreshWorkers(client: client, nodeID: nodeID) }
+                    } label: {
+                        HStack {
+                            Text(refreshing ? L("正在刷新模型…", "Refreshing models…") : L("刷新节点引擎与模型", "Refresh node engines & models"))
+                            if refreshing { Spacer(); ProgressView() }
+                        }
+                    }
+                    .disabled(disabled || refreshing)
+                }
+
+                if let refreshError {
+                    Text(refreshError).font(.caption).foregroundStyle(.red)
+                }
+            }
+
+            if !revokedRuntimes.isEmpty {
+                Section {
+                    Text(L("节点已停用：\(revokedRuntimes.map(WorkerRuntimeOrder.displayName).joined(separator: "、"))。移除后即可保存。", "Disabled on node: \(revokedRuntimes.map(WorkerRuntimeOrder.displayName).joined(separator: ", ")). Remove before saving."))
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    Button(L("移除已停用引擎", "Remove disabled engines")) {
+                        removeRevoked()
+                    }
+                    .disabled(disabled)
+                }
+            }
+
+            Section(L("可用引擎", "Available engines")) {
+                ForEach(visibleRuntimes, id: \.self) { rt in
+                    let entry = catalog.first(where: { $0.runtime == rt })
+                    let isRevoked = revokedRuntimes.contains(rt)
+                    let isChecked = effectiveAllowed.contains(rt)
+                    let isDefault = isChecked && effectiveDefault == rt
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle(isOn: Binding(
+                            get: { isChecked },
+                            set: { _ in toggleRuntime(rt) }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(WorkerRuntimeOrder.displayName(rt)).font(.subheadline.weight(.semibold))
+                                Text(statusLine(runtime: rt, entry: entry, isRevoked: isRevoked))
+                                    .font(.caption)
+                                    .foregroundStyle(isRevoked ? .orange : .secondary)
+                            }
+                        }
+                        .disabled(disabled)
+
+                        if isChecked && !isRevoked {
+                            HStack(spacing: 12) {
+                                Button(isDefault ? L("当前默认引擎", "Default engine") : L("设为默认", "Set as default")) {
+                                    setDefaultRuntime(rt)
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(isDefault ? NanoTheme.accent : .secondary)
+                                .controlSize(.small)
+                                .disabled(disabled || isDefault || effectiveAllowed.count <= 1)
+
+                                Spacer()
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+
+                    if isChecked && !isRevoked {
+                        NavigationLink {
+                            AgentWorkerRuntimeModelsView(
+                                runtime: rt,
+                                entry: entry,
+                                dshModels: capabilities?.models ?? [],
+                                platformDefaultModel: capabilities?.platform_default_model,
+                                draft: $draft,
+                                nodeEnabledRuntimes: nodeEnabledRuntimes,
+                                disabled: disabled
+                            )
+                        } label: {
+                            HStack {
+                                Text(L("\(WorkerRuntimeOrder.displayName(rt)) 模型设置", "\(WorkerRuntimeOrder.displayName(rt)) model settings"))
+                                    .font(.footnote)
+                                Spacer()
+                                if draft.worker_policy?.runtime_models?[rt] != nil {
+                                    Text(L("已自定义", "Customized"))
+                                        .font(.caption)
+                                        .foregroundStyle(NanoTheme.accent)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let error = draft.workerPolicyValidationError(capabilities: capabilities, personal: personal, serverRevoked: serverRevokedRuntimes) {
+                Section {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                }
+            }
+        }
+        .navigationTitle(L("后台执行引擎", "Background engines"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func statusLine(runtime: String, entry: WorkerRuntimeCatalogItem?, isRevoked: Bool) -> String {
+        if isRevoked { return L("节点已停用", "Disabled on node") }
+        let available = runtime == "dsh" ? true : (entry?.available ?? false)
+        if !available { return L("本机尚未检测到该引擎 CLI", "CLI not installed on this computer") }
+        let status = entry?.model_probe_status ?? (runtime == "dsh" ? "ready" : "unprobed")
+        let effortSuffix = draft.worker_policy?.runtime_models?[runtime]?.reasoning_effort.map {
+            L(" · 推理强度 \($0)", " · effort \($0)")
+        } ?? ""
+        if status == "ready" || status == "cached" {
+            let count = runtime == "dsh" ? max(entry?.models.count ?? 0, capabilities?.models.count ?? 0) : (entry?.models.count ?? 0)
+            let dshBase = draft.default_model.isEmpty ? nil : draft.default_model
+            let def = runtime == "dsh"
+                ? (dshBase ?? capabilities?.platform_default_model ?? entry?.default_model)
+                : entry?.default_model
+            return L("已发现 \(count) 个模型", "\(count) models discovered") + (def.map { L(" · 默认 \($0)", " · default \($0)") } ?? "") + effortSuffix
+        }
+        return L("暂无法列出模型（仍可使用引擎默认模型）", "Model list unavailable (engine default still works)") + effortSuffix
+    }
+
+    private func ensureExplicit() -> AgentWorkerPolicy {
+        if let existing = draft.worker_policy { return existing }
+        return AgentWorkerPolicy(
+            allowed_runtimes: nodeEnabledRuntimes,
+            default_runtime: WorkerRuntimeOrder.defaultRuntime(for: nodeEnabledRuntimes),
+            runtime_models: nil
+        )
+    }
+
+    private func applyNormalized(_ policy: AgentWorkerPolicy) {
+        let ordered = WorkerRuntimeOrder.all.filter { policy.allowed_runtimes.contains($0) }
+        var cleanedModels: [String: WorkerRuntimeModelPolicy] = [:]
+        if let raw = policy.runtime_models {
+            for rt in ordered {
+                if let entry = raw[rt], (entry.default_model != nil || entry.allowed_models != nil || entry.reasoning_effort != nil) {
+                    cleanedModels[rt] = entry
+                }
+            }
+        }
+        draft.worker_policy = AgentWorkerPolicy(
+            allowed_runtimes: ordered,
+            default_runtime: policy.default_runtime,
+            runtime_models: cleanedModels.isEmpty ? nil : cleanedModels
+        )
+    }
+
+    private func toggleRuntime(_ runtime: String) {
+        var base = ensureExplicit()
+        if base.allowed_runtimes.contains(runtime) {
+            base.allowed_runtimes.removeAll { $0 == runtime }
+        } else {
+            base.allowed_runtimes.append(runtime)
+        }
+        if !base.allowed_runtimes.contains(base.default_runtime), let fallback = base.allowed_runtimes.first {
+            base.default_runtime = base.allowed_runtimes.contains("dsh") ? "dsh" : fallback
+        }
+        applyNormalized(base)
+    }
+
+    private func setDefaultRuntime(_ runtime: String) {
+        var base = ensureExplicit()
+        guard base.allowed_runtimes.contains(runtime) else { return }
+        base.default_runtime = runtime
+        applyNormalized(base)
+    }
+
+    private func removeRevoked() {
+        guard var policy = draft.worker_policy else { return }
+        let revokedSet = Set(revokedRuntimes)
+        policy.allowed_runtimes.removeAll { revokedSet.contains($0) }
+        if policy.allowed_runtimes.isEmpty {
+            draft.worker_policy = nil
+            return
+        }
+        if !policy.allowed_runtimes.contains(policy.default_runtime) {
+            policy.default_runtime = WorkerRuntimeOrder.defaultRuntime(for: policy.allowed_runtimes)
+        }
+        applyNormalized(policy)
+    }
+
+    private func refreshWorkers(client: IMClient, nodeID: String) async {
+        refreshing = true; refreshError = nil; defer { refreshing = false }
+        do {
+            let res: NodeWorkersRefreshResponse = try await client.send("/im/v1/nodes/\(agentSegment(nodeID))/workers/refresh", method: "POST", body: [String: JSONValue]())
+            localCatalog = res.worker_runtimes
+            onWorkersRefreshed?(res.worker_runtimes)
+        } catch {
+            refreshError = agentError(error)
+        }
+    }
+}
+
+/// Level 2 native SwiftUI screen: per-runtime default model override and allowlist restriction.
+struct AgentWorkerRuntimeModelsView: View {
+    let runtime: String
+    let entry: WorkerRuntimeCatalogItem?
+    let dshModels: [AgentModelOption]
+    let platformDefaultModel: String?
+    @Binding var draft: AgentDraft
+    let nodeEnabledRuntimes: [String]
+    var disabled = false
+
+    @State private var manualModelID = ""
+
+    private var discoveredModels: [WorkerModelOption] {
+        if runtime == "dsh" {
+            let metaByName = Dictionary(dshModels.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+            if let existing = entry?.models, !existing.isEmpty {
+                return existing.map { item in
+                    if let efforts = item.reasoning_efforts, !efforts.isEmpty { return item }
+                    let meta = metaByName[item.id]
+                    return WorkerModelOption(
+                        id: item.id,
+                        display_name: item.display_name,
+                        is_default: item.is_default,
+                        reasoning_efforts: meta?.reasoning?.levels,
+                        default_reasoning_effort: meta?.reasoning?.default
+                    )
+                }
+            }
+            return dshModels.map {
+                WorkerModelOption(
+                    id: $0.name,
+                    display_name: $0.display_name,
+                    is_default: $0.name == platformDefaultModel,
+                    reasoning_efforts: $0.reasoning?.levels,
+                    default_reasoning_effort: $0.reasoning?.default
+                )
+            }
+        }
+        return entry?.models ?? []
+    }
+
+    private var catalogDefaultModel: String? {
+        if runtime == "dsh" {
+            let agentBase = draft.default_model.isEmpty ? nil : draft.default_model
+            return agentBase ?? platformDefaultModel ?? entry?.default_model ?? discoveredModels.first?.id
+        }
+        return entry?.default_model
+    }
+
+    private var currentModelPolicy: WorkerRuntimeModelPolicy? {
+        draft.worker_policy?.runtime_models?[runtime]
+    }
+
+    private var isRestricted: Bool {
+        currentModelPolicy?.allowed_models != nil
+    }
+
+    private var whitelist: [String] {
+        currentModelPolicy?.allowed_models ?? []
+    }
+
+    var body: some View {
+        Form {
+            Section(L("默认模型覆盖", "Default model override")) {
+                let options: [WorkerModelOption] = isRestricted
+                    ? whitelist.map { id in discoveredModels.first(where: { $0.id == id }) ?? WorkerModelOption(id: id) }
+                    : discoveredModels
+                let excludesDefault = isRestricted && (catalogDefaultModel == nil || !whitelist.contains(catalogDefaultModel!))
+
+                if !options.isEmpty {
+                    Picker(L("默认模型", "Default model"), selection: Binding(
+                        get: { currentModelPolicy?.default_model ?? "" },
+                        set: { nextVal in
+                            updateModelPolicy(defaultModel: nextVal.isEmpty ? nil : nextVal, allowedModels: currentModelPolicy?.allowed_models)
+                        }
+                    )) {
+                        if !excludesDefault {
+                            Text(catalogDefaultModel.map { L("跟随引擎默认（\($0)）", "Follow engine default (\($0))") } ?? L("跟随引擎默认", "Follow engine default")).tag("")
+                        }
+                        ForEach(options) { opt in
+                            Text(opt.displayLabel).tag(opt.id)
+                        }
+                    }
+                    .disabled(disabled)
+                } else {
+                    TextField(
+                        L("留空跟随引擎默认，或手动输入模型 ID", "Leave empty for engine default, or enter model ID"),
+                        text: Binding(
+                            get: { currentModelPolicy?.default_model ?? "" },
+                            set: { nextVal in
+                                let trimmed = nextVal.trimmingCharacters(in: .whitespacesAndNewlines)
+                                updateModelPolicy(defaultModel: trimmed.isEmpty ? nil : nextVal, allowedModels: currentModelPolicy?.allowed_models)
+                            }
+                        )
+                    )
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .disabled(disabled)
+                }
+
+                let effectiveSelectedModel = currentModelPolicy?.default_model ?? catalogDefaultModel
+                let selectedOpt = effectiveSelectedModel.flatMap { id in discoveredModels.first(where: { $0.id == id }) }
+                let supportedEfforts = selectedOpt?.reasoning_efforts ?? []
+                let savedEffort = currentModelPolicy?.reasoning_effort ?? ""
+                if !supportedEfforts.isEmpty || !savedEffort.isEmpty {
+                    Picker(L("默认推理强度", "Default reasoning effort"), selection: Binding(
+                        get: { savedEffort },
+                        set: { nextVal in
+                            updateModelPolicy(
+                                defaultModel: currentModelPolicy?.default_model,
+                                allowedModels: currentModelPolicy?.allowed_models,
+                                reasoningEffort: nextVal.isEmpty ? nil : nextVal,
+                                explicitEffort: true
+                            )
+                        }
+                    )) {
+                        Text(
+                            selectedOpt?.default_reasoning_effort.map {
+                                L("跟随模型默认（\($0)）", "Follow model default (\($0))")
+                            } ?? L("跟随模型默认", "Follow model default")
+                        ).tag("")
+                        if !savedEffort.isEmpty && !supportedEfforts.contains(savedEffort) {
+                            Text(savedEffort).tag(savedEffort)
+                        }
+                        ForEach(supportedEfforts, id: \.self) { level in
+                            Text(level).tag(level)
+                        }
+                    }
+                    .disabled(disabled)
+                }
+            }
+
+            Section(L("允许调用的模型范围", "Allowed models")) {
+                Picker(L("模型范围", "Scope"), selection: Binding(
+                    get: { isRestricted ? "whitelist" : "all" },
+                    set: { mode in
+                        if mode == "all" {
+                            updateModelPolicy(defaultModel: currentModelPolicy?.default_model, allowedModels: nil)
+                        } else {
+                            let initial: [String]
+                            if !discoveredModels.isEmpty {
+                                let preferred = catalogDefaultModel.flatMap { def in discoveredModels.contains(where: { $0.id == def }) ? def : nil } ?? discoveredModels[0].id
+                                initial = [preferred]
+                            } else if let def = currentModelPolicy?.default_model, !def.isEmpty {
+                                initial = [def]
+                            } else {
+                                initial = []
+                            }
+                            let nextDefault = currentModelPolicy?.default_model.flatMap { initial.contains($0) ? $0 : nil }
+                                ?? (catalogDefaultModel.flatMap { initial.contains($0) ? nil : initial.first } ?? initial.first)
+                            updateModelPolicy(defaultModel: nextDefault, allowedModels: initial)
+                        }
+                    }
+                )) {
+                    Text(L("开放全部可用模型（默认）", "Allow all available models")).tag("all")
+                    Text(L("收紧为指定白名单", "Restrict to allowlist")).tag("whitelist")
+                }
+                .disabled(disabled)
+
+                if isRestricted {
+                    ForEach(discoveredModels) { opt in
+                        Toggle(opt.displayLabel, isOn: Binding(
+                            get: { whitelist.contains(opt.id) },
+                            set: { on in
+                                var next = whitelist
+                                if on { if !next.contains(opt.id) { next.append(opt.id) } }
+                                else { next.removeAll { $0 == opt.id } }
+                                var nextDefault = currentModelPolicy?.default_model
+                                if let d = nextDefault, !next.contains(d) { nextDefault = next.first }
+                                if nextDefault == nil && (catalogDefaultModel == nil || !next.contains(catalogDefaultModel!)) {
+                                    nextDefault = next.first
+                                }
+                                updateModelPolicy(defaultModel: nextDefault, allowedModels: next)
+                            }
+                        ))
+                        .disabled(disabled)
+                    }
+
+                    ForEach(whitelist.filter { id in !discoveredModels.contains(where: { $0.id == id }) }, id: \.self) { customID in
+                        HStack {
+                            Text(customID).font(.caption.monospaced())
+                            Spacer()
+                            Button(role: .destructive) {
+                                var next = whitelist
+                                next.removeAll { $0 == customID }
+                                var nextDefault = currentModelPolicy?.default_model
+                                if let d = nextDefault, !next.contains(d) { nextDefault = next.first }
+                                if nextDefault == nil && (catalogDefaultModel == nil || !next.contains(catalogDefaultModel!)) {
+                                    nextDefault = next.first
+                                }
+                                updateModelPolicy(defaultModel: nextDefault, allowedModels: next)
+                            } label: {
+                                Image(systemName: "minus.circle")
+                            }
+                            .disabled(disabled)
+                        }
+                    }
+
+                    if runtime != "dsh" {
+                        HStack {
+                            TextField(L("手动添加模型 ID", "Add model ID"), text: $manualModelID)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .disabled(disabled)
+                            Button(L("添加", "Add")) {
+                                let trimmed = manualModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !trimmed.isEmpty else { return }
+                                var next = whitelist
+                                if !next.contains(trimmed) { next.append(trimmed) }
+                                var nextDefault = currentModelPolicy?.default_model
+                                if nextDefault == nil && (catalogDefaultModel == nil || !next.contains(catalogDefaultModel!)) {
+                                    nextDefault = next.first
+                                }
+                                updateModelPolicy(defaultModel: nextDefault, allowedModels: next)
+                                manualModelID = ""
+                            }
+                            .disabled(disabled || manualModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(WorkerRuntimeOrder.displayName(runtime))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func updateModelPolicy(defaultModel: String?, allowedModels: [String]?, reasoningEffort: String? = nil, explicitEffort: Bool = false) {
+        var base = draft.worker_policy ?? AgentWorkerPolicy(
+            allowed_runtimes: nodeEnabledRuntimes,
+            default_runtime: WorkerRuntimeOrder.defaultRuntime(for: nodeEnabledRuntimes),
+            runtime_models: nil
+        )
+        var map = base.runtime_models ?? [:]
+        let trimmedDefault = defaultModel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalDefault = (trimmedDefault?.isEmpty == false) ? trimmedDefault : nil
+        let rawEffort = explicitEffort ? reasoningEffort : currentModelPolicy?.reasoning_effort
+        let trimmedEffort = rawEffort?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var finalEffort = (trimmedEffort?.isEmpty == false) ? trimmedEffort : nil
+        if let effort = finalEffort,
+           let nextModelId = finalDefault ?? catalogDefaultModel,
+           let opt = discoveredModels.first(where: { $0.id == nextModelId }) {
+            let supported = opt.reasoning_efforts ?? []
+            if supported.isEmpty || !supported.contains(effort) {
+                finalEffort = nil
+            }
+        }
+        if finalDefault == nil && allowedModels == nil && finalEffort == nil {
+            map.removeValue(forKey: runtime)
+        } else {
+            map[runtime] = WorkerRuntimeModelPolicy(default_model: finalDefault, allowed_models: allowedModels, reasoning_effort: finalEffort)
+        }
+        base.runtime_models = map.isEmpty ? nil : map
+        draft.worker_policy = base
+    }
+}

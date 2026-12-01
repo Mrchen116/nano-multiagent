@@ -1,18 +1,18 @@
 import { workDescendants } from './helpers/work-history.js';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { prepareProfile, RuntimeClient } from '../lib/client.js';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
+import { RuntimeClient } from '../lib/client.js';
 import { approvalDefaults } from '../../product-contracts/src/approval.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 it.each(['workflow', 'subagent'])('%s children keep delegated permissions without human approval cards', async kind => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-child-approval-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-child-approval-');
   let client: RuntimeClient | undefined;
   let logs = '';
   try {
-    await writeFile(join(home, 'fixture.mjs'), `
+    await installTestPlugin('child-approval', 'fixture.mjs', `
 import { appendFile } from 'node:fs/promises';
 export const name = 'child-approval';
 export const inject = ['llm', 'tools'];
@@ -49,8 +49,7 @@ export function apply(ctx) {
     yield {type:'finish',reason:{kind:'stop'}};
   });
 }`);
-    await prepareProfile(home, [{ insert: [{ id: 'child-approval', name: join(home, 'fixture.mjs') }] }]);
-    client = new RuntimeClient({ home, cwd: home, onLog: text => { logs += text; } });
+    client = startClient({ onLog: text => { logs += text; } });
     registerNoopTaskHosts(client);
     const requests: any[] = [];
     client.rpc.onNotification((method, value) => {
@@ -87,5 +86,5 @@ export function apply(ctx) {
     expect(await readFile(join(home, 'effects'), 'utf8')).toBe('allow\n');
     await client.shutdown(); client = undefined;
   } catch (error) { throw new Error(`${error}\n${logs}`, { cause: error }); }
-  finally { if (client) { client.process.kill('SIGKILL'); await client.exited; } await rm(home, { recursive: true, force: true }); }
+  finally { await removeHome(client, 'SIGKILL'); }
 }, 30000);

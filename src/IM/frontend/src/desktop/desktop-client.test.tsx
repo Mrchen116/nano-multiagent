@@ -239,7 +239,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
-      if (url === "/im/v1/nodes") {
+      if (url.split("?")[0] === "/im/v1/nodes") {
         return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } });
       }
       return new Response(JSON.stringify({ items: [], max_event_id: 0 }), {
@@ -489,7 +489,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
           });
         }
       }
-      if (url === "/im/v1/nodes") {
+      if (url.split("?")[0] === "/im/v1/nodes") {
         return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } });
       }
       return new Response(JSON.stringify({ items: [], max_event_id: 0 }), {

@@ -27,6 +27,7 @@ export interface WorkerUsageSnapshot {
   turnCount: number;
   totalTokens?: number;
   tokensPartial?: boolean;
+  model?: string;
 }
 
 export interface WorkerHistoryEntry {
@@ -130,7 +131,11 @@ export function redactSecrets(input: string): { text: string; redacted: boolean 
 
 /** Format a compact, uniform usage trailer shared by DSH and external CLI terminal wakes. */
 export function formatWorkerUsage(usage: WorkerUsageSnapshot): string {
-  const parts = [`turns=${usage.turnCount}`];
+  const parts: string[] = [];
+  if (usage.model) {
+    parts.push(`model=${usage.model}`);
+  }
+  parts.push(`turns=${usage.turnCount}`);
   if (usage.totalTokens !== undefined) {
     parts.push(`tokens=${usage.totalTokens}${usage.tokensPartial ? ', partial' : ''}`);
   } else if (usage.tokensPartial) {
@@ -531,6 +536,10 @@ export class WorkerInspector {
       worker_id: row.workerId,
       label: redactSecrets(row.label).text,
       runtime: row.runtime as WorkerRuntime,
+      ...(row.resolvedModel ?? row.requestedModel ? { model: row.resolvedModel ?? row.requestedModel } : {}),
+      ...(row.resolvedReasoningEffort ?? row.requestedReasoningEffort
+        ? { reasoning_effort: row.resolvedReasoningEffort ?? row.requestedReasoningEffort }
+        : {}),
       state: row.state,
       turn_count: row.turnCount ?? 0,
       ...(row.totalTokens !== undefined ? { total_tokens: row.totalTokens } : {}),
@@ -603,6 +612,10 @@ export class WorkerInspector {
       worker_id: row.workerId,
       label: redactSecrets(row.label).text,
       runtime: row.runtime as WorkerRuntime,
+      ...(row.resolvedModel ?? row.requestedModel ? { model: row.resolvedModel ?? row.requestedModel } : {}),
+      ...(row.resolvedReasoningEffort ?? row.requestedReasoningEffort
+        ? { reasoning_effort: row.resolvedReasoningEffort ?? row.requestedReasoningEffort }
+        : {}),
       state: row.state,
       turn_count: turnCount,
       ...(totalTokens !== undefined ? { total_tokens: totalTokens } : {}),
@@ -760,6 +773,10 @@ export class WorkerInspector {
       worker_id: row.workerId,
       label: redactSecrets(row.label).text,
       runtime: row.runtime as WorkerRuntime,
+      ...(row.resolvedModel ?? row.requestedModel ? { model: row.resolvedModel ?? row.requestedModel } : {}),
+      ...(row.resolvedReasoningEffort ?? row.requestedReasoningEffort
+        ? { reasoning_effort: row.resolvedReasoningEffort ?? row.requestedReasoningEffort }
+        : {}),
       state: row.state,
       view,
       items,

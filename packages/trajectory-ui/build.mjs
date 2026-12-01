@@ -1,3 +1,4 @@
+import './materialize-fork.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +16,8 @@ const external = [
 ];
 const result = await build({
   absWorkingDir: root, entryPoints: ['src/client/index.ts'], outfile: 'lib/client.js',
-  bundle: true, format: 'cjs', platform: 'browser', external, write: false,
+  // Published TSX does not carry this fork's tsconfig. Use the same JSX runtime for both.
+  bundle: true, format: 'cjs', platform: 'browser', jsx: 'automatic', external, write: false,
   // This CSS is loaded beside the separately built host: short local class names collide.
   minifyWhitespace: true, minifySyntax: true, minifyIdentifiers: false, define: { 'process.env.NODE_ENV': '"production"' },
   legalComments: 'inline', logLevel: 'info',

@@ -1,4 +1,5 @@
 import {createServer} from 'node:http';
+import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -45,20 +46,13 @@ it.each([false, true])('checks Anthropic wire prefixes including images within t
       return;
     }
     const batch = n === 2;
-    res.writeHead(200,{'content-type':'text/event-stream'});
-    const emit = (type: string, data: object) => res.write('event: '+type+'\ndata: '+JSON.stringify({type,...data})+'\n\n');
-    emit('message_start',{message:{id:'fixture-'+n,type:'message',role:'assistant',model:'fixture',content:[],stop_reason:null,usage:{input_tokens:40,output_tokens:0}}});
-    const blocks = batch ? [
-      {type:'tool_use',id:'batch-a',name:'cache_probe',input:{}},
-      {type:'tool_use',id:'batch-b',name:'cache_probe',input:{}},
-    ] : [{type:'text',text:'WIRE_REPLY_'+n}];
-    for (const [index,block] of blocks.entries()) {
-      emit('content_block_start',{index,content_block:block});
-      if (batch) emit('content_block_delta',{index,delta:{type:'input_json_delta',partial_json:JSON.stringify({id:index===0?'a':'b'})}});
-      emit('content_block_stop',{index});
-    }
-    emit('message_delta',{delta:{stop_reason:batch?'tool_use':'end_turn',stop_sequence:null},usage:{output_tokens:4}});
-    emit('message_stop',{});res.end();
+    const reply = beginAnthropicReply(res, 'fixture-'+n, { inputTokens: 40 });
+    if (batch) reply.blocks([
+      {type:'tool_use',id:'batch-a',name:'cache_probe',input:{id:'a'}},
+      {type:'tool_use',id:'batch-b',name:'cache_probe',input:{id:'b'}},
+    ]);
+    else reply.text('WIRE_REPLY_'+n);
+    reply.finish(batch?'tool_use':'end_turn',4);
   });
 
   try {

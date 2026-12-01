@@ -10,49 +10,8 @@ import re
 import sys
 import threading
 
-from anthropic_sse_tool_approval_recording import (
-    _frames_bytes,
-    _message_end,
-    _message_start,
-    _sse_text,
-)
-
-
-def _tool(call_id: str, name: str, arguments: dict) -> bytes:
-    return _frames_bytes(
-        [
-            _message_start(),
-            {
-                "event": "content_block_start",
-                "data": {
-                    "type": "content_block_start",
-                    "index": 0,
-                    "content_block": {
-                        "type": "tool_use",
-                        "id": call_id,
-                        "name": name,
-                        "input": {},
-                    },
-                },
-            },
-            {
-                "event": "content_block_delta",
-                "data": {
-                    "type": "content_block_delta",
-                    "index": 0,
-                    "delta": {
-                        "type": "input_json_delta",
-                        "partial_json": json.dumps(arguments),
-                    },
-                },
-            },
-            {
-                "event": "content_block_stop",
-                "data": {"type": "content_block_stop", "index": 0},
-            },
-            *_message_end("tool_use"),
-        ]
-    )
+from anthropic_sse_http import RecordingHandler, append_record
+from anthropic_sse_tool_approval_recording import _sse_text, _tool
 
 
 def _text(content) -> str:
@@ -214,21 +173,20 @@ def _global(body: dict) -> bytes:
     return _sse_text("Revised child result delivered once to the original chat.")
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
+class Handler(RecordingHandler):
     record_path = ""
     mode = ""
     lock = threading.Lock()
 
     def do_POST(self) -> None:  # noqa: N802
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        body = self.read_json()
         row = {
             "request": body,
             "session": self.headers.get("X-Agent-Session-Id"),
             "root": self.headers.get("X-Session-Id"),
         }
         with self.lock:
-            with open(self.record_path, "a", encoding="utf-8") as handle:
-                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+            append_record(self.record_path, row)
         try:
             if _is_guardian(body):
                 response = _sse_text('{"outcome":"allow"}')
@@ -248,14 +206,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.end_headers()
-        self.wfile.write(response)
-        self.wfile.flush()
-
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
-        return
+        self.send_sse(response)
 
 
 if __name__ == "__main__":
