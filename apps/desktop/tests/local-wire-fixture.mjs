@@ -84,16 +84,28 @@ if (process.argv[2] === 'bridge') {
       checked_at:null, default_model:model.id, models:[model], model_probe_status:'ready'}];
     await mkdir(directory,{recursive:true});
     await writeFile(configPath,JSON.stringify({node:{node_id:'workstation', node_name:'Workstation',user_id:'owner'},
-      im_service:{url:context.im_origin,token:'fixture'}, agents:[], gateway:{worker_runtimes:['dsh']}}));
+      im_service:{url:context.im_origin,token:'fixture'}, llm:{providers:[]}, agents:[],
+      gateway:{workspace_base:directory,environment:{NANO_OWNER_CONFIG_ROOT:directory},worker_runtimes:['dsh']}}));
     await atomicPrivate(gatewayState,{pid:process.pid,process_start:await processBirth(process.pid),config_path:configPath,ready:true});
+    const {NodeConfiguration} = await import('../../node/lib/configuration.js');
+    const config = await NodeConfiguration.read(configPath);
     const daemon = new LocalNodeBridge({configPath, nodeId:'workstation', ownerId:()=>'owner', nodeEpoch:()=>1,
-      ready:()=>true, connected:()=>true, bindings:()=>[], runtime:{request:async()=>({})},refreshWorkers:async()=>catalog});
+      ready:()=>true, connected:()=>true, bindings:()=>[], runtime:{request:async()=>({})},refreshWorkers:async()=>catalog,
+      async updateRuntimeSettings(patch) {
+        await config.persistRuntimeSettings(patch);
+        return {worker_runtimes:catalog,tool_approval_model:null};
+      },
+    });
     await daemon.start();
     try {
       const refreshed = await api.refreshDesktopWorkers();
       assert.equal(refreshed.delegated_to_daemon,true);
       assert.deepEqual(refreshed.worker_runtimes,catalog);
       assert.deepEqual(refreshed.workers[0].models,[model]);
+      const saved = await api.saveDesktopLocalNodeConfig({worker_runtimes:['dsh','codex'],
+        proxy:{enabled:false, url:'', no_proxy:''}, environment:[], tool_approval_model:null});
+      assert.deepEqual(saved.worker_runtimes,['dsh','codex']);
+      assert.equal(saved.restarted,false);
     } finally {
       await daemon.close();
       await rm(gatewayState,{force:true});

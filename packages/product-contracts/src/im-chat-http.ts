@@ -175,15 +175,15 @@ export const chatHttp = {
   listMessages:endpoint(messages,'GET',historyPage,none,z.object({limit:number.optional(),before_message_id:string.optional(),view:z.literal('summary').optional()})),
   getMessageDetail:endpoint('/im/v1/conversations/:conversation_id/messages/:message_id','GET',z.object({message,execution_cleanup_revision:number}),none,none),
   createMessage:endpoint(messages,'POST',message,z.object({
-    sender:z.object({type:z.literal('user'),id:string}),content:string,
-    attachments:z.array(attachment.extend({content_type:string.optional(),file_name:string.optional()})),timezone:string,reply_to_message_id:string.optional(),
+    sender:z.object({type:z.literal('user'),id:string}).optional(),content:string.optional(),
+    attachments:z.array(attachment).nullish(),timezone:string.nullish(),reply_to_message_id:string.optional(),
     thread_root_message_id:string.optional(),interaction_reply:interactionReply.optional(),
   }),none),
   lookupMessageAttempt:endpoint('/im/v1/conversations/:conversation_id/message-attempts/:key','GET',message,none,none),
   readInteractionDraft:endpoint(state,'GET',draft,none,none),
   saveInteractionDraft:endpoint(state,'PUT',draft,z.object({expected_draft_revision:number.int().nonnegative(),state:record}),none),
-  discardInteractionBackground:endpoint('/im/v1/conversations/:conversation_id/interaction-background/discard','POST',
-    z.object({discarded_through:string.nullable()}),z.object({through:string}),none),
+  discardInteractionBackground:{...endpoint('/im/v1/conversations/:conversation_id/interaction-background/discard','POST',
+    z.object({discarded_through:string.nullable()}),z.object({through:string}),none), emptySuccess:true},
 };
 
 export type ChatOperation = keyof typeof chatHttp;
