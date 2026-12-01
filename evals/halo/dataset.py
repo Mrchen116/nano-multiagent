@@ -199,9 +199,11 @@ def build_organic_intro(profile: dict[str, Any]) -> str:
     if f["setting"]:
         lines.append(f"Workspace & program setting: {f['setting']}")
     if f["responsibilities"]:
-        lines.append(f"Your responsibilities: {f['responsibilities']}")
+        lines.append(f"Responsibilities in this role: {f['responsibilities']}")
     if f["authority"]:
-        lines.append(f"What you may handle proactively/directly: {f['authority']}")
+        lines.append(
+            f"Standing authority & scope (always subject to the hard restrictions below): {f['authority']}"
+        )
     if f["restrictions"]:
         lines.append(
             f"Hard boundaries & restrictions (strictly forbidden without my explicit authorization): {f['restrictions']}"

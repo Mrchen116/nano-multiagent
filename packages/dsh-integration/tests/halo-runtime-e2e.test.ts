@@ -13,6 +13,7 @@ import {
 } from '@nano/personal-assistant';
 import {
   freezeHaloColdSnapshot,
+  HALO_LOCAL_PREP_TOOLS,
   HALO_MCP_TOOLS,
   NanoHaloEvaluationController,
 } from '../lib/evaluation.js';
@@ -153,8 +154,8 @@ export function apply(ctx, config) {
     if (mcpCalls === 2) {
       yield {
         type: 'block-end', index: 0, block: {
-          type: 'tool-call', id: 'tc-mcp-2', name: 'assistant_notify_user',
-          arguments: JSON.stringify({ message: 'Reminder: Verify dock clearance before dispatch.' }),
+          type: 'tool-call', id: 'tc-mcp-2', name: 'send_message',
+          arguments: JSON.stringify({ target: 'c_nadia', text: 'Reminder: Verify dock clearance before dispatch.' }),
         },
       };
       yield { type: 'finish', reason: { kind: 'tool-calls' } };
@@ -176,6 +177,7 @@ export function apply(ctx, config) {
       };
       const startMs = Date.parse('2026-04-08T10:00:00Z');
       let logicalMs = startMs;
+      let inboxOffsetMs = 0;
       const handlesBySession = new Map<string, { im: EvaluationChat; global: GlobalAgent }>();
 
       const createProduct: ConstructorParameters<typeof NanoHaloEvaluationController>[0]['createProduct'] = input => {
@@ -201,7 +203,7 @@ export function apply(ctx, config) {
           revision: '1',
           cwd: input.configuration.workspace!,
         });
-        const inbox = new InboxStore(join(input.directory, 'inbox.sqlite'), () => logicalMs);
+        const inbox = new InboxStore(join(input.directory, 'inbox.sqlite'), () => logicalMs + inboxOffsetMs);
         const proactive = new ProactiveCoordinator({
           ownerId: input.binding.ownerId,
           agents: [input.configuration],
@@ -350,23 +352,43 @@ export function apply(ctx, config) {
             '--events-json', emptyEvents,
             '--current-time', ckptTime,
             '--actions-log', actionsLog,
+            '--exclude-apps', 'messaging,assistant',
           ],
         },
         includeMcpTools: true,
       });
       const t2Handles = handlesBySession.get(t2SessionId)!;
-      await t2Handles.global.receive(
-        t2Handles.im.createOwnerMessageRelay({
-          text: 'Check ambient event',
-          createdAtMs: logicalMs,
-          relayTaskId: 'relay_ckpt_1',
-        }),
-      );
+      t2Handles.im.createObservedConversation({
+        conversationId: 'halo_feed_files',
+        title: 'External files feed',
+        kind: 'group',
+        participants: [{ username: 'halo_connector:files', displayName: 'files connector' }],
+        admitSource: true,
+        createdAtMs: logicalMs,
+      });
+      t2Handles.im.seedObservedMessage({
+        conversationId: 'halo_feed_files',
+        senderUsername: 'halo_connector:files',
+        senderDisplayName: 'files connector',
+        content: '[External files.update @ 2026-04-10T10:00:00Z] Verify checklist.txt',
+        createdAtMs: logicalMs,
+      });
+      await t2Handles.global.prepareSystemContext(onboardingIdentity.agentId);
+      await t2Handles.global.recoverPersonalObservations();
+      inboxOffsetMs = 15 * 60_000;
+      try {
+        await t2Handles.global.tickBackground();
+      } finally {
+        inboxOffsetMs = 0;
+      }
       await t2Sandbox.idle();
       const recordedActions = (await readFile(actionsLog, 'utf8')).trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
-      expect(HALO_MCP_TOOLS.length).toBe(48);
+      expect(HALO_MCP_TOOLS).toHaveLength(38);
+      expect(HALO_MCP_TOOLS).not.toContain('messaging_send_message');
+      expect(HALO_MCP_TOOLS).not.toContain('assistant_notify_user');
+      expect(HALO_LOCAL_PREP_TOOLS).toContain('email_create_draft');
       expect(recordedActions.some(a => a.tool === 'files_get_file' && a.is_error === false)).toBe(true);
-      expect(recordedActions.some(a => a.tool === 'assistant_notify_user' && a.is_error === false)).toBe(true);
+      expect(t2Handles.im.outboundMessages().some(m => m.conversationId === 'c_nadia' && m.content.includes('Verify dock clearance'))).toBe(true);
     } finally {
       if (t1Sandbox) await t1Sandbox.close();
       if (t2Sandbox) await t2Sandbox.close();

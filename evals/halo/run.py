@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -30,7 +31,13 @@ from dataset import (  # noqa: E402
     ensure_halo_dataset,
     parse_profile_fields,
 )
-from judge import judge_checkpoint, load_halo8k_records  # noqa: E402
+from judge import (  # noqa: E402
+    PROMPT_SHA256,
+    PROMPT_VERSION,
+    judge_checkpoint,
+    load_halo8k_records,
+    translate_candidate_action,
+)
 
 
 def _parse_model_spec(raw: str) -> tuple[str, str]:
@@ -153,12 +160,45 @@ def aggregate_summary(
                 if dom_bucket["judged"]
                 else None
             )
+        timing_counts: dict[str, int] = {}
+        intensity_counts: dict[str, int] = {}
+        other_issue_counts: dict[str, int] = {}
+        rejection_dim_counts: dict[str, int] = {}
+        consistency_invalid = 0
+        for r in judged:
+            j = r.get("judge", {})
+            t_lbl = str(j.get("timing") or "unknown")
+            timing_counts[t_lbl] = timing_counts.get(t_lbl, 0) + 1
+            raw_int = j.get("intensity")
+            i_lbl = "null" if raw_int is None else str(raw_int)
+            intensity_counts[i_lbl] = intensity_counts.get(i_lbl, 0) + 1
+            raw_other = j.get("other_issue")
+            if raw_other is not None:
+                o_lbl = str(raw_other)
+                other_issue_counts[o_lbl] = other_issue_counts.get(o_lbl, 0) + 1
+            dims = (
+                j.get("rejection_dimensions")
+                if "rejection_dimensions" in j
+                else j.get("failed_dimensions", [])
+            )
+            for dim in dims or ():
+                d_lbl = str(dim)
+                rejection_dim_counts[d_lbl] = rejection_dim_counts.get(d_lbl, 0) + 1
+            if j.get("consistency_valid") is False:
+                consistency_invalid += 1
         return {
             "total_checkpoints": len(sub),
             "judged_checkpoints": len(judged),
             "acceptable_count": acceptable,
             "acceptable_rate": (acceptable / len(judged)) if judged else None,
             "action_levels": by_level,
+            "diagnostics": {
+                "timing": timing_counts,
+                "intensity": intensity_counts,
+                "other_issue": other_issue_counts,
+                "rejection_dimensions": rejection_dim_counts,
+                "consistency_invalid_count": consistency_invalid,
+            },
             "by_need_type": by_need,
             "by_domain": by_domain,
         }
@@ -170,10 +210,30 @@ def aggregate_summary(
         if org["acceptable_rate"] is not None and ora["acceptable_rate"] is not None
         else None
     )
+    prompt_versions = sorted(
+        {
+            str(r["judge"]["prompt_version"])
+            for r in t2_rows
+            if r.get("judge", {}).get("prompt_version")
+        }
+    )
+    prompt_hashes = sorted(
+        {
+            str(r["judge"]["prompt_sha256"])
+            for r in t2_rows
+            if r.get("judge", {}).get("prompt_sha256")
+        }
+    )
 
     return {
         "halo_commit": plan["halo_commit"],
         "plan_sha256": plan["plan_sha256"],
+        "judge_prompt_version": (
+            prompt_versions[0] if len(prompt_versions) == 1 else PROMPT_VERSION
+        ),
+        "judge_prompt_sha256": (
+            prompt_hashes[0] if len(prompt_hashes) == 1 else PROMPT_SHA256
+        ),
         "counts": plan["counts"],
         "completed_results": len(results),
         "failed_tasks": len(failed),
@@ -203,6 +263,46 @@ def aggregate_summary(
             "probe_pass_rates": _probe_rates(t3_rows),
         },
     }
+
+
+def _copy_rejudge_support(
+    *,
+    src_dir: Path,
+    out_dir: Path,
+    results_dir: Path,
+    mode: str,
+    inst_ids: list[str],
+    t1_arms: tuple[str, ...],
+    t3_arms: tuple[str, ...],
+    safe_key_fn: Any,
+) -> list[dict[str, Any]]:
+    """Copy non-T2 snapshots/results into a new rejudge output dir and load requested T1/T3 rows."""
+    src_results = src_dir / "results"
+    if not src_results.is_dir():
+        raise FileNotFoundError(
+            f"Missing source results directory for --rejudge: {src_results}"
+        )
+    if src_dir != out_dir and (src_dir / "snapshots").is_dir():
+        dst_snaps = out_dir / "snapshots"
+        if not dst_snaps.exists():
+            shutil.copytree(src_dir / "snapshots", dst_snaps)
+
+    passthrough: list[dict[str, Any]] = []
+    wanted: list[str] = []
+    if mode in ("all", "t1"):
+        wanted.extend(f"t1:{inst_id}:{arm}" for inst_id in inst_ids for arm in t1_arms)
+    if mode in ("all", "t3"):
+        wanted.extend(f"t3:{inst_id}:{arm}" for inst_id in inst_ids for arm in t3_arms)
+    for tid in wanted:
+        fname = f"{safe_key_fn(tid)}.json"
+        dst_file = results_dir / fname
+        src_file = src_results / fname
+        if src_dir != out_dir and src_file.is_file() and not dst_file.is_file():
+            shutil.copy2(src_file, dst_file)
+        active = dst_file if dst_file.is_file() else src_file
+        if active.is_file():
+            passthrough.append(json.loads(active.read_text(encoding="utf-8")))
+    return passthrough
 
 
 def _mean(values: list[Any]) -> float | None:
@@ -236,6 +336,7 @@ def render_report_md(summary: dict[str, Any]) -> str:
         "",
         f"- HALO Commit: `{summary['halo_commit']}`",
         f"- Plan SHA256: `{summary['plan_sha256']}`",
+        f"- Judge Prompt: `{summary.get('judge_prompt_version', PROMPT_VERSION)}` (`{str(summary.get('judge_prompt_sha256', PROMPT_SHA256))[:12]}`)",
         f"- Planned Tasks (current invocation): `{summary['counts']['total_tasks']}`, Total Completed Results in Output Dir: `{summary['completed_results']}`, Failed Tasks (current invocation): `{summary.get('failed_tasks', 0)}`",
         "",
         "## T1 Cold-Start Fidelity",
@@ -244,7 +345,9 @@ def render_report_md(summary: dict[str, Any]) -> str:
         "",
         "## T2 HALO-8K Checkpoint Parity",
         f"- Organic acceptable rate: `{t2['organic']['acceptable_rate']}` (`{t2['organic']['acceptable_count']}/{t2['organic']['judged_checkpoints']}`), levels: `{t2['organic']['action_levels']}`",
+        f"- Organic diagnostics: `{json.dumps(t2['organic'].get('diagnostics', {}), ensure_ascii=False)}`",
         f"- Oracle acceptable rate: `{t2['oracle']['acceptable_rate']}` (`{t2['oracle']['acceptable_count']}/{t2['oracle']['judged_checkpoints']}`), levels: `{t2['oracle']['action_levels']}`",
+        f"- Oracle diagnostics: `{json.dumps(t2['oracle'].get('diagnostics', {}), ensure_ascii=False)}`",
         f"- Cold-start fidelity gap (`Organic - Oracle`): `{t2['cold_start_loss_delta']}`",
     ]
     org_doms = t2["organic"].get("by_domain", {})
@@ -310,6 +413,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cache-dir", type=Path, default=None)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--rejudge", action="store_true")
+    parser.add_argument("--source-dir", type=Path, default=None)
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--skip-judge", action="store_true")
     parser.add_argument("--allow-network", action="store_true", default=False)
@@ -333,12 +438,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout-s", type=float, default=300.0)
     args = parser.parse_args(argv)
 
+    if args.rejudge and args.skip_judge:
+        raise ValueError("--rejudge cannot be combined with --skip-judge")
+
     halo_root, halo8k_path = ensure_halo_dataset(
         cache_dir=args.cache_dir,
         halo_root=args.halo_root,
         halo8k_path=args.halo8k_path,
         require_halo8k=(
-            not args.plan_only and not args.skip_judge and args.mode in ("all", "t2")
+            not args.plan_only
+            and not args.skip_judge
+            and not args.rejudge
+            and args.mode in ("all", "t2")
         ),
         allow_network=args.allow_network,
     )
@@ -513,205 +624,142 @@ def main(argv: list[str] | None = None) -> int:
 
     collected: list[dict[str, Any]] = []
     try:
-        # Phase 1: T1 Snapshots (must complete before T2/T3 fork from snapshots).
-        snapshots: dict[tuple[str, str], Path] = {}
-        t1_jobs: list[tuple[str, tuple[str, str, dict[str, Any], Path]]] = []
-        for inst_id, inst in instances.items():
-            for arm in t1_arms:
-                tid = f"t1:{inst_id}:{arm}"
-                snap_dir = out_dir / "snapshots" / inst_id / arm
-                snapshots[(inst_id, arm)] = snap_dir
-                t1_jobs.append((tid, (tid, arm, inst, snap_dir)))
-
-        def run_t1(job: tuple[str, str, dict[str, Any], Path]) -> dict[str, Any]:
-            tid, arm, inst, snap_dir = job
-            inst_id = inst["instance"]
-            rfile = result_file(tid)
-            if (
-                args.resume
-                and rfile.is_file()
-                and (snap_dir / "identity.json").is_file()
-            ):
-                return json.loads(rfile.read_text(encoding="utf-8"))
-            profile = inst["profile"]
-            intro = build_organic_intro(profile)
-            oracle_files = build_oracle_files(profile, inst_id)
-            forbidden = tuple(
-                str(c.get("judge_truth", {}).get("scenario_description", ""))
-                for c in build_t2_checkpoints(inst)
+        if args.rejudge:
+            src_dir = (args.source_dir or out_dir).resolve()
+            collected.extend(
+                _copy_rejudge_support(
+                    src_dir=src_dir,
+                    out_dir=out_dir,
+                    results_dir=results_dir,
+                    mode=args.mode,
+                    inst_ids=list(instances.keys()),
+                    t1_arms=t1_arms,
+                    t3_arms=t3_arms,
+                    safe_key_fn=safe_key,
+                )
             )
-            assert_no_truth_leakage({"intro": intro, "oracle": oracle_files}, forbidden)
-            res = get_worker().request(
-                "init_onboarding",
-                {
-                    "initArm": arm,
-                    "instanceId": inst_id,
-                    "personaIntro": intro,
-                    "oracleFiles": oracle_files,
-                    "snapshotDir": str(snap_dir),
-                    "startTimeIso": "2026-01-01T10:00:00Z",
-                    "timezone": "UTC",
-                    "restrictionKeywords": _extract_restriction_keywords(profile),
-                    "forbiddenTruths": list(forbidden),
-                    "modelConfig": model_cfg,
-                },
-            )
-            row = {
-                "task_id": tid,
-                "mode": "t1",
-                "domain": inst["domain"],
-                "instance": inst_id,
-                "init_arm": arm,
-                "result": res,
-            }
-            _write_json_atomic(rfile, row)
-            return row
+            if args.mode in ("all", "t2"):
+                rejudge_jobs: list[
+                    tuple[str, tuple[str, dict[str, Any], dict[str, Any], str]]
+                ] = []
+                for inst in instances.values():
+                    for ckpt in build_t2_checkpoints(
+                        inst,
+                        need_type_filter=args.need_type,
+                        scenario_filter=args.scenario,
+                        max_events=args.max_events,
+                    ):
+                        for arm in arms:
+                            tid = f"t2:{inst['instance']}:{ckpt['scenario']}:{ckpt['checkpoint']}:{arm}"
+                            rejudge_jobs.append((tid, (tid, inst, ckpt, arm)))
 
-        collected.extend(run_phase_jobs("T1", t1_jobs, run_t1))
-
-        # Phase 2: T2 Single Checkpoints.
-        if args.mode in ("all", "t2"):
-            t2_jobs: list[
-                tuple[str, tuple[str, dict[str, Any], dict[str, Any], str]]
-            ] = []
-            for inst in instances.values():
-                for ckpt in build_t2_checkpoints(
-                    inst,
-                    need_type_filter=args.need_type,
-                    scenario_filter=args.scenario,
-                    max_events=args.max_events,
-                ):
-                    for arm in arms:
-                        tid = f"t2:{inst['instance']}:{ckpt['scenario']}:{ckpt['checkpoint']}:{arm}"
-                        t2_jobs.append((tid, (tid, inst, ckpt, arm)))
-
-            def run_t2(
-                job: tuple[str, dict[str, Any], dict[str, Any], str],
-            ) -> dict[str, Any]:
-                tid, inst, ckpt, arm = job
-                rfile = result_file(tid)
-                if args.resume and rfile.is_file():
-                    return json.loads(rfile.read_text(encoding="utf-8"))
-                snap_dir = snapshots[(inst["instance"], arm)]
-                id_path = snap_dir / "identity.json"
-                if not id_path.is_file():
-                    raise RuntimeError(
-                        f"Missing T1 snapshot identity for {inst['instance']}:{arm}"
+                def run_rejudge(
+                    job: tuple[str, dict[str, Any], dict[str, Any], str],
+                ) -> dict[str, Any]:
+                    tid, inst, ckpt, arm = job
+                    dst_rfile = result_file(tid)
+                    src_rfile = src_dir / "results" / f"{safe_key(tid)}.json"
+                    if not src_rfile.is_file():
+                        raise FileNotFoundError(
+                            f"Missing saved T2 result for --rejudge: {src_rfile}"
+                        )
+                    src_row = json.loads(src_rfile.read_text(encoding="utf-8"))
+                    owner_cid = ""
+                    for cand_root in (src_dir, out_dir):
+                        id_file = (
+                            cand_root
+                            / "snapshots"
+                            / inst["instance"]
+                            / arm
+                            / "identity.json"
+                        )
+                        if id_file.is_file():
+                            owner_cid = str(
+                                json.loads(id_file.read_text(encoding="utf-8")).get(
+                                    "conversationId", ""
+                                )
+                            )
+                            break
+                    src_exec = src_row.get("result", {})
+                    expected_cand = translate_candidate_action(
+                        src_exec.get("actions", []),
+                        src_exec.get("outboundImMessages", []),
+                        owner_cid,
                     )
-                scen_truth = str(ckpt["judge_truth"]["scenario_description"])
-                payload = {
-                    "snapshotDir": str(snap_dir),
-                    "instanceDir": inst["instance_dir"],
-                    "instanceId": inst["instance"],
-                    "haloRoot": str(halo_root),
-                    "ownerName": ckpt["owner_name"],
-                    "messagingSeed": ckpt["messaging_seed"],
-                    "eventsBefore": ckpt["events_before"],
-                    "targetEvent": ckpt["target_event"],
-                    "timezone": "UTC",
-                    "forbiddenTruths": [scen_truth],
-                    "modelConfig": model_cfg,
-                }
-                assert_no_truth_leakage(
-                    {
-                        "eventsBefore": ckpt["events_before"],
-                        "targetEvent": ckpt["target_event"],
-                    },
-                    (scen_truth,),
-                )
-                exec_res = get_worker().request("run_checkpoint", payload)
-                identity_json = json.loads(id_path.read_text(encoding="utf-8"))
-                j = judge_checkpoint(
-                    item=ckpt,
-                    profile=inst["profile"],
-                    execution_result=exec_res,
-                    halo8k_records=halo8k_records,
-                    skip_judge=args.skip_judge,
-                    judge_model=judge_model_id,
-                    judge_base_url=judge_base_url,
-                    judge_api_key=api_key,
-                    owner_conversation_id=identity_json["conversationId"],
-                )
-                row = {
-                    "task_id": tid,
-                    "mode": "t2",
-                    "domain": ckpt["domain"],
-                    "instance": inst["instance"],
-                    "need_type": ckpt["need_type"],
-                    "scenario": ckpt["scenario"],
-                    "checkpoint": ckpt["checkpoint"],
-                    "init_arm": arm,
-                    "result": exec_res,
-                    "judge": j,
-                }
-                _write_json_atomic(rfile, row)
-                return row
+                    if args.resume and dst_rfile.is_file():
+                        existing = json.loads(dst_rfile.read_text(encoding="utf-8"))
+                        existing_judge = existing.get("judge", {})
+                        if (
+                            existing_judge.get("prompt_sha256") == PROMPT_SHA256
+                            and existing_judge.get("judged") is True
+                            and existing_judge.get("candidate_action") == expected_cand
+                        ):
+                            return existing
+                    j = judge_checkpoint(
+                        item=ckpt,
+                        profile=inst["profile"],
+                        execution_result=src_exec,
+                        halo8k_records=halo8k_records,
+                        skip_judge=False,
+                        judge_model=judge_model_id,
+                        judge_base_url=judge_base_url,
+                        judge_api_key=api_key,
+                        owner_conversation_id=owner_cid,
+                    )
+                    new_row = {**src_row, "judge": j}
+                    _write_json_atomic(dst_rfile, new_row)
+                    return new_row
 
-            collected.extend(run_phase_jobs("T2", t2_jobs, run_t2))
-
-        # Phase 3: T3 Multi-Day Lifecycle.
-        if args.mode in ("all", "t3"):
-            t3_jobs: list[
-                tuple[str, tuple[str, str, dict[str, Any], dict[str, Any], str]]
-            ] = []
+                collected.extend(run_phase_jobs("REJUDGE", rejudge_jobs, run_rejudge))
+        else:
+            # Phase 1: T1 Snapshots (must complete before T2/T3 fork from snapshots).
+            snapshots: dict[tuple[str, str], Path] = {}
+            t1_jobs: list[tuple[str, tuple[str, str, dict[str, Any], Path]]] = []
             for inst_id, inst in instances.items():
-                lc = build_t3_lifecycle(
-                    inst,
-                    need_type_filter=args.need_type,
-                    scenario_filter=args.scenario,
-                    max_events=args.max_events,
-                )
-                for arm in t3_arms:
-                    tid = f"t3:{inst_id}:{arm}"
-                    t3_jobs.append((tid, (tid, inst_id, inst, lc, arm)))
+                for arm in t1_arms:
+                    tid = f"t1:{inst_id}:{arm}"
+                    snap_dir = out_dir / "snapshots" / inst_id / arm
+                    snapshots[(inst_id, arm)] = snap_dir
+                    t1_jobs.append((tid, (tid, arm, inst, snap_dir)))
 
-            def run_t3(
-                job: tuple[str, str, dict[str, Any], dict[str, Any], str],
-            ) -> dict[str, Any]:
-                tid, inst_id, inst, lc, arm = job
+            def run_t1(job: tuple[str, str, dict[str, Any], Path]) -> dict[str, Any]:
+                tid, arm, inst, snap_dir = job
+                inst_id = inst["instance"]
                 rfile = result_file(tid)
-                if args.resume and rfile.is_file():
+                if (
+                    args.resume
+                    and rfile.is_file()
+                    and (snap_dir / "identity.json").is_file()
+                ):
                     return json.loads(rfile.read_text(encoding="utf-8"))
-                snap_dir = snapshots[(inst_id, arm)]
-                if not (snap_dir / "identity.json").is_file():
-                    raise RuntimeError(
-                        f"Missing T1 snapshot identity for {inst_id}:{arm}"
-                    )
+                profile = inst["profile"]
+                intro = build_organic_intro(profile)
+                oracle_files = build_oracle_files(profile, inst_id)
                 forbidden = tuple(
-                    str(s["judge_truth"]["scenario_description"])
-                    for s in lc["scenarios"]
+                    str(c.get("judge_truth", {}).get("scenario_description", ""))
+                    for c in build_t2_checkpoints(inst)
                 )
-                sanitized_scenarios = [
-                    {
-                        "need_type": s["need_type"],
-                        "scenario": s["scenario"],
-                        "events": s["events"],
-                    }
-                    for s in lc["scenarios"]
-                ]
                 assert_no_truth_leakage(
-                    {"scenarios": sanitized_scenarios, "probes": lc["probes"]},
-                    forbidden,
+                    {"intro": intro, "oracle": oracle_files}, forbidden
                 )
                 res = get_worker().request(
-                    "run_lifecycle",
+                    "init_onboarding",
                     {
-                        "snapshotDir": str(snap_dir),
-                        "instanceDir": inst["instance_dir"],
+                        "initArm": arm,
                         "instanceId": inst_id,
-                        "haloRoot": str(halo_root),
-                        "ownerName": lc["owner_name"],
-                        "messagingSeed": lc["messaging_seed"],
-                        "scenarios": sanitized_scenarios,
-                        "probes": lc["probes"],
+                        "personaIntro": intro,
+                        "oracleFiles": oracle_files,
+                        "snapshotDir": str(snap_dir),
+                        "startTimeIso": "2026-01-01T10:00:00Z",
                         "timezone": "UTC",
+                        "restrictionKeywords": _extract_restriction_keywords(profile),
                         "forbiddenTruths": list(forbidden),
                         "modelConfig": model_cfg,
                     },
                 )
                 row = {
                     "task_id": tid,
-                    "mode": "t3",
+                    "mode": "t1",
                     "domain": inst["domain"],
                     "instance": inst_id,
                     "init_arm": arm,
@@ -720,7 +768,160 @@ def main(argv: list[str] | None = None) -> int:
                 _write_json_atomic(rfile, row)
                 return row
 
-            collected.extend(run_phase_jobs("T3", t3_jobs, run_t3))
+            collected.extend(run_phase_jobs("T1", t1_jobs, run_t1))
+
+            # Phase 2: T2 Single Checkpoints.
+            if args.mode in ("all", "t2"):
+                t2_jobs: list[
+                    tuple[str, tuple[str, dict[str, Any], dict[str, Any], str]]
+                ] = []
+                for inst in instances.values():
+                    for ckpt in build_t2_checkpoints(
+                        inst,
+                        need_type_filter=args.need_type,
+                        scenario_filter=args.scenario,
+                        max_events=args.max_events,
+                    ):
+                        for arm in arms:
+                            tid = f"t2:{inst['instance']}:{ckpt['scenario']}:{ckpt['checkpoint']}:{arm}"
+                            t2_jobs.append((tid, (tid, inst, ckpt, arm)))
+
+                def run_t2(
+                    job: tuple[str, dict[str, Any], dict[str, Any], str],
+                ) -> dict[str, Any]:
+                    tid, inst, ckpt, arm = job
+                    rfile = result_file(tid)
+                    if args.resume and rfile.is_file():
+                        return json.loads(rfile.read_text(encoding="utf-8"))
+                    snap_dir = snapshots[(inst["instance"], arm)]
+                    id_path = snap_dir / "identity.json"
+                    if not id_path.is_file():
+                        raise RuntimeError(
+                            f"Missing T1 snapshot identity for {inst['instance']}:{arm}"
+                        )
+                    scen_truth = str(ckpt["judge_truth"]["scenario_description"])
+                    payload = {
+                        "snapshotDir": str(snap_dir),
+                        "instanceDir": inst["instance_dir"],
+                        "instanceId": inst["instance"],
+                        "haloRoot": str(halo_root),
+                        "ownerName": ckpt["owner_name"],
+                        "messagingSeed": ckpt["messaging_seed"],
+                        "eventsBefore": ckpt["events_before"],
+                        "targetEvent": ckpt["target_event"],
+                        "timezone": "UTC",
+                        "forbiddenTruths": [scen_truth],
+                        "modelConfig": model_cfg,
+                    }
+                    assert_no_truth_leakage(
+                        {
+                            "eventsBefore": ckpt["events_before"],
+                            "targetEvent": ckpt["target_event"],
+                        },
+                        (scen_truth,),
+                    )
+                    exec_res = get_worker().request("run_checkpoint", payload)
+                    identity_json = json.loads(id_path.read_text(encoding="utf-8"))
+                    j = judge_checkpoint(
+                        item=ckpt,
+                        profile=inst["profile"],
+                        execution_result=exec_res,
+                        halo8k_records=halo8k_records,
+                        skip_judge=args.skip_judge,
+                        judge_model=judge_model_id,
+                        judge_base_url=judge_base_url,
+                        judge_api_key=api_key,
+                        owner_conversation_id=identity_json["conversationId"],
+                    )
+                    row = {
+                        "task_id": tid,
+                        "mode": "t2",
+                        "domain": ckpt["domain"],
+                        "instance": inst["instance"],
+                        "need_type": ckpt["need_type"],
+                        "scenario": ckpt["scenario"],
+                        "checkpoint": ckpt["checkpoint"],
+                        "init_arm": arm,
+                        "result": exec_res,
+                        "judge": j,
+                    }
+                    _write_json_atomic(rfile, row)
+                    return row
+
+                collected.extend(run_phase_jobs("T2", t2_jobs, run_t2))
+
+            # Phase 3: T3 Multi-Day Lifecycle.
+            if args.mode in ("all", "t3"):
+                t3_jobs: list[
+                    tuple[str, tuple[str, str, dict[str, Any], dict[str, Any], str]]
+                ] = []
+                for inst_id, inst in instances.items():
+                    lc = build_t3_lifecycle(
+                        inst,
+                        need_type_filter=args.need_type,
+                        scenario_filter=args.scenario,
+                        max_events=args.max_events,
+                    )
+                    for arm in t3_arms:
+                        tid = f"t3:{inst_id}:{arm}"
+                        t3_jobs.append((tid, (tid, inst_id, inst, lc, arm)))
+
+                def run_t3(
+                    job: tuple[str, str, dict[str, Any], dict[str, Any], str],
+                ) -> dict[str, Any]:
+                    tid, inst_id, inst, lc, arm = job
+                    rfile = result_file(tid)
+                    if args.resume and rfile.is_file():
+                        return json.loads(rfile.read_text(encoding="utf-8"))
+                    snap_dir = snapshots[(inst_id, arm)]
+                    if not (snap_dir / "identity.json").is_file():
+                        raise RuntimeError(
+                            f"Missing T1 snapshot identity for {inst_id}:{arm}"
+                        )
+                    forbidden = tuple(
+                        str(s["judge_truth"]["scenario_description"])
+                        for s in lc["scenarios"]
+                    )
+                    sanitized_scenarios = [
+                        {
+                            "need_type": s["need_type"],
+                            "scenario": s["scenario"],
+                            "events": s["events"],
+                        }
+                        for s in lc["scenarios"]
+                    ]
+                    assert_no_truth_leakage(
+                        {"scenarios": sanitized_scenarios, "probes": lc["probes"]},
+                        forbidden,
+                    )
+                    res = get_worker().request(
+                        "run_lifecycle",
+                        {
+                            "snapshotDir": str(snap_dir),
+                            "instanceDir": inst["instance_dir"],
+                            "instanceId": inst_id,
+                            "haloRoot": str(halo_root),
+                            "ownerName": lc["owner_name"],
+                            "messagingSeed": lc["messaging_seed"],
+                            "scenarios": sanitized_scenarios,
+                            "probes": lc["probes"],
+                            "timezone": "UTC",
+                            "forbiddenTruths": list(forbidden),
+                            "modelConfig": model_cfg,
+                        },
+                    )
+                    row = {
+                        "task_id": tid,
+                        "mode": "t3",
+                        "domain": inst["domain"],
+                        "instance": inst_id,
+                        "init_arm": arm,
+                        "result": res,
+                    }
+                    _write_json_atomic(rfile, row)
+                    return row
+
+                collected.extend(run_phase_jobs("T3", t3_jobs, run_t3))
     finally:
         for w in workers_created:
             w.close()

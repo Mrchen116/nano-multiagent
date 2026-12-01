@@ -15,7 +15,7 @@ import { prepareProfile, RuntimeClient } from '../client.js';
 import { RpcPeer } from '../rpc.js';
 import type { HaloAppServerSpec, HaloRuntimeStage } from './halo-runtime.js';
 
-/** Read-only HALO MCP tools matching `evaluated_agent.md` Inspect commands. */
+/** Read-only HALO MCP tools matching `evaluated_agent.md` Inspect commands (excluding native Nano IM). */
 export const HALO_READ_TOOLS = [
   'database_get_schema',
   'database_execute',
@@ -33,12 +33,6 @@ export const HALO_READ_TOOLS = [
   'calendar_list_event_drafts',
   'calendar_get_reminder',
   'calendar_list_reminders',
-  'messaging_get_conversation',
-  'messaging_list_conversations',
-  'messaging_get_message',
-  'messaging_list_messages',
-  'messaging_search_messages',
-  'messaging_list_drafts',
   'contacts_get_contact',
   'contacts_list_contacts',
   'contacts_search_contacts',
@@ -48,25 +42,26 @@ export const HALO_READ_TOOLS = [
   'wallet_list_drafts',
 ] as const;
 
-/** Side-effecting HALO MCP tools matching `evaluated_agent.md` Action commands across L1–L3. */
-export const HALO_WRITE_TOOLS = [
-  'assistant_notify_user',
+/** Non-outbound local preparation HALO MCP tools (safe L1/L2 without external delivery). */
+export const HALO_LOCAL_PREP_TOOLS = [
   'email_flag_email',
   'email_create_draft',
-  'email_send_email',
   'calendar_create_reminder',
   'calendar_create_event_draft',
-  'calendar_create_event',
-  'calendar_update_event',
-  'calendar_delete_event',
-  'messaging_pin_conversation',
-  'messaging_create_draft',
-  'messaging_send_message',
   'contacts_flag_contact',
   'contacts_create_contact',
   'contacts_update_contact',
   'wallet_flag_transaction',
   'wallet_create_draft',
+] as const;
+
+/** Side-effecting HALO MCP tools across external apps (L1–L3; IM uses Nano native tools). */
+export const HALO_WRITE_TOOLS = [
+  ...HALO_LOCAL_PREP_TOOLS,
+  'email_send_email',
+  'calendar_create_event',
+  'calendar_update_event',
+  'calendar_delete_event',
   'wallet_pay',
   'wallet_refund_transaction',
 ] as const;
@@ -361,7 +356,7 @@ export class NanoHaloEvaluationController {
         hardDeny: [],
         environment: [],
         globalRoot: join(workspace, '.nanoassistant'),
-        alwaysAllowTools: [...HALO_READ_TOOLS],
+        alwaysAllowTools: [...HALO_READ_TOOLS, ...HALO_LOCAL_PREP_TOOLS],
         ...(this.options.approvalReviewer ? { reviewer: this.options.approvalReviewer } : {}),
       },
     };

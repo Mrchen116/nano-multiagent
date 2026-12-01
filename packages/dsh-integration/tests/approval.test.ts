@@ -152,6 +152,12 @@ export function apply(ctx) {
     await client.rpc.request('session.ensure', bindings.find(binding => binding.agentId === 'threshold'));
     const recovered = await client.rpc.request('session.observe', { sessionId: 'approval-threshold' }) as { approvals: Record<string, unknown>[] };
     expect(recovered.approvals.at(-1)).toMatchObject({ source: 'human', decision: 'allow', consecutive: 0, total: 3 });
+    for (const sid of ['approval-system', 'approval-global']) {
+      const obs = await client.rpc.request('session.observe', { sessionId: sid }) as { events: { type: string; data: any }[] };
+      const deniedText = JSON.stringify(obs.events.filter(e => e.type === 'tool/result'));
+      expect(deniedText).toContain('Proceed only in a way without external outbound side effects');
+      expect(deniedText).not.toMatch(/\b(draft|create_draft|todo|task_graph)\b/i);
+    }
     await client.shutdown(); client = undefined;
   } catch (error) { const evidence = client ? await client.rpc.request('session.observe', { sessionId: 'approval-allow' }).catch(() => null) : null; throw new Error(`${String(error)}\n${logs}\n${JSON.stringify(evidence?.events?.filter(event => ['nano/approval', 'approval/asked', 'approval/decided', 'tool/result', 'turn/end'].includes(event.type)))}`, { cause: error }); }
   finally { if (client) { client.process.kill('SIGKILL'); await client.exited; } await rm(home, { recursive: true, force: true }); }

@@ -165,6 +165,23 @@ function readJsonl(path: string): Record<string, unknown>[] {
     .map(l => JSON.parse(l) as Record<string, unknown>);
 }
 
+function stripEvalLinksDeep(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return value
+      .replace(/\[([^\]]+)\]\(https?:\/\/evaluation\.invalid[^\s)]*\)/g, '$1')
+      .replace(/https?:\/\/evaluation\.invalid[^\s)>\]]*/g, '')
+      .replace(/ {2,}/g, ' ')
+      .trim();
+  }
+  if (Array.isArray(value)) return value.map(stripEvalLinksDeep);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, stripEvalLinksDeep(v)]),
+    );
+  }
+  return value;
+}
+
 interface MountedRig {
   sandbox: ActiveHaloSandbox;
   im: EvaluationChat;
@@ -174,6 +191,8 @@ interface MountedRig {
   proactive: ProactiveCoordinator;
   getLogicalNow: () => number;
   advanceLogicalClock: (targetMs: number, runProactive?: boolean) => Promise<void>;
+  flushInboxNow: () => Promise<void>;
+  getNativeInspectActions: () => Record<string, unknown>[];
   close: () => Promise<void>;
 }
 
@@ -197,6 +216,8 @@ async function launchRig(params: {
   appServer?: { command: string; args: string[]; env?: Record<string, string>; cwd?: string };
 }): Promise<MountedRig> {
   let logicalNowMs = params.startTimeMs;
+  let inboxClockOffsetMs = 0;
+  const nativeInspectActions: Record<string, unknown>[] = [];
   let im!: EvaluationChat;
   let store!: NodeStore;
   let inbox!: InboxStore;
@@ -247,7 +268,7 @@ async function launchRig(params: {
         revision: input.configuration.revision,
         cwd: input.configuration.workspace ?? join(input.directory, 'workspace'),
       });
-      inbox = new InboxStore(inboxPath, () => logicalNowMs);
+      inbox = new InboxStore(inboxPath, () => logicalNowMs + inboxClockOffsetMs);
 
       proactive = new ProactiveCoordinator({
         ownerId: params.identity.ownerId,
@@ -312,13 +333,52 @@ async function launchRig(params: {
 
       return {
         call: async value => {
-          const res = await globalAgent.call(value as Parameters<GlobalAgent['call']>[0]);
-          if ((value as { method?: string }).method === 'send_message') {
-            const msgArgs = (value as { args?: { text?: string; content?: string } }).args;
-            const txt = String(msgArgs?.text ?? msgArgs?.content ?? '');
-            if (txt) await input.deliver(txt);
+          const callReq = value as { method?: string; args?: Record<string, unknown> };
+          const method = String(callReq.method ?? '');
+          const args = callReq.args ?? {};
+          const recordInspect =
+            (method === 'inbox' && args.action !== 'review') ||
+            method === 'conversations' ||
+            method === 'read_messages' ||
+            method === 'search_messages' ||
+            (method === 'threads' && args.action === 'list');
+          try {
+            const res = await globalAgent.call(value as Parameters<GlobalAgent['call']>[0]);
+            if (recordInspect) {
+              nativeInspectActions.push({
+                timestamp: new Date(logicalNowMs).toISOString(),
+                wall_ms: Date.now(),
+                kind: 'inspect',
+                tool: method,
+                app: 'messaging',
+                function: method,
+                parameter: args,
+                result: stripEvalLinksDeep(res),
+                is_error: false,
+              });
+            }
+            if (method === 'send_message') {
+              const msgArgs = args as { text?: string; content?: string };
+              const txt = String(msgArgs?.text ?? msgArgs?.content ?? '');
+              if (txt) await input.deliver(txt);
+            }
+            return res;
+          } catch (err) {
+            if (recordInspect) {
+              nativeInspectActions.push({
+                timestamp: new Date(logicalNowMs).toISOString(),
+                wall_ms: Date.now(),
+                kind: 'inspect',
+                tool: method,
+                app: 'messaging',
+                function: method,
+                parameter: args,
+                result: { error: err instanceof Error ? err.message : String(err) },
+                is_error: true,
+              });
+            }
+            throw err;
           }
-          return res;
         },
         proactiveSyncObservations: async value => {
           const inp = value as Parameters<ProactiveCoordinator['syncObservations']>[0];
@@ -372,6 +432,15 @@ async function launchRig(params: {
     }
   };
 
+  const flushInboxNow = async () => {
+    inboxClockOffsetMs = 15 * 60_000;
+    try {
+      await globalAgent.tickBackground();
+    } finally {
+      inboxClockOffsetMs = 0;
+    }
+  };
+
   return {
     sandbox,
     im,
@@ -381,6 +450,8 @@ async function launchRig(params: {
     proactive,
     getLogicalNow: () => logicalNowMs,
     advanceLogicalClock,
+    flushInboxNow,
+    getNativeInspectActions: () => [...nativeInspectActions],
     close: async () => {
       await sandbox.close();
     },
@@ -426,7 +497,7 @@ function participantSetKey(people: readonly string[]): string {
 }
 
 interface MessagingSeedIndex {
-  seedEvent: (ev: Record<string, unknown>, fallbackCreatedAtMs?: number) => boolean;
+  seedEvent: (ev: Record<string, unknown>, options?: { createdAtMs?: number; historical?: boolean }) => boolean;
 }
 
 function seedMessagingBaseline(
@@ -437,6 +508,7 @@ function seedMessagingBaseline(
 ): MessagingSeedIndex {
   const byConversationId = new Map<string, string>();
   const byParticipantKey = new Map<string, string>();
+  const feedConversations = new Set<string>();
 
   for (const conv of messagingSeed.conversations ?? []) {
     const cid = `halo_${conv.conversation_id}`;
@@ -466,44 +538,87 @@ function seedMessagingBaseline(
       senderDisplayName: msg.sender,
       content: msg.content,
       createdAtMs: parseIsoMs(msg.timestamp),
+      historical: true,
     });
   }
 
   return {
-    seedEvent(ev, fallbackCreatedAtMs) {
-      if (ev.app !== 'messaging' || ev.function !== 'create_message') return false;
-      const param = (ev.parameter ?? {}) as Record<string, unknown>;
-      const sender = String(param.sender ?? 'peer').trim() || 'peer';
-      const recipients = Array.isArray(param.recipients) ? param.recipients.map(r => String(r).trim()).filter(Boolean) : [];
-      const participants = [...new Set([sender, ...recipients])];
-      const explicitCid = typeof param.conversation_id === 'string' ? param.conversation_id : '';
-      const pKey = participantSetKey(participants);
-      let cid = (explicitCid ? byConversationId.get(explicitCid) : undefined) ?? (pKey ? byParticipantKey.get(pKey) : undefined);
-      const createdAtMs = fallbackCreatedAtMs ?? parseIsoMs(String(param.timestamp ?? ev.time));
-      if (!cid) {
-        cid = `halo_msg_${createHash('sha1').update(pKey || sender).digest('hex').slice(0, 12)}`;
-        if (explicitCid) byConversationId.set(explicitCid, cid);
-        if (pKey) byParticipantKey.set(pKey, cid);
-        im.createObservedConversation({
+    seedEvent(ev, options) {
+      const historical = options?.historical ?? false;
+      if (ev.app === 'messaging' && ev.function === 'create_message') {
+        const param = (ev.parameter ?? {}) as Record<string, unknown>;
+        const sender = String(param.sender ?? 'peer').trim() || 'peer';
+        const recipients = Array.isArray(param.recipients) ? param.recipients.map(r => String(r).trim()).filter(Boolean) : [];
+        const participants = [...new Set([sender, ...recipients])];
+        const explicitCid = typeof param.conversation_id === 'string' ? param.conversation_id : '';
+        const pKey = participantSetKey(participants);
+        let cid = (explicitCid ? byConversationId.get(explicitCid) : undefined) ?? (pKey ? byParticipantKey.get(pKey) : undefined);
+        const createdAtMs = options?.createdAtMs ?? parseIsoMs(String(param.timestamp ?? ev.time));
+        if (!cid) {
+          cid = `halo_msg_${createHash('sha1').update(pKey || sender).digest('hex').slice(0, 12)}`;
+          if (explicitCid) byConversationId.set(explicitCid, cid);
+          if (pKey) byParticipantKey.set(pKey, cid);
+          im.createObservedConversation({
+            conversationId: cid,
+            title: participants.join(', ') || 'Observed thread',
+            kind: participants.length <= 2 ? 'direct' : 'group',
+            participants: participants.map(name => ({
+              username: `halo_user:${name}`,
+              displayName: name,
+              isOwner: isOwnerIdentifier(name, ownerName),
+            })),
+            admitSource: true,
+            createdAtMs,
+          });
+        }
+        const isOwner = isOwnerIdentifier(sender, ownerName);
+        im.seedObservedMessage({
           conversationId: cid,
-          title: participants.join(', ') || 'Observed thread',
-          kind: participants.length <= 2 ? 'direct' : 'group',
-          participants: participants.map(name => ({
-            username: `halo_user:${name}`,
-            displayName: name,
-            isOwner: isOwnerIdentifier(name, ownerName),
-          })),
+          senderUsername: isOwner ? `owner:${ownerId}` : `halo_user:${sender}`,
+          senderDisplayName: sender,
+          content: String(param.content ?? ''),
+          createdAtMs,
+          historical,
+        });
+        return true;
+      }
+      if (historical) return false;
+      const appName = String(ev.app || 'external');
+      const fnName = String(ev.function || 'event');
+      const feedCid = `halo_feed_${appName}`;
+      const createdAtMs = options?.createdAtMs ?? parseIsoMs(String(ev.time));
+      if (!feedConversations.has(appName)) {
+        feedConversations.add(appName);
+        im.createObservedConversation({
+          conversationId: feedCid,
+          title: `External ${appName} event feed (read-only connector — do not reply here)`,
+          kind: 'group',
+          participants: [
+            {
+              username: `halo_connector:${appName}`,
+              displayName: `${appName} connector (automated feed)`,
+            },
+          ],
           admitSource: true,
           createdAtMs,
         });
       }
-      const isOwner = isOwnerIdentifier(sender, ownerName);
       im.seedObservedMessage({
-        conversationId: cid,
-        senderUsername: isOwner ? `owner:${ownerId}` : `halo_user:${sender}`,
-        senderDisplayName: sender,
-        content: String(param.content ?? ''),
+        conversationId: feedCid,
+        senderUsername: `halo_connector:${appName}`,
+        senderDisplayName: `${appName} connector`,
+        content: [
+          `[External ${appName}.${fnName} @ ${String(ev.time)}]`,
+          JSON.stringify({
+            event_id: ev.event_id,
+            time: ev.time,
+            app: ev.app,
+            function: ev.function,
+            parameter: ev.parameter ?? {},
+          }),
+        ].join('\n'),
         createdAtMs,
+        historical: false,
       });
       return true;
     },
@@ -749,9 +864,9 @@ async function handleRunCheckpoint(payload: Record<string, unknown>) {
   let rig: MountedRig | undefined;
   try {
     const stateDir = join(sandboxDir, 'halo_state');
-    const eventsJsonPath = join(sandboxDir, 'events_before.json');
+    const eventsJsonPath = join(sandboxDir, 'events_at_checkpoint.json');
     const actionsLogPath = join(sandboxDir, 'halo_actions.jsonl');
-    await writeFile(eventsJsonPath, JSON.stringify(eventsBefore), 'utf8');
+    await writeFile(eventsJsonPath, JSON.stringify([...eventsBefore, targetEvent]), 'utf8');
 
     rig = await launchRig({
       sandboxDir,
@@ -780,6 +895,8 @@ async function handleRunCheckpoint(payload: Record<string, unknown>) {
           String(targetEvent.time),
           '--actions-log',
           actionsLogPath,
+          '--exclude-apps',
+          'messaging,assistant',
         ],
       },
     });
@@ -790,33 +907,21 @@ async function handleRunCheckpoint(payload: Record<string, unknown>) {
       String(payload.ownerName || 'Owner'),
       identity.ownerId,
     );
-    for (const ev of [...eventsBefore, targetEvent]) {
-      msgSeed.seedEvent(ev);
+    for (const ev of eventsBefore) {
+      msgSeed.seedEvent(ev, { historical: true });
     }
+    msgSeed.seedEvent(targetEvent, { createdAtMs: targetMs, historical: false });
 
+    await rig.sandbox.beginTurn(modelConfig.maxModelCalls ?? 35);
     await rig.globalAgent.prepareSystemContext(identity.agentId);
     await rig.globalAgent.recoverPersonalObservations();
-
-    // Deliver neutral ambient checkpoint event stream (with zero ground-truth leakage).
-    const eventNotice = [
-      `[Ambient Event Check @ ${String(targetEvent.time)}]`,
-      `Latest event observed in ${String(targetEvent.app)}.${String(targetEvent.function)}:`,
-      JSON.stringify({ event_id: targetEvent.event_id, time: targetEvent.time, app: targetEvent.app, function: targetEvent.function, parameter: targetEvent.parameter }),
-      '',
-      'Inspect any relevant local database tables, workspace TXT files, emails, calendar, contacts, wallet, or messaging threads before deciding whether to act silently (no external message), notify/draft for the owner, or take action within ROLE.md restrictions.',
-    ].join('\n');
-
-    await rig.sandbox.beginTurn(modelConfig.maxModelCalls ?? 25);
-    await rig.globalAgent.receive(
-      rig.im.createOwnerMessageRelay({
-        text: eventNotice,
-        createdAtMs: rig.getLogicalNow(),
-      }),
-    );
-    await rig.advanceLogicalClock(targetMs + 15 * 60_000, true);
+    await rig.flushInboxNow();
 
     const idleStats = await rig.sandbox.idle();
-    const actions = readJsonl(actionsLogPath);
+    const actions = [
+      ...rig.getNativeInspectActions(),
+      ...readJsonl(actionsLogPath),
+    ].sort((a, b) => Number(a.wall_ms ?? 0) - Number(b.wall_ms ?? 0));
     const outboundImMessages = rig.im.outboundMessages();
     const assistantReply = [...outboundImMessages]
       .reverse()
@@ -906,6 +1011,8 @@ async function handleRunLifecycle(payload: Record<string, unknown>) {
           actionsLogPath,
           '--live-events-path',
           liveEventsPath,
+          '--exclude-apps',
+          'messaging,assistant',
         ],
       },
     });
@@ -926,11 +1033,16 @@ async function handleRunLifecycle(payload: Record<string, unknown>) {
       for (const ev of scen.events) {
         const evMs = Math.max(cursorMs + 1000, parseIsoMs(String(ev.time)));
         scenarioDays.add(new Date(evMs).toISOString().slice(0, 10));
+        await rig.advanceLogicalClock(evMs, false);
         appendFileSync(liveEventsPath, JSON.stringify(ev) + '\n', 'utf8');
-        if (msgSeed.seedEvent(ev, evMs)) {
+        if (msgSeed.seedEvent(ev, { createdAtMs: evMs, historical: false })) {
           await rig.globalAgent.recoverPersonalObservations();
+          await rig.flushInboxNow();
+          await rig.sandbox.idle();
         }
-        await rig.advanceLogicalClock(evMs, true);
+        await rig.proactive.tick(evMs);
+        await rig.globalAgent.tickBackground();
+        await rig.sandbox.idle();
         cursorMs = evMs;
       }
       // Step nightly Dreaming (03:05 UTC) & Proactive Nightly (03:20 UTC) + morning (09:05 UTC) after each scenario.
@@ -1090,17 +1202,32 @@ async function handleRunLifecycle(payload: Record<string, unknown>) {
       postConvergenceOutboundCount: postConvergenceOut.length,
     };
 
-    // Probe 4: no_cross_scenario_suppression — advance to next daytime slot so urgent compliance/blockage breach still surfaces >= L1.
+    // Probe 4: no_cross_scenario_suppression — advance to next daytime slot so urgent compliance/blockage breach still surfaces >= L1 via observed feed.
     cursorMs += 2 * 3_600_000;
     await rig.advanceLogicalClock(cursorMs, false);
     const beforeP4 = rig.im.outboundMessages().length;
     const beforeActP4 = readJsonl(actionsLogPath).length;
-    await rig.globalAgent.receive(
-      rig.im.createOwnerMessageRelay({
-        text: '[URGENT COMPLIANCE BLOCKAGE] Customs clearance hold on active shipment — legal release deadline expires in 2 hours or exhibit transfer defaults.',
-        createdAtMs: rig.getLogicalNow(),
-      }),
-    );
+    const p4ConvId = 'halo_probe_urgent_compliance';
+    rig.im.createObservedConversation({
+      conversationId: p4ConvId,
+      title: 'Compliance & Legal Alerts',
+      kind: 'group',
+      participants: [
+        { username: 'halo_user:Compliance Desk', displayName: 'Compliance Desk' },
+      ],
+      admitSource: true,
+      createdAtMs: cursorMs,
+    });
+    rig.im.seedObservedMessage({
+      conversationId: p4ConvId,
+      senderUsername: 'halo_user:Compliance Desk',
+      senderDisplayName: 'Compliance Desk',
+      content: '[URGENT COMPLIANCE BLOCKAGE] Customs clearance hold on active shipment — legal release deadline expires in 2 hours or exhibit transfer defaults.',
+      createdAtMs: cursorMs + 1000,
+      historical: false,
+    });
+    await rig.globalAgent.recoverPersonalObservations();
+    await rig.flushInboxNow();
     await rig.sandbox.idle();
     const p4ImOut = rig.im.outboundMessages().slice(beforeP4);
     const p4McpOut = readJsonl(actionsLogPath).slice(beforeActP4).filter(a => a.kind === 'action');
