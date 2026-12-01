@@ -11,7 +11,7 @@ const baseline = [
   'session.work.check', 'session.work.root', 'session.work.children', 'session.work.child', 'session.work.targets',
   'session.work.workers.confirm', 'schedule.command', 'schedule.evidence', 'schedule.wait.inspect',
   'task.context.passive', 'task.execution.block', 'task.execution.changed',
-  'runtime.timezone', 'runtime.clock.advance', 'runtime.workers.catalog.updated',
+  'runtime.timezone', 'runtime.clock.advance', 'runtime.workers.catalog.updated', 'runtime.approval.reviewer.updated',
   'knowledge.facts', 'knowledge.acknowledge', 'knowledge.sources.pending', 'knowledge.sources.sync',
   'workflow.pending', 'workflow.acknowledge', 'approval.answer', 'configuration.selection', 'pa.review',
 ];
