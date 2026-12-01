@@ -19,7 +19,6 @@ import { Link, useBlocker, useNavigate, useParams } from "react-router-dom";
 import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useTranslation } from "../../../i18n";
-import { useNodeDirectoryEvents } from "../nodes/use-node-directory-events";
 import { createNodesQuery, creationStateQuery, defaultCreationNode } from "./agent-create-queries";
 import { AgentsRailDesktop } from "./agents-rail-desktop";
 import {
@@ -397,7 +396,6 @@ export function AgentCreatePage() {
   const [hasSubmitted, setHasSubmitted] = useState(false);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [isDirty, setIsDirty] = useState(false);
-  useNodeDirectoryEvents();
   const nodesQuery = useQuery({
     ...createNodesQuery,
     refetchOnMount: query => {

@@ -644,8 +644,14 @@ export async function getAgentCapabilities(agentId: string) {
   return requestJson<AgentCapabilitiesWire>(`/im/v1/agents/${agentId}/capabilities`);
 }
 
-export async function listNodes() {
-  return requestJson<NodeSummary[]>("/im/v1/nodes");
+export async function listNodes(onCatalog: (state: NodeCreateState) => void, signal: AbortSignal) {
+  const nodes = await requestJson<(NodeSummary & {creation_capabilities?: NodeCapabilitiesWire})[]>(
+    "/im/v1/nodes?include=creation_capabilities", {signal},
+  );
+  return nodes.map(({creation_capabilities, ...node}) => {
+    if (creation_capabilities && !signal.aborted) onCatalog({capabilities: toCapabilitySnapshot(creation_capabilities, node)});
+    return node;
+  });
 }
 
 export async function getNodeCapabilities(nodeId: string) {

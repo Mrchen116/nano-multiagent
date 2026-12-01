@@ -1,4 +1,4 @@
-import {allowlistOptions, modelOptions, featureOptions, readNodeCreationCapabilities, createAgent} from './agent-creation.js';
+import {allowlistOptions, modelOptions, featureOptions, cachedNodeCreationCapabilities, readNodeCreationCapabilities, createAgent} from './agent-creation.js';
 import type {FastifyInstance, FastifyRequest} from 'fastify';
 import {all, one, fail, body, query, now, type ImContext, type Row} from './context.js';
 import {bearer, canAccessSpace, isPersonalAgent, ownerAccount, requireCompanyAdmin} from './identity.js';
@@ -112,13 +112,19 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     if (!response) fail(503, "target_node_id is not connected");
     return response;
   };
-  app.get("/im/v1/nodes", async (req) =>
-    all(
-      ctx.db,
-      "SELECT * FROM nodes WHERE owner_id=? ORDER BY node_id",
-      (await user(req)).owner_id,
-    ).map(node => ({...nodeResponse(node), ...(ctx.updates ? {update: ctx.updates.view(node)} : {})})),
-  );
+  app.get("/im/v1/nodes", async (req) => {
+    const owner = (await user(req)).owner_id;
+    const nodes: Row[] = all(ctx.db, "SELECT * FROM nodes WHERE owner_id=? ORDER BY node_id", owner)
+      .map(node => ({...nodeResponse(node), ...(ctx.updates ? {update: ctx.updates.view(node)} : {})}));
+    if (query(req).include === "creation_capabilities") {
+      const target = nodes.find(node => node.status !== "offline");
+      if (target?.status === "online") {
+        const cached = cachedNodeCreationCapabilities(ctx, target.node_id, owner);
+        if (cached) target.creation_capabilities = cached;
+      }
+    }
+    return nodes;
+  });
   app.patch("/im/v1/nodes/:node_id/config", async (req) => {
     const u = await user(req),
       p = {node_id:controlRouteId(req, 'node_id')},

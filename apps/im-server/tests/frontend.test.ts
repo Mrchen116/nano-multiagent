@@ -59,7 +59,7 @@ it.each([
     for (const url of ['/settings/agents', '/settings/agents/new']) {
       const entry = await app.inject({url, headers:{cookie}});
       const seed = JSON.parse(entry.body.match(/<script id="nano-page-bootstrap" type="application\/json">(.*?)<\/script>/)![1]!);
-      expect(seed.data).toEqual({'/im/v1/nodes': []});
+      expect(seed.data).toEqual({'/im/v1/nodes?include=creation_capabilities': []});
     }
     const refreshed=await app.inject({method:'POST',url:'/im/v1/auth/refresh',headers:{...headers,cookie},payload:{}});
     expect(refreshed.statusCode).toBe(200);

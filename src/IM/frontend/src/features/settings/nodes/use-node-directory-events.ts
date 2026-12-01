@@ -8,16 +8,23 @@ import type { NodeSettingsProfile } from "../im-settings-api";
 export function useNodeDirectoryEvents() {
   const client = useQueryClient();
   useEffect(() => subscribeUserStream({
-    onRecovery: async () => { await client.invalidateQueries({ queryKey: ['settings', 'nodes'] }); },
+    onRecovery: async () => {
+      const directory = ['settings', 'nodes'];
+      await client.invalidateQueries({ queryKey: directory, refetchType: 'none' });
+      // A fresh directory response can confirm the default node's catalog in the same read.
+      await client.refetchQueries({ queryKey: directory, exact: true, type: 'active' });
+      await client.refetchQueries({ queryKey: directory, type: 'active', stale: true,
+        predicate: query => query.queryKey.length > directory.length });
+    },
     onEvent: event => {
-      if (event.eventType === 'node.update_changed') { void client.invalidateQueries({ queryKey: ['settings', 'nodes'] }); return; }
+      if (event.eventType === 'node.update_changed') { void client.invalidateQueries({ queryKey: ['settings', 'nodes'], exact: true }); return; }
       if (event.eventType !== 'node.status_changed') return;
       const p = event.payload as Partial<NodeSettingsProfile>;
       if (typeof p.node_id !== 'string' || typeof p.status !== 'string') return;
       // Only live fields change here; an open rename form owns its alias draft.
       const rows = client.getQueryData<NodeSettingsProfile[]>(['settings', 'nodes']);
       const previous = rows?.find(n => n.node_id === p.node_id);
-      if (!previous) { void client.invalidateQueries({ queryKey: ['settings', 'nodes'] }); return; }
+      if (!previous) { void client.invalidateQueries({ queryKey: ['settings', 'nodes'], exact: true }); return; }
       if (previous.status !== p.status) {
         // A directory response started before this transition can still be in flight.
         void client.cancelQueries({ queryKey: ['settings', 'nodes'], exact: true });

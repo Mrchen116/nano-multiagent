@@ -8,7 +8,6 @@ import { DesktopNodeOnboardingBanner } from '../../../desktop/desktop-node-onboa
 import { DesktopLocalComputerCard } from '../../../desktop/desktop-local-computer-card';
 import { useIsMobile } from '../../../hooks/use-is-mobile';
 import { useTranslation } from '../../../i18n';
-import { useNodeDirectoryEvents } from "./use-node-directory-events";
 import { useAuthStore } from '../../auth/auth-store';
 import { listNodes, updateNode, type NodeSettingsProfile } from '../im-settings-api';
 import { NodeUpdatePanel, nodeUpdateActive, nodeUpdateNeedsRecovery, nodeUpdateSwitching } from './node-update-panel';
@@ -59,7 +58,6 @@ export function NodesPage() {
       ]);
     }
   });
-  useNodeDirectoryEvents();
   const pairBrowserParam = new URLSearchParams(search).get('pair_browser');
   const localDesktopPairOpen =
     Boolean(desktopMode && localNodeId && (pairBrowserParam === '1' || pairBrowserParam === localNodeId));

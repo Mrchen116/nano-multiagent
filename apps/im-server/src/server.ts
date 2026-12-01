@@ -21,7 +21,6 @@ import { registerConversationActions } from "./conversation-actions.js";
 import { registerWorkRoutes } from "./work.js";
 import { registerMediaRoutes } from "./media.js";
 import { registerUserAvatarRoutes } from "./user-avatars.js";
-import { cachedNodeCreationCapabilities } from './agent-creation.js';
 import { registerControlRoutes } from "./control-routes.js";
 import { ChannelService, registerChannelRoutes } from "./channels.js";
 import { fail, one, all, type Row, type ImContext } from "./context.js";
@@ -376,12 +375,7 @@ export async function createServer(options: ServerOptions = {}) {
               }));
             };
             if (createEntry) {
-              await includeReads(['/im/v1/nodes']);
-              const node = (data['/im/v1/nodes'] as Row[] | undefined)?.find(item => item.status !== 'offline');
-              if (node?.status === 'online') {
-                const catalog = cachedNodeCreationCapabilities(ctx, node.node_id, session.user.owner_id);
-                if (catalog) data[`/im/v1/nodes/${node.node_id}/capabilities`] = catalog;
-              }
+              await includeReads(['/im/v1/nodes?include=creation_capabilities']);
             } else if (agentPage) {
               const base = `/im/v1/agents/${agentPage[1]}`;
               const search = new URL(req.url, publicUrl).searchParams;
