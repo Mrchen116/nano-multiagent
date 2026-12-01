@@ -42,7 +42,7 @@ describe("Desktop update entry points", () => {
     setDesktopBootContextForTest({ imOrigin: "http://192.168.1.25:8080", contextEpoch: 1, platform: "win32-x64" });
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       if (String(input) === "/desktop/v1/updater") return Response.json(makeSnapshot({ phase: "failed", error_code: errorCode }));
-      if (String(input) === "/im/v1/nodes") return Response.json([]);
+      if (String(input).split("?")[0] === "/im/v1/nodes") return Response.json([]);
       return Response.json({ ownership: "unbound", node_name: "Fixture computer" });
     }));
     renderRouter({ routes: [{ path: "/settings/nodes", element: <DesktopClientUpdateCard /> }], initialEntries: ["/settings/nodes"] });
@@ -59,7 +59,7 @@ describe("Desktop update entry points", () => {
       error_code: "installer_unexpected_content", target: {version: "1.4.0"} });
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).startsWith("/desktop/v1/updater")) return Response.json(snap);
-      if (String(input) === "/im/v1/nodes") return Response.json([]);
+      if (String(input).split("?")[0] === "/im/v1/nodes") return Response.json([]);
       return Response.json({ownership: "unbound", node_name: "Fixture computer"});
     });
     vi.stubGlobal("fetch", fetcher);
@@ -120,7 +120,7 @@ describe("Desktop update entry points", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url === "/im/v1/nodes") {
+      if (url.split("?")[0] === "/im/v1/nodes") {
         return new Response(JSON.stringify([]), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -208,7 +208,7 @@ describe("Desktop update entry points", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url === "/im/v1/nodes") {
+      if (url.split("?")[0] === "/im/v1/nodes") {
         return new Response(JSON.stringify(nodesPayload), {
           status: 200,
           headers: { "Content-Type": "application/json" },

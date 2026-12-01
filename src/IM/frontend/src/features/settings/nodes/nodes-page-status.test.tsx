@@ -20,7 +20,7 @@ function mockNodes(nodes: unknown[]) {
   // Settings page calls /im/v1/nodes; agent-list call comes from /im/v1/agents.
   fetchMock.mockImplementation((input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
-    if (url === "/im/v1/nodes") {
+    if (url.split("?")[0] === "/im/v1/nodes") {
       return Promise.resolve(
         new Response(JSON.stringify(nodes), { status: 200, headers: { "Content-Type": "application/json" } })
       );

@@ -88,7 +88,7 @@ describe("Desktop update capsule", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url === "/im/v1/nodes") {
+      if (url.split("?")[0] === "/im/v1/nodes") {
         return new Response(JSON.stringify([]), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -198,7 +198,7 @@ describe("Desktop update capsule", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url === "/im/v1/nodes") {
+      if (url.split("?")[0] === "/im/v1/nodes") {
         return new Response(JSON.stringify([]), {
           status: 200,
           headers: { "Content-Type": "application/json" },

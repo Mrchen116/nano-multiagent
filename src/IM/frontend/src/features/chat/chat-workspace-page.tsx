@@ -7,7 +7,7 @@ import { FirstUseWelcome } from '../onboarding/first-use-welcome';
 import { PersonalAgentCollaboration } from '../personal-agent/personal-agent-collaboration';
 import { getPersonalAgent, renamePersonalAgent } from '../personal-agent/personal-agent-api';
 import { GroupTaskPanel } from "../tasks/group-task-panel";
-import type { NodeUpdateView } from '../settings/im-settings-api';
+import { listNodes as fetchNodes, type NodeUpdateView } from '../settings/im-settings-api';
 import { nodeUpdateActive } from '../settings/nodes/node-update-panel';
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
@@ -46,7 +46,7 @@ import {
   type ConversationState
 } from "./chat-stream-reducer";
 import { pruneDiscardedHistory, retireChatReadCache } from "./chat-read-cache";
-import { listAgentSummaries, listNodes as fetchNodes } from "../settings/agents/im-agent-config-api";
+import { listAgentSummaries } from "../settings/agents/im-agent-config-api";
 import { useAuthStore } from "../auth/auth-store";
 import { discardOnLeave, forgetInteractionBackground, loadWatermarks, resumeConversation, retryPendingDiscards, retryPrivateDrafts } from "./interaction-background";
 import { subscribeUserStream } from "../../realtime/user-stream";

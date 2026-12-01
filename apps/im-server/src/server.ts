@@ -1,3 +1,7 @@
+import {chatRequest} from '@nano/product-contracts/im-chat-http';
+import {controlHttp} from '@nano/product-contracts/im-control-http';
+import {settingsHttp} from '@nano/product-contracts/im-settings-http';
+import {workReads} from '@nano/product-contracts/im-work-http';
 import { imHttpRoutes, imHttpRequestBody, type ImHttpRouteTemplate } from '@nano/product-contracts/im-http-routes';
 import {trajectoryHttp} from '@nano/product-contracts/im-trajectory-http';
 import { serviceHttp } from '@nano/product-contracts/im-service-http';
@@ -376,33 +380,44 @@ export async function createServer(options: ServerOptions = {}) {
         reply.header('Cache-Control','private, no-store').header('Vary','Cookie');
         const publicInstallScript = renderBootstrap(publicInstall, installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, { allowPrivateHttp: ctx.allowPrivateHttp, releaseBaseUrl: ctx.releaseBaseUrl }));
         const agentPage = /^\/settings\/agents\/([^/]+)$/.exec(path);
+        const directoryEntry = path === '/' || path === '/chat' || path.startsWith('/chat/')
+          || path === '/settings/agents' || path === '/settings/agents/new';
         const cookiePrefix = `${browserSessionCookieName(publicUrl!)}=`;
         const cookie = req.headers.cookie?.split(';').map(value=>value.trim()).find(value=>value.startsWith(cookiePrefix))?.slice(cookiePrefix.length);
-        if (agentPage && cookie) {
+        if ((agentPage || directoryEntry) && cookie) {
           try {
             const session = ctx.identity.browserSession(cookie);
-            const base = `/im/v1/agents/${agentPage[1]}`;
-            const search = new URL(req.url, publicUrl).searchParams;
-            const workUrl = `${base}/work?view=summary&catalog=separate`;
-            const messageId = search.get('message_id');
-            const focusUrl = messageId && `${base}/work/focus?message_id=${encodeURIComponent(messageId)}&catalog=separate`;
-            const urls = ['/im/v1/contacts?q=&kind=agent', `${base}/settings?view=saved`, `${base}/lifecycle`];
-            if (search.get('view') === 'work') {
-              urls.push(workUrl);
-              if (focusUrl) urls.push(focusUrl);
+            const data: Row = {};
+            const auth = {authorization:`Bearer ${session.access_token}`};
+            async function loadRead<T>(op:{path:string;decode(value:unknown):T}):Promise<T | undefined> {
+              const response = await app.inject({url:op.path,headers:auth});
+              if (response.statusCode !== 200) return;
+              const value = op.decode(response.json());
+              data[op.path] = value;
+              return value;
             }
-            // Reuse the actual API authorization and projections. Only local,
-            // saved reads belong in HTML; node inspection stays asynchronous.
-            const responses = await Promise.all(urls.map(url=>app.inject({url,headers:{authorization:`Bearer ${session.access_token}`}})));
-            const data: Row = Object.fromEntries(responses.flatMap((response,index)=>response.statusCode===200 ? [[urls[index],response.json()]] : []));
-            const work = data[workUrl];
-            const focus = focusUrl ? data[focusUrl]?.focus : undefined;
-            const selected = search.get('execution') || focus?.turn?.session_id || work?.main_session_id;
-            if (search.get('work_view') === 'trajectory' && typeof selected === 'string' && work) {
-              const op = trajectoryHttp.prepare.request({params:{agent_id:decodeURIComponent(agentPage[1]!)},body:{session_id:selected}});
-              const prepared = await app.inject({method:trajectoryHttp.prepare.route.method, url:op.path, payload:op.init.body as string,
-                headers:{authorization:`Bearer ${session.access_token}`, 'content-type':'application/json'}});
-              if (prepared.statusCode === 200) data[`${op.path}?session_id=${encodeURIComponent(selected)}`] = op.decode(prepared.json());
+            if (directoryEntry) {
+              await loadRead(controlHttp.creationNodes.request());
+            } else if (agentPage) {
+              const agentId = decodeURIComponent(agentPage[1]!);
+              const search = new URL(req.url, publicUrl).searchParams;
+              const work = workReads.view(agentId,{view:'summary',catalog:'separate'});
+              const messageId = search.get('message_id');
+              const focus = messageId ? workReads.focus(agentId,messageId,true) : undefined;
+              // Only authorized, saved reads belong in HTML; node inspection stays asynchronous.
+              await Promise.all([
+                loadRead(chatRequest('listContacts',{query:{q:'',kind:'agent'}})),
+                loadRead(controlHttp.settings.request(agentId,true)),
+                loadRead(settingsHttp.lifecycle.request({params:{agent_id:agentId}})),
+                ...(search.get('view') === 'work' ? [loadRead(work), ...(focus ? [loadRead(focus)] : [])] : []),
+              ]);
+              const selected = search.get('execution') || (focus && data[focus.path]?.focus?.turn?.session_id) || data[work.path]?.main_session_id;
+              if (search.get('work_view') === 'trajectory' && typeof selected === 'string' && data[work.path]) {
+                const op = trajectoryHttp.prepare.request({params:{agent_id:agentId},body:{session_id:selected}});
+                const response = await app.inject({method:trajectoryHttp.prepare.route.method,url:op.path,payload:op.init.body as string,
+                  headers:{...auth,'content-type':'application/json'}});
+                if (response.statusCode === 200) data[`${op.path}?session_id=${encodeURIComponent(selected)}`] = op.decode(response.json());
+              }
             }
             ctx.identity.browserSession(cookie);
             const bootstrap = renderBootstrap(agentPageBootstrap, { session, data });

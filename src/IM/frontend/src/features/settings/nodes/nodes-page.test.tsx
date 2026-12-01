@@ -16,7 +16,7 @@ describe("nodes page", () => {
       update:{installation:"managed",current:{kind:"managed",version:"1.2.3",platform:"win32-x64"},available:false,operation:null,target:null,reason:"offline",install_command:""}};
     const windows = {connect_url:"crewden://connect?origin=https%3A%2F%2Fim.example",download_url:"https://example.test/setup.exe"};
     fetchMock.mockImplementation(async input => {
-      if (input === "/im/v1/nodes") return jsonResponse([node]);
+      if (String(input).split("?")[0] === "/im/v1/nodes") return jsonResponse([node]);
       if (input === "/im/v1/onboarding") return jsonResponse({nodes:[node],agents:[],install:{available:false,origin:"https://im.example",command:"",script_url:"",windows_x64:windows}});
       return jsonResponse({items:[]});
     });
@@ -66,7 +66,7 @@ describe("nodes page", () => {
         nodes[0] = patchedNode;
         return Promise.resolve(jsonResponse(patchedNode));
       }
-      if (url === "/im/v1/nodes") return Promise.resolve(jsonResponse(nodes));
+      if (url.split("?")[0] === "/im/v1/nodes") return Promise.resolve(jsonResponse(nodes));
       if (url === "/im/v1/agents") return Promise.resolve(jsonResponse({ items: [] }));
       if (url === "/im/v1/sync?view=cursor") return Promise.resolve(jsonResponse({ items: [], max_event_id: 0 }));
       if (url === "/im/v1/conversations") return Promise.resolve(jsonResponse({ items: [] }));
@@ -111,11 +111,14 @@ it('keeps an alias draft after rejected saving and changes the list only on succ
     status: 'online', last_heartbeat_at: '', version: '1.0.0', agent_count: 0, relay_enabled: true, reporting_enabled: true, last_error: null };
   fetchMock.mockImplementation((input, init) => {
     const url = String(input);
+    if (url === '/im/v1/nodes/rename-pc/capabilities') return Promise.resolve(jsonResponse({
+      node_id:node.node_id, skills:[],tools:[],models:[],features:[],fixed_tools:[],inherited_approval_rules:null,platform_default_model:null,
+    }));
     if (url === '/im/v1/nodes/rename-pc/config' && init?.method === 'PATCH') {
       if (reject) return Promise.resolve(new Response(JSON.stringify({ detail: 'gateway unreachable' }), { status: 503 }));
       node = { ...node, alias: JSON.parse(String(init.body)).alias }; return Promise.resolve(jsonResponse(node));
     }
-    if (url === '/im/v1/nodes') return Promise.resolve(jsonResponse([node]));
+    if (url.split("?")[0] === '/im/v1/nodes') return Promise.resolve(jsonResponse([node]));
     if (url === '/im/v1/onboarding') return Promise.resolve(jsonResponse({nodes:[],agents:[],install:{available:false,command:'',origin:'https://my-im.example',script_url:''}}));
     return Promise.resolve(jsonResponse({ items: [], max_event_id: 0 }));
   });
@@ -141,7 +144,7 @@ it('copies this service installation command and exposes manual copy when clipbo
   const user = userEvent.setup();
   const command = 'curl -fsSL https://my-im.example/install.sh | sh';
   fetchMock.mockImplementation(input => {
-    if (String(input) === '/im/v1/nodes') return Promise.resolve(jsonResponse([]));
+    if (String(input).split("?")[0] === '/im/v1/nodes') return Promise.resolve(jsonResponse([]));
     if (String(input) === '/im/v1/onboarding') return Promise.resolve(jsonResponse({nodes:[],agents:[],install:{available:true,command,origin:'https://my-im.example',script_url:'https://my-im.example/install.sh'}}));
     return Promise.resolve(jsonResponse({ items: [], max_event_id: 0 }));
   });

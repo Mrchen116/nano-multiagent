@@ -40,8 +40,12 @@ export const settingsSections = {
   cron:settingsSection('cron',cron),
   usage:settingsSection('usage',usage),
 };
+const creationNodes = imJsonOperation('/im/v1/nodes','GET',nodeInfo.extend({creation_capabilities:catalog.optional()}).array());
 const refreshedWorkers = z.object({node_id:text,worker_runtimes:z.array(workerRuntimeCatalogItemSchema)});
 export const controlHttp = {
+  creationNodes:{...creationNodes, request() {
+    return creationNodes.request({query:new URLSearchParams({include:'creation_capabilities'})});
+  }},
   refreshWorkers:imJsonOperation(`${node}/workers/refresh`,'POST',refreshedWorkers),
   updateRuntimeSettings:imJsonOperation(`${node}/runtime-settings`,'PATCH',refreshedWorkers.extend({tool_approval_model:text.nullable()}),
     rpc['node.runtime_settings.update'].input),

@@ -78,7 +78,7 @@ beforeEach(() => {
     if (url.includes("/settings/sections/")) return json({source: "current", captured_at: "2026-10-23T00:00:00Z", data: [], error: null});
     if (url.includes("/im/v1/contacts?")) return json({items: [{user_id: "agent-user", kind: "agent", agent_id: config.agent_id, display_name: "Core Planner", owner_id: useAuthStore.getState().user?.id, work_mode: config.work_mode ?? "single_thread", node_name: "MacBook", status: "online"}], next_cursor: null});
     if (url.includes('/work?view=summary')) return json({root_agent_id:config.agent_id,main_session_id:null,revision:1,node_connection_state:'online',main_execution:'idle',latest_main_usage:null,other_executions:[],turns:[],next_cursor:null});
-    if (url === "/im/v1/agents" || url === "/im/v1/nodes") return json([]);
+    if (url === "/im/v1/agents" || url.split("?")[0] === "/im/v1/nodes") return json([]);
     return new Response(null, {status: 404});
   });
 });

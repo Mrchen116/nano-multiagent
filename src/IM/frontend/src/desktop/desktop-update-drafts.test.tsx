@@ -151,7 +151,7 @@ describe("Desktop draft and unsaved-form preservation", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url === "/im/v1/conversations" || url === "/im/v1/nodes") {
+      if (url === "/im/v1/conversations" || url.split("?")[0] === "/im/v1/nodes") {
         return new Response(JSON.stringify([]), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -278,7 +278,7 @@ describe("Desktop draft and unsaved-form preservation", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url === "/im/v1/nodes") {
+      if (url.split("?")[0] === "/im/v1/nodes") {
         return new Response(JSON.stringify([]), {
           status: 200,
           headers: { "Content-Type": "application/json" },

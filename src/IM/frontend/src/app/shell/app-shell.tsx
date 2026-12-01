@@ -1,4 +1,5 @@
 import {desktopWindowEvents, desktopShellReady, desktopNavigation} from '@nano/product-contracts/window-bridge';
+import { useNodeDirectoryEvents } from "../../features/settings/nodes/use-node-directory-events";
 import { PropsWithChildren, useEffect } from "react";
 import { Link, NavLink, useLocation, useMatch, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -30,6 +31,7 @@ import { UserMenu } from "./user-menu";
  * Children are rendered inside the content area; routing is the caller's concern.
  */
 export function AppShell({ children }: PropsWithChildren) {
+  useNodeDirectoryEvents();
   const isMobile = useIsMobile();
   const conversationMatch = useMatch("/chat/:conversationId");
   const isMobileConversation = isMobile && Boolean(conversationMatch);

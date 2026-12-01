@@ -10,6 +10,7 @@ import {
   getAgentConfig,
   getAgentSkillsUsage,
   listAgentChannels,
+  listNodes,
   nodePromptPreview,
   reconnectAgentChannel,
   retryAgentChannelRemoval,
@@ -177,6 +178,31 @@ describe("workspace creation transport", () => {
   const mockedFetch = vi.mocked(authFetch);
 
   beforeEach(() => mockedFetch.mockReset());
+
+  it("rejects an invalid included creation catalog before publishing it to the creation cache", async () => {
+    const signal = new AbortController().signal;
+    const publish = vi.fn();
+    mockedFetch.mockResolvedValue(Response.json([{node_id:"studio",owner_id:"owner",node_name:"Studio",status:"online",
+      last_heartbeat_at:"now",agent_count:1,version:"test",relay_enabled:true,reporting_enabled:true,alias:null,last_error:null,
+      creation_capabilities:{node_id:"studio",models:"renamed",skills:[],tools:[],features:[],fixed_tools:[],inherited_approval_rules:null,platform_default_model:null},
+    }]));
+    await expect(listNodes(publish,signal)).rejects.toThrow();
+    expect(mockedFetch).toHaveBeenCalledWith("/im/v1/nodes?include=creation_capabilities",{method:"GET",signal});
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("sends the selected node and confirmed creation settings through the product request", async () => {
+    const config = {agent_id:"new",owner_id:"owner",display_name:"New agent",description:"",skills:["selected"],
+      tool_allowlist:["tool"],collaboration_scope:"team" as const,default_model:"model-a",reasoning_effort:null,
+      workspace_root:null,confirm_existing_workspace:false,features:{dreaming:false},work_mode:"global" as const};
+    mockedFetch.mockResolvedValue(Response.json({...BASE_RAW,...config,node_id:"Studio/one"}));
+    expect(await createNodeAgent("Studio/one",config)).toMatchObject({agent_id:"new",node_id:"Studio/one"});
+    const [path,init]=mockedFetch.mock.calls[0]!;
+    expect(path).toBe("/im/v1/nodes/Studio%2Fone/agents");
+    expect(init?.method).toBe("POST");
+    expect(new Headers(init?.headers).get("content-type")).toBe("application/json");
+    expect(JSON.parse(String(init?.body))).toEqual(config);
+  });
 
   it("preserves stable workspace error fields for UI branching", async () => {
     mockedFetch.mockResolvedValue(

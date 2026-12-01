@@ -296,7 +296,7 @@ function mockFetch(opts: {
         owner_id:'u-self',description:'',profile_version:1,default_model:null,workspace_root:null,workspace_is_default:true,
       })));
     }
-    if (url.endsWith("/im/v1/nodes")) {
+    if (url.split("?")[0].endsWith("/im/v1/nodes")) {
       return jsonResponse([
         {
           node_id: "node-prod",
@@ -1751,7 +1751,7 @@ describe("ChatWorkspacePage — integration", () => {
           }
         ]);
       }
-      if (url.endsWith("/im/v1/nodes")) {
+      if (url.split("?")[0].endsWith("/im/v1/nodes")) {
         return jsonResponse([
           {
             node_id: recovered ? "node-recovered" : "node-prod",

@@ -244,7 +244,7 @@ describe("agent create page", () => {
     expect(await screen.findByRole("heading", { name: /New agent/i })).toBeInTheDocument();
 
     expect(screen.getByLabelText(/Owning Node/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/^Initial role agreement/)).toBeInTheDocument();
+    expect(await screen.findByLabelText(/^Initial role agreement/)).toBeInTheDocument();
     expect(screen.queryByLabelText(/Custom Instructions/i)).not.toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /Global mode/ })).toBeChecked();
     if (workMode === "global") {
@@ -262,7 +262,7 @@ describe("agent create page", () => {
     fireEvent.click(screen.getByRole("button", {name:"Note"}));
     fireEvent.click(screen.getByRole("button", {name:"Sky"}));
     fireEvent.change(screen.getByLabelText("Description"), { target: { value: "runtime-created helper" } });
-    fireEvent.change(screen.getByLabelText(/^Initial role agreement/), { target: { value: "You are Agent New." } });
+    fireEvent.change(await screen.findByLabelText(/^Initial role agreement/), { target: { value: "You are Agent New." } });
     await user.click(screen.getByRole("button", { name: /plan/i }));
     await user.click(screen.getByTestId("pill-selector-tools-toggle"));
     await user.click(screen.getByRole("button", { name: /^read$/i }));
@@ -349,7 +349,7 @@ describe("agent create page", () => {
 
     const { router } = renderCreatePage();
 
-    await screen.findByRole("heading", { name: /New agent/i });
+    await screen.findByLabelText(/^Initial role agreement/);
     await user.click(screen.getByRole("button", { name: /^Create agent$/i }));
 
     expect(await screen.findByText(/Agent ID is required/i)).toBeInTheDocument();
@@ -389,7 +389,7 @@ describe("agent create page", () => {
     await screen.findByRole("heading", { name: /New agent/i });
     fireEvent.change(screen.getByLabelText(/^Agent ID/), {target: {value: "role-agent"}});
     fireEvent.change(screen.getByLabelText(/^Display Name/), {target: {value: "Role agent"}});
-    fireEvent.change(screen.getByLabelText(/^Initial role agreement/), {target: {value: "😀".repeat(1000) + "x"}});
+    fireEvent.change(await screen.findByLabelText(/^Initial role agreement/), {target: {value: "😀".repeat(1000) + "x"}});
     await user.click(screen.getByRole("button", { name: /^Create agent$/i }));
 
     expect(screen.getByLabelText(/^Initial role agreement/)).toHaveAttribute("aria-invalid", "true");
@@ -614,7 +614,7 @@ describe("agent create page", () => {
     fireEvent.change(screen.getByLabelText(/^Display Name/), { target: { value: "Agent New" } });
     fireEvent.click(screen.getByRole("button", {name:"Note"}));
     fireEvent.click(screen.getByRole("button", {name:"Sky"}));
-    fireEvent.change(screen.getByLabelText(/^Initial role agreement/), { target: { value: "You are Agent New." } });
+    fireEvent.change(await screen.findByLabelText(/^Initial role agreement/), { target: { value: "You are Agent New." } });
     await user.click(screen.getByRole("button", { name: /^Create agent$/i }));
 
     expect(await screen.findByText(/409.*agent already exists/i)).toBeInTheDocument();
@@ -814,12 +814,12 @@ describe("agent create prompt preview", () => {
     await screen.findByRole("heading", {name: /New agent/i});
     fireEvent.change(screen.getByLabelText(/^Agent ID/), {target: {value: "role-conflict"}});
     fireEvent.change(screen.getByLabelText(/^Display Name/), {target: {value: "Role conflict"}});
-    fireEvent.change(screen.getByLabelText(/^Initial role agreement/), {target: {value: "New proposed responsibilities"}});
+    fireEvent.change(await screen.findByLabelText(/^Initial role agreement/), {target: {value: "New proposed responsibilities"}});
     fireEvent.click(screen.getByRole("button", {name: /^Create agent$/i}));
     expect(await screen.findByText(/This workspace already has a different role agreement/)).toBeInTheDocument();
     expect(screen.getByLabelText(/^Initial role agreement/)).toHaveValue("New proposed responsibilities");
     expect(screen.queryByText(/configuration has changed/i)).not.toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText(/^Initial role agreement/), {target: {value: ""}});
+    fireEvent.change(await screen.findByLabelText(/^Initial role agreement/), {target: {value: ""}});
     fireEvent.click(screen.getByRole("button", {name: /^Create agent$/i}));
     await waitFor(() => expect(apiMocks.createNodeAgentMock).toHaveBeenCalledTimes(2));
     expect(apiMocks.createNodeAgentMock.mock.calls[1][1].initial_role).toBeUndefined();
@@ -835,7 +835,7 @@ describe("agent create prompt preview", () => {
     await screen.findByText(/Select a node/i);
 
     const previewToggle = await screen.findByRole("button", { name: /Preview stable system prompt/i });
-    fireEvent.change(screen.getByLabelText(/^Initial role agreement/), {target: {value: "Unsaved initial role"}});
+    fireEvent.change(await screen.findByLabelText(/^Initial role agreement/), {target: {value: "Unsaved initial role"}});
     await user.click(previewToggle);
 
     await waitFor(() => {

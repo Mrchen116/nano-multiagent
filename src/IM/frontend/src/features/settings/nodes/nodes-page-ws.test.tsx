@@ -104,7 +104,7 @@ describe("nodes page — node.status_changed WS subscription", () => {
           })
         );
       }
-      if (url === "/im/v1/nodes") {
+      if (url.split("?")[0] === "/im/v1/nodes") {
         return Promise.resolve(
           new Response(
             JSON.stringify([

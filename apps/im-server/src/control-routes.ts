@@ -1,7 +1,7 @@
 import { settingsHttp } from '@nano/product-contracts/im-settings-http';
 import { controlHttp, pluginWrite, settingsSections } from '@nano/product-contracts/im-control-http';
 import { jsonRouteOptions } from './json-response.js';
-import {allowlistOptions, modelOptions, featureOptions, readNodeCreationCapabilities, createAgent} from './agent-creation.js';
+import {allowlistOptions, modelOptions, featureOptions, cachedNodeCreationCapabilities, readNodeCreationCapabilities, createAgent} from './agent-creation.js';
 import type {FastifyInstance, FastifyRequest} from 'fastify';
 import {all, one, fail, body, query, now, type ImContext, type Row} from './context.js';
 import {bearer, canAccessSpace, isPersonalAgent, ownerAccount, requireCompanyAdmin} from './identity.js';
@@ -117,12 +117,21 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     if (!response) fail(503, "target_node_id is not connected");
     return response;
   };
-  app.route({...jsonRouteOptions(controlHttp.nodes), handler: async (req) =>
-    all(
-      ctx.db,
-      "SELECT * FROM nodes WHERE owner_id=? ORDER BY node_id",
-      (await user(req)).owner_id,
-    ).map(node => ({...nodeResponse(node), ...(ctx.updates ? {update: ctx.updates.view(node)} : {})}))});
+  app.route({...jsonRouteOptions(controlHttp.nodes),handler:async (req, reply) => {
+    const owner = (await user(req)).owner_id;
+    const nodes: Row[] = all(ctx.db, "SELECT * FROM nodes WHERE owner_id=? ORDER BY node_id", owner)
+      .map(node => ({...nodeResponse(node), ...(ctx.updates ? {update: ctx.updates.view(node)} : {})}));
+    if (query(req).include === "creation_capabilities") {
+      reply.header("Cache-Control", "private, no-store");
+      const target = nodes.find(node => node.status !== "offline");
+      if (target?.status === "online") {
+        const cached = cachedNodeCreationCapabilities(ctx, target.node_id, owner);
+        if (cached) target.creation_capabilities = cached;
+      }
+      controlHttp.creationNodes.response.parse(nodes);
+    }
+    return nodes;
+  }});
   app.route({...jsonRouteOptions(settingsHttp.nodeConfig), handler: async (req) => {
     const u = await user(req),
       p = {node_id:controlRouteId(req, 'node_id')},

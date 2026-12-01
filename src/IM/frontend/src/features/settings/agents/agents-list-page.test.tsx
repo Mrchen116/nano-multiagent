@@ -55,7 +55,7 @@ function mockAgentsAndNodes(agents: unknown = SAMPLE_AGENTS, nodes: unknown = SA
   fetchMock.mockImplementation(async (input) => {
     const url = typeof input === "string" ? input : input.toString();
     if (url.includes("/im/v1/contacts?")) return jsonResponse({items: (agents as typeof SAMPLE_AGENTS).map(a => ({ user_id: a.agent_id, kind: "agent", agent_id: a.agent_id, owner_id: a.owner_id, display_name: a.display_name, owner_display_name: "Owner", node_name: "MacBook", status: a.node_status, work_mode: "single_thread" })), next_cursor: null});
-    if (url.endsWith("/im/v1/nodes")) return jsonResponse(nodes);
+    if (url.split("?")[0].endsWith("/im/v1/nodes")) return jsonResponse(nodes);
     return new Response(null, { status: 404 });
   });
 }
@@ -115,7 +115,7 @@ describe("agents list page", () => {
     let attempts = 0;
     fetchMock.mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url.endsWith("/im/v1/nodes")) return jsonResponse(SAMPLE_NODES);
+      if (url.split("?")[0].endsWith("/im/v1/nodes")) return jsonResponse(SAMPLE_NODES);
       if (url.includes("/im/v1/contacts?")) {
         attempts += 1;
         return attempts === 1
