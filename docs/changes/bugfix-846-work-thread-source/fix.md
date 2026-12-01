@@ -18,3 +18,5 @@
 | 审查编组 | 必须回答的问题 | 能力 | 验证方法 |
 |---|---|---|---|
 | Work 回链 | 有权读取的旧/新 Work 原回复能否准确定位并返回，错误边界和主线是否保持？ | 独立代码审查、产品旅程 | 有界自动化回归与隔离实际 Web 入口，复用现有话题定位的测试 |
+
+Platform-Parity-Exempt: Web、macOS Desktop 和 Windows Desktop 共用此次修改的聊天路由；原生 iOS 的 Work 回链独立，由本 unit 明确排除，Node 与协议未变。
