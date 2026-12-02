@@ -60,9 +60,7 @@
 .im-auth-oauth-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 .im-auth-divider { display: flex; align-items: center; gap: 12px; color: #867294; font-size: 12px; margin-top: 4px; }
 .im-auth-divider::before, .im-auth-divider::after { content: ''; flex: 1; height: 1px; background: #e4dbf0; }
-.im-auth-password-block { display: grid; gap: 8px; }
-.im-auth-forgot-row { display: flex; justify-content: flex-end; }
-.im-auth-forgot-link { font-size: 13px; }
+.im-auth-forgot-link { font-size: 13px; font-weight: 500; }
 .im-auth-email-row { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; }
 .im-auth-code-btn { min-height: 51px; padding: 0 16px; border: 1px solid #d6cbe3; border-radius: 8px; background: #f8f5fd; color: #302049; font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer; }
 .im-auth-code-btn:hover:not(:disabled) { background: #efe8fb; border-color: #9b82bd; }

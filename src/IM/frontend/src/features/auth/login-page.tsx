@@ -183,25 +183,23 @@ export function LoginPage() {
           inputRef={usernameRef}
           disabled={submitting}
         />
-        <div className="im-auth-password-block">
-          <AuthPasswordField
-            id="password"
-            label={t("auth.login.password")}
-            value={password}
-            onValueChange={(value) => updateField("password", value)}
-            autoComplete="current-password"
-            error={feedback(fieldErrors.password)}
-            inputRef={passwordRef}
-            disabled={submitting}
-            showLabel={t("auth.common.showPassword")}
-            hideLabel={t("auth.common.hidePassword")}
-          />
-          <div className="im-auth-forgot-row">
+        <AuthPasswordField
+          id="password"
+          label={t("auth.login.password")}
+          labelAction={
             <Link className="im-auth-link im-auth-forgot-link" to="/forgot-password" state={{ from }}>
               {t("auth.login.forgotPassword")}
             </Link>
-          </div>
-        </div>
+          }
+          value={password}
+          onValueChange={(value) => updateField("password", value)}
+          autoComplete="current-password"
+          error={feedback(fieldErrors.password)}
+          inputRef={passwordRef}
+          disabled={submitting}
+          showLabel={t("auth.common.showPassword")}
+          hideLabel={t("auth.common.hidePassword")}
+        />
         {cooldown.remaining > 0 && (
           <AuthAlert id="auth-feedback">{t("company.cooldown", { seconds: cooldown.remaining })}</AuthAlert>
         )}
