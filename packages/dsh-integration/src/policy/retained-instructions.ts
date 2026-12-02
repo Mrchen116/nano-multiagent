@@ -25,9 +25,34 @@ export function retainInstructions(agent: Agent, inherited: Row[] = [], ownerId?
   const events = scopedChatEvents(agent.session.snapshotEvents());
   let previous: Row | undefined;
   const calls = new Map<string, string>();
+  const sendCalls = new Map<string, { target: string; text: string }>();
+  const lastSentByTarget = new Map<string, { assistant: string; message_id?: string; target: string }>();
   const messages = new Map<string, Row>();
   const fragments = new Map<string, { unit: Row; parts: Map<number, unknown[]>; total: number }>();
   const pending = new Set<Row>();
+  const normTarget = (value: unknown) => (typeof value === 'string' ? value.replace(/^conversation:/, '').trim() : '');
+  const recordSentCall = (callId: string, args: unknown) => {
+    const parsed = typeof args === 'string' ? (() => { try { return record(JSON.parse(args)); } catch { return undefined; } })() : record(args);
+    const target = normTarget(parsed?.target);
+    const text = typeof parsed?.text === 'string' ? parsed.text.trim() : '';
+    if (target && text) sendCalls.set(callId, { target, text });
+  };
+  const recordSentResult = (callId: string, rawText: string) => {
+    const sent = sendCalls.get(callId);
+    if (!sent) return;
+    try {
+      const res = record(JSON.parse(rawText));
+      if (res?.status !== 'sent') return;
+      const entry = {
+        assistant: sent.text,
+        ...(typeof res.message_id === 'string' ? { message_id: res.message_id } : {}),
+        target: normTarget(res.conversation_id) || normTarget(res.target) || sent.target,
+      };
+      for (const key of new Set([sent.target, normTarget(res.target), normTarget(res.conversation_id)].filter(Boolean))) {
+        lastSentByTarget.set(key, entry);
+      }
+    } catch { /* Non-structured results cannot attest delivery. */ }
+  };
   const eligible = (sender: Row | undefined) => !ownerId || sender?.is_owner === true || sender?.id === ownerId || sender?.user_id === ownerId;
   const addPage = (page: Row, observation: string) => {
     if (!Array.isArray(page.messages)) return;
@@ -48,9 +73,12 @@ export function retainInstructions(agent: Agent, inherited: Row[] = [], ownerId?
       const quote=record(message.reply_to);
       const replyId = quote?.message_id ?? (typeof message.reply_to === 'string' ? message.reply_to : message.reply_to_message_id);
       const reply = replyId ? messages.get(`${conversation ?? ''}:${replyId}`) : undefined;
+      const convKey = normTarget(conversation);
+      const sentBefore = !replyId && !immediate && convKey ? lastSentByTarget.get(convKey) : undefined;
+      if (sentBefore && convKey) lastSentByTarget.delete(convKey);
       const unit = {id: key, original_message: message,
         context: {conversation_id: conversation, conversation_type: source?.conversation_type ?? page.conversation_type, delivery: source?.delivery ?? page.delivery, observation},
-        ...(replyId ? {reply_target: reply ?? quote ?? {id: replyId, unavailable: true}} : immediate ? {preceding_message:immediate} : {})};
+        ...(replyId ? {reply_target: reply ?? quote ?? {id: replyId, unavailable: true}} : immediate ? {preceding_message:immediate} : sentBefore ? {preceding_sent_message:sentBefore} : {})};
       if (!partial) { units.push(unit); continue; }
       // Inbox pages number individual parts; conversations can coalesce a range per page.
       const range = record(message.partial);
@@ -91,7 +119,10 @@ export function retainInstructions(agent: Agent, inherited: Row[] = [], ownerId?
     if (event.type === 'assistant/message') {
       const message = event.data.message;
       if (body(message.content)) previous = {assistant: body(message.content), id: message.id, visibility: ownerId ? 'private' : 'context'};
-      for (const block of message.content) if (block.type === 'tool-call') calls.set(block.id, block.name);
+      for (const block of message.content) if (block.type === 'tool-call') {
+        calls.set(block.id, block.name);
+        if (block.name === 'send_message') recordSentCall(block.id, block.arguments);
+      }
     } else if (event.type === 'user/message') {
       const message = event.data;
       if(message.source.kind==='compact-checkpoint'&&!units.length)incomplete=true;
@@ -103,9 +134,15 @@ export function retainInstructions(agent: Agent, inherited: Row[] = [], ownerId?
       previous = undefined;
     } else if (event.type === 'tool/result' && !event.data.message.isError) {
       const message = event.data.message;
-      if (!['inbox','conversations','read_messages','search_messages'].includes(calls.get(message.toolCallId) ?? '')) continue;
+      const toolName = calls.get(message.toolCallId) ?? '';
+      if (toolName === 'send_message') { recordSentResult(message.toolCallId, body(message.content)); continue; }
+      if (!['inbox','conversations','read_messages','search_messages'].includes(toolName)) continue;
       try { const page = record(JSON.parse(body(message.content))); if (page) addPage(page, 'restored'); } catch { /* Non-structured results cannot attest human origin. */ }
-    } else if (event.type === 'tool/ptc-dispatch' && !event.data.isError && ['inbox','conversations','read_messages','search_messages'].includes(event.data.name)) {
+    } else if (event.type === 'tool/ptc-dispatch-start' && event.data.name === 'send_message') {
+      recordSentCall(event.data.subCallId, event.data.arguments);
+    } else if (event.type === 'tool/ptc-dispatch' && !event.data.isError) {
+      if (event.data.name === 'send_message') { recordSentResult(event.data.subCallId, body(event.data.content)); continue; }
+      if (!['inbox','conversations','read_messages','search_messages'].includes(event.data.name)) continue;
       try { const page = record(JSON.parse(body(event.data.content))); if (page) addPage(page, 'restored'); } catch { /* Same provenance rule for PTC. */ }
     }
   }
@@ -113,19 +150,51 @@ export function retainInstructions(agent: Agent, inherited: Row[] = [], ownerId?
   return {units: unique, incomplete: incomplete || pending.size > 0};
 }
 
+function unitTextsPresentIn(unit: Row, surface: string): boolean {
+  if (!surface || surface.includes('<guardian_truncated')) return false;
+  const orig = record(unit.original_message);
+  if (!orig) return false;
+  let text = '';
+  if (typeof orig.user === 'string') text = orig.user;
+  else if (Array.isArray(orig.content)) {
+    text = orig.content
+      .map(part => {
+        const b = record(part);
+        return b?.type === 'text' && typeof b.text === 'string' ? b.text : '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  if (!text || !surface.includes(text)) return false;
+  const origId = typeof orig.id === 'string' ? orig.id : typeof orig.message_id === 'string' ? orig.message_id : '';
+  if (origId && !surface.includes(`msg=${origId}`) && !surface.includes(`"id":"${origId}"`) && !surface.includes(`"messageId":"${origId}"`)) {
+    return false;
+  }
+  const sent = record(unit.preceding_sent_message);
+  if (sent && typeof sent.assistant === 'string' && !surface.includes(sent.assistant)) return false;
+  return true;
+}
+
 /** Select complete recent units and resend those absent from the actual reviewer surface. */
-export function retainedEnvelope(retained: RetainedInstructions, history: readonly Message[], budget: number): string {
-  const selected: string[] = [];
+export function retainedEnvelope(retained: RetainedInstructions, history: readonly Message[], budget: number, currentTranscript = ''): string {
+  const selected: { unit: Row; serialized: string }[] = [];
   const warning='<instructions_incomplete>Original instruction evidence is incomplete. Remaining permissions are not the complete authorization; omitted restrictions or withdrawals may exist.</instructions_incomplete>';
   const render=(units:string[],incomplete:boolean)=>`<original_instructions>\n${units.join('\n')}\n${incomplete?warning:''}\n</original_instructions>\n`;
   let omitted = retained.incomplete;
+  const seen = new Set<string>();
   // The newest projection wins when a live root unit also exists in the spawn snapshot.
-  for (const serialized of new Set([...retained.units].reverse().map(unit => JSON.stringify(unit)))) {
-    if (tokenCost(render([serialized,...selected],true)) > budget) { omitted = true; break; }
-    selected.unshift(serialized);
+  for (const unit of [...retained.units].reverse()) {
+    const serialized = JSON.stringify(unit);
+    if (seen.has(serialized)) continue;
+    seen.add(serialized);
+    if (tokenCost(render([serialized, ...selected.map(s => s.serialized)], true)) > budget) { omitted = true; break; }
+    selected.unshift({ unit, serialized });
   }
   const visible = history.flatMap(message => message.content.filter(block => block.type === 'text').map(block => block.text));
-  const missing = selected.filter(unit => !visible.some(text => text.includes(unit)));
+  const combinedSurface = [...visible, ...(currentTranscript ? [currentTranscript] : [])].join('\n');
+  const missing = selected
+    .filter(({ unit, serialized }) => !visible.some(text => text.includes(serialized)) && !unitTextsPresentIn(unit, combinedSurface))
+    .map(({ serialized }) => serialized);
   if (!missing.length && !omitted) return '';
   return render(missing,omitted);
 }

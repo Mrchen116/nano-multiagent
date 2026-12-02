@@ -1,6 +1,6 @@
 import {ComputerHost} from './computer/host.js';
 /** Nano's sole stdio server inside an unmodified DSH profile. */
-import { personalEvidenceMessages, personalReviewAction, personalReviewImages, reviewPersonal, assertPersonalConfiguration } from './personal-security.js';
+import { buildDisclosureEvidence, personalEvidenceMessages, personalReviewAction, personalReviewImages, reviewPersonal, assertPersonalConfiguration } from './personal-security.js';
 import { randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import { writeSync } from 'node:fs';
@@ -1253,12 +1253,11 @@ export default class NanoRuntime {
         try {
           return await (await codex).reviewDisclosure({agent:lineage[0]!,config,action:personalReviewAction(evidence),images:await personalReviewImages(ctx,evidence),
             evidence:async()=>{
+              const multiScope = lineage.length > 1;
               const scopes=await Promise.all([...lineage].reverse().map(async scope=>{
                 const assembly=await assembleAgentPrompt(ctx, scope);
                 const rows=await (await approval).sources.history(scope,scope.id===sessionId?callId:undefined,false,{toolResults:true,fullAssistant:true,privateContext:true});
-                return [{context:renderPrompt(assembly),origin:{kind:'runtime-system'},session_id:scope.id},
-                  {context:renderContextSnapshot(assembly),origin:{kind:'runtime-context'},session_id:scope.id},
-                  ...rows.map(row=>({...row,session_id:scope.id}))];
+                return buildDisclosureEvidence({scopeId:scope.id,contextSnapshot:renderContextSnapshot(assembly),rows,multiScope});
               }));
               return scopes.flat();
             }});
