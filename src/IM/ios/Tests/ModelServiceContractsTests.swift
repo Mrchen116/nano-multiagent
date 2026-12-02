@@ -124,7 +124,7 @@ struct ModelServiceContractsTests {
         try JSONDecoder().decode(ModelServiceSetupStatus.self, from: snapshotData(revision: revision))
     }
     private func snapshotData(revision: String, operation: String? = nil) throws -> Data {
-        let base = #"{"revision":"REVISION","services":[{"provider":"team","display_name":"团队模型","native":false,"source":"custom","protocol":"openai-responses","base_url":"https://team.example/v1","credential_stored":true,"models":[{"name":"team/research-model","id":"research-model","display_name":"研究模型","context_window":128000,"max_tokens":8000,"input":["text","image"]},{"name":"team/fast-model","id":"fast-model"}]}],"catalog":[{"provider":"openai","display_name":"OpenAI","models":[{"id":"catalog-model","name":"Catalog","contextWindow":64000,"maxTokens":4000,"inputModalities":["text","image"]}]}]}"#
+        let base = #"{"revision":"REVISION","default_model":"team/research-model","workspace_base":"/workspace","models":[],"services":[{"provider":"team","display_name":"团队模型","native":false,"source":"custom","protocol":"openai-responses","base_url":"https://team.example/v1","credential_stored":true,"models":[{"name":"team/research-model","id":"research-model","display_name":"研究模型","context_window":128000,"max_tokens":8000,"input":["text","image"]},{"name":"team/fast-model","id":"fast-model"}]}],"catalog":[{"provider":"openai","display_name":"OpenAI","models":[{"id":"catalog-model","name":"Catalog","contextWindow":64000,"maxTokens":4000,"inputModalities":["text","image"]}]}]}"#
         var object = try #require(JSONSerialization.jsonObject(with: Data(base.replacingOccurrences(of: "REVISION", with: revision).utf8)) as? [String: Any])
         if let operation { object["operation"] = try JSONSerialization.jsonObject(with: Data(operation.utf8)) }
         return try JSONSerialization.data(withJSONObject: object)
@@ -138,7 +138,7 @@ private actor ModelServiceTestTransport: HTTPTransport {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         if request.url?.path == "/im/v1/auth/login" {
-            data = Data(#"{"access_token":"access","refresh_token":"refresh","user":{"id":"test","username":"test","display_name":"Test","owner_id":"test","locale":"zh","membership_status":"active","is_company_admin":false,"owned_node_ids":[],"created_at":"2026-10-22"}}"#.utf8)
+            data = Data(#"{"access_token":"access","refresh_token":"refresh","user":{"id":"test","username":"test","display_name":"Test","owner_id":"test","locale":"zh","default_entry_node_id":null,"membership_status":"active","is_company_admin":false,"owned_node_ids":[],"created_at":"2026-10-22"}}"#.utf8)
         } else {
             let input = try JSONDecoder().decode([String: JSONValue].self, from: request.httpBody ?? Data())
             actions.append(input["action"]?.stringValue ?? "")

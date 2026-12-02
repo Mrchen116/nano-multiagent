@@ -149,6 +149,9 @@ jobs:
         with:
           workspaces: apps/desktop
       - name: Build matching IM and Node
+        # Windows may resolve a pnpm hardlink to its extensionless store object during TS type lookup.
+        env:
+          pnpm_config_package_import_method: ${{ runner.os == 'Windows' && 'copy' || 'auto' }}
         run: |
           pnpm install --frozen-lockfile
           pnpm --filter "@nano/node..." --filter "@nano/im-server..." -r --if-present build

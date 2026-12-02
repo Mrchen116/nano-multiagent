@@ -2098,9 +2098,11 @@ fn im_proxy_request(
         // inspect skills and apply the new selection through the same receipt path.
         ("POST", ["agents", _, "skills", "migrate"]) => 5,
         ("GET", ["agents", _, "settings"]) => {
-            let saved = Query::<desktop_http::SettingsQuery>::try_from_uri(uri)
-                .is_ok_and(|query| query.view.as_deref() == Some("saved"));
-            if saved {
+            let Ok(query) = Query::<desktop_http::SettingsQuery>::try_from_uri(uri) else {
+                // Invalid queries are rejected by IM without an inspection RPC.
+                return request;
+            };
+            if query.view.as_deref() == Some("saved") {
                 return request;
             }
             0
@@ -2752,16 +2754,7 @@ mod tests {
             (Method::GET, "/im/v1/nodes/pc/capabilities", rpc),
             (Method::GET, "/im/v1/agents/bot/capabilities", rpc),
             (Method::GET, "/im/v1/agents/bot/settings?view=live", rpc),
-            (
-                Method::GET,
-                "/im/v1/agents/bot/settings?section=models",
-                rpc,
-            ),
-            (
-                Method::GET,
-                "/im/v1/agents/bot/settings?view=saved&view=live",
-                rpc,
-            ),
+            (Method::GET, "/im/v1/agents/bot/settings", rpc),
             (
                 Method::POST,
                 "/im/v1/agents/bot/skills/migrate",
@@ -2782,7 +2775,9 @@ mod tests {
             (Method::PATCH, "/im/v1/personal-agent"),
             (Method::POST, "/im/v1/personal-agent/policy"),
             (Method::POST, "/im/v1/personal-agent/"),
-            (Method::GET, "/im/v1/agents/bot/settings?x=1&view=%73aved"),
+            (Method::GET, "/im/v1/agents/bot/settings?view=%73aved"),
+            (Method::GET, "/im/v1/agents/bot/settings?section=models"),
+            (Method::GET, "/im/v1/agents/bot/settings?view=saved&view=live"),
             (Method::GET, "/im/v1/agents/bot/settings/sections/skills"),
             (Method::GET, "/im/v1/nodes//capabilities"),
             (Method::POST, "/im/v1/nodes/pc/capabilities"),
