@@ -8,6 +8,7 @@ import { setLanguage } from "../../i18n";
 import { LoginPage } from "./login-page";
 import { RegisterPage } from "./register-page";
 import { AUTH_STORAGE_KEY, useAuthStore } from "./auth-store";
+import { DEFAULT_AUTH_CONFIG, setAuthConfigCacheForTest } from "./use-auth-config";
 
 const SAMPLE_USER = testAuthUser("user-9", "poppy", "Poppy");
 
@@ -28,11 +29,13 @@ describe("auth form experience", () => {
   beforeEach(() => {
     localStorage.clear();
     setLanguage("en");
+    setAuthConfigCacheForTest(DEFAULT_AUTH_CONFIG);
     useAuthStore.getState().clear();
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    setAuthConfigCacheForTest(null);
     localStorage.clear();
   });
 

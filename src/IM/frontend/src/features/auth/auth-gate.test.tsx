@@ -8,6 +8,7 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { AUTH_STORAGE_KEY, useAuthStore } from "./auth-store";
 import { LoginPage } from "./login-page";
 import { RequireAuth } from "./require-auth";
+import { DEFAULT_AUTH_CONFIG, setAuthConfigCacheForTest } from "./use-auth-config";
 
 const SAMPLE_USER = testAuthUser("user-7", "alex", "Alex");
 
@@ -54,6 +55,7 @@ describe("auth gate", () => {
 
   beforeEach(() => {
     localStorage.clear();
+    setAuthConfigCacheForTest(DEFAULT_AUTH_CONFIG);
     useAuthStore.getState().clear();
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(SAMPLE_USER), { status: 200 }));
   });
@@ -62,6 +64,7 @@ describe("auth gate", () => {
     vi.useRealTimers();
     if (originalLocks) Object.defineProperty(window.navigator, "locks", originalLocks);
     vi.restoreAllMocks();
+    setAuthConfigCacheForTest(null);
     localStorage.clear();
   });
 

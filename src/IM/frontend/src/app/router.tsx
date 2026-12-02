@@ -5,6 +5,9 @@ import { App } from "./App";
 import { BindConfirmPage } from "../features/chat/bind-confirm-page";
 import { LoginPage } from "../features/auth/login-page";
 import { RegisterPage } from "../features/auth/register-page";
+import { ForgotPasswordPage } from "../features/auth/forgot-password-page";
+import { ResetPasswordPage } from "../features/auth/reset-password-page";
+import { OAuthCompletePage } from "../features/auth/oauth-complete-page";
 import { MembershipPage } from "../features/auth/membership-page";
 import { CompanyMembersPage } from "../features/settings/company/company-members-page";
 import { RequireAuth } from "../features/auth/require-auth";
@@ -69,6 +72,9 @@ export const appRoutes: RouteObject[] = [
   { path: "/membership", element: <MembershipPage /> },
   { path: "/login", element: <LoginPage /> },
   { path: "/register", element: <RegisterPage /> },
+  { path: "/forgot-password", element: <ForgotPasswordPage /> },
+  { path: "/reset-password", element: <ResetPasswordPage /> },
+  { path: "/auth/oauth/complete", element: <OAuthCompletePage /> },
   {
     element: (
       <RequireAuth>

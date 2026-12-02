@@ -151,6 +151,12 @@ export function openDatabase(path: string): DatabaseSync {
         addColumn("users", column, "TEXT");
       }
     });
+    migrate("auth-phase1-v1", () => {
+      addColumn("users", "email", "TEXT");
+      addColumn("users", "email_verified_at", "TEXT");
+      // Index depends on the new email column, so it must run after ALTER TABLE on existing DBs.
+      db.exec("CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users(lower(email)) WHERE email IS NOT NULL");
+    });
     migrate("direct-thread-unread-v1", () => {
       // Backfill per-thread follow and unread delivery state for existing internal direct chats,
       // excluding external mirror chats and system/thread_unfollowed notice rows.

@@ -2,7 +2,7 @@ import { workHttp } from '@nano/product-contracts/im-work-http';
 import {rejectDeletedExecution} from './agent-deletion.js';
 import { isRasterImageMime } from '@nano/product-contracts';
 import { requireLifecycle } from './agent-lifecycle.js';
-import { canCollaborateWithAgent, canViewAgentWork, agentAvailable, ownerAccount } from "./identity.js";
+import { canCollaborateWithAgent, canViewAgentWork, agentAvailable, humanUserSql, ownerAccount } from "./identity.js";
 import { isOwnerInternalConversation } from "./collaboration.js";
 import { createHash, randomUUID } from "node:crypto";
 import { searchMessages } from "./message-search.js";
@@ -134,9 +134,8 @@ export class Work {
     const profile = one(this.db, "SELECT * FROM agent_profiles WHERE agent_id=? AND node_id=? AND is_stale=0", root, node);
     if (!profile) return;
     const users = all(this.db,
-      `SELECT * FROM users WHERE id IN (SELECT value FROM json_each(?))
-       AND username NOT LIKE 'agent:%'
-       AND (personal_space_enabled=1 OR membership_status='active') AND password_hash IS NOT NULL`, JSON.stringify(connected),
+      `SELECT u.* FROM users u WHERE u.id IN (SELECT value FROM json_each(?))
+       AND (u.personal_space_enabled=1 OR u.membership_status='active') AND ${humanUserSql('u')}`, JSON.stringify(connected),
     ).filter(u => canViewAgentWork(this.db, u, profile)).map(u => u.id);
     this.ctx.gateway.broadcast(users, {
       op: "event", event_type: "agent.work.updated",

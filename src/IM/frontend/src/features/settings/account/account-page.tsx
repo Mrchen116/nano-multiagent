@@ -21,6 +21,7 @@ import {
   loadAvatarImageSource,
   type PreparedAvatarSource,
 } from "./avatar-crop-dialog";
+import { AccountSecurityCard } from "./account-security-card";
 import "../settings-surfaces.css";
 
 const MAX_AVATAR_FILE_BYTES = 5 * 1024 * 1024;
@@ -468,6 +469,8 @@ export function AccountPage() {
             )}
           </div>
         )}
+
+        <AccountSecurityCard />
 
         <section className="settings-card settings-section">
           <header>

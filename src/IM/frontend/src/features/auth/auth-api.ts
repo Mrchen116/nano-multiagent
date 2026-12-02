@@ -1,5 +1,17 @@
-import { identityRequests, type IdentityRequest, type LoginInput, type RegisterInput } from '@nano/product-contracts/im-identity-http';
+import {
+  browserSessionHeader,
+  identityRequests,
+  type AccountSecurity,
+  type AuthConfig,
+  type BrowserSession,
+  type IdentityRequest,
+  type InviteCodeItem,
+  type LoginInput,
+  type OAuthProviderName,
+  type RegisterInput,
+} from '@nano/product-contracts/im-identity-http';
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
+import { authFetch } from './auth-fetch';
 
 export const AUTH_REQUEST_TIMEOUT_MS = 10_000;
 
@@ -14,28 +26,19 @@ export function withBase(path: string) {
 export class AuthApiError extends Error {
   status: number;
   detail: string;
+  code?: string;
   retryAfter: number;
-  constructor(status: number, detail: string, retryAfter = 0) {
+  constructor(status: number, detail: string, retryAfter = 0, code?: string) {
     super(`auth request failed: ${status} (${detail})`);
     this.name = "AuthApiError";
     this.status = status;
     this.detail = detail;
+    this.code = code;
     this.retryAfter = retryAfter;
   }
 }
 
-/** Bound an authentication network operation so half-open connections cannot stall hydration or session locks.
- *
- * Args:
- *   operation: Async request callback receiving an `AbortSignal` that aborts when the deadline expires.
- *   timeoutMs: Deadline in milliseconds before aborting (defaults to `AUTH_REQUEST_TIMEOUT_MS`).
- *
- * Returns:
- *   Resolved value of `operation`.
- *
- * Raises:
- *   DOMException: `TimeoutError` when `operation` does not settle within `timeoutMs`.
- */
+/** Bound an authentication network operation so half-open connections cannot stall hydration or session locks. */
 export async function withAuthRequestTimeout<T>(
   operation: (signal: AbortSignal) => Promise<T>,
   timeoutMs = AUTH_REQUEST_TIMEOUT_MS
@@ -58,22 +61,49 @@ export async function withAuthRequestTimeout<T>(
   }
 }
 
+async function parseErrorResponse(res: Response): Promise<AuthApiError> {
+  const text = await res.text();
+  let detail = text || res.statusText;
+  let code: string | undefined;
+  try {
+    const parsed = JSON.parse(text) as { detail?: string | { code?: string; message?: string } };
+    if (typeof parsed.detail === "string" && parsed.detail.length > 0) {
+      detail = parsed.detail;
+    } else if (parsed.detail && typeof parsed.detail === "object") {
+      code = typeof parsed.detail.code === "string" ? parsed.detail.code : undefined;
+      detail = parsed.detail.message || code || detail;
+    }
+  } catch {
+    // ignore json parse failure; raw text is the detail
+  }
+  return new AuthApiError(res.status, detail, Number(res.headers.get("Retry-After")) || 0, code);
+}
+
 async function sendSession<T>(request: IdentityRequest<T>): Promise<T> {
   return withAuthRequestTimeout(async (signal) => {
-    const res = await fetchImHttp(withBase(request.path), {...request.init, signal}, request.path);
-    if (!res.ok) {
-      const text = await res.text();
-      let detail = text || res.statusText;
-      try {
-        const parsed = JSON.parse(text) as { detail?: string };
-        if (typeof parsed.detail === "string" && parsed.detail.length > 0) detail = parsed.detail;
-      } catch {
-        // ignore json parse failure; raw text is the detail
-      }
-      throw new AuthApiError(res.status, detail, Number(res.headers.get("Retry-After")) || 0);
-    }
+    const res = await fetchImHttp(withBase(request.path), { ...request.init, signal }, request.path);
+    if (!res.ok) throw await parseErrorResponse(res);
     return request.decode(await res.json());
   });
+}
+
+async function sendAuthed<T>(request: IdentityRequest<T>): Promise<T> {
+  const res = await authFetch(request.path, request.init);
+  if (!res.ok) throw await parseErrorResponse(res);
+  return request.decode(await res.json());
+}
+
+export function getAuthConfig(): Promise<AuthConfig> {
+  return sendSession(identityRequests.config());
+}
+
+export function sendEmailCode(input: {
+  purpose: "register" | "password_reset";
+  email: string;
+  invite_code?: string;
+  locale?: string;
+}) {
+  return sendSession(identityRequests.sendEmailCode(input));
 }
 
 export function login(input: LoginInput) {
@@ -84,10 +114,104 @@ export function register(input: RegisterInput) {
   return sendSession(identityRequests.register(input));
 }
 
+export function confirmPasswordReset(input: { email: string; code: string; new_password: string }) {
+  return sendSession(identityRequests.confirmPasswordReset(input));
+}
+
+export function inspectResetLink(token: string) {
+  return sendSession(identityRequests.inspectResetLink(token));
+}
+
+export function confirmResetLink(token: string, newPassword: string) {
+  return sendSession(identityRequests.confirmResetLink(token, newPassword));
+}
+
+export function oauthExchange(code: string) {
+  return sendSession(identityRequests.oauthExchange(code));
+}
+
+export function oauthStartUrl(
+  provider: OAuthProviderName,
+  options: { returnTo?: string; inviteCode?: string; locale?: string } = {},
+): string {
+  const query = new URLSearchParams({ client: "web" });
+  if (options.returnTo) query.set("return_to", options.returnTo);
+  if (options.inviteCode) query.set("invite_code", options.inviteCode);
+  if (options.locale) query.set("locale", options.locale);
+  return withBase(`/im/v1/auth/oauth/${encodeURIComponent(provider)}/start?${query.toString()}`);
+}
+
 export function refreshTokens() {
   return sendSession(identityRequests.refresh());
 }
 
 export function logoutApi() {
   return sendSession(identityRequests.logout());
+}
+
+export function getAccountSecurity(): Promise<AccountSecurity> {
+  return sendAuthed(identityRequests.security());
+}
+
+export async function changePasswordApi(input: {
+  current_password?: string;
+  new_password: string;
+}): Promise<BrowserSession> {
+  const req = identityRequests.changePassword(input);
+  const res = await authFetch(req.path, {
+    ...req.init,
+    credentials: "include",
+    headers: {
+      ...(req.init.headers as Record<string, string> | undefined),
+      [browserSessionHeader.name]: browserSessionHeader.value,
+    },
+  });
+  if (!res.ok) throw await parseErrorResponse(res);
+  return req.decode(await res.json());
+}
+
+export function sendBindEmailCode(input: { email: string; locale?: string }) {
+  return sendAuthed(identityRequests.sendBindEmailCode(input));
+}
+
+export function confirmBindEmail(input: { email: string; code: string }): Promise<AccountSecurity> {
+  return sendAuthed(identityRequests.confirmBindEmail(input));
+}
+
+export async function startOAuthLink(provider: OAuthProviderName, returnTo = "/settings/account"): Promise<{ authorize_url: string }> {
+  const req = identityRequests.startOAuthLink(provider, returnTo);
+  const res = await authFetch(req.path, {
+    ...req.init,
+    credentials: "include",
+    headers: {
+      ...(req.init.headers as Record<string, string> | undefined),
+      [browserSessionHeader.name]: browserSessionHeader.value,
+    },
+  });
+  if (!res.ok) throw await parseErrorResponse(res);
+  return req.decode(await res.json());
+}
+
+export function unlinkOAuth(provider: OAuthProviderName): Promise<AccountSecurity> {
+  return sendAuthed(identityRequests.unlinkOAuth(provider));
+}
+
+export function createMemberResetLink(userId: string): Promise<{ reset_url: string; expires_at: string }> {
+  return sendAuthed(identityRequests.createMemberResetLink(userId));
+}
+
+export function listInvites(): Promise<{ invites: InviteCodeItem[] }> {
+  return sendAuthed(identityRequests.invites());
+}
+
+export function createInvite(input: {
+  note?: string;
+  max_uses?: number | null;
+  expires_in_hours?: number | null;
+}): Promise<InviteCodeItem> {
+  return sendAuthed(identityRequests.createInvite(input));
+}
+
+export function revokeInvite(inviteId: string): Promise<InviteCodeItem> {
+  return sendAuthed(identityRequests.revokeInvite(inviteId));
 }
