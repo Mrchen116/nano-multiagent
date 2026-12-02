@@ -265,6 +265,21 @@
     & .crew-account-heading h1 { margin: 0; font-size: 24px; }
     & .crew-account-heading p { display: none; }
     & .desktop-server-bar, & .desktop-server-callout { margin-bottom: 10px; padding: 7px 10px; }
+    & .im-auth-config-retry { margin-bottom: 4px; padding: 4px 8px; font-size: 11.5px; gap: 6px; }
+    & .im-auth-config-retry .im-auth-alert { margin: 0; padding: 0; border: 0; background: transparent; font-size: 11.5px; line-height: 1.25; }
+    &:has(.im-auth-config-retry) .product-header { min-height: 36px; }
+    &:has(.im-auth-config-retry) .crew-account-main { padding: 2px 0 4px; }
+    &:has(.im-auth-config-retry) .crew-account-form-region { padding: 6px 14px; }
+    &:has(.im-auth-config-retry) .crew-account-heading { margin-bottom: 4px; }
+    &:has(.im-auth-config-retry) .crew-account-heading h1 { font-size: 20px; line-height: 1.2; }
+    &:has(.im-auth-config-retry) .desktop-server-bar,
+    &:has(.im-auth-config-retry) .desktop-server-callout { margin-bottom: 6px; padding: 5px 10px; }
+    &:has(.im-auth-config-retry) .im-auth-form { gap: 5px; }
+    &:has(.im-auth-config-retry) .im-auth-field { gap: 3px; }
+    &:has(.im-auth-config-retry) .im-auth-field input { min-height: 34px; padding: 4px 10px; }
+    &:has(.im-auth-config-retry) .im-auth-password-toggle { width: 32px; height: 32px; }
+    &:has(.im-auth-config-retry) .im-auth-submit { min-height: 36px; }
+    &:has(.im-auth-config-retry) .im-auth-footer { margin-top: 4px; }
     & .desktop-server-editor-head {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;

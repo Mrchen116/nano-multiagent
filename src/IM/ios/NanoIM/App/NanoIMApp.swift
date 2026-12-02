@@ -239,6 +239,15 @@ final class AppModel {
             let target = try clientForServer(server)
             authConfig = try await target.authConfig()
         } catch is CancellationError {
+        } catch let api as APIError where api.status == 404 {
+            // Legacy pre-feat-854 IM servers return 404 for /im/v1/auth/config; adopt classic defaults quietly.
+            authConfig = IMAuthConfig(
+                registration_mode: "open",
+                email_enabled: false,
+                email_verification_required: false,
+                password_reset_mode: "admin",
+                oauth_providers: []
+            )
         } catch {
             authConfigError = error.localizedDescription
         }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { AuthConfig } from "@nano/product-contracts/im-identity-http";
-import { getAuthConfig } from "./auth-api";
+import { AuthApiError, getAuthConfig } from "./auth-api";
 
 export const DEFAULT_AUTH_CONFIG: AuthConfig = {
   registration_mode: "open",
@@ -35,8 +35,15 @@ export function useAuthConfig(enabled = true) {
       const next = await getAuthConfig();
       cachedConfig = next;
       setConfig(next);
-    } catch {
-      setError(true);
+    } catch (err) {
+      // Legacy pre-feat-854 IM servers return 404 for /im/v1/auth/config; adopt classic defaults quietly.
+      if (err instanceof AuthApiError && err.status === 404) {
+        cachedConfig = DEFAULT_AUTH_CONFIG;
+        setConfig(DEFAULT_AUTH_CONFIG);
+        setError(false);
+      } else {
+        setError(true);
+      }
     } finally {
       setLoading(false);
     }
