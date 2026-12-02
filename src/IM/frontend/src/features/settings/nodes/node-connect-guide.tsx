@@ -59,8 +59,10 @@ export function NodeConnectGuide({ node, onRefresh }: { node?: NodeSettingsProfi
     {node && command && !desktopNode && <p className="node-drawer-note">{t('nodeUpdate.commandHelp')}</p>}
     {!node && !dualDesktopAware && query.data?.install.windows_x64 !== undefined && <InstallPlatformPicker value={platform} onChange={setPlatform}/>}
     {needsMaterials && query.isPending ? <p role="status">{t('common.loading')}</p>
-      : needsMaterials && query.isError ? <div className="node-inline-error" role="alert"><p>{t('computers.installFailed')}</p><button className="node-button" onClick={() => void query.refetch()}>{t('common.retry')}</button></div>
-      : desktopNode ? (
+      : needsMaterials && query.isError && query.data === undefined ? <div className="node-inline-error" role="alert"><p>{t('computers.installFailed')}</p><button className="node-button" onClick={() => void query.refetch()}>{t('common.retry')}</button></div>
+      : <>
+        {needsMaterials && query.isError && <div className="node-inline-error" role="status"><p>{t('computers.installFailed')}</p><button className="node-button" onClick={() => void query.refetch()}>{t('common.retry')}</button></div>}
+        {desktopNode ? (
         desktopRecoveryMaterials ? (
           <div className="desktop-action-box">
             <h3>{text('重新安装或打开 Crewden Desktop', 'Reinstall or open Crewden Desktop')}</h3>
@@ -82,6 +84,7 @@ export function NodeConnectGuide({ node, onRefresh }: { node?: NodeSettingsProfi
       )
       : windows ? <WindowsInstallPanel reconnect={windowsNode} materials={query.data?.install.windows_x64} onRecheck={() => void query.refetch()}/>
       : renderUnixSection()}
+      </>}
     <button className="node-button text node-return" onClick={onRefresh}>{t('computers.refreshList')}</button>
   </section>;
 }

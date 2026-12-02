@@ -48,7 +48,7 @@ export function AttachmentCapacityPanel() {
           {t("settings.capacity.refresh")}
         </button>
       </header>
-      {query.isError ? (
+      {query.isError && !usage ? (
         <div className="settings-state">
           <p role="alert">{t("settings.capacity.failed")}</p>
           <button
@@ -65,6 +65,18 @@ export function AttachmentCapacityPanel() {
         </p>
       ) : (
         <>
+          {query.isError && (
+            <div className="settings-state" role="status">
+              <p>{t("settings.capacity.failed")}</p>
+              <button
+                type="button"
+                className="im-btn im-btn-muted"
+                onClick={() => void query.refetch()}
+              >
+                {t("common.retry")}
+              </button>
+            </div>
+          )}
           <div className="settings-capacity-total">
             <strong>{size(occupied)}</strong>
             <span>

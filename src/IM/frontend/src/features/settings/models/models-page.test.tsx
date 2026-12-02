@@ -135,3 +135,26 @@ it('updates the visible name and capabilities when another catalog model is sele
   expect(screen.getByLabelText('Maximum output tokens')).toHaveValue(16384);
   expect(screen.getByLabelText('Supports image input')).toBeChecked();
 });
+
+it('keeps the open model editor and unsaved draft mounted when background computer polling fails and later recovers', async () => {
+  const cache = mount();
+  await userEvent.click(await screen.findByRole('button', {name: 'Edit Team service'}));
+  await userEvent.clear(screen.getByLabelText('Service name'));
+  await userEvent.type(screen.getByLabelText('Service name'), 'Unsaved Draft');
+  await userEvent.type(screen.getByLabelText('API Key'), 'sk-unsaved-secret');
+
+  vi.mocked(getOnboarding).mockRejectedValue(new Error('network offline'));
+  await act(() => cache.invalidateQueries({queryKey: ['onboarding']}));
+
+  expect(await screen.findByRole('status')).toHaveTextContent(/Could not refresh computer status/);
+  expect(screen.queryByText('Could not load your computers.')).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Service name')).toHaveValue('Unsaved Draft');
+  expect(screen.getByLabelText('API Key')).toHaveValue('sk-unsaved-secret');
+
+  vi.mocked(getOnboarding).mockResolvedValue({ nodes: [computer], agents: [], install });
+  await act(() => cache.invalidateQueries({queryKey: ['onboarding']}));
+
+  await waitFor(() => expect(screen.queryByText(/Could not refresh computer status/)).not.toBeInTheDocument());
+  expect(screen.getByLabelText('Service name')).toHaveValue('Unsaved Draft');
+  expect(screen.getByLabelText('API Key')).toHaveValue('sk-unsaved-secret');
+});

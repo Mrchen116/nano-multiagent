@@ -122,13 +122,12 @@ export function DesktopNodeOnboardingBanner({
     if (inspect.ready && inspect.connected) return null;
     if ((!inline || computerSettings) && !ourAttempt && !connectError) return null;
     if (computerSettings && inspect.running) return null;
-    if (inspectQuery.isError) return <div className="desktop-bind-card desktop-bind-card--inline" role="alert">
-      <p>{text("这台电脑已绑定，暂时无法刷新本机状态。", "This computer is bound. Its local status could not be refreshed.")}</p>
-      <button type="button" className="desktop-btn" onClick={() => void inspectQuery.refetch()}>{text("重新检查", "Check again")}</button>
-      {!computerSettings && <Link className="desktop-btn" to="/settings/nodes">{text("管理这台电脑", "Manage this computer")}</Link>}
-    </div>;
     const startupFailed = ourAttempt && !inspect.running;
     return <div className="desktop-bind-card desktop-bind-card--inline">
+      {inspectQuery.isError && <div role="status">
+        <p>{text("这台电脑已绑定，暂时无法刷新本机状态。", "This computer is bound. Its local status could not be refreshed.")}</p>
+        <button type="button" className="desktop-btn" onClick={() => void inspectQuery.refetch()}>{text("重新检查", "Check again")}</button>
+      </div>}
       {startupFailed ? <div role="alert">
         <strong>{text("本机服务在连接 IM 前已停止。", "The local service stopped before connecting to IM.")}</strong>
         {inspect.logs && inspect.logs.length > 0 && <details open><summary>{text("最近的启动日志", "Recent startup logs")}</summary><pre>{inspect.logs.slice(-12).join("\n")}</pre></details>}

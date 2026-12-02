@@ -23,17 +23,21 @@ export function PersonalAgentSettings({ agentId, readOnly = false }: { agentId: 
   });
   const binding = state.data?.binding;
   const policy = state.data?.policy;
-  if (state.isError) return <p role="alert" className="pa-error">{t('pa.configuration.loadError')} <button type="button" onClick={() => void state.refetch()}>{t('pa.configuration.retry')}</button></p>;
+  if (state.isError && state.data === undefined) return <p role="alert" className="pa-error">{t('pa.configuration.loadError')} <button type="button" onClick={() => void state.refetch()}>{t('pa.configuration.retry')}</button></p>;
   if (!binding || binding.agent_id !== agentId || !policy) return null;
   const visibleChats = (chats.data ?? []).filter(c => c.id !== binding.conversation_id && c.title.toLowerCase().includes(search.toLowerCase()));
   return <>
     <section className="im-agent-card pa-access-settings">
       <div><h3 className="im-agent-card-title">{t('pa.configuration.accessTitle')}</h3><p className="im-agent-card-sub">{t('pa.configuration.accessHelp')}</p></div>
+      {state.isError && <p role="status" className="pa-error">{t('pa.configuration.loadError')} <button type="button" onClick={() => void state.refetch()}>{t('pa.configuration.retry')}</button></p>}
       <details><summary>{t('pa.configuration.exclusions', { count: policy.excluded_conversation_ids.length })}</summary>
         <label className="im-agent-field">{t('pa.configuration.search')}<input className="im-input" type="search" value={search} onChange={e => setSearch(e.target.value)} /></label>
         {chats.isPending && <p role="status">{t('pa.configuration.loading')}</p>}
-        {chats.isError ? <p role="alert" className="pa-error">{t('pa.configuration.loadError')} <button type="button" onClick={() => void chats.refetch()}>{t('pa.configuration.retry')}</button></p> : <div className="pa-source-list">{visibleChats.map(c => <label key={c.id}><input type="checkbox" checked={policy.excluded_conversation_ids.includes(c.id)} disabled={blocked || update.isPending} onChange={e => update.mutate(e.target.checked ? [...policy.excluded_conversation_ids, c.id] : policy.excluded_conversation_ids.filter(id => id !== c.id))} />{c.title}</label>)}</div>}
-        {chats.isSuccess && !visibleChats.length && <p className="im-agent-field-help">{t('pa.configuration.noChats')}</p>}
+        {chats.isError && chats.data === undefined ? <p role="alert" className="pa-error">{t('pa.configuration.loadError')} <button type="button" onClick={() => void chats.refetch()}>{t('pa.configuration.retry')}</button></p> : <>
+          {chats.isError && <p role="status" className="pa-error">{t('pa.configuration.loadError')} <button type="button" onClick={() => void chats.refetch()}>{t('pa.configuration.retry')}</button></p>}
+          <div className="pa-source-list">{visibleChats.map(c => <label key={c.id}><input type="checkbox" checked={policy.excluded_conversation_ids.includes(c.id)} disabled={blocked || update.isPending} onChange={e => update.mutate(e.target.checked ? [...policy.excluded_conversation_ids, c.id] : policy.excluded_conversation_ids.filter(id => id !== c.id))} />{c.title}</label>)}</div>
+        </>}
+        {chats.data !== undefined && !visibleChats.length && <p className="im-agent-field-help">{t('pa.configuration.noChats')}</p>}
       </details>
       <p className="im-agent-field-help">{t('pa.configuration.immediate')}</p>
       {update.isPending && <p role="status">{t('pa.configuration.saving')}</p>}

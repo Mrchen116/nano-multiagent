@@ -105,7 +105,7 @@ export function PeopleDirectoryPage() {
     );
   }
 
-  if (contactsQuery.isError) {
+  if (contactsQuery.isError && contactsQuery.data === undefined) {
     return (
       <section className="im-agent-panel im-agent-settings im-agent-directory im-people-directory">
         <div className="im-settings-list-header">
@@ -152,6 +152,15 @@ export function PeopleDirectoryPage() {
           )}
         </div>
       </header>
+
+      {contactsQuery.isError && (
+        <div className="im-settings-feedback" role="status">
+          <p>{t("computers.stale")}</p>
+          <button type="button" className="im-settings-action" onClick={() => void contactsQuery.refetch()}>
+            {t("people.retry")}
+          </button>
+        </div>
+      )}
 
       {actionError && (
         <div className="im-settings-feedback" role="alert">

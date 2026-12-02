@@ -54,7 +54,7 @@ export function AgentProfilePage() {
       : workRequest(workReads.view(agentId!,{view:'summary',message_id:messageId || undefined}),signal),
   });
   const stopped = lifecycle.query.data;
-  const deletion = useAgentDeletion(agentId ?? "", query.isSuccess && (!!agent
+  const deletion = useAgentDeletion(agentId ?? "", query.data !== undefined && (!!agent
     ? isOwner && agent.role !== "personal" && workRequested && stopped?.desired === "disabled" && stopped.observed === "disabled" && stopped.applied_revision === stopped.revision
     : !workRequested && !!self), !workRequested);
   const deletionState = deletion.query.data?.operation?.state;
@@ -91,7 +91,8 @@ export function AgentProfilePage() {
     </section>;
   }
   if (query.isPending || (query.isSuccess && !agent && (historical.isFetching || deletion.query.isFetching))) return <section className="im-agent-panel im-agent-settings im-create-state"><p>{t("common.loading")}</p></section>;
-  if (query.isError) return <section className="im-agent-panel im-agent-settings im-create-state"><p role="alert">{t("agents.loadError")}</p><button className="im-settings-action" onClick={() => void query.refetch()}>{t("agents.retry")}</button></section>;
+  // Keep already-loaded agent detail / editor mounted during transient background poll errors.
+  if (query.isError && !agent) return <section className="im-agent-panel im-agent-settings im-create-state"><p role="alert">{t("agents.loadError")}</p><button className="im-settings-action" onClick={() => void query.refetch()}>{t("agents.retry")}</button></section>;
   if (!agent) return <section className="im-agent-panel im-agent-settings im-create-state"><p role="status">{t("agents.unavailablePrivate")}</p><Link className="im-settings-action" to="/settings/agents">{t("agents.title")}</Link></section>;
   const canViewWork = agent.work_mode === "global" && (agent.role !== "personal" || isOwner);
   const work = canViewWork && workRequested;
@@ -138,6 +139,7 @@ export function AgentProfilePage() {
           </div>
         </div>
         <AgentLifecycleStatus lifecycle={lifecycle} online={agent.status === "online"} />
+        {query.isError && <p role="status" className="im-agent-footer-status">{t("computers.stale")} <button type="button" className="im-settings-action" onClick={() => void query.refetch()}>{t("agents.retry")}</button></p>}
         {(send.isError || messageOwner.isError) && <p role="alert" className="im-agent-footer-status error">{t("chat.contacts.failed")}</p>}
         <nav
           className="im-agent-settings-tabs"

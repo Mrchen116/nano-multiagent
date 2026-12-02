@@ -76,6 +76,7 @@ export function NodeRuntimeSettingsSection({
     queryFn: () => getNodeCapabilities(nodeId),
     enabled: canManage,
     retry: false,
+    refetchOnWindowFocus: false,
   });
 
   const catalog: WorkerRuntimeCatalogItem[] = useMemo(
@@ -233,7 +234,7 @@ export function NodeRuntimeSettingsSection({
         <p className="node-runtime-sub" style={{ margin: 0 }}>
           {text("正在读取节点执行引擎与模型…", "Loading node execution engines and models…")}
         </p>
-      ) : capabilitiesQuery.isError ? (
+      ) : capabilitiesQuery.isError && !capabilitiesQuery.data ? (
         <div className="node-runtime-footer" style={{ borderTop: 0, paddingTop: 0 }}>
           <p className="node-runtime-status err" role="alert">
             {text("暂时无法读取节点能力目录，请稍后重试。", "Unable to load node capabilities right now.")}
@@ -244,6 +245,16 @@ export function NodeRuntimeSettingsSection({
         </div>
       ) : (
         <>
+          {capabilitiesQuery.isError && (
+            <div className="node-runtime-footer" style={{ borderTop: 0, paddingTop: 0 }}>
+              <p className="node-runtime-status" role="status">
+                {text("刷新节点能力目录失败，当前显示上次读取的结果；未保存修改已保留。", "Could not refresh node capabilities. Showing last known state; your unsaved edits are preserved.")}
+              </p>
+              <button type="button" className="browser-pairing-btn" onClick={() => void capabilitiesQuery.refetch()}>
+                {text("重试", "Retry")}
+              </button>
+            </div>
+          )}
           {refreshError && (
             <p className="node-runtime-status err" role="alert">
               {refreshError}
