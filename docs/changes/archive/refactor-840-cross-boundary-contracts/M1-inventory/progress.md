@@ -4,7 +4,7 @@
 
 ## 已能拦截的偏差
 
-在 [IM 路由声明](../../../../packages/product-contracts/src/im-http-routes.ts) 登记当前 147 个路径模板，含方法、WebSocket 升级和有条件发布的入口。用真实 Fastify 工厂的初始化事件采集 onRoute，在 ready 后检查挂载结果，按配置与声明双向比较。标准后端 Vitest 会运行此检查；`pnpm inventory:contracts` 也会在缺失或表外注册时非零退出。当前该声明负责路由身份；请求字段、编码、响应分支和业务权限仍由后续迁移完成。
+在 [IM 路由声明](../../../../../packages/product-contracts/src/im-http-routes.ts) 登记当前 147 个路径模板，含方法、WebSocket 升级和有条件发布的入口。用真实 Fastify 工厂的初始化事件采集 onRoute，在 ready 后检查挂载结果，按配置与声明双向比较。标准后端 Vitest 会运行此检查；`pnpm inventory:contracts` 也会在缺失或表外注册时非零退出。当前该声明负责路由身份；请求字段、编码、响应分支和业务权限仍由后续迁移完成。
 
 | 启动配置 | 实际挂载的方法与路径组合 |
 |---|---:|
