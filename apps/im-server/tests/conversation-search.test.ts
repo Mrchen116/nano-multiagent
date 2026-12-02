@@ -95,6 +95,54 @@ it('shows readable mentions and preserves a Feishu sender when display name is m
   } finally { await app.close(); }
 });
 
+it('classifies observer PA directs under agent-network in message search and projects live owner_can_read links outside sourceFacts', async () => {
+  const { ctx, db, service, principal, args } = personalFixture();
+  const app = Fastify(); registerMessagingRoutes(app, ctx);
+  try {
+    db.prepare("INSERT INTO conversations(id,title,type,owner_id,creator_id,space_id,created_at) VALUES('u2-pa','u2 ↔ a1','direct','u2','u2','company:default','2026-01-01T00:00:00Z')").run();
+    db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('u2-pa','u2'),('u2-pa','a1')").run();
+    db.prepare("INSERT INTO conversations(id,title,type,owner_id,creator_id,space_id,visibility,created_at) VALUES('priv-pa-only','Secret','group','u2','u2','company:default','private','2026-01-01T00:00:00Z')").run();
+    db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('priv-pa-only','u2'),('priv-pa-only','a1')").run();
+
+    const mObserver = ctx.messaging.insertMessage('u2-pa', 'u2', 'user', 'sync-token-alpha with PA');
+    const mOwnerDm = ctx.messaging.insertMessage('chat', 'u1', 'user', 'sync-token-alpha in owner DM');
+    const mPriv = ctx.messaging.insertMessage('priv-pa-only', 'u2', 'user', 'hidden-secret-only');
+
+    const allHits = (await app.inject({ url: '/im/v1/messages/search?q=sync-token-alpha&kind=all', headers: { 'x-user': 'u1' } })).json().messages.map((m: any) => m.message_id);
+    const networkHits = (await app.inject({ url: '/im/v1/messages/search?q=sync-token-alpha&kind=agent-network', headers: { 'x-user': 'u1' } })).json().messages.map((m: any) => m.message_id);
+    const agentHits = (await app.inject({ url: '/im/v1/messages/search?q=sync-token-alpha&kind=direct-agent', headers: { 'x-user': 'u1' } })).json().messages.map((m: any) => m.message_id);
+    expect(new Set(allHits)).toEqual(new Set([mObserver.id, mOwnerDm.id]));
+    expect(networkHits).toEqual([mObserver.id]);
+    expect(agentHits).toEqual([mOwnerDm.id]);
+
+    const binding = db.prepare('SELECT * FROM personal_agent_bindings WHERE agent_id=?').get('a') as any;
+    const rawFacts = service.sourceFacts(binding, mObserver);
+    expect(rawFacts).not.toHaveProperty('owner_can_read');
+    expect(rawFacts).not.toHaveProperty('conversation_url');
+
+    const admittedObserver = service.admitSource(principal, { ...args, conversation_id: 'u2-pa', source_message_id: mObserver.id });
+    expect(admittedObserver).toMatchObject({ allowed: true, owner_can_read: true, conversation_url: `${ctx.publicUrl}/chat/u2-pa` });
+
+    const admittedOwnerDm = service.admitSource(principal, { ...args, conversation_id: 'chat', source_message_id: mOwnerDm.id });
+    expect(admittedOwnerDm.allowed).toBe(true);
+    expect(admittedOwnerDm).not.toHaveProperty('owner_can_read');
+    expect(admittedOwnerDm).not.toHaveProperty('conversation_url');
+
+    const admittedPriv = service.admitSource(principal, { ...args, conversation_id: 'priv-pa-only', source_message_id: mPriv.id });
+    expect(admittedPriv).toMatchObject({ allowed: true, owner_can_read: false });
+    expect(admittedPriv).not.toHaveProperty('conversation_url');
+
+    const work = new Work(ctx);
+    expect(work.query(principal, { ...args, action: 'info', target: 'u2-pa' })).toMatchObject({ owner_can_read: true, conversation_url: `${ctx.publicUrl}/chat/u2-pa` });
+    const ownerInfo = work.query(principal, { ...args, action: 'info', target: 'chat' });
+    expect(ownerInfo).not.toHaveProperty('owner_can_read');
+    expect(ownerInfo).not.toHaveProperty('conversation_url');
+    const privInfo = work.query(principal, { ...args, action: 'info', target: 'priv-pa-only' });
+    expect(privInfo).toMatchObject({ owner_can_read: false });
+    expect(privInfo).not.toHaveProperty('conversation_url');
+  } finally { await app.close(); }
+});
+
 it('finds multiple literal clues, ranks relevance or recency and reads around a match', () => {
   const { ctx, principal, args } = personalFixture();
   const add = (content: string, created_at: string) => ctx.messaging.insertMessage('peer', 'u1', 'user', content, [], null, 'completed', { created_at });
@@ -287,8 +335,8 @@ it('preserves each chat category, observer titles, scope and revocation on the s
   };
   try {
     const categories = {
-      'direct-user':['peer'], 'direct-agent':['observed-pa','chat'],
-      'group':['personal','empty-group'], 'agent-network':['network','agent-group'],
+      'direct-user':['peer'], 'direct-agent':['chat'],
+      'group':['personal','empty-group'], 'agent-network':['observed-pa','network','agent-group'],
     };
     for (const [kind, ids] of Object.entries(categories)) {
       expect((await page(kind)).messages.map((m: any) => m.message_id)).toEqual(ids);
@@ -301,11 +349,12 @@ it('preserves each chat category, observer titles, scope and revocation on the s
       cursor = result.next_cursor ?? '';
     }
     expect(cursor).toBe('');
-    expect((await page('direct-agent')).messages[0]).toMatchObject({
+    expect((await page('agent-network')).messages[0]).toMatchObject({
       conversation_name:'u2 ↔ a1', sender_name:'u2', snippet:'needle',
     });
     db.exec("UPDATE agent_profiles SET is_stale=1 WHERE agent_id='a'");
     expect((await page('direct-agent')).messages.map((m: any) => m.message_id)).toEqual(['chat']);
+    expect((await page('agent-network')).messages.map((m: any) => m.message_id)).not.toContain('observed-pa');
     expect((await page('agent-network')).messages.map((m: any) => m.message_id)).toContain('network');
     db.exec("UPDATE users SET membership_status='suspended' WHERE id='u1'");
     expect((await page('all')).messages.map((m: any) => m.message_id)).toEqual(['personal']);

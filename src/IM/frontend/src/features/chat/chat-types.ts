@@ -323,7 +323,10 @@ export interface Conversation {
 }
 
 /** Classify stored conversation types for the chat list filters. */
-export function classifyConversationKind(c: Pick<Conversation, "type" | "direct_kind" | "participants">): ConversationKind {
+export function classifyConversationKind(
+  c: Pick<Conversation, "type" | "direct_kind" | "participants"> & { is_observer?: boolean }
+): ConversationKind {
+  if (c.is_observer) return "agent-network";
   if (c.type === "direct") {
     if (c.direct_kind === "agent-agent") return "agent-network";
     if (c.direct_kind === "user-user" || c.direct_kind === "user") return "direct-user";

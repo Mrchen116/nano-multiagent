@@ -84,6 +84,12 @@ export class PersonalAssistant {
     // Only the authenticated server admission can set or clear this annotation.
     delete input.metadata.personal_actor_risk;
     if(source.actor_risk) input.metadata.personal_actor_risk = source.actor_risk;
+    delete input.metadata.personal_owner_can_read;
+    delete input.metadata.personal_conversation_url;
+    if (typeof source.owner_can_read === 'boolean') input.metadata.personal_owner_can_read = source.owner_can_read;
+    if (source.owner_can_read === true && typeof source.conversation_url === 'string' && source.conversation_url) {
+      input.metadata.personal_conversation_url = source.conversation_url;
+    }
     return true;
   }
 

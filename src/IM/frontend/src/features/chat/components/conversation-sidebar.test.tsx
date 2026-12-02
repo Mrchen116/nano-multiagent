@@ -173,11 +173,30 @@ describe("ConversationSidebar", () => {
   it("includes two-Agent directs in Network alongside Agent groups", async () => {
     const user = userEvent.setup();
     const observed = conv({id:"observation",title:"Atlas ↔ Scout",direct_kind:"agent-agent",is_observer:true,can_write:false,participants:[{type:"agent",id:"atlas"},{type:"agent",id:"scout"}]});
-    render(<ConversationSidebar conversations={[...CONVS,observed]} activeConversationId={null} onSelect={() => {}} onNewGroup={() => {}} />);
+    const paObserved = conv({id:"pa-observation",title:"Bob ↔ My PA",direct_kind:"user-agent",is_observer:true,can_write:false,participants:[{type:"user",id:"bob"},{type:"agent",id:"my-pa",role:"personal"}]});
+    render(<ConversationSidebar conversations={[...CONVS,observed,paObserved]} activeConversationId={null} onSelect={() => {}} onNewGroup={() => {}} />);
+
+    // Default All tab excludes all read-only observer conversations
+    expect(screen.queryByRole("button", {name:/Atlas ↔ Scout/})).toBeNull();
+    expect(screen.queryByRole("button", {name:/Bob ↔ My PA/})).toBeNull();
+    expect(screen.getByRole("button", {name:/Assistant/})).toBeVisible();
+
+    // Agent tab excludes observer PA directs
+    await user.click(screen.getByRole("tab", {name:"Agent"}));
+    expect(screen.queryByRole("button", {name:/Bob ↔ My PA/})).toBeNull();
+    expect(screen.getByRole("button", {name:/Assistant/})).toBeVisible();
+
+    // Network tab gathers all observer conversations alongside agent-only groups
     await user.click(screen.getByRole("tab", {name:"Network"}));
     expect(screen.getByRole("button", {name:/Atlas ↔ Scout/})).toBeVisible();
+    expect(screen.getByRole("button", {name:/Bob ↔ My PA/})).toBeVisible();
     expect(screen.getByRole("button", {name:/Deploy: agent network/})).toBeVisible();
     expect(screen.queryByRole("button", {name:/Assistant/})).toBeNull();
+
+    // Searching in All still finds observer conversations
+    await user.click(screen.getByRole("tab", {name:"All"}));
+    await user.type(screen.getByRole("searchbox"), "Bob");
+    expect(screen.getByRole("button", {name:/Bob ↔ My PA/})).toBeVisible();
   });
 
   it("filters by search query against title + preview", async () => {

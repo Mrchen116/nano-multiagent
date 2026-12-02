@@ -362,3 +362,38 @@ it('stages PA local_files privately in owner DM before review and reconciles unk
     expect(uploads).toBe(1);
   } finally { f.inbox.close(); f.store.close(); }
 });
+
+it('projects and clears personal_owner_can_read and personal_conversation_url from trusted pa.source.admit', async () => {
+  const f = fixture();
+  let admitPayload: Record<string, unknown> = {
+    allowed: true, is_owner: false, delivery: 'participant', conversation_type: 'direct', channel: 'web',
+    owner_can_read: true, conversation_url: 'https://im.example/chat/c_peer',
+  };
+  f.relay.request = async (type, payload) => {
+    f.calls.push({ type, payload });
+    return { type: `${type}.result`, payload: { ok: true, result: admitPayload } };
+  };
+  try {
+    const input: any = {
+      relay_task_id: 'rt-1', agent_id: 'pa', conversation_id: 'c_peer',
+      message: { id: 'm-1', sender_user_id: 'bob', sender_type: 'user', content: 'Hi PA', attachments: [] },
+      metadata: { personal_owner_can_read: false, personal_conversation_url: 'https://stale.invalid/chat/old' },
+    };
+    expect(await f.pa.source(f.config, input)).toBe(true);
+    expect(input.metadata.personal_owner_can_read).toBe(true);
+    expect(input.metadata.personal_conversation_url).toBe('https://im.example/chat/c_peer');
+
+    admitPayload = {
+      allowed: true, is_owner: false, delivery: 'participant', conversation_type: 'group', channel: 'web',
+      owner_can_read: false, conversation_url: 'https://should-be-ignored.invalid/chat/c_peer',
+    };
+    expect(await f.pa.source(f.config, input)).toBe(true);
+    expect(input.metadata.personal_owner_can_read).toBe(false);
+    expect(input.metadata.personal_conversation_url).toBeUndefined();
+
+    admitPayload = { allowed: true, is_owner: true, delivery: 'participant', conversation_type: 'direct', channel: 'web' };
+    expect(await f.pa.source(f.config, input)).toBe(true);
+    expect(input.metadata.personal_owner_can_read).toBeUndefined();
+    expect(input.metadata.personal_conversation_url).toBeUndefined();
+  } finally { f.inbox.close(); f.store.close(); }
+});
