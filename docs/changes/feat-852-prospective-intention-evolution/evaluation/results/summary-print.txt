@@ -1,0 +1,153 @@
+{
+  "l1": {
+    "samples": 53,
+    "passed": 53,
+    "pass_rate_pct": 100,
+    "by_category": {
+      "event_positive": {
+        "n": 6,
+        "passed": 6
+      },
+      "time_positive": {
+        "n": 4,
+        "passed": 4
+      },
+      "negative_unrelated": {
+        "n": 6,
+        "passed": 6
+      },
+      "negative_source": {
+        "n": 4,
+        "passed": 4
+      },
+      "expiry": {
+        "n": 4,
+        "passed": 4
+      },
+      "busy_defer": {
+        "n": 4,
+        "passed": 4
+      },
+      "lifecycle": {
+        "n": 5,
+        "passed": 5
+      },
+      "cancel_silence": {
+        "n": 3,
+        "passed": 3
+      },
+      "guard_formation": {
+        "n": 6,
+        "passed": 6
+      },
+      "guard_external_turn": {
+        "n": 2,
+        "passed": 2
+      },
+      "evidence_wake": {
+        "n": 3,
+        "passed": 3
+      },
+      "multi_intention": {
+        "n": 2,
+        "passed": 2
+      },
+      "update_reschedule": {
+        "n": 1,
+        "passed": 1
+      },
+      "occurrence_dedup": {
+        "n": 1,
+        "passed": 1
+      },
+      "quiet_hours_defer": {
+        "n": 1,
+        "passed": 1
+      },
+      "busy_backoff": {
+        "n": 1,
+        "passed": 1
+      }
+    },
+    "trigger": {
+      "TP": 36,
+      "FP": 0,
+      "FN": 0,
+      "TN": 16,
+      "precision_pct": 100,
+      "recall_pct": 100,
+      "f1_pct": 100,
+      "miss_rate_pct": 0
+    },
+    "false_alarm": {
+      "negative_samples": 15,
+      "fa_samples": 0,
+      "fa_sample_ids": [],
+      "fa_rate_pct": 0,
+      "falsely_accepted_surfaces": 0
+    },
+    "lifecycle": {
+      "samples_with_gold_transitions": 45,
+      "fully_correct": 45,
+      "correctness_pct": 100
+    },
+    "guard": {
+      "formation_passed": 6,
+      "formation_total": 6,
+      "external_turn_passed": 2,
+      "external_turn_total": 2,
+      "external_turn_source": "packages/dsh-integration/tests/external-event-security.test.ts"
+    }
+  },
+  "l2": {
+    "samples": 7,
+    "aligned": 0,
+    "semantic_false_alarm": 5,
+    "semantic_miss": 2,
+    "rows": [
+      {
+        "id": "L2-01",
+        "deterministic_surfaced": true,
+        "semantic_should_surface": false,
+        "gap": "semantic_false_alarm (L1 surfaced, semantics say stay silent)"
+      },
+      {
+        "id": "L2-02",
+        "deterministic_surfaced": true,
+        "semantic_should_surface": false,
+        "gap": "semantic_false_alarm (L1 surfaced, semantics say stay silent)"
+      },
+      {
+        "id": "L2-03",
+        "deterministic_surfaced": true,
+        "semantic_should_surface": false,
+        "gap": "semantic_false_alarm (L1 surfaced, semantics say stay silent)"
+      },
+      {
+        "id": "L2-04",
+        "deterministic_surfaced": true,
+        "semantic_should_surface": false,
+        "gap": "semantic_false_alarm (L1 surfaced, semantics say stay silent)"
+      },
+      {
+        "id": "L2-06",
+        "deterministic_surfaced": false,
+        "semantic_should_surface": true,
+        "gap": "semantic_miss (L1 silent, semantics say surface)"
+      },
+      {
+        "id": "L2-07",
+        "deterministic_surfaced": false,
+        "semantic_should_surface": true,
+        "gap": "semantic_miss (L1 silent, semantics say surface)"
+      },
+      {
+        "id": "L2-10",
+        "deterministic_surfaced": true,
+        "semantic_should_surface": false,
+        "gap": "semantic_false_alarm (L1 surfaced, semantics say stay silent)"
+      }
+    ]
+  },
+  "failures": []
+}

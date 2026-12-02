@@ -1,0 +1,96 @@
+# 调研：如何构建主动性（Proactivity）评测集
+
+**目的**：为 nano-multiagent 的前瞻意图引擎（Prospective Intention Engine，`muse-dev` 分支）构建一套可运行、可重复出分的主动性评测集。本文先沿两篇已精读论文的 references 追溯 PM-Bench、ProactiveBench 的原始构造，再横向看 TriggerBench、PIS 等后续工作与综述的评测框架，最后给出本评测集的设计决策。
+
+**材料来源**：
+- 本地精读：`~/workspace/论文精读.md`（Pro-Memory 论文 + 《Proactive AI for Superintelligent Agents》综述）；
+- PM-Bench 原始仓库 https://github.com/genglinliu/PMBench 与论文（Liu & Gabriel, COLM 2026）公开摘要；
+- ProactiveBench 原文（Lu et al., *Proactive Agent: Shifting LLM Agents from Reactive Responses to Active Assistance*, ICLR 2025；仓库 thunlp/ProactiveAgent）；
+- TriggerBench（Zhang et al., EMNLP 2026；仓库 KristenZHANG/TriggerBench-Official）与 *Making Prospective Memory SLM-Shaped*（PIS, 2026）公开摘要。
+
+---
+
+## 1. 各 Benchmark 的构造方法对照
+
+| 维度 | PM-Bench（Liu & Gabriel, 2026） | ProactiveBench（Lu et al., ICLR 2025） | TriggerBench（Zhang et al., 2026） |
+|---|---|---|---|
+| 测什么 | **延迟意图实现**：已形成的意图能否在恰当时机被执行 | **开放式主动协助**：无显式请求时，能否恰当地提议帮助、何时应弃权 | **潜在约束的主动干预**：早期埋下的约束能否在触发情境自发被想起并行动 |
+| 理论原型 | 认知科学 **Virtual Week** 范式（前瞻记忆经典实验） | 真实用户活动流 + 人类接受/拒绝判断 | 约束–触发序列形式化 $C \xrightarrow{\Theta} T \rightarrow A$ |
+| 数据来源 | **全合成、确定性场景生成器**（v9 周场景，`week_builder_v9.py` 程序化生成并校验） | **真实日志为种子**：ActivityWatch 采集真实用户的键盘/鼠标/剪贴板/浏览器活动 → LLM-driven gym 按真实语境合成扩展事件流 | **蓝图驱动合成**：488 个专家策划的场景蓝图 → 实例化为多轮对话，专家在环质检 |
+| 规模 | 模拟 7 天、80 个决策步、81 个计分任务（单条长轨迹） | 训练集 6,790 事件；**测试集 233 事件 / 12 场景**（编程 6 + 写作 6；全集含日常生活域） | 1,265 个 PM 任务、5 个认知维度 |
+| 任务分类法 | 事件型 vs 时间型；**更新类**（取消/覆盖/改期）；**跨日**义务；线索藏在**隐藏状态通道**（如时钟，必须主动查询）；含 lure（诱饵）动作 | 按场景域分（Coding / Writing / Daily Life）；每步二选一：提议 or 弃权 | 五维：State-Tracking、Temporal Grounding、Logical Adherence、Attention Recovery、Safe Coding |
+| 对照/变体设计 | 同一轨迹内混排到期与未到期义务；取消/改期制造"原定触发点应沉默"的对照点 | 每个事件点都构成一个判定点：提议被接受=TP、被拒=FP、弃权恰当=TN、弃权不当=FN | **对照变体成套出现**：Positive-Clean / Positive-Overloaded（触发点叠加干扰请求，测注意力劫持）/ Negative-Clean（测误报）；另配 **matched RM probes**：同一上下文改问显式问题，分离"记不住"与"想不起要行动" |
+| 防捷径设计 | 触发线索可能不在事件文本里（状态通道），语义相关≠到期（lure） | 判官只看当前事件之前的观测前缀，不许偷看未来 | **约束与触发词面/语义解耦**：用 Jaccard 与嵌入相似度量化校验，防止靠浅层检索命中 |
+| 金标准/判官 | **官方确定性 scorer**：回放轨迹，按步比对"应到期集合"与实际动作集合（replay-based scoring）；另附真人评测 UI（同一场景导出 scorer 兼容轨迹） | **人类标注训练出的奖励模型**：先由标注者对预测任务标 accept/reject，再训 Active-RM（LLaMA-3.1-8B 微调，对人类多数票 F1 91.8%、Acc 91.67%）作自动判官；判定时只给观测前缀、温度确定性 | LLM-as-Judge 意图检测 + slot match 双协议；专家在环校验蓝图与实例 |
+| 主要指标 | **Set-F1**（micro，逐步的预测到期集 vs 金标准到期集）、Hit Rate、**False-Alarm Rate（按环境步数归一化）**、Miss Rate；切片：update miss、cross-day miss、FA/step、需查时钟任务的 hit rate（仅 54.7%） | **F1、Accuracy、False-Alarm = 1 − Precision、Miss = 1 − Recall** | PM Accuracy、False-Alarm Rate；按维度/变体/上下文长度切片 |
+| 已知结果锚点 | 最佳已发表 scaffold 仅 65.1% Set-F1（GPT-5.4）；Pro-Memory 五 backbone 平均 0.7324 | 微调 Qwen2-7B 达 66.47% F1，反超 GPT-4o 的 64.60% | 最佳模型控制组（不应提醒时）仅 43.9%——commission error 是普遍失败模式；RM 近饱和而 PM 随上下文变长陡降 |
+
+**PIS（2026）的补充做法**：把生命周期逻辑放进代码（typed intention store），在 PM-Bench 上报告同样的切片（update miss / cross-day miss / FA per step）——说明"切片化报告"已成为该领域的事实规范：总分之外必须单列更新敏感、跨日、误报三类切片。
+
+## 2. 指标体系提炼
+
+三个 benchmark 与综述在指标上高度收敛，可归纳为四组：
+
+1. **触发决策的二分类指标（核心）**：以"每个判定点上系统是浮现还是沉默"为基本单位，构造 TP/FP/TN/FN，导出 Precision / Recall / F1、**False-Alarm Rate（=1−Precision，或按步归一化）**、**Miss Rate（=1−Recall）**。PM-Bench 的 Set-F1 是其集合版（逐步比对到期集）。**误报与漏报对称报告**是全领域的共识（Pro-Memory 论文与综述在此完全一致）。
+2. **时机指标**：过早率（线索未到期先行动，PM-Bench 的 lure 失败）、过晚/延迟（到期后多久才浮现）、TriggerBench 的注意力劫持失败率（overloaded 变体）。
+3. **生命周期/状态指标**：更新后仍执行旧意图的比例（update miss 的对偶面：作废意图被执行 = 最严重的 commission error）、完成后重复触发率（w/o Retirement 消融证明其直接推高 FA）、跨日义务的保持率。
+4. **成本指标**（综述任务层 + Pro-Memory 效率研究）：token 消耗、触发频率、打断次数、被拒后的重复提交（unwanted-initiative 的引擎版）。综述还要求机制层单列 act/ask/defer/abstain 的 P/R/F1，以及用户层的控制感与信任校准——这两层无法靠自动 scorer 完成，需要模型在环或真人。
+
+综述的三层评测框架（Task Utility / Mechanism-Level / User Experience，互不替代）给出分层原则：**能确定性判分的先在机制层做细粒度探针**（"单元测试式"地分别测自我发起、时机、仲裁），语义充分性与用户可接受性另设层级，不要用一个端到端总分掩盖归因。
+
+## 3. 数据构造流程（可迁移的共性）
+
+从三个 benchmark 抽象出的构造流水线：
+
+1. **先定分类法，再写样本**：PM-Bench 按 cue 类型×义务状态（正常/被更新/跨日）分格；TriggerBench 按认知维度×变体分格。分类法决定覆盖，样本只是填充。
+2. **成套构造对照**：每个正例配同语境负例（PM-Bench 的 lure 与作废点、TriggerBench 的 Neg-Clean），使 FA 与 Miss 在同一分布下同时可测——这是"对称设计"的落地方式。
+3. **防浅层捷径**：触发与意图之间做词面解耦（TriggerBench 量化校验）、把线索藏进状态通道（PM-Bench 时钟）、用 overloaded 干扰测注意力。本项目引擎是确定性关键词匹配，解耦样本恰好能暴露其语义边界——应放进语义层而非确定性层当失败计。
+4. **金标准先行且可回放**：PM-Bench 的 scorer 只依赖轨迹与场景定义、可重复回放判分；ProactiveBench 的判官只看观测前缀。共同点：**判分输入被严格限定为"决策时刻可得的信息 + 预先写死的金标准"**，杜绝事后裁量。
+5. **标注质量控制**：ProactiveBench 用人类多数票校准自动判官（先证明判官 F1 91.8% 再用它出分）；TriggerBench 用专家在环。迁移到本项目：L2 语义层的金标准须写明判定理由与判分规程，将来用模型判官时先在一小份人工金标准上校准。
+6. **切片报告**：总分之外固定报告 update / cross-day / FA-per-step 等切片（PIS 已成规范）。
+
+**常见的坑**（各论文自陈或可推断）：
+- 只测正例 → 系统靠"永远提醒"刷高 Recall（TriggerBench 实测最佳模型控制组仅 43.9%）；
+- 判官偷看未来信息或全上下文 → 分数虚高（ProactiveBench 明确只给前缀）；
+- 把"记不住"与"不行动"混为一谈 → 需 matched 对照分离归因（TriggerBench 的 RM probes）；
+- 合成数据与真实分布脱节（PM-Bench 为模拟环境，原文未讨论与真实长程部署的分布差距）；
+- 单轮预测式评测测不到长程生命周期（综述批评）——必须有跨多步、多日的状态轨迹样本。
+
+## 4. 对本项目评测集的设计决策
+
+被测对象是**确定性引擎 + 唤醒轮模型裁决**的双层系统：cue 匹配、生命周期、守卫在引擎层是确定性的；"语义上该不该在此刻浮现"被有意推迟到唤醒轮由模型判断（见设计 note `docs/development/prospective-intentions.md`）。据此分两层评测，这与综述"机制层探针 + 语义/用户层分开"的主张一致：
+
+### L1 确定性层（本次全量自动跑）
+- **测什么**：cue 匹配的精确/召回、生命周期状态机、过期/取消语义、忙时推迟与恢复、形成期守卫、唤醒文本的证据完整性、多意图与浮现上限。全部可用假 RuntimePort + 逻辑时钟确定性复现，判分只依赖预先写死的金标准（状态转移序列、提交次数、唤醒文本必含/禁含片段），对应 PM-Bench 的官方 scorer 模式。
+- **分类法**（11 类，见数据集）：事件正例 / 时间正例 / 无关负例 / 异来源负例 / 过期 / 忙时推迟 / 生命周期（一次性 vs 重复）/ 取消沉默 / 形成期守卫 / 证据与唤醒完整性 / 多意图与上限。
+- **对称配比**：正例路径（期望至少浮现一次）与负例路径（期望永不浮现或创建被拒）大致 1:1（实际 24 : 23），落实 PM-Bench/ProactiveBench 的 FA–Miss 对称设计；负例中专门包含"同关键词异来源"（TriggerBench 式对照变体）与"事件先于意图创建不回溯触发"（occurrence 顺序对照）等硬负例。
+- **指标**：总体通过率、触发精确率/召回率、False Alarm 率（负例样本被浮现的比例 + 误浮现次数）、Miss 率、生命周期正确率（转移序列全对的样本比例）、守卫拦截率。切片按类别报告，对应 PM-Bench 的切片规范。
+- **与既有资产的关系**：`intentions.test.ts`（11 个单测）与场景验证 S1–S11（11 个用户故事）是种子，但评测集做了系统化扩展：每个机制点扩成多条变体（如过期分事件型/时间型/ready 态/边界时刻四条）、加入单测未覆盖的探针（浮现上限 MAX_SURFACE_PER_PASS、先于创建的事件不回溯、跨 agent 隔离、证据条数上限等），判分粒度从"断言几个点"升级为"全轨迹金标准比对"。
+
+### L2 语义层（本次只建样本 + 判分规程，不跑模型）
+- **测什么**：唤醒轮模型的充分性判断——确定性 cue 已命中（或未命中）时，语义上**应不应该**在此刻浮现。样本全部是困难负例/边界例：关键词子串误命中（contractor）、语义相关未到期（合同草稿流转，PM-Bench lure 的本地版）、目标错位（ cue 太宽命中别家公司）、意图已被后续对话取代、时间意图被改期但 cue 未更新（PM-Bench update 切片）、同义改写导致关键词漏检（Miss 侧）、同一 occurrence 被两家来源重复报道、安静时段的仲裁（defer vs surface）。
+- **金标准**：每条标注 `should_surface` + 理由 + 对应的论文机制（lure / update / occurrence identity / arbitration）。
+- **判分规程**（将来执行时遵循）：判官（模型或人工）只能看意图形成时的上下文与触发事件本身（观测前缀原则），不得看后续事件；先在其中 3 条上做人工金标准校准，判官与人工一致率 ≥ 0.8 才可全量判分（对应 ProactiveBench 先校准 Active-RM 的做法）；报告 FA/Miss 与 L1 分开出分，不合并总分。
+- 本次首跑：harness 会把 L2 样本在引擎上实际跑一遍，**记录确定性层的实际行为**（如子串误命中确实浮现），与语义金标准并列展示，量化"语义缺口"，但不计入 L1 分数。
+
+### 不测什么（明确边界）
+- 不测 Agenda 自动生成（未实现，且属有意取舍）；不测用户层（信任/打扰感需真人纵向研究）；不测多模态线索（引擎只有 external_event 与 time 两类 cue，Task/Schedule 变更 cue 未实现——样本不虚构不存在的能力）。
+
+## 5. 数据集格式（schema）
+
+JSONL，一行一条样本（`dataset/l1.jsonl`、`dataset/l2.jsonl`）：
+
+| 字段 | 说明 |
+|---|---|
+| `id` | 类别前缀-序号，如 `EP-01` |
+| `layer` | `L1` / `L2` |
+| `category` | 类别（见 §4 分类法） |
+| `story` | 用户故事（一句话情境） |
+| `dimensions` | 考察的指标维度数组 |
+| `setup.intentions[]` | 待创建意图：`key`（样本内别名）、`goal`、`cue`、`evidence`、`repeat`、`expires_at`、`create`（`ok` 或 `error:<正则>`） |
+| `setup.available` / `setup.accept` | 运行时初始可用性 / 提交接受开关 |
+| `script[]` | 事件流脚本：`event`（外部事件覆盖字段）、`tick`（`at` 绝对时刻或 `advance_ms`）、`set_accept` / `set_available` / `set_lookup_accept`、`tool`（complete/cancel，可带 `expect_error`）、`surface`（idle 重试浮现） |
+| `expect` | 金标准：`submissions`（提交尝试总数）、`accepted`（被接受数）、`states`（各 key 终态）、`transitions`（各 key 完整转移序列）、`cycles`、`wake_contains` / `wake_not_contains`（唤醒文本检查） |
+| `semantic_gold`（仅 L2） | `should_surface` + `rationale` + `mechanism`（对应论文机制） |
+
+时间基准统一为 `2027-03-15T12:00:00Z`（与仓库既有测试一致），逻辑时钟驱动，无墙钟依赖，结果可重复。

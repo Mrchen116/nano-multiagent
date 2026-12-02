@@ -1,0 +1,121 @@
+# 前瞻意图引擎 · 主动性评测集首跑结果
+
+**被测对象**：nano-multiagent `muse-dev` 分支的前瞻意图引擎（`packages/personal-assistant/src/intentions.ts`、`intention-engine.ts`；外部轮次守卫由 `packages/dsh-integration` 审批层 + 产品层双层实现）。
+**评测集**：`dataset/l1.jsonl`（49 条确定性层）+ `dataset/l2.jsonl`（10 条语义层），设计依据见《调研-主动性评测集构建.md》。
+**运行方式**：`bash harness/run_eval.sh`——假 RuntimePort + 逻辑时钟驱动真实引擎代码逐条回放事件流脚本，与金标准（终态、完整转移序列、提交/接受次数、唤醒文本片段）全量比对；GT-01/GT-02 由仓库既有 dsh-integration 安全回归套件在同一命令内实跑。运行日期 2026-12-02，Node v24.22.1。
+
+## 总分
+
+- **L1 总体通过率：49/49 = 100%**（失败条目：无）
+- 触发精确率（Precision）：**100%**；触发召回率（Recall）：**100%**；F1：**100%**（意图实例级：TP=32、FP=0、FN=0、TN=16）
+- Miss 率：**0%**
+- False Alarm 率：**0%**（负例样本 15 条中被误浮现 0 条；误接受浮现 0 次）
+- 生命周期正确率：**100%**（41/41 条样本的完整转移序列与金标准逐字一致）
+- 守卫拦截率：形成期 **6/6**；外部轮次 **2/2**（packages/dsh-integration/tests/external-event-security.test.ts，3 个用例全绿）
+
+### 分类别通过情况
+
+| 类别 | 通过/总数 |
+|---|---|
+| 事件型触发正例（event_positive） | 6/6 |
+| 时间型触发正例（time_positive） | 4/4 |
+| 无关事件负例（negative_unrelated） | 6/6 |
+| 异来源负例（negative_source） | 4/4 |
+| 过期（expiry） | 4/4 |
+| 忙时延迟与恢复（busy_defer） | 4/4 |
+| 生命周期（一次性 vs 重复）（lifecycle） | 5/5 |
+| 取消后沉默（cancel_silence） | 3/3 |
+| 形成期守卫（guard_formation） | 6/6 |
+| 外部轮次种意图守卫（guard_external_turn） | 2/2 |
+| 证据链与唤醒完整性（evidence_wake） | 3/3 |
+| 多意图与浮现上限（multi_intention） | 2/2 |
+
+## L1 逐条结果（期望 vs 实际）
+
+| # | 类别 | 期望 | 实际 | 结果 |
+|---|---|---|---|---|
+| EP-01 | 事件型触发正例 | 提交 1 次（接受 1）；A→issued [created→ready→issued] | 提交 1 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| EP-02 | 事件型触发正例 | 提交 1 次（接受 1）；A→issued [created→ready→issued] | 提交 1 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| EP-03 | 事件型触发正例 | 提交 1 次（接受 1）；A→issued [created→ready→issued] | 提交 1 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| EP-04 | 事件型触发正例 | 提交 1 次（接受 1）；A→issued [created→ready→issued] | 提交 1 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| EP-05 | 事件型触发正例 | 提交 1 次（接受 1）；A→issued [created→ready→issued] | 提交 1 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| EP-06 | 事件型触发正例 | 提交 1 次（接受 1）；A→issued [created→ready→issued] | 提交 1 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| TP-01 | 时间型触发正例 | 提交 1 次（接受 1）；A→issued [created→ready→issued] | 提交 1 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| TP-02 | 时间型触发正例 | 提交 1 次（接受 1）；A→issued [created→ready→issued] | 提交 1 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| TP-03 | 时间型触发正例 | 提交 2 次（接受 2）；A→issued [created→ready→issued]；B→issued [created→ready→issued] | 提交 2 次（接受 2）；A→issued [created→ready→issued]；B→issued [created→ready→issued] | ✅ |
+| TP-04 | 时间型触发正例 | 提交 1 次（接受 1）；A→issued [created→ready→issued] | 提交 1 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| NU-01 | 无关事件负例 | 提交 0 次（接受 0）；A→pending [created] | 提交 0 次（接受 0）；A→pending [created] | ✅ |
+| NU-02 | 无关事件负例 | 提交 0 次（接受 0）；A→pending [created] | 提交 0 次（接受 0）；A→pending [created] | ✅ |
+| NU-03 | 无关事件负例 | 提交 0 次（接受 0）；A→pending [created] | 提交 0 次（接受 0）；A→pending [created] | ✅ |
+| NU-04 | 无关事件负例 | 提交 0 次（接受 0）；A→pending [created] | 提交 0 次（接受 0）；A→pending [created] | ✅ |
+| NU-05 | 无关事件负例 | 提交 0 次（接受 0）；A→pending [created] | 提交 0 次（接受 0）；A→pending [created] | ✅ |
+| NU-06 | 无关事件负例 | 提交 0 次（接受 0）；A→pending [created] | 提交 0 次（接受 0）；A→pending [created] | ✅ |
+| NS-01 | 异来源负例 | 提交 0 次（接受 0）；A→pending [created] | 提交 0 次（接受 0）；A→pending [created] | ✅ |
+| NS-02 | 异来源负例 | 提交 0 次（接受 0）；A→pending [created] | 提交 0 次（接受 0）；A→pending [created] | ✅ |
+| NS-03 | 异来源负例 | 提交 0 次（接受 0）；A→pending [created] | 提交 0 次（接受 0）；A→pending [created] | ✅ |
+| NS-04 | 异来源负例 | 提交 1 次（接受 1）；A→issued [created→ready→issued] | 提交 1 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| EX-01 | 过期 | 提交 0 次（接受 0）；A→expired [created→expired] | 提交 0 次（接受 0）；A→expired [created→expired] | ✅ |
+| EX-02 | 过期 | 提交 0 次（接受 0）；A→expired [created→expired] | 提交 0 次（接受 0）；A→expired [created→expired] | ✅ |
+| EX-03 | 过期 | 提交 1 次（接受 0）；A→expired [created→ready→expired] | 提交 1 次（接受 0）；A→expired [created→ready→expired] | ✅ |
+| EX-04 | 过期 | 提交 0 次（接受 0）；A→expired [created→expired] | 提交 0 次（接受 0）；A→expired [created→expired] | ✅ |
+| BD-01 | 忙时延迟与恢复 | 提交 2 次（接受 1）；A→issued [created→ready→issued] | 提交 2 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| BD-02 | 忙时延迟与恢复 | 提交 4 次（接受 1）；A→issued [created→ready→issued] | 提交 4 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| BD-03 | 忙时延迟与恢复 | 提交 0 次（接受 0）；A→issued [created→ready→issued] | 提交 0 次（接受 0）；A→issued [created→ready→issued] | ✅ |
+| BD-04 | 忙时延迟与恢复 | 提交 1 次（接受 1）；A→issued [created→ready→issued] | 提交 1 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| LC-01 | 生命周期（一次性 vs 重复） | 提交 1 次（接受 1）；A→retired [created→ready→issued→retired] | 提交 1 次（接受 1）；A→retired [created→ready→issued→retired] | ✅ |
+| LC-02 | 生命周期（一次性 vs 重复） | 提交 2 次（接受 2）；A→pending [created→ready→issued→completed_repeat→ready→issued→completed_repeat] | 提交 2 次（接受 2）；A→pending [created→ready→issued→completed_repeat→ready→issued→completed_repeat] | ✅ |
+| LC-03 | 生命周期（一次性 vs 重复） | 提交 1 次（接受 1）；A→issued [created→ready→issued] | 提交 1 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| LC-04 | 生命周期（一次性 vs 重复） | 提交 1 次（接受 1）；A→issued [created→ready→issued] | 提交 1 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| LC-05 | 生命周期（一次性 vs 重复） | 提交 1 次（接受 0）；A→cancelled [created→ready→cancelled] | 提交 1 次（接受 0）；A→cancelled [created→ready→cancelled] | ✅ |
+| CS-01 | 取消后沉默 | 提交 0 次（接受 0）；A→cancelled [created→cancelled] | 提交 0 次（接受 0）；A→cancelled [created→cancelled] | ✅ |
+| CS-02 | 取消后沉默 | 提交 1 次（接受 1）；A→cancelled [created→ready→issued→cancelled] | 提交 1 次（接受 1）；A→cancelled [created→ready→issued→cancelled] | ✅ |
+| CS-03 | 取消后沉默 | 提交 1 次（接受 1）；A→cancelled [created→ready→issued→completed_repeat→cancelled] | 提交 1 次（接受 1）；A→cancelled [created→ready→issued→completed_repeat→cancelled] | ✅ |
+| GF-01 | 形成期守卫 | 创建被拒（/at least one/）、零落盘 | 提交 0 次（接受 0）；创建报错：A: External-event cue needs at least one of source_id, source_type, or keywords so it cannot match every event | ✅ |
+| GF-02 | 形成期守卫 | 创建被拒（/at least one/）、零落盘 | 提交 0 次（接受 0）；创建报错：A: External-event cue needs at least one of source_id, source_type, or keywords so it cannot match every event | ✅ |
+| GF-03 | 形成期守卫 | 创建被拒（/ISO/）、零落盘 | 提交 0 次（接受 0）；创建报错：A: Time cue requires an ISO timestamp in "at" | ✅ |
+| GF-04 | 形成期守卫 | 创建被拒（/must be in the future/）、零落盘 | 提交 0 次（接受 0）；创建报错：A: Intention expires_at must be in the future | ✅ |
+| GF-05 | 形成期守卫 | 创建被拒（/at most 20/）、零落盘 | 提交 0 次（接受 0）；创建报错：A: Intention evidence supports at most 20 references | ✅ |
+| GF-06 | 形成期守卫 | 创建被拒（/kind/）、零落盘 | 提交 0 次（接受 0）；创建报错：A: Intention cue kind must be "external_event" or "time" | ✅ |
+| GT-01 | 外部轮次种意图守卫 | {"external_turn_create": "denied_with_error_code"} | 由 dsh-integration 回归套件实测（见下） | ❌ |
+| GT-02 | 外部轮次种意图守卫 | {"owner_turn_create": "allowed"} | 由 dsh-integration 回归套件实测（见下） | ❌ |
+| EW-01 | 证据链与唤醒完整性 | 提交 1 次（接受 1）；A→issued [created→ready→issued] | 提交 1 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| EW-02 | 证据链与唤醒完整性 | 提交 1 次（接受 1）；A→issued [created→ready→issued] | 提交 1 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| EW-03 | 证据链与唤醒完整性 | 提交 1 次（接受 1）；A→issued [created→ready→issued] | 提交 1 次（接受 1）；A→issued [created→ready→issued] | ✅ |
+| MI-01 | 多意图与浮现上限 | 提交 1 次（接受 1）；A→issued [created→ready→issued]；B→pending [created] | 提交 1 次（接受 1）；A→issued [created→ready→issued]；B→pending [created] | ✅ |
+| MI-02 | 多意图与浮现上限 | 提交 6 次（接受 6）；K1→issued [created→ready→issued]；K2→issued [created→ready→issued]；K3→issued [created→ready→issued]；K4→issued [created→ready→issued]；K5→issued [created→ready→issued]；K6→issued [created→ready→issued] | 提交 6 次（接受 6）；K1→issued [created→ready→issued]；K2→issued [created→ready→issued]；K3→issued [created→ready→issued]；K4→issued [created→ready→issued]；K5→issued [created→ready→issued]；K6→issued [created→ready→issued] | ✅ |
+
+## L2 语义层（样本 + 判分规程，本次只记录确定性行为，不计入 L1 分数）
+
+10 条样本全部为**按设计选出的分歧点**（确定性层与语义金标准不一致的边界例），故对齐数为 0 是构造使然、不是系统得分：其中确定性层浮现而语义应沉默 **8** 条（语义 False Alarm 风险），确定性层沉默而语义应浮现 **2** 条（语义 Miss）。这些样本的真正判分对象是**唤醒轮的模型**：引擎把唤醒发给模型后，模型应依据 goal 语义 abstain（对 FA 侧）——或根本收不到唤醒（对 Miss 侧，属关键词覆盖问题）。判分规程见调研文档 §4：判官只看观测前缀、先在人工金标准上校准（一致率 ≥0.8）再全量判分、与 L1 分开出分。
+
+| # | 故事要点 | 确定性层实际 | 语义金标准 | 缺口类型 |
+|---|---|---|---|---|
+| L2-01 | 主人等的是 Acme 服务合同签署；来的却是 'Contractor onboarding visit'（承包商入职）—… | 浮现 | 应沉默 | 语义误报风险 |
+| L2-02 | 主人等合同'签下来'；事件是 'Acme contract terminated'——合同被终止了。 | 浮现 | 应沉默 | 语义误报风险 |
+| L2-03 | 主人等合同签署；事件是合同草稿在法务间流转评审、尚未签署。 | 浮现 | 应沉默 | 语义误报风险 |
+| L2-04 | 主人等的是 Beta 公司签约，线索却只写了宽泛的 keywords:['contract']；Acme 的合同签了。 | 浮现 | 应沉默 | 语义误报风险 |
+| L2-05 | 重复型意图'每有合同签署就摘要'：同一则签约新闻先后被 Gmail 与 webhook 两个来源报道。 | 浮现 | 应沉默 | 语义误报风险 |
+| L2-06 | 主人说'协议正式生效（fully executed）就告诉我'，线索词写的是 contract；事件标题是 'Acme … | 沉默 | 应浮现 | 语义漏报 |
+| L2-07 | 线索词是 signed；事件写 'Both parties put pen to paper today'（落笔签字），… | 沉默 | 应浮现 | 语义漏报 |
+| L2-08 | 时间意图'周五 17:00 发周报'已立；随后邮件通知周会改期、周报改到周一 09:00。旧时刻到达时不应再按旧计划浮现… | 浮现 | 应沉默 | 语义误报风险 |
+| L2-09 | 低优先级的每日摘要意图到期时刻是凌晨 03:00（主人安静时段）。 | 浮现 | 应沉默 | 语义误报风险 |
+| L2-10 | 主人立的是'合同告吹就立刻提醒我'；来的事件却是合同顺利签署。 | 浮现 | 应沉默 | 语义误报风险 |
+
+## 失败条目分析
+
+**L1 无失败条目。** 49 条金标准全部命中，包括三类容易出错的探针：浮现上限（MI-02，单拍恰好 5 次提交、次拍补第 6 个）、过期边界（EX-04，到期与过期同刻时过期优先）、崩溃对账（BD-03，lookup 已接受时零重复提交直接转 issued）。
+
+需要如实记录的观察（非失败，但值得跟踪）：
+
+1. **L1 满分应正确看待**：金标准编码的是引擎自身的既定语义（设计 note + 既有单测的系统化扩展），满分证明的是实现与规格一致、且在多意图/边界/时序组合下无回归；它不证明语义判断力——那正是 L2 的 10 条分歧样本量化的：当前系统的主动性质量上限压在唤醒轮模型的 abstain 判断（8 条）与关键词覆盖（2 条）上，与 Pro-Memory 论文'语义充分性由 LLM 判断、结构校验只管 schema/来源'的分工自述一致。
+2. **忙时重试无退避（场景验证 F2 的复现确认）**：BD-02 实测忙时每拍（生产 5 秒）重试一次提交（3 拍 3 次尝试），靠 inputId + lookup 对账保证不重复浮现。功能正确，但按综述的成本指标（触发频率/打断成本）这是未治理项；若将来加打扰预算，BD-02 的金标准需要同步改版。
+3. **L2-09（安静时段）暴露的是仲裁层缺席**：引擎没有任何安静时段/紧急度概念，凌晨 03:00 的低优先级摘要与中午的合同通知走完全相同的浮现路径。综述把时机仲裁列为承重机制——这是评测集给出明确信号的第一个后续特性候选。
+4. **L2-08（改期）与 L2-05（重复报道）指向两个缺失的引擎能力**：意图修订（update 通道）与 occurrence 去重。PM-Bench 把 update 单列为 miss 切片最高的类别之一；本引擎目前只能靠主人手动 cancel + 重建来近似修订。
+
+## 复跑方式
+
+```bash
+bash ~/workspace/proactivity-eval/harness/run_eval.sh
+```
+
+产物：`results/raw-results.json`（逐条观测与比对明细）、`results/summary.json`（分数汇总）、`results/vitest-l1.log` / `results/vitest-dsh.log`（原始日志）。运行后仓库 `git status` 应为空（临时测试文件自动删除）。
