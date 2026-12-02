@@ -1,6 +1,6 @@
 # feat-852: 前瞻意图演进（修订 / occurrence 去重 / 安静时段仲裁） — 技术方案
 
-> 对齐: spec.md v1
+> 对齐: spec.md（commit bd50f3de 补全版）
 
 ## Changelog
 
@@ -30,7 +30,7 @@
 ### 可复用能力
 
 - **用**：`IntentionStore` 的 firings/log 两表与 `transition()` 单点状态迁移——修订审计与去重留痕都走 log 表，状态约束在 store 层强制。
-- **用**：`ProactiveCoordinator` 的 quietHours 谓词与 `resolveEffectiveTimeZone`——导出判定 helper 后引擎直接复用同一口径。
+- **用**：`ProactiveCoordinator` 的安静时段口径（现为 tickAgent 内联局部判定）与 `resolveEffectiveTimeZone`——抽出并导出 `isQuietHoursAt` helper 后，协调器与引擎共用同一口径。
 - **用**：引擎 `surface()` 作为事件/时间/空闲三条浮现路径的单点汇合——安静门与退避只加在这里，不散落到各触发路径。
 - **用**：approval.ts 的 intentions 专用分支与 global-mode.ts 的执行期守卫——update 沿用同一模式扩展，不新开通道。
 - **不用**：DSH Schedule / Heartbeat——它们是独立的主动机制，意图的时段顺延是引擎内部状态问题，不应外包。
@@ -55,7 +55,7 @@
 竞态处置（Round 1 F6）：修订与在途 surface() 的原子性由三层兜底——其一，store 全部状态迁移都在 SQLite 写事务内串行执行，update 与 markReady/markIssued 不会交错写坏账本；其二，markIssued 落盘前复核意图仍为 ready 且该 firing 仍存在且未被接受，修订已作废 firing 时 markIssued 直接落空，在途提交不会把已修订意图按旧条件记为 issued；其三，若旧唤醒在修订前已被运行时接受并进入主会话队列，会话内由唤醒文本既有规则处置（目标已过时则 cancel/静默），且其 complete 调用会被 store 以「非 issued」拒绝，不产生错误的状态迁移。残余边界（一条已接受的旧唤醒可能在会话里出现一次）与 D1 拒绝「issued 可改」的理由一致，是可接受的注意力噪声，不引入撤回机制。
 
 **D2：occurrence 指纹 = 归一化标题 + occurred_at 时刻值，落在独立指纹表，按 (agent_id, intention_id, fingerprint) 唯一。**
-理由：跨来源重复报道的标题文本与发生时间是当前事件模型里仅有的稳定同一性信号（`title` 必填）。指纹口径按 Round 1 F2/F3 闭合：标题归一化只做大小写、空白、标点折叠（不做语义近似，「实质相同」在契约层收窄为归一化后相同，改写措辞的报道漏检记为已知边界）；occurred_at 先经 `Date.parse` 解析为 epoch ms 再入指纹，使同一时刻的不同字符串表示（时区偏移、秒/毫秒精度）归一。occurred_at 在事件模型中为可选输入、缺省时由 ingest 以投递时刻填充——该情形下跨来源报道的时刻天然不同、去重不命中，按 spec Q6 接受为已知边界，不引入额外启发式。指纹在 markReady 的同一写事务内查重并落盘（首次插入成功才继续置 ready），崩溃重启后仍可对账。拒绝备选：只在内存集合里记（重启即丢，与"落盘可对账"纪律冲突）；按 (source, external_event_id) 判（那是既有 ingest 去重，覆盖不到跨来源）。
+理由：跨来源重复报道的标题文本与发生时间是当前事件模型里仅有的稳定同一性信号（`title` 必填）。指纹口径按 Round 1 F2/F3 闭合：标题归一化只做大小写、空白、标点折叠（不做语义近似，「实质相同」在契约层收窄为归一化后相同，改写措辞的报道漏检记为已知边界）；occurred_at 先经 `Date.parse` 解析为 epoch ms 再入指纹，使同一时刻的不同字符串表示（主要是时区偏移写法）归一；来源间时间戳精度不一致（如一侧截断到秒、另一侧保留毫秒）仍会给出不同 epoch ms，按已知边界处理（spec Requirement 2）。occurred_at 在事件模型中为可选输入、缺省时由 ingest 以投递时刻填充——该情形下跨来源报道的时刻天然不同、去重不命中，按 spec Q6 接受为已知边界，不引入额外启发式。指纹在 markReady 的同一写事务内查重并落盘（首次插入成功才继续置 ready），崩溃重启后仍可对账。拒绝备选：只在内存集合里记（重启即丢，与"落盘可对账"纪律冲突）；按 (source, external_event_id) 判（那是既有 ingest 去重，覆盖不到跨来源）。
 
 **D3：安静时段门放在 engine 的 surface() 单点，非 urgent 的 ready 意图在时段内不提交、时段结束后由既有 tick/空闲路径自然浮现。**
 理由：三条浮现路径（事件、时间 tick、忙后空闲）都汇合到 surface()，单点加门不漏路径；不新增定时器，顺延复用既有重试节奏。urgent 例外只认意图上的主人显式标记（create/update 设置），引擎与模型都无权推断紧急程度。时区与时段判定复用 ProactiveCoordinator 口径（主人本地 22:00–08:00）。
@@ -72,7 +72,7 @@
 ## 接口与数据流
 
 - 工具 schema：`intentions` 动作枚举 `create | list | cancel | complete | history | update`；update 入参 `intention_id` 必填，`goal / cue / expires_at / repeat / urgent` 至少一项；create 入参新增可选 `urgent`；list/单条视图新增 `urgent` 字段。错误码：`intention_not_updatable`（状态不允许修订，带当前状态）、`intention_update_forbidden_in_external_event_turn`。
-- Store：`update(input)` 在单事务内校验状态 → 写新字段 → ready 时删除未接受 firing 并回 pending → 追加 `updated` log（detail 含 before/after 的 goal/cue/expires_at/repeat/urgent）。urgent 列与 update 一并在 M1 落地（store 字段、create/update 入参、intentionView 视图字段、引擎 `tool()` 的 update 动作分发都在 M1；M3 只消费 urgent 做安静门判定，不再动字段贯通）。`intention_occurrences` 表：`agent_id, intention_id, fingerprint, first_event_ref, created_at`，主键 (agent_id, intention_id, fingerprint)；指纹查重与落盘在 markReady 的同一写事务内完成（`INSERT OR IGNORE` 判定是否首次），重复时在同一事务内写 `duplicate_suppressed` log 且不置 ready。schema 演进在 store 打开时以 `CREATE TABLE IF NOT EXISTS` + pragma 守卫的 `ALTER TABLE ADD COLUMN urgent` 完成，旧库原地升级。
+- Store：`update(input)` 在单事务内校验状态 → 写新字段 → ready 时删除未接受 firing 并回 pending → 追加 `updated` log（detail 含 before/after 的 goal/cue/expires_at/repeat/urgent）。`markIssued` 落盘前复核 firing 仍存在且未被接受（D1 竞态第二层，M1 落点；回归测试须覆盖「修订作废旧 firing、新 firing 已 ready 时，旧在途 markIssued 不得误置 issued」）。M3 的安静审计经 store 新增 `logQuietDeferred()` 方法落盘（appendLog 为私有，引擎不直接写 log）。urgent 列与 update 一并在 M1 落地（store 字段、create/update 入参、intentionView 视图字段、引擎 `tool()` 的 update 动作分发都在 M1；M3 只消费 urgent 做安静门判定，不再动字段贯通）。`intention_occurrences` 表：`agent_id, intention_id, fingerprint, first_event_ref, created_at`，主键 (agent_id, intention_id, fingerprint)；指纹查重与落盘在 markReady 的同一写事务内完成（`INSERT OR IGNORE` 判定是否首次），重复时在同一事务内写 `duplicate_suppressed` log 且不置 ready。schema 演进在 store 打开时以 `CREATE TABLE IF NOT EXISTS` + pragma 守卫的 `ALTER TABLE ADD COLUMN urgent` 完成，旧库原地升级。
 - Engine：外部事件路径在调用 markReady 时传入指纹（归一化标题 + occurred_at 的 epoch ms），重复由 store 在事务内判定并返回 duplicate 结果，引擎不再浮现；`surface()` 逐意图判安静门（`isQuietHoursAt(now, resolveEffectiveTimeZone(store.ownerTimezone))` 为真且非 urgent → 跳过，首次顺延写一条 `quiet_deferred` log），再走既有 lookup/submit；submit 未被接受时按 D4 退避推进该意图的下一次尝试时间。
 - 五端对齐矩阵：
 
@@ -133,6 +133,6 @@
 |---|---|---|---|---|---|
 | M1-update | 意图修订通道 | 无 | G-A（串行） | intentions.ts（store.update + 审计 + urgent 列与迁移）、intention-engine.ts（tool() 的 update 动作分发 + intentionView 的 urgent 字段）、global-mode schema/prompt/守卫、approval 分支、PA 与 dsh-integration 测试 | [reviewer] 主人修订 pending 意图的 goal/cue 后旧条件不再触发、新条件触发；改期后旧时刻静默、新时刻浮现；修订 ready 意图后其待浮现被作废；修订 issued/终态被拒且意图不变；history 可见每次修订的 before/after。[worker] store/engine/守卫回归测试新增并通过；评测集 L2-08 转 L1 断言且全绿；typecheck 通过 |
 | M2-dedup | occurrence 去重 | M1-update | G-A（串行） | intentions.ts（指纹表 + markReady 事务内查重）、intention-engine.ts（计算指纹传入 + duplicate 结果处理）、PA 测试 | [reviewer] 同一意图在同一故事被两个来源重复报道时总共只浮现一次；不同时间的新发生再次浮现；history 可见 duplicate_suppressed 记录。[worker] 指纹落盘与重启后仍去重的回归测试通过；评测集 L2-05 转 L1 断言且全绿；typecheck 通过 |
-| M3-quiet-backoff | 安静时段仲裁与忙时退避 | M2-dedup | G-A（串行） | proactive-coordinator.ts（导出安静判定 helper 并供协调器自身复用）、intention-engine.ts（surface 安静门 + 退避，消费 M1 已贯通的 urgent）、PA 测试 | [reviewer] 安静时段内事件型与时间型 ready 意图都不浮现、08:00 后浮现；主人显式 urgent 的意图在时段内立即浮现且不被排队在前的顺延意图挡住；update 取消 urgent 后恢复顺延；顺延期间到达 expires_at 的意图置 expired 不补浮现；长忙会话下浮现提交间隔递增而非固定约 5 秒、空闲后仍被接受。[worker] 时段边界（22:00/08:00 两侧）与退避节奏的确定性测试通过；评测集 L2-09 转 L1 断言且全绿；全仓 typecheck 通过 |
+| M3-quiet-backoff | 安静时段仲裁与忙时退避 | M2-dedup | G-A（串行） | proactive-coordinator.ts（导出安静判定 helper 并供协调器自身复用）、intention-engine.ts（surface 安静门 + 退避，消费 M1 已贯通的 urgent）、intentions.ts（logQuietDeferred 审计方法，Round 2 F16 补列）、PA 测试 | [reviewer] 安静时段内事件型与时间型 ready 意图都不浮现、08:00 后浮现；主人显式 urgent 的意图在时段内立即浮现且不被排队在前的顺延意图挡住；update 取消 urgent 后恢复顺延；顺延期间到达 expires_at 的意图置 expired 不补浮现；长忙会话下浮现提交间隔递增而非固定约 5 秒、空闲后仍被接受。[worker] 时段边界（22:00/08:00 两侧）与退避节奏的确定性测试通过；评测集 L2-09 转 L1 断言且全绿；全仓 typecheck 通过 |
 
 > 串行说明（Round 1 F14）：M1 → M2 → M3 全串行是**同文件冲突驱动**（三者都改 intentions.ts / intention-engine.ts），不是语义依赖——M2 的去重逻辑上不依赖 M1 的修订通道，M3 对 urgent 的消费依赖 M1 的字段贯通（已在 M1 划清）。
