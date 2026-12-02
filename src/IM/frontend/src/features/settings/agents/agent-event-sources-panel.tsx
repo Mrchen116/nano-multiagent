@@ -82,7 +82,7 @@ function SourceRecentEvents({ agentId, sourceId }: { agentId: string; sourceId: 
   if (recentQuery.isLoading) {
     return <p className="m-0 py-2 text-[12px] text-slate-500">{t("agents.eventSources.recent.loading")}</p>;
   }
-  if (recentQuery.isError) {
+  if (recentQuery.isError && recentQuery.data === undefined) {
     return (
       <p className="m-0 py-2 text-[12px] text-rose-600">
         {t("agents.eventSources.recent.error", { error: String(recentQuery.error) })}
@@ -90,11 +90,23 @@ function SourceRecentEvents({ agentId, sourceId }: { agentId: string; sourceId: 
     );
   }
   const events = recentQuery.data?.events ?? [];
+  const recentStaleNotice = recentQuery.isError ? (
+    <p role="status" className="m-0 py-2 text-[12px] text-rose-600">
+      {t("agents.eventSources.recent.error", { error: String(recentQuery.error) })}
+    </p>
+  ) : null;
   if (events.length === 0) {
-    return <p className="m-0 py-2 text-[12px] text-slate-500">{t("agents.eventSources.recent.empty")}</p>;
+    return (
+      <>
+        {recentStaleNotice}
+        <p className="m-0 py-2 text-[12px] text-slate-500">{t("agents.eventSources.recent.empty")}</p>
+      </>
+    );
   }
   return (
-    <ul className="m-0 mt-2 list-none divide-y divide-slate-100 p-0">
+    <>
+      {recentStaleNotice}
+      <ul className="m-0 mt-2 list-none divide-y divide-slate-100 p-0">
       {events.map(item => (
         <li key={item.id} className="flex flex-wrap items-start justify-between gap-2 py-2 text-[12px]">
           <div className="min-w-0 flex-1">
@@ -121,7 +133,8 @@ function SourceRecentEvents({ agentId, sourceId }: { agentId: string; sourceId: 
           </span>
         </li>
       ))}
-    </ul>
+      </ul>
+    </>
   );
 }
 
@@ -900,7 +913,7 @@ export function AgentEventSourcesPanel({
 
       {listQuery.isLoading ? (
         <p className="text-[13px] text-slate-500">{t("agents.eventSources.loading")}</p>
-      ) : listQuery.isError ? (
+      ) : listQuery.isError && listQuery.data === undefined ? (
         <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-[13px] text-rose-700">
           {t("agents.eventSources.loadError", { error: String(listQuery.error) })}
           <button
@@ -911,7 +924,21 @@ export function AgentEventSourcesPanel({
             {t("agents.eventSources.retry")}
           </button>
         </div>
-      ) : sources.length === 0 ? (
+      ) : (
+        <>
+          {listQuery.isError && (
+            <div role="status" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-[13px] text-rose-700">
+              {t("agents.eventSources.loadError", { error: String(listQuery.error) })}
+              <button
+                type="button"
+                className="ml-3 underline"
+                onClick={() => void listQuery.refetch()}
+              >
+                {t("agents.eventSources.retry")}
+              </button>
+            </div>
+          )}
+          {sources.length === 0 ? (
         <div
           data-testid="event-sources-empty"
           className="rounded-2xl border border-dashed border-[var(--im-border)] bg-white px-6 py-10 text-center"
@@ -1175,6 +1202,8 @@ export function AgentEventSourcesPanel({
             );
           })}
         </div>
+      )}
+        </>
       )}
 
       {renderModal()}

@@ -202,3 +202,39 @@ it("lets a teammate message an Agent's human owner via owner_user_id and hides W
   expect(screen.queryByRole("button", { name: "Work" })).toBeNull();
   expect(screen.queryByText("Device")).toBeNull();
 });
+
+it("keeps an already-loaded agent profile and work view mounted when background contacts polling fails", async () => {
+  let failContacts = false;
+  vi.stubGlobal("fetch", httpFixture(async url => {
+    if (url.includes("/contacts?")) {
+      if (failContacts) return new Response(null, { status: 503 });
+      return response({ items: [contact], next_cursor: null });
+    }
+    if (url.endsWith("/conversations")) return response({ items: [] });
+    if (url.includes("/work?view=summary")) {
+      return response({
+        root_agent_id: contact.agent_id,
+        main_session_id: null,
+        revision: 1,
+        node_connection_state: "online",
+        main_execution: "idle",
+        latest_main_usage: null,
+        other_executions: [],
+        turns: [],
+        next_cursor: null,
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  const { client } = view(<AgentProfilePage />, "/settings/agents/colleague-agent?view=work");
+  expect(await screen.findByRole("heading", { name: "Muse" })).toBeVisible();
+
+  failContacts = true;
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ["contacts", visitor.id, "agents"] });
+  });
+
+  expect(screen.getByRole("heading", { name: "Muse" })).toBeVisible();
+  expect(screen.queryByText(/Failed to load/i)).not.toBeInTheDocument();
+  expect(await screen.findByText(/Could not refresh/i)).toBeVisible();
+});

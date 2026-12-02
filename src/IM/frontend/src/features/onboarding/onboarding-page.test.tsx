@@ -454,3 +454,21 @@ it.each(['owner_id', 'node_id', 'binding_id', 'request_key'])('keeps the current
   expect(router.state.location.pathname).toBe('/onboarding');
   expect(createPersonalAgent).toHaveBeenCalledTimes(1);
 });
+
+it('keeps the active onboarding form and typed assistant name mounted when background onboarding polling fails', async () => {
+  vi.mocked(setupNode).mockResolvedValue({ ...modelStatus, default_model: 'm', models: [{ provider: 'p', model: 'm' }] });
+  const cache = createTestQueryClient();
+  mount(cache);
+  const input = await screen.findByLabelText('Name your assistant');
+  await userEvent.clear(input);
+  await userEvent.type(input, 'Draft PA');
+
+  vi.mocked(getOnboarding).mockRejectedValue(new Error('network blip'));
+  await act(async () => {
+    await cache.invalidateQueries({ queryKey: ['onboarding', TEST_AUTH_USER.id] });
+  });
+
+  expect(await screen.findByText(/Could not refresh setup progress/)).toBeVisible();
+  expect(screen.queryByText(/Setup progress could not be loaded/)).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Name your assistant')).toHaveValue('Draft PA');
+});

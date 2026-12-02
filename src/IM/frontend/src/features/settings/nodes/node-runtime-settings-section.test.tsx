@@ -160,4 +160,29 @@ describe("NodeRuntimeSettingsSection", () => {
     );
     expect(screen.getByText(/电脑正在升级切换或恢复中/)).toBeInTheDocument();
   });
+
+  it("preserves unsaved runtime selections when a background capabilities refetch fails", async () => {
+    const user = userEvent.setup();
+    const getCaps = vi.spyOn(agentApi, "getNodeCapabilities").mockResolvedValue(sampleCaps);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <NodeRuntimeSettingsSection nodeId="node-1" canManage={true} offline={false} />
+      </QueryClientProvider>,
+    );
+
+    const section = await screen.findByTestId("node-runtime-settings");
+    const codex = await within(section).findByRole("checkbox", { name: /Codex CLI/ });
+    expect(codex).not.toBeChecked();
+    await user.click(codex);
+    expect(codex).toBeChecked();
+
+    getCaps.mockRejectedValueOnce(new Error("transient timeout"));
+    await qc.invalidateQueries({ queryKey: ["settings", "node-capabilities", "node-1"] });
+
+    expect(await within(section).findByRole("status")).toHaveTextContent(/刷新节点能力目录失败/);
+    expect(within(section).getByRole("checkbox", { name: /Codex CLI/ })).toBeChecked();
+    expect(within(section).getByRole("button", { name: "保存设置" })).toBeEnabled();
+    getCaps.mockRestore();
+  });
 });

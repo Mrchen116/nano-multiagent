@@ -67,7 +67,7 @@ export function MessageTaskCards({
             </div>
           );
         }
-        if (query.isError) {
+        if (query.isError && query.data === undefined) {
           return (
             <div key={refKey} className="chat-embed-task chat-embed-task--unavailable" role="status">
               {t("tasks.readFailed")}
@@ -78,6 +78,13 @@ export function MessageTaskCards({
           item => item.graph_id === ref.graph_id && (item.node_id ?? item.root_node_id) === ref.node_id,
         );
         if (!card) {
+          if (query.isError) {
+            return (
+              <div key={refKey} className="chat-embed-task chat-embed-task--unavailable" role="status">
+                {t("tasks.readFailed")}
+              </div>
+            );
+          }
           return (
             <div
               key={refKey}
