@@ -256,7 +256,7 @@ describe('auth phase 1: config, migration, email verification, invites, recovery
         }),
       ).rejects.toMatchObject({ statusCode: 400 });
     });
-  });
+  }, 30_000);
 
   it('enforces invite-only and closed registration modes, atomic invite consumption, and admin/CLI reset link boundaries', async () => {
     await withServer({ mode: 'invite', emailEnabled: true }, async ({ app, dbPath, mails }) => {

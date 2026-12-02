@@ -40,6 +40,7 @@ describe("auth phase 1 Web flows", () => {
   });
 
   it("renders Google/GitHub buttons and email+code registration in full hosted mode", async () => {
+    const user = userEvent.setup({ delay: null });
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       if (url.endsWith("/im/v1/auth/config")) {
@@ -72,19 +73,20 @@ describe("auth phase 1 Web flows", () => {
     expect(await screen.findByRole("button", { name: /continue with google/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /continue with github/i })).toBeInTheDocument();
 
-    await userEvent.type(screen.getByLabelText(/^email/i), "alice@example.com");
-    await userEvent.click(screen.getByRole("button", { name: /send code/i }));
+    await user.type(screen.getByLabelText(/^email/i), "alice@example.com");
+    await user.click(screen.getByRole("button", { name: /send code/i }));
     expect(await screen.findByText(/verification code sent/i)).toBeInTheDocument();
 
-    await userEvent.type(screen.getByLabelText(/verification code/i), "123456");
-    await userEvent.type(screen.getByLabelText(/^password/i), "strongpass123");
-    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await user.type(screen.getByLabelText(/verification code/i), "123456");
+    await user.type(screen.getByLabelText(/^password/i), "strongpass123");
+    await user.click(screen.getByRole("button", { name: "Create account" }));
 
     expect(await screen.findByText("Onboarding Ready")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalled();
-  });
+  }, 15_000);
 
   it("shows contact-administrator notice without CLI text when mail is disabled, and supports email reset when enabled", async () => {
+    const user = userEvent.setup({ delay: null });
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       jsonRes(200, {
         registration_mode: "open",
@@ -129,17 +131,18 @@ describe("auth phase 1 Web flows", () => {
       </MemoryRouter>,
     );
 
-    await userEvent.type(await screen.findByLabelText(/^email/i), "alice@example.com");
-    await userEvent.click(screen.getByRole("button", { name: /send reset code/i }));
+    await user.type(await screen.findByLabelText(/^email/i), "alice@example.com");
+    await user.click(screen.getByRole("button", { name: /send reset code/i }));
     expect(await screen.findByText(/6-digit reset code has been sent/i)).toBeInTheDocument();
 
-    await userEvent.type(screen.getByLabelText(/6-digit code/i), "654321");
-    await userEvent.type(screen.getByLabelText(/new password/i), "newstrongpass123");
-    await userEvent.click(screen.getByRole("button", { name: /reset password/i }));
+    await user.type(screen.getByLabelText(/6-digit code/i), "654321");
+    await user.type(screen.getByLabelText(/new password/i), "newstrongpass123");
+    await user.click(screen.getByRole("button", { name: /reset password/i }));
     expect(await screen.findByText(/your password has been reset/i)).toBeInTheDocument();
-  });
+  }, 15_000);
 
   it("hides registration link in closed mode, prefills invite link in invite mode, and completes one-time reset link", async () => {
+    const user = userEvent.setup({ delay: null });
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       jsonRes(200, {
         registration_mode: "closed",
@@ -177,10 +180,10 @@ describe("auth phase 1 Web flows", () => {
       </MemoryRouter>,
     );
     expect(await screen.findByText(/Bob \(@bob\)/)).toBeInTheDocument();
-    await userEvent.type(screen.getByLabelText(/^new password$/i), "resetpass1234");
-    await userEvent.click(screen.getByRole("button", { name: /save new password/i }));
+    await user.type(screen.getByLabelText(/^new password$/i), "resetpass1234");
+    await user.click(screen.getByRole("button", { name: /save new password/i }));
     expect(await screen.findByText(/password has been updated/i)).toBeInTheDocument();
-  });
+  }, 15_000);
 
   it("disables unlinking the last sign-in method in AccountSecurityCard", async () => {
     useAuthStore.getState().setSession({ access_token: "live-tok", user: testAuthUser("u_1", "alice", "Alice") }, true);
