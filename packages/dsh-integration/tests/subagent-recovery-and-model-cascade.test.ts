@@ -124,7 +124,7 @@ export function apply(ctx) {
       prepareCalls++;
       return { messages: [], revoked: [] };
     });
-    client.rpc.handle('product.task_context.commit', () => null);
+    client.rpc.handle('product.task_context.commit', () => ({confirmed:[]}));
     client.rpc.handle('product.task_execution.snapshot', () => ({ kind: 'quiescent', tasks: [], repair_task_ids: [] }));
     await client.rpc.request('initialize', { protocol: 1, agents: [config], bindings: [binding] });
     await client.rpc.request('session.ensure', binding);

@@ -48,3 +48,18 @@ it('preserves the private PA authorization operation when addressed over the pro
       operationId:'op',callId:'call',method:'pa.authorization',args:{}})).resolves.toEqual({owner_messages:[]});
   } finally {runtime.close();node.close();up.destroy();down.destroy();}
 });
+
+it('admits partial approval overrides and rejects mistyped supplied fields',async()=>{
+  const up=new PassThrough(),down=new PassThrough();
+  const node=RpcPeer.open('stdio',down,up),host=RpcPeer.open('stdio',up,down);
+  const agent={agentId:'agent',revision:'1',provider:'fixture',model:'main'};
+  try {
+    host.handle('initialize',()=>({protocol:1,runtime:'test',version:'1',agentDeletion:false}));
+    for (const approval of [{enabled:false},{dangerouslySkipPermissions:true}]) {
+      await expect(node.request('initialize',{protocol:1,agents:[{...agent,approval}],bindings:[]})).resolves.toMatchObject({protocol:1});
+    }
+    // @ts-expect-error A native client sending the wrong wire type must receive a protocol error.
+    const rejected=node.request('initialize',{protocol:1,agents:[{...agent,approval:{enabled:'false'}}],bindings:[]});
+    await expect(rejected).rejects.toMatchObject({code:-32602,message:expect.stringContaining('approval.enabled')});
+  } finally {node.close();host.close();up.destroy();down.destroy();}
+});

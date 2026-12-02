@@ -11,7 +11,7 @@ async function setup(handle:(s:WebSocket,f:ProtocolFrame)=>void,ackTimeoutMs=60)
 }
 function ack(s:WebSocket,f:ProtocolFrame){
  const receipt=f.type==='agent.message'?{message_id:'message',conversation_id:'room',target_id:'room',target_kind:'conversation_id',source_agent_id:'agent'}
-   : f.type==='node.delivery_receipt'?{relay_task_id:f.payload.relay_task_id}:{};
+   : f.type==='node.heartbeat'?{node_id:f.payload.node_id}: f.type==='node.delivery_receipt'?{relay_task_id:f.payload.relay_task_id}:{};
  s.send(JSON.stringify({type:'ack',payload:{message_type:f.type,request_id:f.payload.request_id,...receipt}}));
 }
 test('a lost business ACK leaves realtime control and heartbeat usable and a late ACK cannot settle another send',async()=>{

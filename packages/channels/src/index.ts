@@ -226,11 +226,10 @@ export class WebRelayConnection {
     return String(frame.payload.agent_id ?? (typeof frame.payload.from_session_id === 'string' ? frame.payload.from_session_id.split('|')[0] : ''));
   }
   private enqueue(frame: ProtocolFrame, priority?:'control'|'normal'): Promise<ProtocolFrame> {
+    frame = {type:frame.type,payload:{node_id:this.registrationPayload.node_id,...frame.payload,request_id:frame.payload.request_id ?? randomUUID()}};
     try { checkNodeChatOperation(frame.type,frame.payload); }
     catch (error) { return Promise.reject(new RelayDeliveryError(`${frame.type}: ${error instanceof Error ? error.message : 'invalid payload'}`, 'not-sent')); }
     const control = priority==='control' || priority!=='normal' && (this.control(frame.type) || frame.type==='node.streaming_delta' && String(frame.payload.kind).startsWith('permission_'));
-    // Server-initiated request IDs are retained in their response frames.
-    frame = { type: frame.type, payload: { ...frame.payload, request_id: frame.payload.request_id ?? randomUUID() } };
     if ((!control && this.queue.filter(item => !item.control).length >= 256) || this.queue.length >= 258
       || this.pending.has(String(frame.payload.request_id)) || this.queue.some(item => item.frame.payload.request_id === frame.payload.request_id)) {
       return Promise.reject(new RelayDeliveryError('Relay request window is full', 'not-sent'));
@@ -278,18 +277,16 @@ export class WebRelayConnection {
       : [...this.pending.values()].find(item => this.matches(item.frame, frame));
     if (pending && this.matches(pending.frame, frame)) {
       clearTimeout(pending.timer); this.pending.delete(String(pending.frame.payload.request_id));
+      try { checkGatewayReply(pending.frame.type,frame,pending.frame.payload); }
+      catch {
+        pending.reject(new RelayDeliveryError('Invalid IM receipt for '+pending.frame.type,'unknown'));
+        this.pump(); return;
+      }
       if (frame.type === 'error') {
-        const code = String(frame.payload.code ?? 'error');
+        const code = String(frame.payload.code);
         pending.reject(new RelayDeliveryError(`IM rejected the request: ${code}`, 'rejected', code, frame.payload.detail));
         if (pending.frame.type === 'node.register') { this.disconnect(generation, false, 'IM rejected registration'); return; }
-      } else {
-        try {
-          checkGatewayReply(pending.frame.type,frame,pending.frame.payload);
-          pending.resolve(frame);
-        } catch {
-          pending.reject(new RelayDeliveryError('Invalid IM receipt for '+pending.frame.type,'unknown'));
-        }
-      }
+      } else pending.resolve(frame);
       this.pump(); return;
     }
     checkNodeNotice(frame.type,frame.payload);

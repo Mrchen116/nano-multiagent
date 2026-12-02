@@ -1,3 +1,4 @@
+import type {PersonalAgentMethod} from '@nano/product-contracts';
 import { externalTaskCardText } from './external-task-cards.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import type { ExternalDelivery } from './external.js';
@@ -41,7 +42,7 @@ export class PersonalAssistant {
     return this.reviewBatches.size > 0;
   }
 
-  async request(config: AgentConfiguration, method: string, args: Data = {}): Promise<Data> {
+  async request(config: AgentConfiguration, method: PersonalAgentMethod, args: Data = {}): Promise<Data> {
     const identity = config.personal;
     if (!identity || identity.ownerId !== this.options.ownerId) throw new Error('Missing trusted personal binding');
     const response = await this.options.relay.request(method, { ...args, request_id: randomUUID(), node_id: this.options.nodeId,

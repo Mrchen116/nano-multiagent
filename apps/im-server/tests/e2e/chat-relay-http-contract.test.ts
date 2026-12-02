@@ -60,6 +60,8 @@ it('round-trips the user socket, replay cursor, threads and correlated gateway c
     g.socket.send(JSON.stringify({type:'node.heartbeat',payload:[]}));
     const rejected=imToNodeFrame(await g.frames.next(f=>f.type==='error'));
     expect(rejected.payload.code).toBe('invalid_message');
+    g.socket.send(JSON.stringify({type:'pa.action.commit',payload:{node_id:g.node,agent_id:'global',proposal_ref:'p'}}));
+    expect((await g.frames.next(f=>f.type==='error')).payload.code).toBe('invalid_message');
     g.socket.terminate();
     expect((await relay.start()).node_epoch).toEqual(expect.any(Number));
     const ack=await relay.request('agent.work.append',{node_id:g.node,journal_id:'ws-contract',from_seq:1,events:[
@@ -70,6 +72,9 @@ it('round-trips the user socket, replay cursor, threads and correlated gateway c
     const startTurn=(run_id:string,extra:Record<string,unknown>={})=>stream('turn_start',{agent_id:'assistant',conversation_id:privateRoom.id,run_id,idempotency_key:run_id,...extra});
     const first=await startTurn('process-wire');
     const message_id=String(first.message_id);
+    const boundary=await relay.request('agent.config.boundary',{agent_id:'assistant',conversation_id:privateRoom.id,
+      before_message_id:message_id,runtime_fingerprint:'wire-test',fingerprint_schema:'v1'});
+    expect(boundary.payload.boundary_id).toEqual(expect.any(String));
     await stream('thinking_segment',{message_id,process_seq:7,text:'Observed thought'});
     const thought=userEventFrame(await browser.next(f=>f.event_type==='thinking.segment'));
     expect(thought?.payload.segment).toEqual({seq:7,text:'Observed thought'});

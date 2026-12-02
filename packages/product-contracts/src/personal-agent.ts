@@ -10,9 +10,4 @@ export interface PersonalDelegation {
   agent_id: string; authorized_by: string; display_name: string; label: string;
 }
 /** Host-only transport. The tool bridge must not expose review issuance as tools. */
-export type PersonalAgentMethod =
-  | 'pa.agent.creation'
-  | 'pa.incidents.pending' | 'pa.incident.read' | 'pa.input.context' | 'pa.incident.receipt' | 'pa.runtime.status' | 'pa.state' | 'pa.source.admit'
-  | 'pa.observations.read' | 'pa.observations.ack'
-  | 'pa.authorization' | 'pa.sources' | 'pa.action.prepare' | 'pa.action.review-result'
-  | 'pa.action.commit' | 'pa.action.complete' | 'pa.incident.report';
+export type PersonalAgentMethod = keyof typeof import('./im-gateway-inputs.js').personalGatewayInputs;

@@ -123,7 +123,7 @@ it('keeps a second Global available through Relay while an old child blocks reco
     const start=async(cold=false)=>{
       native=new RuntimeClient({home,cwd:home,env:cold?{NANO_TEST_COLD:'1'}:{},onLog:text=>{logs+=text;}});
       native.rpc.handle('product.task_context.prepare',()=>({messages:[],revoked:[]}));
-      native.rpc.handle('product.task_context.commit',()=>null);
+      native.rpc.handle('product.task_context.commit',()=>({confirmed:[]}));
       await native.rpc.request('initialize',{protocol:1,recoveryMarkers:true,agents:cold?agents:agents.slice(0,1),bindings:cold?bindings:bindings.slice(0,1)});
     };
     step('seed DSH');await deadline(start());

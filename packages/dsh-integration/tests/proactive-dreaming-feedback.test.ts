@@ -205,7 +205,7 @@ export function apply(ctx) {
     });
     client.rpc.handle('product.task_context.commit', () => ({ confirmed: [] }));
     client.rpc.handle('product.task_execution.snapshot', () => ({ agentId: 'pa', active: [] }));
-    client.rpc.handle('product.task_execution.ack', () => null);
+    client.rpc.handle('product.task_execution.ack', () => ({ok:true}));
     client.rpc.handle('product.proactive.sync_observations', () => ({ synced_count: 0, unread_conversations: [] }));
 
     client.rpc.handle('product.call', async value => {

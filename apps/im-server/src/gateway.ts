@@ -1,5 +1,5 @@
 import type {ToNodeRequest} from '@nano/product-contracts/im-chat-http';
-import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync } from '@nano/product-contracts/im-chat-http';
+import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeChatOperation, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync } from '@nano/product-contracts/im-chat-http';
 import { cancelChatRelay, canAgentAccessConversation, chatAllowed } from './collaboration.js';
 import {registerWorkRedactions} from './work-sync.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
@@ -1081,7 +1081,9 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
           const decoded: unknown = JSON.parse(raw.toString());
           frame = nodeToImFrame(decoded);
           if(frame.type!=='node.register')await registration;
-          const result = await g.handle(c, frame.type, frame.payload ?? {});
+          try { checkNodeChatOperation(frame.type,frame.payload); }
+          catch (error) { fail(400,error instanceof Error && error.message.startsWith('unsupported_message_type') ? 'unsupported_message_type' : 'invalid_message'); }
+          const result = await g.handle(c, frame.type, frame.payload);
           if (frame.type === 'node.register' && result.type === 'ack') nodeRegistrationAck.provided.parse(result.payload);
           g.write(socket, {...result,payload:{...result.payload,request_id:frame.payload?.request_id}});
           if (frame.type === "node.register" && result.type === "ack") {

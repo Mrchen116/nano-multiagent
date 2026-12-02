@@ -275,7 +275,7 @@ export const chatRelayHttp = {
 };
 
 export {isCanonicalChatStreamEventType,UserStreamRecoveryError,validateCanonicalUserStreamEvent} from './im-user-events.js';
-export {GatewayReplyError,gatewayReplyCorrelation,checkNodeNotice,nodeNotices,checkGatewayReply,checkNodeChatOperation,nodeChatReceipt,receiptStatus,nodeRegistration,nodeRegistrationAck,nodeToImFrame,imToNodeFrame,userResume,userPing,userPong,userResync,userControl,userEventFrame,type ImGatewayFrame} from './im-chat-frames.js';
+export {GatewayReplyError,gatewayReplyCorrelation,checkNodeNotice,nodeNotices,checkGatewayReply,checkNodeChatOperation,gatewayOperationNames,nodeChatReceipt,receiptStatus,nodeRegistration,nodeRegistrationAck,nodeToImFrame,imToNodeFrame,userResume,userPing,userPong,userResync,userControl,userEventFrame,type ImGatewayFrame} from './im-chat-frames.js';
 
 export {gatewayBusinessResult,gatewayChannelManifest,type GatewayChannelManifest,type ManagedGatewayChannel} from './im-gateway-results.js';
 

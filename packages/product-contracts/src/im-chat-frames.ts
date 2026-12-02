@@ -1,6 +1,7 @@
-import {eventDelivery,eventRequests,eventSourceManifest,EVENT_SOURCE_PROPOSAL_STATUSES} from './event-sources.js';
+import {eventDelivery,eventSourceManifest,EVENT_SOURCE_PROPOSAL_STATUSES} from './event-sources.js';
 import { z } from 'zod';
-import {gatewayBusinessResult,gatewayChannelManifest} from './im-gateway-results.js';
+import {gatewayInputs} from './im-gateway-inputs.js';
+import {gatewayBusinessResult,gatewayChannelManifest,type GatewayBusinessResultName} from './im-gateway-results.js';
 import {decodeChatStream,decodeAgentPublication} from './chat-codec.js';
 import type {ChatPublicationReceipt} from './chat.js';
 import {decodeWorkBatch} from './work-event-codec.js';
@@ -17,9 +18,7 @@ export interface ImGatewayFrame {type:string;payload:Record<string,unknown>}
 
 const id=text.min(1);
 const agent=z.object({agent_id:id});
-const notice=z.object({kind:z.literal('self_evolution_review'),source_agent_id:id.optional(),updated_targets:z.array(z.enum(['skills','memory']))});
 const operationId=z.object({operation_id:id});
-const nodeId=z.object({node_id:id});
 const session=z.object({session_id:id});
 const messageId=z.object({message_id:id});
 const publication=z.object({conversation_id:id,message_id:id,target_kind:id,target_id:id,source_agent_id:id}) satisfies z.ZodType<ChatPublicationReceipt>;
@@ -55,27 +54,31 @@ export function checkNodeNotice(type:string,payload:Record<string,unknown>) {
 
 export const receiptStatus = z.enum(['sent','accepted','completed','failed','read']);
 export const nodeChatReceipt = z.union([
-  z.looseObject({external_source_message_id:text.min(1),delivery_status:receiptStatus}),
+  z.looseObject({external_source_message_id:id,agent_id:id,delivery_status:receiptStatus}),
   z.looseObject({relay_task_id:text.min(1),delivery_status:receiptStatus.or(z.literal('skipped'))}),
 ]);
 
-/** Validate product chat publications using the same business codecs as the IM request handlers. */
-export function checkNodeChatOperation(type:string,payload:Record<string,unknown>) {
-  if (type === 'agent.message') decodeAgentPublication(payload);
-  else if (type === 'node.streaming_delta') decodeChatStream(payload);
-  else if (type === 'node.delivery_receipt') nodeChatReceipt.parse(payload);
-  else if (type === 'node.register') nodeRegistration.parse(payload);
-  else if (type === 'agent.work.append') decodeWorkBatch(payload);
-  else if (Object.hasOwn(gatewayInputs,type)) gatewayInputs[type as keyof typeof gatewayInputs].parse(payload);
-}
-
-const gatewayInputs = {
-  ...eventRequests,
-  'node.heartbeat':nodeId.extend({status:text.optional(),last_error:text.nullish(),agent_count:z.int().nonnegative().optional()}),
-  'agent.session.ensure':agent.extend(session.shape),
-  'agent.message.status':agent.extend(operationId.shape),
-  'node.system_message':z.object({conversation_id:id,text:id,agent_id:id.optional(),system_notice:notice.nullish()}),
+const specialInputs = {
+  'agent.message':decodeAgentPublication,
+  'node.streaming_delta':decodeChatStream,
+  'agent.work.append':decodeWorkBatch,
+  'node.delivery_receipt':(payload:unknown)=>nodeChatReceipt.parse(payload),
+  'node.register':(payload:unknown)=>nodeRegistration.parse(payload),
 };
+type RequestName = keyof typeof specialInputs | keyof typeof gatewayInputs;
+type ReceiptName = keyof typeof gatewayResults | GatewayBusinessResultName | 'node.streaming_delta';
+type CompleteOperations = Exclude<RequestName,ReceiptName> | Exclude<ReceiptName,RequestName> extends never ? ReadonlySet<string> : never;
+export const gatewayOperationNames: CompleteOperations = new Set([...Object.keys(gatewayInputs),...Object.keys(specialInputs)]);
+const rpcReceipts: ReadonlySet<string> = new Set(Object.values(nodeCommands).map(command=>command.responseType));
+
+/** Check the decoded frame without stripping extension fields used by domain handlers. */
+export function checkNodeChatOperation(type:string,payload:Record<string,unknown>) {
+  id.parse(payload.node_id);
+  if (Object.hasOwn(specialInputs,type)) specialInputs[type as keyof typeof specialInputs](payload);
+  else if (Object.hasOwn(gatewayInputs,type)) gatewayInputs[type as keyof typeof gatewayInputs].parse(payload);
+  else if (rpcReceipts.has(type)) id.parse(payload.request_id); // The pending nodeCommands entry owns its result codec.
+  else throw new TypeError('unsupported_message_type: '+type);
+}
 
 const correlations: Record<string, [string, string]> = {
   'agent.work.append': ['agent.work.ack', 'journal_id'],
@@ -103,6 +106,7 @@ const resultEnvelope=z.discriminatedUnion('ok',[
   z.object({ok:z.literal(true),result:z.record(text,z.unknown())}),
   z.object({ok:z.literal(false),error:z.union([text,z.object({code:text,message:text.optional()})])}),
 ]);
+const failureReceipt=z.object({code:id,message_type:id.optional(),request_id:id.optional(),journal_id:id.optional()});
 const receiptAck=z.union([z.object({external_source_message_id:id}),z.object({relay_task_id:id})]);
 const streamStartAck=z.discriminatedUnion('kind',[
   z.object({kind:z.literal('turn_start'),run_id:text.optional(),message_id:id,conversation_id:id}),
@@ -115,6 +119,11 @@ const gatewayResults = {
   'event.recent_report':z.object({outcome:z.enum(['accepted','ignored'])}),
   'event.delivery.ack':z.object({outcome:id}),
   'event_source.proposal.create':z.object({proposal_id:id,message_id:id,conversation_id:id,status:z.enum(EVENT_SOURCE_PROPOSAL_STATUSES)}),
+  'node.register':z.lazy(()=>nodeRegistrationAck.received),
+  'node.heartbeat':z.object({node_id:id}),
+  // These operations return a plain acknowledgement after their side effects commit.
+  'agent.deletion.work':z.object({}), 'agent.deletion.report':z.object({}),
+  'agent.lifecycle.report':z.object({}), 'node.capabilities.changed':z.object({}),
   'agent.message':publication,
   'agent.message.status':status,
   'agent.session.ensure':session,
@@ -137,7 +146,12 @@ export function checkGatewayReply(operation:string,reply:ImGatewayFrame,args:Rec
 }
 
 function validateGatewayReply(operation:string, reply:ImGatewayFrame, args:Record<string,unknown>) {
-  if (reply.type==='error') return;
+  if (!gatewayOperationNames.has(operation) && !rpcReceipts.has(operation)) throw new TypeError('Unknown gateway operation');
+  if (reply.type==='error') {
+    failureReceipt.parse(reply.payload);
+    if (reply.payload.message_type !== undefined && reply.payload.message_type !== operation) throw new TypeError('Wrong rejected operation');
+    return;
+  }
   const typed=gatewayReplyCorrelation(operation);
   if (reply.type!==(typed?.[0]??'ack')) throw new TypeError('Invalid '+operation+' reply type');
   if (!typed && reply.payload.message_type!==operation) throw new TypeError('Wrong acknowledged operation');
@@ -151,7 +165,10 @@ function validateGatewayReply(operation:string, reply:ImGatewayFrame, args:Recor
     gatewayResults[operation as keyof typeof gatewayResults].parse(reply.payload);
   } else {
     const schema=gatewayBusinessResult(operation,args);
-    if (!typed || operation.startsWith('channel.') || operation==='channels.bootstrap') schema?.parse(reply.payload);
+    if (!typed || operation.startsWith('channel.') || operation==='channels.bootstrap') {
+      if (schema) schema.parse(reply.payload);
+      else if (!rpcReceipts.has(operation)) throw new TypeError('Missing result contract for '+operation);
+    }
     else {
       const value=resultEnvelope.parse(reply.payload);
       if (value.ok) {

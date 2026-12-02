@@ -116,13 +116,21 @@ const batchContext=z.discriminatedUnion('source_allowed',[z.object({source_allow
   z.object({source_allowed:z.literal(true),unavailable_message_ids:strings,conversation:z.object({id,type:text,channel:text,delivery:text}),previous:z.array(compactEvidence),
     timeline:z.array(compactEvidence),reply_targets:z.array(compactEvidence).optional(),omissions:z.array(unavailable)})]);
 
+const selectedResults = {
+  'pa.agent.creation':(args:Record<string,unknown>) => args.action==='options' ? creationOptions : createStatus,
+  'pa.input.context':(args:Record<string,unknown>) => Array.isArray(args.source_message_ids) ? batchContext : singleContext,
+  'task_graph.command':(args:Record<string,unknown>) => typeof args.action==='string' && Object.hasOwn(graphResults,args.action)
+    ? graphResults[args.action as keyof typeof graphResults] : undefined,
+  'conversation.query':(args:Record<string,unknown>) => typeof args.action==='string' && Object.hasOwn(queryResults,args.action)
+    ? queryResults[args.action as keyof typeof queryResults] : undefined,
+};
+
+export type GatewayBusinessResultName = keyof typeof directResults | keyof typeof selectedResults;
+
 /** Select the actual reply projection, including methods that multiplex actions on one socket operation. */
 export function gatewayBusinessResult(operation:string,args:Record<string,unknown>):z.ZodType | undefined {
   if (Object.hasOwn(directResults,operation)) return directResults[operation as keyof typeof directResults];
-  if (operation==='pa.agent.creation') return args.action==='options' ? creationOptions : createStatus;
-  if (operation==='pa.input.context') return Array.isArray(args.source_message_ids) ? batchContext : singleContext;
-  if (operation==='task_graph.command' && typeof args.action==='string' && Object.hasOwn(graphResults,args.action)) return graphResults[args.action as keyof typeof graphResults];
-  if (operation==='conversation.query' && typeof args.action==='string' && Object.hasOwn(queryResults,args.action)) return queryResults[args.action as keyof typeof queryResults];
+  if (Object.hasOwn(selectedResults,operation)) return selectedResults[operation as keyof typeof selectedResults](args);
 }
 
 export type ManagedGatewayChannel=z.output<typeof channel>;

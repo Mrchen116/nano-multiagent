@@ -1,3 +1,4 @@
+import {recordGatewayRequest,compareGatewayRequests} from './gateway-requests.js';
 import ts from 'typescript';
 import {nodeNotices} from '../../packages/product-contracts/src/im-chat-frames.js';
 import {nodeCommands} from '../../packages/product-contracts/src/node-rpc.js';
@@ -10,6 +11,7 @@ type Emit = (node:ts.Node,boundary:string,role:SourceFinding['role'],name:string
 export function recordRelayWire(node: ts.Node, add: Emit) {
   const file = node.getSourceFile().fileName;
   if (!ts.isStringLiteralLike(node)) return;
+  recordGatewayRequest(node,add);
   const p = node.parent;
   const name = node.text;
   if (file.includes('/apps/im-server/src/')) {
@@ -39,7 +41,7 @@ export function recordRelayWire(node: ts.Node, add: Emit) {
 }
 
 export function compareRelayWire(rows: readonly SourceFinding[]) {
-  const errors: string[] = [];
+  const errors: string[] = compareGatewayRequests(rows);
   const notices = rows.filter(row => row.boundary === 'node-notice');
   for (const name of [...Object.keys(nodeNotices), 'relay.message']) {
     for (const role of ['consumer','provider'] as const) {

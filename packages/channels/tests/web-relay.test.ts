@@ -23,7 +23,7 @@ async function server(handle: (socket: WebSocket, frame: ProtocolFrame) => void)
 }
 function ack(socket: WebSocket, frame: ProtocolFrame, extra = {}) {
   const receipt = frame.type==='agent.message' ? {message_id:'message',conversation_id:'room',target_id:'room',target_kind:'conversation_id',source_agent_id:'agent'}
-    : frame.type==='node.delivery_receipt' ? {relay_task_id:frame.payload.relay_task_id} : {};
+    : frame.type==='node.heartbeat' ? {node_id:frame.payload.node_id} : frame.type==='node.delivery_receipt' ? {relay_task_id:frame.payload.relay_task_id} : {};
   socket.send(JSON.stringify({ type: 'ack', payload: { message_type: frame.type, ...receipt, ...extra } }));
 }
 function connection(url: string, extras: Partial<ConstructorParameters<typeof WebRelayConnection>[0]> = {}) {
@@ -66,7 +66,7 @@ test.each(['conversation.query','pa.runtime.status','pa.action.commit','task.con
     else ack(socket, frame);
   });
   const relay = connection(s.url); await relay.start();
-  expect((await relay.request(type, { request_id: 'right',...(type==='conversation.query'?{action:'describe'}:{}) })).payload.request_id).toBe('right');
+  expect((await relay.request(type, { request_id: 'right',agent_id:'agent',...(type==='conversation.query'?{action:'describe'}:type==='pa.runtime.status'?{available:true}:type==='pa.action.commit'?{proposal_ref:'proposal',verdict_ref:'verdict'}:type==='task.execution.pause'?{request_key:'key',control_message_id:'stop'}:{}) })).payload.request_id).toBe('right');
   const rejected = relay.request('node.delivery_receipt',{relay_task_id:'task',delivery_status:'completed'});
   const next = relay.request('agent.message', {from_session_id:'agent',to:'conversation:room',text:'message'});
   await expect(rejected).rejects.toMatchObject({ delivery: 'rejected', code: 'rejected' });

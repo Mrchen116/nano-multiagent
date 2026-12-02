@@ -143,7 +143,7 @@ export function apply(ctx) {
       onLog: text => { logs += text; },
     });
     registerNoopTaskHosts(client);
-    client.rpc.handle('product.task_execution.ack', () => null);
+    client.rpc.handle('product.task_execution.ack', () => ({ok:true}));
 
     let syncCalls = 0;
     client.rpc.handle('product.proactive.sync_observations', async () => {
@@ -160,7 +160,7 @@ export function apply(ctx) {
           agentId: 'pa',
           snapshot: { revision: '1', allowed: ['dm-owner'], excluded: [] },
         });
-        return { refreshed: true };
+        return { synchronized: true };
       }
       if (call.method === 'schedule.history') {
         return client!.rpc.request('schedule.command', { agentId: 'pa', sessionId: 'pa-root', action: 'history', args: { id: String(call.args.id) } });
