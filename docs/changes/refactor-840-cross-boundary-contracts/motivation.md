@@ -2,7 +2,7 @@
 
 ## Relations
 
-- Related: [RPC 双端契约](../refactor-783-shared-rpc-contracts/motivation.md)、[多端一致性](../refactor-800-multi-platform-parity/motivation.md)、[网页团队申请故障](../bugfix-839-web-team-membership/fix.md)。
+- Related: [RPC 双端契约](../archive/refactor-783-shared-rpc-contracts/motivation.md)、[多端一致性](../archive/refactor-800-multi-platform-parity/motivation.md)、[网页团队申请故障](../archive/bugfix-839-web-team-membership/fix.md)。
 
 ## 原始诉求
 
@@ -28,9 +28,9 @@
 
 ## 现状痛点
 
-基线为 `ca36d7e9d`。bugfix-839 已合入。旧 Web 代码与服务端测试各自组装请求，两边都能通过原有测试，用户执行真实操作仍会遇到 415。[故障与验证](../bugfix-839-web-team-membership/fix.md)
+基线为 `ca36d7e9d`。bugfix-839 已合入。旧 Web 代码与服务端测试各自组装请求，两边都能通过原有测试，用户执行真实操作仍会遇到 415。[故障与验证](../archive/bugfix-839-web-team-membership/fix.md)
 
-IM 与 Node 的命令和 PA 的运行时调用已有共享 schema、派生类型、实现完整性检查和部分历史版本互通测试；Swift 与 Rust 已从共享声明生成一部分枚举。Web 的 HTTP 低层允许业务代码传路径、方法并指定回包类型，Swift 也允许调用者选择任意路径和可解码类型。Desktop 宿主还分别在 Rust 端注册、在 Web 端拼写同一条路径。已有检查无法证明所有实际入口都参加了治理。[跨包拓扑](../../../../SPEC.md) · [RPC 声明](../../../../packages/product-contracts/src/node-rpc.ts) · [Web 请求](../../../../src/IM/frontend/src/features/auth/auth-fetch.ts) · [iOS 请求](../../../../src/IM/ios/NanoIM/Client/IMClient.swift) · [Desktop 路由](../../../../apps/desktop/src/host_server.rs)
+IM 与 Node 的命令和 PA 的运行时调用已有共享 schema、派生类型、实现完整性检查和部分历史版本互通测试；Swift 与 Rust 已从共享声明生成一部分枚举。Web 的 HTTP 低层允许业务代码传路径、方法并指定回包类型，Swift 也允许调用者选择任意路径和可解码类型。Desktop 宿主还分别在 Rust 端注册、在 Web 端拼写同一条路径。已有检查无法证明所有实际入口都参加了治理。[跨包拓扑](../../../SPEC.md) · [RPC 声明](../../../packages/product-contracts/src/node-rpc.ts) · [Web 请求](../../../src/IM/frontend/src/features/auth/auth-fetch.ts) · [iOS 请求](../../../src/IM/ios/NanoIM/Client/IMClient.swift) · [Desktop 路由](../../../apps/desktop/src/host_server.rs)
 
 ## 目标状态
 
@@ -45,14 +45,14 @@ IM 与 Node 的命令和 PA 的运行时调用已有共享 schema、派生类型
 #### Scenario: 新用户加入团队后取得团队访问，停用后失去该资格
 
 - **WHEN** 已登录用户申请，管理员批准后用户打开团队资源，随后管理员停用该成员
-- **THEN** 申请人依次看到等待与已批准状态；批准前和停用后受限的团队资源按现行权限契约拒绝访问，私人空间按该账号现行规则处理。[公司成员资格](../../../specs/im/auth-tenancy.md)
+- **THEN** 申请人依次看到等待与已批准状态；批准前和停用后受限的团队资源按现行权限契约拒绝访问，私人空间按该账号现行规则处理。[公司成员资格](../../specs/im/auth-tenancy.md)
 
 ### Requirement: 同一版本的两个实际组件能够互通
 
 #### Scenario: 最新版 IM 与同一提交构建的节点交换业务命令
 
 - **WHEN** 用户通过 IM 对节点执行既有操作，节点返回成功或明确的业务拒绝
-- **THEN** 双端关联同一项请求与结果，用户能区分操作成功和业务拒绝，重试遵循原有语义。[节点协议](../../../specs/gateway/relay-protocol.md)
+- **THEN** 双端关联同一项请求与结果，用户能区分操作成功和业务拒绝，重试遵循原有语义。[节点协议](../../specs/gateway/relay-protocol.md)
 
 ### Requirement: 开发者能在发布前得到可定位的协议不一致结果
 
@@ -64,7 +64,7 @@ IM 与 Node 的命令和 PA 的运行时调用已有共享 schema、派生类型
 ## 影响范围
 
 - Web、原生 iOS、Desktop 宿主、IM、Node、Channels、PA、DSH integration、轨迹查看器及实际跨边界调用这些协议的 CLI、自动化工具或适配器；按真实生产和消费入口核对 HTTP、WS、stdio、IPC、公开包导出、公开的外部协议和其他实际传输。包含上传、流、事件、无正文操作和错误响应等特殊语义。
-- 产品外部实现沿用对方的公开协议和实际可验证的边界。本仓承担自己的编码、解码、调用和错误处理。保持 [顶层依赖约束](../../../../SPEC.md)。
+- 产品外部实现沿用对方的公开协议和实际可验证的边界。本仓承担自己的编码、解码、调用和错误处理。保持 [顶层依赖约束](../../../SPEC.md)。
 - 本次负责接口治理和仓库内自动验证。bugfix-839 的补丁、GitHub 分支保护、产品功能改版和生产部署均不在交付范围。
 
 ## 迁移与回滚策略

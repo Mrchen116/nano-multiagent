@@ -10,15 +10,15 @@
 
 | 协议及现有 owner | 生产者 / 注册 | 实际消费或验证入口 |
 |---|---|---|
-| IM HTTP、上传下载、长连接升级 | [createServer](../../../../apps/im-server/src/server.ts)、领域注册函数、插件作用域 | Web 功能 API 与 auth/session、iOS IMClient、Node [IM HTTP](../../../../apps/node/src/im-http.ts)、桌面代理、运维 CLI 和脚本 |
-| IM / Node / 用户与轨迹 WS、stdio RPC 和异步事件 | [gateway](../../../../apps/im-server/src/gateway.ts)、[RpcPeer](../../../../packages/dsh-integration/src/rpc.ts)、运行时事件与请求分发 | Node、PA、integration、Web、Swift、Desktop；[现有命令表](../../../../packages/product-contracts/src/node-rpc.ts)和[运行时请求定义](../../../../packages/product-contracts/src/runtime-rpc.ts)已保护部分数据 |
-| Desktop HTTP、桌面管理子命令、本地 socket / 命名管道 | [Rust 路由](../../../../apps/desktop/src/host_server.rs)、[local-node 子进程调用](../../../../apps/desktop/src/local_node.rs)、[Node 本机桥](../../../../apps/node/src/local-bridge.ts) | WebView、Rust 宿主、Node CLI、脚本；[desktop-local](../../../../packages/product-contracts/src/desktop-local.ts)已有部分数据类型 |
-| JS 与宿主桥、窗口间事件 | [轨迹 MessagePort](../../../../packages/dsh-trajectory-viewer/src/transport.ts)、[iOS WebView](../../../../src/IM/ios/NanoIM/Features/Chat/InteractiveWebView.swift)、各窗口发消息与接收入口 | Web 轨迹父页、查看器、原生交互渲染、标签页间会话消息等 |
-| 同进程包导出、第三方边界 | 各包公开 exports、[依赖方向测试](../../../../tests/contract/test_runtime_dependency_contract.py)、Channels、DSH integration 和其他实际出站适配器 | 实际 import、实现端、CLI 参数和输入输出、锁定 SDK 公开端口或供应方已公布的协议 |
+| IM HTTP、上传下载、长连接升级 | [createServer](../../../apps/im-server/src/server.ts)、领域注册函数、插件作用域 | Web 功能 API 与 auth/session、iOS IMClient、Node [IM HTTP](../../../apps/node/src/im-http.ts)、桌面代理、运维 CLI 和脚本 |
+| IM / Node / 用户与轨迹 WS、stdio RPC 和异步事件 | [gateway](../../../apps/im-server/src/gateway.ts)、[RpcPeer](../../../packages/dsh-integration/src/rpc.ts)、运行时事件与请求分发 | Node、PA、integration、Web、Swift、Desktop；[现有命令表](../../../packages/product-contracts/src/node-rpc.ts)和[运行时请求定义](../../../packages/product-contracts/src/runtime-rpc.ts)已保护部分数据 |
+| Desktop HTTP、桌面管理子命令、本地 socket / 命名管道 | [Rust 路由](../../../apps/desktop/src/host_server.rs)、[local-node 子进程调用](../../../apps/desktop/src/local_node.rs)、[Node 本机桥](../../../apps/node/src/local-bridge.ts) | WebView、Rust 宿主、Node CLI、脚本；[desktop-local](../../../packages/product-contracts/src/desktop-local.ts)已有部分数据类型 |
+| JS 与宿主桥、窗口间事件 | [轨迹 MessagePort](../../../packages/dsh-trajectory-viewer/src/transport.ts)、[iOS WebView](../../../src/IM/ios/NanoIM/Features/Chat/InteractiveWebView.swift)、各窗口发消息与接收入口 | Web 轨迹父页、查看器、原生交互渲染、标签页间会话消息等 |
+| 同进程包导出、第三方边界 | 各包公开 exports、[依赖方向测试](../../../tests/contract/test_runtime_dependency_contract.py)、Channels、DSH integration 和其他实际出站适配器 | 实际 import、实现端、CLI 参数和输入输出、锁定 SDK 公开端口或供应方已公布的协议 |
 
-开工抽查使用 TypeScript AST 扫描 IM `src` 下直接写为 `app` / `uploads` 的 HTTP 注册调用。发现 134 个首参为字面量的调用位置、14 个动态表达式或 options 对象位置。位置数和端点数不同。例如设备绑定通过循环增加端点，成员审批通过一个参数路由处理两个动作，下载路由取决于服务配置。Web 也有多个请求帮助函数。这些情况决定了仅匹配字符串或仅遍历共享声明会漏报。[实际注册样例](../../../../apps/im-server/src/identity-routes.ts) · [传输特例](../../../../apps/im-server/src/media.ts)
+开工抽查使用 TypeScript AST 扫描 IM `src` 下直接写为 `app` / `uploads` 的 HTTP 注册调用。发现 134 个首参为字面量的调用位置、14 个动态表达式或 options 对象位置。位置数和端点数不同。例如设备绑定通过循环增加端点，成员审批通过一个参数路由处理两个动作，下载路由取决于服务配置。Web 也有多个请求帮助函数。这些情况决定了仅匹配字符串或仅遍历共享声明会漏报。[实际注册样例](../../../apps/im-server/src/identity-routes.ts) · [传输特例](../../../apps/im-server/src/media.ts)
 
-[refactor-783](../refactor-783-shared-rpc-contracts/motivation.md) 的派生入参、回包与穷尽 handler 可复用；[refactor-800](../refactor-800-multi-platform-parity/motivation.md) 的跨语言生成和独立黄金向量可复用；[bugfix-839](../bugfix-839-web-team-membership/fix.md) 已修好业务操作。本 unit 遵循 [SPEC.md](../../../../SPEC.md) 的公开依赖边界。
+[refactor-783](../archive/refactor-783-shared-rpc-contracts/motivation.md) 的派生入参、回包与穷尽 handler 可复用；[refactor-800](../archive/refactor-800-multi-platform-parity/motivation.md) 的跨语言生成和独立黄金向量可复用；[bugfix-839](../archive/bugfix-839-web-team-membership/fix.md) 已修好业务操作。本 unit 遵循 [SPEC.md](../../../SPEC.md) 的公开依赖边界。
 
 ## 架构与决策
 
@@ -64,7 +64,7 @@
 
 ## 长期契约与回退
 
-产品层 no spec delta。用户资格、访问控制、消息、Node 操作、轨迹、错误语义仍以相应 current specs 为准。交付时由 [开发测试规范](../../../development/testing.md) 维护新旧接口同标准和仓内检查入口，长期依赖方向仍归 [SPEC.md](../../../../SPEC.md)。每批迁移以领域端到端验证收口；有回归时按边界回退该批的调用、注册和声明。无生产数据迁移。
+产品层 no spec delta。用户资格、访问控制、消息、Node 操作、轨迹、错误语义仍以相应 current specs 为准。交付时由 [开发测试规范](../../development/testing.md) 维护新旧接口同标准和仓内检查入口，长期依赖方向仍归 [SPEC.md](../../../SPEC.md)。每批迁移以领域端到端验证收口；有回归时按边界回退该批的调用、注册和声明。无生产数据迁移。
 
 ## Runbook for Reviewer
 
