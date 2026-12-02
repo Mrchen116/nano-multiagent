@@ -29,8 +29,13 @@ struct ChatListView: View {
         return "\(sender): \(content)"
     }
     var filtered: [Conversation] {
-        store.conversations.filter { (category == "all" || $0.category == category) && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || (preview($0) ?? "").localizedCaseInsensitiveContains(search)) }
-            .sorted { a, b in a.is_pinned != b.is_pinned ? a.is_pinned : (a.last_message_at ?? a.created_at) > (b.last_message_at ?? b.created_at) }
+        let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return store.conversations.filter {
+            if category == "all" && trimmed.isEmpty && $0.is_observer == true { return false }
+            return (category == "all" || $0.category == category)
+                && (trimmed.isEmpty || $0.title.localizedCaseInsensitiveContains(trimmed) || (preview($0) ?? "").localizedCaseInsensitiveContains(trimmed))
+        }
+        .sorted { a, b in a.is_pinned != b.is_pinned ? a.is_pinned : (a.last_message_at ?? a.created_at) > (b.last_message_at ?? b.created_at) }
     }
     var body: some View {
         List {

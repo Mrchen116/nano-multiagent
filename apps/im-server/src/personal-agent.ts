@@ -288,6 +288,24 @@ export class PersonalAgents {
     });
     this.wake(b);return {ok:true};
   }
+  /** Resolve whether the owner can open a non-owner conversation and its direct link.
+   *
+   * Args:
+   *   b: Authenticated personal binding.
+   *   conversationId: Target conversation identifier.
+   * Returns:
+   *   Empty object for the owner's own PA DM; otherwise `owner_can_read` and optional `conversation_url`.
+   */
+  ownerReadLink(b: Row, conversationId: string): { owner_can_read?: boolean; conversation_url?: string } {
+    if (this.ownerConversation(b, conversationId)) return {};
+    const ownerCanRead = Boolean(conversationAccess(this.db, conversationId, b.owner_user_id));
+    return {
+      owner_can_read: ownerCanRead,
+      ...(ownerCanRead
+        ? { conversation_url: `${this.ctx.publicUrl.replace(/\/$/, '')}/chat/${encodeURIComponent(conversationId)}` }
+        : {}),
+    };
+  }
   admitSource(principal: Row, args: Row) {
     const b=this.authority(principal,args),m=one(this.db,'SELECT * FROM messages WHERE id=? AND conversation_id=?',args.source_message_id,args.conversation_id);
     if(!m || this.representedBy(m.id)===b.agent_id || (m.sender_type==='agent' && m.sender_user_id===this.ctx.messaging.agentUser(b.agent_id).id) || !this.messageAllowed(b,m))
@@ -298,7 +316,7 @@ export class PersonalAgents {
     if(providerSkipped || eventSkipped || (facts.delivery==='participant' && !chatAllowed(this.db,b.agent_id,m.id)))
       return {allowed:false,scope_skipped:true};
     this.db.prepare('INSERT OR REPLACE INTO pa_source_reads VALUES(?,?,?,?)').run(b.binding_id,m.id,m.conversation_id,this.policy(b.binding_id).revision);
-    return {allowed:true,...facts,...(m.sender_source_id?{}:{agent_user_id:this.ctx.messaging.agentUser(b.agent_id).id}),...threadRelayMetadata(this.db,m.id,b.agent_id),policy_revision:this.policy(b.binding_id).revision,actor_risk:this.actorRisk(b,this.sourceActor(m))};
+    return {allowed:true,...facts,...this.ownerReadLink(b,m.conversation_id),...(m.sender_source_id?{}:{agent_user_id:this.ctx.messaging.agentUser(b.agent_id).id}),...threadRelayMetadata(this.db,m.id,b.agent_id),policy_revision:this.policy(b.binding_id).revision,actor_risk:this.actorRisk(b,this.sourceActor(m))};
   }
   updatePolicy(owner: string, input: Row) {
     const b = this.binding(owner); if (!b) fail(404, 'personal_agent_not_found');

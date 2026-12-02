@@ -1183,7 +1183,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     }
     const targets = [...readableConversationIds(db, user)];
     const term = q.q.trim(), needle = term.toLowerCase();
-    const matches = searchMessages(db, {targets, kind, terms:[term], action:'search', sort:'recent', cursor, limit:limit+1});
+    const matches = searchMessages(db, {targets, kind, viewerId: user.id, terms:[term], action:'search', sort:'recent', cursor, limit:limit+1});
     const conversations = new Map<string, Row>();
     const messages = matches.slice(0,limit).map(row => {
       const message = s.message(row.id), id = message.conversation_id;

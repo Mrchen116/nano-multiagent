@@ -767,7 +767,14 @@ export class InboxStore {
    * Returns:
    *   Saved page; only this exact content can commit its fragments as consumed.
    */
-  read(agent: string, session: string, call: string, args: { target: string; cursor?: string; limit?: number }, present: (body: Record<string, unknown>) => Record<string, unknown> = body => body): Record<string, unknown> {
+  read(
+    agent: string,
+    session: string,
+    call: string,
+    args: { target: string; cursor?: string; limit?: number },
+    present: (body: Record<string, unknown>) => Record<string, unknown> = body => body,
+    ownerAccess?: { ownerCanRead: boolean; conversationUrl?: string },
+  ): Record<string, unknown> {
     const prior = this.db.prepare('SELECT body FROM reads WHERE session_id=? AND call_id=?').get(session, call) as { body: string } | undefined;
     if (prior) return JSON.parse(this.restrictedRead(session,call)??prior.body) as Record<string, unknown>;
     let snapshot: Snapshot;
@@ -863,9 +870,25 @@ export class InboxStore {
         content: parts[fragment.part], ...(parts.length > 1 ? { partial: true, part: fragment.part + 1, parts: parts.length } : {}) };
     });
     const next = selected.length ? snapshot.fragments.indexOf(selected.at(-1)!)+1 : snapshot.fragments.length;
+    const latestInput = selectedInputs.at(-1) ?? first;
+    const resolvedOwnerCanRead = ownerAccess !== undefined
+      ? ownerAccess.ownerCanRead
+      : (typeof latestInput?.metadata.personal_owner_can_read === 'boolean' ? latestInput.metadata.personal_owner_can_read : undefined);
+    const resolvedConversationUrl = ownerAccess !== undefined
+      ? (ownerAccess.ownerCanRead ? ownerAccess.conversationUrl : undefined)
+      : (resolvedOwnerCanRead === true && typeof latestInput?.metadata.personal_conversation_url === 'string' && latestInput.metadata.personal_conversation_url
+          ? latestInput.metadata.personal_conversation_url
+          : undefined);
     const body = present({ target: args.target,
       ...(threadRoot ? { parent_target: baseTarget } : {}),
-      ...(personal ? {name:this.targetName(agent,args.target,first!),conversation_type:first!.metadata.conversation_type,delivery:first!.metadata.personal_delivery,channel:first!.metadata.channel} : {}),
+      ...(personal ? {
+        name: this.targetName(agent, args.target, first!),
+        conversation_type: first!.metadata.conversation_type,
+        delivery: first!.metadata.personal_delivery,
+        channel: first!.metadata.channel,
+        ...(typeof resolvedOwnerCanRead === 'boolean' ? { owner_can_read: resolvedOwnerCanRead } : {}),
+        ...(resolvedConversationUrl ? { conversation_url: resolvedConversationUrl } : {}),
+      } : {}),
       ...(threadContext ? { thread_context: threadContext } : {}),
       ...(reactivated ? { follow_reactivated: true, follow_reactivated_notice: 'You had unfollowed this thread; a mention or quote reactivated your follow.' } : {}),
       messages, ...(snapshot.fragments.slice(next).some(unread) ? { next_cursor: Buffer.from(JSON.stringify({ id: snapshotId, offset: next })).toString('base64url') } : {}) });

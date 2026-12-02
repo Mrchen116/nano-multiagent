@@ -151,6 +151,7 @@ impl ActiveDaemonSession {
 struct ConvSummaryEntry {
     unread: u64,
     muted: bool,
+    observer: bool,
     title: String,
 }
 
@@ -228,6 +229,7 @@ impl NotificationCenterState {
         for item in items {
             if let Some(cid) = item["id"].as_str() {
                 let muted = item["is_muted"].as_bool().unwrap_or(false);
+                let observer = item["is_observer"].as_bool().unwrap_or(false);
                 let row_unread = compute_conversation_row_unread(
                     item["unread_count"].as_i64(),
                     item["local_unseen"].as_bool().unwrap_or(false),
@@ -236,8 +238,9 @@ impl NotificationCenterState {
                 next.insert(
                     cid.to_string(),
                     ConvSummaryEntry {
-                        unread: if muted { 0 } else { row_unread },
+                        unread: if muted || observer { 0 } else { row_unread },
                         muted,
+                        observer,
                         title,
                     },
                 );
@@ -265,8 +268,14 @@ impl NotificationCenterState {
                     entry.unread = 0;
                 }
             }
+            if let Some(observer) = item["is_observer"].as_bool() {
+                entry.observer = observer;
+                if observer {
+                    entry.unread = 0;
+                }
+            }
             if let Some(unread) = item["unread_count"].as_u64() {
-                entry.unread = if entry.muted { 0 } else { unread };
+                entry.unread = if entry.muted || entry.observer { 0 } else { unread };
             }
             if let Some(title) = item["title"].as_str() {
                 if !title.is_empty() {
@@ -292,7 +301,7 @@ impl NotificationCenterState {
         let total_opt = {
             let mut guard = self.conversations.lock().unwrap();
             let entry = guard.entry(cid.to_string()).or_default();
-            if entry.muted {
+            if entry.muted || entry.observer {
                 None
             } else {
                 entry.unread = explicit_unread.unwrap_or_else(|| entry.unread.saturating_add(1));
@@ -331,7 +340,10 @@ pub fn compute_conversation_row_unread(unread_count: Option<i64>, local_unseen: 
 pub fn compute_unread_badge_total(items: &[Value]) -> u64 {
     items
         .iter()
-        .filter(|item| !item["is_muted"].as_bool().unwrap_or(false))
+        .filter(|item| {
+            !item["is_muted"].as_bool().unwrap_or(false)
+                && !item["is_observer"].as_bool().unwrap_or(false)
+        })
         .map(|item| {
             compute_conversation_row_unread(
                 item["unread_count"].as_i64(),
@@ -2133,5 +2145,33 @@ mod tests {
         }))
         .unwrap();
         assert!(classify_from_notification_hint(&retired_work_perm, &muted, &titles, &hidden, "en").is_none());
+
+        // 5. Read-only observer conversations (`eligible: false` and `is_observer: true`) never notify or increment unread
+        let observer_hint = parse_frame_notification_hint(&json!({
+            "notification_hint": {
+                "eligible": false,
+                "dedupe_key": "message:m-obs",
+                "is_muted": false,
+                "mentions_viewer": false,
+                "conversation_id": "bob-pa",
+                "conversation_unread": 0,
+                "target_route": "/chat/bob-pa"
+            }
+        }))
+        .unwrap();
+        assert!(classify_from_notification_hint(&observer_hint, &muted, &titles, &hidden, "zh").is_none());
+
+        let center = NotificationCenterState::default();
+        let ui = NoopUiBridge::default();
+        center.replace_conversations(
+            &[
+                json!({ "id": "member-1", "title": "Alice", "unread_count": 2, "is_muted": false, "is_observer": false }),
+                json!({ "id": "bob-pa", "title": "Bob ↔ PA", "unread_count": 5, "is_muted": false, "is_observer": true }),
+            ],
+            &ui,
+        );
+        assert_eq!(center.unread(), 2);
+        center.on_message_created("bob-pa", false, Some(1), &ui);
+        assert_eq!(center.unread(), 2);
     }
 }

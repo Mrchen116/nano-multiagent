@@ -1289,7 +1289,7 @@ final class ChatStore {
             let newMessage = (event.event_type == "message.sent" && data["sender_type"].stringValue == "user")
                 || (event.event_type == "message.created" && (data["sender_type"].stringValue != "user" || data["pa_agent_id"].stringValue != nil))
             if newMessage, shouldNotify, eventID > notificationFloor,
-               let chat, chat != selectedID, conversations.contains(where: { $0.id == chat && !$0.is_muted }),
+               let chat, chat != selectedID, conversations.contains(where: { $0.id == chat && !$0.is_muted && $0.is_observer != true }),
                data["sender_user_id"].stringValue != user.id,
                UserDefaults.standard.object(forKey: "nano.foregroundReminders") as? Bool ?? true {
                 banner = ChatBanner(conversationID: chat, threadRootID: data["thread_root_message_id"].stringValue)

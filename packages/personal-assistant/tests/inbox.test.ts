@@ -548,3 +548,37 @@ it('syncs eligible plain-text read_messages results to inbox consumption while k
     expect(store.pendingRelays().find(r => r.input.message.id === 'plain-1')?.status).toBe('read');
   } finally { store.close(); }
 });
+
+it('surfaces PA owner_can_read and conversation_url from live info override or admission fallback and omits on owner DM', () => {
+  const store = new InboxStore(':memory:');
+  try {
+    const ext = input('ext-1', 'Can we shift the sync?', 'bob-pa');
+    ext.metadata.personal_delivery = 'participant';
+    ext.metadata.conversation_type = 'direct';
+    ext.metadata.channel = 'web';
+    ext.metadata.personal_owner_can_read = true;
+    ext.metadata.personal_conversation_url = 'https://im.example/chat/bob-pa';
+    store.receive(ext, true);
+
+    const fallbackPage = store.read('alice', 'main', 'read-fallback', { target: 'bob-pa' });
+    expect(fallbackPage).toMatchObject({
+      owner_can_read: true,
+      conversation_url: 'https://im.example/chat/bob-pa',
+    });
+
+    const revokedPage = store.read('alice', 'main', 'read-revoked', { target: 'bob-pa' }, body => body, { ownerCanRead: false });
+    expect(revokedPage).toMatchObject({ owner_can_read: false });
+    expect(revokedPage).not.toHaveProperty('conversation_url');
+
+    const ownerDm = input('dm-1', 'Remind me later', 'owner-dm');
+    ownerDm.metadata.personal_delivery = 'participant';
+    ownerDm.metadata.conversation_type = 'direct';
+    ownerDm.metadata.channel = 'web';
+    ownerDm.metadata.personal_is_owner = true;
+    store.receive(ownerDm, true);
+
+    const dmPage = store.read('alice', 'main', 'read-dm', { target: 'owner-dm' });
+    expect(dmPage).not.toHaveProperty('owner_can_read');
+    expect(dmPage).not.toHaveProperty('conversation_url');
+  } finally { store.close(); }
+});

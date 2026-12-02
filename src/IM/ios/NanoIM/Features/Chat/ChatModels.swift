@@ -119,6 +119,7 @@ struct Conversation: Codable, Identifiable, Sendable, Hashable {
     var can_change_visibility: Bool?
     var execution_cleanup_revision: Int?
     var category: String {
+        if is_observer == true { return "network" }
         if type == "direct" { if direct_kind == "agent-agent" { return "network" }; return ["user-user", "user"].contains(direct_kind ?? "") ? "people" : "agent" }
         return !participants.isEmpty && participants.allSatisfy { $0.type == "agent" } ? "network" : "group"
     }
@@ -144,7 +145,7 @@ struct Conversation: Codable, Identifiable, Sendable, Hashable {
 
     static func totalUnreadBadge(_ conversations: [Conversation], localUnseenIDs: Set<String> = []) -> Int {
         conversations.reduce(0) { sum, item in
-            guard !item.is_muted else { return sum }
+            guard !item.is_muted, item.is_observer != true else { return sum }
             return sum + item.rowUnreadBadge(localUnseen: localUnseenIDs.contains(item.id))
         }
     }

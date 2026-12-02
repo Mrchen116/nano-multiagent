@@ -366,6 +366,7 @@ export class Work {
         type: target.type,
         channel: target.external_source ?? "web",
         visibility:target.visibility,is_member:target.is_member,can_write:target.can_write,dissolved_at:target.dissolved_at,
+        ...(personal && !memory && this.ctx.personal ? this.ctx.personal.ownerReadLink(personal, baseTarget!) : {}),
         members: members(baseTarget!).map((m) => {
           const node = includeExecutionNodes && m.agent_id ? this.memberExecutionNode(viewer, m.agent_id) : undefined;
           return {

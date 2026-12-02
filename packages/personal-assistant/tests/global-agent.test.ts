@@ -816,3 +816,52 @@ it('uploads local_files in deterministic order, recovers via receipt_of, and enf
     await product.stop(); inbox.close(); store.close();
   }
 });
+
+it('overrides stale admission owner_can_read/conversation_url with live conversations(info) during PA inbox read', async () => {
+  const { store, inbox, binding } = agentSessionStores({ agentId: 'pa', sessionId: 'main', conversationId: 'global:pa', ownerId: 'owner', cwd: '/tmp/pa', revision: '1' });
+  let liveInfo: Record<string, unknown> = {
+    type: 'direct', channel: 'web', target: 'c_bob_pa', name: 'Bob',
+    owner_can_read: true, conversation_url: 'https://im.example/chat/c_bob_pa',
+  };
+  const product = createGlobalAgent({
+    agents: [{
+      agentId: 'pa', workspace: '/tmp/pa', revision: '1', provider: 'test', model: 'test', mode: 'global',
+      personal: { bindingId: 'b1', ownerId: 'owner', conversationId: 'c_owner', epoch: 1 },
+    }],
+    store, inbox,
+    runtime: { request: async () => ({ events: [], durable: true, status: 'idle' }) },
+    relay: {
+      request: async (type) => {
+        if (type === 'conversation.query') return { type: 'conversation.query.result', payload: { ok: true, result: liveInfo } };
+        if (type === 'pa.sources') return { type: 'pa.sources.result', payload: { ok: true, result: { items: [{ id: 'c_bob_pa', excluded: false }], policy: { revision: 1 } } } };
+        return { type: `${type}.result`, payload: { ok: true, result: {} } };
+      },
+    },
+  });
+  try {
+    inbox.receive({
+      agent_id: 'pa', conversation_id: 'c_bob_pa', relay_task_id: 'rt-1',
+      metadata: {
+        personal_delivery: 'participant', conversation_type: 'direct', channel: 'web',
+        personal_owner_can_read: true, personal_conversation_url: 'https://stale.example/chat/c_bob_pa',
+      },
+      message: { id: 'm-1', content: 'Hi PA', sender_type: 'user', sender_user_id: 'bob', attachments: [] },
+    }, true);
+    const shortTarget = store.toolReferences.conversationRef('pa', 'c_bob_pa');
+    const firstRead = await product.call({
+      method: 'inbox', args: { action: 'read', target: shortTarget },
+      operationId: 'op-1', callId: 'read-1', sessionId: binding.sessionId, rootSessionId: binding.sessionId, agentId: 'pa', ownerId: 'owner',
+    });
+    expect(firstRead).toMatchObject({ owner_can_read: true, conversation_url: 'https://im.example/chat/c_bob_pa' });
+
+    liveInfo = { type: 'group', channel: 'web', target: 'c_bob_pa', name: 'Private Group', owner_can_read: false };
+    const revokedRead = await product.call({
+      method: 'inbox', args: { action: 'read', target: shortTarget },
+      operationId: 'op-2', callId: 'read-2', sessionId: binding.sessionId, rootSessionId: binding.sessionId, agentId: 'pa', ownerId: 'owner',
+    });
+    expect(revokedRead).toMatchObject({ owner_can_read: false });
+    expect(revokedRead).not.toHaveProperty('conversation_url');
+  } finally {
+    await product.stop(); inbox.close(); store.close();
+  }
+});
