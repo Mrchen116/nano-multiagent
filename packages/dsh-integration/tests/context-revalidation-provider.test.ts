@@ -178,7 +178,7 @@ it.each([
           inputId:item.inputId,consumedSeq:item.consumedSeq,status:'consumed',
         }))};
       });
-      runtime.rpc.handle('product.task_execution.ack', () => null);
+      runtime.rpc.handle('product.task_execution.ack', () => ({ok:true}));
       runtime.rpc.handle('product.task_execution.snapshot', request => {
         identity(request); snapshotCalls++;
         return (armed ? { kind: 'continue', tasks: [{ graph_id: 'wire-graph', node_id: 'wire-node', title: taskTitle, status: 'doing', revision: wakeRevision,

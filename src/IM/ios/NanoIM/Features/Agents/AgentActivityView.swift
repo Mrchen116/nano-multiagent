@@ -167,7 +167,7 @@ struct AgentActivityView: View {
         paging = true
         defer { paging = false }
         do {
-            let next: AgentActivityPage = try await client.get(path, query: [.init(name: "after_session", value: cursor)])
+            let next: AgentActivityPage = try await client.get(path, query: IMQuery.workActivity(after_session: cursor))
             guard !Task.isCancelled, page?.confirmedChildren == true, page?.revision == revision else { return }
             guard next.revision == revision else { await refresh(); return }
             let known = Set(sessions.map(\.id))
@@ -209,11 +209,12 @@ struct AgentMessageWorkView: View {
         }.toolbar(.hidden, for: .tabBar)
     }
     private func resolve() async {
-        struct Reply: Decodable { let focus: AgentWorkFocus? }
+        struct Reply: Decodable, IMHTTPReply {
+            static let imReplies: Set<IMNativeOperation> = [.workFocus]
+            let focus: AgentWorkFocus?
+        }
         do {
-            let response: Reply = try await client.get(agentPath(agentID) + "/work/focus", query: [
-                .init(name: "message_id", value: messageID), .init(name: "catalog", value: "separate")
-            ])
+            let response: Reply = try await client.get(agentPath(agentID) + "/work/focus", query: IMQuery.workFocus(message_id: messageID, catalog: "separate"))
             guard !Task.isCancelled else { return }
             focus = response.focus
             error = nil; loaded = true

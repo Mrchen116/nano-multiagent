@@ -68,7 +68,7 @@ describe("MessagePane", () => {
     const localAgents = vi.spyOn(desktopAgents, "useDesktopLocalAgentMap").mockReturnValue(
       new Map([["a-planner", { display_name: "Planner", workspace_root: "//fileserver/team/work" }]]),
     );
-    const open = vi.spyOn(desktopApi, "openDesktopWorkspacePath").mockResolvedValue({ ok: true, resolved_path: "" });
+    const open = vi.spyOn(desktopApi, "openDesktopWorkspacePath").mockResolvedValue({ ok: true, resolved_path: "", is_directory: false });
     const pdf = "file://fileserver/team/work/total%20%231.pdf";
     const script = "file://fileserver/team/work/run%2Ecmd";
     try {

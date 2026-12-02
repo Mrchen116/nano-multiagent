@@ -31,6 +31,17 @@ final class LiveTransport: HTTPTransport, @unchecked Sendable {
     }
 }
 
+/// Public card URLs can use system image loading only after excluding the configured IM origin.
+struct ExternalImageURL {
+    let url: URL
+    init?(_ url: URL, imOrigin: URL) {
+        guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              !ServerOrigin.same(url, imOrigin) else { return nil }
+        self.url = url
+    }
+    func data() async throws -> Data { try await URLSession.shared.data(from: url).0 }
+}
+
 enum ServerOrigin {
     static func parse(_ text: String, allowLoopback: Bool = false) throws -> URL {
         guard var c = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),

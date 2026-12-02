@@ -4,12 +4,12 @@ import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tansta
 import { useEffect } from 'react';
 import { useTranslation } from '../../../i18n';
 import { subscribeUserStream } from '../../../realtime/user-stream';
-import { authFetchJson } from '../../auth/auth-fetch';
+import { settingsHttp } from '@nano/product-contracts/im-settings-http';
+import { sendImJson } from '../../auth/auth-fetch';
 import { useAuthStore } from '../../auth/auth-store';
 import { AgentRow, type AgentRowProps } from './agent-row';
 
-const path = (id: string) => `/im/v1/agents/${encodeURIComponent(id)}/lifecycle`;
-const read = (id: string, signal?: AbortSignal) => authFetchJson<AgentLifecycleSnapshot>(path(id), { signal }, 'Agent lifecycle');
+const read = (id: string, signal?: AbortSignal) => sendImJson(settingsHttp.lifecycle.request({params:{agent_id:id}}),signal,'Agent lifecycle');
 
 /** Keep immediate lifecycle intent separate from editable configuration and device presence. */
 export function useAgentLifecycle(agentId: string) {
@@ -35,8 +35,9 @@ export function useAgentLifecycle(agentId: string) {
       const current = query.data;
       if (!current) throw new Error('Agent state unavailable');
       const request_id = randomUuid();
-      if (action === 'retry') return authFetchJson<AgentLifecycleSnapshot>(path(agentId) + '/retry', {method: 'POST', body: JSON.stringify({request_id})}, 'Retry stop');
-      const submit = (revision: number) => authFetchJson<AgentLifecycleSnapshot>(path(agentId), {method:'PUT', body:JSON.stringify({enabled:action === 'enable', request_id, expected_revision:revision})}, 'Agent lifecycle');
+      const params = {agent_id:agentId};
+      if (action === 'retry') return sendImJson(settingsHttp.retryLifecycle.request({params,body:{request_id}}),undefined,'Retry stop');
+      const submit = (revision: number) => sendImJson(settingsHttp.changeLifecycle.request({params,body:{enabled:action === 'enable',request_id,expected_revision:revision}}),undefined,'Agent lifecycle');
       try { return await submit(current.revision); }
       catch (error) {
         if ((error as {status?:number}).status !== 409) throw error;

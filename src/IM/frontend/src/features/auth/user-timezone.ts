@@ -1,5 +1,6 @@
 import { useEffect } from "react";
-import { authFetchJson } from "./auth-fetch";
+import { settingsHttp } from '@nano/product-contracts/im-settings-http';
+import { sendImJson } from "./auth-fetch";
 import { useAuthStore } from "./auth-store";
 
 /** Read the browser's current system timezone without asking the user to configure it. */
@@ -22,9 +23,7 @@ export function useUserTimezone(): void {
       // Another device may have changed the account timezone since this page was active.
       if (user?.id !== userId || pending === timezone) return;
       pending = timezone;
-      void authFetchJson<{ timezone: string }>("/im/v1/me/timezone", {
-        method: "PATCH", body: JSON.stringify({ timezone }),
-      }).then(result => {
+      void sendImJson(settingsHttp.timezone.request({body:{timezone}})).then(result => {
         const current = useAuthStore.getState().user;
         if (current?.id === userId) useAuthStore.getState().replaceUser({ ...current, timezone: result.timezone });
       }).catch(() => {

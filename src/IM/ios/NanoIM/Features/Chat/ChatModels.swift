@@ -33,18 +33,6 @@ struct ConversationUnreadSegments: Equatable, Sendable {
     var threads: Int
 }
 
-struct UnreadThreadSummary: Codable, Sendable, Hashable, Identifiable {
-    var root_message_id: String
-    var unread_count: Int
-    var root_created_at: String
-    var latest_reply_at: String
-    var id: String { root_message_id }
-}
-
-struct UnreadThreadsResponse: Codable, Sendable {
-    var unread_threads: [UnreadThreadSummary]
-}
-
 enum UnreadThreadJumpDirection: String, Equatable, Sendable {
     case above
     case below

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -244,7 +245,7 @@ def test_node_directory_fsync_is_confined_to_platform_io() -> None:
 def test_web_frontend_avoids_node_bound_product_contracts_root_barrel() -> None:
     """Browser runtime imports must use browser-safe @nano/product-contracts/* subpaths."""
     barrel_value_import = re.compile(
-        r"""^\s*import\s+(?!type\b)[\s\S]*?from\s+['"]@nano/product-contracts['"]""",
+        r"""^\s*import\s+(?!type\b)(?:(?!^\s*import\b)[^;])*?\bfrom\s+['"]@nano/product-contracts['"]""",
         re.MULTILINE,
     )
     offenders = [
@@ -256,3 +257,18 @@ def test_web_frontend_avoids_node_bound_product_contracts_root_barrel() -> None:
         "Import browser runtime helpers from @nano/product-contracts/<subpath> so "
         f"Rollup never pulls in node:crypto from root barrel: {offenders}"
     )
+
+
+def test_ios_network_primitives_require_the_transport_adapter(tmp_path: Path) -> None:
+    check = runpy.run_path(str(ROOT / "src/IM/ios/scripts/check-http-transports.py"))[
+        "violations"
+    ]
+    assert check(ROOT / "src/IM/ios/NanoIM") == []
+    feature = tmp_path / "Chat.swift"
+    feature.write_text(
+        "// URLSession is mentioned only in this comment.\n"
+        "func load() async throws { _ = try await URLSession.shared.data(from: origin) }\n"
+    )
+    errors = check(tmp_path)
+    assert any("Chat.swift:2: URLSession" in error for error in errors)
+    assert any("Chat.swift:2: data" in error for error in errors)

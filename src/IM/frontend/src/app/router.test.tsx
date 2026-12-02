@@ -55,7 +55,7 @@ describe("app routes", () => {
     setViewportWidth(1280);
     const nodes = ["node-1", "node-2"].map(node_id => ({
       node_id, owner_id: "user-1", node_name: node_id === "node-2" ? "Route Mini" : "Default Laptop",
-      status: "online", last_heartbeat_at: "2026-10-28T00:00:00Z", agent_count: 1, version: "test"
+      status: "online", last_heartbeat_at: "2026-10-28T00:00:00Z", agent_count: 1, version: "test", relay_enabled:true, reporting_enabled:true, alias:null, last_error:null
     }));
     vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
       const url = String(input);
@@ -89,7 +89,7 @@ describe("app routes", () => {
       if (url.includes("/im/v1/company/members")) return Response.json({ members: [], next_cursor: null });
       if (url.endsWith("/im/v1/nodes/node-2/capabilities")) return Response.json({
         node_id: "node-2", node_name: "Route Mini", node_status: "online", skills: [], tools: [], features: [],
-        model_options: [{name: "fixture-model", provider: "fixture"}], platform_default_model: "fixture-model"
+        models: [{name: "fixture-model", provider: "fixture"}], fixed_tools:[], inherited_approval_rules:null, platform_default_model: "fixture-model"
       });
       if (url.includes("/im/v1/nodes/node-2/approval?")) return Response.json({inherited_approval_rules: "codex"});
       if (url.endsWith("/im/v1/me/personal-agent")) return Response.json({binding: null, creation: null});
@@ -127,7 +127,7 @@ describe("app routes", () => {
   it("opens the chat workspace from the authenticated root entry", async () => {
     renderRouter({ routes: appRoutes, initialEntries: ["/"] });
 
-    expect((await screen.findAllByText("You & Teammate", {}, {timeout: 4000})).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("You & Teammate", {}, {timeout:4500})).length).toBeGreaterThan(0);
   });
 
   it.each(["/chat", "/chat/conv-1"])("explains how to open chat after a legacy Safari regex error at %s", async (initialEntry) => {

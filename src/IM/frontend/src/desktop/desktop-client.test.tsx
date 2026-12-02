@@ -162,7 +162,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     globalThis.fetch = vi.fn(async (input) => {
       if (String(input).includes("/connect")) {
         bound = true;
-        return Response.json({ok: true, ownership: "managed_online", node_id: "my-node", node_name: "Windows", ready: false});
+        return Response.json({ok: true, autostart: true, ownership: "managed_online", node_id: "my-node", node_name: "Windows", ready: false});
       }
       return Response.json(bound
         ? {ownership: "managed_stopped", node_id: "my-node", node_name: "Windows", running: false, logs: ["Error: could not open local database"]}
@@ -183,7 +183,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     const fetch = vi.fn(async (input) => {
       if (String(input).endsWith("/connect")) {
         bound = true;
-        return Response.json({ok: true, ownership: "managed_online", node_id: "my-node", node_name: "Windows", ready: false});
+        return Response.json({ok: true, autostart: true, ownership: "managed_online", node_id: "my-node", node_name: "Windows", ready: false});
       }
       if (bound) {
         if (++refreshes === 1) return Response.json({code: "local_inspect_failed"}, {status: 500});
@@ -231,7 +231,10 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
       }
       if (url === "/desktop/v1/local-node/connect") {
         connectBodies.push(JSON.parse(String(init?.body ?? "{}")));
-        return Response.json({ ok: true, node_id: "node-1", node_name: "Air-Studio", ready: true, ownership: "managed_online" });
+        return new Response(
+          JSON.stringify({ ok: true, autostart: true, node_id: "node-1", node_name: "Air-Studio", ready: true, ownership: "managed_online" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
       }
       if (url.split("?")[0] === "/im/v1/nodes") {
         return Response.json([]);
@@ -299,17 +302,23 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === "/desktop/v1/context") {
-        return Response.json({
-          im_origin: "https://im.crewden.work",
-          context_epoch: 1,
-          platform: "win32-x64",
-          seed_ready: true,
-          pending_server_switch: {
-            target_origin: "http://10.0.0.18:8080",
-            is_cleartext_http: true,
-          },
-          deep_link_error: null,
-        });
+        return new Response(
+          JSON.stringify({
+            im_origin: "https://im.crewden.work",
+            context_epoch: 1,
+            platform: "win32-x64",
+            seed_ready: true,
+            seed_error: null,
+            seed_error_guidance: null,
+            host_log_path: "/fixture/desktop.log",
+            pending_server_switch: {
+              target_origin: "http://10.0.0.18:8080",
+              is_cleartext_http: true,
+            },
+            deep_link_error: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
       }
       if (url === "/desktop/v1/server/pending/dismiss" && init?.method === "POST") {
         dismissed += 1;
@@ -341,14 +350,20 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     // Now test blocked public HTTP deep link alert modal
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       if (String(input) === "/desktop/v1/context") {
-        return Response.json({
-          im_origin: "https://im.crewden.work",
-          context_epoch: 1,
-          platform: "win32-x64",
-          seed_ready: true,
-          pending_server_switch: null,
-          deep_link_error: "官方与公网 IM 服务必须使用 https:// 加密连接",
-        });
+        return new Response(
+          JSON.stringify({
+            im_origin: "https://im.crewden.work",
+            context_epoch: 1,
+            platform: "win32-x64",
+            seed_ready: true,
+            seed_error: null,
+            seed_error_guidance: null,
+            host_log_path: "/fixture/desktop.log",
+            pending_server_switch: null,
+            deep_link_error: "官方与公网 IM 服务必须使用 https:// 加密连接",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
       }
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }) as typeof fetch;

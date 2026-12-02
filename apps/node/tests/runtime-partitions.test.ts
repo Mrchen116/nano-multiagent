@@ -10,6 +10,7 @@ class Host implements PartitionRuntime {
   handlers = new Map<string,(params:unknown)=>unknown>();
   result: Record<string, unknown> = {
     'configuration.apply': {effective:true},
+    'model.setup.snapshot': {providers:{},records:{}},
     'session.observe': {status:'idle',events:[],modelRuns:[],modelVersion:'1',approvals:[],throughSeq:-1,durable:true},
     'session.export': {path:'/tmp/export'},
     'session.submit': {accepted:true,pending:true,durable:true},

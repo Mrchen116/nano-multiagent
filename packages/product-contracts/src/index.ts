@@ -55,15 +55,15 @@ export interface RelayInput {
     content: string;
     reply_to?: import('./chat.js').ChatReplyReference;
     interactive?: import('./interactive.js').MessageInteractive;
-    interaction_reply?: import('./interactive.js').InteractionSnapshot;
+    interaction_reply?: import('./interactive.js').InteractionSnapshot | null;
     sender_user_id: string;
     sender_type: string;
     pa_agent_id?: string;
     system_notice?: {kind:string}|null;
     created_at?: string;
-    timezone?: string;
+    timezone?: string | null;
     sender?: {display_name?: string};
-    attachments: { url: string; content_type: string; file_name?: string }[];
+    attachments: { url: string; content_type?: string | null; file_name?: string | null }[];
     task_cards?: import('./task-graphs.js').TaskCardRef[];
   };
 }
@@ -77,7 +77,7 @@ export interface RuntimeEvent {
 }
 export interface RuntimePort {
   request: import('./runtime-rpc.js').RuntimeRequest;
-  onNotification(listener: (method: string, params: unknown) => void): () => void;
+  onNotification(listener: import('./runtime-notification.js').NotificationListener): () => void;
   /** Capture the current host generation for one asynchronous reconciliation. */
   capture?(): RuntimePort;
 }

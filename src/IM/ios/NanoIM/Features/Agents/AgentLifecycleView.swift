@@ -200,7 +200,8 @@ struct AgentLifecycleControls: View {
     }
 }
 
-private struct AgentDeletionSnapshot: Decodable, Sendable {
+private struct AgentDeletionSnapshot: Decodable, Sendable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.settingsDeleteAgent, .settingsDeletion, .settingsRetryDeletion]
     struct Workspace: Decodable, Sendable { let path: String; let witness: String }
     struct Operation: Decodable, Sendable {
         let operation_id: String
@@ -215,7 +216,8 @@ private struct AgentDeletionSnapshot: Decodable, Sendable {
     let operation: Operation?
 }
 
-private struct AgentDeleteRequest: Encodable, Sendable {
+private struct AgentDeleteRequest: Encodable, Sendable, IMHTTPBody {
+    static let imRequests: Set<IMNativeOperation> = [.settingsDeleteAgent]
     let request_id: String
     let expected_revision: Int
     let expected_profile_version: Int
@@ -359,7 +361,7 @@ private struct AgentDeletionControl: View {
         await send(path + "/retry", ["operation_id": operation.operation_id])
     }
 
-    private func send<T: Encodable & Sendable>(_ endpoint: String, _ body: T) async {
+    private func send<T: IMHTTPBody>(_ endpoint: String, _ body: T) async {
         generation += 1
         busy = true
         error = nil

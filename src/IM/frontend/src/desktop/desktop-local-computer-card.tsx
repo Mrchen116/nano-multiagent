@@ -1,3 +1,4 @@
+import {desktopWindowEvents} from '@nano/product-contracts/window-bridge';
 import { DEFAULT_DESKTOP_NO_PROXY, type DesktopLocalInspectResponse, type DesktopWorkerProbeItem } from "@nano/product-contracts/desktop-local";
 import { workerRuntimes, type WorkerRuntime } from "@nano/product-contracts/worker-runtimes";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -101,8 +102,8 @@ export function DesktopLocalComputerCard({
 
   useEffect(() => {
     const refresh = () => { void client.invalidateQueries({ queryKey: ["desktop", "local-node", userId] }); };
-    window.addEventListener("crewden:login-autostart-changed", refresh);
-    return () => window.removeEventListener("crewden:login-autostart-changed", refresh);
+    window.addEventListener(desktopWindowEvents.autostart, refresh);
+    return () => window.removeEventListener(desktopWindowEvents.autostart, refresh);
   }, [client, userId]);
 
   const inspect = inspectQuery.data;

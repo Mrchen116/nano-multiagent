@@ -24,7 +24,9 @@ export function* encodeTrajectoryValue(value: unknown): Generator<unknown> {
   const transferId = crypto.randomUUID();
   for (let offset = 0, index = 0; offset < text.length; offset += CHUNK_LENGTH, index++) {
     yield { type: 'trajectory-fragment', transferId, index, final: offset + CHUNK_LENGTH >= text.length,
-      data: text.slice(offset, offset + CHUNK_LENGTH), observerId: routing.observerId, requestId: routing.requestId } satisfies Fragment;
+      data: text.slice(offset, offset + CHUNK_LENGTH),
+      ...(routing.observerId !== undefined ? {observerId:routing.observerId} : {}),
+      ...(routing.requestId !== undefined ? {requestId:routing.requestId} : {}) } satisfies Fragment;
   }
 }
 

@@ -1,3 +1,6 @@
+import { gmailReplies } from '@nano/product-contracts/event-sources';
+import { eventHttp } from '@nano/product-contracts/im-event-source-http';
+import { jsonRouteOptions } from './json-response.js';
 import {
   createCipheriv,
   createHash,
@@ -824,7 +827,7 @@ export class EventSourceService {
       }),
     });
     if (!tokenRes.ok) return failRedirect(`token_exchange_${tokenRes.status}`);
-    const tokenData = (await tokenRes.json()) as { access_token?: string; refresh_token?: string };
+    const tokenData = gmailReplies.token.parse(await tokenRes.json());
     if (!tokenData.refresh_token) return failRedirect('missing_refresh_token');
 
     let accountEmail: string | undefined;
@@ -835,7 +838,7 @@ export class EventSourceService {
           headers: { authorization: `Bearer ${tokenData.access_token}` },
         });
         if (profRes.ok) {
-          const prof = (await profRes.json()) as { emailAddress?: string };
+          const prof = gmailReplies.profile.parse(await profRes.json());
           if (typeof prof.emailAddress === 'string' && prof.emailAddress.trim()) {
             accountEmail = prof.emailAddress.trim();
           }
@@ -1231,69 +1234,68 @@ export class EventSourceService {
 
 /** Register owner-only Agent event source APIs, public Webhook endpoint, and Google OAuth callback. */
 export function registerEventSourceRoutes(app: FastifyInstance, ctx: ImContext, service: EventSourceService): void {
-  app.get('/im/v1/agents/:agent_id/event-sources', async (req, reply) => {
+  app.route({ ...jsonRouteOptions(eventHttp.list), handler: async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const user = ctx.identity.authenticateRequest(req);
     const profile = service.authorizeAgent(user, params(req).agent_id, false);
     return service.list(profile);
-  });
+  }});
 
-  app.post('/im/v1/agents/:agent_id/event-sources', async (req, reply) => {
+  app.route({ ...jsonRouteOptions(eventHttp.create), handler: async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const user = ctx.identity.authenticateRequest(req);
     const profile = service.authorizeAgent(user, params(req).agent_id, true);
     const result = service.create(profile, body(req));
     return reply.code(201).send(result);
-  });
+  }});
 
-  app.put('/im/v1/agents/:agent_id/event-sources/:source_id', async (req, reply) => {
+  app.route({ ...jsonRouteOptions(eventHttp.update), handler: async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const user = ctx.identity.authenticateRequest(req);
     const profile = service.authorizeAgent(user, params(req).agent_id, true);
     return service.update(profile, params(req).source_id, body(req));
-  });
+  }});
 
-  app.delete('/im/v1/agents/:agent_id/event-sources/:source_id', async (req, reply) => {
+  app.route({ ...jsonRouteOptions(eventHttp.remove), handler: async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const user = ctx.identity.authenticateRequest(req);
     const profile = service.authorizeAgent(user, params(req).agent_id, true);
     return service.remove(profile, params(req).source_id);
-  });
+  }});
 
-  app.post('/im/v1/agents/:agent_id/event-sources/:source_id/rotate-token', async (req, reply) => {
+  app.route({ ...jsonRouteOptions(eventHttp.rotate), handler: async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const user = ctx.identity.authenticateRequest(req);
     const profile = service.authorizeAgent(user, params(req).agent_id, true);
     return service.rotateWebhookToken(profile, params(req).source_id);
-  });
+  }});
 
-  app.post('/im/v1/agents/:agent_id/event-sources/:source_id/retry', async (req, reply) => {
+  app.route({ ...jsonRouteOptions(eventHttp.retry), handler: async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const user = ctx.identity.authenticateRequest(req);
     const profile = service.authorizeAgent(user, params(req).agent_id, true);
     return service.retry(profile, params(req).source_id);
-  });
+  }});
 
-  app.get('/im/v1/agents/:agent_id/event-sources/:source_id/recent', async (req, reply) => {
+  app.route({ ...jsonRouteOptions(eventHttp.recent), handler: async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const user = ctx.identity.authenticateRequest(req);
     const profile = service.authorizeAgent(user, params(req).agent_id, false);
-    const limit = Number(query(req).limit ?? 20);
+    const limit = Number(query(req, eventHttp.recent.route).limit ?? 20);
     return service.recent(profile, params(req).source_id, limit);
-  });
+  }});
 
-  app.post('/im/v1/agents/:agent_id/event-sources/:source_id/oauth/gmail/start', async (req, reply) => {
+  app.route({ ...jsonRouteOptions(eventHttp.oauthStart), handler: async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const user = ctx.identity.authenticateRequest(req);
     const profile = service.authorizeAgent(user, params(req).agent_id, true);
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
     return service.startGmailOAuth(profile, params(req).source_id, origin);
-  });
+  }});
 
-  app.post(
-    '/hooks/events/:source_id',
-    { bodyLimit: WEBHOOK_MAX_BYTES, config: { selfManagedAuth: true } },
-    async (req, reply) => {
+  app.route({
+    ...jsonRouteOptions(eventHttp.webhook), bodyLimit: WEBHOOK_MAX_BYTES, config: { selfManagedAuth: true },
+    handler: async (req, reply) => {
       reply.header('Cache-Control', 'no-store');
       const raw = req.body;
       const bodyBytes = Buffer.byteLength(typeof raw === 'string' ? raw : JSON.stringify(raw ?? {}), 'utf8');
@@ -1307,14 +1309,14 @@ export function registerEventSourceRoutes(app: FastifyInstance, ctx: ImContext, 
       );
       return reply.code(result.status === 'deduped' ? 200 : 202).send(result);
     },
-  );
+  });
 
   app.get(
-    '/oauth/gmail/callback',
+    eventHttp.callback.url,
     { config: { selfManagedAuth: true } },
     async (req, reply) => {
       reply.header('Cache-Control', 'no-store');
-      const q = query(req);
+      const q = query(req, eventHttp.callback);
       try {
         const { redirectUrl } = await service.handleGmailOAuthCallback(
           typeof q.code === 'string' ? q.code : undefined,

@@ -1,3 +1,4 @@
+import { serviceHttp } from '@nano/product-contracts/im-service-http';
 import type { FastifyInstance } from 'fastify';
 import { open, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -31,10 +32,10 @@ async function openDownload(directory: string, tag: string, name: string) {
 /** Serve published Desktop artifacts from the administrator's dedicated directory. */
 export function registerDesktopDownloads(app: FastifyInstance, directory: string) {
   const missing = {detail: 'Download not found'};
-  app.get('/downloads', (_req, reply) => reply.code(404).send(missing));
+  app.get(serviceHttp.downloads.url, (_req, reply) => reply.code(404).send(missing));
   app.route({
     method: ['GET', 'HEAD'],
-    url: '/downloads/*',
+    url: serviceHttp.artifact.url,
     exposeHeadRoute: false,
     async handler(req, reply) {
       const parts = (req.params as {'*': string})['*'].split('/');

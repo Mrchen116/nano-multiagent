@@ -295,7 +295,7 @@ describe('im-server cross-platform notification_hint and unread parity', () => {
         event_id: 99999,
         conversation_id: 'owner-chat',
         event_type: 'message.delta',
-        data: { delta: 'hi', delta_text: 'hi' },
+        data: { conversation_id:'owner-chat',message_id:permReceipt.message_id,delta:'hi',delta_text:'hi' },
       });
       const deltaFrame = ownerStream.frames.find(f => f.event_type === 'message.delta')!;
       expect('notification_hint' in deltaFrame).toBe(false);
@@ -381,16 +381,14 @@ describe('im-server cross-platform notification_hint and unread parity', () => {
       obsBobStream.frames.length = 0;
       const paReply = app.im.messaging.insertMessage('bob-pa-dm', paAgentUserId, 'agent', '', [], null, 'running');
       app.im.messaging.records.event('bob-pa-dm', paReply.id, 'permission.request', {
-        request_id: 'obs-perm-1',
-        status: 'pending',
-        tool_name: 'calendar',
-        question: 'Check schedule?',
-        agent_id: 'pa_main',
+        permission_request: {
+          request_id: 'obs-perm-1', status: 'pending', tool_name: 'calendar', tool_input: {},
+          question: 'Check schedule?', agent_id: 'pa_main', options: [],
+        },
       }, 'running');
       db.prepare("UPDATE messages SET content='Sure, moved to 3pm.', delivery_status='completed' WHERE id=?").run(paReply.id);
       app.im.messaging.records.event('bob-pa-dm', paReply.id, 'message.completed', {
-        message_id: paReply.id,
-        content: 'Sure, moved to 3pm.',
+        ...app.im.messaging.records.message(paReply.id),
       }, 'completed');
       expect(obsOwnerStream.frames.find(f => f.event_type === 'permission.request')?.notification_hint?.eligible).toBe(false);
       expect(obsOwnerStream.frames.find(f => f.event_type === 'message.completed')?.notification_hint).toMatchObject({ eligible: false, conversation_unread: 0 });
@@ -408,8 +406,7 @@ describe('im-server cross-platform notification_hint and unread parity', () => {
       obsBobStream.frames.length = 0;
       const collabMsg = app.im.messaging.insertMessage('agent-collab', bobBotUserId, 'agent', 'Ready to coordinate', [], null, 'completed');
       app.im.messaging.records.event('agent-collab', collabMsg.id, 'message.completed', {
-        message_id: collabMsg.id,
-        content: 'Ready to coordinate',
+        ...app.im.messaging.records.message(collabMsg.id),
       }, 'completed');
       expect(obsOwnerStream.frames.find(f => f.conversation_id === 'agent-collab' && f.event_type === 'message.completed')?.notification_hint).toMatchObject({ eligible: false, conversation_unread: 0 });
       expect(obsBobStream.frames.find(f => f.conversation_id === 'agent-collab' && f.event_type === 'message.completed')?.notification_hint).toMatchObject({ eligible: false, conversation_unread: 0 });

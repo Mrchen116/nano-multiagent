@@ -24,7 +24,7 @@ const group: Conversation = {id: "group", type: "group", title: "Planning", part
 
 it("locates the searched reply, quotes it in the same thread and keeps failed drafts for retry", async () => {
   const first = message("first reply"), second = message("second reply");
-  const page = {root, following: false, items: [{message: first}, {message: second}]};
+  const page = {root, following: false, items: [{type:"message",message:first}, {type:"message",message:second}]};
   vi.mocked(authFetchJson).mockResolvedValue(page);
   vi.mocked(createMessage).mockRejectedValueOnce(new Error("offline"))
     .mockResolvedValueOnce({...message("answer"), thread_root_message_id: root.id});
@@ -77,7 +77,7 @@ it("keeps a newer topic draft when an earlier reply is confirmed", async () => {
 });
 
 it("holds the reading position above the bottom and follows new replies at the bottom", async () => {
-  const first = {message: message("first")};
+  const first = {type:"message",message: message("first")};
   const page = {root, following: true, items: [first]};
   vi.mocked(authFetchJson).mockResolvedValue(page);
   const client = createTestQueryClient();
@@ -93,13 +93,13 @@ it("holds the reading position above the bottom and follows new replies at the b
   scroller.scrollTop = 100;
   fireEvent.scroll(scroller);
   const key = ["chat", "thread", group.id, root.id, "me"];
-  act(() => { client.setQueryData(key, {...page, items: [first, {message: message("second")}]}); });
+  act(() => { client.setQueryData(key, {...page, items: [first, {type:"message",message: message("second")}]}); });
   await screen.findByText("second");
   expect(scroller.scrollTop).toBe(100);
   expect(onRead).not.toHaveBeenCalledWith("second");
   scroller.scrollTop = 600;
   fireEvent.scroll(scroller);
-  act(() => {client.setQueryData(key, {...page, items: [first, {message: message("second")}, {message: message("third")}]});});
+  act(() => {client.setQueryData(key, {...page, items: [first, {type:"message",message: message("second")}, {type:"message",message: message("third")}]});});
   await screen.findByText("third");
   expect(scroller.scrollTop).toBe(800);
   expect(onRead).toHaveBeenCalledWith("third");
@@ -140,7 +140,7 @@ it("renders thread_unfollowed system notices with system styling and excludes th
     content: "@E 已取消关注此话题（任务已完成），后续不再自动接收回复；需要时可 @ 提及再次唤醒。",
     system_notice: { kind: "thread_unfollowed", agent_id: "e", reason: "任务已完成" },
   };
-  vi.mocked(authFetchJson).mockResolvedValue({ root, following: true, items: [{ message: reply }, { message: notice }] });
+  vi.mocked(authFetchJson).mockResolvedValue({ root, following: true, items: [{ type:"message", message: reply }, { type:"message", message: notice }] });
   const client = createTestQueryClient();
   render(withQueryClient(
     client,

@@ -299,14 +299,20 @@ export function applyWsEvent(
     // feat-439-M2: 追加一段思考过程项。seq 是后端赋予的 per-message 单调唯一序号；
     // 按 seq 去重(幂等)——reducer 契约会重放/双投递事件，正如 tool_calls 按 id 幂等。
     // 渲染端按 seq 把思考与工具 merge 成一条过程时间线。
+    case "reply_process.upserted":
+      return patchMessage(state, ev.message_id, m => {
+        const prior=m.reply_process ?? [];
+        const index=prior.findIndex(item=>item.item_id===ev.item.item_id);
+        return {...m,reply_process:index<0?[...prior,ev.item]:prior.map((item,i)=>i===index?ev.item:item)};
+      });
     case "reply_process.updated": {
       return patchMessage(state, ev.message_id, (m) => ({...m, reply_process: ev.reply_process}));
     }
     case "thinking.segment": {
       return patchMessage(state, ev.message_id, (m) => {
         const current = m.thinking ?? [];
-        if (current.some((s) => s.seq === ev.thinking_segment.seq)) return m;
-        return { ...m, thinking: [...current, ev.thinking_segment] };
+        if (current.some((s) => s.seq === ev.segment.seq)) return m;
+        return { ...m, thinking: [...current, ev.segment] };
       });
     }
     // bugfix-367: 同一 message 上多次 ask 现按 list 累积。同 request_id 二次
@@ -329,12 +335,11 @@ export function applyWsEvent(
         const current = m.permission_requests ?? [];
         const idx = current.findIndex((r) => r.request_id === ev.request_id);
         if (idx < 0) return m;
-        const updated = {
-          ...current[idx]!,
-          status: ev.type === "permission.resolved" ? "resolved" as const : "submitted" as const,
-          decision: ev.decision,
-          ...(ev.type === "permission.submitted" ? { decided_by: ev.decided_by } : {})
-        };
+        const prior = current[idx]!;
+        // A stale submission cannot reopen a resolved summary that omits the actionable card fields.
+        const updated = ev.type === "permission.resolved"
+          ? {...prior,status:"resolved" as const,decision:ev.decision}
+          : prior.status === "resolved" ? prior : {...prior,status:"submitted" as const,decision:ev.decision,decided_by:ev.decided_by};
         const next = current.map((r, i) => (i === idx ? updated : r));
         return { ...m, permission_requests: next };
       });

@@ -1,29 +1,12 @@
-import type { AgentDeletionView } from "@nano/product-contracts";
 import { randomUuid } from "../../../random-uuid";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useTranslation } from "../../../i18n";
-import { authFetchJson } from "../../auth/auth-fetch";
+import { settingsHttp, type AgentDeletionRequest as DeleteRequest, type AgentDeletionView as DeletionView } from '@nano/product-contracts/im-settings-http';
+import { sendImJson } from "../../auth/auth-fetch";
 import { useAuthStore } from "../../auth/auth-store";
-
-interface Workspace { path: string; witness: string }
-interface DeletionOperation extends Pick<NonNullable<AgentDeletionView["operation"]>,
-  "operation_id" | "error_detail" | "delete_workspace"> {
-  state: NonNullable<AgentDeletionView["operation"]>["state"];
-}
-interface DeletionView extends Pick<AgentDeletionView, "agent_id" | "eligible" | "reason" | "revision" | "profile_version"> {
-  workspace?: Workspace;
-  operation?: DeletionOperation;
-}
-interface DeleteRequest {
-  request_id: string;
-  expected_revision: number;
-  expected_profile_version: number;
-  workspace_witness?: string;
-}
-const path = (id: string) => `/im/v1/agents/${encodeURIComponent(id)}/deletion`;
 
 export function useAgentDeletion(agentId: string, enabled: boolean, followOperation = false) {
   const self = useAuthStore(s => s.user?.id);
@@ -31,18 +14,16 @@ export function useAgentDeletion(agentId: string, enabled: boolean, followOperat
   const queryKey = ["agent-deletion", self, agentId];
   const query = useQuery({
     queryKey,
-    queryFn: ({ signal }) => authFetchJson<DeletionView>(path(agentId), { signal }, "Agent deletion"),
+    queryFn: ({ signal }) => sendImJson(settingsHttp.deletion.request({params:{agent_id:agentId}}),signal,"Agent deletion"),
     // The deletion receipt can outlive the profile and lifecycle resources.
     enabled: query => !!agentId && (enabled || followOperation && !!query.state.data?.operation),
     refetchInterval: query => query.state.data?.operation?.state === "deleted" ? false : 3000,
     retry: false,
   });
   const mutation = useMutation({
-    mutationFn: async (request: DeleteRequest | { operation_id: string }) => authFetchJson<DeletionView>(
-      path(agentId) + ("operation_id" in request ? "/retry" : ""),
-      { method: "POST", body: JSON.stringify(request) },
-      "Agent deletion",
-    ),
+    mutationFn: async (request: DeleteRequest | { operation_id: string }) => sendImJson("operation_id" in request
+      ? settingsHttp.retryDeletion.request({params:{agent_id:agentId},body:request})
+      : settingsHttp.deleteAgent.request({params:{agent_id:agentId},body:request}), undefined, "Agent deletion"),
     onSuccess: async result => {
       await client.cancelQueries({ queryKey });
       client.setQueryData(queryKey, result);

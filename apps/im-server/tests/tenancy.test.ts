@@ -125,8 +125,8 @@ it('filters live events, replay and native trajectory by current space after com
   expect(company.id).toBeTruthy();
   const p = app.im.messaging.insertMessage(personal.id, a.user.id, 'user', 'private content', [], null);
   const c = app.im.messaging.insertMessage(company.id, a.user.id, 'user', 'company content', [], null);
-  app.im.messaging.event(personal.id, p.id, 'message.completed', {content: p.content});
-  app.im.messaging.event(company.id, c.id, 'message.completed', {content: c.content});
+  app.im.messaging.event(personal.id, p.id, 'message.completed', {content: p.content,token_usage:null});
+  app.im.messaging.event(company.id, c.id, 'message.completed', {content: c.content,token_usage:null});
   app.im.identity.transition(admin.user.id, a.user.id, 'suspend');
   const fresh = await app.im.identity.login('stream-owner', 'password-123');
   const streams = [fresh, b].map(pair => {
@@ -168,7 +168,7 @@ it('applies the replay count and age limits only to the signed-in user’s visib
   const hidden = await privateChat(other, 'replay-hidden');
   const record = db.prepare(`INSERT INTO conversation_events(conversation_id,event_type,delivery_status,payload_json,created_at)
     VALUES(?,'message.completed','completed',?,?)`);
-  const add = (chat: string, content: string, at = new Date().toISOString()) => Number(record.run(chat, JSON.stringify({content}), at).lastInsertRowid);
+  const add = (chat: string, content: string, at = new Date().toISOString()) => Number(record.run(chat, JSON.stringify({content,message_id:'test-message',token_usage:null}), at).lastInsertRowid);
   const start = add(first, 'already seen');
   const frames: {op: string; reason?: string; event_id?: number; conversation_id?: string}[] = [];
   const browser = {socket: {readyState:1, bufferedAmount:0, send: (raw: string) => frames.push(JSON.parse(raw))} as any,
@@ -363,7 +363,7 @@ it('lets both real Agent owners observe existing direct history and events witho
   const secondSocket = {readyState:1, bufferedAmount:0, send:vi.fn(), close:vi.fn()};
   const secondSession = app.im.identity.accessSession(secondLogin.access_token).sid;
   app.im.gateway.browsers.add({socket:secondSocket as any, userId:bob.user.id, sessionId:secondSession, ready:true, cursor:0});
-  const first = messaging.event(cross, null, 'message.created', {content:'live collaboration'});
+  const first = messaging.event(cross, histories[0]!.id, 'message.completed', {content:'live collaboration',token_usage:null});
   expect(streams.map(s => s.frames.some(f => f.event_id === first.event_id))).toEqual([true,true,false]);
   for (const s of streams) { s.frames.length = 0; app.im.gateway.replay(s.browser, 0); }
   expect(streams.map(s => s.frames.some(f => f.event_id === first.event_id))).toEqual([true,true,false]);
@@ -373,7 +373,7 @@ it('lets both real Agent owners observe existing direct history and events witho
   db.prepare("UPDATE agent_profiles SET is_stale=1 WHERE agent_id='right'").run();
   expect((await request(alice.access_token, 'GET', `/im/v1/conversations/${cross}`)).statusCode).toBe(200);
   db.prepare("UPDATE agent_profiles SET owner_id=? WHERE agent_id='left'").run(bob.user.id);
-  const next = messaging.event(cross, null, 'message.created', {content:'after ownership change'});
+  const next = messaging.event(cross, histories[0]!.id, 'message.completed', {content:'after ownership change',token_usage:null});
   expect(streams[0].frames.some(f => f.event_id === next.event_id)).toBe(false);
   expect(streams[1].frames.some(f => f.event_id === next.event_id)).toBe(true);
   expect(secondSocket.send).toHaveBeenCalledTimes(1);

@@ -10,6 +10,7 @@ import {
   getAgentConfig,
   getAgentSkillsUsage,
   listAgentChannels,
+  listNodes,
   nodePromptPreview,
   reconnectAgentChannel,
   retryAgentChannelRemoval,
@@ -31,7 +32,7 @@ const BASE_RAW = {
   description: "",
   skills: [],
   tool_allowlist: [],
-  collaboration_scope: "team",
+  collaboration_scope: "team" as const,
   default_model: null,
   reasoning_effort: null,
   workspace_root: "/tmp/ws",
@@ -157,7 +158,7 @@ describe("getAgentConfig source selection", () => {
     await getAgentConfig("a1");
     expect(mockedFetch).toHaveBeenCalledWith(
       "/im/v1/agents/a1/config?source=mirror",
-      undefined,
+      expect.objectContaining({method:"GET"}),
     );
   });
 
@@ -165,7 +166,7 @@ describe("getAgentConfig source selection", () => {
     await getAgentConfig("a1", "live");
     expect(mockedFetch).toHaveBeenCalledWith(
       "/im/v1/agents/a1/config?source=live",
-      undefined,
+      expect.objectContaining({method:"GET"}),
     );
   });
 });
@@ -174,6 +175,31 @@ describe("workspace creation transport", () => {
   const mockedFetch = vi.mocked(authFetch);
 
   beforeEach(() => mockedFetch.mockReset());
+
+  it("rejects an invalid included creation catalog before publishing it to the creation cache", async () => {
+    const signal = new AbortController().signal;
+    const publish = vi.fn();
+    mockedFetch.mockResolvedValue(Response.json([{node_id:"studio",owner_id:"owner",node_name:"Studio",status:"online",
+      last_heartbeat_at:"now",agent_count:1,version:"test",relay_enabled:true,reporting_enabled:true,alias:null,last_error:null,
+      creation_capabilities:{node_id:"studio",models:"renamed",skills:[],tools:[],features:[],fixed_tools:[],inherited_approval_rules:null,platform_default_model:null},
+    }]));
+    await expect(listNodes(publish,signal)).rejects.toThrow();
+    expect(mockedFetch).toHaveBeenCalledWith("/im/v1/nodes?include=creation_capabilities",{method:"GET",signal});
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("sends the selected node and confirmed creation settings through the product request", async () => {
+    const config = {agent_id:"new",owner_id:"owner",display_name:"New agent",description:"",skills:["selected"],
+      tool_allowlist:["tool"],collaboration_scope:"team" as const,default_model:"model-a",reasoning_effort:null,
+      workspace_root:null,confirm_existing_workspace:false,features:{dreaming:false},work_mode:"global" as const};
+    mockedFetch.mockResolvedValue(Response.json({...BASE_RAW,...config,node_id:"Studio/one"}));
+    expect(await createNodeAgent("Studio/one",config)).toMatchObject({agent_id:"new",node_id:"Studio/one"});
+    const [path,init]=mockedFetch.mock.calls[0]!;
+    expect(path).toBe("/im/v1/nodes/Studio%2Fone/agents");
+    expect(init?.method).toBe("POST");
+    expect(new Headers(init?.headers).get("content-type")).toBe("application/json");
+    expect(JSON.parse(String(init?.body))).toEqual(config);
+  });
 
   it("preserves stable workspace error fields for UI branching", async () => {
     mockedFetch.mockResolvedValue(
@@ -208,7 +234,7 @@ describe("workspace creation transport", () => {
 
   it("forwards node-owned workspace preview intent", async () => {
     mockedFetch.mockResolvedValue(
-      new Response(JSON.stringify({ prompt: "preview" }), { status: 200 }),
+      new Response(JSON.stringify({ prompt: "preview", section_count: 1 }), { status: 200 }),
     );
 
     await nodePromptPreview("node-1", {
@@ -289,27 +315,15 @@ describe("getAgentSkillsUsage", () => {
   it("requests the agent skills usage endpoint and preserves dashboard fields", async () => {
     mockedFetch.mockResolvedValue(
       Response.json({
-        agent_id: "a1",
-        node_id: "node-1",
-        node_online: true,
-        skills: [
-          {
-            skill_id: "deploy-check",
-            name: "deploy-check",
-            source: "F3",
-            state: "active",
-            use_count: 3,
-            last_used_at: "2026-07-02T10:00:00Z",
-            recent_call_keys: ["s1:tc1"],
-            trend_buckets: [0, 0, 1],
-          },
-        ],
+        agent_id: "a1", node_id: "node-1", node_online: true,
+        statistics_since: null, period_start: "2026-06-03", period_end: "2026-07-02",
+        skills: [{
+          skill_id: "deploy-check", statistics_since: null, name: "deploy-check",
+          source: "F3", state: "active", use_count: 3, last_used_at: "2026-07-02T10:00:00Z",
+          recent_call_keys: ["s1:tc1"], trend_buckets: [0, 0, 1],
+        }],
         heatmap_data: [0, 1, 2],
-        health: {
-          created_auto_total: 2,
-          active_auto_total: 1,
-          used_auto_total: 1,
-        },
+        health: {created_auto_total: 2, active_auto_total: 1, used_auto_total: 1},
       }),
     );
 
@@ -317,7 +331,7 @@ describe("getAgentSkillsUsage", () => {
 
     expect(mockedFetch).toHaveBeenCalledWith(
       "/im/v1/agents/a1/skills/usage",
-      undefined,
+      expect.objectContaining({method:"GET"}),
     );
     expect(usage.skills[0].name).toBe("deploy-check");
     expect(usage.skills[0].use_count).toBe(3);
@@ -326,13 +340,7 @@ describe("getAgentSkillsUsage", () => {
   });
 });
 
-describe("agent channel API", () => {
-  const mockedFetch = vi.mocked(authFetch);
-
-  beforeEach(() => mockedFetch.mockReset());
-
-  it("uses authenticated channel lifecycle resources", async () => {
-    const responseBody = {
+const channelResponse = {
       channel_id: "channel-1",
       provider: "feishu",
       enabled: true,
@@ -340,18 +348,25 @@ describe("agent channel API", () => {
       secret_configured: true,
       channel_revision: 1,
       sync_state: "pending",
-      observed: null,
+      observed: null, apply_error: null,
       updated_at: "2026-07-15T06:31:00Z",
     };
-    mockedFetch
-      .mockResolvedValueOnce(new Response(JSON.stringify([responseBody]), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify(responseBody), { status: 201 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify(responseBody), { status: 200 }))
-      .mockImplementation(() => Promise.resolve(
-        new Response(JSON.stringify(responseBody), { status: 200 }),
-      ));
+const removalResponse = {resource_type:"removal",channel_id:"channel-1",provider:"feishu",display_config:{app_id_suffix:"test"},deletion_manifest_revision:2,apply_state:"pending",apply_error:null,created_at:"2026-07-15T06:31:00Z"};
 
-    await expect(listAgentChannels("agent/a")).resolves.toEqual([responseBody]);
+describe("agent channel API", () => {
+  const mockedFetch = vi.mocked(authFetch);
+
+  beforeEach(() => mockedFetch.mockReset());
+
+  it("uses authenticated channel lifecycle resources", async () => {
+    mockedFetch
+      .mockResolvedValueOnce(new Response(JSON.stringify([channelResponse]), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(channelResponse), { status: 201 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(channelResponse), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(channelResponse)))
+      .mockImplementation(() => Promise.resolve(new Response(JSON.stringify(removalResponse))));
+
+    await expect(listAgentChannels("agent/a")).resolves.toEqual([channelResponse]);
     const createPayload = {
       provider: "feishu",
       enabled: true,
@@ -369,17 +384,19 @@ describe("agent channel API", () => {
     await reconnectAgentChannel("agent/a", "channel/1");
     await deleteAgentChannel("agent/a", "channel/1", 1);
     await retryAgentChannelRemoval("agent/a", "channel/1");
+    expect(JSON.parse(String(mockedFetch.mock.calls[1][1]?.body))).toEqual(createPayload);
+    expect(JSON.parse(String(mockedFetch.mock.calls[2][1]?.body))).toEqual(updatePayload);
 
     expect(mockedFetch).toHaveBeenNthCalledWith(1, "/im/v1/agents/agent%2Fa/channels", expect.anything());
     expect(mockedFetch).toHaveBeenNthCalledWith(
       2,
       "/im/v1/agents/agent%2Fa/channels",
-      expect.objectContaining({ method: "POST", body: JSON.stringify(createPayload) }),
+      expect.objectContaining({ method: "POST" }),
     );
     expect(mockedFetch).toHaveBeenNthCalledWith(
       3,
       "/im/v1/agents/agent%2Fa/channels/channel%2F1",
-      expect.objectContaining({ method: "PATCH", body: JSON.stringify(updatePayload) }),
+      expect.objectContaining({ method: "PATCH" }),
     );
     expect(mockedFetch).toHaveBeenNthCalledWith(
       4,
@@ -406,7 +423,8 @@ it("preserves structured capability blocks for draft recovery", async () => {
 });
 
 it("does not declare a JSON body for bodyless channel actions", async () => {
-  vi.mocked(authFetch).mockImplementation(async () => new Response("{}", {status: 200}));
+  vi.mocked(authFetch).mockReset().mockResolvedValueOnce(new Response(JSON.stringify(channelResponse)))
+    .mockImplementation(async () => new Response(JSON.stringify(removalResponse)));
   await reconnectAgentChannel("a1", "c1");
   await deleteAgentChannel("a1", "c1", 1);
   await retryAgentChannelRemoval("a1", "c1");

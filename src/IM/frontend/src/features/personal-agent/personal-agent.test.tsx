@@ -72,7 +72,7 @@ it('offers source exclusions and ordinary configuration without retired observat
 });
 it('restores a pending creation from the server, never navigates on an unconfirmed pending result, and opens chat once active',async()=>{
  const done=vi.fn();
- const pending={...state,binding:{...state.binding!,status:'pending'},creation:{request_key:'original-key'}};
+ const pending={...state,binding:{...state.binding!,status:'pending'},creation:{request_key:'original-key'}} satisfies api.PersonalAgentState;
  vi.mocked(api.createPersonalAgent).mockResolvedValueOnce(pending);
  const firstMount=mount(<PersonalAgentDialog state={{binding:null,policy:null}} nodes={[{node_id:'n1',node_name:'Computer',status:'online'}]} onClose={()=>{}} onCreated={done}/>);
  await userEvent.click(screen.getByRole('button',{name:'Create personal assistant'}));

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
+import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { randomUUID } from "node:crypto";
-import type { NodeUpdateReport } from "@nano/product-contracts";
+import {nodeUpdateHttp} from '@nano/product-contracts/im-settings-http';
 import { parseArgs } from "node:util";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
@@ -33,117 +34,13 @@ if (values.help) {
 } else
   try {
     if (action === "local-admin") {
-      const subcommand = positionals[1] ?? "inspect";
-      const origin = values.origin ?? values["im-service-url"];
-      if (!origin) throw new Error("local-admin requires --origin <IM URL>");
-      const {LocalAdminHttpError, inspectLocalNode} = await import("./local-connection.js");
-      const readStdinJson = async (): Promise<Record<string, unknown>> => {
-        if (process.stdin.isTTY) return {};
-        const chunks: Buffer[] = [];
-        for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
-        const text = Buffer.concat(chunks).toString("utf8").trim();
-        return text ? (JSON.parse(text) as Record<string, unknown>) : {};
-      };
-      try {
-        let payload: unknown;
-        if (subcommand === "inspect") {
-          payload = await inspectLocalNode({
-            supervisionOnly: positionals[2] === "supervision",
-            origin,
-            ownerId: values["owner-id"],
-            configPath: values.config,
-            logQuery: values["log-query"],
-          });
-        } else if (subcommand === "probe-workers") {
-          const {probeDesktopWorkers} = await import("./local-admin.js");
-          const input = await readStdinJson();
-          const current = await inspectLocalNode({ origin, ownerId: values["owner-id"], configPath: values.config });
-          if (current.ownership === "foreign_owner") {
-            throw new LocalAdminHttpError(403, "foreign_owner", "This computer belongs to another account");
-          }
-          payload = { workers: await probeDesktopWorkers(typeof input.path === "string" ? input.path : undefined) };
-        } else if (subcommand === "refresh-workers") {
-          const {refreshLocalNodeWorkers} = await import("./local-admin.js");
-          payload = await refreshLocalNodeWorkers({
-            origin,
-            ownerId: values["owner-id"] ?? "",
-            configPath: values.config,
-          });
-        } else if (subcommand === "browser") {
-          const {manageLocalNodeBrowser} = await import("./local-admin.js");
-          const input = await readStdinJson();
-          payload = await manageLocalNodeBrowser({
-            origin,
-            ownerId: values["owner-id"] ?? "",
-            actionInput: input as unknown as import("@nano/product-contracts").DesktopBrowserActionInput,
-            configPath: values.config,
-          });
-        } else if (subcommand === "connect") {
-          const {connectLocalNode} = await import("./local-admin.js");
-          const input = await readStdinJson();
-          payload = await connectLocalNode({
-            origin,
-            ownerId: values["owner-id"] ?? "",
-            accessToken: String(input.access_token ?? ""),
-            confirmTransfer: Boolean(input.confirm_transfer),
-            configPath: values.config,
-            activeMetadata: input.active_metadata as Record<string, string> | undefined,
-          });
-        } else if (subcommand === "lifecycle") {
-          const {controlLocalNodeLifecycle} = await import("./local-admin.js");
-          const input = await readStdinJson();
-          const lifeAction = String(input.action ?? "");
-          if (!["start", "stop", "restart", "autostart-on", "autostart-off"].includes(lifeAction)) {
-            throw new LocalAdminHttpError(400, "invalid_action", "Unsupported lifecycle action");
-          }
-          payload = await controlLocalNodeLifecycle({
-            origin,
-            ownerId: values["owner-id"] ?? "",
-            action: lifeAction as "start" | "stop" | "restart" | "autostart-on" | "autostart-off",
-            preserveUserStopped: Boolean(input.preserve_user_stopped),
-            configPath: values.config,
-          });
-        } else if (subcommand === "config") {
-          const {updateLocalNodeConfig} = await import("./local-admin.js");
-          const input = await readStdinJson();
-          payload = await updateLocalNodeConfig({
-            origin,
-            ownerId: values["owner-id"] ?? "",
-            update: input as unknown as import("@nano/product-contracts").DesktopLocalConfigInput,
-            configPath: values.config,
-          });
-        } else if (subcommand === "resolve-workspace") {
-          const {resolveLocalWorkspaceTarget} = await import("./local-admin.js");
-          const input = await readStdinJson();
-          const mode = input.mode === "open" ? "open" : "reveal";
-          payload = await resolveLocalWorkspaceTarget({
-            origin,
-            ownerId: values["owner-id"] ?? "",
-            agentId: String(input.agent_id ?? ""),
-            targetPath: String(input.target_path ?? ""),
-            mode,
-            configPath: values.config,
-          });
-        } else {
-          throw new LocalAdminHttpError(400, "unknown_subcommand", `Unknown local-admin subcommand: ${subcommand}`);
-        }
-        process.stdout.write(JSON.stringify({ ok: true, status: 200, data: payload }) + "\n");
-        process.exit(0);
-      } catch (adminError) {
-        if (adminError instanceof LocalAdminHttpError) {
-          process.stdout.write(
-            JSON.stringify({
-              ok: false,
-              status: adminError.status,
-              error_code: adminError.errorCode,
-              message: adminError.message,
-              ...(adminError.details ?? {}),
-            }) + "\n",
-          );
-          process.exit(2);
-        }
-        throw adminError;
-      }
+      const {runLocalAdminCli} = await import('./local-admin-cli.js');
+      const exitCode = await runLocalAdminCli(positionals.slice(1), {
+        origin: values.origin ?? values["im-service-url"] ?? '', ownerId: values["owner-id"],
+        configPath: values.config, logQuery: values["log-query"],
+      });
+      await new Promise<void>(done => process.stdout.write('', () => done()));
+      process.exit(exitCode);
     }
     if (action === 'migrate') {
       if(!values['source-root']||!values.destination)throw new Error('Usage: pnpm pa migrate --source-root <old-owner-root> --destination <new-empty-directory>');
@@ -176,7 +73,7 @@ if (values.help) {
       if (!reconnect) return;
       const url = new URL("/onboarding", config.value.im_service.url);
       url.searchParams.set("node", config.value.node.node_id);
-      await windowsHost("open-browser", url.href);
+      await windowsHost("open-browser", {url:url.href});
     };
     if (command === "setup") {
       process.stdout.write(`Nano connection: ${config.value.im_service.url}\nConfiguration: ${configPath}\n`);
@@ -193,13 +90,13 @@ if (values.help) {
         }
         if (current.state.release?.kind === 'source') throw new Error('This computer runs a source checkout. Update it using its original deployment method.');
         if (current.state.release?.updater_protocol === 1) {
-          const response = await fetch(new URL('/im/v1/node-update/report', config.value.im_service.url), {
-            method: 'POST', headers: {'Content-Type': 'application/json', Authorization: `Bearer ${config.value.im_service.token}`},
-            body: JSON.stringify({node_id: config.value.node.node_id, action: 'request_install', request_id: randomUUID(), version: target.version, sha256: target.sha256}),
+          const request = nodeUpdateHttp.report.request({body:{node_id: config.value.node.node_id, action: 'request_install', request_id: randomUUID(), version: target.version, sha256: target.sha256}});
+          const response = await fetchImHttp(new URL(request.path, config.value.im_service.url), {
+            ...request.init, headers: {...request.init.headers, Authorization: `Bearer ${config.value.im_service.token}`},
             signal: AbortSignal.timeout(10000),
           });
           if (!response.ok) throw new Error('The selected installation version is no longer available. Run the installation command again.');
-          const report = await response.json() as NodeUpdateReport;
+          const report = request.decode(await response.json());
           process.stdout.write('Update requested. Existing work will finish before the computer switches. You can follow or cancel it in Nano.\n');
           // The detached worker owns liveness; this CLI must not keep a crashed worker alive in IM.
           if (nodeUpdateTerminal(report.operation.state) && report.operation.state !== 'succeeded')
@@ -236,7 +133,7 @@ if (values.help) {
         report: (text) => process.stdout.write(text + "\n"),
         open: async (url) => {
           if (process.platform === "win32") {
-            await windowsHost("open-browser", url);
+            await windowsHost("open-browser", {url});
             return;
           }
           const child = spawn(
@@ -248,7 +145,7 @@ if (values.help) {
           child.unref();
         },
         confirm: async (text) => {
-          if (process.platform === "win32") return await windowsHost("confirm-transfer", text) === "yes";
+          if (process.platform === "win32") return await windowsHost("confirm-transfer", {message:text}) === "yes";
           const terminal = createInterface({
             input: process.stdin,
             output: process.stdout,

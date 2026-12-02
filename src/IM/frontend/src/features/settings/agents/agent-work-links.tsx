@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { hasSessionRecords, workCatalogPath, workRequest, workSessionPath, type WorkCatalogPage, type WorkSession, type WorkTurnPage } from "./agent-work-api";
+import { hasSessionRecords, workReads, workRequest, type WorkCatalogPage, type WorkSession, type WorkTurnPage } from "./agent-work-api";
 import { tr } from "./agent-work-text";
 
 export function BackgroundWorkLink({agentId, parent, childId, target, sessions, lookup, revision, onChild}: {
@@ -16,12 +16,11 @@ export function BackgroundWorkLink({agentId, parent, childId, target, sessions, 
     queryFn: async ({signal}) => {
       let source: Pick<WorkSession, "session_id" | "description" | "title"> = {session_id: childId};
       if (!childId) {
-        const page = await workRequest<WorkCatalogPage>(workCatalogPath(agentId, {parent_session_id: parent, child_agent_id: target}), signal);
+        const page = await workRequest(workReads.catalog(agentId, {parent_session_id: parent, child_agent_id: target}), signal);
         if (page.sessions.length !== 1 || page.next_cursor) return null;
         source = page.sessions[0];
       }
-      const path = workSessionPath(agentId, source.session_id);
-      const page = await workRequest<WorkTurnPage>(`${path}/turns?view=summary&catalog=separate&limit=1`, signal);
+      const page = await workRequest(workReads.turns(agentId,source.session_id,{view:'summary',catalog:'separate',limit:1}),signal);
       return page.turns.length ? source : null;
     },
   });
@@ -29,7 +28,7 @@ export function BackgroundWorkLink({agentId, parent, childId, target, sessions, 
     if (lookup && (childId || target) && !matches.length && !result.data && checkedAt !== revision) setCheckedAt(revision);
   }, [lookup, childId, target, matches.length, result.data, checkedAt, revision]);
   const source = matches.length === 1 ? matches[0] : result.data;
-  return source ? <WorkLink id={source.session_id} description={source.description || source.title}
+  return source ? <WorkLink id={source.session_id} description={source.description || source.title || undefined}
     label="查看关联执行" onChild={onChild} /> : null;
 }
 

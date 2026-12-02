@@ -1,5 +1,7 @@
-import type { MacDistribution } from './node-update.js';
-import type { WorkerModelOption, WorkerModelProbeStatus, WorkerRuntime } from './worker-runtimes.js';
+import {z} from 'zod';
+import {macDistributions} from './node-update.js';
+import {desktopBootPayload} from './desktop-local-wire.js';
+import type { DesktopProxySettings } from './desktop-local-wire.js';
 
 /** Managed proxy environment keys synchronized atomically from the Desktop proxy form. */
 export const DESKTOP_PROXY_MANAGED_KEYS = [
@@ -39,100 +41,10 @@ export const DESKTOP_BLOCKED_OPEN_EXTENSIONS = [
 
 export const DEFAULT_DESKTOP_NO_PROXY = 'localhost,127.0.0.1,::1';
 
-export interface DesktopProxySettings {
-  enabled: boolean;
-  url: string;
-  no_proxy: string;
-}
-
-export type DesktopLocalOwnership =
-  | 'unbound'
-  | 'takeover_available'
-  | 'managed_online'
-  | 'managed_stopped'
-  | 'foreign_owner';
-
-export interface DesktopWorkerProbeItem {
-  runtime: WorkerRuntime;
-  available: boolean;
-  resolved_path: string | null;
-  detail: string;
-  model_probe_status?: WorkerModelProbeStatus;
-  default_model?: string | null;
-  models?: WorkerModelOption[];
-  checked_at?: string | null;
-}
-
-export type DesktopBrowserPairingState =
-  | 'unsupported'
-  | 'not_paired'
-  | 'paired'
-  | 'verified'
-  | 'reconnect';
-
-export interface DesktopBrowserProfileItem {
-  profile: string;
-  extension_installed: boolean;
-}
-
-export interface DesktopBrowserStatus {
-  supported: boolean;
-  state: DesktopBrowserPairingState;
-  chrome_installed: boolean;
-  chrome_running: boolean;
-  chrome_version_ok: boolean;
-  paired_profile?: string;
-  selected_profile: string;
-  extension_installed: boolean;
-  profiles: DesktopBrowserProfileItem[];
-  last_checked_at?: string;
-}
-
-export type DesktopBrowserActionInput =
-  | { action: 'status'; profile?: string }
-  | { action: 'open-guide'; profile?: string; target?: 'auto' | 'store' | 'token' }
-  | { action: 'pair'; profile?: string; token: string }
-  | { action: 'disconnect' };
-
-export interface DesktopBrowserActionResponse {
-  browser: DesktopBrowserStatus;
-  opened?: 'store' | 'token';
-}
-
-export interface DesktopLocalInspectResponse {
-  ownership: DesktopLocalOwnership;
-  node_id?: string;
-  node_name: string;
-  owner_id?: string;
-  desktop_managed?: boolean;
-  running?: boolean;
-  ready?: boolean;
-  connected?: boolean;
-  pid?: number;
-  runtime_pid?: number;
-  active_tasks?: number;
-  version?: string;
-  autostart?: boolean;
-  worker_runtime?: WorkerRuntime;
-  worker_runtimes?: WorkerRuntime[];
-  workers?: DesktopWorkerProbeItem[];
-  browser?: DesktopBrowserStatus;
-  proxy?: DesktopProxySettings;
-  tool_approval_model?: string | null;
-  registered_models?: { name: string; display_name: string }[];
-  environment?: { key: string; value: string }[];
-  agents?: { agent_id: string; display_name: string; workspace_root: string }[];
-  logs?: string[];
-}
-
-export interface DesktopLocalConfigInput {
-  worker_runtime?: WorkerRuntime;
-  worker_runtimes?: WorkerRuntime[];
-  proxy: DesktopProxySettings;
-  tool_approval_model: string | null;
-  environment: { key: string; value: string }[];
-  confirm_restart?: boolean;
-}
+export type {
+  DesktopProxySettings, DesktopLocalOwnership, DesktopWorkerProbeItem, DesktopBrowserPairingState, DesktopBrowserProfileItem,
+  DesktopBrowserStatus, DesktopBrowserActionInput, DesktopBrowserActionResponse, DesktopLocalInspectResponse, DesktopLocalConfigInput,
+} from './desktop-local-wire.js';
 
 export interface DesktopTrajectoryAuthorizeResponse {
   authorized: true;
@@ -142,66 +54,47 @@ export interface DesktopTrajectoryAuthorizeResponse {
   auth_session_id: string;
 }
 
-export type DesktopUpdaterPhase =
-  | 'idle'
-  | 'checking'
-  | 'up_to_date'
-  | 'unpublished'
-  | 'source_mode'
-  | 'available'
-  | 'preparing'
-  | 'ready_to_switch'
-  | 'waiting_for_tasks'
-  | 'switching'
-  | 'downloading_installer'
-  | 'installer_ready'
-  | 'failed';
+const updaterPhase = z.enum([
+  'idle', 'checking', 'up_to_date',
+  'unpublished', 'source_mode', 'available',
+  'preparing', 'ready_to_switch', 'waiting_for_tasks',
+  'switching', 'downloading_installer', 'installer_ready',
+  'failed',
+]);
+const updaterMode = z.enum(['hot_bundle', 'installer']);
+const updaterErrorCode = z.enum([
+  'network_unreachable', 'manifest_verification_failed', 'verification_failed',
+  'disk_or_unpack_failed', 'installer_network_interrupted', 'installer_http_error',
+  'installer_unexpected_content', 'installer_size_mismatch', 'installer_hash_mismatch',
+  'installer_write_failed', 'installer_launch_failed', 'switch_rolled_back',
+]);
+const updaterTarget = z.object({
+  version: z.string(),
+  release_notes: z.string().nullish(),
+  size_bytes: z.number().int().nonnegative().nullish(),
+  macos_distribution: z.enum(macDistributions).nullish(),
+});
+const count = z.number().int().nonnegative();
+const updaterProgress = z.object({
+  downloaded_bytes: count,
+  total_bytes: count.nullable(),
+  stage: z.enum(['downloading', 'verifying', 'unpacking']),
+});
 
-export type DesktopUpdaterMode = 'hot_bundle' | 'installer';
-
-export type DesktopUpdaterErrorCode =
-  | 'network_unreachable'
-  | 'manifest_verification_failed'
-  | 'verification_failed'
-  | 'disk_or_unpack_failed'
-  | 'installer_network_interrupted'
-  | 'installer_http_error'
-  | 'installer_unexpected_content'
-  | 'installer_size_mismatch'
-  | 'installer_hash_mismatch'
-  | 'installer_write_failed'
-  | 'installer_launch_failed'
-  | 'switch_rolled_back';
-
-export interface DesktopUpdaterTargetInfo {
-  version: string;
-  release_notes?: string | null;
-  size_bytes?: number | null;
-  macos_distribution?: MacDistribution | null;
-}
-
-export interface DesktopUpdaterProgress {
-  downloaded_bytes: number;
-  total_bytes: number | null;
-  stage: 'downloading' | 'verifying' | 'unpacking';
-}
-
-export interface DesktopUpdaterSnapshot {
-  current_version: string;
-  platform: 'darwin-arm64' | 'win32-x64';
-  auto_update: boolean;
-  phase: DesktopUpdaterPhase;
-  mode: DesktopUpdaterMode | null;
-  target: DesktopUpdaterTargetInfo | null;
-  progress: DesktopUpdaterProgress | null;
-  active_tasks: number;
-  just_updated_version: string | null;
-  capsule_dismissed: boolean;
-  active_ui_sha256: string | null;
-  reload_generation: number;
-  error_code: DesktopUpdaterErrorCode | null;
-  last_checked_at: string | null;
-}
+/** Serialized state returned by all updater operations on the loopback host. */
+export const desktopUpdaterSnapshot = z.object({
+  current_version: z.string(), platform: desktopBootPayload.shape.platform, auto_update: z.boolean(),
+  phase: updaterPhase, mode: updaterMode.nullable(), target: updaterTarget.nullable(), progress: updaterProgress.nullable(),
+  active_tasks: count, just_updated_version: z.string().nullable(), capsule_dismissed: z.boolean(),
+  active_ui_sha256: z.string().nullable(), reload_generation: count, error_code: updaterErrorCode.nullable(),
+  last_checked_at: z.string().nullable(),
+});
+export type DesktopUpdaterPhase = z.output<typeof updaterPhase>;
+export type DesktopUpdaterMode = z.output<typeof updaterMode>;
+export type DesktopUpdaterErrorCode = z.output<typeof updaterErrorCode>;
+export type DesktopUpdaterTargetInfo = z.output<typeof updaterTarget>;
+export type DesktopUpdaterProgress = z.output<typeof updaterProgress>;
+export type DesktopUpdaterSnapshot = z.output<typeof desktopUpdaterSnapshot>;
 
 export interface DesktopUpdaterPreferencesInput {
   auto_update: boolean;

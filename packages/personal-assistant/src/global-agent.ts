@@ -34,7 +34,7 @@ interface Options {
   taskStop?:(binding:SessionBinding,input:RelayInput)=>Promise<{wasRunning:boolean;paused:number}>;
 }
 export interface ProductCall {
-  method: string; args: Record<string, unknown>; operationId: string; callId: string;
+  method: import('@nano/product-contracts/runtime-rpc').ProductCallMethod; args: Record<string, unknown>; operationId: string; callId: string;
   sessionId: string; rootSessionId: string; agentId: string; ownerId: string; lifecycle_revision?:number;
 }
 type PublicationPosition = {turn?: number; seq?: number; threadRoot?:string};

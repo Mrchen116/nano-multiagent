@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLanguage } from "../../i18n";
 import { useAuthStore } from "../auth/auth-store";
 import { ChatWorkspacePage } from "./chat-workspace-page";
+// Load the real interactive renderer once so an isolated first card has the same setup as a warm test worker.
+import "./interactive/interactive-card";
 import { awaitWatermarkWrite, loadWatermarks, noteDraftFailed, noteDraftSaved, registerDraftHandle, resetInteractionBackground } from "./interaction-background";
 import type { Conversation } from "./chat-types";
 import { composerStoreFor, EMPTY_COMPOSER_SNAPSHOT, forgetComposerUser } from "./components/composer-draft-store";
@@ -121,12 +123,17 @@ const FIXTURES = {
       sender_user_id: "u-self",
       sender_type: "user",
       content: "Hi Planner",
+      permission_requests: [],
       attachments: [],
       delivery_status: "completed",
       created_at: "2026-05-01T00:00:01Z"
     }
   ]
 };
+
+function messageRows<T>(messages: readonly T[]) {
+  return messages.map(message => ({type:"message" as const, message}));
+}
 
 function historyMessage(id: string, index: number, content = `history ${id}`) {
   return {
@@ -221,17 +228,16 @@ function mockFetch(opts: {
       return jsonResponse(created, { status: 201 });
     }
     if (/\/im\/v1\/conversations\/c1\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
-      return jsonResponse({ items: FIXTURES.messagesC1, next_before_message_id: null });
+      return jsonResponse({ items: messageRows(FIXTURES.messagesC1), next_before_message_id: null });
     }
     if (/\/im\/v1\/conversations\/[^/]+\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
       return jsonResponse({ items: [], next_before_message_id: null });
     }
     if (url.endsWith("/im/v1/agents")) {
-      return jsonResponse([
-        { agent_id: "a-planner", display_name: "Planner", node_id: "node-prod", user_id: "user-uuid-planner" },
-        { agent_id: "a-writer", display_name: "Writer", node_id: "node-other", user_id: "user-uuid-writer" },
-        { agent_id: "a-reviewer", display_name: "Reviewer", node_id: "node-prod", user_id: "user-uuid-reviewer" }
-      ]);
+      return jsonResponse(FIXTURES.agents.map(agent => ({
+        ...agent, node_id:agent.agent_id === 'a-writer' ? 'node-other' : 'node-prod',
+        owner_id:'u-self',description:'',profile_version:1,default_model:null,workspace_root:null,workspace_is_default:true,
+      })));
     }
     if (url.split("?")[0].endsWith("/im/v1/nodes")) {
       return jsonResponse([
@@ -265,7 +271,7 @@ function mockFetch(opts: {
         ...(skillsSelectionMode ? { skills_selection_mode: skillsSelectionMode } : {}),
         tool_allowlist: dynamicAgentState?.toolAllowlist ?? toolAllowlist,
         collaboration_scope: "team",
-        default_model: null,
+        default_model: null, reasoning_effort: null,
         workspace_root: `/tmp/${agentId}`,
         workspace_is_default: false,
         profile_version: dynamicAgentState?.profileVersion ?? 1,
@@ -284,7 +290,7 @@ function mockFetch(opts: {
         tools: skillViewToolVisible
           ? [{ name: "skill", description: "View skills", default_on: skillViewDefaultOn }]
           : [],
-        model_options: [],
+        models: [], fixed_tools: [], features: [], inherited_approval_rules: null,
         commands: dynamicAgentState?.commands ?? [],
         platform_default_model: null,
       });
@@ -302,6 +308,7 @@ function mockFetch(opts: {
         sender_type: "user",
         content: body.content,
         attachments: body.attachments ?? [],
+        permission_requests: [],
         delivery_status: "sent",
         created_at: "2026-05-01T00:00:02Z"
       });
@@ -357,7 +364,7 @@ function pasteImages(composer: HTMLElement, names: string[]) {
 }
 
 function historyPage(items: unknown[]) {
-  return jsonResponse({ items, next_before_message_id: null });
+  return jsonResponse({ items: messageRows(items), next_before_message_id: null });
 }
 
 function deferredResponse() {
@@ -432,18 +439,18 @@ describe("ChatWorkspacePage — integration", () => {
       if (readOnly && url.endsWith("/conversations/c2")) {
         return jsonResponse({...FIXTURES.conversations[1], can_write: false});
       }
-      if (url.includes("/conversations/c2/messages?")) return jsonResponse({ items: roots });
+      if (url.includes("/conversations/c2/messages?")) return jsonResponse({ items:messageRows(roots),next_before_message_id:null });
       const root = roots.find(message => url.endsWith(`/conversations/c2/threads/${message.id}`));
-      if (root) return jsonResponse({ root, following: true, items: [{ message: {
+      if (root) return jsonResponse({ root, following: true, items: [{ type:"message",message: {
         ...root, id: `${root.id}-reply`, content: `Reply ${root.id}`, thread: undefined, thread_root_message_id: root.id,
       } }] });
       if (url.includes("/im/v1/contacts?")) return jsonResponse({ items: [{
         kind: "agent", user_id: "user-uuid-planner", agent_id: "a-planner", display_name: "Planner",
         owner_id: "u-self", status: "online", work_mode: "global",
-      }] });
+      }], next_cursor:null });
       if (url.endsWith("/a-planner/work/activity")) return jsonResponse({
-        revision: 1, main_execution: "running", node_connection_state: "online", record_sync_state: "current",
-        running_count: 0, sessions: [],
+        revision:1, main_execution:"running", node_connection_state:"online", record_sync_state:"current",
+        main_session_id:'main',next_cursor:null,latest_tool:null,waiting_permission_count:0,running_count:0,sessions:[],
       });
       return fetchSpy(input, init);
     }));
@@ -622,7 +629,7 @@ describe("ChatWorkspacePage — integration", () => {
     const fetchChat = stubHttpOverride(fetchSpy, url => {
       if (url.endsWith("/im/v1/conversations/c1")) return conversation.promise;
       if (url.includes("/im/v1/conversations/c1/messages?")) {
-        return jsonResponse({ items: [historyMessage("revoked", 1, secret)], next_before_message_id: null });
+        return jsonResponse({ items: messageRows([historyMessage("revoked", 1, secret)]), next_before_message_id: null });
       }
     });
     const client = new QueryClient();
@@ -676,7 +683,7 @@ describe("ChatWorkspacePage — integration", () => {
     let privateState: Record<string,unknown>={'$reply':'Saved reply'};
     let revision=1;
     let writable=false;
-    let sourceOpened=false;
+    let checkingDestination=false;
     const card={...FIXTURES.messagesC1[0],id:'reply-card',sender:{type:'agent',id:'a-planner',display_name:'Planner'},sender_user_id:'user-uuid-planner',sender_type:'agent',content:'Suggested reply',
       interactive:{format:'openui',catalog_version:'nano-iui-1',source:`$reply = "Initial reply"\nroot = Col([TextArea($reply, null, "Reply draft"), Button("Adopt", @ComposeMessage("${target}", $reply))])`}};
     const customFetch=stubHttpOverride(fetchSpy, (url, init) => {
@@ -687,8 +694,7 @@ describe("ChatWorkspacePage — integration", () => {
         return jsonResponse({draft_revision:revision,state:privateState,submission_message_id:null,can_interact:true});
       }
       if(url.includes('/conversations/c1/messages')&&(!init?.method||init.method==='GET'))return jsonResponse({items:[{type:'message',message:card}],next_before_message_id:null});
-      if(url.endsWith("/im/v1/conversations/c1") && !sourceOpened) {
-        sourceOpened=true;
+      if(url.endsWith("/im/v1/conversations/c1") && !checkingDestination) {
         return jsonResponse({...FIXTURES.conversations.find(c=>c.id==="c1"),can_write:true});
       }
       if(url.endsWith(`/im/v1/conversations/${target}`)) return jsonResponse({...FIXTURES.conversations.find(c=>c.id===target),can_write:writable});
@@ -701,6 +707,7 @@ describe("ChatWorkspacePage — integration", () => {
       await waitFor(()=>expect(field).toHaveValue('Saved reply'));
       fireEvent.change(field,{target:{value:'Edited reply'}});
       if(target==='c1') fireEvent.change(screen.getByPlaceholderText(/^Message/),{target:{value:'Existing reply'}});
+      checkingDestination=true;
       fireEvent.click(screen.getByRole('button',{name:'Adopt'}));
       await screen.findByRole('alert');
       expect(confirm).not.toHaveBeenCalled();
@@ -787,7 +794,7 @@ describe("ChatWorkspacePage — integration", () => {
     const queryClient = createTestQueryClient({ queries: { staleTime: Infinity } });
     queryClient.setQueryData(["chat", "conversations"], FIXTURES.conversations);
     queryClient.setQueryData(["chat", "messages", "c1"], {
-      items: FIXTURES.messagesC1,
+      items: messageRows(FIXTURES.messagesC1),
       next_before_message_id: null
     });
 
@@ -863,7 +870,7 @@ describe("ChatWorkspacePage — integration", () => {
 
   it("merges typed REST boundaries and live agent.config.changed events into the active timeline", async () => {
     const baseFetch = mockFetch();
-    stubHistoryGet("c1", () => historyPage([
+    stubHistoryGet("c1", () => jsonResponse({ items: [
       {
         type: "agent_config_changed",
         id: "rest-config-boundary",
@@ -873,7 +880,7 @@ describe("ChatWorkspacePage — integration", () => {
         applied_at: "2026-05-01T00:00:00Z"
       },
       { type: "message", message: FIXTURES.messagesC1[0] }
-    ]), baseFetch);
+    ], next_before_message_id: null }), baseFetch);
 
     renderAtRoute("/chat/c1");
     const anchor = await screen.findByText("Hi Planner");
@@ -1236,6 +1243,7 @@ describe("ChatWorkspacePage — integration", () => {
         sender_user_id: "u-other",
         sender_type: "user",
         content: "REST live update that refreshed the sidebar",
+        permission_requests: [],
         attachments: [],
         delivery_status: "completed",
         created_at: "2026-05-01T00:02:00Z"
@@ -1585,9 +1593,9 @@ describe("ChatWorkspacePage — integration", () => {
       }
       if (/\/im\/v1\/conversations\/c1\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
         return jsonResponse({
-          items: recovered
+          items: messageRows(recovered
             ? [historyMessage("m-recovered", 1, "message restored from REST after recovery")]
-            : FIXTURES.messagesC1,
+            : FIXTURES.messagesC1),
           next_before_message_id: null
         });
       }
@@ -1902,6 +1910,7 @@ describe("ChatWorkspacePage — integration", () => {
         sender_user_id: "u-self",
         sender_type: "user",
         content: "send while upload is pending",
+        permission_requests: [],
         attachments: [],
         delivery_status: "sent",
         created_at: "2026-05-01T00:00:03Z"
@@ -2103,12 +2112,10 @@ describe("ChatWorkspacePage — integration", () => {
 
   it("clears the queued choice status when the Agent delivery receipt arrives", async () => {
     let delivered = false;
-    stubHttpOverride(mockFetch(), (url, init) => {
-      if (url.includes('/conversations/c1/messages') && !init?.method) return jsonResponse({items:[{
-        ...FIXTURES.messagesC1[0], content:'', delivery_status:delivered?'completed':'pending',
-        interaction_reply:{source_message_id:'card',source_summary:'行程',agent_id:'a-planner',state:{},fields:[{name:'mode',label:'方式',value:'bike',display_value:'骑行'}]},
-      }],next_before_message_id:null});
-    });
+    stubHistoryGet("c1", () => historyPage([{
+      ...FIXTURES.messagesC1[0], content:'', delivery_status:delivered?'completed':'pending',
+      interaction_reply:{source_message_id:'card',source_summary:'行程',agent_id:'a-planner',state:{},fields:[{name:'mode',label:'方式',value:'bike',display_value:'骑行'}]},
+    }]));
     renderAtRoute('/chat/c1');
     await screen.findByText(/Saved, waiting for Agent|已保存，等待 Agent 处理/);
     delivered=true;
@@ -2241,7 +2248,7 @@ describe("ChatWorkspacePage — integration", () => {
     }
     await screen.findByText(latest.content);
     await act(async () => {
-      finishOlder?.(jsonResponse({ execution_cleanup_revision: 0, items: [historyMessage("old", 1, "Old execution-only page")], next_before_message_id: null }));
+      finishOlder?.(jsonResponse({ execution_cleanup_revision: 0, items: messageRows([historyMessage("old", 1, "Old execution-only page")]), next_before_message_id: null }));
       pendingProcess.resolve(jsonResponse({ execution_cleanup_revision: 0,
         message: { ...latest, thinking: [{ seq: 0, text: "Old execution-only process" }] } }));
     });
@@ -2262,12 +2269,12 @@ describe("ChatWorkspacePage — integration", () => {
           return jsonResponse({ message: { ...olderPage[0], receipts: [{ ...olderReceipt, status: "read" }] }, execution_cleanup_revision: 0 });
         }
         if (url.includes("before_message_id=new-1")) {
-          return jsonResponse({ items: [{ ...olderPage[0], receipts: [olderReceipt] }, ...olderPage.slice(1)], next_before_message_id: null });
+          return jsonResponse({ items: messageRows([{ ...olderPage[0], receipts: [olderReceipt] }, ...olderPage.slice(1)]), next_before_message_id: null });
         }
         const items = newestPage.map((message, index) => index === 4 ? { ...message, receipts: Array.from({ length: 12 }, (_, idx) => ({
           recipient_id: `member-${idx + 1}`, display_name: `Member ${idx + 1}`, status: receiptStatus
         })) } : message);
-        return jsonResponse({ items, next_before_message_id: "new-1" });
+        return jsonResponse({ items: messageRows(items), next_before_message_id: "new-1" });
       }
     });
     const sent = fetchSpy.sent;
@@ -2326,7 +2333,7 @@ describe("ChatWorkspacePage — integration", () => {
     const olderPage = Array.from({ length: 50 }, (_, idx) => historyMessage(`guard-old-${idx + 1}`, idx, `guard older ${idx + 1}`));
     let resolveOlder!: () => void;
     const olderResponse = new Promise<Response>((resolve) => {
-      resolveOlder = () => resolve(jsonResponse({ items: olderPage, next_before_message_id: null }));
+      resolveOlder = () => resolve(jsonResponse({ items: messageRows(olderPage), next_before_message_id: null }));
     });
     fetchSpy = stubHttpOverride((input, init) => mockFetch()(input, init), (url, init) => {
 
@@ -2334,7 +2341,7 @@ describe("ChatWorkspacePage — integration", () => {
         if (url.includes("before_message_id=guard-new-1")) {
           return olderResponse;
         }
-        return jsonResponse({ items: newestPage, next_before_message_id: "guard-new-1" });
+        return jsonResponse({ items: messageRows(newestPage), next_before_message_id: "guard-new-1" });
       }
     });
     const sent = fetchSpy.sent;
@@ -2536,8 +2543,7 @@ describe("ChatWorkspacePage — integration", () => {
       if (/\/im\/v1\/conversations\/c2\/messages/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
         return new Response(
           JSON.stringify({
-            items: [
-              {
+            items: [{type:"message",message:{
                 id: "m-c2-tail",
                 conversation_id: "c2",
                 sender_user_id: "user-uuid-planner",
@@ -2546,9 +2552,9 @@ describe("ChatWorkspacePage — integration", () => {
                 content: "Latest tail message",
                 attachments: [],
                 delivery_status: "completed",
-                created_at: "2026-05-01T00:10:00Z"
-              }
-            ],
+                created_at: "2026-05-01T00:10:00Z",
+                permission_requests: []
+            }}],
             next_before_message_id: "m-c2-tail",
             unread_threads: [
               {

@@ -17,10 +17,10 @@ extension ChatLocalFirstTests {
         store.recordReadingPosition("m1", in: "a")
         var chat = try conversation("a")
         chat.execution_cleanup_revision = 2
-        await stub.setList(try JSONSerialization.data(withJSONObject: ["items": [JSONSerialization.jsonObject(with: JSONEncoder().encode(chat))]]))
+        await stub.setList(try JSONSerialization.data(withJSONObject: ["items": [JSONSerialization.jsonObject(with: wireFixture(chat))]]))
         await store.loadConversations()
-        await stub.setMessages(try JSONEncoder().encode(MessagePage(items: [TimelineItem(type: "message", message: try message(2, conversation: "a"))], next_before_message_id: "m2", execution_cleanup_revision: 2)))
-        await stub.hold("/im/v1/conversations/a/messages", body: try JSONEncoder().encode(MessagePage(items: [TimelineItem(type: "message", message: try message(1, conversation: "a"))], execution_cleanup_revision: 2)), before: "m2")
+        await stub.setMessages(try wireFixture(MessagePage(items: [TimelineItem(type: "message", message: try message(2, conversation: "a"))], next_before_message_id: "m2", execution_cleanup_revision: 2)))
+        await stub.hold("/im/v1/conversations/a/messages", body: try wireFixture(MessagePage(items: [TimelineItem(type: "message", message: try message(1, conversation: "a"))], execution_cleanup_revision: 2)), before: "m2")
         let load = Task { await store.loadChat("a") }
         await stub.waitUntilHeld()
         store.restoreReadingPositions["a"] = "m1"
@@ -48,8 +48,8 @@ extension ChatLocalFirstTests {
         var current = try conversation("a")
         current.execution_cleanup_revision = 2
         await stub.setList(try listData(current))
-        await stub.setMessages(try JSONEncoder().encode(MessagePage(items: [TimelineItem(type: "message", message: try message(2, conversation: "a"))], next_before_message_id: "m2", execution_cleanup_revision: 2)))
-        await stub.setMessages(try JSONEncoder().encode(MessagePage(items: [TimelineItem(type: "message", message: try message(1, conversation: "a"))], execution_cleanup_revision: 2)), before: "m2")
+        await stub.setMessages(try wireFixture(MessagePage(items: [TimelineItem(type: "message", message: try message(2, conversation: "a"))], next_before_message_id: "m2", execution_cleanup_revision: 2)))
+        await stub.setMessages(try wireFixture(MessagePage(items: [TimelineItem(type: "message", message: try message(1, conversation: "a"))], execution_cleanup_revision: 2)), before: "m2")
 
         await store.loadConversations()
         XCTAssertNil(store.timelines["a"])
@@ -82,7 +82,7 @@ extension ChatLocalFirstTests {
         let repo = try XCTUnwrap(store.repository)
         var obsolete = try message(2, conversation: "a")
         obsolete.thinking = [ChatThinking(seq: 1, text: "must not return")]
-        let body = try JSONEncoder().encode(MessagePage(items: [TimelineItem(type: "message", message: obsolete)]))
+        let body = try wireFixture(MessagePage(items: [TimelineItem(type: "message", message: obsolete)]))
         if older { store.before["a"] = "m1" }
         await stub.hold("/im/v1/conversations/a/messages", body: body, before: older ? "m1" : nil)
         let task = Task { await store.loadChat("a", older: older) }
@@ -109,7 +109,7 @@ extension ChatLocalFirstTests {
         let context = try await repo.writeContext()
         _ = try await repo.applyConversation(known, members: known.participants, write: context)
         await store.loadSeed()
-        await stub.setDetail(try JSONEncoder().encode(late))
+        await stub.setDetail(try wireFixture(late))
         await store.inspectConversation("b")
         XCTAssertEqual(store.inspectedConversation?.participants.first?.is_deleted, true)
         XCTAssertEqual(store.conversations.first { $0.id == "b" }?.participants.first?.is_deleted, true)
@@ -154,7 +154,7 @@ extension ChatLocalFirstTests {
         let repo = try XCTUnwrap(store.repository)
         var opened = try conversation("b")
         opened.participants = [ActorRef(type: "agent", id: "deleted-agent", is_deleted: false)]
-        await stub.setDetail(try JSONEncoder().encode(opened))
+        await stub.setDetail(try wireFixture(opened))
         await store.inspectConversation("b")
         var changed = try conversation("a")
         changed.participants = [ActorRef(type: "agent", id: "deleted-agent", is_deleted: true)]
@@ -200,7 +200,7 @@ extension ChatLocalFirstTests {
                 if degraded { store.storage = .degraded(reason: "controlled test") }
                 var obsolete = try conversation("a")
                 obsolete.last_message_preview = "discarded server preview"
-                let body = isList ? try listData(obsolete) : try JSONEncoder().encode(obsolete)
+                let body = isList ? try listData(obsolete) : try wireFixture(obsolete)
                 await stub.hold(isList ? "/im/v1/conversations" : "/im/v1/conversations/a", body: body)
                 let request = Task { if isList { await store.loadConversations() } else { await store.inspectConversation("a") } }
                 await stub.waitUntilHeld()
@@ -226,7 +226,7 @@ extension ChatLocalFirstTests {
     }
 
     private func listData(_ chat: Conversation) throws -> Data {
-        let row = try JSONSerialization.jsonObject(with: JSONEncoder().encode(chat))
+        let row = try JSONSerialization.jsonObject(with: wireFixture(chat))
         return try JSONSerialization.data(withJSONObject: ["items": [row]])
     }
 }

@@ -1,3 +1,4 @@
+import {desktopWindowEvents, desktopShellReady, desktopNavigation} from '@nano/product-contracts/window-bridge';
 import { useNodeDirectoryEvents } from "../../features/settings/nodes/use-node-directory-events";
 import { PropsWithChildren, useEffect } from "react";
 import { Link, NavLink, useLocation, useMatch, useNavigate } from "react-router-dom";
@@ -41,17 +42,17 @@ export function AppShell({ children }: PropsWithChildren) {
 
   useEffect(() => {
     if (!isDesktopClient()) return;
-    (window as unknown as { __CREWDEN_SHELL_READY__?: boolean }).__CREWDEN_SHELL_READY__ = true;
+    (window as Window & {[desktopShellReady]?:boolean})[desktopShellReady] = true;
     const onNavigate = (event: Event) => {
-      const target = (event as CustomEvent<string>).detail;
-      if (typeof target === "string" && target.startsWith("/")) {
-        navigate(target);
+      const target = desktopNavigation.safeParse((event as CustomEvent<unknown>).detail);
+      if (target.success && target.data.startsWith("/")) {
+        navigate(target.data);
       }
     };
-    window.addEventListener("crewden:navigate", onNavigate);
+    window.addEventListener(desktopWindowEvents.navigate, onNavigate);
     return () => {
-      (window as unknown as { __CREWDEN_SHELL_READY__?: boolean }).__CREWDEN_SHELL_READY__ = false;
-      window.removeEventListener("crewden:navigate", onNavigate);
+      (window as Window & {[desktopShellReady]?:boolean})[desktopShellReady] = false;
+      window.removeEventListener(desktopWindowEvents.navigate, onNavigate);
     };
   }, [navigate]);
 

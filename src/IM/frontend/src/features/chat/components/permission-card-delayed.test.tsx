@@ -10,7 +10,7 @@ it("distinguishes an unconfirmed decision and accepts the later resolved event",
   const request: PermissionRequest = {request_id: "p", tool_name: "bash", tool_input: {command: "pwd"}, question: "Allow?", status: "pending", options: [{id:"deny",label:"Deny",description:""}]};
   const onResolved = vi.fn();
   const fetchFn = vi.fn().mockResolvedValue(new Response(JSON.stringify({detail:"decision_unconfirmed"}), {status:409}));
-  const props = { request, onResolved, fetchFn, endpoint: "/im/v1/agents/a/work/permissions/p" };
+  const props = { request, onResolved, fetchFn, workAgentId: "a" };
   const view = render(<PermissionCard {...props} />);
   await userEvent.click(screen.getByRole("button", {name:"Deny"}));
   expect(await screen.findByRole("alert")).toHaveTextContent("It may already have taken effect");

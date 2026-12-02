@@ -1,21 +1,5 @@
 import Foundation
 
-struct AuthUser: Codable, Sendable, Equatable {
-    var id: String
-    var username: String
-    var display_name: String
-    var avatar_version: String? = nil
-    var owner_id: String
-    var locale: String
-    var membership_status: String
-    var is_company_admin: Bool
-    var default_entry_node_id: String?
-    var owned_node_ids: [String]
-    var created_at: String
-    var personal_space_enabled: Bool?
-    var accountEnabled: Bool { personal_space_enabled == true || membership_status == "active" }
-}
-
 struct Contact: Codable, Identifiable, Sendable, Hashable {
     var user_id: String
     var kind: String
@@ -67,15 +51,4 @@ struct APIError: Error, LocalizedError, Sendable {
         default: detail
         }
     }
-}
-
-struct TokenPair: Codable, Sendable {
-    let access_token: String
-    let refresh_token: String
-    let user: AuthUser
-}
-
-struct StoredSession: Codable, Sendable {
-    let refresh_token: String
-    let user: AuthUser
 }

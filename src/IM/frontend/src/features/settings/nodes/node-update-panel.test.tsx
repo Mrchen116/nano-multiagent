@@ -15,8 +15,11 @@ function show(update=value){return render(withQueryClient(
   <NodeUpdatePanel nodeId="my-computer" update={update}/>,
 ));}
 beforeEach(()=>{vi.resetAllMocks();setLanguage('en');});
+const started = {id:'op',request_id:'request',node_id:'my-computer',owner_id:'owner',node_epoch:1,state:'requested',
+  target:{version:'1.2.3',sha256:'hash',package:'nano-node.tgz',node_major:24,pnpm_version:'11.7.0',download_url:'https://example.test/package'},
+  cancel_requested:false,relay_gated:false,updated_at:'today'} as const;
 it('starts from one click with the displayed version and a stable authorization id',async()=>{
-  vi.mocked(startNodeUpdate).mockResolvedValue({});show();
+  vi.mocked(startNodeUpdate).mockResolvedValue(started);show();
   expect(startNodeUpdate).not.toHaveBeenCalled();
   expect(screen.getByText('Improved reconnects')).toBeVisible();
   await userEvent.click(screen.getByRole('button',{name:'Update'}));
@@ -25,7 +28,7 @@ it('starts from one click with the displayed version and a stable authorization 
 });
 it('allows cancellation while waiting, but removes it once switching starts',async()=>{
   const operation={id:'op',state:'waiting',cancel_requested:false,relay_gated:true,request_id:'request'};
-  vi.mocked(cancelNodeUpdate).mockResolvedValue({});const view=show({...value,reason:'active',available:false,operation});
+  vi.mocked(cancelNodeUpdate).mockResolvedValue(started);const view=show({...value,reason:'active',available:false,operation});
   await userEvent.click(screen.getByRole('button',{name:'Cancel update'}));
   expect(cancelNodeUpdate).toHaveBeenCalledWith('my-computer','op');
   view.unmount();show({...value,reason:'active',available:false,operation:{...operation,state:'switching'}});

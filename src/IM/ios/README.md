@@ -21,6 +21,8 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun simctl list devic
 NANO_IOS_SIMULATOR_ID=<设备UDID> ./src/IM/ios/scripts/build.sh test
 ```
 
+`test` 和 `unit-test` 会启动当前 checkout 的临时 IM，使用随机回环端口和独立数据库。模拟器通过生产 `URLSession` 完成注册、登录、申请与管理员审批、上传下载和停用。测试结束后脚本关闭 IM 并回收数据。服务端核对客户端实际发出的 JSON 正文和程序登录响应。直接从 Xcode 运行单测时，缺少此 fixture 的用例会显示为跳过。
+
 ## 显式 App UI 旅程
 
 `NanoIMJourney` 是独立标准 XCUITest scheme，不随 `NanoIM` 的单元测试自动运行，也不直接调用 App 内部方法或注入 JavaScript。先按 worktree runtime 准备获准的隔离合成服务，再执行：

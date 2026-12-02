@@ -16,6 +16,7 @@ it('uploads generic attachments idempotently and recovers after response and sou
   try {
     await writeFile(filePath, 'col1,col2\n1,2\n');
     const request: Parameters<typeof uploadAttachment>[0] = async (url, options) => {
+      expect(new URL(url, 'http://im').pathname).toBe('/im/v1/conversations/chat/attachments');
       if (options?.method === 'POST') {
         expect(new URL(url, 'http://im').searchParams.get('file')).toBe('1');
         expect(new Headers(options.headers).get('idempotency-key')).toBe('main:send:file:0');
@@ -26,6 +27,7 @@ it('uploads generic attachments idempotently and recovers after response and sou
         await rm(filePath);
         throw new Error('Response lost');
       }
+      expect(options?.method).toBe('GET');
       expect(new URL(url, 'http://im').searchParams.get('upload_key')).toBe('main:send:file:0');
       return { attachment: saved ? attachment : null };
     };

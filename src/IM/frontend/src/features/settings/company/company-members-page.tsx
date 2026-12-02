@@ -8,20 +8,9 @@ import { Link, Navigate } from "react-router-dom";
 
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useTranslation } from "../../../i18n";
-import { authFetchJson } from "../../auth/auth-fetch";
+import type { CompanyMember, MemberAction } from '@nano/product-contracts/im-identity-http';
+import { changeMember, listMembers } from "../../auth/member-api";
 import { useAuthStore } from "../../auth/auth-store";
-
-type Member = {
-  id: string;
-  username: string;
-  display_name: string;
-  avatar_version?: string | null;
-  membership_status: "pending" | "active" | "suspended";
-  is_company_admin: boolean;
-  node_count: number;
-  agent_count: number;
-};
-type MemberPage = { members: Member[]; next_cursor: string | null };
 
 const statusStyles = {
   active: "company-status--active",
@@ -34,18 +23,18 @@ export function CompanyMembersPage() {
   const isMobile = useIsMobile();
   const currentUser = useAuthStore(s => s.user);
   const client = useQueryClient();
-  const [target, setTarget] = useState<Member | null>(null);
+  const [target, setTarget] = useState<CompanyMember | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const query = useInfiniteQuery({
     queryKey: ["company", "members"],
     initialPageParam: "",
     enabled: Boolean(currentUser?.is_company_admin && currentUser.membership_status === "active"),
-    queryFn: ({ pageParam }) => authFetchJson<MemberPage>(`/im/v1/company/members?cursor=${encodeURIComponent(pageParam)}`),
+    queryFn: ({ pageParam }) => listMembers(pageParam),
     getNextPageParam: last => last.next_cursor ?? undefined
   });
   const change = useMutation({
-    mutationFn: ({ id, action }: { id: string; action: "approve" | "suspend"; name: string }) =>
-      authFetchJson(`/im/v1/company/members/${encodeURIComponent(id)}/${action}`, { method: "POST", body: "{}" }),
+    mutationFn: ({ id, action }: { id: string; action: MemberAction; name: string }) =>
+      changeMember(id, action),
     onSuccess: async (_, variables) => {
       setTarget(null);
       setFeedback(t(variables.action === "approve" ? "company.approvedFeedback" : "company.suspendedFeedback", { name: variables.name }));

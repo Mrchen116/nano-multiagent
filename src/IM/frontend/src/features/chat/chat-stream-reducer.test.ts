@@ -329,6 +329,20 @@ describe("chat-stream-reducer", () => {
     expect(tc.output).toBe("scanning…");
   });
 
+  it("applies the IM process envelopes and replaces a redelivered reply item in place",()=>{
+    const seed=userMessage("process","");
+    let state:ConversationState={...emptyConversationState,messages:[seed]};
+    const ids={conversation_id:"c1",message_id:"process"};
+    const thought=toChatWsEvent("thinking.segment",{...ids,segment:{seq:7,text:"Thought"},seq:7,text:"Thought"})!;
+    state=applyWsEvent(state,thought);
+    const draft={item_id:"draft",kind:"draft",run_id:"run",text:"Original"};
+    for(const text of ["Original","Revised"])
+      state=applyWsEvent(state,toChatWsEvent("reply_process.upserted",{...ids,item:{...draft,text}})!);
+    expect(state.messages[0]?.thinking).toEqual([{seq:7,text:"Thought"}]);
+    expect(state.messages[0]?.reply_process).toEqual([{...draft,text:"Revised"}]);
+    expect(()=>toChatWsEvent("reply_process.upserted",{...ids,item:{...draft,text:42}})).toThrow();
+  });
+
   it("feat-439-M2: appends thinking segments on thinking.segment in arrival order", () => {
     const seed: Message = { ...userMessage("m2", ""), sender: { type: "agent", id: "agent-a" }, sender_type: "agent", delivery_status: "running" };
     const state: ConversationState = { ...emptyConversationState, messages: [seed] };
@@ -336,13 +350,13 @@ describe("chat-stream-reducer", () => {
       type: "thinking.segment",
       conversation_id: "c1",
       message_id: "m2",
-      thinking_segment: { seq: 0, text: "先看 types.py" }
+      segment: { seq: 0, text: "先看 types.py" }
     });
     next = applyWsEvent(next, {
       type: "thinking.segment",
       conversation_id: "c1",
       message_id: "m2",
-      thinking_segment: { seq: 1, text: "两家口径要归一" }
+      segment: { seq: 1, text: "两家口径要归一" }
     });
     expect(next.messages[0]!.thinking).toEqual([
       { seq: 0, text: "先看 types.py" },
@@ -359,7 +373,7 @@ describe("chat-stream-reducer", () => {
       type: "thinking.segment",
       conversation_id: "c1",
       message_id: "m2",
-      thinking_segment: { seq: 0, text: "想一下" }
+      segment: { seq: 0, text: "想一下" }
     };
     let next = applyWsEvent(state, ev);
     next = applyWsEvent(next, ev); // duplicate delivery
@@ -367,7 +381,7 @@ describe("chat-stream-reducer", () => {
       type: "thinking.segment",
       conversation_id: "c1",
       message_id: "m2",
-      thinking_segment: { seq: 2, text: "再想一下" }
+      segment: { seq: 2, text: "再想一下" }
     });
     expect(next.messages[0]!.thinking).toEqual([
       { seq: 0, text: "想一下" },

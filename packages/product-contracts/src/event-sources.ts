@@ -284,3 +284,69 @@ export const localPluginLineSchema = z.discriminatedUnion('type', [
 ]);
 
 export type LocalPluginStdoutMessage = z.infer<typeof localPluginLineSchema>;
+
+// These schemas are shared by the HTTP, user-stream and Node relay transports.
+const text = z.string();
+const integer = z.int();
+const optionalText = text.nullish();
+const sourceType = z.enum(EVENT_SOURCE_TYPES);
+const action = z.enum(EVENT_SOURCE_PROPOSAL_ACTIONS);
+const delivery = z.enum(EVENT_DELIVERY_MODES);
+const runtimeState = z.enum(EVENT_SOURCE_RUNTIME_STATES);
+const config = z.record(text, z.unknown());
+
+export const eventProposal = z.object({
+  proposal_id: text, agent_id: text, action, target_source_id: optionalText, source_type: sourceType,
+  display_name: text, summary_items: z.array(z.object({label:text, value:text})),
+  status: z.enum(EVENT_SOURCE_PROPOSAL_STATUSES), expires_at: text, resolved_at: optionalText, created_source_id: optionalText,
+}) satisfies z.ZodType<ChatEventSourceProposal>;
+
+export const eventSourceView = z.object({
+  source_id:text, agent_id:text, node_id:text, source_type:sourceType, display_name:text, enabled:z.boolean(),
+  config, secret_configured:z.boolean(), webhook_endpoint:text.optional(), webhook_token_preview:optionalText,
+  source_revision:integer, secret_revision:integer, created_at:text, updated_at:text,
+  observed:z.object({runtime_state:runtimeState, observed_revision:integer, error_code:optionalText, error_message:optionalText,
+    last_activity_at:optionalText, rejected_count:integer, last_rejected_at:optionalText, updated_at:optionalText}),
+}) satisfies z.ZodType<EventSourceView>;
+
+export const eventSourceRecentItem = z.object({
+  id:text, source_id:text, external_event_id:text, delivery_mode:delivery, title:text, summary:text, outcome:text, occurred_at:text,
+}) satisfies z.ZodType<EventSourceRecentItem>;
+
+export const eventSourceManifest = z.object({
+  request_id:text, node_id:text, owner_id:text, manifest_revision:integer,
+  sources:z.array(z.object({source_id:text,node_id:text,agent_id:text,source_type:sourceType,display_name:text,enabled:z.boolean(),
+    config,secret_key_id:optionalText, secret_envelope:z.object({version:integer,algorithm:text,ephemeral_public_key:text,salt:text,nonce:text,ciphertext:text}).nullish(),
+    secret_revision:integer,source_revision:integer})),
+  removals:z.array(z.object({removal_token:text,source_id:text,agent_id:text.optional(),source_type:sourceType.optional(),deletion_manifest_revision:integer})),
+}) satisfies z.ZodType<EventSourceManifest>;
+
+export const eventDelivery = z.object({delivery_id:text,source_id:text,agent_id:text,lifecycle_revision:integer,external_event_id:text,
+  delivery_mode:delivery,title:text,summary:text.optional(),payload:z.unknown().optional(),occurred_at:text}) satisfies z.ZodType<EventDeliveryFrame>;
+
+const applied = z.object({source_id:text,status:z.enum(['applied','failed']),error_code:text.optional(),error_message:text.optional()});
+export const eventRequests = {
+  'event_source.reconcile.result': z.object({request_id:text.optional(),manifest_revision:integer,applied_manifest_revision:integer,
+    items:z.array(applied.extend({source_revision:integer})),removals:z.array(applied.extend({removal_token:text}))}) satisfies z.ZodType<EventSourceReconcileResultFrame>,
+  'event_source.status': z.object({source_id:text,agent_id:text,observed_revision:integer,runtime_incarnation:text,status_sequence:integer,
+    runtime_state:runtimeState,error_code:optionalText,error_message:optionalText,last_activity_at:optionalText,account_email:optionalText}) satisfies z.ZodType<EventSourceStatusFrame>,
+  'event.delivery.ack': z.object({delivery_id:text,source_id:text,agent_id:text,external_event_id:text,outcome:z.enum(['accepted','deduped','dropped_disabled'])}) satisfies z.ZodType<EventDeliveryAckFrame>,
+  'event.recent_report': z.object({source_id:text,agent_id:text,external_event_id:text,delivery_mode:delivery,title:text,summary:text.optional(),
+    outcome:z.enum(['inbox','woken','deduped','dropped_disabled']),occurred_at:text}) satisfies z.ZodType<EventRecentReportFrame>,
+  'event_source.proposal.create': z.object({agent_id:text,node_epoch:integer,request_key:text,source_message_id:text,action,target_source_id:optionalText,
+    draft:z.looseObject({source_type:sourceType,display_name:text,webhook:webhookConfigSchema.optional(),local_plugin:localPluginConfigSchema.optional(),
+      gmail:gmailConfigSchema.optional(),summary_note:text.optional()}),expires_at:integer}) satisfies z.ZodType<EventSourceProposalCreateFrame>,
+};
+
+/** Projections of Google's OAuth and Gmail replies consumed by the IM callback and the event source. */
+export const gmailReplies = {
+  token: z.object({access_token:text.optional(),refresh_token:text.optional(),expires_in:z.number().optional(),
+    error:text.optional(),error_description:text.optional()}),
+  profile: z.object({historyId:text.optional(),emailAddress:text.optional()}),
+  history: z.object({historyId:text,history:z.array(z.object({
+    messagesAdded:z.array(z.object({message:z.object({id:text})})).optional(),
+  })).optional()}),
+  message: z.object({id:text,threadId:text.optional(),labelIds:z.array(text).optional(),snippet:text.optional(),
+    internalDate:text.optional(),payload:z.object({headers:z.array(z.object({name:text,value:text})).optional()}).optional()}),
+};
+export type GmailMessageResponse = z.output<typeof gmailReplies.message>;

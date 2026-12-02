@@ -1,3 +1,4 @@
+use crate::generated_desktop_local::LocalAdminCommand;
 use crate::config::{
     append_host_log, append_private_jsonl, sha256_hex, write_private_json, DesktopPaths,
     DesktopUiActiveFile, DesktopUiOriginPointer, StoredSessionsFile,
@@ -6,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -595,7 +596,7 @@ pub fn stop_all_managed_local_nodes(paths: &DesktopPaths, dev_repo_root: Option<
                 paths,
                 &bundle,
                 &im_origin,
-                "lifecycle",
+                LocalAdminCommand::Lifecycle,
                 Some(&session.owner_id),
                 None,
                 Some(&json!({ "action": "stop", "preserve_user_stopped": true })),
@@ -1178,7 +1179,7 @@ pub fn run_local_admin_sync(
     paths: &DesktopPaths,
     bundle: &ActiveBundlePaths,
     im_origin: &str,
-    subcommand: &str,
+    subcommand: LocalAdminCommand,
     owner_id: Option<&str>,
     log_query: Option<&str>,
     stdin_payload: Option<&Value>,
@@ -1186,11 +1187,11 @@ pub fn run_local_admin_sync(
     let mut cmd = Command::new(&bundle.node_bin);
     configure_hidden_command(&mut cmd);
     cmd.arg(&bundle.cli_js).arg("local-admin");
-    if subcommand == "supervise" {
-        // Earlier active bundles accept inspect and ignore the extra positional.
-        cmd.args(["inspect", "supervision"]);
-    } else {
-        cmd.arg(subcommand);
+    cmd.args(subcommand.argv());
+    let empty = json!({});
+    let input = stdin_payload.unwrap_or(&empty);
+    if !subcommand.valid_input(input) {
+        return Err(format!("Invalid local-admin {subcommand:?} request"));
     }
     cmd.arg("--origin").arg(im_origin);
     if let Some(owner) = owner_id {
@@ -1225,11 +1226,7 @@ pub fn run_local_admin_sync(
         .spawn()
         .map_err(|e| format!("Failed to spawn local-admin ({}): {}", bundle.node_bin.display(), e))?;
     if let Some(mut stdin) = child.stdin.take() {
-        let bytes = match stdin_payload {
-            Some(v) => serde_json::to_vec(v).unwrap_or_else(|_| b"{}".to_vec()),
-            None => b"{}".to_vec(),
-        };
-        let _ = stdin.write_all(&bytes);
+        serde_json::to_writer(&mut stdin, input).map_err(|_| "Cannot write local-admin request".to_string())?;
     }
     let output = child
         .wait_with_output()
@@ -1239,11 +1236,18 @@ pub fn run_local_admin_sync(
 
     if let Some(last_line) = stdout_str.lines().rev().find(|l| l.trim_start().starts_with('{')) {
         if let Ok(parsed) = serde_json::from_str::<Value>(last_line) {
-            let ok = parsed["ok"].as_bool().unwrap_or(false);
-            let status = parsed["status"].as_u64().unwrap_or(if ok { 200 } else { 500 }) as u16;
+            let ok = parsed["ok"] == true;
+            let valid = if ok {
+                output.status.success() && crate::generated_desktop_local::valid_admin_success(&parsed)
+                    && subcommand.valid_output(&parsed["data"])
+            } else {
+                output.status.code() == Some(2) && crate::generated_desktop_local::valid_admin_failure(&parsed)
+            };
+            if !valid { return Err(format!("Invalid local-admin {subcommand:?} response")); }
+            let status = parsed["status"].as_u64().unwrap() as u16;
             if ok {
                 let mut body = parsed["data"].clone();
-                if matches!(subcommand, "inspect" | "supervise") && matches!(body["ownership"].as_str(), Some("managed_online" | "managed_stopped")) {
+                if matches!(subcommand, LocalAdminCommand::Inspect | LocalAdminCommand::Supervise) && matches!(body["ownership"].as_str(), Some("managed_online" | "managed_stopped")) {
                     let task = body.as_object_mut().and_then(|obj| obj.remove("scheduled_at_login"));
                     let enabled = task.as_ref().and_then(Value::as_bool) == Some(true)
                         || (body["autostart"] == true && crate::autostart::get_desktop_login_autostart(paths));

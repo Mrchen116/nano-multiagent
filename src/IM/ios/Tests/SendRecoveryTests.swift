@@ -154,7 +154,7 @@ final class SendRecoveryTests: XCTestCase {
         XCTAssertTrue(try handoffAttempts(origin: URL(string: "https://other.example.test")!).isEmpty)
         XCTAssertTrue(try handoffAttempts(userID: "other").isEmpty)
         var disabled = user; disabled.membership_status = "suspended"
-        await transport.setCurrentUser(try JSONEncoder().encode(disabled))
+        await transport.setCurrentUser(try wireFixture(disabled))
         _ = try await store.client.session.updateUser()
         try purgeHandoffs()
         XCTAssertTrue(try handoffAttempts().isEmpty)
@@ -338,8 +338,8 @@ final class SendRecoveryTests: XCTestCase {
     }
 
     private func makeStore(firstPostStatus: Int = 0, gated: Bool = false) async throws -> (ChatStore, RecoveryTransport, LockedMemoryCredentials) {
-        let pair = try JSONEncoder().encode(TokenPair(access_token: "token", refresh_token: "refresh", user: user))
-        let transport = RecoveryTransport(pair: pair, user: try JSONEncoder().encode(user), firstPostStatus: firstPostStatus, gated: gated)
+        let pair = try TokenPair(access_token: "token", refresh_token: "refresh", user: user).responseFixture()
+        let transport = RecoveryTransport(pair: pair, user: try wireFixture(user), firstPostStatus: firstPostStatus, gated: gated)
         let vault = LockedMemoryCredentials()
         let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: disk)
         _ = try await session.login(username: "user", password: "test")
@@ -359,8 +359,8 @@ private actor RecoveryTransport: HTTPTransport {
     var postStarted = false
     var start: CheckedContinuation<Void, Never>?
     var release: CheckedContinuation<Void, Never>?
-    let message = Data(#"{"id":"sent","conversation_id":"chat","sender":{"type":"user","id":"user"},"sender_user_id":"user","sender_type":"user","content":"confirmed","attachments":[],"delivery_status":"pending","created_at":"now"}"#.utf8)
-    let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"direct","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
+    let message = Data(#"{"id":"sent","conversation_id":"chat","sender":{"type":"user","id":"user"},"sender_user_id":"user","sender_type":"user","content":"confirmed","attachments":[],"permission_requests":[],"delivery_status":"pending","created_at":"now"}"#.utf8)
+    let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"direct","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
     init(pair: Data, user: Data, firstPostStatus: Int, gated: Bool) { self.pair = pair; self.user = user; self.firstPostStatus = firstPostStatus; self.gated = gated }
     func sent() -> [URLRequest] { posts }
     func lookupKeys() -> [String] { lookups }
@@ -387,7 +387,7 @@ private actor RecoveryTransport: HTTPTransport {
             data = status == 200 ? message : status == 422
                 ? Data(#"{"detail":{"code":"interaction_background_too_large","message":"raw-server-detail"}}"#.utf8)
                 : Data(#"{"detail":{"code":"message_attempt_conflict","message":"conflict"}}"#.utf8)
-        } else if path.hasSuffix("/messages") { data = Data(#"{"items":[]}"#.utf8) }
+        } else if path.hasSuffix("/messages") { data = Data(#"{"items":[],"next_before_message_id":null}"#.utf8) }
         else if path == "/im/v1/conversations" { data = list }
         else { status = 404; data = Data(#"{"detail":"not found"}"#.utf8) }
         return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: [:])!)

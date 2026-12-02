@@ -25,7 +25,7 @@ export function apply(ctx){let call=0;
  });
 }`);
   client=startClient();registerNoopTaskContext(client);let armed=false;
-  client.rpc.handle('product.task_execution.ack',()=>null);
+  client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
   client.rpc.handle('product.task_execution.snapshot',()=>armed?{kind:'continue',tasks:[{graph_id:'g',node_id:'n1',title:'Newly approved stage',status:'doing',revision:2,updated_at:'2026-10-31T00:00:00Z',unwoken_doing:true,doing_wake:{revision:2,at:'2026-10-31T00:00:00Z',actor:{type:'user',id:'o'},assignee_id:'a'},root_node_id:'root',root_title:'North Star Goal',root_goal_summary:'Ship clean demo',conversation:{id:'c'},relative_url:'/tasks/g'}]}:{kind:'quiescent',tasks:[]});
   await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',revision:'1',provider:'deepseek-official',model:'deepseek-flash',features:{task_graph:true},toolAllowlist:['hold_step','task_graph']}],bindings:[]});
   await client.rpc.request('session.ensure',{sessionId:'s',agentId:'a',ownerId:'o',revision:'1',cwd:home});
@@ -56,7 +56,7 @@ it('coalesces multiple unwoken doing tasks into one current Task package per nat
 export const name='task-batch-probe';export const inject=['llm'];
 export function apply(ctx){ctx.on('llm/stream',async function*(o){await writeFile(process.env.DSH_HOME+'/call',JSON.stringify(o.messages));yield{type:'block-end',index:0,block:{type:'text',text:'NO_REPLY'}};yield{type:'finish',reason:{kind:'stop'}};});}`);
   client=startClient();registerNoopTaskContext(client);let active=false;
-  client.rpc.handle('product.task_execution.ack',()=>null);
+  client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
   client.rpc.handle('product.task_execution.snapshot',async()=>!active||await readFile(join(home,'call'),'utf8').catch(()=>'')?{kind:'quiescent',tasks:[]}:{kind:'continue',tasks:['one','two'].map((node_id,idx)=>({graph_id:'g',node_id,title:node_id,status:'doing' as const,revision:idx+2,updated_at:'2026-10-30T01:00:00Z',unwoken_doing:true,doing_wake:{revision:idx+2,at:'2026-10-30T01:00:00Z',actor:{type:'user' as const,id:'o'},assignee_id:'a'},conversation:{id:'c'},relative_url:'/tasks/g'}))});
   await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',revision:'1',provider:'deepseek-official',model:'deepseek-flash',features:{task_graph:true}}],bindings:[]});
   await client.rpc.request('session.ensure',{sessionId:'s',agentId:'a',ownerId:'o',revision:'1',cwd:home});

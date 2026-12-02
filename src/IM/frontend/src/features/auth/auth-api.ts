@@ -1,4 +1,5 @@
-import type { BrowserSession } from "./auth-store";
+import { identityRequests, type IdentityRequest, type LoginInput, type RegisterInput } from '@nano/product-contracts/im-identity-http';
+import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 
 export const AUTH_REQUEST_TIMEOUT_MS = 10_000;
 
@@ -57,15 +58,9 @@ export async function withAuthRequestTimeout<T>(
   }
 }
 
-async function postJson<T>(path: string, body: unknown): Promise<T> {
+async function sendSession<T>(request: IdentityRequest<T>): Promise<T> {
   return withAuthRequestTimeout(async (signal) => {
-    const res = await fetch(withBase(path), {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-IM-Session": "browser" },
-      credentials: "include",
-      body: JSON.stringify(body),
-      signal
-    });
+    const res = await fetchImHttp(withBase(request.path), {...request.init, signal}, request.path);
     if (!res.ok) {
       const text = await res.text();
       let detail = text || res.statusText;
@@ -77,27 +72,22 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
       }
       throw new AuthApiError(res.status, detail, Number(res.headers.get("Retry-After")) || 0);
     }
-    return (await res.json()) as T;
+    return request.decode(await res.json());
   });
 }
 
-export function login(input: { username: string; password: string }) {
-  return postJson<BrowserSession>("/im/v1/auth/login", input);
+export function login(input: LoginInput) {
+  return sendSession(identityRequests.login(input));
 }
 
-export function register(input: { username: string; password: string; display_name: string; locale?: string }) {
-  return postJson<BrowserSession>("/im/v1/auth/register", {
-    username: input.username,
-    password: input.password,
-    display_name: input.display_name,
-    locale: input.locale ?? "en"
-  });
+export function register(input: RegisterInput) {
+  return sendSession(identityRequests.register(input));
 }
 
 export function refreshTokens() {
-  return postJson<BrowserSession>("/im/v1/auth/refresh", {});
+  return sendSession(identityRequests.refresh());
 }
 
 export function logoutApi() {
-  return postJson<{ ok: boolean }>("/im/v1/auth/logout", {});
+  return sendSession(identityRequests.logout());
 }

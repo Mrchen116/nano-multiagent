@@ -1,3 +1,4 @@
+import type { DeviceBindingChallenge } from '@nano/product-contracts/im-device-http';
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, diffieHellman, hkdfSync, randomBytes, createCipheriv, createDecipheriv, type KeyObject } from 'node:crypto';
 import { readFile, mkdir, open, rename, chmod } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -37,7 +38,7 @@ export class ChannelKey {
     return { credential_key_id: `sha256:${createHash('sha256').update(raw).digest('hex')}`, credential_algorithm: algorithm, credential_public_key: raw.toString('base64') };
   }
   /** Decrypt only the independent device-binding challenge purpose. */
-  openBinding(envelope: CredentialEnvelope & {aad:{purpose:string}}):string {
+  openBinding(envelope: DeviceBindingChallenge):string {
     if(envelope.aad.purpose!=='device-binding')throw new Error('Invalid binding challenge purpose');
     const remote=createPublicKey({key:{kty:'OKP',crv:'X25519',x:Buffer.from(envelope.ephemeral_public_key,'base64').toString('base64url')},format:'jwk'});
     const shared=diffieHellman({privateKey:this.key,publicKey:remote});

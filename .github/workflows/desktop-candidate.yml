@@ -145,7 +145,7 @@ jobs:
         working-directory: src
         shell: pwsh
         run: |
-          pnpm install --frozen-lockfile
+          pnpm install --frozen-lockfile --config.package-import-method=copy
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           pnpm build
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

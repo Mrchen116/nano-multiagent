@@ -195,8 +195,8 @@ export function apply(ctx) {
       }));
       client.rpc.handle('product.task_context.prepare', () => ({ messages: [], revoked: [] }));
       client.rpc.handle('product.task_context.commit', () => ({ confirmed: [] }));
-      client.rpc.handle('product.task_execution.snapshot', () => ({ agentId: 'q', active: [] }));
-      client.rpc.handle('product.task_execution.ack', () => null);
+      client.rpc.handle('product.task_execution.snapshot', () => ({ kind: 'quiescent', tasks: [] }));
+      client.rpc.handle('product.task_execution.ack', () => ({ok:true}));
       client.rpc.handle('product.proactive.sync_observations', () => ({ synced_count: 0, unread_conversations: [] }));
       client.rpc.handle('product.call', async value => {
         const call = value as { agentId: string; method: string; args: Record<string, unknown> };
@@ -274,7 +274,7 @@ export function apply(ctx) {
 
       await client.rpc.request('runtime.clock.advance', { nowMs: Date.parse('2027-03-16T03:05:00+08:00'), settle: true });
       const facts = await client.rpc.request('knowledge.facts', {}) as { reviews: { agentId: string; status: string }[] };
-      expect(facts.reviews.filter(r => r.status === 'completed').map(r => r.agentId).sort()).toEqual(['q', 's']);
+      expect(facts.reviews.filter(r => r.status === 'completed').map(r => r.agentId).sort(), JSON.stringify(facts.reviews)).toEqual(['q', 's']);
 
       await client.rpc.request('session.submit', {
         sessionId: 'q-root', inputId: 'q-nightly-1', onlyIfIdle: true, mode: 'followup',

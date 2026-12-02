@@ -594,7 +594,7 @@ extension TaskDraft {
 
 extension IMClient {
     func taskGraph(_ id: String) async throws -> TaskGraph {
-        let graph: TaskGraph = try await get("/im/v1/task-graphs/\(id.pathComponent)", query: [.init(name: "view", value: "all")])
+        let graph: TaskGraph = try await get("/im/v1/task-graphs/\(id.pathComponent)", query: IMQuery.tasksGet(view: "all"))
         guard graph.schema_version == 2 else { throw APIError(status: 422, detail: L("暂不支持此任务图版本。", "Unsupported task graph version.")) }
         return graph
     }
@@ -602,28 +602,21 @@ extension IMClient {
     func taskFocus(scope: String = "mine", query: String = "", assignee: ActorRef? = nil,
                    conversationID: String? = nil, section: String? = nil, cursor: String? = nil,
                    limit: Int = 30) async throws -> TaskFocusResponse {
-        var params: [URLQueryItem] = [
-            .init(name: "scope", value: scope),
-            .init(name: "limit", value: String(limit))
-        ]
-        if !query.isEmpty { params.append(.init(name: "query", value: query)) }
-        if scope == "assignee", let assignee {
-            params.append(.init(name: "assignee_type", value: assignee.type))
-            params.append(.init(name: "assignee_id", value: assignee.id))
-        }
-        if let conversationID, !conversationID.isEmpty {
-            params.append(.init(name: "conversation_id", value: conversationID))
-        }
-        if let section { params.append(.init(name: "section", value: section)) }
-        if let cursor { params.append(.init(name: "cursor", value: cursor)) }
+        let assigneeFilter = scope == "assignee" ? assignee : nil
+        let params = IMQuery.tasksFocus(assignee_type: assigneeFilter?.type, assignee_id: assigneeFilter?.id,
+            conversation_id: conversationID == "" ? nil : conversationID, query: query.isEmpty ? nil : query,
+            limit: String(limit), cursor: cursor, scope: scope, section: section)
         return try await get("/im/v1/task-graphs/focus", query: params)
     }
 
     func taskNodes(_ refs: [TaskCardRef]) async throws -> [TaskCardNodeSummary] {
         guard !refs.isEmpty else { return [] }
-        struct Response: Decodable, Sendable { let items: [TaskCardNodeSummary] }
+        struct Response: Decodable, Sendable, IMHTTPReply {
+            static let imReplies: Set<IMNativeOperation> = [.tasksNodes]
+            let items: [TaskCardNodeSummary]
+        }
         let joined = refs.prefix(50).map(\.cardKey).joined(separator: ",")
-        let response: Response = try await get("/im/v1/task-graphs/nodes", query: [.init(name: "refs", value: joined)])
+        let response: Response = try await get("/im/v1/task-graphs/nodes", query: IMQuery.tasksNodes(refs: joined))
         return response.items
     }
 

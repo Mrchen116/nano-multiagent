@@ -9,7 +9,7 @@ interface AgentRow {
   display_name: string;
   username?: string;
   description?: string;
-  node_name?: string;
+  node_name?: string | null;
   status?: "online" | "offline";
   kind?: "human" | "agent";
   space_id?: string;

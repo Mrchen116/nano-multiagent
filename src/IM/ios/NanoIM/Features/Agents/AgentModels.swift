@@ -1,31 +1,5 @@
 import Foundation
 
-/// Worker runtime catalog and per-Agent worker policy wire contracts (feat-845).
-struct WorkerModelOption: Codable, Sendable, Equatable, Identifiable {
-    var id: String
-    var display_name: String? = nil
-    var is_default: Bool? = nil
-    var reasoning_efforts: [String]? = nil
-    var default_reasoning_effort: String? = nil
-    var displayLabel: String {
-        if let name = display_name, !name.isEmpty, name != id { return "\(name) (\(id))" }
-        return id
-    }
-}
-
-struct WorkerRuntimeCatalogItem: Codable, Sendable, Equatable, Identifiable {
-    var runtime: String
-    var enabled: Bool
-    var available: Bool
-    var resolved_path: String? = nil
-    var detail: String = ""
-    var model_probe_status: String = "unprobed"
-    var default_model: String? = nil
-    var models: [WorkerModelOption] = []
-    var checked_at: String? = nil
-    var id: String { runtime }
-}
-
 struct WorkerRuntimeModelPolicy: Codable, Sendable, Equatable {
     var default_model: String? = nil
     var allowed_models: [String]? = nil
@@ -36,17 +10,6 @@ struct AgentWorkerPolicy: Codable, Sendable, Equatable {
     var allowed_runtimes: [String]
     var default_runtime: String
     var runtime_models: [String: WorkerRuntimeModelPolicy]? = nil
-}
-
-struct NodeWorkersRefreshResponse: Decodable, Sendable {
-    var node_id: String
-    var worker_runtimes: [WorkerRuntimeCatalogItem]
-}
-
-struct NodeRuntimeSettingsResponse: Decodable, Sendable, Equatable {
-    var node_id: String
-    var worker_runtimes: [WorkerRuntimeCatalogItem]
-    var tool_approval_model: String? = nil
 }
 
 struct NodeRuntimeSettingsDraft: Equatable, Sendable {

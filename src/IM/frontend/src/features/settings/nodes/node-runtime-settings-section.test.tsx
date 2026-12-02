@@ -4,14 +4,14 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setLanguage } from "../../../i18n";
 import { NodeRuntimeSettingsSection } from "./node-runtime-settings-section";
-import type { CapabilitySnapshot } from "../agents/im-agent-config-api";
 import * as agentApi from "../agents/im-agent-config-api";
 
-const sampleCaps: CapabilitySnapshot = {
+const sampleCaps: Awaited<ReturnType<typeof agentApi.getNodeCapabilities>> = {
   node_id: "node-1",
   node_name: "Studio Mac",
   node_status: "online",
-  model_options: [
+  fixed_tools:[], inherited_approval_rules:null,
+  models: [
     { name: "deepseek:chat", display_name: "DeepSeek Chat", provider: "deepseek" },
     { name: "deepseek:reasoner", display_name: "DeepSeek Reasoner", provider: "deepseek" },
   ],

@@ -110,7 +110,7 @@ function exitInspection(status: number): never {
 /** Trusted node configuration is installed before any Session can be resumed. */
 export default class NanoRuntime {
   static inject = ['jobs', 'agents', 'sessions', 'agentPresets', 'loader', 'tools', 'skills', 'systemPrompt', 'subagents', 'sessionQuery', 'sessionPersistence', 'storageDomain', 'llm', 'settings', 'credentials', 'authorization', 'sessionToolResults', ...SessionController.inject];
-  private readonly peer = new RpcPeer(process.stdin, process.stdout, (error, source) => {
+  private readonly peer = RpcPeer.open('stdio', process.stdin, process.stdout, (error, source) => {
     // Windows self-termination can discard a pending asynchronous stderr write.
     try {
       writeSync(2, JSON.stringify({event: 'dsh.rpc_self_stop', pid: process.pid, source, errno: (error as NodeJS.ErrnoException).code}) + '\n');
@@ -151,7 +151,7 @@ export default class NanoRuntime {
     if (inspection) {
       // If the main thread can still run, exit the group before its leader goes away.
       process.stdin.once('end', () => exitInspection(0));
-      this.peer.onNotification(method => {if (method === 'configuration.cancel') inspectionAbort.abort();});
+      this.peer.onNotification((method, _params) => {if (method === 'configuration.cancel') inspectionAbort.abort();});
       setInspectionDeadline(Number(process.env.NANO_CONFIGURATION_INSPECTION_DEADLINE));
     }
     let inspectionPackageManager: ProfilePnpmInvocation | undefined;
@@ -318,15 +318,16 @@ export default class NanoRuntime {
     // Track in-flight RPCs before their first await. Read paths resolving an
     // Agent can also restore durable inbox work, so they share admission.
     const handle = (method: string, action: (value: unknown) => unknown, options?: {pull?: string}) => this.peer.handle(method, async value => {
-      if (update.held && method !== 'approval.answer') throw new RpcError(-32003, 'Runtime is held for update');
       this.admissions++;
       try {
         const input = value as {agentId?: string; sessionId?: string; config?: {agentId?: string}} | undefined;
         const owner = input?.agentId ?? input?.config?.agentId ?? (input?.sessionId ? this.ownerOf(input.sessionId) : undefined);
         return await (deletion ? deletion.admit(owner, () => action(value)) : action(value));
       } finally { this.admissions--; }
-    }, options);
-    const modelSetup = new NativeModelSetup(ctx, { handle, notify: (method, value) => this.peer.notify(method, value) }, providers => webHandle.refresh?.(providers));
+    }, {...options, beforeInput: () => {
+      if (update.held && method !== 'approval.answer') throw new RpcError(-32003, 'Runtime is held for update');
+    }});
+    const modelSetup = new NativeModelSetup(ctx, { handle, notify: this.peer.notify.bind(this.peer) }, providers => webHandle.refresh?.(providers));
     this.peer.handle('update.prepare', async value => {
       const operationId = (value as { operationId: string }).operationId;
       if (typeof operationId !== 'string' || !operationId) throw new RpcError(-32602, 'Update operation identity is required');
@@ -517,7 +518,6 @@ export default class NanoRuntime {
     ctx.effect(() => () => clearInterval(liveness));
     ctx.on('agent/status', ({ agent, status }) => this.peer.notify('session.status', { sessionId: agent.id, status }));
     ctx.on('agent/assistant-stream', ({ agent, frame }) => this.peer.notify('session.stream', { sessionId: agent.id, frame }));
-    ctx.on('agent/error', ({ agent, error }) => this.peer.notify('session.error', { sessionId: agent.id, message: String(error) }));
     ctx.on('approval/request', async request => {
       if (disabled(request.agent.id)) return 'cancelled';
       const config = configurationService.forAgent(request.agent);
@@ -1277,8 +1277,8 @@ export default class NanoRuntime {
       },
       'runtime.workers.catalog.updated': async value => {
         workers.setWorkerCatalog(
-          value.workerCatalog as import('@nano/product-contracts').WorkerRuntimeCatalogItem[],
-          value.registeredDshModels as import('@nano/product-contracts').RegisteredDshModelDescriptor[] | undefined,
+          value.workerCatalog,
+          value.registeredDshModels,
         );
         if (value.workerRuntimes) {
           await (await configuration).updateNodeWorkerRuntimes(value.workerRuntimes);

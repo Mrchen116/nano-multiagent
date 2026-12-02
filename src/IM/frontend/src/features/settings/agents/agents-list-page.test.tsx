@@ -1,3 +1,4 @@
+import {lifecycleFixture} from "../../../test/lifecycle-fixture";
 import userEvent from "@testing-library/user-event";
 import { screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -128,7 +129,7 @@ describe("agents list page", () => {
     const user = userEvent.setup();
     fetchMock.mockImplementation(async input => {
       const url = String(input);
-      if (url.endsWith("/im/v1/personal-agent")) return jsonResponse({binding: {agent_id:"my-pa", display_name:"My assistant", owner_user_id:"user-1", status:"active"}, creation:null});
+      if (url.endsWith("/im/v1/personal-agent")) return jsonResponse({policy:null,binding: {binding_id:"b-active", owner_id:"user-1",node_id:"node-1",node_epoch:1,conversation_id:"chat-pa",agent_id:"my-pa", display_name:"My assistant", owner_user_id:"user-1", status:"active"}, creation:null});
       if (url.includes("/im/v1/contacts?")) return jsonResponse({items:[
         {user_id:"other",kind:"agent",agent_id:"other-pa",display_name:"Someone else's assistant",owner_id:"other-user",role:"personal"},
         {user_id:"mine",kind:"agent",agent_id:"my-pa",display_name:"My assistant",owner_id:"user-1",owner_display_name:"Owner only search",role:"personal"}
@@ -153,7 +154,7 @@ describe("agents list page", () => {
         {user_id:"u2",kind:"agent",agent_id:"enabled",display_name:"Enabled",lifecycle_disabled:false},
         {user_id:"u3",kind:"agent",agent_id:"legacy",display_name:"Legacy"}
       ],next_cursor:null});
-      if (url.endsWith("/legacy/lifecycle")) return jsonResponse({desired:"disabled",observed:"disabled",revision:2,applied_revision:2});
+      if (url.endsWith("/legacy/lifecycle")) return jsonResponse(lifecycleFixture("legacy",{desired:"disabled",observed:"disabled",revision:2,applied_revision:2}));
       return new Response(null,{status:404});
     });
     renderRouter({routes:appRoutes,initialEntries:["/settings/agents"]});
@@ -178,7 +179,7 @@ describe("agents list page", () => {
       const url = String(input);
       if (url.endsWith("/im/v1/personal-agent")) {
         return jsonResponse({
-          binding: { agent_id: "pa-pending", display_name: "Kugou", owner_user_id: "user-1", status: "pending" },
+          policy:null, binding: { binding_id:"b-pending", owner_id:"user-1", node_id:"node-1",node_epoch:1,conversation_id:"chat-pa",agent_id: "pa-pending", display_name: "Kugou", owner_user_id: "user-1", status: "pending" },
           creation: { request_key: "rk-pending" },
         });
       }

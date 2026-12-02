@@ -81,7 +81,7 @@ function buildTimeline(
       },
     });
   });
-  replyProcess.forEach(value => items.push({sortKey: value.seq, item: {kind: "reply-process", value, key: `reply-process-${value.item_id}`}}));
+  replyProcess.forEach(value => items.push({sortKey: value.seq ?? LEGACY_BASE + legacyIndex++, item: {kind: "reply-process", value, key: `reply-process-${value.item_id}`}}));
   return items.sort((a, b) => a.sortKey - b.sortKey).map((entry) => entry.item);
 }
 

@@ -18,7 +18,7 @@ it.each([{personal:false,automatic:false},{personal:true,automatic:false},{perso
     client.rpc.handle('product.call',async(value:any)=>{
       expect(value.method).toBe('memory.sources.refresh');expect(value.agentId).toBe('a');refreshes++;
       await client!.rpc.request('knowledge.sources.sync',{agentId:'a',snapshot:{revision:'1',allowed:['own'],excluded:[]}});
-      return {refreshed:true};
+      return {synchronized:true};
     });
     const binding={sessionId:'dream-root',agentId:'a',ownerId:'owner',cwd:home,revision:'1'};
     const configuration={protocol:1,agents:[{agentId:'a',workspace:home,revision:'1',mode:'global',provider:'fixture',model:'test',...(personal?{mode:'global',personal:{bindingId:'b',ownerId:'owner',conversationId:'own',epoch:1}}:{}),features:{dreaming:false,intelligent_ui:false,task_graph:false,cron_scheduling:false,heartbeat:false},toolAllowlist:automatic?['read']:['read','write','edit','memory_maintenance'],knowledge:{dreaming:{maxInputTokens:24000,intervalMs:1,quietMs:0}}}],bindings:[binding]};

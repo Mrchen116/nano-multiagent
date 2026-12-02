@@ -1,0 +1,36 @@
+import {mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {dirname, join, resolve} from 'node:path';
+import {expect, it} from 'vitest';
+import {compareDesktopLocalSources} from '../../../scripts/contract-inventory/desktop-local.js';
+import {discoverNative} from '../../../scripts/contract-inventory/native.js';
+import {discoverTypeScript} from '../../../scripts/contract-inventory/typescript.js';
+
+it('identifies a missing Node subcommand, Rust IPC sender, or boot writer independently of the other peers', () => {
+  const root = mkdtempSync(join(tmpdir(),'nano-local-contract-'));
+  const host = 'apps/desktop/src/host_server.rs', cli = 'apps/node/src/local-admin-cli.ts';
+  const native = [host, ...['local_node','lib','tray','updater'].map(s=>'apps/desktop/src/'+s+'.rs')];
+  const ts = [cli, 'apps/node/src/local-bridge.ts','apps/node/src/local-admin.ts','src/IM/frontend/src/desktop/desktop-context.ts'];
+  try {
+    symlinkSync(resolve('node_modules'),join(root,'node_modules'),'junction');
+    for (const file of [...native,...ts]) {
+      mkdirSync(dirname(join(root,file)),{recursive:true});
+      writeFileSync(join(root,file),readFileSync(file));
+    }
+    const inspect = () => compareDesktopLocalSources([...discoverTypeScript(root,ts),...discoverNative(root,native)]);
+    expect(inspect()).toEqual([]);
+    const admin = 'apps/node/src/local-admin.ts';
+    const initial = readFileSync(admin, 'utf8');
+    writeFileSync(join(root,admin),initial.replace('method: localBridgeRequests.refreshWorkers.shape.method.value', "method: 'local.workers.unregistered'"));
+    expect(inspect()).toEqual(expect.arrayContaining([expect.stringContaining('missing consumer local.workers.refresh'),expect.stringContaining('undeclared desktop-local-ipc local.workers.unregistered')]));
+    writeFileSync(join(root,admin),initial);
+    writeFileSync(join(root,cli),readFileSync(cli,'utf8').replace("config: handle('config'", "config: handle('unregistered-action'"));
+    expect(inspect()).toEqual(expect.arrayContaining([expect.stringContaining('missing provider local-admin config'),expect.stringContaining('undeclared desktop-local-cli local-admin unregistered-action')]));
+    writeFileSync(join(root,cli),readFileSync(cli));
+    const source = readFileSync(host,'utf8');
+    writeFileSync(join(root,host),source.replace('LocalBridgeMethod::Ping,','LocalBridgeMethod::Close,').replace('generated_desktop_local::DESKTOP_BOOT_GLOBAL,','"anotherGlobal",'));
+    expect(inspect()).toEqual(expect.arrayContaining([expect.stringContaining('missing consumer local.ping'),expect.stringContaining('missing provider __CREWDEN_DESKTOP__')]));
+  } finally {
+    rmSync(root,{recursive:true,force:true});
+  }
+},30_000);

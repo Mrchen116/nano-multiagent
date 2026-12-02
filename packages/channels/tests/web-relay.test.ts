@@ -22,7 +22,9 @@ async function server(handle: (socket: WebSocket, frame: ProtocolFrame) => void)
   return { url: `http://127.0.0.1:${address.port}`, headers, connections, frames };
 }
 function ack(socket: WebSocket, frame: ProtocolFrame, extra = {}) {
-  socket.send(JSON.stringify({ type: 'ack', payload: { message_type: frame.type, ...extra } }));
+  const receipt = frame.type==='agent.message' ? {message_id:'message',conversation_id:'room',target_id:'room',target_kind:'conversation_id',source_agent_id:'agent'}
+    : frame.type==='node.heartbeat' ? {node_id:frame.payload.node_id} : frame.type==='node.delivery_receipt' ? {relay_task_id:frame.payload.relay_task_id} : {};
+  socket.send(JSON.stringify({ type: 'ack', payload: { message_type: frame.type, ...receipt, ...extra } }));
 }
 function connection(url: string, extras: Partial<ConstructorParameters<typeof WebRelayConnection>[0]> = {}) {
   const relay = new WebRelayConnection({ url, credentials: async () => ({ accessToken: 'secret', registration: { node_id: 'node', agents: [] } }), heartbeatIntervalMs: 10000, ackTimeoutMs: 100, reconnectInitialMs: 10, reconnectMaxMs: 20, onFrame() {}, ...extras });
@@ -42,27 +44,31 @@ test('registration gates business sends and blocked inbound handlers do not bloc
   });
   const relay = connection(s.url, { ackTimeoutMs: 2000, onFrame: async frame => { received.push(frame.type); await new Promise(() => {}); } });
   const started = relay.start();
-  await expect(relay.request('node.delivery_receipt', {})).rejects.toMatchObject({ delivery: 'not-sent' });
+  await expect(relay.request('node.delivery_receipt',{relay_task_id:'task',delivery_status:'completed'})).rejects.toMatchObject({ delivery: 'not-sent' });
   await expect.poll(() => s.frames.map(f => f.type), { timeout: 1000 }).toEqual(['node.register']);
   ack(s.connections[0]!, register, { gateway_access_token: 'gateway', node_epoch: 4 });
   expect(await started).toMatchObject({ gateway_access_token: 'gateway', node_epoch: 4 });
   expect(s.headers).toEqual(['Bearer secret']);
-  await expect(relay.request('node.delivery_receipt', { node_id: 'node' })).resolves.toMatchObject({ type: 'ack' });
+  await expect(relay.request('node.delivery_receipt',{node_id:'node',relay_task_id:'task',delivery_status:'completed'})).resolves.toMatchObject({ type: 'ack' });
   expect(received).toEqual(['relay.message', 'agent.work.cancel', 'agent.work.permission']);
 });
 
-test.each(['conversation.query','pa.scope.resolve','pa.action.commit','task.context.sync','task.execution.snapshot','task.execution.scopes','task.execution.pause'])('typed %s responses require matching correlation and generic rejection advances FIFO', async type => {
+test.each(['conversation.query','pa.runtime.status','pa.action.commit','task.context.sync','task.execution.snapshot','task.execution.scopes','task.execution.pause'])('typed %s responses require matching correlation and generic rejection advances FIFO', async type => {
+  const expected = type==='task.context.sync' ? {through:0,next:0,items:[],revoked_message_ids:[]}
+    : type==='task.execution.snapshot' ? {items:[]} : type==='task.execution.scopes' ? {conversation_ids:[]}
+    : type==='task.execution.pause' ? {paused:0} : type==='pa.action.commit' ? {state:'confirmed',conversation_id:'room',message_id:'m'}
+    : type==='pa.runtime.status' ? {recorded:true} : {conversations:[]};
   const s = await server((socket, frame) => {
     if (frame.type === type) {
-      socket.send(JSON.stringify({ type: `${type}.result`, payload: { request_id: 'wrong' } }));
-      setTimeout(() => socket.send(JSON.stringify({ type: `${type}.result`, payload: { request_id: frame.payload.request_id } })), 10);
+      socket.send(JSON.stringify({ type: `${type}.result`, payload: { request_id: 'wrong',ok:true,result:expected } }));
+      setTimeout(() => socket.send(JSON.stringify({ type: `${type}.result`, payload: { request_id: frame.payload.request_id,ok:true,result:expected } })), 10);
     } else if (frame.type === 'node.delivery_receipt') socket.send(JSON.stringify({ type: 'error', payload: { code: 'rejected', message_type: frame.type } }));
     else ack(socket, frame);
   });
   const relay = connection(s.url); await relay.start();
-  expect((await relay.request(type, { request_id: 'right' })).payload.request_id).toBe('right');
-  const rejected = relay.request('node.delivery_receipt', {});
-  const next = relay.request('agent.message', {});
+  expect((await relay.request(type, { request_id: 'right',agent_id:'agent',...(type==='conversation.query'?{action:'describe'}:type==='pa.runtime.status'?{available:true}:type==='pa.action.commit'?{proposal_ref:'proposal',verdict_ref:'verdict'}:type==='task.execution.pause'?{request_key:'key',control_message_id:'stop'}:{}) })).payload.request_id).toBe('right');
+  const rejected = relay.request('node.delivery_receipt',{relay_task_id:'task',delivery_status:'completed'});
+  const next = relay.request('agent.message', {from_session_id:'agent',to:'conversation:room',text:'message'});
   await expect(rejected).rejects.toMatchObject({ delivery: 'rejected', code: 'rejected' });
   await expect(next).resolves.toMatchObject({ payload: { message_type: 'agent.message' } });
 });
@@ -71,10 +77,10 @@ test('reconnect refreshes auth and registration without replaying uncertain or q
   let tokens = 0;
   const diagnostics: RelayDiagnostic[] = [];
   const s = await server((socket, frame) => { if (frame.type === 'node.delivery_receipt') socket.close(1012); else ack(socket, frame); });
-  const relay = connection(s.url, { credentials: async () => ({ accessToken: `token-${++tokens}`, registration: { node_id: 'node' } }), onDiagnostic: event => diagnostics.push(event) });
+  const relay = connection(s.url, { credentials: async () => ({ accessToken: `token-${++tokens}`, registration: { node_id: 'node', agents: [] } }), onDiagnostic: event => diagnostics.push(event) });
   await relay.start();
-  const sent = relay.request('node.delivery_receipt', {});
-  const queued = relay.request('agent.message', {});
+  const sent = relay.request('node.delivery_receipt',{relay_task_id:'task',delivery_status:'completed'});
+  const queued = relay.request('agent.message', {from_session_id:'agent',to:'conversation:room',text:'message'});
   await expect(sent).rejects.toMatchObject({ delivery: 'unknown' });
   await expect(queued).rejects.toMatchObject({ delivery: 'not-sent' });
   await expect.poll(() => relay.ready && s.headers.length === 2, { timeout: 1000 }).toBe(true);
@@ -95,7 +101,7 @@ test('heartbeat timeout reconnects; revoked identity stops automatic reconnect',
   expect(diagnostics).toContainEqual(expect.objectContaining({ event: 'transport_error', phase: 'heartbeat', error_type: 'TimeoutError' }));
   const count = s.connections.length;
   await pause(60); expect(s.connections).toHaveLength(count);
-  await expect(relay.request('node.delivery_receipt', {})).rejects.toBeInstanceOf(RelayDeliveryError);
+  await expect(relay.request('node.delivery_receipt',{relay_task_id:'task',delivery_status:'completed'})).rejects.toBeInstanceOf(RelayDeliveryError);
 });
 
 test('preserves a definite IM validation failure for tool recovery', async () => {
@@ -105,7 +111,7 @@ test('preserves a definite IM validation failure for tool recovery', async () =>
     else socket.send(JSON.stringify({type:'error',payload:{message_type:frame.type,code:'invalid_reply_draft: use the declared state key',detail}}));
   });
   const relay = connection(s.url); await relay.start();
-  await expect(relay.request('agent.message', {})).rejects.toMatchObject({
+  await expect(relay.request('agent.message', {from_session_id:'agent',to:'conversation:room',text:'message'})).rejects.toMatchObject({
     delivery:'rejected',code:'invalid_reply_draft: use the declared state key',
     message:'IM rejected the request: invalid_reply_draft: use the declared state key',
     detail,
@@ -115,7 +121,7 @@ test('preserves a definite IM validation failure for tool recovery', async () =>
 test('stop rejects waiters and cancels reconnect and heartbeat', async () => {
   const s = await server((socket, frame) => { if (frame.type === 'node.register') ack(socket, frame); });
   const relay = connection(s.url); await relay.start();
-  const pending = relay.request('node.delivery_receipt', {});
+  const pending = relay.request('node.delivery_receipt',{relay_task_id:'task',delivery_status:'completed'});
   const rejected = expect(pending).rejects.toMatchObject({ delivery: 'unknown' });
   await pause(10);
   await relay.stop(); await rejected;
@@ -141,7 +147,7 @@ test('replacement authority error is terminal and errors never expose credential
   });
   const relay = connection(s.url, { onError: error => errors.push(error.message) });
   await relay.start();
-  await expect(relay.request('node.delivery_receipt', {})).rejects.toMatchObject({ delivery: 'unknown' });
+  await expect(relay.request('node.delivery_receipt',{relay_task_id:'task',delivery_status:'completed'})).rejects.toMatchObject({ delivery: 'unknown' });
   await pause(50);
   expect(relay.state).toBe('revoked'); expect(s.connections).toHaveLength(1);
   expect(errors.join(' ')).not.toContain('secret');
@@ -155,7 +161,7 @@ test('diagnostics redact unknown remote reasons and credential errors, and a thr
   const relay = connection(s.url + '?token=hidden-url', {
     credentials: async () => {
       if (++attempts === 1) throw new TypeError('Authorization: Bearer hidden-credential');
-      return { accessToken: 'hidden-token', registration: { node_id: 'node' } };
+      return { accessToken: 'hidden-token', registration: { node_id: 'node', agents: [] } };
     },
     onDiagnostic: event => { diagnostics.push(event); if (event.event === 'retry_scheduled') throw Error('sink failed'); },
   });
@@ -256,3 +262,15 @@ test('preserves server request_id on slow Windows agent.create beyond 10s when d
   await response;
   expect(s.frames.find(frame => frame.type === 'agent.created')?.payload.request_id).toBe('win-agent-create');
 }, 20_000);
+
+test('a malformed correlated publication receipt leaves delivery unknown and the connection usable',async()=>{
+  const s=await server((socket,frame)=>{
+    if(frame.type==='agent.message')socket.send(JSON.stringify({type:'ack',payload:{message_type:frame.type,message_id:'missing-fields'}}));
+    else ack(socket,frame);
+  });
+  const relay=connection(s.url);
+  await relay.start();
+  await expect(relay.request('agent.message',{from_session_id:'agent',to:'conversation:room',text:'hello'})).rejects.toMatchObject({delivery:'unknown'});
+  expect(relay.ready).toBe(true);
+  await expect(relay.request('node.delivery_receipt',{relay_task_id:'task',delivery_status:'read'})).resolves.toMatchObject({payload:{relay_task_id:'task'}});
+});

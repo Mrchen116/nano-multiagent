@@ -1,0 +1,282 @@
+import {encodeImQuery} from './im-http-query.js';
+import {eventProposal} from './event-sources.js';
+import { z } from 'zod';
+import {replyProcessItem} from './chat-codec.js';
+import type { RelayInput } from './index.js';
+import { imJsonOperation } from './im-json-operation.js';
+import { MESSAGE_RECEIPT_STATUSES, type UnreadThreadSummary, type ChatProcessSummary, type ChatThinking } from './chat.js';
+import type { InteractionDraft, InteractionReplyInput, MessageInteractive } from './interactive-types.js';
+import type { imHttpRoutes } from './im-http-routes.js';
+
+const string = z.string(), number = z.number(), bool = z.boolean(), text = string.nullish();
+const record = z.record(z.string(), z.unknown());
+const actor = z.object({
+  type: z.enum(['user','agent','system']), id: string, user_id: text, display_name: text, avatar_id: string.optional(),
+  is_stale: bool.nullish(), is_deleted: bool.optional(), role: z.literal('personal').optional(),
+  avatar_variant: number.nullish(), avatar_version: text,
+});
+const attachment = z.object({url:string, content_type:text, file_name:text});
+const notice = z.object({
+  kind:string, actor:z.object({type:z.enum(['user','agent']),id:string}).optional(),
+  agent_id:string.optional(),agent_display_name:string.optional(),reason:string.optional(),
+  source_agent_id:string.optional(),source_agent_display_name:string.optional(),updated_targets:z.array(string).optional(),
+  graph_id:string.optional(),node_id:string.optional(),scope_id:string.optional(),
+});
+const visibility = z.enum(['public','private']);
+const conversation = z.object({
+  id:string,title:string,type:string,direct_kind:string.nullable(),participants:z.array(actor),participant_ids:z.array(string),
+  owner_id:string,creator_id:string,created_at:string,is_pinned:bool,is_muted:bool,unread_count:number,
+  main_unread_count:z.int().nonnegative().optional(),unread_thread_count:z.int().nonnegative().optional(),
+  last_message_preview:string.nullable(),last_message_at:string.nullable(),last_message_sender_name:text,
+  last_message_card:z.object({title:string.nullable()}).nullish(),last_message_system_notice:notice.nullish(),
+  visibility:visibility.optional(),is_member:bool.optional(),is_observer:bool.optional(),can_write:bool.optional(),
+  can_join:bool.optional(),can_change_visibility:bool.optional(),write_blocked_reason:text,dissolved_at:text,
+  execution_cleanup_revision:number.optional(),run_state:z.enum(['idle','running']).optional(),
+  source_agent_id:text,source_node_id:text,external_source:text,external_chat_id:text,
+});
+
+const draftField = z.object({name:string,label:string,value:z.unknown(),display_value:string.optional()});
+const event = z.object({type:z.literal('continue_conversation'),message:string,context:z.unknown().optional(),form_name:string.optional(),label:string.optional()});
+const interactionReply = z.object({source_message_id:string,action_id:string.optional(),event:event.optional(),state:record}) satisfies z.ZodType<InteractionReplyInput>;
+const interactive = z.object({
+  format:z.literal('openui'),catalog_version:z.literal('nano-iui-1'),source:string,source_mode:z.literal('patch').optional(),
+  supersedes_message_id:string.optional(),superseded_by:string.optional(),read_only:bool.optional(),
+}) satisfies z.ZodType<MessageInteractive>;
+const draft = z.object({
+  can_interact:bool.optional(),read_only:bool.optional(),superseded_by:text,draft_revision:number,updated_at:text,state:record,
+  submission_message_id:string.nullable(), fields:z.array(draftField.extend({options:z.array(z.object({label:string,value:string})).optional()})).optional(),
+}) satisfies z.ZodType<InteractionDraft>;
+
+const thinking = z.object({seq:number,text:string}) satisfies z.ZodType<ChatThinking>;
+const summary = z.object({
+  tool_count:number,thinking_count:number,background_return_count:number,has_running_tool:bool,
+  approval_allow_count:number,approval_deny_count:number,
+  reply_process_counts:z.object({draft:number.optional(),revalidation:number.optional(),segment_handoff:number.optional()}),
+}) satisfies z.ZodType<ChatProcessSummary>;
+const tool = z.object({
+  id:string,name:string,status:z.enum(['running','completed','failed']),input:z.unknown().optional(),duration_ms:number.optional(),
+  output:string.optional(),reason:string.optional(),emoji:string.optional(),approval:string.optional(),seq:number.optional(),
+  detail:z.object({truncated:bool.optional(),error:z.union([string,z.object({message:string.optional()})]).nullish()}).optional(),
+});
+const fullPermission = z.object({
+  request_id:string,tool_name:string.optional(),tool_input:record.optional(),question:string.optional(),
+  options:z.array(z.object({id:string,label:string.optional(),description:string.optional()})).optional(),
+  status:z.enum(['pending','submitted','resolved']),decided_by:string.optional(),agent_id:string.optional(),decision:string.optional(),
+});
+// The terminal summary deliberately omits the resolved card's question, options and tool input.
+const resolvedPermission = fullPermission.partial().extend({
+  request_id:string,status:z.literal('resolved'),decision:text,decided_by:text,
+});
+const permission = z.union([fullPermission,resolvedPermission]);
+export type HttpPermission = z.output<typeof permission>;
+const background = z.object({
+  task_id:string,task_type:z.enum(['subagent','workflow']),status:z.enum(['completed','failed','stopped','killed']),description:string,
+  agent_id:text,workflow_run_id:text,result:text,error:text,usage:record.nullish(),tool_use_count:number.nullish(),
+  duration_ms:number.nullish(),output_file:text,diagnostics:text,resume_hint:text,seq:number.nullish(),
+});
+const message = z.object({
+  id:string,conversation_id:string,sender:actor,sender_user_id:string,sender_type:string,content:string,attachments:z.array(attachment),
+  delivery_status:z.enum(['pending','sent','running','completed','failed']),created_at:string,
+  event_source_proposals:z.array(eventProposal).optional(),permission_requests:z.array(permission),reply_to:z.object({message_id:string,sender:actor,content:string,attachments:z.array(attachment)}).optional(),
+  thread_root_message_id:string.optional(),thread:z.object({
+    reply_count:number,unread_count:z.int().nonnegative().optional(),recent_replies:z.array(z.object({id:string,sender_user_id:string,display_name:string,preview:string})).optional(),
+    latest_preview:string.optional(),latest_at:string.optional(),participants:z.array(z.object({id:string,display_name:string})).optional(),
+  }).optional(),
+  interactive:interactive.optional(),interaction_reply:interactionReply.extend({
+    source_message_id:string.nullable(),source_summary:string,agent_id:string,action_label:string.optional(),fields:z.array(draftField),
+  }).nullish(),
+  tool_calls:z.array(tool).optional(),thinking:z.array(thinking).optional(),process_summary:summary.optional(),
+  background_returns:z.array(background).optional(),reply_process:z.array(replyProcessItem).optional(),elapsed_ms:number.nullish(),
+  kernel_message_id:text,work_record_deleted:z.literal(true).optional(),update_wait:z.enum(['updating','recovery_required']).nullish(),
+  task_cards:z.array(z.object({graph_id:string,node_id:string})).optional(),receipts_requested:z.literal(true).optional(),
+  receipts:z.array(z.object({recipient:actor.optional(),recipient_id:string,display_name:string,status:z.enum(MESSAGE_RECEIPT_STATUSES)})).optional(),
+  token_usage:z.object({output:number.optional(),context_used:number.optional(),context_window:number.optional(),total:number.optional(),
+    cache_read_tokens:number.optional(),cache_total_input_tokens:number.optional()}).nullish(),
+  system_notice:notice.nullish(),pa_agent_id:string.optional(),delegation:z.object({agent_id:string,authorized_by:string,display_name:string,label:string}).nullish(),
+});
+const relayMessage = message.pick({
+  id:true,content:true,sender_user_id:true,sender_type:true,attachments:true,reply_to:true,interactive:true,interaction_reply:true,
+  task_cards:true,system_notice:true,pa_agent_id:true,
+}).extend({created_at:string.optional(),timezone:text,sender:z.object({display_name:string.optional()}).optional()});
+const relayMetadata = z.looseObject({
+  node_epoch:z.int().optional(),conversation_type:string.optional(),context_only:bool.optional(),agent_receipt:bool.optional(),
+  addressed_to_agent:bool.optional(),project_allowed:bool.optional(),mentioned_agent_ids:z.array(string).optional(),participant_agent_ids:z.array(string).optional(),
+  interaction_contexts:z.array(z.object({source_message_id:string,state:record,source_summary:string,agent_id:string,fields:z.array(draftField),interacted_at:number.optional()})).optional(),
+});
+const relay = z.object({
+  relay_task_id:string.min(1),agent_id:string.min(1),conversation_id:string.min(1),idempotency_key:string.min(1),
+  lifecycle_revision:z.int().optional(),message:relayMessage,metadata:relayMetadata,
+  participants:z.array(z.object({type:string,id:string,user_id:string,display_name:string})).optional(),
+});
+
+/** Check durable IM delivery while retaining the original metadata, attachment facts and message projection. */
+export function decodeRelayInput(value:unknown): RelayInput {
+  const result=relay.safeParse(value);
+  if (!result.success) throw new TypeError('Invalid relay.message '+result.error.issues[0]?.path.join('.'));
+  return value as RelayInput;
+}
+
+const timeline = z.discriminatedUnion('type', [
+  z.object({type:z.literal('message'),message}),
+  z.object({type:z.literal('agent_config_changed'),id:string,conversation_id:string,agent_id:string,before_message_id:string,applied_at:string}),
+]);
+const kind = z.enum(['all','direct-user','direct-agent','group','agent-network']);
+const searchPage = z.object({
+  messages:z.array(z.object({message_id:string,conversation_id:string,conversation_name:string,sender_name:string,created_at:string,snippet:string,thread_root_message_id:string.optional()})),
+  next_cursor:string.optional(),
+});
+const unreadThread=z.object({
+  root_message_id:string,unread_count:z.int().positive(),root_created_at:string,latest_reply_at:string,
+}) satisfies z.ZodType<UnreadThreadSummary>;
+const unreadThreads=z.object({unread_threads:z.array(unreadThread)});
+const historyPage = unreadThreads.partial().extend({
+  items:z.array(timeline),next_before_message_id:string.nullable(),direct_read_through_message_id:string.optional(),execution_cleanup_revision:number.optional(),
+});
+const named = z.object({name:string,description:string});
+const commands = z.object({agent_id:string,display_name:string,status:string,skills:z.array(named.extend({skill_key:string})),commands:z.array(named)});
+
+type Path = keyof typeof imHttpRoutes;
+function endpoint<P extends Path, M extends (typeof imHttpRoutes)[NoInfer<P>]['methods'][number], R extends z.ZodType, B extends z.ZodType, Q extends z.ZodType>(
+  url:P, method:M, response:R, body:B, query:Q,
+) { return {route:{url,method},response,body,query}; }
+
+const none = z.undefined(), empty = z.strictObject({});
+// LEFT JOINs leave node_name and owner_display_name nullable for unbound or retired agent nodes.
+const contactKind = z.enum(['human','agent']);
+const contactBase = z.object({
+  user_id:string,display_name:string,username:string.optional(),agent_id:string.optional(),
+  role:z.literal('personal').optional(),lifecycle_disabled:bool.optional(),avatar_variant:number.nullish(),avatar_version:text,
+  owner_id:string.optional(),owner_user_id:string.optional(),space_id:string.optional(),owner_display_name:text,node_name:text,
+  status:z.enum(['online','offline']).optional(),work_mode:z.enum(['global','single_thread']).optional(),
+  collaboration_scope:z.enum(['team','project','owner_only']).optional(),
+});
+const contact = z.discriminatedUnion('kind',[
+  contactBase.extend({kind:z.literal('human'),username:string}), contactBase.extend({kind:z.literal('agent'),agent_id:string}),
+]);
+const conversations = '/im/v1/conversations';
+const details = '/im/v1/conversations/:conversation_id';
+const messages = '/im/v1/conversations/:conversation_id/messages';
+const state = '/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state';
+
+/** Chat operations used by the Web client and mounted by IM. Other principals retain their domain-specific authorization paths. */
+export const chatHttp = {
+  listContacts:endpoint('/im/v1/contacts','GET',z.object({items:z.array(contact),next_cursor:string.nullable()}),none,z.object({q:string,kind:contactKind.optional(),cursor:string.optional()})),
+  getContact:endpoint('/im/v1/contacts/:user_id','GET',contact,none,none),
+  listConversations:endpoint(conversations,'GET',z.object({items:z.array(conversation)}),none,z.object({scope:z.enum(['joined','public']).optional()})),
+  getConversation:endpoint(details,'GET',conversation,none,none),
+  createConversation:endpoint(conversations,'POST',conversation,z.object({
+    title:string,type:z.enum(['direct','group']),participants:z.array(actor),visibility:visibility.optional(),confirm_project_context_share:bool.optional(),
+  }),none),
+  updateConversation:endpoint(details,'PATCH',conversation,z.object({visibility:visibility.optional(),title:string.optional(),is_pinned:bool.optional(),is_muted:bool.optional()}),none),
+  deleteConversation:endpoint(details,'DELETE',none,none,none),
+  joinConversation:endpoint('/im/v1/conversations/:conversation_id/join','POST',conversation,empty,none),
+  addParticipants:endpoint('/im/v1/conversations/:conversation_id/participants','POST',conversation,z.object({participants:z.array(actor),confirm_project_context_share:bool.optional()}),none),
+  removeParticipant:endpoint('/im/v1/conversations/:conversation_id/participants/:user_id','DELETE',none,none,none),
+  markConversationRead:endpoint('/im/v1/conversations/:conversation_id/read','POST',conversation,z.object({last_read_message_id:string}),none),
+  forkConversation:endpoint('/im/v1/conversations/:conversation_id/fork','POST',conversation,z.object({fork_message_id:string}),none),
+  createDistillPrompt:endpoint('/im/v1/conversations/distill-prompt','POST',z.object({conversation,prompt:string}),z.object({
+    sources:z.array(z.object({conversation_id:string,source_agent_id:string})),execution_agent_id:string,target_scope:z.enum(['agent','global']),
+  }),none),
+  getConversationCommands:endpoint('/im/v1/conversations/:conversation_id/commands','GET',z.object({items:z.array(commands)}),none,none),
+  searchMessages:endpoint('/im/v1/messages/search','GET',searchPage,none,z.object({q:string,kind,cursor:string.optional()})),
+  listMessages:endpoint(messages,'GET',historyPage,none,z.object({limit:number.optional(),before_message_id:string.optional(),view:z.literal('summary').optional()})),
+  getMessageDetail:endpoint('/im/v1/conversations/:conversation_id/messages/:message_id','GET',z.object({message,execution_cleanup_revision:number}),none,none),
+  createMessage:endpoint(messages,'POST',message,z.object({
+    sender:z.object({type:z.literal('user'),id:string}).optional(),content:string.optional(),
+    attachments:z.array(attachment).nullish(),timezone:string.nullish(),reply_to_message_id:string.optional(),
+    thread_root_message_id:string.optional(),interaction_reply:interactionReply.optional(),
+  }),none),
+  lookupMessageAttempt:endpoint('/im/v1/conversations/:conversation_id/message-attempts/:key','GET',message,none,none),
+  readInteractionDraft:endpoint(state,'GET',draft,none,none),
+  saveInteractionDraft:endpoint(state,'PUT',draft,z.object({expected_draft_revision:number.int().nonnegative(),state:record}),none),
+  discardInteractionBackground:{...endpoint('/im/v1/conversations/:conversation_id/interaction-background/discard','POST',
+    z.object({discarded_through:string.nullable()}),z.object({through:string}),none), emptySuccess:true},
+};
+
+export type ChatOperation = keyof typeof chatHttp;
+type Op<K extends ChatOperation> = (typeof chatHttp)[K];
+export type ChatResult<K extends ChatOperation> = z.output<Op<K>['response']>;
+export type ChatBody<K extends ChatOperation> = z.input<Op<K>['body']>;
+export type ChatQuery<K extends ChatOperation> = z.input<Op<K>['query']>;
+type Parameter<S extends string> = S extends `${string}:${infer N}/${infer Rest}` ? N | Parameter<Rest> : S extends `${string}:${infer N}` ? N : never;
+type Params<K extends ChatOperation> = Parameter<Op<K>['route']['url']>;
+type Input<K extends ChatOperation> = ([Params<K>] extends [never] ? {params?:never} : {params:Record<Params<K>,string>})
+  & (ChatBody<K> extends undefined ? {body?:never} : {body:ChatBody<K>})
+  & (ChatQuery<K> extends undefined ? {query?:never} : {query:ChatQuery<K>});
+
+export interface ChatRequest<T> {
+  path:string;
+  init:RequestInit;
+  decode(value:unknown):T;
+}
+
+/** Build a selected Chat operation, encoding raw path segments once and retaining its success decoder. */
+export function chatRequest<K extends ChatOperation>(name:K, input:Input<NoInfer<K>>, options?: Pick<RequestInit,'signal'|'headers'>): ChatRequest<ChatResult<K>>;
+export function chatRequest(name:ChatOperation, input:{params?:Record<string,string>; query?:object; body?:object}, options?:Pick<RequestInit,'signal'|'headers'>): ChatRequest<unknown> {
+  const op = chatHttp[name];
+  op.body.parse(input.body);
+  op.query.parse(input.query);
+  const path = op.route.url.replace(/:(\w+)/g, (_, key:string) => {
+    const value = input.params?.[key];
+    if (typeof value !== 'string' || !value) throw new TypeError(`${name} requires ${key}`);
+    return encodeURIComponent(value);
+  });
+  const query = encodeImQuery(op.route.method,op.route.url,input.query);
+  const init: RequestInit = {method:op.route.method,...options};
+  if (input.body !== undefined) {
+    const headers = new Headers(options?.headers);
+    headers.set('Content-Type','application/json');
+    init.headers = headers;
+    init.body = JSON.stringify(input.body);
+  }
+  return {path:query.size ? path+'?'+query : path,init,decode(value) {
+    // The Web reader also forwards extensions from stored messages; retain values and property order.
+    const decoded = op.response.safeParse(value);
+    if (!decoded.success) throw new TypeError(`${op.route.method} ${op.route.url} returned invalid ${decoded.error.issues[0]?.path.join('.') || 'response'}`);
+    return value;
+  }};
+}
+
+const threadPath = '/im/v1/conversations/:conversation_id/threads/:root_id';
+const syncCursor = z.looseObject({max_event_id:z.int().nonnegative(),execution_cleanup_revisions:z.record(string,z.int().nonnegative()).optional()});
+const userEventSocket = '/im/ws/user', nodeEventSocket = '/im/ws/gateway';
+const mirroredMessage = z.looseObject({
+  content:string,sender_source_id:string,sender_type:z.literal('user'),sender_user_id:string,sender_display_name:string.optional(),
+  attachments:z.array(attachment),provider_facts:z.record(string,z.unknown()).optional(),created_at:text,timezone:text,suppress_relay:bool.optional(),
+});
+const resultMessage = z.custom<z.output<typeof message>>(value => message.safeParse(value).success);
+const resultConversation = z.custom<z.output<typeof conversation>>(value => conversation.safeParse(value).success);
+const ack = z.object({ok:z.literal(true)});
+const receiptBody = z.object({message_ids:z.array(string).max(100)});
+// PA persists only the returned identity while IM publishes the full conversation or message projection.
+const mirrorReceipt = z.object({id:string.min(1)});
+
+/** Operations carried by the realtime and external chat adapters. Cursor-only and full sync have different success projections. */
+export const chatRelayHttp = {
+  wsTicket:imJsonOperation('/im/v1/auth/ws-ticket','POST',z.object({ticket:string.min(1),expires_in:number.positive()}),empty),
+  userSocket:imJsonOperation(userEventSocket,'GET',z.undefined()),
+  gatewaySocket:imJsonOperation(nodeEventSocket,'GET',z.undefined()),
+  sync:imJsonOperation('/im/v1/sync','GET',syncCursor.extend({items:z.array(resultConversation)})),
+  syncCursor:imJsonOperation('/im/v1/sync','GET',syncCursor),
+  receipts:{body:receiptBody,...imJsonOperation('/im/v1/message-receipts','POST',ack,receiptBody)},
+  unreadThreads:imJsonOperation('/im/v1/conversations/:conversation_id/unread-threads','GET',unreadThreads),
+  thread:imJsonOperation(threadPath,'GET',z.object({root:resultMessage,following:bool,items:z.array(z.object({type:z.literal('message'),message:resultMessage}))})),
+  follow:imJsonOperation(`${threadPath}/follow`,'POST',z.object({following:bool}),z.object({following:bool})),
+  permission:imJsonOperation('/im/v1/conversations/:conversation_id/permissions/:request_id','POST',
+    z.looseObject({status:z.enum(['submitted','resolved']),request_id:string,decision:string,decided_by:text}),
+    z.object({message_id:string,decision:string,reason:string.optional()})),
+  externalChat:{receipt:mirrorReceipt,...imJsonOperation('/im/v1/conversations/external/find-or-create','POST',resultConversation,
+    z.object({agent_id:string,external_source:string,external_chat_id:string,title:string,is_group:bool.optional(),participant_ids:z.array(string).optional()}))},
+  externalIncoming:{receipt:mirrorReceipt,...imJsonOperation('/im/v1/conversations/:conversation_id/external-incoming','POST',resultMessage,mirroredMessage)},
+  gatewayMessage:{receipt:mirrorReceipt,...imJsonOperation(messages,'POST',resultMessage,mirroredMessage)},
+  externalTerminal:imJsonOperation('/im/v1/conversations/:conversation_id/external-agent-messages/:shadow_message_id','PUT',resultMessage,
+    z.looseObject({agent_id:string,lifecycle_revision:z.int().optional(),delivery_status:z.enum(['completed','failed']),elapsed_ms:z.int().nonnegative(),
+      content:string.optional(),thinking:z.array(z.unknown()).optional(),tool_calls:z.array(z.unknown()).optional(),token_usage:record.nullish(),kernel_message_id:text})),
+};
+
+export {isCanonicalChatStreamEventType,UserStreamRecoveryError,validateCanonicalUserStreamEvent} from './im-user-events.js';
+export {GatewayReplyError,gatewayReplyCorrelation,checkNodeNotice,nodeNotices,checkGatewayReply,checkNodeChatOperation,gatewayOperationNames,nodeChatReceipt,receiptStatus,nodeRegistration,nodeRegistrationAck,nodeToImFrame,imToNodeFrame,userResume,userPing,userPong,userResync,userControl,userEventFrame,type ImGatewayFrame} from './im-chat-frames.js';
+
+export {gatewayBusinessResult,gatewayChannelManifest,type GatewayChannelManifest,type ManagedGatewayChannel} from './im-gateway-results.js';
+
+export type {ToNodeRequest} from './im-chat-frames.js';

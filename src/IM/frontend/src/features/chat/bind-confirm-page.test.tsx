@@ -13,7 +13,7 @@ function page(url: string) {
 }
 describe("local device acceptance", () => {
   it("uses the fragment in POST and waits for terminal confirmation", async () => {
-    fetch.mockResolvedValueOnce({ok:true,json:async()=>({node_id:"node",node_name:"Device",is_transfer:true,agents:["a","b"],state:"awaiting_account"})}).mockResolvedValue({ok:true,json:async()=>({node_id:"node",node_name:"Device",is_transfer:true,agents:["a","b"],state:"awaiting_local_confirmation"})});
+    fetch.mockResolvedValueOnce({ok:true,json:async()=>({node_id:"node",node_name:"Device",is_transfer:true,history_transferred:true,agents:["a","b"],state:"awaiting_account"})}).mockResolvedValue({ok:true,json:async()=>({node_id:"node",node_name:"Device",is_transfer:true,history_transferred:true,agents:["a","b"],state:"awaiting_local_confirmation"})});
     page("/bind/confirm#token=secret");
     await waitFor(()=>expect(screen.getByRole("button",{name:"Accept complete device"})).toBeEnabled());
     await userEvent.click(screen.getByRole("button",{name:"Accept complete device"}));
@@ -27,7 +27,7 @@ describe("local device acceptance", () => {
   });
   it("returns the confirmed computer to the signed-in account's setup", async () => {
     useAuthStore.getState().setSession({access_token:"test",user:{...TEST_AUTH_USER, personal_space_enabled:true}});
-    fetch.mockResolvedValue({ok:true,json:async()=>({node_id:"confirmed-device",node_name:"Device",agents:[],state:"committed"})});
+    fetch.mockResolvedValue({ok:true,json:async()=>({node_id:"confirmed-device",node_name:"Device",is_transfer:false,history_transferred:false,agents:[],state:"committed"})});
     page("/bind/confirm#token=accepted");
     await screen.findByRole("link",{name:"Continue model and assistant setup"});
     expect(localStorage.getItem(bindingTargetKey(TEST_AUTH_USER.id))).toBe("confirmed-device");

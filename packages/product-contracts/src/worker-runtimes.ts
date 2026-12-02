@@ -1,3 +1,5 @@
+import {z} from 'zod';
+
 /** Local CLI adapters covered by the shared worker conformance tests. */
 export const cliWorkerRuntimes = ['codex', 'claude', 'antigravity'] as const;
 export const workerRuntimes = ['dsh', ...cliWorkerRuntimes] as const;
@@ -7,46 +9,33 @@ export type WorkerRuntime = (typeof workerRuntimes)[number];
 export const workerModelProbeStatuses = ['ready', 'cached', 'unavailable', 'unprobed'] as const;
 export type WorkerModelProbeStatus = (typeof workerModelProbeStatuses)[number];
 
-export interface WorkerModelOption {
-  id: string;
-  display_name?: string;
-  is_default?: boolean;
-  reasoning_efforts?: string[];
-  default_reasoning_effort?: string | null;
-}
+const runtime = z.enum(workerRuntimes);
+export const workerModelOptionSchema = z.object({
+  id:z.string(), display_name:z.string().optional(), is_default:z.boolean().optional(),
+  reasoning_efforts:z.array(z.string()).optional(), default_reasoning_effort:z.string().nullish(),
+});
+export type WorkerModelOption = z.output<typeof workerModelOptionSchema>;
+export const workerRuntimeCatalogItemSchema = z.object({
+  runtime, enabled:z.boolean(), available:z.boolean(), resolved_path:z.string().nullable(), detail:z.string(),
+  model_probe_status:z.enum(workerModelProbeStatuses), default_model:z.string().nullable(),
+  models:z.array(workerModelOptionSchema), checked_at:z.string().nullable(),
+});
+export type WorkerRuntimeCatalogItem = z.output<typeof workerRuntimeCatalogItemSchema>;
+const runtimeModelPolicy = z.object({
+  default_model:z.string().nullish(), reasoning_effort:z.string().nullish(), allowed_models:z.array(z.string()).nullish(),
+});
+export type WorkerRuntimeModelPolicy = z.output<typeof runtimeModelPolicy>;
+export const agentWorkerPolicySchema = z.object({
+  allowed_runtimes:z.array(runtime).min(1), default_runtime:runtime,
+  runtime_models:z.partialRecord(runtime, runtimeModelPolicy).optional(),
+});
+export type AgentWorkerPolicy = z.output<typeof agentWorkerPolicySchema>;
 
-export interface WorkerRuntimeCatalogItem {
-  runtime: WorkerRuntime;
-  enabled: boolean;
-  available: boolean;
-  resolved_path: string | null;
-  detail: string;
-  model_probe_status: WorkerModelProbeStatus;
-  default_model: string | null;
-  models: WorkerModelOption[];
-  checked_at: string | null;
-}
-
-export interface WorkerRuntimeModelPolicy {
-  default_model?: string | null;
-  reasoning_effort?: string | null;
-  allowed_models?: string[] | null;
-}
-
-export interface AgentWorkerPolicy {
-  allowed_runtimes: WorkerRuntime[];
-  default_runtime: WorkerRuntime;
-  runtime_models?: Partial<Record<WorkerRuntime, WorkerRuntimeModelPolicy>>;
-}
-
-export interface RegisteredDshModelDescriptor {
-  name: string;
-  provider: string;
-  model: string;
-  display_name?: string;
-  reasoningEffort?: string;
-  reasoningEfforts?: string[];
-}
+export const registeredDshModelSchema = z.object({
+  name:z.string(), provider:z.string(), model:z.string(), display_name:z.string().optional(),
+  reasoningEffort:z.string().optional(), reasoningEfforts:z.array(z.string()).optional(),
+});
+export type RegisteredDshModelDescriptor = z.output<typeof registeredDshModelSchema>;
 
 const RUNTIME_INDEX = new Map<string, number>(workerRuntimes.map((rt, idx) => [rt, idx]));
 

@@ -4,7 +4,7 @@ import type { TaskWaitInspection } from './task-execution.js';
 import { bool, count, cursor, dataObject, evidence, id, ids, input, rpc, text } from './runtime-rpc-schema.js';
 import { scheduleActions, type ScheduleAction, type ScheduleInput, type ScheduleOutput } from './runtime-rpc-schedule.js';
 import { modelRun, runtimeEvent, runtimeWork } from './runtime-rpc-work.js';
-import { workerRuntimes } from './worker-runtimes.js';
+import { registeredDshModelSchema, workerRuntimeCatalogItemSchema, workerRuntimes } from './worker-runtimes.js';
 
 export type {ScheduleAction, ScheduleInput, ScheduleOutput} from './runtime-rpc-schedule.js';
 
@@ -85,8 +85,8 @@ const methods = {
   'task.execution.changed': rpc(input({...agent, reset: bool.optional()}), ok),
   'runtime.timezone': rpc(input({timezone: id}), ok),
   'runtime.workers.catalog.updated': rpc(input({
-    workerCatalog: z.array(z.unknown()),
-    registeredDshModels: z.array(z.unknown()).optional(),
+    workerCatalog: z.array(workerRuntimeCatalogItemSchema),
+    registeredDshModels: z.array(registeredDshModelSchema).optional(),
     workerRuntimes: z.array(z.enum(workerRuntimes)).nonempty().optional(),
   }), ok),
   'runtime.approval.reviewer.updated': rpc(input({
@@ -244,4 +244,33 @@ export function invokeRuntimeHandler<K extends RuntimeMethod>(handlers: RuntimeH
  */
 export function dispatchRuntime<K extends RuntimeMethod>(handlers: RuntimeHandlerMap, method: K, raw: unknown) {
   return invokeRuntimeHandler(handlers, method, decodeRuntimeInput(method, raw));
+}
+
+export * from './runtime-notification.js';
+export * from './runtime-control-rpc.js';
+export * from './runtime-product-call.js';
+import {checkProductCall} from './runtime-product-call.js';
+
+import {evaluationControl, runtimeControlMethods, type RuntimeControlMethod} from './runtime-control-rpc.js';
+
+export type RpcCarrier = 'stdio' | 'evaluation';
+
+/** Resolve the complete method table before admitting bytes to a product peer. */
+export function knownWireMethod(carrier: RpcCarrier, method: string): boolean {
+  return carrier === 'stdio' ? isRuntimeMethod(method) || Object.hasOwn(runtimeControlMethods, method) : Object.hasOwn(evaluationControl, method);
+}
+
+/** A request is checked at the receiver and its reply is checked by the originating peer. */
+export function validateWireValue(carrier: RpcCarrier, method: string, side: 'input'|'result', params: unknown, value: unknown): void {
+  if (carrier === 'stdio' && isRuntimeMethod(method)) {
+    if (side === 'input') decodeRuntimeInput(method, value);
+    else decodeRuntimeResult(method, params as RuntimeInput<typeof method>, value);
+    return;
+  }
+  const table = carrier === 'stdio' ? runtimeControlMethods : evaluationControl;
+  if (!Object.hasOwn(table, method)) throw new RuntimeRpcValidationError(`Unknown ${carrier} method: ${method}`);
+  const schema = carrier === 'stdio' ? runtimeControlMethods[method as RuntimeControlMethod] : evaluationControl[method as keyof typeof evaluationControl];
+  if (carrier === 'stdio' && method === 'product.call') checkProductCall(side, params, value);
+  const result = schema[side].safeParse(value);
+  if (!result.success) throw new RuntimeRpcValidationError(`Invalid ${method} ${side} at ${result.error.issues[0]?.path.join('.') || '<root>'}`);
 }

@@ -163,13 +163,15 @@ final class InteractiveRuntime {
         guard usesWebRenderer, loaded, await current(), acceptsPresentation(token), presentationLease == lease else {
             throw runtimeError("This card session is no longer active")
         }
-        let type = request["type"].stringValue ?? ""
-        if type == "ready" {
+        guard let tag = request["type"].stringValue, let type = WKBridgeOperation(rawValue: tag), IMNativeValidator.shared.acceptsWindowCall(type.rawValue, request: request) else { throw runtimeError("Invalid card request") }
+        switch type {
+        case .ready:
             return .object(["source": .string(message.interactive?.source ?? ""), "state": .object(state), "disabled": .bool(webDisabled)])
-        }
-        if type == "error" { error = request["message"].stringValue; return .null }
-        if ["attachment-image", "attachment-open", "attachment-visible"].contains(type) {
+        case .error: error = request["message"].stringValue; return .null
+        case .attachmentImage, .attachmentOpen, .attachmentVisible:
             return try await attachmentRequest(type, request, generation: token, lease: lease)
+        case .height: throw runtimeError("Height must be handled by the current WebView")
+        case .state, .resource, .tool, .action: break
         }
         if let value = request["state"].objectValue, let sequence = request["sequence"].intValue,
            sequence > webSequence, !webDisabled {
@@ -178,21 +180,21 @@ final class InteractiveRuntime {
             state = value
             if different && request["touched"].boolValue == true { changed() }
         }
-        if type == "state" { return .null }
-        if type == "resource" {
+        if type == .state { return .null }
+        if type == .resource {
             guard let path = request["path"].stringValue, let parts = URLComponents(string: path),
                   parts.scheme == nil, parts.host == nil, parts.fragment == nil,
-                  ["/im/v1/intelligent-ui/api/wiki", "/im/v1/intelligent-ui/api/image-search", "/im/v1/intelligent-ui/api/street-route"].contains(parts.path) else {
+                  WKBridgeOperation.resourcePaths.contains(parts.path) else {
                 throw runtimeError("This resource is not connected")
             }
-            return try await client.get(parts.path, query: parts.queryItems ?? [])
+            return try await client.get(path)
         }
-        let action = type == "action" ? request["event"] : .null
-        let name = type == "tool" ? request["name"].stringValue : action["type"].stringValue
-        let args = type == "tool" ? request["args"] : action["params"]
-        if name == "conversation_messages", type == "tool" {
+        let action = type == .action ? request["event"] : .null
+        let name = type == .tool ? request["name"].stringValue : action["type"].stringValue
+        let args = type == .tool ? request["args"] : action["params"]
+        if name == "conversation_messages", type == .tool {
             let limit = max(1, min(100, args["limit"].intValue ?? 20))
-            let page: MessagePage = try await client.get("/im/v1/conversations/\(message.conversation_id.pathComponent)/messages", query: [.init(name: "limit", value: String(limit))])
+            let page: MessagePage = try await client.get("/im/v1/conversations/\(message.conversation_id.pathComponent)/messages", query: IMQuery.chatListMessages(limit: String(limit)))
             return .array(page.items.compactMap(\.message).map { .object(["id": .string($0.id), "sender": .string($0.sender.display_name ?? $0.sender.id), "content": .string($0.content), "delivery_status": .string($0.delivery_status)]) })
         }
         guard !webDisabled else { throw runtimeError("This card cannot perform actions right now") }
@@ -215,7 +217,7 @@ final class InteractiveRuntime {
             try await compose(target, text: text) { self.acceptsPresentation(token, lease: lease) }
             return .null
         }
-        guard let text = type == "tool" || name == "SendToChat" ? args["message"].stringValue : action["humanFriendlyMessage"].stringValue else { throw runtimeError("message required") }
+        guard let text = type == .tool || name == "SendToChat" ? args["message"].stringValue : action["humanFriendlyMessage"].stringValue else { throw runtimeError("message required") }
         var details: [String: JSONValue] = ["type": .string("continue_conversation"), "message": .string(text), "label": request["label"].stringValue.map(JSONValue.string) ?? .string(L("发送到聊天", "Send to chat"))]
         if args["context"] != .null { details["context"] = args["context"] }
         if let form = action["formName"].stringValue { details["form_name"] = .string(form) }
@@ -231,7 +233,7 @@ final class InteractiveRuntime {
         return .object(["message_id": .string(receipt.id), "delivery_status": .string(receipt.delivery_status)])
     }
     /// Card media uses the current message and native credentials, even in read-only history.
-    private func attachmentRequest(_ type: String, _ request: JSONValue, generation token: UUID, lease: UUID?) async throws -> JSONValue {
+    private func attachmentRequest(_ type: WKBridgeOperation, _ request: JSONValue, generation token: UUID, lease: UUID?) async throws -> JSONValue {
         guard let value = request["index"].doubleValue, let position = Int(exactly: value),
               position > 0, position <= message.attachments.count else {
             throw runtimeError("This image is not attached to the message")
@@ -247,7 +249,7 @@ final class InteractiveRuntime {
               ["images", "attachments"].contains(path[5]) else {
             throw runtimeError("This image is not attached to the message")
         }
-        if type == "attachment-visible" {
+        if type == .attachmentVisible {
             guard let visible = request["visible"].boolValue else { throw runtimeError("Image visibility is required") }
             if visible { visibleAttachmentIndexes.insert(index) } else { visibleAttachmentIndexes.remove(index) }
             return .null
@@ -257,7 +259,7 @@ final class InteractiveRuntime {
             throw runtimeError("This card session is no longer active")
         }
         guard imageTypes.contains(mime) else { throw URLError(.cannotDecodeContentData) }
-        if type == "attachment-open" {
+        if type == .attachmentOpen {
             guard let image = UIImage(data: data) else { throw URLError(.cannotDecodeContentData) }
             attachmentPreview = image
             return .null
@@ -527,7 +529,7 @@ final class InteractiveRuntime {
                 do {
                     guard query["tool"].stringValue == "conversation_messages" else { throw runtimeError(L("此查询工具未接入。", "This query tool is not connected.")) }
                     let limit = max(1, min(100, query["args"]["limit"].intValue ?? 20))
-                    let page: MessagePage = try await client.get("/im/v1/conversations/\(message.conversation_id.pathComponent)/messages", query: [.init(name: "limit", value: String(limit))])
+                    let page: MessagePage = try await client.get("/im/v1/conversations/\(message.conversation_id.pathComponent)/messages", query: IMQuery.chatListMessages(limit: String(limit)))
                     guard token == generation, !Task.isCancelled, await current() else { return }
                     let rows: [[String: Any]] = page.items.compactMap(\.message).map { ["id":$0.id, "sender":$0.sender.display_name ?? $0.sender.id, "content":$0.content, "delivery_status":$0.delivery_status] }
                     try receive(call("result", [id, signature, rows]))

@@ -1,10 +1,12 @@
+import {viewerRequest} from '@nano/product-contracts/window-bridge';
+import {trajectoryHttp, trajectoryAttachmentSource} from '@nano/product-contracts/im-trajectory-http';
 import {rejectDeletedExecution} from './agent-deletion.js';
 import { agentAvailable, canAccessSpace, canViewAgentWork, bearer } from "./identity.js";
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type WebSocket from 'ws';
 import { TRAJECTORY_MAX_BYTES, encodeTrajectoryValue, TrajectoryValueDecoder, type TrajectoryRequest, type TrajectoryScope } from '@nano/product-contracts';
-import { one, body, params, fail, type ImContext, type Row } from './context.js';
+import { one, body, params, fail, query, type ImContext, type Row } from './context.js';
 import type { Connection } from './gateway.js';
 
 interface Observer {
@@ -96,9 +98,8 @@ export class TrajectoryObservers {
       const size = Array.isArray(raw) ? raw.reduce((total, part) => total + part.byteLength, 0) : raw.byteLength;
       if (size > TRAJECTORY_MAX_BYTES) { this.close(id, 1009, '轨迹请求过大'); return; }
       try {
-        const input = JSON.parse(raw.toString()) as TrajectoryRequest;
-        if (!observer.ready || !observer.node || !['call', 'open', 'next', 'abort'].includes(input.type)
-          || typeof input.requestId !== 'string' || input.requestId.length > 128) throw new Error('invalid observer request');
+        const input: TrajectoryRequest = viewerRequest.parse(JSON.parse(raw.toString()));
+        if (!observer.ready || !observer.node || input.requestId.length > 128) throw new Error('invalid observer request');
         if (['call', 'open'].includes(input.type) && !['trajectory/runs', 'session/list', 'session/page', 'session/projections', 'session/attachment', 'session/control', 'session/follow', 'toolResults/watch'].includes(input.method ?? '')) {
           this.write(observer, socket, { type: 'error', requestId: input.requestId, code: 'read_only', message: '只允许读取原生轨迹' }); return;
         }
@@ -275,38 +276,48 @@ export class TrajectoryObservers {
 }
 
 export function registerTrajectorySockets(app: FastifyInstance, ctx: ImContext): void {
-  app.post('/im/v1/agents/:agent_id/trajectory/prepare', (request) => {
+  app.route({...trajectoryHttp.prepare.route, handler: (request) => {
     const user = ctx.identity.authenticateRequest(request);
     const session = ctx.identity.accessSession(bearer(request));
-    const sessionId = body(request).session_id;
-    if (typeof sessionId !== 'string' || !sessionId) fail(422, 'session_id required');
+    const input = trajectoryHttp.prepare.bodySchema.safeParse(request.body);
+    if (!input.success) fail(422, 'session_id required');
+    const sessionId = input.data.session_id;
     rejectDeletedExecution(ctx,user,params(request).agent_id,'session',sessionId);
     ctx.identity.rateLimit('ws-ticket:' + session.sid, 10, 60);
-    try { return ctx.gateway.trajectory.prepare({ user_id: user.id, session_id: session.sid }, params(request).agent_id, sessionId); }
+    let prepared;
+    try { prepared = ctx.gateway.trajectory.prepare({ user_id: user.id, session_id: session.sid }, params(request).agent_id, sessionId); }
     catch { fail(404, '该执行不可访问或节点离线'); }
-  });
-  app.post('/im/v1/agents/:agent_id/trajectory/authorize', (request) => {
+    return trajectoryHttp.prepare.response.parse(prepared);
+  }});
+  app.route({...trajectoryHttp.authorize.route, handler: (request) => {
     const user = ctx.identity.authenticateRequest(request);
     const session = ctx.identity.accessSession(bearer(request));
-    const sessionId = body(request).session_id;
-    if (typeof sessionId !== 'string' || !sessionId) fail(422, 'session_id required');
-    return ctx.gateway.trajectory.authorizeLocal({ user_id: user.id, session_id: session.sid }, params(request).agent_id, sessionId);
-  });
-  app.post('/im/v1/agents/:agent_id/trajectory/authorize-attachment', (request) => {
+    const input = trajectoryHttp.authorize.bodySchema.safeParse(request.body);
+    if (!input.success) fail(422, 'session_id required');
+    const sessionId = input.data.session_id;
+    return trajectoryHttp.authorize.response.parse(ctx.gateway.trajectory.authorizeLocal({ user_id: user.id, session_id: session.sid }, params(request).agent_id, sessionId));
+  }});
+  app.route({...trajectoryHttp.attachment.route, handler: (request) => {
     const user = ctx.identity.authenticateRequest(request);
-    return ctx.gateway.trajectory.authorizeAttachmentSources(user.id, params(request).agent_id, body(request).sources);
-  });
-  app.post('/im/v1/agents/:agent_id/workspace/authorize', (request) => {
+    const raw: unknown = body(request).sources;
+    const sources = Array.isArray(raw) ? raw.flatMap(item => {
+      const source = trajectoryAttachmentSource.safeParse(item);
+      return source.success ? [source.data] : [];
+    }) : [];
+    return trajectoryHttp.attachment.response.parse(ctx.gateway.trajectory.authorizeAttachmentSources(user.id, params(request).agent_id, sources));
+  }});
+  app.route({...trajectoryHttp.workspace.route, handler: (request) => {
     const user = ctx.identity.authenticateRequest(request);
-    return ctx.gateway.trajectory.authorizeWorkspaceOpen(user.id, params(request).agent_id);
-  });
-  app.get('/im/ws/agent-trajectory', { websocket: true }, (socket, request) => {
+    return trajectoryHttp.workspace.response.parse(ctx.gateway.trajectory.authorizeWorkspaceOpen(user.id, params(request).agent_id));
+  }});
+  app.get(trajectoryHttp.browser.route.url, { websocket: true }, (socket, request) => {
     const allowed = [new URL(ctx.publicUrl).origin, ...(process.env.IM_BROWSER_ORIGINS ?? '').split(',').map(value => value.trim())];
     if (!allowed.includes(request.headers.origin ?? '')) { socket.close(1008); return; }
-    const query = request.query as Row;
-    ctx.gateway.trajectory.browser(socket, query.ticket ?? '', query.agent_id ?? '', query.session_id ?? '');
+    const input = query(request, trajectoryHttp.browser.route);
+    ctx.gateway.trajectory.browser(socket, input.ticket, input.agent_id, input.session_id);
   });
-  app.get('/im/ws/node-trajectory', { websocket: true }, (socket, request) => {
-    ctx.gateway.trajectory.node(socket, (request.query as Row).ticket ?? '');
+  app.get(trajectoryHttp.node.route.url, { websocket: true }, (socket, request) => {
+    const input = query(request, trajectoryHttp.node.route);
+    ctx.gateway.trajectory.node(socket, input.ticket);
   });
 }

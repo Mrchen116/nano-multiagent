@@ -1,3 +1,4 @@
+import { userAvatarPath } from '@nano/product-contracts/im-media-http';
 import { useEffect, useSyncExternalStore } from "react";
 import { authFetch } from "../../auth/auth-fetch";
 import { useAuthStore } from "../../auth/auth-store";
@@ -50,7 +51,7 @@ function ensureAvatarBlobLoaded(userId: string, avatarVersion: string): void {
   if (inFlight.has(key) || failedKeys.has(key)) return;
 
   const controller = new AbortController();
-  const path = `/im/v1/users/${encodeURIComponent(userId)}/avatar?v=${encodeURIComponent(avatarVersion)}`;
+  const path = userAvatarPath(userId, avatarVersion);
   const promise = authFetch(path, {
     method: "GET",
     cache: "no-store",

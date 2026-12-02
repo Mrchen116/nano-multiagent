@@ -1,3 +1,4 @@
+import { localBridgeRequests, localBridgeReplies, localPingReply } from '@nano/product-contracts/desktop-local-wire';
 import { access, constants, lstat, readFile, realpath } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -113,7 +114,7 @@ async function pingBridgeActiveTasks(configPath: string): Promise<number> {
     }, 600);
     let buf = '';
     socket.once('connect', () => {
-      socket.write(JSON.stringify({ id: 'ping', method: 'local.ping' }) + '\n');
+      socket.write(JSON.stringify({ id: 'ping', method: localBridgeRequests.ping.shape.method.value }) + '\n');
     });
     socket.on('data', chunk => {
       buf += chunk.toString('utf8');
@@ -121,8 +122,8 @@ async function pingBridgeActiveTasks(configPath: string): Promise<number> {
       if (nl !== -1) {
         clearTimeout(timer);
         try {
-          const parsed = JSON.parse(buf.slice(0, nl));
-          resolvePromise(Number(parsed?.result?.active_tasks ?? 0));
+          const parsed = localPingReply.parse(JSON.parse(buf.slice(0, nl)));
+          resolvePromise(parsed.id === 'ping' ? parsed.result.active_tasks : 0);
         } catch {
           resolvePromise(0);
         }
@@ -150,7 +151,7 @@ async function requestBridgeRefreshWorkers(
     }, timeoutMs);
     let buf = '';
     socket.once('connect', () => {
-      socket.write(JSON.stringify({ id: 'refresh-workers', method: 'local.workers.refresh', ownerId }) + '\n');
+      socket.write(JSON.stringify({ id: 'refresh-workers', method: localBridgeRequests.refreshWorkers.shape.method.value, ownerId }) + '\n');
     });
     socket.on('data', chunk => {
       buf += chunk.toString('utf8');
@@ -158,11 +159,8 @@ async function requestBridgeRefreshWorkers(
       if (nl !== -1) {
         clearTimeout(timer);
         try {
-          const parsed = JSON.parse(buf.slice(0, nl)) as {
-            ok?: boolean;
-            result?: { worker_runtimes?: WorkerRuntimeCatalogItem[] };
-          };
-          resolvePromise(parsed?.ok && Array.isArray(parsed.result?.worker_runtimes) ? parsed.result.worker_runtimes : null);
+          const reply = localBridgeReplies.refreshWorkers.parse(JSON.parse(buf.slice(0, nl)));
+          resolvePromise(reply.id === 'refresh-workers' ? reply.result.worker_runtimes : null);
         } catch {
           resolvePromise(null);
         }
@@ -210,7 +208,7 @@ async function requestBridgeUpdateRuntimeSettings(
       socket.write(
         JSON.stringify({
           id: 'update-runtime-settings',
-          method: 'local.runtime_settings.update',
+          method: localBridgeRequests.updateRuntimeSettings.shape.method.value,
           ownerId,
           ...patch,
         }) + '\n',
@@ -222,20 +220,13 @@ async function requestBridgeUpdateRuntimeSettings(
       if (nl !== -1) {
         clearTimeout(timer);
         try {
-          const parsed = JSON.parse(buf.slice(0, nl)) as {
-            ok?: boolean;
-            code?: string;
-            message?: string;
-            result?: { worker_runtimes?: WorkerRuntimeCatalogItem[]; tool_approval_model?: string | null };
-          };
-          if (parsed?.ok && parsed.result && Array.isArray(parsed.result.worker_runtimes)) {
-            resolvePromise({
-              ok: true,
-              worker_runtimes: parsed.result.worker_runtimes,
-              tool_approval_model: parsed.result.tool_approval_model ?? null,
-            });
-          } else if (parsed && parsed.ok === false) {
-            const code = typeof parsed.code === 'string' && parsed.code ? parsed.code : 'runtime_settings_update_failed';
+          const frame: unknown = JSON.parse(buf.slice(0, nl));
+          const success = localBridgeReplies.updateRuntimeSettings.safeParse(frame);
+          const failure = localBridgeReplies.failure.safeParse(frame);
+          if (success.success && success.data.id === 'update-runtime-settings') {
+            resolvePromise({ok:true, ...success.data.result});
+          } else if (failure.success && failure.data.id === 'update-runtime-settings') {
+            const {code, message} = failure.data;
             const status =
               code === 'foreign_owner'
                 ? 403
@@ -250,7 +241,7 @@ async function requestBridgeUpdateRuntimeSettings(
               ok: false,
               status,
               code,
-              message: typeof parsed.message === 'string' && parsed.message ? parsed.message : 'Failed to update node runtime settings',
+              message,
             });
           } else {
             resolvePromise(null);
@@ -347,7 +338,7 @@ async function readLogTail(configPath: string, query?: string, maxLines = 200): 
 async function disableStandaloneWindowsTaskIfPresent(configPath: string): Promise<void> {
   if (process.platform !== 'win32' || process.env.NANO_TEST_AUTOSTART_DIR) return;
   try {
-    await windowsHost('retire-standalone', configPath, '0', '');
+    await windowsHost('retire-standalone', {config:configPath});
   } catch {
     // Best-effort cleanup when taking over a feat-781 lightweight node.
   }
@@ -463,7 +454,7 @@ export async function connectLocalNode(input: {
   accessToken: string;
   confirmTransfer?: boolean;
   configPath?: string;
-  activeMetadata?: { sha256?: string; version?: string; version_root?: string; ui_root?: string };
+  activeMetadata?: { sha256?: string | null; version?: string; version_root?: string; ui_root?: string };
 }): Promise<{ ok: true; node_id: string; node_name: string; ready: boolean; autostart: boolean; pid?: number }> {
   if (!input.ownerId || !input.accessToken) {
     throw new LocalAdminHttpError(401, 'unauthorized', 'Sign in before connecting this computer');

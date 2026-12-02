@@ -91,7 +91,7 @@ it("declutters TaskDetailDrawer with clickable Agent avatar popover and floating
           node_connection_state: "online",
           record_sync_state: "current",
           main_execution: "idle",
-          running_count: 0,
+          running_count: 0, waiting_permission_count:0, main_session_id:null, latest_tool:null,
           sessions: [],
           next_cursor: null,
         });

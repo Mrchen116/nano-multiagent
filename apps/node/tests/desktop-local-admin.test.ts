@@ -82,7 +82,8 @@ registerHooks({load(url, context, next) {
 });
 
 it('enforces owner_id isolation, probes workers with candidate PATH, validates empty-node approval models, toggles autostart in isolation, and blocks workspace escapes & executables', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'nano-desktop-admin-'));
+  // The gateway names its LaunchAgent using the canonical config path (macOS /var is a symlink).
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'nano-desktop-admin-')));
   const installRoot = join(root, 'nano-home');
   const autostartDir = join(root, 'autostart');
   const customBin = join(root, 'custom-bin');

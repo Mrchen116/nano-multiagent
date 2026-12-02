@@ -1,5 +1,7 @@
+import {settingsHttp} from '@nano/product-contracts/im-settings-http';
+import {controlHttp} from '@nano/product-contracts/im-control-http';
 import {normalizeAgentWorkerPolicy, parseAgentConfigurationFields, type AgentConfigurationFields} from '@nano/product-contracts';
-import {fail} from './context.js';
+import {fail,query} from './context.js';
 import {isRecord} from './node-rpc-values.js';
 
 /** Business candidate: no SQL columns, transport IDs, or arbitrary field indexing. */
@@ -84,10 +86,14 @@ export function parseConfigurationInput(value: unknown, create = false): CreateC
     ...(typeof p.description === 'string' ? {description:p.description} : {})};
   if (create) {
     if (typeof p.agent_id !== 'string') fail(422, 'agent_id is required');
-    return {...input,agent_id:p.agent_id,...(avatar === undefined ? {} : {avatar_variant:avatar}),...(typeof p.initial_role === 'string' ? {initial_role:p.initial_role} : {})};
+    const candidate = {...input,agent_id:p.agent_id,...(avatar === undefined ? {} : {avatar_variant:avatar}),...(typeof p.initial_role === 'string' ? {initial_role:p.initial_role} : {})};
+    if (!controlHttp.create.bodySchema.safeParse(candidate).success) fail(422, 'invalid configuration fields');
+    return candidate;
   }
   if (typeof p.profile_version !== 'number') fail(422, 'invalid profile_version');
-  return {...input,profile_version:p.profile_version,...('heartbeat' in p ? {heartbeat:p.heartbeat} : {})};
+  const patch = {...input,profile_version:p.profile_version,...('heartbeat' in p ? {heartbeat:p.heartbeat} : {})};
+  if (!controlHttp.configure.bodySchema.safeParse(patch).success) fail(422, 'invalid configuration fields');
+  return patch;
 }
 
 /** Decode our persisted candidate at its JSON storage boundary, not in each caller. */
@@ -110,13 +116,14 @@ export function controlRouteId(request: {params: unknown}, name: string): string
 
 /** Preserve the existing live/mirror default; authorization still distinguishes humans and devices. */
 export function configurationSource(request: {query: unknown}): unknown {
-  return isRecord(request.query) ? request.query.source ?? 'live' : 'live';
+  return query(request, controlHttp.config.route).source ?? 'live';
 }
 
 /** Skill migration has a deliberately smaller write contract than profile editing. */
 export function parseSkillsMigration(value: unknown): {profile_version: number} {
-  if (!isRecord(value) || Object.keys(value).some(key => key !== 'profile_version') || typeof value.profile_version !== 'number' || !Number.isInteger(value.profile_version)) fail(422, 'Invalid skills');
-  return {profile_version:value.profile_version};
+  const parsed = settingsHttp.migrateSkills.bodySchema.safeParse(value);
+  if (!parsed.success) fail(422, 'Invalid skills');
+  return parsed.data;
 }
 
 /** Validate the optional preset selected by the owner at creation. */

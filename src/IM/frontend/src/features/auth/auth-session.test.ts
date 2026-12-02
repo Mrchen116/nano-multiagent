@@ -182,7 +182,8 @@ describe("auth session readiness", () => {
     const observer = new BroadcastChannel("im-session");
     const messages: unknown[] = [];
     observer.onmessage = event => messages.push(event.data);
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => response(200, { access_token: "fresh", user: USER_A }));
+    vi.spyOn(globalThis, "fetch").mockImplementation(async url => response(200,
+      String(url).endsWith('/logout') ? {ok:true} : {access_token:"fresh", user:USER_A}));
     await login({ username: "alice", password: "password" });
     await ensureFreshSession();
     expect(messages).toEqual(["login"]);

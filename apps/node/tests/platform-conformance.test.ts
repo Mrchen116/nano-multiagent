@@ -55,7 +55,7 @@ describe('apps/node cross-platform I/O conformance', () => {
     const dir = await mkdtemp(join(tmpdir(), 'nano-platform-priv-'));
     const sub = join(dir, 'secret');
     try {
-      const winCalls: Array<[string, ...string[]]> = [];
+      const winCalls: unknown[] = [];
       await ensurePrivateDirectory(sub, {
         platform: 'win32',
         runWindowsHost: async (cmd, ...args) => {
@@ -63,7 +63,7 @@ describe('apps/node cross-platform I/O conformance', () => {
           return 'ok';
         },
       });
-      expect(winCalls).toEqual([['private-directory', sub]]);
+      expect(winCalls).toEqual([['private-directory', {directory:sub}]]);
 
       if (process.platform !== 'win32') {
         const posixSub = join(dir, 'posix-secret');

@@ -1,3 +1,4 @@
+use crate::generated_desktop_local::LocalAdminCommand;
 mod installer_download;
 
 use crate::config::{
@@ -5,7 +6,7 @@ use crate::config::{
     write_private_json, DesktopDefaultsFile, DesktopPaths, DesktopUiActiveFile,
     DesktopUiOriginPointer, ImOriginSecurity, UpdaterPrefsFile,
 };
-use crate::host_server::{refresh_stored_session_serialized, HostSharedState};
+use crate::host_server::{desktop_http, refresh_stored_session_serialized, HostSharedState};
 use crate::local_node::{
     extract_tar_gz, file_sha256, launch_verified_installer, run_bundle_layout, RuntimeArchive,
     publish_seed_directory, resolve_active_bundle, resolve_active_ui_bundle,
@@ -1480,8 +1481,11 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
     }
 
     let expected_platform = format!("desktop-{}", current_desktop_platform_id());
-    let manifest_url = format!("{}/install/manifest.{}.json", im_origin, expected_platform);
-    let res = state.http_client.get(&manifest_url).send().await;
+    let res = if cfg!(target_os = "windows") {
+        desktop_http::WINDOWS_MANIFEST.request(&state.http_client, &im_origin)
+    } else {
+        desktop_http::MAC_MANIFEST.request(&state.http_client, &im_origin)
+    }.send().await;
 
     // Ensure server did not switch while fetching manifest.
     {
@@ -1511,7 +1515,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
     let response = match res {
         Ok(r) => r,
         Err(err) => {
-            append_host_log(Some(&state.paths), "WARN", &format!("Update check failed ({}): {}", manifest_url, err));
+            append_host_log(Some(&state.paths), "WARN", &format!("Update check failed ({} {}): {}", im_origin, expected_platform, err));
             return network_failure(true);
         }
     };
@@ -1685,8 +1689,7 @@ pub fn dismiss_updater_notice(state: &HostSharedState, kind: &str) -> DesktopUpd
 
 async fn obtain_im_access_token(state: &HostSharedState, im_origin: &str, bearer_override: Option<String>) -> Option<(String, String)> {
     if let Some(token) = bearer_override {
-        let me_url = format!("{}/im/v1/auth/me", im_origin);
-        if let Ok(res) = state.http_client.get(&me_url).bearer_auth(&token).send().await {
+        if let Ok(res) = desktop_http::IM_ME.request(&state.http_client, im_origin).bearer_auth(&token).send().await {
             if res.status().is_success() {
                 if let Ok(user) = res.json::<Value>().await {
                     let uid = user["id"].as_str().unwrap_or("");
@@ -1887,7 +1890,7 @@ async fn apply_desktop_update_internal(
                 &paths_cl,
                 &bundle,
                 &origin_cl,
-                "inspect",
+                LocalAdminCommand::Inspect,
                 Some(&owner_id),
                 None,
                 None,
@@ -1922,34 +1925,19 @@ async fn apply_desktop_update_internal(
         let Some(node_id) = local_node_id else {
             return Err("Local computer node_id missing".to_string());
         };
-        let update_url = format!("{}/im/v1/nodes/{}/update", im_origin, node_id);
         let req_id = format!("desktop-upd-{}", random_hex_token(8));
-        let res = state
-            .http_client
-            .post(&update_url)
-            .bearer_auth(&access_token)
-            .json(&json!({
-                "request_id": req_id,
-                "version": target.version,
-                "sha256": target.sha256,
-            }))
-            .send()
-            .await
-            .map_err(|e| format!("Failed to request node update: {e}"))?;
-
-        if !res.status().is_success() {
-            let detail = res.text().await.unwrap_or_default();
-            return Err(format!("Node update rejected: {}", detail));
-        }
-        let op: Value = res.json().await.map_err(|e| e.to_string())?;
-        let op_id = op["id"].as_str().unwrap_or("").to_string();
-        let op_state = op["state"].as_str().unwrap_or("requested");
+        let update = desktop_http::BeginNodeUpdate {
+            request_id: req_id, version:target.version.clone(), sha256:target.sha256.clone(),
+        };
+        let op = begin_node_update(&state.http_client, &im_origin, &node_id, &access_token, &update).await?;
+        let op_id = op.id;
+        let op_state = op.state.as_str();
 
         {
             let mut map = state.updater.by_origin.lock().unwrap();
             if let Some(rt) = map.get_mut(&im_origin) {
                 rt.node_id = Some(node_id.clone());
-                rt.node_operation_id = if op_id.is_empty() { None } else { Some(op_id.clone()) };
+                rt.node_operation_id = Some(op_id.clone());
                 rt.active_tasks = local_active_tasks;
                 rt.phase = if local_active_tasks > 0 || op_state == "waiting" {
                     "waiting_for_tasks".to_string()
@@ -2022,6 +2010,42 @@ async fn apply_desktop_update_internal(
     Ok(build_updater_snapshot(&state))
 }
 
+async fn begin_node_update(
+    client: &reqwest::Client, origin: &str, node_id: &str, token: &str,
+    operation: &desktop_http::BeginNodeUpdate,
+) -> Result<desktop_http::UpdateProgress, String> {
+    let response = desktop_http::NODE_UPDATE.with_id(client, origin, node_id, operation)
+        .bearer_auth(token).send().await.map_err(|e| format!("Failed to request node update: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("Node update rejected: {}", response.text().await.unwrap_or_default()));
+    }
+    response.json().await.map_err(|e| format!("Invalid node update reply: {e}"))
+}
+
+async fn request_node_cancellation(
+    client: &reqwest::Client, origin: &str, node_id: &str, token: &str, operation_id: &str,
+) -> Result<desktop_http::UpdateProgress, String> {
+    let input = desktop_http::CancelNodeUpdate { operation_id: operation_id.to_owned() };
+    let response = desktop_http::CANCEL_NODE_UPDATE.with_id(client, origin, node_id, &input)
+        .bearer_auth(token).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
+    let cancelled: desktop_http::UpdateProgress = response.json().await.map_err(|e| format!("Invalid node cancellation reply: {e}"))?;
+    if cancelled.id != operation_id {
+        return Err("Node cancellation returned another operation".into());
+    }
+    Ok(cancelled)
+}
+
+#[derive(Deserialize)]
+struct NodeUpdateRow {
+    node_id: String,
+    update: Option<NodeUpdateActivity>,
+}
+
+#[derive(Deserialize)]
+struct NodeUpdateActivity {
+    operation: Option<desktop_http::UpdateProgress>,
+}
+
 fn spawn_online_node_update_poller(
     state: Arc<HostSharedState>,
     im_origin: String,
@@ -2051,29 +2075,23 @@ fn spawn_online_node_update_poller(
                     return;
                 }
             }
-            let nodes_url = format!("{}/im/v1/nodes", im_origin);
-            let Ok(res) = state.http_client.get(&nodes_url).bearer_auth(&token).send().await else {
+            let Ok(res) = desktop_http::NODES.request(&state.http_client, &im_origin).bearer_auth(&token).send().await else {
                 continue;
             };
             if res.status() == reqwest::StatusCode::UNAUTHORIZED {
                 if let Some((renewed, _)) = obtain_im_access_token(&state, &im_origin, None).await { token = renewed; }
                 continue;
             }
-            let Ok(rows) = res.json::<Value>().await else { continue; };
+            let Ok(rows) = res.json::<Vec<NodeUpdateRow>>().await else { continue; };
             let latest = state.host_config.read().unwrap().clone();
             if latest.im_origin != im_origin || latest.context_epoch != context_epoch { return; }
-            let Some(arr) = rows.as_array() else { continue; };
-            let Some(node_row) = arr.iter().find(|n| n["node_id"].as_str() == Some(node_id.as_str())) else {
-                continue;
-            };
-            let op = &node_row["update"]["operation"];
-            if !op_id.is_empty() && op["id"].as_str().is_some_and(|id| id != op_id) {
-                continue;
-            }
-            let Some(op_state) = op["state"].as_str() else { continue; };
+            let Some(op) = rows.into_iter().find(|row| row.node_id == node_id)
+                .and_then(|row| row.update).and_then(|update| update.operation) else { continue; };
+            if op.id != op_id { continue; }
+            let op_state = op.state.as_str();
             match op_state {
                 "requested" | "downloading" | "installing" | "waiting" => {
-                    if op["cancel_requested"].as_bool() == Some(true) {
+                    if op.cancel_requested {
                         continue;
                     }
                     let mut map = state.updater.by_origin.lock().unwrap();
@@ -2183,9 +2201,7 @@ pub async fn cancel_desktop_update(
     if let (Some(node_id), Some(op_id)) = (node_id_opt, op_id_opt) {
         let (token, _) = obtain_im_access_token(&state, &im_origin, bearer_override).await
             .ok_or_else(|| "Sign in to cancel the update".to_string())?;
-        state.http_client.post(format!("{}/im/v1/nodes/{}/update/cancel", im_origin, node_id))
-            .bearer_auth(token).json(&json!({ "operation_id": op_id }))
-            .send().await.and_then(|response| response.error_for_status()).map_err(|e| e.to_string())?;
+        request_node_cancellation(&state.http_client, &im_origin, &node_id, &token, &op_id).await?;
         // Keep tracking the operation until the node confirms cancellation or a competing switch.
 
     }
@@ -2252,6 +2268,84 @@ mod tests {
     use super::*;
     use crate::config::DesktopCliOptions;
     use tempfile::tempdir;
+
+    #[tokio::test]
+    #[ignore = "requires the matching built IM listener"]
+    async fn real_im_node_update_requests() {
+        use axum::{routing::post, Json, Router};
+        use std::process::Stdio;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let root = tempdir().unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/identity-im-fixture.mjs");
+        let mut child = tokio::process::Command::new("node")
+            .arg(fixture).arg(root.path()).arg("node-update")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let line = tokio::time::timeout(Duration::from_secs(25), lines.next_line()).await.unwrap().unwrap().unwrap();
+        let peer: Value = serde_json::from_str(&line).unwrap();
+        let origin = peer["origin"].as_str().unwrap();
+        let token = peer["token"].as_str().unwrap();
+        let client = reqwest::Client::new();
+        let start = desktop_http::BeginNodeUpdate {
+            version:"1.2.3".into(), sha256:"b".repeat(64), request_id:"retry-request".into(),
+        };
+        let current = begin_node_update(&client, origin, "workstation", token, &start).await.unwrap();
+        assert_eq!(current.id, "queued-operation");
+        assert_eq!(current.state.as_str(), "waiting");
+        assert!(!current.cancel_requested);
+        let cancelled = request_node_cancellation(&client, origin, "workstation", token, &current.id).await.unwrap();
+        assert_eq!(cancelled.id, current.id);
+        assert!(cancelled.cancel_requested);
+        drop(child.stdin.take());
+        assert!(tokio::time::timeout(Duration::from_secs(10), child.wait()).await.unwrap().unwrap().success());
+
+        let app = Router::new()
+            .route("/im/v1/nodes/workstation/update", post(|| async { Json(json!({"id":"op", "cancel_requested":false})) }))
+            .route("/im/v1/nodes/workstation/update/cancel", post(|| async { Json(json!({"id":"another-operation", "state":"waiting", "cancel_requested":true})) }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let invalid = begin_node_update(&client, &origin, "workstation", "fixture", &start).await;
+        assert!(matches!(invalid, Err(error) if error.starts_with("Invalid node update reply")));
+        let wrong_id = request_node_cancellation(&client, &origin, "workstation", "fixture", "op").await;
+        assert!(matches!(wrong_id, Err(error) if error.contains("another operation")));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn updater_actions_require_a_body_before_changing_state() {
+        use crate::host_server::start_host_server;
+        use crate::notifications::NoopUiBridge;
+        let root = tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(root.path().to_owned()), ..Default::default()
+        }).unwrap();
+        let origin = "http://127.0.0.1:1";
+        let host = start_host_server(paths, Some(origin), None, Arc::new(NoopUiBridge::default())).await.unwrap();
+        let (tx, cancelled) = watch::channel(false);
+        host.state.updater.by_origin.lock().unwrap().entry(origin.to_owned()).or_default().cancel_tx = Some(tx);
+        let before = serde_json::to_value(build_updater_snapshot(&host.state)).unwrap();
+        let client = reqwest::Client::new();
+        let call = |op: &str| client.post(format!("http://127.0.0.1:{}/desktop/v1/updater/{op}", host.port))
+            .header("cookie", format!("__crewden_desktop_cap={}", host.state.cap_token));
+        for op in ["apply", "cancel", "open-installer"] {
+            let missing = call(op).send().await.unwrap();
+            assert_eq!(missing.status(), reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE, "{op}");
+            let empty_json = call(op).header("content-type", "application/json").send().await.unwrap();
+            assert_eq!(empty_json.status(), reqwest::StatusCode::BAD_REQUEST, "{op}");
+            assert_eq!(serde_json::to_value(build_updater_snapshot(&host.state)).unwrap(), before);
+            assert!(!*cancelled.borrow());
+        }
+        let installer = call("open-installer").json(&json!({})).send().await.unwrap();
+        assert_eq!(installer.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(installer.json::<Value>().await.unwrap()["detail"], "No target manifest");
+        let valid = call("cancel").json(&json!({})).send().await.unwrap();
+        assert!(valid.status().is_success());
+        assert!(*cancelled.borrow());
+        assert!(call("apply").json(&json!({})).send().await.unwrap().status().is_success());
+    }
 
     fn sample_manifest(platform: &str, pkg: &str, inst_name: &str, shell_protocol: u64) -> Value {
         let tag = "v1.4.0";
@@ -2638,7 +2732,14 @@ mod tests {
         assert_eq!(snap4.phase, "installer_ready");
 
         std::env::set_var("CREWDEN_SUPPRESS_OS_OPEN", "1");
-        open_downloaded_installer(&server.state).unwrap();
+        let client = reqwest::Client::new();
+        let open_installer = || client.post(format!("http://127.0.0.1:{}/desktop/v1/updater/open-installer", server.port))
+            .header("cookie", format!("__crewden_desktop_cap={}", server.state.cap_token));
+        let before = fs::read(paths.open_actions_log_path()).unwrap_or_default();
+        assert_eq!(open_installer().send().await.unwrap().status(), reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(fs::read(paths.open_actions_log_path()).unwrap_or_default(), before);
+        let opened = open_installer().json(&json!({})).send().await.unwrap();
+        assert!(opened.status().is_success());
         let actions_raw = fs::read_to_string(paths.open_actions_log_path()).unwrap();
         assert!(actions_raw.contains("launch_installer"));
         assert!(actions_raw.contains(&fake_installer_sha));

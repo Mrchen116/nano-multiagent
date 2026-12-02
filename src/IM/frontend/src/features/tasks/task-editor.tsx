@@ -1,15 +1,14 @@
+import type { TaskGraphOperation } from '@nano/product-contracts/im-task-http';
 import { randomUuid } from "../../random-uuid";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { useTranslation } from "../../i18n";
-import { authFetchJson } from "../auth/auth-fetch";
-import { listConversations } from "../chat/chat-api";
-import type { Conversation } from "../chat/chat-types";
+import { getConversation, listConversations } from "../chat/chat-api";
 import {
   getTaskGraph,
   TaskGraphReadError,
-  writeTaskGraph,
+  createTaskGraph, applyTaskGraph,
   type TaskGraph,
   type TaskMode,
   type TaskNode,
@@ -67,7 +66,7 @@ export function TaskEditor({
   });
   const members = useQuery({
     queryKey: ["task-conversation", conversationId],
-    queryFn: () => authFetchJson<Conversation>(`/im/v1/conversations/${encodeURIComponent(conversationId)}`),
+    queryFn: () => getConversation(conversationId),
     enabled: Boolean(conversationId),
   });
   const candidates = members.data?.participants.filter(actor => actor.type !== "system" && !actor.is_stale) ?? [];
@@ -120,11 +119,11 @@ export function TaskEditor({
     setBusy(true);
     setError("");
     const [type, id] = assignee.split(":");
-    const owner = assignee ? { type, id } : null;
+    const owner = type === "agent" || type === "user" ? { type, id } as const : null;
     try {
       let saved;
       if (!graph) {
-        saved = await writeTaskGraph("", {
+        saved = await createTaskGraph({
           title: title.trim(),
           description,
           result,
@@ -135,7 +134,7 @@ export function TaskEditor({
           request_key: requestKey,
         });
       } else {
-        const operations: Record<string, unknown>[] = [];
+        const operations: TaskGraphOperation[] = [];
         if (node) {
           operations.push({
             op: "update_task",
@@ -163,8 +162,8 @@ export function TaskEditor({
             assignee: owner,
           });
         }
-        saved = await writeTaskGraph(`/${encodeURIComponent(graph.graph_id)}/apply`, {
-          base_revision: revision,
+        saved = await applyTaskGraph(graph.graph_id, {
+          base_revision: revision ?? graph.revision,
           request_key: requestKey,
           operations,
           change_note: needsReworkReason ? note.trim() : "",

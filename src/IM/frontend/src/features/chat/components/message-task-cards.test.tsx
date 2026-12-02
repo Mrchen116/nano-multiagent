@@ -1,3 +1,4 @@
+import { taskReceipt } from '../../../test/task-receipt';
 import { createTestQueryClient, withDataRouter } from "../../../test/query-providers";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -92,7 +93,7 @@ describe("embedded live task_cards in MessagePane and stream sync", () => {
           const body = JSON.parse(init.body as string) as Record<string, unknown>;
           writes.push({ url, body });
           cardItems = [{ ...cardItems[0]!, status: "doing", revision: 5 }];
-          return Response.json({ graph_id: "tg-1", revision: 5 });
+          return Response.json(taskReceipt('tg-1',5));
         }
         if (url.includes("/im/v1/task-graphs/nodes")) {
           return Response.json({ items: cardItems });

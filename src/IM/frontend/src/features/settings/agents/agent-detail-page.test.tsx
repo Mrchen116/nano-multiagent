@@ -1,3 +1,4 @@
+import {lifecycleFixture} from "../../../test/lifecycle-fixture";
 import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
 import { useAuthStore } from '../../auth/auth-store';
 vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: () => () => undefined}));
@@ -194,7 +195,7 @@ describe("agent detail page", () => {
   it("disables immediately without saving or replacing the current configuration draft", async () => {
     const original = useAuthStore.getState().user;
     useAuthStore.setState({user: {id: "owner-1"} as never});
-    let lifecycle = {agent_id: "agent-core-1", desired: "enabled", observed: "enabled", revision: 1, applied_revision: 1};
+    let lifecycle = lifecycleFixture("agent-core-1");
     vi.stubGlobal("fetch", vi.fn(async (url, init) => {
       if (String(url).includes("/lifecycle")) {
         if (init?.method === "PUT") lifecycle = {...lifecycle, desired: "disabled", observed: "stopping", revision: 2};
@@ -219,13 +220,13 @@ describe("agent detail page", () => {
   it("removes the permanent deletion action when an Agent is turned back on", async () => {
     const original = useAuthStore.getState().user;
     useAuthStore.setState({user: {id: "owner-1"} as never});
-    let lifecycle = {agent_id: "agent-core-1", desired: "disabled", observed: "disabled", revision: 2, applied_revision: 2};
+    let lifecycle = lifecycleFixture("agent-core-1",{desired:"disabled",observed:"disabled",revision:2,applied_revision:2});
     vi.stubGlobal("fetch", vi.fn(async (url, init) => {
       if (String(url).endsWith("/lifecycle")) {
         if (init?.method === "PUT") lifecycle = {...lifecycle, desired: "enabled", observed: "enabled", revision: 3, applied_revision: 3};
         return Response.json(lifecycle);
       }
-      if (String(url).endsWith("/deletion")) return Response.json({eligible: true, revision: 2, profile_version: 1});
+      if (String(url).endsWith("/deletion")) return Response.json({agent_id:"agent-core-1",eligible:true,revision:2,profile_version:1});
       return Response.json({binding: null, creation: null});
     }));
     apiMocks.getAgentDetailStateMock.mockResolvedValue(makeDashboardDetailState());

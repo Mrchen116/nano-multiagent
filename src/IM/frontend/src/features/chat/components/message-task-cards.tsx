@@ -1,3 +1,4 @@
+import type { TaskGraphOperation } from '@nano/product-contracts/im-task-http';
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -42,7 +43,7 @@ export function MessageTaskCards({
   );
   if (!uniqueRefs.length) return null;
 
-  async function applyCardOperation(card: TaskGraphSummary, operation: Record<string, unknown>, key: string) {
+  async function applyCardOperation(card: TaskGraphSummary, operation: TaskGraphOperation, key: string) {
     setPendingKey(key);
     setErrorMessage(null);
     try {

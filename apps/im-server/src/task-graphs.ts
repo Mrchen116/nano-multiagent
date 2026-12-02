@@ -1,3 +1,6 @@
+import {query} from './context.js';
+import { taskHttp } from '@nano/product-contracts/im-task-http';
+import { jsonRouteOptions } from './json-response.js';
 import {
   MAX_PROPOSED_TASKS_PER_CONVERSATION,
   MAX_TASK_WAIT_MS,
@@ -1594,19 +1597,12 @@ export class TaskGraphService {
 }
 export function registerTaskGraphRoutes(app: FastifyInstance, ctx: ImContext) {
   const service = ctx.gateway.tasks ?? new TaskGraphService(ctx.db,ctx.messaging);
-  for (const [method,path,action] of [
-    ["GET","/im/v1/task-graphs/focus","focus"],
-    ["GET","/im/v1/task-graphs/nodes","nodes"],
-    ["GET","/im/v1/task-graphs/:graph_id/runtime","runtime"],
-    ["GET","/im/v1/task-graphs","list"], ["GET","/im/v1/task-graphs/:graph_id","get"],
-    ["GET","/im/v1/conversations/:conversation_id/task-activity","activity"],
-    ["POST","/im/v1/task-graphs","create"], ["POST","/im/v1/task-graphs/:graph_id/apply","apply"],
-    ["DELETE","/im/v1/task-graphs/:graph_id","delete"],
-  ] as const)
-    app.route({method,url:path,handler:async (req, reply) => {
+  for (const action of Object.keys(taskHttp) as (keyof typeof taskHttp)[]) {
+    const operation = taskHttp[action];
+    app.route({...jsonRouteOptions(operation),handler:async (req, reply) => {
       const principal = await ctx.identity.authenticateRequest(req);
       try {
-        const args: Obj = { ...(req.query as Obj), ...(req.body as Obj), ...(req.params as Obj) };
+        const args: Obj = { ...query(req, operation.route), ...(req.body as Obj), ...(req.params as Obj) };
         if (args.limit !== undefined) args.limit = Number(args.limit);
         if(action==="runtime")return await service.runtimeState({kind:"user",id:principal.id},args);
         return attachHumanAvatars(ctx.db, await service.executeChecked({ kind: "user", id: principal.id }, action!, args));
@@ -1625,4 +1621,5 @@ export function registerTaskGraphRoutes(app: FastifyInstance, ctx: ImContext) {
         throw e;
       }
     }});
+  }
 }

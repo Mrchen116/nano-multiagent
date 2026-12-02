@@ -1,3 +1,6 @@
+import {setMediaDownloadAgent} from '@nano/product-contracts/im-media-http';
+import { decodeRelayInput,nodeNotices,nodeRegistrationAck } from '@nano/product-contracts/im-chat-http';
+import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { typedRuntimeRequest } from '@nano/product-contracts/runtime-rpc';
 import {isCurrentSkillUsage,isNodeCommand,nodeCommands,type NodeHandlers,type NodeParams,type NodeReply} from '@nano/product-contracts/node-rpc';
 import {dispatchNodeCommand} from './node-rpc.js';
@@ -25,11 +28,11 @@ import {CapabilityRequests} from './capability-requests.js';
 import { NodeTrajectory } from './trajectory.js';
 import { LocalNodeBridge } from './local-bridge.js';
 import { probeDesktopWorkers } from './local-admin.js';
-import { registeredDshModelDescriptors, WorkerModelCatalogManager, type ExternalCliRuntime } from './worker-models.js';
+import { registeredDshModelDescriptors, WorkerModelCatalogManager } from './worker-models.js';
 import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
 import { WorkSync, NodeStore, TaskExecution, TaskContext, ScheduleDeletions, SingleThread, WorkerApprovals, GlobalAgent, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, ProactiveCoordinator, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, installBuiltinSkills, needsAttention, type HeartbeatSettings, type ProductCall } from '@nano/personal-assistant';
-import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type AgentDeletionIntent, type AgentLifecycleSnapshot, type EventDeliveryFrame, type EventSourceManifest, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type RelayInput, type WorkerModelOption, type WorkerRuntime} from '@nano/product-contracts';
+import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type WorkerRuntime} from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector } from '@nano/dsh-integration/client';
 import { LocalEventPluginRuntime } from './event-plugin-host.js';
 import { LogicalClockController } from './logical-clock.js';
@@ -305,7 +308,11 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
         await rpc.request('initialize', { protocol: 1, recoveryMarkers: true,
           ownerTimezone: proactiveCoordinator.effectiveTimeZone(),
           ...(logicalClock ? { initialLogicalNowMs: logicalClock.now() } : {}),
-          blockedScheduleIds: frozen.flatMap(frame => frame.payload.schedule_ids ?? []), lifecycle: states, taskStopFences:stops.map(i=>({sessionId:i.binding.sessionId,stoppedAt:i.stoppedAt??i.input.message.created_at})), taskStops:stops.filter(i=>!i.text).map(i=>i.binding.sessionId), packageManager: installedPackageManager(release), agents: partition.agents,
+          blockedScheduleIds: frozen.flatMap(frame => {
+            const ids = frame.payload.schedule_ids ?? [];
+            if (!Array.isArray(ids) || !ids.every((id): id is string => typeof id === 'string')) throw new Error('Invalid frozen schedule IDs');
+            return ids;
+          }), lifecycle: states, taskStopFences:stops.map(i=>({sessionId:i.binding.sessionId,stoppedAt:i.stoppedAt??i.input.message.created_at})), taskStops:stops.filter(i=>!i.text).map(i=>i.binding.sessionId), packageManager: installedPackageManager(release), agents: partition.agents,
           workerCatalog,
           registeredDshModels: registeredDshModelDescriptors(config),
           providers: providerProfiles(config.llm).providers,
@@ -350,25 +357,12 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
     runningSessionsByPartition.set(partition.key, partitionRunning);
     supervisor.onNotification((method, value) => {
       if (method === 'session.status') {
-        const s = value as { sessionId?: string; status?: string };
-        if (typeof s.sessionId === 'string' && s.sessionId) {
-          if (s.status === 'running') partitionRunning.add(s.sessionId);
-          else partitionRunning.delete(s.sessionId);
-        }
+        if (value.status === 'running') partitionRunning.add(value.sessionId);
+        else partitionRunning.delete(value.sessionId);
       } else if (method === 'runtime.workers.models.observed') {
-        const payload = value as {
-          runtime?: string;
-          models?: WorkerModelOption[];
-          defaultModel?: string | null;
-          resolvedPath?: string | null;
-        };
-        if (
-          (payload.runtime === 'codex' || payload.runtime === 'claude' || payload.runtime === 'antigravity') &&
-          Array.isArray(payload.models) &&
-          payload.models.length > 0
-        ) {
+        if (value.models.length > 0) {
           void workerModelCatalog
-            .observe(payload.runtime as ExternalCliRuntime, payload.models, payload.defaultModel ?? null, payload.resolvedPath)
+            .observe(value.runtime, value.models, value.defaultModel, value.resolvedPath)
             .then(async changed => {
               if (changed) {
                 await fanOutWorkerCatalog();
@@ -414,11 +408,11 @@ const relay = new WebRelayConnection({
     const command = isNodeCommand(frame.type) ? frame.type : undefined;
     if (command && nodeCommands[command].inspection) {await admitted(()=>dispatch(command,payload));return;}
     if (frame.type === 'agent.deletion.apply') {
-      void deletions.apply(payload as unknown as AgentDeletionIntent).catch(reportError);
+      void deletions.apply(nodeNotices['agent.deletion.apply'].parse(payload)).catch(reportError);
       return;
     }
     if (command === 'agent.deletion.preview') {await dispatch(command,payload);return;}
-    if (frame.type === 'agent.lifecycle.apply') { await agentLifecycle.apply(payload as unknown as AgentLifecycleSnapshot); return; }
+    if (frame.type === 'agent.lifecycle.apply') { await agentLifecycle.apply(nodeNotices['agent.lifecycle.apply'].parse(payload)); return; }
     if (frame.type === 'relay.message' && agentLifecycle.synchronized && typeof payload.agent_id === 'string')
       await agentLifecycle.waitFor(payload.agent_id);
     else await lifecycleSync;
@@ -456,15 +450,18 @@ const relay = new WebRelayConnection({
     try {
     if (command) {await dispatch(command,payload);return;}
     if(frame.type==='task.execution.changed'){await tasks.recover([String(payload.agent_id)]);return;}
-    if (frame.type === 'trajectory.prepare') { trajectory.prepare(payload.scope as Parameters<NodeTrajectory['prepare']>[0], String(payload.ticket)); return; }
+    if (frame.type === 'trajectory.prepare') {
+      const {scope,ticket} = nodeNotices['trajectory.prepare'].parse(payload);
+      trajectory.prepare(scope,ticket); return;
+    }
     if (frame.type === 'trajectory.close') { trajectory.close(String(payload.observer_id)); return; }
     if (['channels.bootstrap.request', 'channel.reconcile', 'channel.reconnect'].includes(frame.type)) await managed.handle(frame);
     if (frame.type === 'event_source.reconcile') {
-      await managedEventSources.reconcile(payload as unknown as EventSourceManifest);
+      await managedEventSources.reconcile(nodeNotices['event_source.reconcile'].parse(payload));
       return;
     }
     if (frame.type === 'event.delivery') {
-      const delivery = payload as unknown as EventDeliveryFrame;
+      const delivery = nodeNotices['event.delivery'].parse(payload);
       const state = store.lifecycle.snapshot(delivery.agent_id);
       const allowed = Boolean(
         agents.some(agent => agent.agentId === delivery.agent_id && agent.mode === 'global') &&
@@ -518,9 +515,8 @@ const relay = new WebRelayConnection({
       });
       return;
     }
-    if (frame.type === 'heartbeat.trigger') await heartbeat.tick(String(payload.agent_id), true);
     if (frame.type === 'relay.message') {
-      const input = frame.payload as unknown as RelayInput;
+      const input = decodeRelayInput(frame.payload);
       if(input.metadata.node_epoch !== undefined && input.metadata.node_epoch!==relay.registration?.node_epoch)throw new Error('Stale relay epoch');
       if (!agents.some(agent=>agent.agentId===input.agent_id))throw new Error('Unknown relay target');
       if (agents.find(agent => agent.agentId === input.agent_id)?.mode === 'global') await globalProduct.receive(input);
@@ -550,7 +546,8 @@ const relay = new WebRelayConnection({
       if (!current()) return;
       try {
         if (!initialized) {
-          const transitions=agentLifecycle.synchronize(registration.agent_lifecycles as AgentLifecycleSnapshot[]);
+          const snapshot=nodeRegistrationAck.runtime.parse(registration);
+          const transitions=agentLifecycle.synchronize(snapshot.agent_lifecycles);
           lifecycleSync=transitions;
           // Target-specific Relay dispatch can proceed as soon as its transition
           // completes. Start Work transport before waiting on the rest of the node.
@@ -564,10 +561,10 @@ const relay = new WebRelayConnection({
           workAvailable=true;workSync.signal();
           await transitions;
           if (!current()) return;
-          for (const intent of (registration.agent_deletions ?? []) as AgentDeletionIntent[])
+          for (const intent of snapshot.agent_deletions ?? [])
             void deletions.apply(intent).catch(reportError);
-          if (typeof registration.owner_timezone === 'string') {
-            store.setOwnerTimezone(registration.owner_timezone);
+          if (typeof snapshot.owner_timezone === 'string') {
+            store.setOwnerTimezone(snapshot.owner_timezone);
             await syncRuntimeTimeZone();
           }
           initialized = true;
@@ -738,8 +735,8 @@ async function downloadImage(url: string, agentId: string) {
     if (url.startsWith('external:')) return external.image(url, agentId).data.toString('base64');
     const target = new URL(url, config.im_service.url);
     if (target.origin !== new URL(config.im_service.url).origin) throw new Error('Image must come from the authenticated IM media service');
-    target.searchParams.set('agent_id', agentId);
-    const response = await fetch(target, { headers: { Authorization: `Bearer ${relay.registration?.gateway_access_token ?? config.im_service.token}` } });
+    setMediaDownloadAgent(target, agentId);
+    const response = await fetchImHttp(target, { headers: { Authorization: `Bearer ${relay.registration?.gateway_access_token ?? config.im_service.token}` } });
     if (!response.ok) throw new Error(`Image download failed: ${response.status}`);
     return Buffer.from(await response.arrayBuffer()).toString('base64');
 }
@@ -1063,7 +1060,10 @@ if (logicalClock) {
   heartbeat.useClock(readLogicalNow);
   proactiveCoordinator.useClock(readLogicalNow);
 }
-runtime.onNotification((method, value) => { if (method === 'configuration.catalog.changed' || method === 'knowledge.changed') publishCatalogChange(); if (method === 'heartbeat.subscription') { const data = value as { agentId: string; enabled: boolean }; heartbeat.subscription(data.agentId, data.enabled); } });
+runtime.onNotification((method, value) => {
+  if (method === 'configuration.catalog.changed' || method === 'knowledge.changed') publishCatalogChange();
+  if (method === 'heartbeat.subscription') heartbeat.subscription(value.agentId, value.enabled);
+});
 const updater = new NodeUpdater(configuration, {
   onError: reportError,
   prepare: async operationId => {

@@ -8,6 +8,16 @@ Context 相关验证按 [Agent Context Engineering](agent-context-engineering.md
 
 测试创建的进程、模拟器、浏览器会话与临时产物按 [测试资源回收](worktree-runtime.md#测试资源回收) 管理；验证结束即处理，不等 PR 合入。
 
+## 当前版本的跨边界接口
+
+当前 checkout 的存量接口和新接口一起受检。运行 `pnpm build` 后执行 `pnpm inventory:contracts` 对账生产树；`--json` 输出操作、方向与源码位置。`pnpm check:client-contracts` 检查 Swift 和 Rust 生成结果。包的公开入口以各自的 package.json exports 与构建产物为准。
+
+IM JSON 操作在现有领域定义方法、路径、编码、输入与返回分支，Web/Node 调用具体操作，再由既有鉴权封装发送。Fastify 继续使用领域注册函数；同一方法按不同身份返回不同字段时，在该操作内分别解码。二进制和流由原本的传输发送字节。全树清单比较正式路由和领域操作，不能用测试里单独构造的路由充当生产注册。
+
+查询参数随 HTTP 操作声明。必填字段、重复键及未知键在发送和接收处校验。Swift 的请求、成功和失败回包使用从同一组 schema 构建的验证器。库存也对账 Node 与 IM 的双向 WebSocket、运行时 stdio RPC、评测控制 socket 和通知的真实调用与分发点。Windows CI 编译两个 C# 宿主，并通过真实可执行文件验证辅助命令。新建传输入口时，需要在库存中关联其生产者、消费者和线路测试。
+
+类型检查验证必填输入、动作和穷尽分发。真实 HTTP 检查方法、正文、媒体类型、响应字段与状态，权限流程还需检查操作后受保护资源是否可访问。前端构建完成后，在 `src/IM/frontend` 运行 `npx playwright install chromium` 和 `npx tsx tests/team-membership.browser.ts`，在临时 IM 上核对申请、批准和撤权。测试与收发双方取自同一版本。
+
 ## 1) 永久测试的准入与停止条件（核心）
 
 一项测试只有同时满足以下条件，才值得进入长期套件：

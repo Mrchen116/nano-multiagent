@@ -1,3 +1,5 @@
+import { settingsHttp } from '@nano/product-contracts/im-settings-http';
+import { jsonRouteOptions } from './json-response.js';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AgentDeletionIntent, AgentDeletionView, AgentWorkspaceWitness } from '@nano/product-contracts';
@@ -149,8 +151,7 @@ export function registerAgentDeletionRoutes(app: FastifyInstance, ctx: ImContext
       ...(saved ? {operation:{operation_id:saved.operation_id,state:operationState,delete_workspace:!!saved.workspace_json,
         ...(saved.error_detail ? {error_detail:saved.error_detail} : {})}} : {})};
   };
-  const path = '/im/v1/agents/:agent_id/deletion';
-  app.get(path, async (req,reply) => {
+  app.route({...jsonRouteOptions(settingsHttp.deletion), handler: async (req,reply) => {
     reply.header('Cache-Control','private, no-store');
     const profile = authorized(req), state = view(profile);
     if (!state.eligible) return state;
@@ -160,13 +161,11 @@ export function registerAgentDeletionRoutes(app: FastifyInstance, ctx: ImContext
     } catch {
       return state;
     }
-  });
-  app.post(path, async (req,reply) => {
+  }});
+  app.route({...jsonRouteOptions(settingsHttp.deleteAgent), handler: async (req,reply) => {
     reply.header('Cache-Control','private, no-store');
     const profile = authorized(req), input = body(req);
-    if (typeof input.request_id!=='string' || !input.request_id || input.request_id.length>200
-      || !Number.isSafeInteger(input.expected_revision) || !Number.isSafeInteger(input.expected_profile_version)
-      || input.workspace_witness!==undefined && typeof input.workspace_witness!=='string') fail(422,'invalid_agent_deletion');
+    if (!settingsHttp.deleteAgent.bodySchema.safeParse(input).success) fail(422,'invalid_agent_deletion');
     const prior = operation(profile);
     if (prior) {
       if (prior.request_id!==input.request_id || (prior.workspace_json ? JSON.parse(prior.workspace_json).witness : undefined)!==input.workspace_witness)
@@ -199,8 +198,8 @@ export function registerAgentDeletionRoutes(app: FastifyInstance, ctx: ImContext
     ctx.gateway.trajectory.closeAgent(profile.agent_id);
     if (saved.state==='waiting_node') ctx.gateway.send(profile.node_id,{type:'agent.deletion.apply',payload:deletionIntent(saved)});
     return reply.code(202).send(view(profile,saved));
-  });
-  app.post(`${path}/retry`,(req,reply) => {
+  }});
+  app.route({...jsonRouteOptions(settingsHttp.retryDeletion), handler: (req,reply) => {
     const profile = authorized(req), saved = operation(profile);
     if (!saved || saved.operation_id!==body(req).operation_id) fail(404,'agent_deletion_not_found');
     if (saved.state==='deleted' || saved.state==='deleting') return view(profile,saved);
@@ -208,5 +207,5 @@ export function registerAgentDeletionRoutes(app: FastifyInstance, ctx: ImContext
     db.prepare("UPDATE agent_deletions SET state='waiting_node',error_detail=NULL WHERE operation_id=?").run(saved.operation_id);
     ctx.gateway.send(profile.node_id,{type:'agent.deletion.apply',payload:deletionIntent(saved)});
     return reply.code(202).send(view(profile,operation(profile)));
-  });
+  }});
 }

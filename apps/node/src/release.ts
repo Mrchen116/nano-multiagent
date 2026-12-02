@@ -60,7 +60,7 @@ export async function loadTrustedReleaseOptions(root = releaseRoot): Promise<Par
  * Returns:
  *   Actual managed release, or a source checkout identity.
  */
-export async function loadNodeRelease(root = releaseRoot): Promise<NodeRelease> {
+export async function loadNodeRelease(root = releaseRoot): Promise<NodeRelease & ({kind:"managed"; sha256:string; source_commit:string} | {kind:"source"})> {
   let manifest: ReleaseManifest | null;
   try {
     const raw = JSON.parse(await readFile(resolve(root, '.release-manifest.json'), 'utf8'));

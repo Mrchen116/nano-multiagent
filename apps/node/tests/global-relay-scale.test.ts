@@ -7,7 +7,15 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { WebRelayConnection, type ProtocolFrame } from '@nano/channels';
 import { prepareProfile, RuntimeClient } from '@nano/dsh-integration/client';
 import { GlobalAgent, InboxStore, NodeStore, type ProductCall } from '@nano/personal-assistant';
+import {decodeRelayInput} from '@nano/product-contracts/im-chat-http';
 import type { AgentConfiguration, AgentLifecycleSnapshot, RelayInput } from '@nano/product-contracts';
+
+function receipt(frame:ProtocolFrame) {
+  if(frame.type==='agent.session.ensure')return {session_id:frame.payload.session_id};
+  if(frame.type==='node.delivery_receipt')return {relay_task_id:frame.payload.relay_task_id};
+  if(frame.type==='agent.message')return {message_id:'published',conversation_id:'room',target_id:'room',target_kind:'conversation_id',source_agent_id:'agent'};
+  return {};
+}
 
 it('keeps a second Global available through Relay while an old child blocks recovery of its own root', async () => {
   const home = await mkdtemp(join(tmpdir(), 'nano-global-relay-scale-'));
@@ -54,9 +62,9 @@ it('keeps a second Global available through Relay while an old child blocks reco
         const frame=JSON.parse(String(data)) as ProtocolFrame;
         traffic.push(frame);
         const targets=(frame.payload.targets ?? []) as string[];
-        const result={conversations:targets.map(target=>({target,name:target,conversation_type:'direct'}))};
+        const result={conversations:targets.map(target=>({target,name:target,kind:'direct',channel:'web',participants:[],conversation_type:'direct'}))};
         connection.send(JSON.stringify({type:frame.type==='conversation.query'?'conversation.query.result':'ack',payload:{message_type:frame.type,request_id:frame.payload.request_id,
-          relay_request_ids:1,ok:true,result}}));
+          relay_request_ids:1,ok:true,...receipt(frame),result}}));
       });
     });
     const fixture=join(home,'fixture.mjs');
@@ -115,7 +123,7 @@ it('keeps a second Global available through Relay while an old child blocks reco
     const start=async(cold=false)=>{
       native=new RuntimeClient({home,cwd:home,env:cold?{NANO_TEST_COLD:'1'}:{},onLog:text=>{logs+=text;}});
       native.rpc.handle('product.task_context.prepare',()=>({messages:[],revoked:[]}));
-      native.rpc.handle('product.task_context.commit',()=>null);
+      native.rpc.handle('product.task_context.commit',()=>({confirmed:[]}));
       await native.rpc.request('initialize',{protocol:1,recoveryMarkers:true,agents:cold?agents:agents.slice(0,1),bindings:cold?bindings:bindings.slice(0,1)});
     };
     step('seed DSH');await deadline(start());
@@ -140,7 +148,7 @@ it('keeps a second Global available through Relay while an old child blocks reco
 
     relay=new WebRelayConnection({url:`http://127.0.0.1:${(server.address() as {port:number}).port}`,
       credentials:()=>({accessToken:'fixture',registration:{node_id:'scale-node',agents:agents.map(agent=>agent.agentId)}}),
-      onFrame:frame=>frame.type==='relay.message' ? product!.receive(frame.payload as unknown as RelayInput) : undefined,
+      onFrame:frame=>frame.type==='relay.message' ? product!.receive(decodeRelayInput(frame.payload)) : undefined,
       onError:error=>errors.push(error)});
     product=new GlobalAgent({nodeId:'scale-node',ownerId:'owner',agents,store,inbox,runtime:{
         request: async (method, value) => {
@@ -209,7 +217,8 @@ it('delivers a Relay frame through the production Node assembly before another t
         const ack=()=>connection.send(JSON.stringify({type:frame.type==='conversation.query'?'conversation.query.result':'ack',payload:{
           ok:true,message_type:frame.type,request_id:frame.payload.request_id,relay_request_ids:1,
           work_sync_http:1,agent_lifecycle_v1:1,node_epoch:1,agent_lifecycles:lifecycles,
-          schedule_ids:[],result:{conversations:targets.map(target=>({target,name:target,conversation_type:'direct'}))},
+          ...receipt(frame),
+          schedule_ids:[],result:{conversations:targets.map(target=>({target,name:target,kind:'direct',channel:'web',participants:[],conversation_type:'direct'}))},
         }}));
         if(frame.type==='task.execution.frozen_schedules'&&frame.payload.agent_id==='a'&&++queries===2)held=ack;
         else ack();

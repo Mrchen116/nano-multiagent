@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
 import { stat, mkdtemp, rm } from 'node:fs/promises';
@@ -93,6 +95,17 @@ describe('LogicalClockController', () => {
         `partitions:${targetMs}:true`,
         `partitions:${targetMs}:true`,
       ]);
+
+      const python = await promisify(execFile)('python3', ['-c', [
+        'from pathlib import Path',
+        'from datetime import datetime, timezone',
+        'from scripts.proactivity_evidence import ClockClient',
+        'import json, sys',
+        'clock = ClockClient(Path(sys.argv[1]))',
+        'now = clock.status()',
+        'print(json.dumps(clock.advance(datetime.fromtimestamp(now["nowMs"]/1000, timezone.utc))))',
+      ].join('\n'), sockPath], {cwd: new URL('../../../', import.meta.url), timeout: 15_000});
+      expect(JSON.parse(python.stdout)).toEqual(advanced);
 
       await expect(rpcCall(sockPath, 'clock.advance', { targetMs: targetMs - 1000 })).rejects.toThrow('monotonic');
     } finally {

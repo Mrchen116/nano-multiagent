@@ -1,3 +1,4 @@
+use crate::host_server::desktop_http;
 use crate::config::{sha256_hex, DesktopPaths, StoredSessionEntry};
 use crate::generated_contracts::{
     UserNotificationKindContract, UserStreamNotificationHint, WireEnum,
@@ -1228,9 +1229,7 @@ async fn sync_conversations_and_cursor(
     let ui = host.ui_bridge.as_ref();
     let http_client = &host.http_client;
     let im_origin = &active.im_origin;
-    let sync_url = format!("{}/im/v1/sync", im_origin);
-    if let Ok(res) = http_client
-        .get(&sync_url)
+    if let Ok(res) = desktop_http::SYNC.request(http_client, im_origin)
         .bearer_auth(access_token)
         .send()
         .await
@@ -1246,9 +1245,7 @@ async fn sync_conversations_and_cursor(
     }
 
     // Fallback to GET /im/v1/conversations if /im/v1/sync is unavailable
-    let convs_url = format!("{}/im/v1/conversations", im_origin);
-    if let Ok(conv_res) = http_client
-        .get(&convs_url)
+    if let Ok(conv_res) = desktop_http::CONVERSATIONS.request(http_client, im_origin)
         .bearer_auth(access_token)
         .send()
         .await
@@ -1311,11 +1308,8 @@ async fn run_single_session_stream(
     };
 
     // 3. Mint WS ticket and connect to /im/ws/user
-    let ticket_url = format!("{}/im/v1/auth/ws-ticket", active.im_origin);
-    let Ok(ticket_res) = http_client
-        .post(&ticket_url)
+    let Ok(ticket_res) = desktop_http::WS_TICKET.request(http_client, &active.im_origin, &json!({}))
         .bearer_auth(&access_token)
-        .json(&json!({}))
         .send()
         .await
     else {
@@ -1340,8 +1334,8 @@ async fn run_single_session_stream(
         "ws"
     };
     let _ = ws_url.set_scheme(ws_scheme);
-    ws_url.set_path("/im/ws/user");
-    ws_url.query_pairs_mut().append_pair("ticket", ticket);
+    ws_url.set_path(desktop_http::USER_SOCKET.path);
+    desktop_http::UserSocketQuery { ticket: ticket.to_owned() }.append_to(&mut ws_url);
 
     let Ok(mut req) = ws_url.as_str().into_client_request() else {
         return;

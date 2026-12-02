@@ -1,3 +1,4 @@
+import { desktopWindowEvents } from '@nano/product-contracts/window-bridge';
 import { randomUuid } from "../../../random-uuid";
 import { ComposerAttachmentButton, useComposerHeight } from "./composer-controls";
 import { timelineDividerMessageIds } from "@nano/product-contracts/client-parity";
@@ -85,6 +86,7 @@ import { PersonPopover, type PersonPopoverAnchor } from "./person-popover";
 import {
   editComposerDraft,
   useComposerDraft,
+  persistDesktopComposerDrafts,
   EMPTY_COMPOSER_SNAPSHOT,
   threadDraftKey,
   writeComposerSnapshot,
@@ -456,6 +458,13 @@ export function MessagePane({
       noticeTimerRef.current = null;
     }
   }, [conversation.id, composerSnapshots]);
+
+  useEffect(() => {
+    if (!isDesktopClient()) return;
+    const flush = () => persistDesktopComposerDrafts(composerSnapshots);
+    window.addEventListener(desktopWindowEvents.reload, flush);
+    return () => window.removeEventListener(desktopWindowEvents.reload, flush);
+  }, [composerSnapshots]);
 
   useEffect(() => {
     mountedRef.current = true;

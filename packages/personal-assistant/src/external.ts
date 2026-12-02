@@ -1,3 +1,5 @@
+import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
+import { mediaHttp } from '@nano/product-contracts/im-media-http';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { basename, isAbsolute } from 'node:path';
@@ -118,16 +120,13 @@ export class ExternalChannels {
         const identity = options.store.lifecycle.current();
         if (!identity) return im(path, request);
         const revision = options.store.lifecycle.assert(identity.agentId, identity.revision);
-        const url = new URL(path, 'http://local');
         const headers = new Headers(request?.headers);
         headers.set('x-agent-lifecycle-revision', String(revision));
         let body = request?.body;
         if (typeof body === 'string' && headers.get('content-type') === 'application/json') {
           body = JSON.stringify({ ...JSON.parse(body), lifecycle_revision: revision });
-        } else {
-          url.searchParams.set('lifecycle_revision', String(revision));
         }
-        return im(url.pathname + url.search, { ...request, headers, body });
+        return im(path, { ...request, headers, body });
       },
     };
   }
@@ -1150,14 +1149,11 @@ export class ExternalChannels {
                       uploadedAttachments.push(JSON.parse(blob.uploaded) as ChatAttachment);
                     } else {
                       const fileName = att.file_name || blob.fileName || 'image.png';
-                      const uploaded = await this.options.im(
-                        `/im/v1/conversations/${encodeURIComponent(chat.shadowId!)}/images?agent_id=${encodeURIComponent(chat.agentId)}&file_name=${encodeURIComponent(fileName)}&screenshot=1`,
-                        {
-                          method: 'POST',
-                          headers: { 'Content-Type': blob.mediaType, 'Idempotency-Key': `shadow-out:${attUrl}` },
-                          body: new Uint8Array(blob.data),
-                        },
-                      ) as ChatAttachment;
+                      const upload = mediaHttp.uploadImage.request({
+                        params:{conversation_id:chat.shadowId!}, contentType:blob.mediaType, body:new Uint8Array(blob.data),
+                        query:{agent_id:chat.agentId, file_name:fileName, screenshot:'1', lifecycle_revision:this.options.store.lifecycle.current()?.revision}, idempotencyKey:`shadow-out:${attUrl}`,
+                      });
+                      const uploaded = upload.decode(await this.options.im(upload.path,upload.init));
                       this.state.uploaded(attUrl, uploaded);
                       uploadedAttachments.push(uploaded);
                     }
@@ -1195,14 +1191,15 @@ export class ExternalChannels {
     const chat = this.state.chat(row.chatId)!;
     const provider = chatProvider(chat);
     if (!chat.shadowId) {
-      const result = await this.options.im('/im/v1/conversations/external/find-or-create', json({
+      const op = chatRelayHttp.externalChat.request({body:{
         external_source: provider,
         external_chat_id: chat.sourceId,
         agent_id: chat.agentId,
         title: chatTitle(chat, this.options.agentName),
         is_group: chat.isGroup,
         participant_ids: [`user:${this.options.ownerId}`, `agent:${chat.agentId}`],
-      })) as { id: string };
+      }});
+      const result = chatRelayHttp.externalChat.receipt.parse(await this.options.im(op.path,op.init));
       chat.shadowId = result.id;
       this.state.saveChat(chat);
       this.options.store.aliasConversation(chat.agentId, result.id, chat.id);
@@ -1214,10 +1211,10 @@ export class ExternalChannels {
         attachments.push(JSON.parse(blob.uploaded));
       } else {
         const fileName = attachment.file_name || (blob.mediaType.startsWith('image/') ? 'image.png' : 'attachment.bin');
-        const uploaded = await this.options.im(
-          `/im/v1/uploads?conversation_id=${encodeURIComponent(chat.shadowId!)}&agent_id=${encodeURIComponent(chat.agentId)}&file_name=${encodeURIComponent(fileName)}${this.options.personalAgent?.(chat.agentId) ? '&external_incoming=1' : ''}`,
-          { method: 'POST', headers: { 'Content-Type': blob.mediaType }, body: new Uint8Array(blob.data) },
-        );
+        const query = {conversation_id:chat.shadowId!, agent_id:chat.agentId, file_name:fileName, lifecycle_revision:this.options.store.lifecycle.current()?.revision,
+          external_incoming:this.options.personalAgent?.(chat.agentId) ? '1' : undefined};
+        const upload = mediaHttp.upload.request({ query, contentType:blob.mediaType, body:new Uint8Array(blob.data) });
+        const uploaded = upload.decode(await this.options.im(upload.path,upload.init));
         this.state.uploaded(attachment.url, uploaded);
         attachments.push(uploaded);
       }
@@ -1227,9 +1224,8 @@ export class ExternalChannels {
       : (row.message.parts.length > 1
         ? row.message.parts.map(part => part.type === 'text' ? part.text : '[图片]').join('')
         : row.input.message.content);
-    const result = await this.options.im(
-      `/im/v1/conversations/${chat.shadowId}/${this.options.personalAgent?.(chat.agentId) ? 'external-incoming' : 'messages'}?agent_id=${encodeURIComponent(chat.agentId)}`,
-      json({
+    const route = this.options.personalAgent?.(chat.agentId) ? chatRelayHttp.externalIncoming : chatRelayHttp.gatewayMessage;
+    const op = route.request({params:{conversation_id:chat.shadowId!},query:{agent_id:chat.agentId},body:{
         sender_user_id: this.options.ownerId,
         sender_type: 'user',
         sender_source_id: row.message.senderId,
@@ -1248,8 +1244,10 @@ export class ExternalChannels {
         created_at: row.input.message.created_at,
         timezone: row.input.message.timezone,
         suppress_relay: true,
-      }, { 'Idempotency-Key': `shadow:${row.id}` }),
-    ) as { id: string };
+    }});
+    const headers = new Headers(op.init.headers);
+    headers.set('Idempotency-Key',`shadow:${row.id}`);
+    const result = route.receipt.parse(await this.options.im(op.path,{...op.init,headers}));
     this.state.mirrorInput(row.id, result.id);
   }
 
@@ -1331,9 +1329,6 @@ function ack(type: string, payload: Record<string, unknown> = {}): ProtocolFrame
   return { type: 'ack', payload: { message_type: type, ...payload } };
 }
 
-function json(body: unknown, headers: Record<string, string> = {}): RequestInit {
-  return { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) };
-}
 
 function approvalCard(id: string, request: Record<string, unknown>, group: boolean): Record<string, unknown> {
   const elements: unknown[] = [{ tag: 'markdown', content: `**${request.tool_name}**\n${group ? '需要 owner 审批；请在内部 IM 查看完整输入' : request.reason ?? '需要审批'}` }];

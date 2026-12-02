@@ -143,12 +143,12 @@ private struct AgentDelegationWindow: View {
 
     private func read(more: Bool) async {
         let requestedWindow = window, original = head, next = cursor
-        var query = [URLQueryItem(name: "window", value: requestedWindow), URLQueryItem(name: "limit", value: "8")]
         if more {
-            guard let next, let original, !loadingMore else { return }
+            guard next != nil, original != nil, !loadingMore else { return }
             loadingMore = true
-            query += [.init(name: "after_session", value: next), .init(name: "until", value: original.until)]
         }
+        let query = IMQuery.workDelegation(window: requestedWindow, limit: "8",
+            after_session: more ? next : nil, until: more ? original?.until : nil)
         defer { if more { loadingMore = false } }
         do {
             let page: AgentDelegationPage = try await client.get(agentPath(agentID) + "/work/delegation", query: query)
@@ -208,8 +208,7 @@ private struct AgentHistoricalSessions: View {
         guard !loading else { return }
         loading = true
         defer { loading = false }
-        var query = [URLQueryItem(name: "historical", value: "1")]
-        if let cursor { query.append(.init(name: "after_session", value: cursor)) }
+        let query = IMQuery.workCatalog(after_session: cursor, historical: "1")
         do {
             let page: AgentWorkCatalogPage = try await client.get(agentPath(agentID) + "/work/sessions", query: query)
             guard !Task.isCancelled else { return }

@@ -1,8 +1,8 @@
 import { PropsWithChildren, useEffect, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import { withAuthRequestTimeout } from "./auth-api";
-import { authFetchJson } from "./auth-fetch";
-import { AuthUser, accountEnabled, useAuthStore } from "./auth-store";
+import { currentUser } from "./member-api";
+import { accountEnabled, useAuthStore } from "./auth-store";
 import { useTranslation } from "../../i18n";
 
 /** Verify this tab against the server before mounting any company cache or transport. */
@@ -29,7 +29,7 @@ export function RequireAuth({ children }: PropsWithChildren) {
       setVerified(userId);
       return;
     }
-    void withAuthRequestTimeout(signal => authFetchJson<AuthUser>("/im/v1/auth/me", { signal })).then(snapshot => {
+    void withAuthRequestTimeout(currentUser).then(snapshot => {
       if (!disposed && useAuthStore.getState().replaceUser(snapshot)) setVerified(userId);
     }).catch(() => { if (!disposed) setFailed(true); });
     return () => { disposed = true; };

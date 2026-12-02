@@ -112,7 +112,7 @@ export function apply(ctx) {
     });
 
     registerNoopTaskHosts(client);
-    client.rpc.handle('product.task_execution.ack', () => null);
+    client.rpc.handle('product.task_execution.ack', () => ({ok:true}));
     client.rpc.handle('product.proactive.sync_observations', () => ({ synced_count: 0, unread_conversations: [] }));
 
     let unconsumedPending: Array<{ messageId: string; conversationId: string; timeMs: number; text: string }> = [];

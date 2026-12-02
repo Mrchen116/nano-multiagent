@@ -126,8 +126,7 @@ export function apply(ctx) {
         },
         approval: {
           enabled: true,
-          mode: 'auto' as const,
-          rules: [],
+          rules: 'nano' as const,
           unattendedFallback: 'allow' as const,
           reviewer: { provider: 'missing-provider', model: 'missing-model' },
         },
