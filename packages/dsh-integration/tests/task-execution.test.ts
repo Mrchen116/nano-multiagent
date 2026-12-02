@@ -223,7 +223,7 @@ export function apply(ctx){let call=0;
     client.rpc.handle('product.task_context.commit',()=>({confirmed:[]}));
     client.rpc.handle('product.task_execution.snapshot',async()=>{
       if(await readFile(join(home,'completed'),'utf8').catch(()=>null))return {kind:'quiescent',tasks:[]};
-      return {kind:'continue',tasks:(withdrawn?['B']:['A','B']).map(task=>({graph_id:'g',node_id:task==='A'?'n1':'n2',title:task,status:'doing',revision:withdrawn?2:1,unwoken_doing:true,doing_wake:doingWake(1),conversation:{id:'c'},relative_url:'/tasks/g'}))};
+      return {kind:'continue',tasks:(withdrawn?['B']:['A','B']).map(task=>({graph_id:'g',node_id:task==='A'?'n1':'n2',title:task,status:'doing',revision:withdrawn?2:1,updated_at:doingWake().at,unwoken_doing:true,doing_wake:doingWake(1),conversation:{id:'c'},relative_url:'/tasks/g'}))};
     });
     await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',revision:'1',provider:'deepseek-official',model:'deepseek-flash'}],bindings:[]});
     await client.rpc.request('session.ensure',{sessionId:'s',agentId:'a',ownerId:'o',revision:'1',cwd:home});

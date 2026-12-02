@@ -139,7 +139,7 @@ extension IMHTTPRoute {
         "GET /im/v1/users/:user_id/avatar": .init(required: [], optional: ["v"]),
         "GET /im/v1/sync": .init(required: [], optional: ["view"]),
         "GET /im/v1/nodes": .init(required: [], optional: ["include"]),
-        "GET /im/v1/nodes/:node_id/approval": .init(required: [], optional: ["workspace_root"]),
+        "GET /im/v1/nodes/:node_id/approval": .init(required: ["workspace_root"], optional: []),
         "GET /im/v1/agents/:agent_id/config": .init(required: [], optional: ["source"]),
         "GET /im/v1/agents/:agent_id/settings": .init(required: [], optional: ["view"]),
         "DELETE /im/v1/agents/:agent_id/channels/:channel_id": .init(required: ["channel_revision"], optional: []),
@@ -327,7 +327,7 @@ struct IMQuery: Sendable {
     static func controlSettings(view: String? = nil) -> Self {
         Self([("view", view)])
     }
-    static func controlNodeApproval(workspace_root: String? = nil) -> Self {
+    static func controlNodeApproval(workspace_root: String) -> Self {
         Self([("workspace_root", workspace_root)])
     }
     static func chatListContacts(q: String? = nil, kind: String? = nil, cursor: String? = nil) -> Self {

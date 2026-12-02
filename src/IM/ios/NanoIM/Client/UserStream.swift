@@ -138,7 +138,11 @@ actor UserStream {
                             }
                             guard let json = String(data: data, encoding: .utf8) else { throw URLError(.cannotDecodeContentData) }
                             _ = try IMNativeValidator.shared.userFrame(json, outgoing: false)
-                            continuation.yield(try JSONDecoder().decode(UserEvent.self, from: data))
+                            var event = try JSONDecoder().decode(UserEvent.self, from: data)
+                            if event.event_id == nil, let inner = event.data?["event_id"].doubleValue, inner > 0 {
+                                event.event_id = Int(exactly: inner)
+                            }
+                            continuation.yield(event)
                         }
                         continuation.finish()
                     } catch {

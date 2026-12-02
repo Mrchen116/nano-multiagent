@@ -294,10 +294,11 @@ extension ChatLocalFirstTests {
         await stub.hold("/im/v1/conversations/visitor", body: Data(), status: 503)
         let run = Task { await store.run() }
         await stub.waitUntilHeld()
-        let failed = expectation(description: "the visitor detail failure leaves access unknown")
-        withObservationTracking { _ = store.continuity.readFailures } onChange: { failed.fulfill() }
         await stub.release()
-        await fulfillment(of: [failed], timeout: 3)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while store.continuity.readFailures[.access(chat.id)] == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertNotNil(store.continuity.readFailures[.access(chat.id)])
         await store.loadConversations()
         XCTAssertTrue(store.checkingAccess.contains(chat.id))

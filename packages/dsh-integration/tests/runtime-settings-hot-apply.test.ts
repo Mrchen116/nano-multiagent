@@ -138,7 +138,7 @@ describe('DSH integration hot-apply of node worker_runtimes and approval.reviewe
         agents: [config],
         bindings: [binding],
         workerCatalog: initialCatalog,
-        registeredDshModels: [{ id: 'fixture:main-model', provider: 'fixture', model: 'main-model' }],
+        registeredDshModels: [{ name: 'fixture:main-model', provider: 'fixture', model: 'main-model' }],
       });
       await client.rpc.request('session.ensure', binding);
 

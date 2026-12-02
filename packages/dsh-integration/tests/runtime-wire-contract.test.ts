@@ -1,5 +1,6 @@
 import {PassThrough} from 'node:stream';
 import {expect,it,vi} from 'vitest';
+import {normalizeMessageArguments} from '../src/message-arguments.js';
 import {RpcPeer} from '../src/rpc.js';
 
 it('rejects invalid catalog items on the receiving stdio peer before invoking the handler',async()=>{
@@ -62,4 +63,32 @@ it('admits partial approval overrides and rejects mistyped supplied fields',asyn
     const rejected=node.request('initialize',{protocol:1,agents:[{...agent,approval:{enabled:'false'}}],bindings:[]});
     await expect(rejected).rejects.toMatchObject({code:-32602,message:expect.stringContaining('approval.enabled')});
   } finally {node.close();host.close();up.destroy();down.destroy();}
+});
+
+it('forwards existing IM attachments and checks the Inbox projection read by the runtime', async () => {
+  const up=new PassThrough(), down=new PassThrough();
+  const runtime=RpcPeer.open('stdio',down,up), node=RpcPeer.open('stdio',up,down);
+  const caller={sessionId:'session',rootSessionId:'session',agentId:'agent',ownerId:'owner',operationId:'op',callId:'call'};
+  const url='/im/v1/conversations/c/attachments/a';
+  let result: Record<string,unknown> = {status:'sent'};
+  try {
+    node.handle('product.call',()=>result);
+    for (const method of ['send_message','send_user_message'] as const) {
+      const args=normalizeMessageArguments({target:'current',text:'Document',attachments:[{url}]});
+      await expect(runtime.request('product.call',{...caller,method,args})).resolves.toEqual(result);
+    }
+    for (const [method,args,field] of [
+      ['inbox',{action:'read'},'target'], ['inbox',{action:'review'},'message_id'],
+      ['download_attachment',{},'attachment_id'], ['memory.conversations',{action:'read',afterTime:0,cutoff:1},'target'],
+    ] as const) {
+      await expect(runtime.request('product.call',{...caller,method,args})).rejects.toMatchObject({code:-32602,message:expect.stringContaining(field)});
+    }
+    const read=()=>runtime.request('product.call',{...caller,method:'inbox',args:{action:'read',target:'c'}});
+    result={};
+    await expect(read()).rejects.toMatchObject({code:-32603,message:expect.stringContaining('messages')});
+    result={messages:[{id:'m',content:[{type:'image',content_type:'image/png'}]}]};
+    await expect(read()).rejects.toMatchObject({code:-32603,message:expect.stringContaining('url')});
+    result={messages:[{id:'m',content:[{type:'image',content_type:'image/png',url}]}]};
+    await expect(read()).resolves.toEqual(result);
+  } finally {runtime.close();node.close();up.destroy();down.destroy();}
 });

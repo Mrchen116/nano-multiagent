@@ -149,8 +149,7 @@ export async function createServer(options: ServerOptions = {}) {
     }
     const template = req.routeOptions.url;
     if (template && Object.hasOwn(imHttpRoutes, template)) {
-      try { validateImQuery(req.method, template, req.query as Record<string,unknown>); }
-      catch (error) { return reply.code(400).send({detail: (error as Error).message}); }
+      validateImQuery(req.method, template, req.query as Record<string,unknown>);
       const mode = imHttpRequestBody(req.method, template as ImHttpRouteTemplate);
       const media = req.headers['content-type']?.split(';',1)[0]?.trim().toLowerCase();
       if (mode === 'json' || mode === 'optional-json' && (req.body !== undefined || media)) {

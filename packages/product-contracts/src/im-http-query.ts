@@ -5,6 +5,7 @@ export interface HttpQueryFields {
   required: readonly string[];
   optional: readonly string[];
   open?: boolean;
+  missingStatus?: number;
 }
 
 function fields<const R extends readonly string[], const O extends readonly string[]>(required: R, optional: O) {
@@ -45,7 +46,7 @@ export const imHttpQueries = {
   'GET /im/v1/users/:user_id/avatar': fields([], ['v']),
   'GET /im/v1/sync': fields([], ['view']),
   'GET /im/v1/nodes': fields([], ['include']),
-  'GET /im/v1/nodes/:node_id/approval': fields([], ['workspace_root']),
+  'GET /im/v1/nodes/:node_id/approval': {...fields(['workspace_root'], []), missingStatus:422},
   'GET /im/v1/agents/:agent_id/config': fields([], ['source']),
   'GET /im/v1/agents/:agent_id/settings': fields([], ['view']),
   'DELETE /im/v1/agents/:agent_id/channels/:channel_id': fields(['channel_revision'], []),
@@ -93,7 +94,7 @@ export type ImQueryArgs<M extends string, P extends string> = [RequiredName<M,P>
   : {query: QueryObject<M,P,string|number>};
 
 class InvalidHttpQuery extends TypeError {
-  readonly statusCode = 400;
+  constructor(message: string, readonly statusCode = 400) { super(message); }
 }
 
 /** Names and cardinality are shared by callers and listeners. Domain handlers validate values and authorization. */
@@ -109,7 +110,7 @@ export function validateHttpQuery(fields: HttpQueryFields, query: URLSearchParam
     seen.add(key);
   }
   for (const key of fields.required) {
-    if (!seen.has(key)) throw new InvalidHttpQuery(`${operation}: missing query parameter ${key}`);
+    if (!seen.has(key)) throw new InvalidHttpQuery(`${operation}: missing query parameter ${key}`,fields.missingStatus);
   }
 }
 
