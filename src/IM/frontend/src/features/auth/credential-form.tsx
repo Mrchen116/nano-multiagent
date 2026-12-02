@@ -62,9 +62,11 @@ export function useCredentialForm(intent: Intent, authenticate: (values: Values)
         setFormError(error instanceof AuthApiError && error.status === 401 ? "invalidCredentials" : "serviceUnavailable");
       } else {
         const failure = registrationFeedbackForApiError(error);
-        if (failure) {
+        if (failure && (failure.field === "username" || failure.field === "displayName" || failure.field === "password")) {
           setErrors({[failure.field]: failure.code});
           setResponseErrorField(failure.field);
+        } else if (failure) {
+          setFormError(failure.code);
         } else setFormError("serviceUnavailable");
       }
     } finally {

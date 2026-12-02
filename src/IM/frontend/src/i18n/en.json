@@ -10,7 +10,12 @@
       "optional": "Optional",
       "showPassword": "Show password",
       "hidePassword": "Hide password",
-      "restoring": "Restoring your session…"
+      "restoring": "Restoring your session…",
+      "or": "or",
+      "backToLogin": "Back to sign in",
+      "retry": "Retry",
+      "copy": "Copy",
+      "copied": "Copied"
     },
     "feedback": {
       "usernameRequired": "Enter your username.",
@@ -24,7 +29,27 @@
       "reservedUsername": "Choose a different username.",
       "usernameTaken": "That username is already taken.",
       "invalidCredentials": "The username or password is incorrect.",
-      "serviceUnavailable": "The authentication service is temporarily unavailable. Try again shortly."
+      "serviceUnavailable": "The authentication service is temporarily unavailable. Try again shortly.",
+      "identifierTooLong": "Use no more than 254 characters.",
+      "emailRequired": "Enter your email address.",
+      "emailInvalid": "Enter a valid email address.",
+      "emailTaken": "That email is already registered.",
+      "emailCodeRequired": "Enter the 6-digit verification code.",
+      "emailCodeInvalid": "The verification code is invalid or expired.",
+      "inviteCodeRequired": "Enter an invite code to register.",
+      "inviteCodeInvalid": "That invite code is invalid, expired, or has no remaining uses.",
+      "registrationClosed": "Public registration is disabled on this instance.",
+      "oauthCancelled": "Sign-in was cancelled. You can try again.",
+      "oauthStateInvalid": "The sign-in session expired. Please try again.",
+      "oauthProviderError": "Could not complete third-party sign-in. Try again shortly.",
+      "oauthMissingEmail": "Your third-party account needs a verified primary email address to sign in.",
+      "oauthEmailUnverifiedConflict": "An account with this email already exists but has not been verified yet. Sign in with your password first.",
+      "oauthCodeInvalid": "Sign-in link expired. Please try again.",
+      "oauthAlreadyLinked": "This third-party account is already linked.",
+      "currentPasswordRequired": "Enter your current password.",
+      "currentPasswordInvalid": "Current password is incorrect.",
+      "lastAuthMethod": "Set a password or link another account before unlinking your last sign-in method.",
+      "resetLinkInvalid": "This password reset link is invalid or has expired."
     },
     "login": {
       "title": "Welcome back",
@@ -34,7 +59,12 @@
       "submit": "Sign in",
       "submitting": "Signing in…",
       "noAccount": "No account yet?",
-      "registerLink": "Create account"
+      "registerLink": "Create account",
+      "emailOrUsername": "Email or username",
+      "forgotPassword": "Forgot password?",
+      "continueGoogle": "Continue with Google",
+      "continueGithub": "Continue with GitHub",
+      "configError": "Could not load sign-in options. Try again."
     },
     "register": {
       "title": "Create your account",
@@ -47,7 +77,20 @@
       "submit": "Create account",
       "submitting": "Creating…",
       "haveAccount": "Already have an account?",
-      "loginLink": "Sign in"
+      "loginLink": "Sign in",
+      "email": "Email",
+      "emailCode": "Verification code",
+      "emailCodeHint": "Enter the 6-digit code sent to your email.",
+      "sendCode": "Send code",
+      "resendIn": "Resend in {{seconds}}s",
+      "codeSent": "Verification code sent to your email.",
+      "inviteCode": "Invite code",
+      "inviteCodeHint": "Required to create an account on this instance.",
+      "closedTitle": "Registration is closed",
+      "closedDescription": "This instance is not currently accepting new public registrations.",
+      "continueGoogle": "Continue with Google",
+      "continueGithub": "Continue with GitHub",
+      "displayHintEmail": "Uses your email name when left blank."
     },
     "logout": "Sign out",
     "scene": {
@@ -63,6 +106,34 @@
       "result": "The new date, customer notes, and verification results, brought together.",
       "review": "Ready for your review",
       "caption": "An illustration of working with your future team"
+    },
+    "forgot": {
+      "title": "Reset your password",
+      "subtitle": "Enter your email to receive a 6-digit reset code.",
+      "adminSubtitle": "Password recovery is managed by your instance administrator.",
+      "adminNotice": "Email password recovery is not enabled on this instance. Please contact your administrator to reset your password.",
+      "email": "Email",
+      "sendCode": "Send reset code",
+      "sending": "Sending…",
+      "sentNotice": "If an account with that verified email exists, a 6-digit reset code has been sent.",
+      "code": "6-digit code",
+      "newPassword": "New password",
+      "submit": "Reset password",
+      "submitting": "Resetting…",
+      "success": "Your password has been reset. You can now sign in with your new password."
+    },
+    "resetLink": {
+      "title": "Set a new password",
+      "subtitle": "Choose a new password for your Crewden account.",
+      "checking": "Checking reset link…",
+      "targetAccount": "Resetting password for {{name}} (@{{username}})",
+      "newPassword": "New password",
+      "submit": "Save new password",
+      "submitting": "Saving…",
+      "success": "Your password has been updated. Sign in with your new password."
+    },
+    "oauth": {
+      "completing": "Completing sign-in…"
     }
   },
   "shell": {
@@ -287,6 +358,37 @@
         "summary_other": "{{count}} computers connected",
         "empty": "No computers connected. Connect one to run your assistant.",
         "manage": "Manage computers"
+      },
+      "security": {
+        "heading": "Sign-in & security",
+        "subtitle": "Manage your email, password, and connected sign-in methods.",
+        "loadFailed": "Could not load sign-in security settings.",
+        "emailLabel": "Email",
+        "emailUnlinked": "No email linked",
+        "emailVerified": "Verified",
+        "emailUnverified": "Unverified",
+        "bindEmail": "Link email",
+        "changeEmail": "Change email",
+        "newEmail": "New email address",
+        "emailSaved": "Email verified and updated.",
+        "passwordLabel": "Password",
+        "passwordSet": "Password is set",
+        "passwordNotSet": "No password set yet",
+        "changePassword": "Change password",
+        "setPassword": "Set password",
+        "currentPassword": "Current password",
+        "newPassword": "New password",
+        "savePassword": "Save password",
+        "savingPassword": "Saving…",
+        "passwordSaved": "Password updated. Other devices have been signed out.",
+        "oauthLabel": "Connected accounts",
+        "linked": "Connected",
+        "notLinked": "Not connected",
+        "linkAction": "Connect",
+        "unlinkAction": "Disconnect",
+        "oauthLinkedFeedback": "{{provider}} account connected.",
+        "oauthUnlinkedFeedback": "{{provider}} account disconnected.",
+        "lastMethodHint": "Keep at least one sign-in method active."
       }
     },
     "policies": {
@@ -2124,7 +2226,35 @@
     "notJoined": "Not in a team yet",
     "notJoinedHint": "Your personal space is ready. Apply to join the team; an administrator will approve team access.",
     "join": "Apply to join team",
-    "continuePersonal": "Continue personal use"
+    "continuePersonal": "Continue personal use",
+    "resetLinkAction": "Reset link",
+    "resetLinkTitle": "One-time password reset link",
+    "resetLinkDescription": "Share this link with {{name}}. It works once and expires in 15 minutes.",
+    "resetLinkCopy": "Copy link",
+    "resetLinkCopied": "Reset link copied.",
+    "resetLinkFailed": "Could not create a password reset link.",
+    "invitesTitle": "Registration invites",
+    "invitesSubtitle": "Create and manage invite codes for new accounts.",
+    "invitesModeHint": "Current instance mode is {{mode}}. Invite codes are enforced when set to invite mode.",
+    "invitesCreate": "New invite",
+    "invitesCreating": "Creating…",
+    "invitesNote": "Note",
+    "invitesNotePlaceholder": "e.g. Design team onboarding",
+    "invitesMaxUses": "Max uses",
+    "invitesMaxUsesPlaceholder": "Unlimited if blank",
+    "invitesExpiresHours": "Expires in (hours)",
+    "invitesExpiresPlaceholder": "Never expires if blank",
+    "invitesEmpty": "No invite codes yet.",
+    "invitesCopyLink": "Copy link",
+    "invitesRevoke": "Revoke",
+    "invitesUsage": "{{used}} / {{max}} used",
+    "invitesUsageUnlimited": "{{used}} used",
+    "invitesStatus": {
+      "active": "Active",
+      "exhausted": "Used up",
+      "expired": "Expired",
+      "revoked": "Revoked"
+    }
   },
   "realtime": {
     "reconnecting": "Real-time updates disconnected. Check your network; retrying in {{seconds}}s.",

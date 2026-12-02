@@ -7,6 +7,7 @@ import { RequireAuth } from "./require-auth";
 import { MembershipPage } from "./membership-page";
 import { LoginPage } from "./login-page";
 import { useAuthStore } from "./auth-store";
+import { DEFAULT_AUTH_CONFIG, setAuthConfigCacheForTest } from "./use-auth-config";
 import { TEST_AUTH_USER } from "../../test/render-router";
 import { CompanyMembersPage } from "../settings/company/company-members-page";
 import { PoliciesPage } from "../settings/policies/policies-page";
@@ -30,9 +31,10 @@ const hasJsonPayload = (init?: RequestInit) =>
 describe("company access", () => {
   beforeEach(() => {
     localStorage.clear(); setLanguage("en");
+    setAuthConfigCacheForTest(DEFAULT_AUTH_CONFIG);
     useAuthStore.getState().setSession({ access_token: "active-token", user: TEST_AUTH_USER });
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => { setAuthConfigCacheForTest(null); vi.restoreAllMocks(); });
 
   it("does not flash cached company content before current membership is verified", async () => {
     let resolve!: (response: Response) => void;

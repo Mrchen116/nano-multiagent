@@ -146,3 +146,25 @@ pnpm pa stop --config ~/.nanoassistant/config.yaml
 ```
 
 先停节点，让 DSH 排空和刷盘，再在 IM 终端按 Ctrl-C。macOS 登录自启、PID/birth 身份校验、降级处理与恢复见 [Gateway 操作](gateway.md)；消息不通按 [排障顺序](troubleshooting.md) 保存首个错误。
+
+## 认证配置与本机密码重置
+
+IM 默认以零配置自部署模式启动（`IM_REGISTRATION_MODE=open`、`IM_MAILER_PROVIDER=none`，不启用第三方登录）。按需通过以下环境变量开启注册策略、邮件发信与 Google / GitHub 登录（部分配置缺失时服务启动会立即报错）：
+
+| 环境变量 | 说明 |
+|---|---|
+| `IM_REGISTRATION_MODE` | `open`（默认，开放注册）\| `invite`（仅限有效邀请码）\| `closed`（关闭公开注册） |
+| `IM_MAILER_PROVIDER` | `none`（默认）\| `resend` \| `smtp`；非 `none` 时必须同时设置 `IM_MAIL_FROM` |
+| `IM_MAIL_FROM` | 发件人，例如 `Crewden <noreply@mail.example.com>` |
+| `RESEND_API_KEY` | `IM_MAILER_PROVIDER=resend` 时必填，仅放部署环境，不入库 |
+| `IM_SMTP_HOST` / `IM_SMTP_PORT` / `IM_SMTP_SECURE` / `IM_SMTP_USER` / `IM_SMTP_PASS` | `IM_MAILER_PROVIDER=smtp` 时必填 `IM_SMTP_HOST`（端口默认 `587`） |
+| `IM_OAUTH_GOOGLE_CLIENT_ID` / `IM_OAUTH_GOOGLE_CLIENT_SECRET` | 成对配置后启用 Google 登录，回调 URL 为 `${IM_PUBLIC_URL}/im/v1/auth/oauth/google/callback` |
+| `IM_OAUTH_GITHUB_CLIENT_ID` / `IM_OAUTH_GITHUB_CLIENT_SECRET` | 成对配置后启用 GitHub 登录，回调 URL 为 `${IM_PUBLIC_URL}/im/v1/auth/oauth/github/callback` |
+
+未配置发信服务的自部署实例中，公司管理员可在成员管理页为本公司成员生成 15 分钟一次性重置链接；若运维或单人自部署需要从服务器本机直接生成重置链接，执行：
+
+```bash
+IM_PUBLIC_URL=https://your-im.example.com pnpm im create-reset-link --username <username>
+# 或按邮箱：
+IM_PUBLIC_URL=https://your-im.example.com pnpm im create-reset-link --email <email>
+```

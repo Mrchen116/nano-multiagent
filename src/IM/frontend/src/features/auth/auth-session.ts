@@ -1,6 +1,6 @@
 import {sessionChanges, sessionChannelName, receiveSessionChanges, sendSessionChange} from '@nano/product-contracts/window-bridge';
 import { desktopScopedKey } from "../../desktop/desktop-context";
-import { AuthApiError, refreshTokens, login as loginApi, register as registerApi, logoutApi } from "./auth-api";
+import { AuthApiError, changePasswordWithToken, refreshTokens, login as loginApi, register as registerApi, logoutApi, oauthExchange } from "./auth-api";
 import { useAuthStore, type BrowserSession } from "./auth-store";
 
 const FRESHNESS_WINDOW_SECONDS = 30;
@@ -246,6 +246,50 @@ export function login(input: Parameters<typeof loginApi>[0]) {
 }
 export function register(input: Parameters<typeof registerApi>[0]) {
   return establishSession(() => registerApi(input));
+}
+export async function completeOAuthExchange(code: string) {
+  useAuthStore.getState().clear();
+  const revision = useAuthStore.getState().revision;
+  return withSessionLock(async () => {
+    if (useAuthStore.getState().revision !== revision) throw new Error("Session changed");
+    const exchanged = await oauthExchange(code);
+    if (useAuthStore.getState().revision !== revision) throw new Error("Session changed");
+    useAuthStore.getState().setSession({ access_token: exchanged.access_token, user: exchanged.user }, true);
+    broadcastSessionChange("login");
+    return exchanged;
+  });
+}
+/** Rotate password in place, updating the active browser cookie and in-memory session without signing out this tab. */
+export async function changeAccountPassword(input: {
+  current_password?: string;
+  new_password: string;
+}): Promise<BrowserSession> {
+  return withSessionLock(async () => {
+    const refreshDirectly = async (): Promise<string> => {
+      const refreshed = await refreshTokens();
+      useAuthStore.getState().setSession(refreshed, true);
+      return refreshed.access_token;
+    };
+
+    let token = useAuthStore.getState().accessToken;
+    if (!token || !isFresh(token)) {
+      token = await refreshDirectly();
+    }
+    let session: BrowserSession;
+    try {
+      session = await changePasswordWithToken(input, token);
+    } catch (error) {
+      if (error instanceof AuthApiError && error.status === 401) {
+        token = await refreshDirectly();
+        session = await changePasswordWithToken(input, token);
+      } else {
+        throw error;
+      }
+    }
+    useAuthStore.getState().setSession(session, true);
+    broadcastSessionChange("login");
+    return session;
+  });
 }
 
 /** Clear in-memory auth state immediately and revoke the server cookie session if still current. */

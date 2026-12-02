@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { all, type Row } from './context.js';
-import { canAccessSpace, canCollaborateWithAgent } from './identity.js';
+import { canAccessSpace, canCollaborateWithAgent, humanUserSql } from './identity.js';
 
 const batchSize = 100;
 
@@ -18,7 +18,7 @@ function candidates(db: DatabaseSync, where: string, args: string[]): Row[] {
     LEFT JOIN nodes n ON n.node_id=ap.node_id
     LEFT JOIN agent_lifecycle l ON l.agent_id=ap.agent_id
     LEFT JOIN personal_agent_bindings pb ON pb.agent_id=ap.agent_id
-    WHERE ((u.password_hash IS NOT NULL AND u.password_hash!='' AND ap.agent_id IS NULL)
+    WHERE ((${humanUserSql('u')} AND ap.agent_id IS NULL)
       OR (ap.agent_id IS NOT NULL AND ap.is_stale=0)) AND ${where}
     ORDER BY u.id LIMIT ${batchSize}`, ...args);
 }

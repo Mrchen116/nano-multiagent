@@ -54,6 +54,23 @@
 .crew-account-story-caption { font-size: 10px; color: #867294; margin: 15px 0 0; }
 .crew-account-recovery { display: grid; gap: 22px; }
 .crew-account-restoring { color: var(--home-muted); font-size: 14px; padding-block: 24px; }
+.im-auth-oauth-group { display: grid; gap: 12px; margin-bottom: 18px; }
+.im-auth-oauth-btn { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 48px; width: 100%; padding: 10px 16px; border: 1px solid #d6cbe3; border-radius: 8px; background: #fff; color: #302049; font-size: 14px; font-weight: 500; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease; }
+.im-auth-oauth-btn:hover:not(:disabled) { background: #f8f5fd; border-color: #9b82bd; }
+.im-auth-oauth-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.im-auth-divider { display: flex; align-items: center; gap: 12px; color: #867294; font-size: 12px; margin-top: 4px; }
+.im-auth-divider::before, .im-auth-divider::after { content: ''; flex: 1; height: 1px; background: #e4dbf0; }
+.im-auth-forgot-link { font-size: 13px; font-weight: 500; }
+.im-auth-email-row { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; }
+.im-auth-code-btn { min-height: 51px; padding: 0 16px; border: 1px solid #d6cbe3; border-radius: 8px; background: #f8f5fd; color: #302049; font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.im-auth-code-btn:hover:not(:disabled) { background: #efe8fb; border-color: #9b82bd; }
+.im-auth-code-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.im-auth-status { margin: 0; padding: 12px 14px; border-radius: 8px; background: #eef7f3; color: #2b644f; font-size: 13px; line-height: 1.6; }
+.im-auth-admin-notice { margin: 0 0 20px; padding: 16px; border-radius: 10px; background: #f6f2fd; border: 1px solid #dfd4ef; color: #302049; font-size: 14px; line-height: 1.7; }
+.im-auth-submit-link { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+.im-auth-invite-banner { margin-bottom: 18px; }
+.im-auth-config-retry { display: grid; gap: 10px; margin-bottom: 16px; }
+.im-auth-inline-btn { justify-self: start; padding: 6px 14px; border: 1px solid #d6cbe3; border-radius: 8px; background: #fff; color: #302049; font-size: 13px; font-weight: 500; cursor: pointer; }
 .crew-account .im-auth-link:focus-visible, .crew-account .im-auth-password-toggle:focus-visible { outline: 3px solid #6b43d8; outline-offset: 3px; border-radius: 4px; }
 @media (max-width: 1050px) {
   .crew-account-main { width: calc(100% - 48px); }
@@ -248,6 +265,21 @@
     & .crew-account-heading h1 { margin: 0; font-size: 24px; }
     & .crew-account-heading p { display: none; }
     & .desktop-server-bar, & .desktop-server-callout { margin-bottom: 10px; padding: 7px 10px; }
+    & .im-auth-config-retry { margin-bottom: 4px; padding: 4px 8px; font-size: 11.5px; gap: 6px; }
+    & .im-auth-config-retry .im-auth-alert { margin: 0; padding: 0; border: 0; background: transparent; font-size: 11.5px; line-height: 1.25; }
+    &:has(.im-auth-config-retry) .product-header { min-height: 36px; }
+    &:has(.im-auth-config-retry) .crew-account-main { padding: 2px 0 4px; }
+    &:has(.im-auth-config-retry) .crew-account-form-region { padding: 6px 14px; }
+    &:has(.im-auth-config-retry) .crew-account-heading { margin-bottom: 4px; }
+    &:has(.im-auth-config-retry) .crew-account-heading h1 { font-size: 20px; line-height: 1.2; }
+    &:has(.im-auth-config-retry) .desktop-server-bar,
+    &:has(.im-auth-config-retry) .desktop-server-callout { margin-bottom: 6px; padding: 5px 10px; }
+    &:has(.im-auth-config-retry) .im-auth-form { gap: 5px; }
+    &:has(.im-auth-config-retry) .im-auth-field { gap: 3px; }
+    &:has(.im-auth-config-retry) .im-auth-field input { min-height: 34px; padding: 4px 10px; }
+    &:has(.im-auth-config-retry) .im-auth-password-toggle { width: 32px; height: 32px; }
+    &:has(.im-auth-config-retry) .im-auth-submit { min-height: 36px; }
+    &:has(.im-auth-config-retry) .im-auth-footer { margin-top: 4px; }
     & .desktop-server-editor-head {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;

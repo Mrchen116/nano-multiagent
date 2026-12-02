@@ -163,6 +163,8 @@ extension IMHTTPRoute {
         "GET /im/ws/agent-trajectory": .init(required: ["ticket", "agent_id", "session_id"], optional: []),
         "GET /im/ws/node-trajectory": .init(required: ["ticket"], optional: []),
         "GET /im/v1/agents/:agent_id/event-sources/:source_id/recent": .init(required: [], optional: ["limit"]),
+        "GET /im/v1/auth/oauth/:provider/start": .init(required: [], optional: ["client", "return_to", "invite_code", "locale"]),
+        "GET /im/v1/auth/oauth/:provider/callback": .init(required: [], optional: ["code", "state", "error", "error_description"]),
     ]
     static let maxParamLength = 100
     static let generated: [IMHTTPRoute] = [
@@ -180,12 +182,14 @@ extension IMHTTPRoute {
         .init("/im/v1/task-graphs", ["GET": .none, "HEAD": .none, "POST": .json]),
         .init("/im/v1/uploads", ["POST": .binary]),
         .init("/im/v1/attachments/capacity", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/auth/config", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/auth/login", ["POST": .json]),
         .init("/im/v1/auth/logout", ["POST": .json]),
         .init("/im/v1/auth/me", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/auth/refresh", ["POST": .json]),
         .init("/im/v1/auth/register", ["POST": .json]),
         .init("/im/v1/auth/ws-ticket", ["POST": .optionalJSON]),
+        .init("/im/v1/company/invites", ["GET": .none, "HEAD": .none, "POST": .json]),
         .init("/im/v1/company/join", ["POST": .json]),
         .init("/im/v1/company/members", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/distill-prompt", ["POST": .json]),
@@ -202,6 +206,8 @@ extension IMHTTPRoute {
         .init("/im/v1/gateway/identity", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/image-delivery/target", ["POST": .json]),
         .init("/im/v1/me/avatar", ["PUT": .binary, "DELETE": .none]),
+        .init("/im/v1/me/password", ["POST": .json]),
+        .init("/im/v1/me/security", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/me/timezone", ["PATCH": .json]),
         .init("/im/v1/messages/search", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/node-update/report", ["POST": .json]),
@@ -212,15 +218,28 @@ extension IMHTTPRoute {
         .init("/im/v1/public/install", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/task-graphs/focus", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/task-graphs/nodes", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/auth/email-code/send", ["POST": .json]),
+        .init("/im/v1/auth/oauth/exchange", ["POST": .json]),
+        .init("/im/v1/auth/password-reset/confirm", ["POST": .json]),
         .init("/im/v1/conversations/external/find-or-create", ["POST": .json]),
         .init("/im/v1/intelligent-ui/api/image-search", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/intelligent-ui/api/street-route", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/intelligent-ui/api/wiki", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/me/email/confirm", ["POST": .json]),
+        .init("/im/v1/me/email/send-code", ["POST": .json]),
+        .init("/im/v1/auth/password-reset/link/confirm", ["POST": .json]),
+        .init("/im/v1/auth/password-reset/link/inspect", ["POST": .json]),
         .init("/im/v1/gateway/work-sync/journals/:journal_id", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/gateway/work-sync/journals/:journal_id/events", ["POST": .json]),
         .init("/im/v1/gateway/work-sync/journals/:journal_id/events/:seq/parts/:part", ["PUT": .json]),
+        .init("/im/v1/me/oauth/:provider", ["DELETE": .none]),
         .init("/im/v1/personal-agent/blocked-contacts/:actorId", ["DELETE": .none]),
         .init("/im/v1/personal-agent/incidents/:id", ["POST": .json]),
+        .init("/im/v1/auth/oauth/:provider/callback", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/auth/oauth/:provider/start", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/company/invites/:invite_id/revoke", ["POST": .optionalJSON]),
+        .init("/im/v1/company/members/:user_id/password-reset-link", ["POST": .optionalJSON]),
+        .init("/im/v1/me/oauth/:provider/start", ["POST": .json]),
         .init("/im/v1/company/members/:user_id/:action", ["POST": .json]),
         .init("/im/v1/contacts/:user_id", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id", ["GET": .none, "HEAD": .none, "PATCH": .json, "DELETE": .none]),
@@ -456,14 +475,28 @@ extension IMNativeOperation {
     static let deviceInspect = Self("device.inspect", "POST", "/im/v1/device-binding/inspect")
     static let deviceAccept = Self("device.accept", "POST", "/im/v1/device-binding/accept")
     static let deviceDecline = Self("device.decline", "POST", "/im/v1/device-binding/decline")
+    static let identityConfig = Self("identity.config", "GET", "/im/v1/auth/config")
+    static let identitySendEmailCode = Self("identity.sendEmailCode", "POST", "/im/v1/auth/email-code/send")
     static let identityRegister = Self("identity.register", "POST", "/im/v1/auth/register")
     static let identityLogin = Self("identity.login", "POST", "/im/v1/auth/login")
+    static let identityConfirmPasswordReset = Self("identity.confirmPasswordReset", "POST", "/im/v1/auth/password-reset/confirm")
+    static let identityOauthExchange = Self("identity.oauthExchange", "POST", "/im/v1/auth/oauth/exchange")
     static let identityRefresh = Self("identity.refresh", "POST", "/im/v1/auth/refresh")
     static let identityLogout = Self("identity.logout", "POST", "/im/v1/auth/logout")
     static let identityMe = Self("identity.me", "GET", "/im/v1/auth/me")
+    static let identitySecurity = Self("identity.security", "GET", "/im/v1/me/security")
+    static let identityChangePassword = Self("identity.changePassword", "POST", "/im/v1/me/password")
+    static let identitySendBindEmailCode = Self("identity.sendBindEmailCode", "POST", "/im/v1/me/email/send-code")
+    static let identityConfirmBindEmail = Self("identity.confirmBindEmail", "POST", "/im/v1/me/email/confirm")
+    static let identityStartOAuthLink = Self("identity.startOAuthLink", "POST", "/im/v1/me/oauth/:provider/start")
+    static let identityUnlinkOAuth = Self("identity.unlinkOAuth", "DELETE", "/im/v1/me/oauth/:provider")
     static let identityJoin = Self("identity.join", "POST", "/im/v1/company/join")
     static let identityMembers = Self("identity.members", "GET", "/im/v1/company/members")
     static let identityChangeMember = Self("identity.changeMember", "POST", "/im/v1/company/members/:user_id/:action")
+    static let identityCreateMemberResetLink = Self("identity.createMemberResetLink", "POST", "/im/v1/company/members/:user_id/password-reset-link")
+    static let identityInvites = Self("identity.invites", "GET", "/im/v1/company/invites")
+    static let identityCreateInvite = Self("identity.createInvite", "POST", "/im/v1/company/invites")
+    static let identityRevokeInvite = Self("identity.revokeInvite", "POST", "/im/v1/company/invites/:invite_id/revoke")
     static let mediaCapacity = Self("media.capacity", "GET", "/im/v1/attachments/capacity")
     static let mediaUpload = Self("media.upload", "POST", "/im/v1/uploads")
     static let mediaReadImage = Self("media.readImage", "GET", "/im/v1/conversations/:conversation_id/images/:image_id")

@@ -83,6 +83,16 @@ function mockAccountApi() {
       });
     }
     if (url === "/im/v1/me") return jsonResponse(stored);
+    if (url === "/im/v1/me/security") {
+      return jsonResponse({
+        email: null,
+        email_verified: false,
+        has_password: true,
+        oauth_providers: [],
+        available_oauth_providers: [],
+        email_enabled: false,
+      });
+    }
     if (url.split("?")[0] === "/im/v1/nodes") return jsonResponse(nodesBody());
     if (url === "/im/v1/sync?view=cursor")
       return jsonResponse({ items: [], max_event_id: 0 });
@@ -219,7 +229,16 @@ describe("account settings", () => {
             available ? meBody() : { detail: "unavailable" },
             available ? 200 : 503,
           )
-        : jsonResponse([]),
+        : input === "/im/v1/me/security"
+          ? jsonResponse({
+              email: null,
+              email_verified: false,
+              has_password: true,
+              oauth_providers: [],
+              available_oauth_providers: [],
+              email_enabled: false,
+            })
+          : jsonResponse([]),
     );
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/account"] });
     expect(await screen.findByRole("alert")).toBeInTheDocument();

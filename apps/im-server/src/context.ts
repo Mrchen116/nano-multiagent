@@ -7,6 +7,9 @@ import type { Identity } from "./identity.js";
 import type { Gateway } from "./gateway.js";
 import type { Messaging } from "./messaging.js";
 import type { NodeUpdates } from './node-updates.js';
+import type { AuthServerConfig } from './auth-config.js';
+import type { Mailer } from './mailer.js';
+import type { OAuthClient } from './oauth.js';
 export type Row = Record<string, any>;
 export interface ImContext {
   db: DatabaseSync;
@@ -14,6 +17,9 @@ export interface ImContext {
   publicUrl: string;
   jwtSecret: string;
   uploadDir: string;
+  authConfig: AuthServerConfig;
+  mailer: Mailer | null;
+  oauthClient: OAuthClient;
   identity: Identity;
   gateway: Gateway;
   messaging: Messaging;

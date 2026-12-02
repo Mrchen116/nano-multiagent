@@ -988,3 +988,78 @@ CREATE TABLE IF NOT EXISTS oauth_pending_states (
   consumed_at TEXT,
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS user_oauth_accounts (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL CHECK(provider IN ('google','github')),
+  provider_user_id TEXT NOT NULL,
+  provider_email TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(provider, provider_user_id),
+  UNIQUE(user_id, provider)
+);
+CREATE INDEX IF NOT EXISTS user_oauth_accounts_user ON user_oauth_accounts(user_id);
+
+CREATE TABLE IF NOT EXISTS auth_email_codes (
+  id TEXT PRIMARY KEY,
+  purpose TEXT NOT NULL CHECK(purpose IN ('register','password_reset','bind_email')),
+  email TEXT NOT NULL,
+  user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 5,
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auth_email_codes_lookup ON auth_email_codes(purpose, email, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS auth_password_reset_links (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_by TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auth_password_reset_links_user ON auth_password_reset_links(user_id);
+
+CREATE TABLE IF NOT EXISTS auth_invite_codes (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  note TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL,
+  max_uses INTEGER,
+  use_count INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER,
+  revoked_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auth_oauth_states (
+  state_hash TEXT PRIMARY KEY,
+  provider TEXT NOT NULL CHECK(provider IN ('google','github')),
+  intent TEXT NOT NULL CHECK(intent IN ('login','link')),
+  client_type TEXT NOT NULL CHECK(client_type IN ('web','ios')),
+  code_verifier TEXT,
+  user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+  return_to TEXT,
+  invite_code TEXT,
+  locale TEXT NOT NULL DEFAULT 'en',
+  nonce_hash TEXT,
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auth_oauth_exchanges (
+  code_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client_type TEXT NOT NULL CHECK(client_type IN ('web','ios')),
+  is_new_user INTEGER NOT NULL DEFAULT 0,
+  return_to TEXT,
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  created_at INTEGER NOT NULL
+);

@@ -38,6 +38,9 @@ final class AppModel {
     var ready = false
     var error: String?
     var busy = false
+    var authConfig: IMAuthConfig?
+    var authConfigLoading = false
+    var authConfigError: String?
     private(set) var needsLocalRecovery = false
     var retryUntil: Date?
     /// The only owner of the local chat partition. Replaced together with `client`, because a
@@ -195,44 +198,158 @@ final class AppModel {
         }
     }
     func retryRestore() async { ready = false; error = nil; await start() }
-    func authenticate(server: String, username: String, password: String, displayName: String?) async {
+
+    private func parseOrigin(_ server: String) throws -> URL {
+        #if DEBUG
+        return try ServerOrigin.parse(server, allowLoopback: true)
+        #else
+        return try ServerOrigin.parse(server)
+        #endif
+    }
+
+    private func switchOriginIfNeeded(_ origin: URL) async throws {
+        guard origin != client.baseURL else { return }
+        observation?.cancel()
+        clearChat()
+        self.user = nil
+        _ = await client.session.signOut()
+        // Switching destinations removes the previous origin's partition, not just
+        // its credentials: old content must not be readable under the new server.
+        guard await storage.purge(reason: .signedOut) else {
+            observe()
+            throw ChatRepositoryError.databaseUnavailable(L("本机聊天内容尚未清理，请重试后切换服务。", "Local chat cleanup is incomplete. Retry before switching servers."))
+        }
+        clientGeneration += 1
+        let next = IMClient(baseURL: origin)
+        client = next
+        storage = ChatStorageController(client: next)
+        observe()
+    }
+
+    private func clientForServer(_ server: String) throws -> IMClient {
+        let origin = try parseOrigin(server)
+        return origin == client.baseURL ? client : IMClient(baseURL: origin)
+    }
+
+    func loadAuthConfig(server: String) async {
+        authConfigLoading = true
+        authConfigError = nil
+        defer { authConfigLoading = false }
+        do {
+            let target = try clientForServer(server)
+            authConfig = try await target.authConfig()
+        } catch is CancellationError {
+        } catch let api as APIError where api.status == 404 {
+            // Legacy pre-feat-854 IM servers return 404 for /im/v1/auth/config; adopt classic defaults quietly.
+            authConfig = IMAuthConfig(
+                registration_mode: "open",
+                email_enabled: false,
+                email_verification_required: false,
+                password_reset_mode: "admin",
+                oauth_providers: []
+            )
+        } catch {
+            authConfigError = error.localizedDescription
+        }
+    }
+
+    func sendEmailCode(server: String, purpose: String, email: String, inviteCode: String? = nil, locale: String) async throws -> Int {
+        let target = try clientForServer(server)
+        let receipt = try await target.sendEmailCode(purpose: purpose, email: email, inviteCode: inviteCode, locale: locale)
+        return receipt.cooldown_seconds
+    }
+
+    func confirmPasswordReset(server: String, email: String, code: String, newPassword: String) async throws {
+        let target = try clientForServer(server)
+        try await target.confirmPasswordReset(email: email, code: code, newPassword: newPassword)
+    }
+
+    private func recordAuthError(_ error: Error) {
+        switch (error as? APIError)?.status {
+        case 429: self.error = L("请求过于频繁，请稍后重试。", "Too many requests. Wait before retrying.")
+        case 503: self.error = L("服务暂时不可用，请稍后重试。", "The service is temporarily unavailable. Please retry.")
+        default: self.error = error.localizedDescription
+        }
+        if let e = error as? APIError, e.retryAfter > 0 { retryUntil = Date().addingTimeInterval(e.retryAfter) }
+    }
+
+    func authenticate(
+        server: String,
+        username: String,
+        password: String,
+        displayName: String?,
+        register: Bool? = nil,
+        email: String? = nil,
+        emailCode: String? = nil,
+        inviteCode: String? = nil
+    ) async {
         guard !busy else { return }; busy = true; error = nil; needsLocalRecovery = false
         defer { busy = false }
         do {
-            #if DEBUG
-            let origin = try ServerOrigin.parse(server, allowLoopback: true)
-            #else
-            let origin = try ServerOrigin.parse(server)
-            #endif
-            if origin != client.baseURL {
-                observation?.cancel()
-                clearChat()
-                self.user = nil
-                _ = await client.session.signOut()
-                // Switching destinations removes the previous origin's partition, not just
-                // its credentials: old content must not be readable under the new server.
-                guard await storage.purge(reason: .signedOut) else {
-                    observe()
-                    throw ChatRepositoryError.databaseUnavailable(L("本机聊天内容尚未清理，请重试后切换服务。", "Local chat cleanup is incomplete. Retry before switching servers."))
-                }
-                clientGeneration += 1
-                let next = IMClient(baseURL: origin)
-                client = next
-                storage = ChatStorageController(client: next)
-                observe()
-            }
+            let origin = try parseOrigin(server)
+            try await switchOriginIfNeeded(origin)
             UserDefaults.standard.set(origin.absoluteString, forKey: "nano.server")
-            let user = try await client.session.login(username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password,
-                displayName: displayName, locale: UserDefaults.standard.string(forKey: "nano.locale") ?? "zh")
+            let locale = UserDefaults.standard.string(forKey: "nano.locale") ?? "zh"
+            let isRegister = register ?? (displayName != nil)
+            let user: AuthUser
+            if isRegister {
+                user = try await client.session.register(
+                    username: username,
+                    email: email,
+                    emailCode: emailCode,
+                    inviteCode: inviteCode,
+                    password: password,
+                    displayName: displayName,
+                    locale: locale
+                )
+            } else {
+                user = try await client.session.login(
+                    username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                    password: password,
+                    displayName: nil,
+                    locale: locale
+                )
+            }
             // Both this path and the session observer use the same idempotent owner setup.
             await apply(user, from: client)
         } catch {
-            switch (error as? APIError)?.status {
-            case 429: self.error = L("请求过于频繁，请稍后重试。", "Too many requests. Wait before retrying.")
-            case 503: self.error = L("服务暂时不可用，请稍后重试。", "The service is temporarily unavailable. Please retry.")
-            default: self.error = error.localizedDescription
+            recordAuthError(error)
+        }
+    }
+
+    func authenticateOAuth(server: String, provider: String, inviteCode: String? = nil, locale: String) async {
+        guard !busy else { return }; busy = true; error = nil; needsLocalRecovery = false
+        defer { busy = false }
+        do {
+            let origin = try parseOrigin(server)
+            try await switchOriginIfNeeded(origin)
+            UserDefaults.standard.set(origin.absoluteString, forKey: "nano.server")
+            var components = URLComponents(url: origin, resolvingAgainstBaseURL: false)
+            components?.path = "/im/v1/auth/oauth/\(provider)/start"
+            var items = [
+                URLQueryItem(name: "client", value: "ios"),
+                URLQueryItem(name: "locale", value: locale),
+            ]
+            if let trimmedInvite = inviteCode?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedInvite.isEmpty {
+                items.append(URLQueryItem(name: "invite_code", value: trimmedInvite))
             }
-            if let e = error as? APIError, e.retryAfter > 0 { retryUntil = Date().addingTimeInterval(e.retryAfter) }
+            components?.queryItems = items
+            guard let startURL = components?.url else { throw URLError(.badURL) }
+            let webSession = OAuthWebSession()
+            let callbackURL = try await webSession.run(url: startURL)
+            switch try OAuthCallbackParser.parse(callbackURL) {
+            case .loginCode(let code):
+                let exchanged = try await client.session.exchangeOAuth(code: code)
+                await apply(exchanged.user, from: client)
+            case .failed(let errorCode, _):
+                self.error = APIError(status: 400, detail: errorCode, code: errorCode).localizedDescription
+            case .linked:
+                self.error = OAuthSessionError.invalidCallback.localizedDescription
+            }
+        } catch OAuthSessionError.cancelled {
+            // User explicitly dismissed the system auth sheet; keep the form quiet.
+        } catch {
+            recordAuthError(error)
         }
     }
     func refreshUser() async {

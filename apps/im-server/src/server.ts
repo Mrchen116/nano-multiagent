@@ -22,6 +22,9 @@ import { registerOnboardingRoutes } from "./onboarding.js";
 import { defaultReleaseDirectory, installMaterials, registerInstallRoutes } from "./install.js";
 import { registerDesktopDownloads } from "./desktop-downloads.js";
 import { registerNodeUpdateRoutes } from './node-updates.js';
+import { resolveAuthConfig, type AuthServerConfig } from "./auth-config.js";
+import { createMailer, type Mailer } from "./mailer.js";
+import { createArcticOAuthClient, type OAuthClient } from "./oauth.js";
 import { openDatabase } from "./db.js";
 import { browserSessionCookieName, createIdentity } from "./identity.js";
 import { registerIdentityRoutes } from "./identity-routes.js";
@@ -51,6 +54,9 @@ export interface ServerOptions {
   iosDownloadUrl?: string;
   allowPrivateHttp?: boolean;
   releaseBaseUrl?: string;
+  authConfig?: Partial<AuthServerConfig>;
+  mailer?: Mailer | null;
+  oauthClient?: OAuthClient;
 }
 export function resolveSecret() {
   const secret = process.env.IM_JWT_SECRET?.trim();
@@ -101,12 +107,18 @@ export async function createServer(options: ServerOptions = {}) {
   });
   const allowPrivateHttp = options.allowPrivateHttp ?? (process.env.IM_ALLOW_PRIVATE_HTTP === "1");
   const releaseBaseUrl = options.releaseBaseUrl ?? process.env.IM_RELEASE_BASE_URL?.trim();
+  const authConfig = resolveAuthConfig(process.env, options.authConfig);
+  const mailer = options.mailer !== undefined ? options.mailer : createMailer(authConfig);
+  const oauthClient = options.oauthClient ?? createArcticOAuthClient(publicUrl!, authConfig);
   const ctx = {
     db,
     dbPath,
     uploadDir,
     publicUrl: publicUrl!,
     jwtSecret: secret,
+    authConfig,
+    mailer,
+    oauthClient,
     allowPrivateHttp,
     releaseBaseUrl,
     identity: createIdentity(db, secret, messages => { ctx.messaging.publishMessages(messages, {deferDelivery:true}); }),
@@ -127,20 +139,28 @@ export async function createServer(options: ServerOptions = {}) {
       .map((x) => x.trim())
       .filter(Boolean),
   ];
-  const publicIdentity = new Set([
+  const publicIdentity = new Set<string>([
+    identityHttp.config.route.url,
+    identityHttp.sendEmailCode.route.url,
     identityHttp.register.route.url,
     identityHttp.login.route.url,
+    identityHttp.confirmPasswordReset.route.url,
+    identityHttp.inspectResetLink.route.url,
+    identityHttp.confirmResetLink.route.url,
+    identityHttp.oauthExchange.route.url,
     identityHttp.refresh.route.url,
     identityHttp.logout.route.url,
     identityHttp.me.route.url,
     "/im/v1/public/install",
   ]);
+  const isPublicAuthPath = (path: string) =>
+    publicIdentity.has(path) || /^\/im\/v1\/auth\/oauth\/(google|github)\/(start|callback)$/.test(path);
   app.addHook("preHandler", async (req, reply) => {
     if (req.method === "OPTIONS") return reply.code(204).send();
     const path = req.url.split("?")[0]!;
     if (
       path.startsWith("/im/v1/") &&
-      !publicIdentity.has(path) &&
+      !isPublicAuthPath(path) &&
       path !== '/im/v1/node-update/report' &&
       !path.startsWith("/im/v1/device-binding/")
     ) {
@@ -188,7 +208,7 @@ export async function createServer(options: ServerOptions = {}) {
       reply.statusCode < 400 &&
       req.method !== "OPTIONS" &&
       path.startsWith("/im/v1/") &&
-      !publicIdentity.has(path) &&
+      !isPublicAuthPath(path) &&
       path !== '/im/v1/node-update/report' &&
       !path.startsWith("/im/v1/device-binding/")
     ) {
@@ -426,7 +446,7 @@ export async function createServer(options: ServerOptions = {}) {
     }
     if (
       path === "/" || path === "/about" ||
-      /^\/(chat|tasks|people|settings|bind\/confirm|login|register|membership|onboarding|me)(\/|$)/.test(path)
+      /^\/(chat|tasks|people|settings|bind\/confirm|login|register|forgot-password|reset-password|auth\/oauth\/complete|membership|onboarding|me)(\/|$)/.test(path)
     ) {
       const index = join(dist, "index.html");
       if (existsSync(index)) {
