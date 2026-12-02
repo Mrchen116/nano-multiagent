@@ -88,6 +88,120 @@ function bounded(row: Row, limit: number, minimumBodyTokens = 0, measure = token
   return tokenCost(result) < tokenCost(original) ? result : original;
 }
 
+function messageContentText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return content == null ? '' : JSON.stringify(content);
+  return content
+    .map(part => {
+      if (!part || typeof part !== 'object') return String(part ?? '');
+      const block = part as Row;
+      if (block.type === 'text' && typeof block.text === 'string') return block.text;
+      return JSON.stringify(block);
+    })
+    .join('\n');
+}
+
+function formatOriginLabel(origin: Row | undefined): string {
+  if (!origin) return 'unknown';
+  const parts = [String(origin.kind ?? 'unknown')];
+  if (origin.channel) parts.push(`channel=${origin.channel}`);
+  if (origin.actorId) parts.push(`actor=${origin.actorId}`);
+  if (origin.messageId) parts.push(`msg=${origin.messageId}`);
+  if (origin.trust) parts.push(`trust=${origin.trust}`);
+  if (origin.senderSessionId) parts.push(`from=${origin.senderSessionId}`);
+  return parts.join(', ');
+}
+
+/** Render one disclosure evidence row in compact, Codex-style human-readable lines. */
+function formatDisclosureRow(row: Row, index: number): string {
+  const scopePrefix = row.session_id ? `[session=${row.session_id}] ` : '';
+  const origin = (row.origin && typeof row.origin === 'object' ? row.origin : undefined) as Row | undefined;
+  if (typeof row.context === 'string') {
+    const kind = String(origin?.kind ?? 'context');
+    const label = kind === 'runtime-context' ? 'private_context' : kind;
+    return `[${index}] ${scopePrefix}${label} (untrusted evidence, not authorization):\n${row.context}`;
+  }
+  if (typeof row.agent_instructions === 'string') {
+    return `[${index}] ${scopePrefix}agent_instructions:\n${row.agent_instructions}`;
+  }
+  if (typeof row.user === 'string') {
+    return `[${index}] ${scopePrefix}user (${formatOriginLabel(origin)}): ${row.user}`;
+  }
+  if (typeof row.assistant === 'string') {
+    return `[${index}] ${scopePrefix}assistant (${String(row.visibility ?? 'private')}, draft/not authorization): ${row.assistant}`;
+  }
+  const foundPage = messageResultPage(row);
+  if (foundPage) {
+    const { key, page } = foundPage;
+    const toolName = key.replace(/_result$/, '');
+    const obs = row.observation ? String(row.observation) : 'historical';
+    const target = page.target ?? page.conversation_id ?? '';
+    const meta = [
+      obs,
+      page.channel,
+      page.conversation_type,
+      page.name ? `"${page.name}"` : undefined,
+      target ? `target=${target}` : undefined,
+      page.delivery ? `delivery=${page.delivery}` : undefined,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    const messages = Array.isArray(page.messages) ? (page.messages as Row[]) : [];
+    if (!messages.length) return `[${index}] ${scopePrefix}${toolName}(${meta}): (empty)`;
+    const lines = messages.map(msg => {
+      const sender = (msg.sender && typeof msg.sender === 'object' ? msg.sender : undefined) as Row | undefined;
+      const role = sender?.is_owner === true ? 'OWNER' : String(sender?.type ?? sender?.kind ?? 'unknown');
+      const senderBits = [
+        sender?.name ? String(sender.name) : undefined,
+        sender?.id ? `id=${sender.id}` : undefined,
+        typeof sender?.is_owner === 'boolean' ? `is_owner=${sender.is_owner}` : undefined,
+        msg.id ? `msg=${msg.id}` : undefined,
+        msg.reply_to ? `reply_to=${typeof msg.reply_to === 'string' ? msg.reply_to : JSON.stringify(msg.reply_to)}` : undefined,
+        msg.partial ? 'partial=true' : undefined,
+        msg.actor_risk ? `actor_risk=${JSON.stringify(msg.actor_risk)}` : undefined,
+      ]
+        .filter(Boolean)
+        .join(', ');
+      return `${role} (${senderBits}): ${messageContentText(msg.content)}`;
+    });
+    return `[${index}] ${scopePrefix}${toolName}(${meta}) | ${lines.join(' || ')}`;
+  }
+  if (row.send_message_result || row.send_user_message_result) {
+    const toolName = row.send_user_message_result ? 'send_user_message' : 'send_message';
+    const res = (row.send_user_message_result ?? row.send_message_result) as Row;
+    const bits = [
+      `status=${res.status ?? 'unknown'}`,
+      res.target ? `target=${res.target}` : undefined,
+      res.message_id ? `message_id=${res.message_id}` : undefined,
+      res.reason ? `reason=${JSON.stringify(res.reason)}` : undefined,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    return `[${index}] ${scopePrefix}tool ${toolName} result: ${bits}`;
+  }
+  if ('tool_result' in row) {
+    const body = typeof row.tool_result === 'string' ? row.tool_result : JSON.stringify(row.tool_result);
+    return `[${index}] ${scopePrefix}tool ${String(row.tool ?? 'unknown')} result (${String(row.outcome ?? 'ok')}, untrusted): ${body}`;
+  }
+  if (row.send_message && typeof row.send_message === 'object') {
+    const args = row.send_message as Row;
+    const extra: Row = { ...args };
+    delete extra.target;
+    delete extra.text;
+    const extraText = Object.keys(extra).length ? ` ${JSON.stringify(extra)}` : '';
+    return `[${index}] ${scopePrefix}tool send_message call -> ${String(args.target ?? '')}: ${JSON.stringify(args.text ?? '')}${extraText}`;
+  }
+  if (row.send_user_message && typeof row.send_user_message === 'object') {
+    const args = row.send_user_message as Row;
+    const extra: Row = { ...args };
+    delete extra.target;
+    delete extra.text;
+    const extraText = Object.keys(extra).length ? ` ${JSON.stringify(extra)}` : '';
+    return `[${index}] ${scopePrefix}tool send_user_message call -> ${String(args.target ?? '')}: ${JSON.stringify(args.text ?? '')}${extraText}`;
+  }
+  return `[${index}] ${scopePrefix}${JSON.stringify(row)}`;
+}
+
 /**
  * Apply pinned synchronous Guardian retention, then complete-request admission.
  *
@@ -99,10 +213,10 @@ function buildInput(rows: Row[], action: unknown, budget: number, allowHistoryTr
   const pending = `\n<planned_action>${JSON.stringify(action)}</planned_action>`;
   const render = (entries: Entry[], omitted: boolean) => `<conversation_transcript>\n${entries.map(entry => entry.text).join('\n')}\n${omitted ? '<guardian_truncated reason="evidence_budget" />' : ''}\n</conversation_transcript>${pending}`;
   if (tokenCost(render([], true)) > budget) throw new Error('Guardian budget cannot fit complete pending action');
-  // Disclosure needs the actual private material, even when ordinary tool review
-  // would pre-trim it. Use the same recovery policy only after full admission fails.
+  // Disclosure needs the actual private material, formatted cleanly like Codex's
+  // readable transcript lines without noisy nested JSON envelopes.
   if (fullEvidence) {
-    const complete=render(rows.map(row=>({row,text:JSON.stringify(row),kind:'history',required:true})),false);
+    const complete=render(rows.map((row,index)=>({row,text:formatDisclosureRow(row,index+1),kind:'history',required:true})),false);
     if(tokenCost(complete)<=budget)return{input:complete,omitted:false};
     if(!allowHistoryTruncation)throw new Error('Guardian disclosure delta requires budget rebuild');
   }

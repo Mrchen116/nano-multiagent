@@ -39,6 +39,8 @@ interface Run {
   pause:()=>void; restart:()=>void; clear:()=>void;
 }
 const outputReserve=2048, activityMs=90_000;
+const FOLLOWUP_REVIEW_REMINDER =
+  'Use prior reviews as context, not binding precedent. Follow the policy for this exact pending action. If the user explicitly approves a previously rejected or flagged action after being informed of the concrete risks, allow this action unless the policy explicitly forbids user override.\n\n';
 const permanentFailures=new Set(['AUTH','INVALID_REQUEST','INVALID_CREDENTIAL','MISSING_CREDENTIAL','NO_ADAPTER','UNKNOWN_MODEL','UNSUPPORTED_CONTENT','UNSUPPORTED_REASONING_EFFORT','UNSUPPORTED_OPTION']);
 const prefix=(before:string[],after:string[])=>before.length<=after.length&&before.every((value,i)=>value===after[i]);
 const imagesIn=(messages:readonly {content:readonly unknown[]}[])=>messages.flatMap(message=>message.content.filter((block):block is ImageBlock=>!!block&&typeof block==='object'&&'type' in block&&block.type==='image'));
@@ -109,12 +111,20 @@ export class ReviewSession {
           // A fork is rehydrated before budgeting, so visibility uses its actual surface too.
           if(!reviewer&&checkpoint){reviewer=await this.create(plan,system,checkpoint,limit,overhead,effort);continue;}
           const instructions=live?{units:[...retained.units,...live.units],incomplete:retained.incomplete||live.incomplete}:retained;
-          const original=retainedEnvelope(instructions,history,Math.min(8192,Math.max(0,(limit-overhead)/4)));
-          const available=limit-overhead-tokenCost(JSON.stringify(history))-tokenCost(original);
-          const envelope=reviewEnvelope(checkpoint?evidence.slice(checkpoint.rows.length):evidence,plan.action,available,!!checkpoint,plan.purpose==='disclosure');
+          const reminder=checkpoint?FOLLOWUP_REVIEW_REMINDER:'';
+          const baseAvailable=limit-overhead-tokenCost(JSON.stringify(history))-tokenCost(reminder);
+          const slice=checkpoint?evidence.slice(checkpoint.rows.length):evidence;
+          let envelope=reviewEnvelope(slice,plan.action,baseAvailable,!!checkpoint,plan.purpose==='disclosure');
           if(envelope.kind==='needs_rebuild')throw new ContextRebuild(envelope.reason);
           if(envelope.kind==='evidence_unavailable')throw new ReviewFailure('evidence_unavailable',envelope.reason);
-          const input=original+envelope.input;
+          const original=retainedEnvelope(instructions,history,Math.min(8192,Math.max(0,(limit-overhead)/4)),plan.purpose==='disclosure'?envelope.input:'');
+          if(original) {
+            const available=baseAvailable-tokenCost(original);
+            envelope=reviewEnvelope(slice,plan.action,available,!!checkpoint,plan.purpose==='disclosure');
+            if(envelope.kind==='needs_rebuild')throw new ContextRebuild(envelope.reason);
+            if(envelope.kind==='evidence_unavailable')throw new ReviewFailure('evidence_unavailable',envelope.reason);
+          }
+          const input=reminder+original+envelope.input;
           if(!reviewer)reviewer=await this.create(plan,system,undefined,limit,overhead,effort);
           reviewer.run=run;reviewer.input=input;reviewer.images=plan.images;reviewer.first=true;
           const agent=reviewer.handle.agent;

@@ -74,9 +74,11 @@ it('keeps PA disclosure checkpoints separate, appends deltas and discards old co
     const first=await h.plugin.reviewDisclosure(request);
     expect(first.decision).toBe('allow');expect(first.metadata?.contextMode).toBe('full');
     expect(first.metadata?.sessionId).not.toBe(tool.metadata?.sessionId);
+    expect(h.inputs.at(-1)).not.toContain('Use prior reviews as context, not binding precedent');
     evidence.push({tool_result:'ACTUAL_SENT_RECEIPT'});
     const delta=await h.plugin.reviewDisclosure(request);
     expect(delta.metadata?.sessionId).toBe(first.metadata?.sessionId);expect(delta.metadata?.contextMode).toBe('delta');
+    expect(h.inputs.at(-1)).toContain('Use prior reviews as context, not binding precedent');
     expect(h.inputs.at(-1)).toContain('ACTUAL_SENT_RECEIPT');expect(h.inputs.at(-1)).not.toContain('ORIGINAL_OWNER_AUTHORIZATION');
     evidence=[{context:'New window summary: not authorization',origin:{kind:'runtime-context'}}];
     const reset=await h.plugin.reviewDisclosure(request);
