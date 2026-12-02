@@ -12,7 +12,7 @@
 
 ## 部署前
 
-安装包是独立发布动作，按 [发布规范](../../../../docs/operations/local-stack.md#发布首次安装包) 判断明确授权和版本号。普通部署先记录并保留现有 `IM_NODE_RELEASE_DIR/manifest.json`；Mini 当前显式指向独立目录，见生产舰队；产品缺省目录为 IM checkout 下 `dist/node-release`。切换 checkout 时携带现有已验证清单，不用构建候选替代，不为匹配服务 SHA 新建 Release；部署后核对清单内容未变。
+安装包发布授权及版本选择见 [发布规范](../../../../docs/operations/local-stack.md#发布首次安装包)。正式升级已发布版本时，先记录 Mini 的 `IM_NODE_RELEASE_DIR` 和全部现行清单，再按[官网安装入口验收](#官网安装入口验收)整组切换。纯源码维护或重启保留当前已选定的整组清单。
 
 1. 确认用户授权范围、Mini 目标源码 SHA 与 CI、Air 所选正式 Mac 清单及各自 live PID/cwd。由 Air 发起；两机开发主仓只 fetch，保留全部无关 dirty/untracked，Mini 核对生产 checkout，Air 核对当前 Gateway 的实际可执行文件和配置路径。
 2. 记录现有 IM/Tunnel/Gateway 的 LaunchAgent、launcher、数据库及附件绝对路径、节点 ID、owner、凭据文件位置和通道归属；不输出密钥/token。不要从历史部署记录猜当前 PID，也不按端口批量 kill。
@@ -162,7 +162,18 @@ Mini 使用固定生产 checkout，按上文「更新 Mini 代码和前端」切
 4. 从 Desktop 核对「检测到当前账号的本机节点」与原节点名称，再选择「接管并进入工作台」。如出现新建绑定或整机转移，返回检查 origin、登录账号与配置。核对单个 Gateway 来自激活包、DSH ready、IM online、原身份与工作区、Desktop 登录项及原启动项退役。只读验收即可。
 5. 失败时先停止 Desktop 对该节点的监督与 Gateway，保留失败现场，确认退出后按原配置、工作区、凭据及一致状态恢复旧 checkout；核对原启动项、心跳和单实例。首次验收后保留受保护的回退点。
 
-日常更新时，用生产 IM 的 Mac 清单核对目标版本及源码，Desktop 个人菜单「检查更新」应用新版。若显示需要更新客户端，在应用内下载并校验 DMG，替换 Applications 中的应用后重开。更新过程中保留节点身份和工作区，按第 4 步核对实际运行版本。Mini 的代码发布与选择 Mac 发行清单是独立操作。
+日常更新时，用生产 IM 的 Mac 清单核对目标版本及源码，Desktop 个人菜单「检查更新」应用新版。若显示需要更新客户端，在应用内下载并校验 DMG，替换 Applications 中的应用后重开。更新过程中保留节点身份和工作区，按第 4 步核对实际运行版本。正式升级时，Air 跟随官网同版清单中的 Mac Desktop 版本。
+
+## 官网安装入口验收
+
+1. 从目标版本成功的 `Publish Node installer` 运行下载 `node-manifest-X.Y.Z` artifact。将通用 Node、Windows Node、Mac Desktop、Windows Desktop 四份清单暂存到 Mini 上与 `IM_NODE_RELEASE_DIR` 同一文件系统的目录。逐份核对目标版本、完整源码 SHA 和对应 Release 资产的 URL、SHA-256。四份清单齐备后才切换。
+2. 成组切换目录并保留旧目录供回退。Mini 使用 APFS 同卷目录交换；保留目录权限以及现有的其他文件。局部更新一台机器也要保持官网整组入口一致。
+3. 使用已下载的原始 artifact 运行下面的检查，将输出记入部署记录。它读取公网首页、下载信息 API 和四条安装路由，核对版本、源码、下载地址及哈希。任一入口不一致时修复并重验；需回退时整组恢复后核对。
+
+```bash
+python3 .agents/skills/prod-fleet-deploy/scripts/check-install-versions.py \
+  https://im.nanoim.win "$verified_manifest_dir" "$version" "$source_commit"
+```
 
 ## 部署完成验收
 

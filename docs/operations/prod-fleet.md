@@ -92,7 +92,7 @@ Air 的 `gateway.startup_timeout_seconds` 为 `600`，用于等待既有 DSH 会
 | 源站 / worker | `127.0.0.1:8011` / 1 |
 | 生产数据库 | Mini `~/.nanoassistant/im-data/im_service.sqlite3` |
 | 附件 | 同一 `im-data/` 下的 `message-images/` 与 `uploads/`，保留目录内容及元数据 |
-| 安装包清单 | Mini `~/.nanoassistant/node-release/manifest.json`（`IM_NODE_RELEASE_DIR`），保留已发布版本；下载仍跳转清单中的 Release URL |
+| 安装包清单 | Mini `~/.nanoassistant/node-release/`（`IM_NODE_RELEASE_DIR`）整组选择官网安装版本，所有入口使用同一 Release 及源码 SHA；[切换与验收](../../.agents/skills/prod-fleet-deploy/references/runbook.md#官网安装入口验收) |
 | Tunnel LaunchAgent | `io.github.mrchen116.nano-multiagent.public-tunnel` |
 | Tunnel | `nano-im-public`，配置 `~/.cloudflared/nano-im-public.yml` |
 | Tunnel supervisor | 仓库 `scripts/prod_tunnel.py` 安装到 `~/.nanoassistant/bin/prod-tunnel.py`，原 LaunchAgent 使用独立 `~/.nanoassistant/runtime/tunnel-venv/bin/python` 启动 |
