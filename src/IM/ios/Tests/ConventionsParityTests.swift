@@ -27,6 +27,7 @@ final class ConventionsParityTests: XCTestCase {
             let id: String
             let unread_count: Int?
             let is_muted: Bool?
+            let is_observer: Bool?
             let local_unseen: Bool?
         }
 
@@ -51,7 +52,8 @@ final class ConventionsParityTests: XCTestCase {
                     is_pinned: false,
                     is_muted: raw.is_muted ?? false,
                     unread_count: raw.unread_count ?? 0,
-                    created_at: "2026-10-20T00:00:00Z"
+                    created_at: "2026-10-20T00:00:00Z",
+                    is_observer: raw.is_observer
                 )
                 XCTAssertEqual(
                     conv.rowUnreadBadge(localUnseen: raw.local_unseen == true),
@@ -231,6 +233,40 @@ final class ConventionsParityTests: XCTestCase {
         """#.utf8)
         await store.consume(try JSONDecoder().decode(UserEvent.self, from: readFrame))
         XCTAssertEqual(Conversation.totalUnreadBadge(store.conversations), 0)
+
+        // 7. Read-only observer PA direct categorizes as `network` and suppresses both hint & fallback banners
+        let obsPA = Conversation(
+            id: "bob-pa",
+            title: "Bob ↔ My PA",
+            participants: [],
+            participant_ids: ["bob", "agent:my-pa"],
+            type: "direct",
+            direct_kind: "user-agent",
+            owner_id: "bob",
+            creator_id: "bob",
+            is_pinned: false,
+            is_muted: false,
+            unread_count: 0,
+            created_at: "2026-10-20T00:00:00Z",
+            is_observer: true
+        )
+        XCTAssertEqual(obsPA.category, "network")
+        store.conversations.append(obsPA)
+
+        let obsHint = Data(#"""
+        {"op":"event","event_type":"message.created","event_id":6,"conversation_id":"bob-pa",
+         "data":{"conversation_id":"bob-pa","message_id":"m-obs-1","sender_type":"user","sender_user_id":"bob"},
+         "notification_hint":{"eligible":false,"dedupe_key":"message:m-obs-1","is_muted":false,"mentions_viewer":false,"conversation_id":"bob-pa","conversation_unread":0,"target_route":"/chat/bob-pa"}}
+        """#.utf8)
+        await store.consume(try JSONDecoder().decode(UserEvent.self, from: obsHint))
+        XCTAssertNil(store.banner)
+
+        let obsFallback = Data(#"""
+        {"op":"event","event_type":"message.sent","event_id":7,"conversation_id":"bob-pa",
+         "data":{"conversation_id":"bob-pa","message_id":"m-obs-2","sender_type":"user","sender_user_id":"bob"}}
+        """#.utf8)
+        await store.consume(try JSONDecoder().decode(UserEvent.self, from: obsFallback))
+        XCTAssertNil(store.banner)
     }
 
     func testPendingThreadTargetScopesToConversationAndDecodesMessageDetailEnvelope() async throws {

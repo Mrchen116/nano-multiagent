@@ -387,7 +387,7 @@ function projectSingleHint(
       (typeof data.agent_id === 'string' && data.agent_id) ||
       (typeof nested?.agent_id === 'string' && nested.agent_id) ||
       undefined;
-    const eligible = Boolean(cid && status === 'pending' && threadAllowed);
+    const eligible = Boolean(cid && participant && status === 'pending' && threadAllowed);
     return {
       eligible,
       ...(eligible ? { kind: 'chat_permission' as const } : {}),
@@ -404,7 +404,7 @@ function projectSingleHint(
     senderType === 'system' ||
     data.system_notice != null ||
     (storedMsg?.system_notice_json != null && storedMsg.system_notice_json !== 'null');
-  if (hasSystemNotice || !cid) {
+  if (hasSystemNotice || !cid || !participant) {
     return { eligible: false, dedupe_key: dedupeKey, ...baseFields };
   }
 
