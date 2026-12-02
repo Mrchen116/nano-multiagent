@@ -223,11 +223,12 @@ export function apply(ctx) {
     const childId = await readFile(join(home, 'child-running'), 'utf8');
 
     // Verify R2-R1 schedule_ended and v2 rrule creation before restart.
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
     const rruleTask = await client!.rpc.request('schedule.command', {
       agentId: 'a',
       sessionId: 'root',
       action: 'create',
-      args: { title: 'RRULE check', prompt: 'Ping', rrule: 'DTSTART:20261201T090000Z\nRRULE:FREQ=DAILY;COUNT=2' },
+      args: { title: 'RRULE check', prompt: 'Ping', rrule: `DTSTART:${tomorrow}\nRRULE:FREQ=DAILY;COUNT=2` },
     }) as { id: string; kind: string };
     expect(rruleTask.kind).toBe('rrule');
     await client!.rpc.request('schedule.command', { agentId: 'a', sessionId: 'root', action: 'delete', args: { id: rruleTask.id } });
