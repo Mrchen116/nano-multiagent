@@ -254,6 +254,7 @@ struct SettingsAccountView: View {
                 if dirty { Section {
                     Button(L("放弃修改", "Discard changes")) { reset(profile); error = nil; success = nil }.disabled(busy)
                 } }
+                AccountSecuritySection(client: client, locale: locale, onAccountUpdated: onAccountUpdated)
             } else { SettingsLoading(retry: { Task { await load() } }, error: error) }
         }
         .navigationTitle(L("个人资料与语言", "Profile and language"))

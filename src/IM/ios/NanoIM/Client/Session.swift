@@ -149,21 +149,114 @@ actor Session {
         }
     }
 
+    func fetchAuthConfig() async throws -> IMAuthConfig {
+        let request = try makeRequest(path: IMNativeOperation.identityConfig.template, method: "GET", body: .none, operations: IMAuthConfig.imReplies)
+        let (data, _) = try await Self.perform(request, transport: transport)
+        try IMHTTPRoute.validateReply(data, path: IMNativeOperation.identityConfig.template, method: "GET", operations: IMAuthConfig.imReplies)
+        return try JSONDecoder().decode(IMAuthConfig.self, from: data)
+    }
+
+    func sendEmailCode(purpose: String, email: String, inviteCode: String? = nil, locale: String = "zh") async throws -> IMEmailCodeReceipt {
+        let trimmedInvite = inviteCode?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = IMSendEmailCodeBody(
+            purpose: purpose,
+            email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+            invite_code: trimmedInvite?.isEmpty == false ? trimmedInvite : nil,
+            locale: locale
+        )
+        let request = try authRequest(.identitySendEmailCode, body: body)
+        let (data, _) = try await Self.perform(request, transport: transport)
+        try IMHTTPRoute.validateReply(data, path: IMNativeOperation.identitySendEmailCode.template, method: "POST", operations: [.identitySendEmailCode])
+        return try JSONDecoder().decode(IMEmailCodeReceipt.self, from: data)
+    }
+
+    func confirmPasswordReset(email: String, code: String, newPassword: String) async throws {
+        let body = IMConfirmPasswordResetBody(
+            email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+            code: code.trimmingCharacters(in: .whitespacesAndNewlines),
+            new_password: newPassword
+        )
+        let request = try authRequest(.identityConfirmPasswordReset, body: body)
+        let (data, _) = try await Self.perform(request, transport: transport)
+        try IMHTTPRoute.validateReply(data, path: IMNativeOperation.identityConfirmPasswordReset.template, method: "POST", operations: IMOKReceipt.imReplies)
+        _ = try JSONDecoder().decode(IMOKReceipt.self, from: data)
+    }
+
     func login(username: String, password: String, displayName: String? = nil, locale: String = "zh") async throws -> AuthUser {
+        if let displayName {
+            return try await register(username: username, password: password, displayName: displayName, locale: locale)
+        }
         // Legacy JSON is a read-only migration source; the controller owns durable cleanup.
         invalidateRequests()
         let expected = generation
         stored = nil; access = nil; termination = nil
         try credentials.remove()
-        let request: URLRequest
-        if let displayName {
-            let body = IMRegistrationBody(username: username, password: password, display_name: displayName, locale: locale)
-            request = try authRequest(.identityRegister, body: body)
-        } else {
-            request = try authRequest(.identityLogin, body: IMLoginBody(username: username, password: password))
-        }
+        let request = try authRequest(.identityLogin, body: IMLoginBody(username: username, password: password))
         let (data, _) = try await tracked(request, expected: expected)
-        let pair = try TokenPair.decode(data, for: displayName == nil ? .identityLogin : .identityRegister)
+        let pair = try TokenPair.decode(data, for: .identityLogin)
+        try install(pair, expected: expected)
+        return pair.user
+    }
+
+    func register(
+        username: String? = nil,
+        email: String? = nil,
+        emailCode: String? = nil,
+        inviteCode: String? = nil,
+        password: String,
+        displayName: String? = nil,
+        locale: String = "zh"
+    ) async throws -> AuthUser {
+        invalidateRequests()
+        let expected = generation
+        stored = nil; access = nil; termination = nil
+        try credentials.remove()
+        let clean: (String?) -> String? = { value in
+            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+            return trimmed
+        }
+        let body = IMRegistrationBody(
+            username: clean(username),
+            password: password,
+            display_name: clean(displayName),
+            locale: locale,
+            email: clean(email),
+            email_code: clean(emailCode),
+            invite_code: clean(inviteCode)
+        )
+        let request = try authRequest(.identityRegister, body: body)
+        let (data, _) = try await tracked(request, expected: expected)
+        let pair = try TokenPair.decode(data, for: .identityRegister)
+        try install(pair, expected: expected)
+        return pair.user
+    }
+
+    func exchangeOAuth(code: String) async throws -> IMOAuthExchangeReply {
+        invalidateRequests()
+        let expected = generation
+        stored = nil; access = nil; termination = nil
+        try credentials.remove()
+        let request = try authRequest(.identityOauthExchange, body: IMOAuthExchangeBody(code: code, client: "ios"))
+        let (data, _) = try await tracked(request, expected: expected)
+        try IMHTTPRoute.validateReply(data, path: IMNativeOperation.identityOauthExchange.template, method: "POST", operations: IMOAuthExchangeReply.imReplies)
+        let reply = try JSONDecoder().decode(IMOAuthExchangeReply.self, from: data)
+        try install(reply.tokenPair, expected: expected)
+        return reply
+    }
+
+    /// Rotates credentials in place after password change so this device stays signed in without purging local chat storage.
+    func changePassword(currentPassword: String?, newPassword: String) async throws -> AuthUser {
+        let expected = generation
+        let trimmedCurrent = currentPassword.flatMap { $0.isEmpty ? nil : $0 }
+        let body = IMChangePasswordBody(current_password: trimmedCurrent, new_password: newPassword)
+        let encoded = try JSONEncoder().encode(body)
+        let (data, _) = try await request(
+            path: IMNativeOperation.identityChangePassword.template,
+            method: "POST",
+            body: .json(encoded),
+            operations: [.identityChangePassword]
+        )
+        let pair = try TokenPair.decode(data, for: .identityChangePassword)
         try install(pair, expected: expected)
         return pair.user
     }

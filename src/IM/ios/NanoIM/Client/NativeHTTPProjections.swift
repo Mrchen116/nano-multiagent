@@ -135,7 +135,7 @@ extension SettingsAccountUpdate: IMHTTPBody {
 }
 
 extension SettingsActionBody: IMHTTPBody {
-    static let imRequests: Set<IMNativeOperation> = [.identityChangeMember, .identityJoin]
+    static let imRequests: Set<IMNativeOperation> = [.identityChangeMember, .identityCreateMemberResetLink, .identityJoin, .identityRevokeInvite]
 }
 
 extension SettingsBinding: IMHTTPReply {

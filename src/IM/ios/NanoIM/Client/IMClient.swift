@@ -86,4 +86,68 @@ actor IMClient {
         let (data, response) = try await session.request(path: path, query: query.items, operations: [.mediaReadAvatar, .mediaReadImage, .mediaReadFile])
         return (data, response.mimeType ?? "application/octet-stream")
     }
+
+    func authConfig() async throws -> IMAuthConfig {
+        try await session.fetchAuthConfig()
+    }
+
+    func sendEmailCode(purpose: String, email: String, inviteCode: String? = nil, locale: String = "zh") async throws -> IMEmailCodeReceipt {
+        try await session.sendEmailCode(purpose: purpose, email: email, inviteCode: inviteCode, locale: locale)
+    }
+
+    func confirmPasswordReset(email: String, code: String, newPassword: String) async throws {
+        try await session.confirmPasswordReset(email: email, code: code, newPassword: newPassword)
+    }
+
+    func changePassword(currentPassword: String?, newPassword: String) async throws -> AuthUser {
+        try await session.changePassword(currentPassword: currentPassword, newPassword: newPassword)
+    }
+
+    func accountSecurity() async throws -> IMAccountSecurity {
+        try await get("/im/v1/me/security")
+    }
+
+    func sendBindEmailCode(email: String, locale: String = "zh") async throws -> IMEmailCodeReceipt {
+        try await send("/im/v1/me/email/send-code", body: IMSendBindEmailCodeBody(email: email.trimmingCharacters(in: .whitespacesAndNewlines), locale: locale))
+    }
+
+    func confirmBindEmail(email: String, code: String) async throws -> IMAccountSecurity {
+        try await send("/im/v1/me/email/confirm", body: IMConfirmBindEmailBody(email: email.trimmingCharacters(in: .whitespacesAndNewlines), code: code.trimmingCharacters(in: .whitespacesAndNewlines)))
+    }
+
+    func startOAuthLink(provider: String) async throws -> URL {
+        let encodedProvider = provider.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? provider
+        let reply: IMStartOAuthLinkReply = try await send("/im/v1/me/oauth/\(encodedProvider)/start", body: IMStartOAuthLinkBody(client: "ios", return_to: nil))
+        guard let url = URL(string: reply.authorize_url) else { throw URLError(.badURL) }
+        return url
+    }
+
+    func unlinkOAuth(provider: String) async throws -> IMAccountSecurity {
+        let encodedProvider = provider.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? provider
+        return try await delete("/im/v1/me/oauth/\(encodedProvider)")
+    }
+
+    func createMemberResetLink(userID: String) async throws -> IMMemberResetLinkReply {
+        let encodedID = userID.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? userID
+        return try await send("/im/v1/company/members/\(encodedID)/password-reset-link", body: SettingsActionBody())
+    }
+
+    func companyInvites() async throws -> [IMInviteCodeItem] {
+        let reply: IMInviteListReply = try await get("/im/v1/company/invites")
+        return reply.invites
+    }
+
+    func createCompanyInvite(note: String? = nil, maxUses: Int? = nil, expiresInHours: Int? = nil) async throws -> IMInviteCodeItem {
+        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try await send("/im/v1/company/invites", body: IMCreateInviteBody(
+            note: trimmed?.isEmpty == false ? trimmed : nil,
+            max_uses: maxUses,
+            expires_in_hours: expiresInHours
+        ))
+    }
+
+    func revokeCompanyInvite(id: String) async throws -> IMInviteCodeItem {
+        let encodedID = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? id
+        return try await send("/im/v1/company/invites/\(encodedID)/revoke", body: SettingsActionBody())
+    }
 }
