@@ -16,7 +16,7 @@ import type {
 const dshRequire = createRequire(new URL('../../packages/dsh-integration/package.json', import.meta.url));
 const imRequire = createRequire(new URL('../../apps/im-server/package.json', import.meta.url));
 const { Context } = dshRequire('@deepseek-ai/cordis') as { Context: new () => any };
-const sharp = imRequire('sharp') as typeof import('sharp');
+const sharp = imRequire('sharp') as (input: Buffer) => { png(): { toBuffer(): Promise<Buffer> } };
 
 interface CliOptions {
   model: string;
