@@ -122,8 +122,8 @@ final class AuthPhase1Tests: XCTestCase {
             .linked(provider: "github")
         )
         XCTAssertEqual(
-            try OAuthCallbackParser.parse(URL(string: "crewden://auth/callback?error=oauth_email_unverified_conflict&provider=google")!),
-            .failed(code: "oauth_email_unverified_conflict", provider: "google")
+            try OAuthCallbackParser.parse(URL(string: "crewden://auth/callback?error=email_unverified_conflict&provider=google")!),
+            .failed(code: "email_unverified_conflict", provider: "google")
         )
         XCTAssertThrowsError(try OAuthCallbackParser.parse(URL(string: "https://evil.example/auth/callback?code=abc")!))
     }
@@ -131,12 +131,18 @@ final class AuthPhase1Tests: XCTestCase {
     func testNewAuthErrorCodesMapToFriendlyMessages() {
         let codes = [
             "invalid_email_code",
+            "email_code_required",
+            "invalid_email",
+            "email_auth_disabled",
             "invite_code_required",
             "invite_code_invalid",
             "registration_closed",
             "last_auth_method",
+            "current_password_required",
             "invalid_current_password",
-            "oauth_email_unverified_conflict",
+            "email_unverified_conflict",
+            "missing_verified_email",
+            "oauth_code_invalid",
         ]
         for code in codes {
             let err = APIError(status: 400, detail: "raw detail", code: code)

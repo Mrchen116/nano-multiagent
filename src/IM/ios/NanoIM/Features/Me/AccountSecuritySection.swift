@@ -319,6 +319,7 @@ private struct BindEmailSheet: View {
             }
             .navigationTitle(currentEmail == nil ? L("绑定邮箱", "Bind email") : L("更换邮箱", "Change email"))
             .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L("取消", "Cancel")) { dismiss() }.disabled(busy)

@@ -225,6 +225,36 @@ describe('auth phase 1: config, migration, email verification, invites, recovery
         payload: { username: regBody.user.username, password: 'resetpassword789' },
       });
       expect(relogin.statusCode).toBe(200);
+
+      // 5 wrong verification attempts must persist and lock out the code even on a subsequent correct code
+      const lockSend = await app.inject({
+        method: 'POST',
+        url: '/im/v1/auth/email-code/send',
+        payload: { purpose: 'register', email: 'lockout@example.com', locale: 'en' },
+      });
+      expect(lockSend.statusCode).toBe(200);
+      const validCode = extractSixDigitCode(mails.at(-1)!.text);
+      const wrongCode = validCode === '000000' ? '111111' : '000000';
+      for (let i = 0; i < 5; i += 1) {
+        await expect(
+          app.im.identity.registerAccount({
+            email: 'lockout@example.com',
+            emailCode: wrongCode,
+            password: 'password123',
+            registrationMode: 'open',
+            emailVerificationRequired: true,
+          }),
+        ).rejects.toMatchObject({ statusCode: 400 });
+      }
+      await expect(
+        app.im.identity.registerAccount({
+          email: 'lockout@example.com',
+          emailCode: validCode,
+          password: 'password123',
+          registrationMode: 'open',
+          emailVerificationRequired: true,
+        }),
+      ).rejects.toMatchObject({ statusCode: 400 });
     });
   });
 

@@ -16,6 +16,7 @@ struct SettingsCompanyView: View {
     @State private var feedback: String?
     @State private var suspendTarget: SettingsMember?
     @State private var generatedReset: (member: SettingsMember, reply: IMMemberResetLinkReply)?
+    @State private var resetLinkCopied = false
     @State private var createInvitePresented = false
 
     var body: some View {
@@ -147,22 +148,31 @@ struct SettingsCompanyView: View {
                             Text(current.reply.reset_url)
                                 .font(.footnote.monospaced())
                                 .textSelection(.enabled)
-                            Button(L("复制重置链接", "Copy reset link")) {
+                            Button(resetLinkCopied ? L("已复制重置链接", "Reset link copied") : L("复制重置链接", "Copy reset link")) {
                                 UIPasteboard.general.string = current.reply.reset_url
+                                resetLinkCopied = true
                                 feedback = L("已复制重置链接。", "Reset link copied.")
                             }
                             .buttonStyle(.borderedProminent)
+                            if resetLinkCopied {
+                                Label(L("已复制到剪贴板，可粘贴发送给成员。", "Copied to clipboard. Share it privately with the member."), systemImage: "checkmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.green)
+                            }
                         }
                     }
                     .navigationTitle(L("密码重置链接", "Password reset link"))
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button(L("完成", "Done")) { generatedReset = nil }
+                            Button(L("完成", "Done")) {
+                                resetLinkCopied = false
+                                generatedReset = nil
+                            }
                         }
                     }
                 }
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
             }
         }
         .sheet(isPresented: $createInvitePresented) {
@@ -188,9 +198,18 @@ struct SettingsCompanyView: View {
     private func inviteUsageText(_ invite: IMInviteCodeItem) -> String {
         let usage = invite.max_uses.map { "\(invite.use_count) / \($0)" } ?? "\(invite.use_count) / ∞"
         if let exp = invite.expires_at {
-            return L("已用 \(usage) · 过期 \(exp)", "Used \(usage) · Expires \(exp)")
+            let formatted = formatInviteExpiry(exp)
+            return L("已用 \(usage) · 过期 \(formatted)", "Used \(usage) · Expires \(formatted)")
         }
         return L("已用 \(usage) · 永不过期", "Used \(usage) · No expiry")
+    }
+
+    private func formatInviteExpiry(_ iso: String) -> String {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = parser.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
+        guard let date else { return iso }
+        return date.formatted(date: .abbreviated, time: .shortened)
     }
 
     @MainActor private func load(more: Bool = false) async {
@@ -237,6 +256,7 @@ struct SettingsCompanyView: View {
         defer { changing = false }
         do {
             let reply = try await client.createMemberResetLink(userID: member.id)
+            resetLinkCopied = false
             generatedReset = (member, reply)
         } catch is CancellationError {} catch { self.error = settingsError(error) }
     }
@@ -290,7 +310,7 @@ private struct CreateInviteSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 
     @MainActor private func submit() async {

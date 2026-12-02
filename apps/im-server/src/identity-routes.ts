@@ -444,7 +444,12 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       }
 
       if (intent === "link") {
-        const outcome = identity.completeOAuthLink(stateRow.user_id, profile);
+        let outcome;
+        try {
+          outcome = identity.completeOAuthLink(stateRow.user_id, profile);
+        } catch {
+          return reply.redirect(oauthErrorRedirect(clientType, "link", provider, "provider_error", returnTo));
+        }
         if (!outcome.ok) {
           return reply.redirect(oauthErrorRedirect(clientType, "link", provider, outcome.errorCode, returnTo));
         }
@@ -455,14 +460,19 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         return reply.redirect(`${base}/settings/account?oauth_linked=${encodeURIComponent(provider)}`);
       }
 
-      const outcome = identity.completeOAuthLogin({
-        profile,
-        clientType,
-        returnTo,
-        inviteCode: stateRow.invite_code,
-        locale: stateRow.locale ?? "en",
-        registrationMode: capabilities().registration_mode,
-      });
+      let outcome;
+      try {
+        outcome = identity.completeOAuthLogin({
+          profile,
+          clientType,
+          returnTo,
+          inviteCode: stateRow.invite_code,
+          locale: stateRow.locale ?? "en",
+          registrationMode: capabilities().registration_mode,
+        });
+      } catch {
+        return reply.redirect(oauthErrorRedirect(clientType, "login", provider, "provider_error", returnTo));
+      }
       if (!outcome.ok) {
         return reply.redirect(oauthErrorRedirect(clientType, "login", provider, outcome.errorCode, returnTo));
       }
@@ -602,6 +612,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         throw new IdentityError(403, { code: "email_auth_disabled", message: "email delivery is not enabled on this instance" });
       }
       const payload = decodeInput(identityHttp.confirmBindEmail.body, body(request));
+      identity.rateLimit(`email-confirm:${user.id}`, 10, 900);
       identity.confirmBindEmail(user.id, payload.email, payload.code);
       return identityHttp.confirmBindEmail.response.parse(
         identity.getAccountSecurity(user.id, caps.oauth_providers, caps.email_enabled),

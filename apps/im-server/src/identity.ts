@@ -472,7 +472,7 @@ export class Identity {
     email: string;
     code: string;
     userId?: string | null;
-  }): void {
+  }): boolean {
     const email = normalizeEmail(input.email);
     const rawCode = input.code.trim();
     const current = now();
@@ -483,7 +483,7 @@ export class Identity {
       current,
     );
     if (!row || (input.userId != null && row.user_id !== input.userId)) {
-      throw new IdentityError(400, { code: "invalid_email_code", message: "verification code is invalid or expired" });
+      return false;
     }
     const expected = this.codeHmac(input.purpose, email, rawCode);
     if (!equal(row.code_hash, expected)) {
@@ -493,9 +493,11 @@ export class Identity {
       } else {
         this.run("UPDATE auth_email_codes SET attempts=? WHERE id=?", nextAttempts, row.id);
       }
-      throw new IdentityError(400, { code: "invalid_email_code", message: "verification code is invalid or expired" });
+      // Return false instead of throwing inside an outer transaction so the attempt increment commits.
+      return false;
     }
     this.run("UPDATE auth_email_codes SET consumed_at=? WHERE id=?", current, row.id);
+    return true;
   }
   async register(username: string, password: string, displayName: string, locale = "en") {
     return this.registerAccount({ username, password, displayName, locale });
@@ -542,9 +544,9 @@ export class Identity {
     const hash = await this.passwordWork<string>("hash", input.password);
     const verifiedAt = emailRequired ? new Date().toISOString() : null;
 
-    return this.transaction(() => {
-      if (emailRequired) {
-        this.verifyAndConsumeEmailCode({ purpose: "register", email: email!, code: input.emailCode! });
+    const outcome = this.transaction(() => {
+      if (emailRequired && !this.verifyAndConsumeEmailCode({ purpose: "register", email: email!, code: input.emailCode! })) {
+        return { ok: false as const };
       }
       if (email && this.get("SELECT 1 FROM users WHERE lower(email)=?", email)) {
         throw new IdentityError(409, { code: "email_already_exists", message: "email already exists" });
@@ -573,8 +575,12 @@ export class Identity {
           throw new IdentityError(409, { code: "email_already_exists", message: "email already exists" });
         throw error;
       }
-      return this.issuePair(this.user(id)!);
+      return { ok: true as const, pair: this.issuePair(this.user(id)!) };
     });
+    if (!outcome.ok) {
+      throw new IdentityError(400, { code: "invalid_email_code", message: "verification code is invalid or expired" });
+    }
+    return outcome.pair;
   }
   async login(identifier: string, password: string, userAgent = "") {
     const trimmed = identifier.trim();
@@ -946,16 +952,22 @@ export class Identity {
     const email = normalizeEmail(rawEmail);
     this.assertValidPassword(newPassword);
     const hash = await this.passwordWork<string>("hash", newPassword);
-    return this.transaction(() => {
-      this.verifyAndConsumeEmailCode({ purpose: "password_reset", email, code });
+    const outcome = this.transaction(() => {
+      if (!this.verifyAndConsumeEmailCode({ purpose: "password_reset", email, code })) {
+        return { ok: false as const };
+      }
       const target = this.findUserByVerifiedEmail(email);
       if (!target) {
-        throw new IdentityError(400, { code: "invalid_email_code", message: "verification code is invalid or expired" });
+        return { ok: false as const };
       }
       this.run("UPDATE users SET password_hash=? WHERE id=?", hash, target.id);
       this.revokeAllUserSessions(target.id);
-      return { userId: target.id, email, locale: target.locale };
+      return { ok: true as const, value: { userId: target.id, email, locale: target.locale } };
     });
+    if (!outcome.ok) {
+      throw new IdentityError(400, { code: "invalid_email_code", message: "verification code is invalid or expired" });
+    }
+    return outcome.value;
   }
   /** Create a 15-minute single-use password reset link for an eligible human account. */
   createPasswordResetLink(
@@ -1082,8 +1094,10 @@ export class Identity {
   /** Confirm binding or changing an authenticated user's verified email address. */
   confirmBindEmail(userId: string, rawEmail: string, code: string): void {
     const email = normalizeEmail(rawEmail);
-    this.transaction(() => {
-      this.verifyAndConsumeEmailCode({ purpose: "bind_email", email, code, userId });
+    const ok = this.transaction(() => {
+      if (!this.verifyAndConsumeEmailCode({ purpose: "bind_email", email, code, userId })) {
+        return false;
+      }
       const clash = this.get("SELECT id FROM users WHERE lower(email)=? AND id!=?", email, userId);
       if (clash) {
         throw new IdentityError(409, { code: "email_already_exists", message: "email already exists" });
@@ -1094,7 +1108,11 @@ export class Identity {
         new Date().toISOString(),
         userId,
       );
+      return true;
     });
+    if (!ok) {
+      throw new IdentityError(400, { code: "invalid_email_code", message: "verification code is invalid or expired" });
+    }
   }
   /** Read an authenticated user's security summary including email, password status, and linked OAuth accounts. */
   getAccountSecurity(userId: string, availableOAuthProviders: OAuthProviderName[], emailEnabled: boolean): AccountSecurity {
@@ -1202,6 +1220,14 @@ export class Identity {
         if (existingEmailUser) {
           if (!existingEmailUser.email_verified_at) {
             return { ok: false as const, errorCode: "email_unverified_conflict" };
+          }
+          const sameProviderBound = this.get(
+            "SELECT id FROM user_oauth_accounts WHERE user_id=? AND provider=?",
+            existingEmailUser.id,
+            profile.provider,
+          );
+          if (sameProviderBound) {
+            return { ok: false as const, errorCode: "oauth_already_linked" };
           }
           userId = existingEmailUser.id;
           this.run(

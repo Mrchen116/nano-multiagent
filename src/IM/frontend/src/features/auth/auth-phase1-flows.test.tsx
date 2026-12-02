@@ -7,9 +7,11 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { setLanguage } from "../../i18n";
 import { testAuthUser } from "../../test/auth-user";
 import { AccountSecurityCard } from "../settings/account/account-security-card";
+import { changeAccountPassword } from "./auth-session";
 import { useAuthStore } from "./auth-store";
 import { ForgotPasswordPage } from "./forgot-password-page";
 import { LoginPage } from "./login-page";
+import { OAuthCompletePage, resetPendingOAuthExchangeForTest } from "./oauth-complete-page";
 import { RegisterPage } from "./register-page";
 import { ResetPasswordPage } from "./reset-password-page";
 import { resetAuthConfigCache } from "./use-auth-config";
@@ -208,5 +210,70 @@ describe("auth phase 1 Web flows", () => {
     const disconnectBtn = await screen.findByRole("button", { name: /disconnect/i });
     expect(disconnectBtn).toBeDisabled();
     expect(screen.getByRole("button", { name: /set password/i })).toBeInTheDocument();
+  });
+
+  it("refreshes expired access token inside changeAccountPassword without deadlocking", async () => {
+    const expiredJwt = `h.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) - 60 }))}.s`;
+    const freshJwt = `h.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 900 }))}.s`;
+    const nextJwt = `h.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 900 }))}.s2`;
+    const user = testAuthUser("u_1", "alice", "Alice");
+    useAuthStore.getState().setSession({ access_token: expiredJwt, user }, true);
+
+    const calls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.endsWith("/im/v1/auth/refresh")) {
+        return jsonRes(200, { access_token: freshJwt, user });
+      }
+      if (url.endsWith("/im/v1/me/password")) {
+        return jsonRes(200, { access_token: nextJwt, user });
+      }
+      return jsonRes(404, { detail: "not found" });
+    });
+
+    const rotated = await changeAccountPassword({ current_password: "oldpassword1", new_password: "newpassword2" });
+    expect(rotated.access_token).toBe(nextJwt);
+    expect(useAuthStore.getState().accessToken).toBe(nextJwt);
+    expect(calls.some((c) => c.endsWith("/im/v1/auth/refresh"))).toBe(true);
+    expect(calls.some((c) => c.endsWith("/im/v1/me/password"))).toBe(true);
+  });
+
+  it("exchanges OAuth code only once even if provider remounts OAuthCompletePage on session change", async () => {
+    resetPendingOAuthExchangeForTest();
+    window.location.hash = "#code=once-code-123";
+    const user = testAuthUser("u_oauth", "ghuser", "GH User");
+    let exchangeCalls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input).endsWith("/im/v1/auth/oauth/exchange")) {
+        exchangeCalls += 1;
+        return jsonRes(200, { access_token: "oauth-tok", user, is_new_user: true, return_to: "/chat" });
+      }
+      return jsonRes(404, { detail: "not found" });
+    });
+
+    function RemountOnUserChange() {
+      const uid = useAuthStore((s) => s.user?.id ?? "");
+      return (
+        <div key={uid}>
+          <Routes>
+            <Route path="/auth/oauth/complete" element={<OAuthCompletePage />} />
+            <Route path="/onboarding" element={<div>OAuth Onboarding Reached</div>} />
+            <Route path="/login" element={<div>Login Fallback</div>} />
+          </Routes>
+        </div>
+      );
+    }
+
+    render(
+      <MemoryRouter initialEntries={["/auth/oauth/complete"]}>
+        <RemountOnUserChange />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("OAuth Onboarding Reached")).toBeInTheDocument();
+    expect(exchangeCalls).toBe(1);
+    expect(window.location.hash).toBe("");
+    resetPendingOAuthExchangeForTest();
   });
 });

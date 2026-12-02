@@ -81,7 +81,7 @@ export function ResetPasswordPage() {
       intent="login"
       title={t("auth.resetLink.title")}
       subtitle={t("auth.resetLink.subtitle")}
-      footer={footer}
+      footer={status === "invalid" || status === "done" ? null : footer}
     >
       {status === "loading" && (
         <p role="status" className="crew-account-restoring">

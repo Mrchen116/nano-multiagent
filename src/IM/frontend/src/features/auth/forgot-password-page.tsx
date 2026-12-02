@@ -14,7 +14,7 @@ export function ForgotPasswordPage() {
   const { t } = useTranslation();
   const location = useLocation();
   const from = safeReturnPath((location.state as { from?: string } | null)?.from);
-  const { config: loadedConfig, error: configError, retry: retryConfig } = useAuthConfig();
+  const { config: loadedConfig, loading: configLoading, error: configError, retry: retryConfig } = useAuthConfig();
   const config = loadedConfig ?? DEFAULT_AUTH_CONFIG;
   const codeCooldown = useAuthCooldown();
 
@@ -113,28 +113,55 @@ export function ForgotPasswordPage() {
     </Link>
   );
 
+  if (configLoading && !loadedConfig) {
+    return (
+      <AuthPageFrame
+        intent="login"
+        title={t("auth.forgot.title")}
+        subtitle={t("auth.forgot.subtitle")}
+        footer={footer}
+      >
+        <p className="crew-account-restoring" role="status">
+          {t("common.loading")}
+        </p>
+      </AuthPageFrame>
+    );
+  }
+
+  if (configError && !loadedConfig) {
+    return (
+      <AuthPageFrame
+        intent="login"
+        title={t("auth.forgot.title")}
+        subtitle={t("auth.forgot.subtitle")}
+        footer={footer}
+      >
+        <div className="im-auth-config-retry">
+          <AuthAlert>{t("auth.login.configError")}</AuthAlert>
+          <button type="button" className="im-auth-inline-btn" onClick={() => void retryConfig()}>
+            {t("auth.common.retry")}
+          </button>
+        </div>
+      </AuthPageFrame>
+    );
+  }
+
   if (config.password_reset_mode === "admin") {
     return (
       <AuthPageFrame
         intent="login"
         title={t("auth.forgot.title")}
         subtitle={t("auth.forgot.adminSubtitle")}
-        footer={footer}
+        footer={null}
       >
-        {configError && (
-          <div className="im-auth-config-retry">
-            <AuthAlert>{t("auth.login.configError")}</AuthAlert>
-            <button type="button" className="im-auth-inline-btn" onClick={() => void retryConfig()}>
-              {t("auth.common.retry")}
-            </button>
-          </div>
-        )}
-        <p className="im-auth-admin-notice" role="status">
-          {t("auth.forgot.adminNotice")}
-        </p>
-        <Link className="im-auth-submit im-auth-submit-link" to="/login" state={{ from }}>
-          {t("auth.common.backToLogin")}
-        </Link>
+        <div className="crew-account-recovery">
+          <p className="im-auth-admin-notice" role="status">
+            {t("auth.forgot.adminNotice")}
+          </p>
+          <Link className="im-auth-submit im-auth-submit-link" to="/login" state={{ from }}>
+            {t("auth.common.backToLogin")}
+          </Link>
+        </div>
       </AuthPageFrame>
     );
   }
@@ -144,7 +171,7 @@ export function ForgotPasswordPage() {
       intent="login"
       title={t("auth.forgot.title")}
       subtitle={t("auth.forgot.subtitle")}
-      footer={footer}
+      footer={step === "done" ? null : footer}
     >
       {step === "done" ? (
         <div className="crew-account-recovery">

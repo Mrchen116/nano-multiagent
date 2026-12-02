@@ -247,18 +247,53 @@ actor Session {
     /// Rotates credentials in place after password change so this device stays signed in without purging local chat storage.
     func changePassword(currentPassword: String?, newPassword: String) async throws -> AuthUser {
         let expected = generation
+        if stored == nil { stored = try credentials.load() }
+        guard stored != nil else { throw APIError(status: 401, detail: L("请重新登录。", "Please sign in again.")) }
+        if access == nil { _ = try await refresh() }
+        guard generation == expected else { throw CancellationError() }
         let trimmedCurrent = currentPassword.flatMap { $0.isEmpty ? nil : $0 }
         let body = IMChangePasswordBody(current_password: trimmedCurrent, new_password: newPassword)
         let encoded = try JSONEncoder().encode(body)
-        let (data, _) = try await request(
+        var baseRequest = try makeRequest(
             path: IMNativeOperation.identityChangePassword.template,
             method: "POST",
             body: .json(encoded),
             operations: [.identityChangePassword]
         )
-        let pair = try TokenPair.decode(data, for: .identityChangePassword)
-        try install(pair, expected: expected)
-        return pair.user
+        baseRequest.setValue("Bearer \(access ?? "")", forHTTPHeaderField: "Authorization")
+        let firstRequest = baseRequest
+        let transport = self.transport
+
+        // Register in refreshFlight so any concurrent 401 awaits this rotated pair rather than refreshing the revoked token.
+        let flightID = UUID()
+        let task = Task<TokenPair, Error> {
+            let (data, _) = try await Self.perform(firstRequest, transport: transport)
+            return try TokenPair.decode(data, for: .identityChangePassword)
+        }
+        refreshFlight = (flightID, task)
+        defer { if refreshFlight?.id == flightID { refreshFlight = nil } }
+
+        do {
+            let pair = try await task.value
+            try install(pair, expected: expected)
+            return pair.user
+        } catch let error as APIError where error.status == 401 {
+            if refreshFlight?.id == flightID { refreshFlight = nil }
+            _ = try await refresh()
+            guard generation == expected else { throw CancellationError() }
+            baseRequest.setValue("Bearer \(access ?? "")", forHTTPHeaderField: "Authorization")
+            let retryRequest = baseRequest
+            let retryID = UUID()
+            let retryTask = Task<TokenPair, Error> {
+                let (data, _) = try await Self.perform(retryRequest, transport: transport)
+                return try TokenPair.decode(data, for: .identityChangePassword)
+            }
+            refreshFlight = (retryID, retryTask)
+            defer { if refreshFlight?.id == retryID { refreshFlight = nil } }
+            let pair = try await retryTask.value
+            try install(pair, expected: expected)
+            return pair.user
+        }
     }
 
     /// Clears the local session immediately, then revokes the latest rotated credential.

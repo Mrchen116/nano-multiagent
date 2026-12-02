@@ -90,7 +90,7 @@
       "closedDescription": "This instance is not currently accepting new public registrations.",
       "continueGoogle": "Continue with Google",
       "continueGithub": "Continue with GitHub",
-      "displayHintEmail": "Optional. Uses your email name if left blank."
+      "displayHintEmail": "Uses your email name when left blank."
     },
     "logout": "Sign out",
     "scene": {

@@ -1,6 +1,6 @@
 import {sessionChanges, sessionChannelName, receiveSessionChanges, sendSessionChange} from '@nano/product-contracts/window-bridge';
 import { desktopScopedKey } from "../../desktop/desktop-context";
-import { AuthApiError, changePasswordApi, refreshTokens, login as loginApi, register as registerApi, logoutApi, oauthExchange } from "./auth-api";
+import { AuthApiError, changePasswordWithToken, refreshTokens, login as loginApi, register as registerApi, logoutApi, oauthExchange } from "./auth-api";
 import { useAuthStore, type BrowserSession } from "./auth-store";
 
 const FRESHNESS_WINDOW_SECONDS = 30;
@@ -265,7 +265,27 @@ export async function changeAccountPassword(input: {
   new_password: string;
 }): Promise<BrowserSession> {
   return withSessionLock(async () => {
-    const session = await changePasswordApi(input);
+    const refreshDirectly = async (): Promise<string> => {
+      const refreshed = await refreshTokens();
+      useAuthStore.getState().setSession(refreshed, true);
+      return refreshed.access_token;
+    };
+
+    let token = useAuthStore.getState().accessToken;
+    if (!token || !isFresh(token)) {
+      token = await refreshDirectly();
+    }
+    let session: BrowserSession;
+    try {
+      session = await changePasswordWithToken(input, token);
+    } catch (error) {
+      if (error instanceof AuthApiError && error.status === 401) {
+        token = await refreshDirectly();
+        session = await changePasswordWithToken(input, token);
+      } else {
+        throw error;
+      }
+    }
     useAuthStore.getState().setSession(session, true);
     broadcastSessionChange("login");
     return session;

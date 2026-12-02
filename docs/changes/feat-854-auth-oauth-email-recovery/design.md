@@ -282,6 +282,16 @@ sequenceDiagram
 | Web `/settings/company`（`company-members-page.tsx`） | 成员目录表 + 批准/停用操作 | `active`/`pending` 成员操作区新增「重置密码链接」按钮，点击弹窗展示新生成的 15 分钟一次性链接与一键复制按钮（不展示也不输入任何密码）；同页新增「注册邀请码」管理卡片（创建弹窗可填备注/次数上限/有效期，列表展示邀请码、状态、已用/上限、一键复制邀请链接与撤销按钮；当前模式非 `invite` 时附简短状态提示说明切至邀请码模式后生效）。 |
 | iOS `AuthView.swift` / `SettingsAccountView` / `SettingsCompanyView` | 原生 SwiftUI `AuthView`、表单与 `List` | `AuthView` 启动与改服务地址时拉取 `/im/v1/auth/config`（改地址后发起 OAuth 登录前先复用 `AppModel` 分区切换与清理逻辑）；注册页显示名改为可选、登录标识支持 254 字符邮箱；按能力展示 Google/GitHub 按钮（走 `ASWebAuthenticationSession` + `crewden://`）、邀请码行、邮箱验证码注册行与「忘记密码」Sheet（无邮件时仅按当前语言提示联系管理员）；`SettingsAccountView` 补充登录与安全分区（走 `Session.changePassword` 改密/设密、邮箱绑定、Google/GitHub 绑定/解绑）；`SettingsCompanyView` 管理员视图补充成员一次性重置链接复制与邀请码管理。 |
 
+## 五端对齐矩阵
+
+| 端 | 同步方式 | 本次实现与对齐策略 |
+|---|---|---|
+| Web | shared | `src/IM/frontend` 桌面端与窄屏移动端完整支持能力发现、Google/GitHub OAuth、邮箱验证码注册与找回、邀请码注册与管理、账号安全设置与管理员重置链接，复用统一设计语言与浏览器稳定 HttpOnly Cookie 会话。 |
+| Desktop (macOS) | shared | macOS 桌面客户端直接加载同一 Web IM 前端并在认证页保留 `DesktopServerBar` 切服能力，无需额外壳层改动。 |
+| Desktop (Windows) | shared | Windows 桌面客户端直接加载同一 Web IM 前端并在认证页保留 `DesktopServerBar` 切服能力，无需额外壳层改动。 |
+| iOS | native-sync | `src/IM/ios` 通过 `GET /im/v1/auth/config` 驱动登录/注册/找回密码 UI，Google/GitHub 走系统 `ASWebAuthenticationSession` + `crewden://` 回调与 `POST /im/v1/auth/oauth/exchange`，`SettingsAccountView` 与 `SettingsCompanyView` 同步支持改密不断线、邮箱绑定、OAuth 绑定解绑、管理员重置链接与邀请码管理。 |
+| Node (macOS / Windows / Linux) | platform-exempt | Node 执行节点与 Gateway 中继协议不涉及人类账号登录交互；IM 服务端本机 CLI（`apps/im-server/src/main.ts`）新增 `pnpm im create-reset-link --username <name> \| --email <email>` 供运维兜底，仅记录在运维文档，不暴露给普通用户界面。 |
+
 ## 本次审查安排
 
 | 审查编组 | 必须回答的问题 / 对应目标 | 能力与使用阶段 | 证据方法、范围与共享定位 |

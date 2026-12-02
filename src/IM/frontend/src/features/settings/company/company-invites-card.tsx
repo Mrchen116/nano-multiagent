@@ -85,13 +85,15 @@ export function CompanyInvitesCard() {
             </p>
           )}
         </div>
-        <button
-          type="button"
-          className="im-btn im-btn-primary"
-          onClick={() => setShowCreate((v) => !v)}
-        >
-          {t("company.invitesCreate")}
-        </button>
+        {!showCreate && (
+          <button
+            type="button"
+            className="im-btn im-btn-primary"
+            onClick={() => setShowCreate(true)}
+          >
+            {t("company.invitesCreate")}
+          </button>
+        )}
       </div>
 
       {showCreate && (

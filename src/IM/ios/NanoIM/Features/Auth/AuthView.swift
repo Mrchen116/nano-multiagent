@@ -62,7 +62,7 @@ struct AuthView: View {
                     locale: locale
                 )
                 codeCooldownUntil = Date().addingTimeInterval(TimeInterval(seconds))
-                infoMessage = L("验证码已发送至你的邮箱，10 分钟内有效。", "Verification code sent to your email (valid for 10 minutes).")
+                infoMessage = L("验证码已发送至你的邮箱，15 分钟内有效。", "Verification code sent to your email (valid for 15 minutes).")
                 field = .code
             } catch {
                 model.error = error.localizedDescription
@@ -185,10 +185,27 @@ struct AuthView: View {
                             .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
                         }
 
+                        if requiresInviteCode {
+                            VStack(spacing: 0) {
+                                inputRow(symbol: "ticket", active: field == .invite) {
+                                    TextField(L("输入邀请码", "Enter invite code"), text: $inviteCode)
+                                        .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                                        .focused($field, equals: .invite).submitLabel(.next)
+                                        .onSubmit { field = requiresEmailRegistration ? .email : .username }
+                                }
+                            }
+                            .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 16))
+                        }
+
                         if !config.oauth_providers.isEmpty {
                             VStack(spacing: 10) {
                                 ForEach(config.oauth_providers, id: \.self) { provider in
                                     Button {
+                                        if requiresInviteCode && inviteCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                            model.error = L("请先输入有效邀请码，再继续第三方注册。", "Enter an invite code before continuing with third-party sign-up.")
+                                            field = .invite
+                                            return
+                                        }
                                         field = nil
                                         Task {
                                             await model.authenticateOAuth(
@@ -227,16 +244,6 @@ struct AuthView: View {
                         }
 
                         VStack(spacing: 0) {
-                            if requiresInviteCode {
-                                inputRow(symbol: "ticket", active: field == .invite) {
-                                    TextField(L("输入邀请码", "Enter invite code"), text: $inviteCode)
-                                        .textInputAutocapitalization(.characters).autocorrectionDisabled()
-                                        .focused($field, equals: .invite).submitLabel(.next)
-                                        .onSubmit { field = requiresEmailRegistration ? .email : .username }
-                                }
-                                Divider().padding(.leading, 47)
-                            }
-
                             if requiresEmailRegistration {
                                 inputRow(symbol: "envelope", active: field == .email) {
                                     TextField(L("输入邮箱地址", "Enter your email"), text: $email)
@@ -302,7 +309,7 @@ struct AuthView: View {
                         } else {
                             HStack {
                                 if !registrationAllowed {
-                                    Text(L("当前服务器仅限受邀或已有账号登录", "Public registration is disabled on this server"))
+                                    Text(L("当前服务器已关闭公开注册", "Public registration is disabled on this server"))
                                         .font(.caption).foregroundStyle(NanoTheme.muted)
                                 }
                                 Spacer()
@@ -492,6 +499,7 @@ private struct ForgotPasswordSheet: View {
             }
             .navigationTitle(L("忘记密码", "Forgot password"))
             .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L("关闭", "Close")) { dismiss() }

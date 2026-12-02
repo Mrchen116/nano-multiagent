@@ -153,19 +153,27 @@ export function getAccountSecurity(): Promise<AccountSecurity> {
   return sendAuthed(identityRequests.security());
 }
 
-export async function changePasswordApi(input: {
-  current_password?: string;
-  new_password: string;
-}): Promise<BrowserSession> {
+/** Call POST /im/v1/me/password directly with an explicit Bearer token (avoiding re-entering authFetch inside withSessionLock). */
+export async function changePasswordWithToken(
+  input: {
+    current_password?: string;
+    new_password: string;
+  },
+  accessToken: string,
+): Promise<BrowserSession> {
   const req = identityRequests.changePassword(input);
-  const res = await authFetch(req.path, {
-    ...req.init,
-    credentials: "include",
-    headers: {
-      ...(req.init.headers as Record<string, string> | undefined),
-      [browserSessionHeader.name]: browserSessionHeader.value,
-    },
-  });
+  const res = await withAuthRequestTimeout((signal) =>
+    fetchImHttp(withBase(req.path), {
+      ...req.init,
+      signal,
+      credentials: "include",
+      headers: {
+        ...(req.init.headers as Record<string, string> | undefined),
+        Authorization: `Bearer ${accessToken}`,
+        [browserSessionHeader.name]: browserSessionHeader.value,
+      },
+    }),
+  );
   if (!res.ok) throw await parseErrorResponse(res);
   return req.decode(await res.json());
 }

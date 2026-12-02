@@ -91,6 +91,7 @@ export function CompanyMembersPage() {
         </header>
         {feedback && <p role="status" className="m-0 rounded-[10px] bg-[var(--im-success-soft)] px-4 py-3 text-[13px] text-[var(--im-success-text)]">{feedback}</p>}
         {change.isError && !target && <p role="alert" className="m-0 text-[13px] text-im-danger">{mutationError}</p>}
+        {resetLinkMutation.isError && <p role="alert" className="m-0 text-[13px] text-im-danger">{t("company.updateFailed")}</p>}
         <div className="company-directory">
           <div className="company-columns company-column-headings" aria-hidden="true">
             <span className="company-member-heading">{t("company.member")}</span><span>{t("company.role")}</span><span>{t("company.status")}</span><span className="company-actions-heading">{t("company.actions")}</span>
@@ -156,7 +157,7 @@ export function CompanyMembersPage() {
             />
             {resetCopied && <p role="status" className="m-0 text-[13px] text-[var(--im-success-text)]">{t("company.resetLinkCopied")}</p>}
             <div className="flex justify-end gap-2 border-t border-im-border pt-4">
-              <button type="button" className="im-btn im-btn-muted" onClick={() => setResetDialog(null)}>{t("company.cancel")}</button>
+              <button type="button" className="im-btn im-btn-muted" onClick={() => setResetDialog(null)}>{t("common.close")}</button>
               <button
                 type="button"
                 className="im-btn im-btn-primary"
