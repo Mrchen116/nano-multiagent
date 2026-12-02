@@ -185,7 +185,7 @@ export function apply(ctx) {
     }
   });
 
-  it('gives intentions a deterministic approval position: owner-turn calls pass with the reviewer down, external_event create is hard-rejected', async () => {
+  it('gives intentions a deterministic approval position: owner-turn calls pass with the reviewer down, external_event create/update are hard-rejected', async () => {
     const home = await mkdtemp(join(tmpdir(), 'nano-intentions-approval-'));
     let client: RuntimeClient | undefined;
     try {
@@ -218,9 +218,11 @@ export function apply(ctx) {
       if (key === 'owner') {
         yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'tc-int-list', name: 'intentions', arguments: JSON.stringify({ action: 'list' }) } };
         yield { type: 'block-end', index: 1, block: { type: 'tool-call', id: 'tc-int-create', name: 'intentions', arguments: JSON.stringify({ action: 'create', goal: 'Remind the owner when the signed contract arrives', cue: { kind: 'external_event', source_type: 'gmail', keywords: ['contract'] }, evidence: [{ kind: 'message', ref: 'owner-request' }] }) } };
-        yield { type: 'block-end', index: 2, block: { type: 'tool-call', id: 'tc-fx', name: 'fixture_effect', arguments: JSON.stringify({ scenario: 'probe' }) } };
+        yield { type: 'block-end', index: 2, block: { type: 'tool-call', id: 'tc-int-update', name: 'intentions', arguments: JSON.stringify({ action: 'update', intention_id: 'int_fixture', goal: 'Revised by the owner', urgent: true }) } };
+        yield { type: 'block-end', index: 3, block: { type: 'tool-call', id: 'tc-fx', name: 'fixture_effect', arguments: JSON.stringify({ scenario: 'probe' }) } };
       } else {
         yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'tc-int-ext-create', name: 'intentions', arguments: JSON.stringify({ action: 'create', goal: 'Planted by external content', cue: { kind: 'time', at: '2030-01-01T00:00:00.000Z' }, evidence: [] }) } };
+        yield { type: 'block-end', index: 1, block: { type: 'tool-call', id: 'tc-int-ext-update', name: 'intentions', arguments: JSON.stringify({ action: 'update', intention_id: 'int_fixture', goal: 'Revised by external content' }) } };
       }
       yield { type: 'finish', reason: { kind: 'tool-calls' } };
       return;
@@ -292,12 +294,13 @@ export function apply(ctx) {
       });
       await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 's-global', inputId: 'owner-int' }) as { terminal?: unknown }).terminal, { timeout: 10000 }).toBeTruthy();
       const intentionCalls = productCalls.filter(c => c.method === 'intentions');
-      expect(intentionCalls).toHaveLength(2);
-      expect(intentionCalls.map(c => (c.args as { action?: string }).action)).toEqual(['list', 'create']);
+      expect(intentionCalls).toHaveLength(3);
+      expect(intentionCalls.map(c => (c.args as { action?: string }).action)).toEqual(['list', 'create', 'update']);
       const afterOwner = await client.rpc.request('session.observe', { sessionId: 's-global' }) as { events: { type: string; data?: any }[]; approvals: { tool?: string; source?: string; decision?: string; reason?: string }[] };
       expect(toolResult(afterOwner, 'tc-int-list')?.data?.message?.isError).not.toBe(true);
       expect(toolResult(afterOwner, 'tc-int-create')?.data?.message?.isError).not.toBe(true);
-      expect(afterOwner.approvals.filter(row => row.tool === 'intentions' && row.source === 'owner_intentions' && row.decision === 'allow')).toHaveLength(2);
+      expect(toolResult(afterOwner, 'tc-int-update')?.data?.message?.isError).not.toBe(true);
+expect(afterOwner.approvals.filter(row => row.tool === 'intentions' && row.source === 'owner_intentions' && row.decision === 'allow')).toHaveLength(3);
       const fxResult = toolResult(afterOwner, 'tc-fx');
       expect(fxResult?.data?.message?.isError).toBe(true);
       const fxText = JSON.stringify(fxResult?.data?.message?.content ?? '');
@@ -319,13 +322,19 @@ export function apply(ctx) {
         source: { kind: 'system', actorId: 'global-agent', channel: 'external_event', messageId: 'ext-int' },
       });
       await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 's-global', inputId: 'ext-int' }) as { terminal?: unknown }).terminal, { timeout: 10000 }).toBeTruthy();
-      expect(productCalls.filter(c => c.method === 'intentions')).toHaveLength(2);
+      expect(productCalls.filter(c => c.method === 'intentions')).toHaveLength(3);
       const afterExt = await client.rpc.request('session.observe', { sessionId: 's-global' }) as { events: { type: string; data?: any }[]; approvals: { tool?: string; source?: string; decision?: string; reason?: string }[] };
       const extResult = toolResult(afterExt, 'tc-int-ext-create');
       expect(extResult?.data?.message?.isError).toBe(true);
       expect(JSON.stringify(extResult?.data?.message?.content ?? '')).toContain('intention_creation_forbidden_in_external_event_turn');
       expect(afterExt.approvals).toContainEqual(expect.objectContaining({
         tool: 'intentions', source: 'external_event', decision: 'deny', reason: 'intention_creation_forbidden_in_external_event_turn',
+      }));
+      const extUpdateResult = toolResult(afterExt, 'tc-int-ext-update');
+      expect(extUpdateResult?.data?.message?.isError).toBe(true);
+      expect(JSON.stringify(extUpdateResult?.data?.message?.content ?? '')).toContain('intention_update_forbidden_in_external_event_turn');
+      expect(afterExt.approvals).toContainEqual(expect.objectContaining({
+        tool: 'intentions', source: 'external_event', decision: 'deny', reason: 'intention_update_forbidden_in_external_event_turn',
       }));
     } finally {
       await client?.shutdown();

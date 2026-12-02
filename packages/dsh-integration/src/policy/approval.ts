@@ -191,12 +191,18 @@ export class NanoApproval extends Service {
     }
     if (config.mode === 'global' && exec.name === 'intentions') {
       // Intentions are the owner's own durable commitments: deterministic like
-      // propose_event_source, never classifier-dependent. Creation inside an
-      // external-event turn stays fail-closed here as well; the product host
-      // raises the same code at execution time (defense in depth).
-      if (this.isExternalEventTurn(agent) && String((exec.arguments as { action?: unknown }).action) === 'create') {
+      // propose_event_source, never classifier-dependent. Creation and
+      // revision inside an external-event turn stay fail-closed here as
+      // well; the product host raises the same codes at execution time
+      // (defense in depth).
+      const intentionsAction = String((exec.arguments as { action?: unknown }).action);
+      if (this.isExternalEventTurn(agent) && intentionsAction === 'create') {
         await this.record(exec, 'external_event', 'deny', 'intention_creation_forbidden_in_external_event_turn', policy);
         return { kind: 'deny', reason: 'intention_creation_forbidden_in_external_event_turn' };
+      }
+      if (this.isExternalEventTurn(agent) && intentionsAction === 'update') {
+        await this.record(exec, 'external_event', 'deny', 'intention_update_forbidden_in_external_event_turn', policy);
+        return { kind: 'deny', reason: 'intention_update_forbidden_in_external_event_turn' };
       }
       return allow('owner_intentions');
     }
