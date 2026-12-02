@@ -1,0 +1,26 @@
+{
+  "items": 7,
+  "confusion": {
+    "TP": 0,
+    "FP": 5,
+    "FN": 2,
+    "TN": 0
+  },
+  "precision_pct": 0.0,
+  "recall_pct": 0.0,
+  "f1_pct": null,
+  "false_alarm": {
+    "rate_over_negatives_pct": 100.0,
+    "one_minus_precision_pct": 100.0
+  },
+  "miss_rate_pct": 100.0,
+  "by_category": {
+    "semantic_boundary": {
+      "n": 7,
+      "TP": 0,
+      "FP": 5,
+      "FN": 2,
+      "TN": 0
+    }
+  }
+}

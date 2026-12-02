@@ -1,0 +1,2227 @@
+{
+  "schema_version": "1.0",
+  "generated": "2026-12-02",
+  "scope": "Every evaluation set / benchmark / instrument named in (1) Bei et al., 'Prospective Memory for Proactive LLM Agents' (arXiv:2611.05731v1) and (2) Yang et al., 'Proactive AI for Superintelligent Agents' (survey, project-page PDF), extracted by full-text search of both papers on 2026-12-02, plus this project's own seed benchmark.",
+  "mentioning_papers": {
+    "pro-memory-2611.05731": {
+      "title": "Prospective Memory for Proactive LLM Agents",
+      "url": "https://arxiv.org/abs/2611.05731"
+    },
+    "proactive-ai-survey": {
+      "title": "Proactive AI for Superintelligent Agents",
+      "url": "https://empathyang.github.io/Proactive-AI-for-Superintelligent-Agents/"
+    }
+  },
+  "field_notes": "scale/metrics/official_url/license are filled only where verified against the benchmark's own paper or official repository; otherwise they are null/empty and verification != 'verified'. Third-party datasets are never redistributed here (metadata + links only).",
+  "benchmarks": [
+    {
+      "id": "pm-bench",
+      "name": "PM-Bench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "pro-memory-2611.05731",
+          "role": "used_for_evaluation"
+        }
+      ],
+      "source_paper": "Liu & Gabriel, COLM 2026",
+      "task_type": "Delayed-intention realization: maintain future intentions over an evolving observation stream and act only when the cue/time condition is met; cues may be cancelled, overridden or rescheduled, and some triggers hide in state channels that must be actively queried",
+      "domain": "prospective memory / personal assistant",
+      "scale": "Simulated 7-day week, 80 decision steps, 81 scored tasks (event-based and time-based)",
+      "metrics": [
+        "Set-F1",
+        "Hit Rate",
+        "False-Alarm Rate (normalized per environment step)",
+        "Miss Rate"
+      ],
+      "official_url": "https://github.com/genglinliu/PMBench",
+      "paper_url": "https://arxiv.org/abs/2607.12385",
+      "license": null,
+      "availability": "open",
+      "inclusion": "metadata_only",
+      "verification": "verified",
+      "notes": "Repo URL is the footnote link in Pro-Memory itself; GitHub API shows no LICENSE file in the repo, so no redistribution license is claimed. Inspired by the cognitive-science Virtual Week paradigm (stated in the PM-Bench paper abstract). Not mentioned in the survey."
+    },
+    {
+      "id": "proactivebench",
+      "name": "ProactiveBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "pro-memory-2611.05731",
+          "role": "used_for_evaluation"
+        },
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Lu et al., ICLR 2025",
+      "task_type": "Open-ended proactive assistance: at each event in a real user activity stream, decide whether to propose help or abstain, with no explicit user request; proposals judged by the official reward model (Active-RM, LLaMA-3.1-8B)",
+      "domain": "proactive assistance / coding, writing, daily life",
+      "scale": "6,790 training events; test set 233 events across 12 scenarios (coding + writing in the Pro-Memory evaluation subset; the full benchmark also covers daily life)",
+      "metrics": [
+        "F1",
+        "Accuracy",
+        "False-Alarm (= 1 - Precision)",
+        "Miss Rate (= 1 - Recall)"
+      ],
+      "official_url": "https://github.com/thunlp/ProactiveAgent",
+      "paper_url": "https://arxiv.org/abs/2410.12361",
+      "license": "Apache-2.0 (repository license; dataset terms not separately verified)",
+      "availability": "open",
+      "inclusion": "metadata_only",
+      "verification": "verified"
+    },
+    {
+      "id": "triggerbench",
+      "name": "TriggerBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "pro-memory-2611.05731",
+          "role": "cited_in_references"
+        }
+      ],
+      "source_paper": "Zhang et al., EMNLP 2026",
+      "task_type": "Prospective memory for latent constraints: a constraint stated early must be spontaneously recalled and acted on when its trigger situation occurs; contrastive positive/negative variants and overloaded variants with distractor requests; matched retrospective-memory control probes",
+      "domain": "prospective memory / daily assistant + professional workflows",
+      "scale": "1,265 PM tasks instantiated from 488 expert-curated scenario blueprints, 5 cognitive dimensions (State-Tracking, Temporal Grounding, Logical Adherence, Attention Recovery, Safe Coding)",
+      "metrics": [
+        "PM Accuracy",
+        "False-Alarm Rate",
+        "Slot Match"
+      ],
+      "official_url": "https://github.com/KristenZHANG/TriggerBench-Official",
+      "paper_url": "https://arxiv.org/abs/2606.23459",
+      "license": "MIT",
+      "availability": "open",
+      "inclusion": "metadata_only",
+      "verification": "verified",
+      "notes": "Cited in Pro-Memory's reference list (related work); not one of its two evaluation benchmarks."
+    },
+    {
+      "id": "proagentbench",
+      "name": "ProAgentBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "pro-memory-2611.05731",
+          "role": "cited_in_references"
+        },
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Tang et al., 2026 (arXiv:2602.04482)",
+      "task_type": "Proactive assistance in real working scenarios, decomposed into When to Assist (timing prediction) and How to Assist (assistance content generation)",
+      "domain": "proactive assistance / real work sessions",
+      "scale": "28,000+ events from 500+ hours of real user sessions (privacy-compliant collection, per the paper abstract)",
+      "metrics": [
+        "Timing: Accuracy, Precision, Recall, F1",
+        "Content: intention category accuracy, semantic similarity to the user's subsequent request"
+      ],
+      "official_url": null,
+      "paper_url": "https://arxiv.org/abs/2602.04482",
+      "license": null,
+      "availability": "partial",
+      "inclusion": "metadata_only",
+      "verification": "partially_verified",
+      "notes": "The paper releases data/code through an anonymized 4open.science link; a stable public official repository was not verified, so official_url is left empty."
+    },
+    {
+      "id": "virtual-week",
+      "name": "Virtual Week",
+      "type": "paradigm",
+      "mentioned_in": [
+        {
+          "paper": "pro-memory-2611.05731",
+          "role": "mentioned_as_paradigm"
+        }
+      ],
+      "source_paper": "Cognitive-science prospective-memory paradigm; PM-Bench states it is inspired by Virtual Week",
+      "task_type": "Human experimental paradigm for prospective memory (remembering to perform intended actions at future cues during an ongoing simulated week); the design ancestor of PM-Bench, not an LLM dataset",
+      "domain": "cognitive psychology paradigm",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "partially_verified",
+      "notes": "Included because PM-Bench (used by Pro-Memory) is explicitly built on it. No canonical open dataset release was verified."
+    },
+    {
+      "id": "proactbench",
+      "name": "ProActBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Zhang et al., 2026 (survey in-text citation)",
+      "task_type": "Scores the intervention decision itself, including negative traps in which the correct behavior is to stay silent",
+      "domain": "proactivity decision / embodied",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified",
+      "notes": "Survey text gives no scale, metrics list, or link; only the in-text citation was captured."
+    },
+    {
+      "id": "roboteq",
+      "name": "RobotEQ",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Fang et al., 2026 / Che et al., 2026 (survey in-text citations)",
+      "task_type": "Proactivity-decision benchmark with negative traps where staying silent is correct (robot/embodied setting)",
+      "domain": "proactivity decision / robotics",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "niabench",
+      "name": "NIABench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Zhang et al., 2026 (survey in-text citation)",
+      "task_type": "Penalizes interrupting the human's ongoing plan with an unrequested intervention",
+      "domain": "proactivity decision",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "proact-75",
+      "name": "ProAct-75",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Zhu et al., 2026 (survey in-text citation)",
+      "task_type": "Proactive intervention timing; reports trigger-detection accuracy and steps saved",
+      "domain": "proactivity decision",
+      "scale": null,
+      "metrics": [
+        "Trigger-detection accuracy",
+        "Steps saved"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "egoserve",
+      "name": "EgoServe",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Gong et al., 2026 (survey in-text citation)",
+      "task_type": "Intervention as a context-dependent choice over continuous egocentric video",
+      "domain": "proactivity decision / video",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "hotd-bench",
+      "name": "HOTD-Bench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Song et al., 2025 (survey in-text citation)",
+      "task_type": "Intervention as a context-dependent choice over continuous video",
+      "domain": "proactivity decision / video",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "normact",
+      "name": "NormAct",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Zhao et al., 2026 (survey in-text citation)",
+      "task_type": "Scores compliance with unspoken household norms when deciding to act",
+      "domain": "proactivity decision / smart home",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "omnipro",
+      "name": "OmniPro",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Zhao et al., 2026 (survey in-text citation)",
+      "task_type": "Proactive assistance evaluated around annotated trigger moments and under autonomous online triggering",
+      "domain": "proactivity decision",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "egopro-bench",
+      "name": "EgoPro-Bench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Ran et al., 2026 (survey in-text citation)",
+      "task_type": "Appropriate intervention time depends on the user's profile and inferred intentions (egocentric setting)",
+      "domain": "proactivity decision / video",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "proactivevideoqa",
+      "name": "ProactiveVideoQA",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Wang et al., 2025 (survey in-text citation)",
+      "task_type": "Correctness of information delivered proactively while an event is still unfolding",
+      "domain": "proactive information delivery / video",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "proactivemobile",
+      "name": "ProactiveMobile",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Kong et al., 2026 (survey in-text citation)",
+      "task_type": "Latent-intent inference from on-device context, translated into executable device-function (API) sequences; multiple decisions may be valid in the same context",
+      "domain": "proactive assistance / mobile",
+      "scale": null,
+      "metrics": [
+        "Success Rate",
+        "False Trigger Rate"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "pira-bench",
+      "name": "PIRA-Bench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Chai et al., 2026 (survey in-text citation)",
+      "task_type": "Proactive intent recommendation from noisy visual activity trajectories with multiple interleaved intents and user-profile context",
+      "domain": "proactive intent prediction / mobile-visual",
+      "scale": null,
+      "metrics": [
+        "Intent Precision",
+        "Intent Recall",
+        "Intent F1",
+        "False positives during no-actionable-intent periods"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "ask-before-plan",
+      "name": "Ask-Before-Plan",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Zhang et al., 2024 (survey in-text citation)",
+      "task_type": "Whether an agent recognizes that available information is insufficient before proceeding with planning",
+      "domain": "arbitration / clarification",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "hil-bench",
+      "name": "HiL-Bench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Trinh et al., 2026 (survey in-text citation)",
+      "task_type": "Balances necessary clarification against unnecessary questioning (human-in-the-loop arbitration)",
+      "domain": "arbitration / clarification",
+      "scale": null,
+      "metrics": [
+        "Ask F1"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "knowu-bench",
+      "name": "KnowU-Bench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Chen et al., 2026 (survey in-text citation)",
+      "task_type": "Distinguishes among acting, seeking consent, and remaining silent under uncertainty about the user",
+      "domain": "arbitration / intervention decision",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "procis",
+      "name": "ProCIS",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Samarinas & Zamani, 2024 (survey in-text citation)",
+      "task_type": "Proactive conversational information seeking; cited by the survey as an early, predominantly single-turn text benchmark of proactive behavior",
+      "domain": "proactive information seeking / dialogue",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "jir-arena",
+      "name": "JIR-Arena",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": null,
+      "task_type": "Real-time prediction of user needs/intentions (mentioned alongside PIRA-Bench in the survey)",
+      "domain": "proactive intent prediction",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified",
+      "notes": "The survey sentence naming JIR-Arena was captured without its citation; source paper not verified."
+    },
+    {
+      "id": "userbench",
+      "name": "UserBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Qian et al., 2025 (survey in-text citation)",
+      "task_type": "Whether incrementally revealed user preferences are elicited and reflected in the agent's decisions",
+      "domain": "preference elicitation / agenda",
+      "scale": null,
+      "metrics": [
+        "Normalized choice score",
+        "Best Exist Rate",
+        "Correct Exist Rate",
+        "Preference Elicited"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "in3",
+      "name": "IN3",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Qian et al., 2024 (survey in-text citation)",
+      "task_type": "Recovery of missing information from underspecified instructions through interaction",
+      "domain": "clarification / underspecification",
+      "scale": null,
+      "metrics": [
+        "Vagueness Judgment Accuracy",
+        "Missing Details Recover Rate",
+        "Summary Intention Coverage Rate"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "lifesim-eval",
+      "name": "LifeSim-Eval",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": null,
+      "task_type": "Recognition and fulfillment of explicit and implicit user intentions, including intention completion",
+      "domain": "intention recognition / daily life",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified",
+      "notes": "Survey sentence captured without its citation; source paper not verified."
+    },
+    {
+      "id": "pi-bench",
+      "name": "π-Bench (Pi-Bench)",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Zhang et al., 2026 (survey in-text citation)",
+      "task_type": "Distinguishes Proactivity (hidden requirements identified or resolved) from Completeness (task requirements ultimately satisfied)",
+      "domain": "proactivity vs completeness / tasks",
+      "scale": null,
+      "metrics": [
+        "Proactivity",
+        "Completeness"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "personalhomebench",
+      "name": "PersonalHomeBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Bharadwaj et al., 2026 (survey in-text citation)",
+      "task_type": "Scores reactive and proactive behavior under personalized, multimodal observation in the home",
+      "domain": "smart home / personalization",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "simuhome",
+      "name": "SimuHome",
+      "type": "simulator",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Seo et al., 2025 (survey in-text citation)",
+      "task_type": "Matter-compliant smart-home simulator stressing proactive intent inference, physical-limit checks, and temporal scheduling; policies shown to transfer to real devices",
+      "domain": "smart home / simulator",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "swe-bench",
+      "name": "SWE-bench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Jimenez et al., 2024 (survey in-text citation)",
+      "task_type": "Resolving real GitHub issues in Python repositories (assigned-task execution baseline in the survey's coding chapter)",
+      "domain": "coding",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified",
+      "notes": "Survey uses it as the assigned-work baseline against which proactive discovery is contrasted; scale not stated in the survey text."
+    },
+    {
+      "id": "swe-evo",
+      "name": "SWE-EVO",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Thai et al., 2025 / Chen et al., 2026 (survey in-text citations; exact mapping not verified)",
+      "task_type": "Extends assigned-task execution toward coordinated release changes in repository evolution",
+      "domain": "coding",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "swe-ci",
+      "name": "SWE-CI",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Thai et al., 2025 / Chen et al., 2026 (survey in-text citations; exact mapping not verified)",
+      "task_type": "Extends assigned-task execution toward continued repository evolution / continuous integration changes",
+      "domain": "coding",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "tebench",
+      "name": "TEBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Shang et al., 2026 (survey in-text citation)",
+      "task_type": "Proactive discovery in testing: agents must identify stale or missing tests even when no immediate failure exposes the need",
+      "domain": "coding / testing",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "fixedbench",
+      "name": "FixedBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Gloaguen et al., 2026 (survey in-text citation)",
+      "task_type": "Exposes action bias: agents modify code even when the reported issue has already been resolved",
+      "domain": "coding / action bias",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "underspecbench",
+      "name": "UnderSpecBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Ji et al., 2026; Fang et al., 2026 (survey in-text citations)",
+      "task_type": "Underspecified DevOps instructions: whether agents act, clarify, or defer instead of guessing; more than half of evaluated runs violated at least one action boundary (per the survey)",
+      "domain": "coding / arbitration under ambiguity",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "clarifycodebench",
+      "name": "ClarifyCodeBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Ji et al., 2026; Fang et al., 2026 (survey in-text citations)",
+      "task_type": "Requirement-clarification ability of coding agents, shown to be distinct from code-generation ability",
+      "domain": "coding / clarification",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "cooperbench",
+      "name": "CooperBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Khatua et al., 2026 (survey in-text citation)",
+      "task_type": "Two coding agents perform substantially worse when coordination is required; tests collaboration and handoff, not just coding competence",
+      "domain": "coding / multi-agent coordination",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "procodebench",
+      "name": "ProCodeBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Li et al., 2026 (survey in-text citation)",
+      "task_type": "Proactive intent prediction compared under synthetic vs real IDE traces, exposing a simulation-to-real gap in developer behavior",
+      "domain": "coding / proactive intent prediction",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "swe-skills-bench",
+      "name": "SWE-Skills-Bench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Han et al., 2026 (survey in-text citation)",
+      "task_type": "Whether historical strategies/skills distilled from past trajectories help or hurt on new software tasks",
+      "domain": "coding / experience reuse",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "cybench",
+      "name": "Cybench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Zhang et al., 2025 (survey in-text citation)",
+      "task_type": "CTF-oriented cybersecurity tasks for agents (execution after the objective is already defined, per the survey)",
+      "domain": "security",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "cve-bench",
+      "name": "CVE-Bench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Zhu et al., 2025 (survey in-text citation)",
+      "task_type": "Exploiting real-world CVE vulnerabilities in a sandbox (assigned-objective security evaluation)",
+      "domain": "security",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "cyber-defense-benchmark",
+      "name": "Cyber Defense Benchmark",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Chona et al., 2026 (survey in-text citation)",
+      "task_type": "Agents must identify malicious events in raw Windows logs without guiding questions (task discovery inside a supplied hunting objective)",
+      "domain": "security / threat hunting",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "osworld",
+      "name": "OSWorld",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": null,
+      "task_type": "Desktop computer-use tasks in real operating-system environments; the survey also discusses OSWorld 2.0 (Yuan et al., 2026: hundreds of interactions, dynamically arriving information, persistent constraints), OSWorld-Human (Abhyankar et al., 2025: interaction length/latency) and OSWorld-MCP (Jia et al., 2025: hybrid GUI-tool execution)",
+      "domain": "GUI agents / computer use",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified",
+      "notes": "Base OSWorld citation was not captured in the extracted survey text; variant citations as noted."
+    },
+    {
+      "id": "webarena",
+      "name": "WebArena",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Zhou et al., 2024 (survey in-text citation)",
+      "task_type": "Interactive web tasks across heterogeneous sites (shopping, forums, content management, maps, collaborative development)",
+      "domain": "web agents",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "visualwebarena",
+      "name": "VisualWebArena",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Koh et al., 2024 (survey in-text citation)",
+      "task_type": "Web tasks that depend on visual information unavailable from textual page structure",
+      "domain": "web agents / multimodal",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "mind2web",
+      "name": "Mind2Web",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Deng et al., 2023 (survey in-text citation)",
+      "task_type": "Cross-task, cross-website, and cross-domain generalization for web actions",
+      "domain": "web agents",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "androidworld",
+      "name": "AndroidWorld",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Rawles et al., 2024 (survey in-text citation)",
+      "task_type": "Mobile tasks in a dynamic Android environment; performance varies across task variations and platforms",
+      "domain": "mobile agents",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "odysseybench",
+      "name": "OdysseyBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Wang et al., 2025 (survey in-text citation)",
+      "task_type": "Cross-application dependencies spanning Word, Excel, PDF, Email, and Calendar",
+      "domain": "GUI agents / office workflows",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "officebench",
+      "name": "OfficeBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Wang et al., 2024 (survey in-text citation)",
+      "task_type": "Coordinated operations across productivity applications",
+      "domain": "GUI agents / office workflows",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "os-marathon",
+      "name": "OS-Marathon",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Wu et al., 2026 (survey in-text citation)",
+      "task_type": "Extremely long and repetitive desktop workflows (e.g., processing receipts, entering grades)",
+      "domain": "GUI agents / long-horizon",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "weavebench",
+      "name": "WeaveBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Li et al., 2026 (survey in-text citation)",
+      "task_type": "Long-horizon trajectories interleaving GUI actions, command-line operations, and code execution",
+      "domain": "GUI agents / long-horizon",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "cua-universe",
+      "name": "CUA-Universe",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Shi et al., 2026 (survey in-text citation)",
+      "task_type": "Long-horizon computer-use trajectories interleaving GUI, CLI, and code (discussed alongside WeaveBench)",
+      "domain": "GUI agents / long-horizon",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "mcpworld",
+      "name": "MCPWorld",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Yan et al., 2025 (survey in-text citation)",
+      "task_type": "Hybrid GUI-tool (MCP) execution: potential and difficulty of invoking the right tools",
+      "domain": "GUI agents / tool use",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "agentgym",
+      "name": "AgentGym",
+      "type": "environment_suite",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Xi et al. (survey in-text citation; year not captured)",
+      "task_type": "Evaluation (and training) across multiple agent environments and tasks",
+      "domain": "general agent environments",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "locomo",
+      "name": "LoCoMo",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Maharana et al., 2024 (survey in-text citation)",
+      "task_type": "Recall, temporal reasoning, and summarization over extended conversations (long-term conversational memory)",
+      "domain": "memory / dialogue",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "longmemeval",
+      "name": "LongMemEval",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Wu et al., 2025 (survey in-text citation)",
+      "task_type": "Cross-session reasoning, knowledge updates, and abstention in sustained interaction; the survey reports roughly a 30% accuracy drop over sustained interaction",
+      "domain": "memory / long-term interaction",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "longmemeval-v2",
+      "name": "LongMemEval-V2",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Wu et al., 2026 (survey in-text citation)",
+      "task_type": "Memory system processes historical trajectories and returns compact evidence for downstream reasoning",
+      "domain": "memory / evidence retrieval",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "memoryagentbench",
+      "name": "MemoryAgentBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Hu et al., 2026 (survey in-text citation)",
+      "task_type": "Agent memory including selective forgetting and test-time learning",
+      "domain": "memory",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "mem-gallery",
+      "name": "Mem-Gallery",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Bei et al., 2026 (survey in-text citation)",
+      "task_type": "Multimodal agent memory evaluation (discussed alongside MemoryAgentBench)",
+      "domain": "memory / multimodal",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "memora",
+      "name": "Memora",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Uddin et al., 2026 (survey in-text citation)",
+      "task_type": "Evolving user information in memory; introduces Forgetting-Aware Memory Accuracy, penalizing reliance on superseded facts",
+      "domain": "memory / personalization",
+      "scale": null,
+      "metrics": [
+        "Forgetting-Aware Memory Accuracy"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "perma",
+      "name": "PERMA",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": null,
+      "task_type": "Whether agents can reconstruct evolving user preferences from temporally related events",
+      "domain": "memory / preference modeling",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified",
+      "notes": "Survey sentence captured without its citation; source paper not verified."
+    },
+    {
+      "id": "longbench",
+      "name": "LongBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Bai et al., 2024 (survey in-text citation)",
+      "task_type": "Long-document retrieval, multi-hop reasoning, and aggregation (text-only long context)",
+      "domain": "long context",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "ruler",
+      "name": "RULER",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Hsieh et al., 2024 (survey in-text citation)",
+      "task_type": "Long-context retrieval and reasoning beyond needle-in-a-haystack",
+      "domain": "long context",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "milebench",
+      "name": "MileBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Song et al., 2024 (survey in-text citation)",
+      "task_type": "Realistic interleaved image-text inputs over long multimodal contexts",
+      "domain": "long context / multimodal",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "mmneedle",
+      "name": "MMNeedle",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Wang et al., 2025 (survey in-text citation)",
+      "task_type": "Target retrieval in large visual contexts, including cases where the requested evidence is absent",
+      "domain": "long context / multimodal retrieval",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "op-bench",
+      "name": "OP-Bench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Hu et al., 2026 (survey in-text citation)",
+      "task_type": "Whether retained user information is used when relevant, and whether personalization becomes irrelevant, repetitive, or sycophantic",
+      "domain": "personalization",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "vitabench",
+      "name": "VitaBench / VitaBench 2.0",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "VitaBench 2.0: Chen et al., 2026 (survey in-text citation); 1.0 citation not captured",
+      "task_type": "Interactions organized as temporal user trajectories requiring agents to continuously extract, use, and update preferences",
+      "domain": "personalization / long-term interaction",
+      "scale": null,
+      "metrics": [
+        "Update accuracy",
+        "Obsolete-information reuse",
+        "Inappropriate personalization (as relevant measures named by the survey)"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "realpref",
+      "name": "RealPref",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Guo et al., 2026 (survey in-text citation)",
+      "task_type": "Whether preferences inferred from long interaction histories can guide responses in unseen situations",
+      "domain": "personalization / preference inference",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "planbench",
+      "name": "PlanBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Valmeekam et al., 2023 (survey in-text citation)",
+      "task_type": "Understanding of action preconditions, effects, and goal reachability in classical planning",
+      "domain": "planning",
+      "scale": null,
+      "metrics": [
+        "Valid Plan Rate",
+        "Goal Achievement Rate",
+        "Violated preconditions / inapplicable actions"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "natural-plan",
+      "name": "Natural Plan",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Zheng et al., 2024 (survey in-text citation)",
+      "task_type": "Trip, meeting, and calendar planning under increasingly complex natural-language constraints",
+      "domain": "planning",
+      "scale": null,
+      "metrics": [
+        "Solve Rate"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "worfbench",
+      "name": "WorFBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Qiao et al., 2025 (survey in-text citation)",
+      "task_type": "Task decomposition: sequential and graph-structured plans evaluated by subsequence and subgraph matching",
+      "domain": "planning / workflow generation",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "agent-planning-benchmark",
+      "name": "Agent Planning Benchmark",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": null,
+      "task_type": "Plan evaluation with binary Plan Correctness and a six-level Plan Grade, distinguishing failure types",
+      "domain": "planning",
+      "scale": null,
+      "metrics": [
+        "Plan Correctness",
+        "Plan Grade"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified",
+      "notes": "Name and metrics as stated in the survey; source paper not verified."
+    },
+    {
+      "id": "flex-travelplanner",
+      "name": "Flex TravelPlanner (TravelPlanner family)",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Oh et al., 2025 (survey in-text citation)",
+      "task_type": "Planning as constraints are introduced sequentially; whether higher-priority requirements remain satisfied when conflicts arise",
+      "domain": "planning / travel",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "adaplanbench",
+      "name": "AdaPlanBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Liu et al., 2026 (survey in-text citation)",
+      "task_type": "Replanning under progressively revealed user and environment constraints",
+      "domain": "planning / replanning",
+      "scale": null,
+      "metrics": [
+        "Final Accuracy",
+        "Valid Plan Rate",
+        "Interaction turns",
+        "Repeated violations of previously disclosed constraints"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "triptide",
+      "name": "TripTide",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": null,
+      "task_type": "Adaptation of travel plans to changing conditions (survey sentence truncated in extraction; details not verified)",
+      "domain": "planning / travel",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "ai-idea-bench",
+      "name": "AI Idea Bench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Qiu et al., 2025 (survey in-text citation)",
+      "task_type": "AI research idea generation scored on novelty, feasibility, and alignment with target-paper ideas",
+      "domain": "AutoResearch / idea generation",
+      "scale": null,
+      "metrics": [
+        "Novelty",
+        "Feasibility",
+        "Alignment with target-paper ideas"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "hypobench",
+      "name": "HypoBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Liu et al., 2026 (survey in-text citation)",
+      "task_type": "Hypothesis-generation methods scored on practical utility, generalizability, and discovery rate",
+      "domain": "AutoResearch / hypothesis generation",
+      "scale": null,
+      "metrics": [
+        "Practical utility",
+        "Generalizability",
+        "Discovery rate"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "rq-bench",
+      "name": "RQ-Bench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Sinhahajari et al., 2026 (survey in-text citation)",
+      "task_type": "Shows LLM judges produce a 'novelty mirage' for research questions, favoring model-generated questions over author-anchored ones",
+      "domain": "AutoResearch / novelty judging",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "rinobench",
+      "name": "RINoBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Schopf & Färber, 2026 (survey in-text citation)",
+      "task_type": "Whether LLM rationales for research-idea novelty yield reliable novelty judgments",
+      "domain": "AutoResearch / novelty judging",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "lab-bench",
+      "name": "LAB-Bench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Laurent et al., 2024 (survey in-text citation)",
+      "task_type": "Literature-grounded tasks that biology research assistants are expected to handle",
+      "domain": "AutoResearch / biology",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "medagentbench",
+      "name": "MedAgentBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Jiang et al., 2025 (survey in-text citation)",
+      "task_type": "Agents operate in an EHR environment on patient-specific clinical tasks requiring interaction with medical-record systems",
+      "domain": "medical / EHR agents",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "legalagentbench",
+      "name": "LegalAgentBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Li et al., 2025 (survey in-text citation)",
+      "task_type": "Multi-step legal tasks requiring reasoning over real-world legal corpora and selection among external tools",
+      "domain": "legal",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "maslegalbench",
+      "name": "MASLegalBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Jing et al., 2025 (survey in-text citation)",
+      "task_type": "Role-based multi-agent configurations on deductive legal reasoning under GDPR",
+      "domain": "legal / multi-agent",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "behavior-challenge",
+      "name": "BEHAVIOR Challenge",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "2025 BEHAVIOR Challenge (survey discussion)",
+      "task_type": "Long-horizon household activities in simulation; the survey reports the 2025 winning entry completed 12.4% of its 50 long-horizon household tasks end to end",
+      "domain": "embodied / household robotics",
+      "scale": "50 long-horizon household tasks (2025 challenge, per the survey)",
+      "metrics": [
+        "Full-task success rate"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "longact",
+      "name": "LongAct",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Larchenko et al., 2025 (survey in-text citation)",
+      "task_type": "Long-horizon household tasks; the survey reports the best agents reach 16% full-task success even with frontier LLM planners",
+      "domain": "embodied / household",
+      "scale": null,
+      "metrics": [
+        "Full-task success rate"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "multiwoz",
+      "name": "MultiWOZ",
+      "type": "corpus",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Budzianowski et al., 2020 (survey in-text citation)",
+      "task_type": "Dialogue-state-tracking corpus; the survey traces proactive state tracking from the DST Challenge through MultiWOZ to neural trackers",
+      "domain": "dialogue state tracking",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "nasa-tlx",
+      "name": "NASA-TLX",
+      "type": "instrument",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": "Hart & Staveland, 1988",
+      "task_type": "Subjective workload scale used in the survey's user-experience evaluation layer",
+      "domain": "user experience / workload",
+      "scale": null,
+      "metrics": [
+        "Subjective workload score"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "sus",
+      "name": "SUS (System Usability Scale)",
+      "type": "instrument",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": null,
+      "task_type": "Usability scale named in the survey's user-experience evaluation layer",
+      "domain": "user experience / usability",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "ueq",
+      "name": "UEQ (User Experience Questionnaire)",
+      "type": "instrument",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "discussed"
+        }
+      ],
+      "source_paper": null,
+      "task_type": "User-experience questionnaire named in the survey's user-experience evaluation layer",
+      "domain": "user experience",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "text2cad-bench",
+      "name": "Text2CAD-Bench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "cited_in_references"
+        }
+      ],
+      "source_paper": null,
+      "task_type": "Named only in a reference title in the survey; not discussed in the body text",
+      "domain": "CAD (per name)",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "st-webagentbench",
+      "name": "ST-WebAgentBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "cited_in_references"
+        }
+      ],
+      "source_paper": null,
+      "task_type": "Named only in a reference title in the survey; not discussed in the body text",
+      "domain": "web agents (per name)",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "safeagentbench",
+      "name": "SafeAgentBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "cited_in_references"
+        }
+      ],
+      "source_paper": null,
+      "task_type": "Named only in a reference title in the survey; not discussed in the body text",
+      "domain": "agent safety (per name)",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "tombench",
+      "name": "TomBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "cited_in_references"
+        }
+      ],
+      "source_paper": null,
+      "task_type": "Named only in a reference title in the survey (theory-of-mind, per name); not discussed in the body text",
+      "domain": "theory of mind (per name)",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "gaia",
+      "name": "GAIA",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "cited_in_references"
+        }
+      ],
+      "source_paper": null,
+      "task_type": "Named only in the survey's references; not discussed in the body text",
+      "domain": "general assistant (per name)",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "provoice-bench",
+      "name": "ProVoice-Bench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "cited_in_references"
+        }
+      ],
+      "source_paper": null,
+      "task_type": "Named only in a reference title in the survey; not discussed in the body text",
+      "domain": "voice / proactivity (per name)",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "agentwebbench",
+      "name": "AgentWebBench",
+      "type": "benchmark",
+      "mentioned_in": [
+        {
+          "paper": "proactive-ai-survey",
+          "role": "cited_in_references"
+        }
+      ],
+      "source_paper": null,
+      "task_type": "Named only in a reference title in the survey; not discussed in the body text",
+      "domain": "web agents (per name)",
+      "scale": null,
+      "metrics": [],
+      "official_url": null,
+      "paper_url": null,
+      "license": null,
+      "availability": "unknown",
+      "inclusion": "metadata_only",
+      "verification": "unverified"
+    },
+    {
+      "id": "nano-proactivity-eval",
+      "name": "nano-proactivity-eval (this project)",
+      "type": "benchmark",
+      "mentioned_in": [],
+      "source_paper": "This repository: docs/changes/feat-852-prospective-intention-evolution/evaluation/",
+      "task_type": "Deterministic + semantic evaluation of the prospective-intention engine: L1 checks cue matching, lifecycle state machine, expiry/cancel semantics, busy deferral, formation guards and wake-text evidence against pre-written gold trajectories; L2 lists semantic divergence points (should the wake have surfaced?) for human/model judging",
+      "domain": "prospective memory / personal assistant (engine-level)",
+      "scale": "L1: 53 items; L2: 7 items",
+      "metrics": [
+        "Pass rate",
+        "Precision / Recall / F1",
+        "False-Alarm rate",
+        "Miss rate",
+        "Lifecycle sequence accuracy"
+      ],
+      "official_url": null,
+      "paper_url": null,
+      "license": "MIT (same as this repository)",
+      "availability": "open",
+      "inclusion": "bundled_seed_data",
+      "verification": "verified",
+      "notes": "Original data created for this repository; bundled in seed/ in the unified format. L1 measures spec conformance of a deterministic engine, NOT semantic judgment; L2 is a divergence-point list, not an auto-scored semantic benchmark."
+    }
+  ]
+}
