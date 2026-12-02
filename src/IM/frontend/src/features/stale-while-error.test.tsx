@@ -20,6 +20,7 @@ import { NodeDetails } from "./settings/nodes/node-details";
 import { NodeConnectGuide } from "./settings/nodes/node-connect-guide";
 import { PersonalAgentSettings } from "./personal-agent/personal-agent-settings";
 import { AgentEventSourcesPanel } from "./settings/agents/agent-event-sources-panel";
+import { ChatWorkspacePage } from "./chat/chat-workspace-page";
 import { DesktopNodeOnboardingBanner } from "../desktop/desktop-node-onboarding-banner";
 import { setDesktopBootContextForTest } from "../desktop/desktop-context";
 import * as desktopApi from "../desktop/desktop-api";
@@ -437,5 +438,111 @@ describe("stale-while-error preservation across polled and settings views", () =
     expect(screen.getByText("Team room")).toBeInTheDocument();
     expect(screen.getByText("GitHub Hook")).toBeVisible();
     listSourcesSpy.mockRestore();
+  });
+
+  it("keeps ChatWorkspacePage personal assistant sidebar entry reachable and FirstUseWelcome mounted on poll failure", async () => {
+    let failPersonal = false;
+    vi.stubGlobal(
+      "fetch",
+      httpFixture(async (url) => {
+        if (url.includes("/personal-agent/incidents")) return jsonResponse({ items: [] });
+        if (url.includes("/personal-agent")) {
+          if (failPersonal) return new Response(null, { status: 503 });
+          return jsonResponse({
+            binding: {
+              binding_id: "b-1",
+              agent_id: "agent-pa",
+              conversation_id: "c-pa",
+              node_id: "node-1",
+              node_epoch: 1,
+              owner_id: TEST_AUTH_USER.id,
+              owner_user_id: TEST_AUTH_USER.id,
+              display_name: "Pocket PA",
+              status: "active",
+            },
+            policy: { revision: 1, excluded_conversation_ids: [] },
+            creation: null,
+          });
+        }
+        if (url.includes("/conversations")) {
+          return jsonResponse({ items: [conversationFixture("c-pa", "Pocket PA", { type: "direct", direct_kind: "user-agent" })] });
+        }
+        if (url.includes("/contacts")) return jsonResponse({ items: [], next_cursor: null });
+        if (url.includes("/nodes")) return jsonResponse({ items: [] });
+        if (url.includes("/agents")) return jsonResponse({ items: [] });
+        return jsonResponse({ items: [] });
+      }),
+    );
+
+    const client = createTestQueryClient();
+    const view = render(
+      withMemoryRouter(
+        client,
+        <Routes>
+          <Route path="/chat" element={<ChatWorkspacePage />} />
+          <Route path="/chat/:conversationId" element={<ChatWorkspacePage />} />
+        </Routes>,
+        { initialEntries: ["/chat"] },
+      ),
+    );
+
+    expect(await screen.findByRole("button", { name: /Pocket PA/i })).toBeVisible();
+
+    failPersonal = true;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["personal-agent", TEST_AUTH_USER.id] });
+    });
+
+    expect(await screen.findByRole("button", { name: /Retry|重试/i })).toBeVisible();
+    expect(screen.getByRole("button", { name: /Pocket PA/i })).toBeVisible();
+    view.unmount();
+
+    // Personal-space FirstUseWelcome stays mounted when background personal-agent poll fails
+    failPersonal = false;
+    useAuthStore.getState().setSession({
+      access_token: "test-token",
+      user: { ...TEST_AUTH_USER, membership_status: "personal" as unknown as typeof TEST_AUTH_USER.membership_status, owned_node_ids: [] },
+    });
+    vi.stubGlobal(
+      "fetch",
+      httpFixture(async (url) => {
+        if (url.includes("/personal-agent/incidents")) return jsonResponse({ items: [] });
+        if (url.includes("/personal-agent")) {
+          if (failPersonal) return new Response(null, { status: 503 });
+          return jsonResponse({ binding: null, policy: null, creation: null });
+        }
+        if (url.includes("/onboarding")) {
+          return jsonResponse({
+            nodes: [],
+            agents: [],
+            install: { available: true, origin: "https://im.test", command: "curl -s https://im.test/install.sh | sh", script_url: "" },
+          });
+        }
+        if (url.includes("/conversations")) return jsonResponse({ items: [] });
+        if (url.includes("/contacts")) return jsonResponse({ items: [], next_cursor: null });
+        return jsonResponse({ items: [] });
+      }),
+    );
+
+    const welcomeClient = createTestQueryClient();
+    render(
+      withMemoryRouter(
+        welcomeClient,
+        <Routes>
+          <Route path="/chat" element={<ChatWorkspacePage />} />
+        </Routes>,
+        { initialEntries: ["/chat"] },
+      ),
+    );
+
+    const welcomeHeading = await screen.findByRole("heading", { level: 1 });
+    expect(welcomeHeading).toBeVisible();
+
+    failPersonal = true;
+    await act(async () => {
+      await welcomeClient.invalidateQueries({ queryKey: ["personal-agent", TEST_AUTH_USER.id] });
+    });
+
+    expect(screen.getByRole("heading", { level: 1 })).toBeVisible();
   });
 });

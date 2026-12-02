@@ -633,7 +633,23 @@ export function AgentCreatePage() {
           </div>
         </section>
 
-        {capabilities && !configurationError ? <>
+        {capabilities ? <>
+        {configurationError && (
+          <section className="im-agent-card" role="status">
+            <div className="space-y-1">
+              <p className="text-sm font-semibold">{t("agents.loadError")}</p>
+              <p className="text-sm text-slate-500">
+                {nodesQuery.error instanceof Error ? nodesQuery.error.message : queryErrorDetail}
+              </p>
+            </div>
+            <button className="im-btn im-btn-muted w-fit" type="button" onClick={() => {
+              void nodesQuery.refetch();
+              if (selectedNodeId) void createStateQuery.refetch();
+            }}>
+              {t("agents.retry")}
+            </button>
+          </section>
+        )}
         <section className="im-agent-card">
           <h3 className="im-agent-card-title">{t("agents.redesign.workMode")}</h3>
           <div className="im-create-modes">
@@ -875,7 +891,7 @@ export function AgentCreatePage() {
                   (draft.work_mode ?? "global") === "global"
               )}
               isLoading={createStateQuery.isLoading}
-              errorMessage={createStateQuery.isError ? queryErrorDetail : null}
+              errorMessage={null}
               onRetry={() => void createStateQuery.refetch()}
               onChange={(skills) => {
                 capabilitiesEditedRef.current = true;
@@ -891,7 +907,7 @@ export function AgentCreatePage() {
               label={t("agents.form.access.tools")}
               {...agentToolChoices(capabilities.tools, effectiveTools, catalog.fixed_tools)}
               isLoading={createStateQuery.isLoading}
-              errorMessage={createStateQuery.isError ? queryErrorDetail : null}
+              errorMessage={null}
               onRetry={() => void createStateQuery.refetch()}
               onToggleOption={(option, nextEnabled) => {
                 capabilitiesEditedRef.current = true;

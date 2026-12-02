@@ -705,4 +705,36 @@ describe("agent create prompt preview", () => {
     await user.click(await screen.findByRole("button", { name: /\+ Add fallback/i }));
     expect(screen.getByLabelText("Fallback 1")).toHaveValue("glm-4.6");
   });
+
+  it("keeps loaded configuration sections and drafts mounted when a background create-state refetch fails", async () => {
+    const user = userEvent.setup();
+    mockNodes();
+    apiMocks.getNodeCreateStateMock.mockResolvedValue({
+      node: agentNode(),
+      capabilities: nodeCapabilities(),
+    });
+
+    const queryClient = createTestQueryClient();
+    const router = createMemoryRouter(
+      [
+        { path: "/settings/agents/new", element: <AgentCreatePage /> },
+        { path: "/settings/agents/:agentId", element: <div>Detail</div> },
+      ],
+      { initialEntries: ["/settings/agents/new"] },
+    );
+    render(withDataRouter(queryClient, router));
+
+    const roleInput = await screen.findByLabelText(/Role agreement/i);
+    await user.type(roleInput, "Keep my unsaved creation draft");
+    expect(roleInput).toHaveValue("Keep my unsaved creation draft");
+
+    apiMocks.getNodeCreateStateMock.mockRejectedValueOnce(new Error("GET create-state failed: 503"));
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["settings", "nodes"] });
+    });
+
+    expect(await screen.findByRole("status")).toHaveTextContent(/503/);
+    expect(screen.getByLabelText(/Role agreement/i)).toHaveValue("Keep my unsaved creation draft");
+    expect(screen.getByRole("button", { name: /Create Agent/i })).toBeDisabled();
+  });
 });

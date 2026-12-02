@@ -1692,8 +1692,8 @@ export function ChatWorkspacePage() {
 
   const showList = !isMobile || !conversationId;
   const showDetail = !isMobile || Boolean(conversationId);
-  const showFirstUseWelcome = !conversationId && membershipStatus !== "active" && personalSpace && personalAgent.isSuccess && !personalBinding && !personalSetupPending
-    && conversationsQuery.isSuccess && localConversations.length === 0;
+  const showFirstUseWelcome = !conversationId && membershipStatus !== "active" && personalSpace && personalAgent.data !== undefined && !personalBinding && !personalSetupPending
+    && conversationsQuery.data !== undefined && localConversations.length === 0;
   const visibleWorkspaceError = workspaceError?.conversationId === (conversationId ?? "")
     ? workspaceError
     : null;
@@ -1772,9 +1772,9 @@ export function ChatWorkspacePage() {
           conversations={sidebarConversations.filter(c=>c.id!==personalBinding?.conversation_id)}
           searchConversations={sidebarConversations}
           emptyLabel={personalBinding?t('pa.noOtherChats'):undefined}
-          personalAgentEntry={personalAgent.isError
-            ? <div className="pa-entry pa-notice"><button type="button" onClick={() => void personalAgent.refetch()}>{t('pa.retry','个人助手暂不可用 · 重试')}</button></div>
-            : personalAgent.isSuccess && <PersonalAgentEntry
+          personalAgentEntry={(personalAgent.isError || personalAgent.data !== undefined) && <>
+            {personalAgent.isError && <div className="pa-entry pa-notice" role="status"><button type="button" onClick={() => void personalAgent.refetch()}>{t('pa.retry','个人助手暂不可用 · 重试')}</button></div>}
+            {personalAgent.data !== undefined && <PersonalAgentEntry
               name={personalBinding?.display_name ?? rawPersonalBinding?.display_name} agentId={personalBinding?.agent_id}
               pending={personalSetupPending}
               conversation={personalBinding ? localConversations.find(c => c.id === personalBinding.conversation_id) : undefined}
@@ -1785,6 +1785,7 @@ export function ChatWorkspacePage() {
                   ? setShowPersonalAgentSetup(true)
                   : navigate('/onboarding')}
             />}
+          </>}
           selfUserId={selfUserId}
           activeConversationId={conversationId ?? null}
           onSelect={(id) => navigate(`/chat/${id}`)}
