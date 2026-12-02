@@ -66,13 +66,13 @@ python3 scripts/publish-desktop-release.py --source /srv/crewden/incoming/deskto
 
 `pnpm build` 生成本地候选 `dist/node-release/manifest.candidate.json` 与 `nano-node.tgz`，不会发布 GitHub Release，也不会生成可部署的 `manifest.json`。不要把候选清单改名后用于正式安装入口。
 
-只有用户明确要求“发包/发布安装包/创建 Release”时才执行以下步骤；合并、构建、部署、重启或“更新到最新代码”均不隐含发包授权。普通部署保留当前已验证的 `manifest.json`，不因服务源码 SHA 改变而更换安装版本。切换 checkout 时将现有清单带到新的 `IM_NODE_RELEASE_DIR`；缺失时保留“未发布”状态，不能为补齐清单自行发包。若服务变更与已发布安装包存在已确认的不兼容，报告差异并请求用户决定，不能自动发布。
+只有用户明确要求“发包/发布安装包/创建 Release”时才执行以下步骤；合并、构建、部署、重启或“更新到最新代码”均不隐含发包授权。纯源码维护和服务重启沿用当前选定的整组安装清单。切换 checkout 时将整组清单带到新的 `IM_NODE_RELEASE_DIR`；缺失时保留“未发布”状态，不能为补齐清单自行发包。若服务变更与已发布安装包存在已确认的不兼容，报告差异并请求用户决定，不能自动发布。
 
 选择已通过 CI 的完整源码 SHA，在 [Publish Node installer](../../.github/workflows/node-release.yml) 工作流中显式填写 `commit` 与 `version`。版本采用 `X.Y.Z`（例如 `0.2.0`，不含 `v` 前缀）；版本未确定时先确认，不用 SHA 代替、不自动递增。工作流构建并测试固定源码，再发布标题 `Nano Node vX.Y.Z`、tag `vX.Y.Z` 及资产 `nano-node.tgz`。支持 Windows 的源码还会构建 `Crewden-Setup-x64.exe`、`windows-x64.json`、`windows-runtime-x64.zip` 和 `windows-app-x64.zip`。源码 SHA 保留在 Release 说明和清单的 `source_commit`，清单 `version` 为版本号。同一版本不能覆盖；现有 `node-<SHA>` Release 不改名、不删除，仍可由旧清单安装。
 
 GitHub 根据版本和发布日期自动选择 Latest。发布后工作流匿名下载并校验实际包体，成功才生成 `manifest.json` 和适用的 `manifest.win32-x64.json`，保存到本次运行的 `node-manifest-X.Y.Z` artifact。
 
-明确发布并选择该版本作为安装入口后，从成功运行下载原始 `manifest.json`，备份当前清单并原子替换到 IM 的 `IM_NODE_RELEASE_DIR`；未配置该变量时默认使用 IM checkout 的 `dist/node-release`。核对版本号、源码 SHA、固定下载地址和 SHA-256。IM 只需这份清单，包体留在 GitHub。普通服务更新或回退继续保留所选安装版本，不自动切换清单。
+正式升级已发布版本时，从成功运行下载整组原始清单，备份当前选择并成组切换到 IM 的 `IM_NODE_RELEASE_DIR`；未配置该变量时默认使用 IM checkout 的 `dist/node-release`。核对版本号、源码 SHA、固定下载地址和 SHA-256。IM 只需这份清单，包体留在 GitHub。官网切换与回退均按[官网安装入口验收](../../.agents/skills/prod-fleet-deploy/references/runbook.md#官网安装入口验收)验证所有公开入口同版。
 
 Windows x64 安装入口单独读取同目录的 `manifest.win32-x64.json`；macOS Apple Silicon 与 Windows x64 的 Crewden Desktop 桌面客户端分别读取同目录的 `manifest.desktop-darwin-arm64.json` 与 `manifest.desktop-win32-x64.json`（均随 `Publish Node installer` 工作流的 `node-manifest-X.Y.Z` 一并校验产出）。在隔离实例中选择候选时，核对平台、源码 SHA、安装器和对应描述文件的大小及 SHA-256，保留前一份验证过的清单。正式启用时使用对应 Release 实际下载验证后的清单。若只需撤回某一平台下载入口，撤下对应清单即可；官网多端下载区中 iOS 入口默认展示「即将上线」，待上架 App Store 或 TestFlight 后可通过环境变量 `IM_IOS_DOWNLOAD_URL`（仅接受 `https://` 地址）点亮跳转。
 
