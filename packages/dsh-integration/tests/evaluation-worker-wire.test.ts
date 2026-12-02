@@ -11,6 +11,7 @@ it.each([
     'try:',
     '    result = client.request("shutdown", {})',
     '    assert result == {"bye": True}, result',
+    '    client._proc.stdin.close()',
     '    client._proc.wait(timeout=10)',
     'finally:',
     '    if client._proc.poll() is None: client.close()',

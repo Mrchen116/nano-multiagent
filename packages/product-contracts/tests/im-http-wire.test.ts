@@ -23,7 +23,7 @@ it('checks the outgoing request against its operation before forwarding it to th
     await expect(fetchImHttp(join, { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } })).resolves.toHaveProperty('status', 204);
     const reconnect = '/im/v1/agents/agent%2Fa/channels/ch%2F1/actions/reconnect';
     await fetchImHttp(origin + reconnect, { method: 'POST' });
-    const upload = '/im/v1/uploads?filename=data.json';
+    const upload = '/im/v1/uploads?conversation_id=room&file_name=data.json';
     await fetchImHttp(origin + upload, { method: 'POST', headers: { 'content-type': 'application/json' }, body: new Uint8Array([123, 125]) });
     expect(received).toEqual([
       ['/im/v1/company/join', 'application/json', '{}'],

@@ -23,14 +23,12 @@ export function checkErrorResponse(req: FastifyRequest, reply: FastifyReply, pay
   imHttpError.parse(body);
 }
 
-/** Check the serialized success and failure envelopes for a domain JSON route. */
+/** Check the serialized success body against the route. The app-wide hook checks every error response. */
 export function jsonRouteOptions<M extends string, P extends string>(operation: {route: {method: M; url: P}; response: z.ZodType}) {
   return {
     ...operation.route,
     onSend: async (request: FastifyRequest, reply: FastifyReply, payload: unknown) => {
-      if (reply.statusCode >= 400) {
-        checkErrorResponse(request,reply,payload);
-      } else if (request.method !== 'HEAD' && reply.statusCode >= 200 && reply.statusCode < 300) {
+      if (request.method !== 'HEAD' && reply.statusCode >= 200 && reply.statusCode < 300) {
         const value = payload == null || reply.statusCode === 204 ? undefined : jsonBody(reply,payload,operation.route.method + ' ' + operation.route.url);
         operation.response.parse(value);
       }

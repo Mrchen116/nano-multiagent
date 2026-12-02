@@ -2,10 +2,11 @@ import Fastify from 'fastify';
 import {expect, it} from 'vitest';
 import {imHttpError, readWireError} from '@nano/product-contracts/im-http-error';
 import {resourceHttp} from '@nano/product-contracts/im-service-http';
-import {jsonRouteOptions} from '../src/json-response.js';
+import {checkErrorResponse, jsonRouteOptions} from '../src/json-response.js';
 
 it('rejects a changed 409 wire field while preserving a genuine revision conflict', async () => {
   const app=Fastify();
+  app.addHook('onSend', async (request,reply,payload)=>{ checkErrorResponse(request,reply,payload); return payload; });
   app.setErrorHandler((_error,_request,reply)=>reply.code(500).send({detail:'invalid response'}));
   let body: unknown = {detail:{code:'revision_conflict',current_revision:2}};
   app.route({...jsonRouteOptions(resourceHttp.wiki),handler:(_request,reply)=>reply.code(409).send(body)});

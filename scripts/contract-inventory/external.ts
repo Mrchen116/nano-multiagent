@@ -20,6 +20,7 @@ const tunnel = 'scripts/prod_tunnel.py';
 // Independent operations of the upstream protocols. URLs provided by the caller or signed
 // by the peer have a named slot; their concrete values are observed only in wire tests.
 const contracts: Record<string, string[]> = {
+  'evals/pa_disclosure_review/run.ts': ['fetch POST {}/v1/messages'],
   [gmailDriver]: [
     'fetch POST this.tokenUrl', 'fetch GET {}{}', 'GET /users/me/profile',
     'GET /users/me/history?startHistoryId={}&historyTypes=messageAdded',
