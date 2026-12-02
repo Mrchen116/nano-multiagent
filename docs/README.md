@@ -39,6 +39,7 @@
 | 在 Air/Mini 切换开发、定位本机模型入口与能力 | [本机开发配置](development/local-development.md#本机开发配置) |
 | 判断前端信息主次、文案删留、阅读路径和状态反馈 | [共同体验标准](development/frontend-experience.md) → [真实纠正案例](development/frontend-experience-cases.md) |
 | 设计或审查 Agent 实际消费的 Prompt、Skill、工具、消息、Memory 与历史链路 | [`development/agent-context-engineering.md`](development/agent-context-engineering.md) |
+| 理解或扩展前瞻意图（事件条件式未来承诺）的引擎、生命周期与线索源 | [`development/prospective-intentions.md`](development/prospective-intentions.md) |
 | 判断测试、CI、截图、runtime 或 LLM 日志能证明什么 | [`development/evidence.md`](development/evidence.md) |
 | 按指定场景或核心能力真实试用，检查用户体验、后台执行并归因 | [Nano 场景与归因参考](development/product-tryout.md) |
 | 设计、移动或退役长期文档 | [`development/documentation-system.md`](development/documentation-system.md) |

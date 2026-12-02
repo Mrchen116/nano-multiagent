@@ -74,6 +74,18 @@ function zonedParts(ms: number, timeZone: string): ZonedParts {
   };
 }
 
+/**
+ * The product-wide quiet-hours predicate: owner-local 22:00-08:00.
+ *
+ * Single definition shared by the proactive coordinator and the intention
+ * engine's surfacing gate, so every proactive mechanism defers on the same
+ * owner-local window.
+ */
+export function isQuietHoursAt(ms: number, timeZone: string): boolean {
+  const parts = zonedParts(ms, timeZone);
+  return parts.hour >= 22 || parts.hour < 8;
+}
+
 /** Format an instant as a wall-clock ISO timestamp with explicit numeric offset in timeZone. */
 export function formatZonedIso(ms: number, timeZone: string): string {
   const p = zonedParts(ms, timeZone);
@@ -234,7 +246,7 @@ export class ProactiveCoordinator {
       const quietMs = Math.max(0, nowMs - state.lastActivityAt);
       const quietMinutes = Math.floor(quietMs / 60_000);
       const localTime = formatZonedIso(nowMs, timeZone);
-      const quietHours = parts.hour >= 22 || parts.hour < 8;
+      const quietHours = isQuietHoursAt(nowMs, timeZone);
       const inNightWindow = parts.hour >= PROACTIVE_NIGHT_START_HOUR && parts.hour < PROACTIVE_NIGHT_END_HOUR;
       const cycleKey = nightlyCycleSlotKey(nowMs, timeZone, PROACTIVE_NIGHT_START_HOUR);
 

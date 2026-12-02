@@ -25,7 +25,7 @@ it('keeps empty business tools and Skills empty while retaining context manageme
     for (const agentId of ['a', 'b', 'g']) await client.rpc.request('session.ensure', { sessionId: `session-${agentId}`, agentId, revision: '1', ownerId: 'owner', cwd: home });
     const read = (id: string) => client!.rpc.request('session.capabilities', { sessionId: `session-${id}` }) as Promise<{ tools: string[]; skills: { name: string }[]; prompt: unknown }>;
     expect((await read('a')).tools.sort()).toEqual(contextTools);
-    expect((await read('g')).tools.sort()).toEqual([...contextTools, 'conversations', 'download_attachment', 'events', 'inbox', 'propose_event_source', 'read_messages', 'read_worker', 'search_messages', 'send_message', 'threads', 'delegate_worker'].sort());
+    expect((await read('g')).tools.sort()).toEqual([...contextTools, 'conversations', 'download_attachment', 'events', 'inbox', 'intentions', 'propose_event_source', 'read_messages', 'read_worker', 'search_messages', 'send_message', 'threads', 'delegate_worker'].sort());
     expect((await read('g')).tools).not.toContain('list_agents');
     expect((await read('g')).tools).not.toContain('interrupt_agent');
     expect((await read('a')).skills).toEqual([]);

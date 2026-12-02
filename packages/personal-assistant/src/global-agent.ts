@@ -15,6 +15,7 @@ import { NodeStore } from './store.js';
 import { InboxStore } from './inbox.js';
 import type { EventInboxStore, IngestExternalEventInput, StoredExternalEvent } from './event-inbox.js';
 import type { ManagedEventSources } from './event-sources.js';
+import type { IntentionEngine } from './intention-engine.js';
 import { joinThreadTarget, splitThreadTarget } from './tool-references.js';
 import { argumentsObject, logicalEvents } from './presentation.js';
 import { projectWorkEvent, workSuffix, workCheckpoint } from './work-projection.js';
@@ -49,6 +50,7 @@ export class GlobalAgent {
   private taskContext?: TaskContext;
   private eventInbox?: EventInboxStore;
   private eventSources?: ManagedEventSources;
+  private intentionEngine?: IntentionEngine;
   private readonly controls: SessionControls;
   private readonly personal: PersonalAssistant;
   private observations?: Promise<void>;
@@ -119,6 +121,7 @@ export class GlobalAgent {
       if (method === 'session.status' && data.status === 'idle') {
         this.wake(config, binding).catch(options.onError);
         this.wakeExternalEvents(config).catch(options.onError);
+        this.intentionEngine?.surfaceAgent(config).catch(options.onError);
         this.reconcileRoot(binding).catch(options.onError);
       }
     });
@@ -133,6 +136,10 @@ export class GlobalAgent {
     this.eventInbox = eventInbox;
     this.eventSources = eventSources;
   }
+  /** Wire the prospective intention engine for cue evaluation and the root intentions tool. */
+  attachIntentions(intentionEngine: IntentionEngine): void {
+    this.intentionEngine = intentionEngine;
+  }
   /** Ingest one normalized external event into EventInboxStore and trigger steer wake if immediate_wake. */
   async ingestExternalEvent(input: IngestExternalEventInput): Promise<'inbox' | 'woken' | 'deduped' | 'dropped_disabled'> {
     if (!this.eventInbox) throw new Error('External event inbox not configured');
@@ -140,6 +147,10 @@ export class GlobalAgent {
     if (!config || !this.options.store.lifecycle.allowed(input.agent_id)) return 'dropped_disabled';
     const { event, deduped } = this.eventInbox.ingest(input);
     if (deduped) return 'deduped';
+    // Prospective intention cues evaluate every ingested event, independent of
+    // the source's own delivery mode: an intention is an explicit earlier
+    // commitment, not a louder default delivery for the source.
+    if (this.intentionEngine) await this.intentionEngine.onExternalEvent(input.agent_id, event).catch(this.options.onError);
     if (input.delivery_mode === 'silent_inbox') return 'inbox';
     await this.wakeExternalEvents(config);
     return 'woken';
@@ -207,7 +218,7 @@ export class GlobalAgent {
   }
   /** Pending Inbox wakes and local reconciliation/delivery block a safe update. */
   get busy(): boolean {
-    return !!this.observations || !!this.backgroundDrain || this.personal.busy || this.controls.busy || this.waking.size > 0 || this.drains.size > 0 || this.dirty.size > 0 || this.childDrains.size > 0 || this.childrenDirty.size > 0 || this.childCatchup.size > 0 || this.calls.size > 0 ||
+    return !!this.observations || !!this.backgroundDrain || this.personal.busy || this.controls.busy || !!this.intentionEngine?.busy || this.waking.size > 0 || this.drains.size > 0 || this.dirty.size > 0 || this.childDrains.size > 0 || this.childrenDirty.size > 0 || this.childCatchup.size > 0 || this.calls.size > 0 ||
       this.options.agents.some(agent => agent.mode === 'global' && (this.options.inbox.wakePending(agent.agentId) !== undefined || (!!agent.personal && this.options.inbox.reviews.duePending(agent.agentId))));
   }
   private binding(config: AgentConfiguration): SessionBinding {
@@ -977,7 +988,7 @@ export class GlobalAgent {
   private async callAdmitted(call: ProductCall): Promise<unknown> {
     const binding = this.options.store.bindings().find(binding => binding.sessionId === call.rootSessionId);
     if (!binding || binding.ownerId !== call.ownerId || binding.agentId !== call.agentId || binding.ownerId !== this.options.ownerId) throw new Error('Product identity mismatch');
-    if ((call.method === 'inbox' || call.method === 'conversations' || call.method === 'read_messages' || call.method === 'search_messages' || call.method === 'threads' || call.method === 'download_attachment' || call.method === 'memory.conversations' || call.method === 'send_message' || call.method === 'events' || call.method === 'propose_event_source') && call.sessionId !== call.rootSessionId) throw new Error('Only the global main Agent may use product conversation tools');
+    if ((call.method === 'inbox' || call.method === 'conversations' || call.method === 'read_messages' || call.method === 'search_messages' || call.method === 'threads' || call.method === 'download_attachment' || call.method === 'memory.conversations' || call.method === 'send_message' || call.method === 'events' || call.method === 'propose_event_source' || call.method === 'intentions') && call.sessionId !== call.rootSessionId) throw new Error('Only the global main Agent may use product conversation tools');
     if(call.method==='send_user_message' && (call.sessionId!==call.rootSessionId || !this.options.agents.find(agent=>agent.agentId===binding.agentId)?.personal)) throw new Error('Only the bound main PA may represent its owner');
     if(call.method==='agent_creation' && (call.sessionId!==call.rootSessionId || !this.options.agents.find(agent=>agent.agentId===binding.agentId)?.personal)) throw new Error('Only the bound main PA may create Agents');
     if (call.method === 'computer.request' || call.method === 'computer.claim') {
@@ -1092,6 +1103,11 @@ export class GlobalAgent {
           return this.eventInbox.ack(call.agentId, ids);
         }
         throw new Error(`Unsupported events action: ${action}`);
+      }
+      if (call.method === 'intentions') {
+        if (agentConfig?.mode !== 'global') throw new Error('Prospective intentions require a global mode Agent');
+        if (!this.intentionEngine) throw new Error('Prospective intentions are not configured on this node');
+        return this.intentionEngine.tool(call.agentId, call.args, call.rootSessionId);
       }
       if (call.method === 'propose_event_source') {
         if (agentConfig?.mode !== 'global') throw new Error('Event sources require a global mode Agent');
