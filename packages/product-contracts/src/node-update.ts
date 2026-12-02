@@ -141,7 +141,8 @@ export interface PlatformInstaller {
 
 export type DesktopPlatform = 'desktop-darwin-arm64' | 'desktop-win32-x64';
 
-export type MacDistribution = 'unsigned-test' | 'unnotarized' | 'developer-id-notarized';
+export const macDistributions = ['unsigned-test', 'unnotarized', 'developer-id-notarized'] as const;
+export type MacDistribution = typeof macDistributions[number];
 
 /** Native shell generation required for a split-archive hot update on each platform. */
 export const DESKTOP_SHELL_PROTOCOL: Readonly<Record<DesktopPlatform, number>> = {
@@ -263,8 +264,11 @@ export interface NodeRelease {
   data_epoch?: number;
   shell_protocol?: number;
 }
-export type NodeUpdateState = 'requested' | 'downloading' | 'installing' | 'waiting' | 'switching' | 'verifying'
-  | 'succeeded' | 'cancelled' | 'failed' | 'rolling_back' | 'rolled_back' | 'interrupted' | 'recovery_required';
+export const nodeUpdateStates = [
+  'requested', 'downloading', 'installing', 'waiting', 'switching', 'verifying', 'succeeded',
+  'cancelled', 'failed', 'rolling_back', 'rolled_back', 'interrupted', 'recovery_required',
+] as const;
+export type NodeUpdateState = (typeof nodeUpdateStates)[number];
 export const nodeUpdateTerminal = (state: NodeUpdateState) =>
   ['succeeded', 'cancelled', 'failed', 'rolled_back', 'interrupted', 'recovery_required'].includes(state);
 export const nodeUpdateCancellable = (state: NodeUpdateState) =>

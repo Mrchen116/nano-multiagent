@@ -152,6 +152,24 @@ final class InteractiveRuntimeTests: XCTestCase {
         }
     }
 
+    func testWebKitRejectsUnknownOperationAndMalformedHeight() async throws {
+        let (runtime, _) = try await makeRuntime(source: #"root = Col([Title("Bridge")])"#, catalog: "nano-iui-1")
+        await runtime.load()
+        let (view, coordinator, window) = mount(runtime)
+        defer { window.isHidden = true; InteractiveWebContent.stop(view); runtime.leave(); _ = coordinator }
+        try await waitFor(view, "document.body.innerText.includes('Bridge')")
+        let outcome = try await view.callAsyncJavaScript("""
+            const bridge = window.webkit.messageHandlers.intelligentUI;
+            const ready = await bridge.postMessage({type:'ready'});
+            let rejected = 0;
+            for (const packet of [{type:'nonexistent-operation'}, {type:'height', height:'100'}]) {
+                try { await bridge.postMessage(packet); } catch { rejected++; }
+            }
+            return ready.source.includes('Bridge') && rejected === 2;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(outcome as? Bool, true)
+    }
+
     func testIntelligentUIWebKitMeetingEditsRestoreAndExplicitlyContinue() async throws {
         let source = """
         $slot = "周二 10:00"
@@ -542,7 +560,7 @@ final class InteractiveRuntimeTests: XCTestCase {
     private func makeRuntime(readOnly: Bool = false, source override: String? = nil, catalog: String = "nano-1", attachments: [ChatAttachment] = []) async throws -> (InteractiveRuntime, InteractiveTestTransport) {
         let user = AuthUser(id: "viewer", username: "viewer", display_name: "Viewer", owner_id: "viewer", locale: "zh", membership_status: "active", is_company_admin: false, owned_node_ids: [], created_at: "now")
         let pair = TokenPair(access_token: "test", refresh_token: "test", user: user)
-        let transport = InteractiveTestTransport(pair: try JSONEncoder().encode(pair))
+        let transport = InteractiveTestTransport(pair: try pair.responseFixture())
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: LocalMemoryCredentials(), sendAttempts: SendAttemptStore(directory: directory))
@@ -595,12 +613,12 @@ private actor InteractiveTestTransport: HTTPTransport {
         } else if path.hasSuffix("/messages") && request.httpMethod == "POST" {
             sends.append(try JSONDecoder().decode(JSONValue.self, from: request.httpBody!))
             revision += 1
-            data = Data(#"{"id":"submitted","conversation_id":"chat","sender":{"type":"user","id":"viewer"},"sender_user_id":"viewer","sender_type":"user","content":"安排阅读","attachments":[],"delivery_status":"pending","created_at":"now"}"#.utf8)
+            data = Data(#"{"id":"submitted","conversation_id":"chat","sender":{"type":"user","id":"viewer"},"sender_user_id":"viewer","sender_type":"user","content":"安排阅读","attachments":[],"permission_requests":[],"delivery_status":"pending","created_at":"now"}"#.utf8)
         } else if path.hasSuffix("/messages") {
-            data = Data(#"{"items":[],"next_cursor":null}"#.utf8)
+            data = Data(#"{"items":[],"next_before_message_id":null}"#.utf8)
         } else if path.hasSuffix("/conversations/chat") {
             if !targetWritable { return (Data(#"{"detail":"No write permission"}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 403, httpVersion: nil, headerFields: nil)!) }
-            data = Data(#"{"id":"chat","title":"Chat","participants":[],"participant_ids":["viewer"],"type":"direct","owner_id":"viewer","creator_id":"viewer","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","can_write":true}"#.utf8)
+            data = Data(#"{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["viewer"],"type":"direct","owner_id":"viewer","creator_id":"viewer","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","can_write":true}"#.utf8)
         } else if path.contains("message-attempts") { status = 404 }
         return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
     }

@@ -1,3 +1,4 @@
+import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 /** Send a Node request to IM with the current gateway credential.
  *
  * Args:
@@ -17,7 +18,7 @@ export async function requestIm(baseUrl: string, token: string, path: string, op
   headers.set('Authorization', `Bearer ${token}`);
   const timeoutMs = options?.timeoutMs ?? 10000;
   const { timeoutMs: _timeoutMs, ...init } = options ?? {};
-  const response = await fetch(url, { ...init, signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(init.signal ? [init.signal] : [])]), headers });
+  const response = await fetchImHttp(url, { ...init, signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(init.signal ? [init.signal] : [])]), headers });
   if (!response.ok) {
     const error = await response.json().catch(() => undefined) as {detail?:unknown; message?:unknown} | undefined;
     const detail = error?.detail ?? error?.message;

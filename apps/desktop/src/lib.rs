@@ -1,3 +1,5 @@
+pub mod generated_desktop_local;
+use crate::generated_desktop_local::LocalAdminCommand;
 pub mod autostart;
 pub mod config;
 pub mod generated_contracts;
@@ -187,19 +189,16 @@ fn forward_to_running_instance(
             .build()
             .map_err(|e| e.to_string())?;
 
+        let origin = format!("http://127.0.0.1:{}", existing.port);
         if cli.stop {
-            let url = format!("http://127.0.0.1:{}/desktop/internal/shutdown", existing.port);
-            let _ = client
-                .post(&url)
+            let _ = host_server::desktop_http::INTERNAL_SHUTDOWN.request(&client, &origin)
                 .header("x-crewden-reload-token", &existing.reload_token)
                 .send()
                 .await;
             return Ok(true);
         }
 
-        let status_url = format!("http://127.0.0.1:{}/desktop/internal/status", existing.port);
-        let Ok(status_res) = client
-            .get(&status_url)
+        let Ok(status_res) = host_server::desktop_http::INTERNAL_STATUS.request(&client, &origin)
             .header("x-crewden-reload-token", &existing.reload_token)
             .send()
             .await
@@ -218,16 +217,10 @@ fn forward_to_running_instance(
         #[cfg(target_os = "windows")]
         allow_foreground_activation(_live_pid);
 
-        let deep_url = format!(
-            "http://127.0.0.1:{}/desktop/internal/deep-link",
-            existing.port
-        );
-        let _ = client
-            .post(&deep_url)
-            .header("x-crewden-reload-token", &existing.reload_token)
-            .json(&json!({
+        let _ = host_server::desktop_http::INTERNAL_DEEP_LINK.request(&client, &origin, &json!({
                 "url": cli.deep_link_url,
             }))
+            .header("x-crewden-reload-token", &existing.reload_token)
             .send()
             .await;
         Ok(true)
@@ -358,7 +351,7 @@ fn supervise_node(
     }
     let bundle = resolve_active_bundle(paths, origin, state.dev_repo_root.as_deref())?;
     let inspect =
-        run_local_admin_sync(paths, &bundle, origin, "supervise", Some(owner), None, None)?;
+        run_local_admin_sync(paths, &bundle, origin, LocalAdminCommand::Supervise, Some(owner), None, None)?;
     if !inspect.ok {
         return Err(inspect.body["detail"].to_string());
     }
@@ -396,7 +389,7 @@ fn supervise_node(
         paths,
         &bundle,
         origin,
-        "lifecycle",
+        LocalAdminCommand::Lifecycle,
         Some(owner),
         None,
         Some(&json!({ "action": action })),

@@ -139,7 +139,7 @@ export class NodeConfiguration {
     const enabledRuntimes = this.enabledWorkerRuntimes();
     const effectiveDefaultRuntime = canonical.worker_policy?.default_runtime ?? defaultWorkerRuntimeFor(enabledRuntimes);
     return { agentId: agent.agent_id, workerRuntime: effectiveDefaultRuntime, workerRuntimes: enabledRuntimes, workerPolicy: canonical.worker_policy, displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id), workspace: agent.workspace_root!, mode: agent.work_mode as AgentConfiguration['mode'] || 'single_thread',
-      executionNode: { id: this.value.node.node_id, name: this.value.node.node_name },
+      executionNode: this.value.node.node_id ? { id: this.value.node.node_id, name: this.value.node.node_name } : undefined,
       ...(canonical.personal_agent ? {personal: canonical.personal_agent} : {}),
       revision: agentConfigurationFingerprint({ ...agent, display_name: 'title' in agent ? agent.title : agent.display_name }), provider: provider.name, model: selected.id ?? model,
       ...(effort ? { reasoningEffort: effort === 'none' ? 'off' : effort } : {}),

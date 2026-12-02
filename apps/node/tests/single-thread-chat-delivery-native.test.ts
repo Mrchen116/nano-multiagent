@@ -32,7 +32,7 @@ it('delivers one same-chat carrier to an idle or busy native model and preserves
     await prepareProfile(home,[{insert:[{id:'chat-fixture',name:plugin}]}]);
     client = new RuntimeClient({home,cwd:home,onLog:text=>{logs+=text;}});
     client.rpc.handle('product.task_context.prepare',()=>({messages:[],revoked:[]}));
-    client.rpc.handle('product.task_context.commit',()=>null);
+    client.rpc.handle('product.task_context.commit',()=>({confirmed:[]}));
     client.rpc.handle('model.check',()=>({published:false}));
     const config:AgentConfiguration = {agentId:'a',revision:'1',workspace:home,mode:'single_thread',collaborationScope:'team',
       provider:'deepseek-official',model:'deepseek-flash',toolAllowlist:['read'],approval:{dangerouslySkipPermissions:true}};

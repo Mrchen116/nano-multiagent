@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 const conversation = {id:"room",title:"Team",participants:[{id:"u-self",type:"user",display_name:"You"},{id:"u-other",type:"user",display_name:"Other"}],participant_ids:["u-self","u-other"],type:"group",direct_kind:null,owner_id:"owner",creator_id:"u-self",is_pinned:false,is_muted:false,unread_count:0,last_message_preview:null,last_message_at:null,created_at:"2026-09-09T00:00:00Z",run_state:"idle"};
-const message = (id: string, root?: string) => ({id,conversation_id:"room",sender:{id:"u-other",type:"user",display_name:"Other"},sender_user_id:"u-other",sender_type:"user",content:`Message ${id}`,attachments:[],delivery_status:"completed",created_at:"2026-09-09T00:00:00Z",thread_root_message_id:root});
+const message = (id: string, root?: string) => ({id,conversation_id:"room",sender:{id:"u-other",type:"user",display_name:"Other"},sender_user_id:"u-other",sender_type:"user",content:`Message ${id}`,attachments:[],permission_requests:[],delivery_status:"completed",created_at:"2026-09-09T00:00:00Z",thread_root_message_id:root});
 const response = (data: unknown, status = 200) => new Response(JSON.stringify(data), {status, headers:{"Content-Type":"application/json"}});
 const timeline = (...messages: ReturnType<typeof message>[]) => ({items:messages.map(message => ({type:"message", message})),next_before_message_id:null});
 
@@ -34,7 +34,7 @@ it("moves the original-message highlight when another work source opens in the s
   const messages = ["m1", "m2"].map(id => message(id));
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const data = url.includes("/room/messages") ? {items:messages,next_before_message_id:null}
+    const data = url.includes("/room/messages") ? timeline(...messages)
       : url.endsWith("/conversations") ? {items:[conversation]}
       : url.endsWith("/conversations/room") ? conversation : [];
     return Response.json(data);
@@ -94,7 +94,7 @@ it("opens an old Work link at the exact reply, even when the root is absent from
       payload:{...message("reply","root"), message_id:"reply", tool_calls:[], token_usage:null},
     });
   });
-  await act(async () => { resolve(response({message:message("reply","root")})); });
+  await act(async () => { resolve(response({execution_cleanup_revision:0,message:message("reply","root")})); });
   const thread = await screen.findByRole("complementary", {name:"Thread"}, {timeout:5000});
   await waitFor(() => expect(thread.querySelector(".im-work-message-target")).toHaveAttribute("id", "thread-message-reply"));
   expect(within(thread).getByText("Message root")).toBeVisible();
@@ -119,7 +119,7 @@ it("retains the source chat and return link when only the source message is miss
 });
 
 it("opens a Work thread link from its href without router return state", async () => {
-  const {view, client} = await openWorkSource("reply", () => response({message:message("reply","root")}), {newTab:true});
+  const {view, client} = await openWorkSource("reply", () => response({execution_cleanup_revision:0,message:message("reply","root")}), {newTab:true});
   const thread = await screen.findByRole("complementary", {name:"Thread"}, {timeout:5000});
   await waitFor(() => expect(thread.querySelector(".im-work-message-target")).toHaveAttribute("id", "thread-message-reply"));
   view.unmount();
@@ -127,7 +127,7 @@ it("opens a Work thread link from its href without router return state", async (
 });
 
 it("still pages to an older mainline source and returns to Work", async () => {
-  const {view, client} = await openWorkSource("earlier", () => response({message:message("earlier")}), {pastMainPage:true});
+  const {view, client} = await openWorkSource("earlier", () => response({execution_cleanup_revision:0,message:message("earlier")}), {pastMainPage:true});
   await waitFor(() => expect(view.container.querySelector(".im-work-message-target")).toHaveAttribute("data-message-id", "earlier"), {timeout:5000});
   expect(screen.queryByRole("complementary", {name:"Thread"})).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", {name:/back to work/i}));
@@ -137,7 +137,7 @@ it("still pages to an older mainline source and returns to Work", async () => {
 });
 
 it("lets the reader retry a temporarily failed lookup without calling the reply unavailable", async () => {
-  const source = vi.fn(() => response({message:message("reply","root")}))
+  const source = vi.fn(() => response({execution_cleanup_revision:0,message:message("reply","root")}))
     .mockReturnValueOnce(response({detail:"temporarily unavailable"}, 503));
   const {view, client} = await openWorkSource("reply", source);
   expect(await screen.findByText("Could not locate the original message. Try again.")).toBeVisible();
@@ -155,7 +155,7 @@ it("ignores an old source lookup that settles after the reader selects another d
   expect(await screen.findByText("Locating original message…")).toBeVisible();
   await act(async () => { await router.navigate("/chat/room?message_id=main"); });
   await waitFor(() => expect(view.container.querySelector(".im-work-message-target")).toHaveAttribute("data-message-id", "main"));
-  await act(async () => { resolve(response({message:message("reply","root")})); });
+  await act(async () => { resolve(response({execution_cleanup_revision:0,message:message("reply","root")})); });
   expect(router.state.location.search).toBe("?message_id=main");
   expect(screen.queryByRole("complementary", {name:"Thread"})).not.toBeInTheDocument();
   view.unmount();

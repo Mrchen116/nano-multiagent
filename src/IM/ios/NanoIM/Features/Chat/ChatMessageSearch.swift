@@ -16,7 +16,8 @@ struct ChatMessageLocation: Equatable {
     }
 }
 
-private struct MessageSearchPage: Decodable, Sendable {
+private struct MessageSearchPage: Decodable, Sendable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.chatSearchMessages]
     struct Hit: Decodable, Identifiable, Sendable {
         let message_id: String
         let conversation_id: String
@@ -94,8 +95,7 @@ struct ChatMessageSearch: View {
         loading = true
         failure = nil
         let kind = ["people": "direct-user", "agent": "direct-agent", "network": "agent-network"][category] ?? category
-        var params = [URLQueryItem(name: "q", value: query), URLQueryItem(name: "kind", value: kind)]
-        if let cursor { params.append(URLQueryItem(name: "cursor", value: cursor)) }
+        let params = IMQuery.chatSearchMessages(q: query, kind: kind, cursor: cursor)
         do {
             let page: MessageSearchPage = try await store.client.get("/im/v1/messages/search", query: params)
             guard !Task.isCancelled, token == generation else { return }

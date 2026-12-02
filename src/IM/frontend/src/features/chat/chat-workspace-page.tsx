@@ -7,7 +7,7 @@ import { FirstUseWelcome } from '../onboarding/first-use-welcome';
 import { PersonalAgentCollaboration } from '../personal-agent/personal-agent-collaboration';
 import { getPersonalAgent, renamePersonalAgent } from '../personal-agent/personal-agent-api';
 import { GroupTaskPanel } from "../tasks/group-task-panel";
-import type { NodeUpdateView } from '../settings/im-settings-api';
+import { listNodes as fetchNodes, type NodeUpdateView } from '../settings/im-settings-api';
 import { nodeUpdateActive } from '../settings/nodes/node-update-panel';
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
@@ -47,7 +47,7 @@ import {
   type ConversationState
 } from "./chat-stream-reducer";
 import { pruneDiscardedHistory, retireChatReadCache } from "./chat-read-cache";
-import { authFetch } from "../auth/auth-fetch";
+import { listAgentSummaries } from "../settings/agents/im-agent-config-api";
 import { useAuthStore } from "../auth/auth-store";
 import { discardOnLeave, forgetInteractionBackground, loadWatermarks, resumeConversation, retryPendingDiscards, retryPrivateDrafts } from "./interaction-background";
 import { subscribeUserStream } from "../../realtime/user-stream";
@@ -154,7 +154,7 @@ export function mergeMessageWithExisting(message: Message, existing?: Message): 
     if (!stored || stored.status === "running" || item.status !== "running") processById.set(item.item_id, item);
   }
   if (processById.size) {
-    out = {...out, reply_process: [...processById.values()].sort((a, b) => a.seq - b.seq)};
+    out = {...out, reply_process: [...processById.values()].sort((a, b) => (a.seq ?? Number.MAX_SAFE_INTEGER) - (b.seq ?? Number.MAX_SAFE_INTEGER))};
     // Process-only terminal replies may have no token usage to preserve their state.
     if (out.delivery_status === "running" && existing && existing.delivery_status !== "running") {
       out = {...out, delivery_status: existing.delivery_status};
@@ -276,9 +276,8 @@ function streamReducer(
 }
 
 async function fetchAgents(): Promise<AgentRow[]> {
-  const res = await authFetch("/im/v1/agents");
-  if (!res.ok) throw new Error(`listAgents failed: ${res.status}`);
-  return (await res.json()) as AgentRow[];
+  const agents = await listAgentSummaries();
+  return agents.map(agent => ({...agent, node_id:agent.node_id ?? undefined}));
 }
 
 interface NodeRow {
@@ -291,12 +290,6 @@ interface NodeRow {
 type DistillTargetScope = "agent" | "global";
 
 const DISTILL_SKILL_NAME = "conversation-skill-distiller";
-
-async function fetchNodes(): Promise<NodeRow[]> {
-  const res = await authFetch("/im/v1/nodes");
-  if (!res.ok) throw new Error(`listNodes failed: ${res.status}`);
-  return (await res.json()) as NodeRow[];
-}
 
 function resolveEnabledTools(
   allowlist: string[],

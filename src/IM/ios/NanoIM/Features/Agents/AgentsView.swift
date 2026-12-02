@@ -126,8 +126,7 @@ struct AgentsView: View {
         do {
             var all: [Contact] = []; var cursor: String?
             repeat {
-                var query = [URLQueryItem(name: "kind", value: "agent")]
-                if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+                let query = IMQuery.chatListContacts(kind: "agent", cursor: cursor)
                 let page: AgentContactPage = try await client.get("/im/v1/contacts", query: query)
                 all += page.items; cursor = page.next_cursor
             } while cursor != nil
@@ -416,7 +415,7 @@ struct AgentCreateView: View {
             guard !selectedNode.isEmpty, !approvalWorkspace.isEmpty else { return }
             do {
                 try await Task.sleep(for: .milliseconds(300))
-                let result: JSONValue = try await client.get("/im/v1/nodes/" + agentSegment(selectedNode) + "/approval", query: [.init(name: "workspace_root", value: approvalWorkspace)])
+                let result: JSONValue = try await client.get("/im/v1/nodes/" + agentSegment(selectedNode) + "/approval", query: IMQuery.controlNodeApproval(workspace_root: approvalWorkspace))
                 try Task.checkCancellation()
                 resolvedApproval = result["inherited_approval_rules"].stringValue
             } catch { }

@@ -126,7 +126,7 @@ struct AgentChannelsView: View {
     private func remove(_ channel: AgentChannel) async {
         busy = true; error = nil; defer { busy = false }
         do {
-            let receipt: AgentChannel = try await client.delete(base + "/" + agentSegment(channel.id), query: [URLQueryItem(name: "channel_revision", value: String(channel.channel_revision ?? 0))])
+            let receipt: AgentChannel = try await client.delete(base + "/" + agentSegment(channel.id), query: IMQuery.channelsRemove(channel_revision: String(channel.channel_revision ?? 0)))
             channels.removeAll { $0.id == channel.id }; channels.append(receipt); deleting = nil
         } catch { self.error = agentError(error) }
     }

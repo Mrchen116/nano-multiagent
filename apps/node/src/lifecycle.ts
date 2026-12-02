@@ -66,7 +66,7 @@ export async function atomicPrivate(path: string, value: unknown) {
 }
 export async function processBirth(pid: number): Promise<string | undefined> {
   if (process.platform === "win32")
-    return await windowsHost("birth", String(pid)) || undefined;
+    return await windowsHost("birth", {pid:String(pid)}) || undefined;
   try {
     const { stdout } = await exec("/bin/ps", [
       "-p",
@@ -94,7 +94,7 @@ export async function gatewayState(
 }
 let windowsBootFileTime: Promise<bigint> | undefined;
 async function currentWindowsBootFileTime(): Promise<bigint> {
-  windowsBootFileTime ??= windowsHost("boot-filetime").then(BigInt).catch(error => {
+  windowsBootFileTime ??= windowsHost("boot-filetime", {}).then(BigInt).catch(error => {
     windowsBootFileTime = undefined;
     throw error;
   });
@@ -581,7 +581,7 @@ export async function manageGateway(
           else if (action === "autostart-off") await rm(marker, { force: true });
           return { text: existsSync(marker) ? "enabled" : "disabled", success: true };
         }
-        const text = await windowsHost(action, path, String(Math.ceil(grace * 1000)), String(config.gateway?.autostart !== false));
+        const text = await windowsHost(action, {config:path, graceMs:String(Math.ceil(grace * 1000)), autostart:String(config.gateway?.autostart !== false)});
         return { text, success: true };
       }
       if (process.platform === "darwin" || process.env.NANO_TEST_AUTOSTART_DIR) {
@@ -621,7 +621,7 @@ export async function manageGateway(
       await unload(path);
       const state = await ownedState(path);
       if (process.platform === "win32") {
-        await windowsHost("stop", path, String(state?.pid ?? 0), state?.process_start ?? "");
+        await windowsHost("stop", {config:path, pid:String(state?.pid ?? 0), birth:state?.process_start ?? ""});
         await rm(statePath(path), { force: true });
         return;
       }
@@ -760,7 +760,9 @@ export async function manageGateway(
     let failure: string | undefined;
     let state: GatewayState;
     if (process.platform === "win32") {
-      const enabled = await windowsHost("start", path, String(Math.ceil(grace * 1000)), String(config.gateway?.autostart !== false), ...args);
+      if (args.length && (args.length !== 2 || args[0] !== "--im-service-url")) throw new Error("Unknown Windows start arguments");
+      const enabled = await windowsHost("start", {config:path, graceMs:String(Math.ceil(grace * 1000)),
+        autostart:String(config.gateway?.autostart !== false), originFlag:args[0], origin:args[1]});
       state = await waitForStartup();
       const active = join(dirname(path), ".windows-active.json");
       if (state.release?.kind === "managed" && !isDesktopManagedConfig(path) && !existsSync(active) && !existsSync(join(dirname(path), ".windows-switch.json")))

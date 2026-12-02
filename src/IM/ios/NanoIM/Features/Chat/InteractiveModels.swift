@@ -51,7 +51,10 @@ extension IMClient {
         try await get("/im/v1/conversations/\(cid.pathComponent)/messages/\(messageID.pathComponent)/interaction-state")
     }
     func saveInteractionDraft(_ cid: String, messageID: String, revision: Int, state: [String: JSONValue]) async throws -> InteractionDraft {
-        struct Body: Encodable, Sendable { let expected_draft_revision: Int; let state: [String: JSONValue] }
+        struct Body: Encodable, Sendable, IMHTTPBody {
+            static let imRequests: Set<IMNativeOperation> = [.chatSaveInteractionDraft]
+            let expected_draft_revision: Int; let state: [String: JSONValue]
+        }
         return try await send("/im/v1/conversations/\(cid.pathComponent)/messages/\(messageID.pathComponent)/interaction-state", method: "PUT",
                               body: Body(expected_draft_revision: revision, state: state))
     }

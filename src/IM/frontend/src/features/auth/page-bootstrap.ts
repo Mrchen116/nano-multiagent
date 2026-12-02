@@ -1,15 +1,13 @@
-import type {BrowserSession} from './auth-store';
+import { agentPage, readBootstrap, type AgentPageBootstrap } from '@nano/product-contracts/im-bootstrap';
 
-interface PageBootstrap {session:BrowserSession; data:Record<string,unknown>}
-let bootstrap:PageBootstrap | null | undefined;
+let bootstrap: AgentPageBootstrap | null | undefined;
 let loadedAt = 0;
 
 /** Consume only the current document's server-authorized initial reads. */
-export function readPageBootstrap():PageBootstrap | null {
+export function readPageBootstrap(): AgentPageBootstrap | null {
   if (bootstrap !== undefined) return bootstrap;
-  const element = document.getElementById('nano-page-bootstrap');
-  bootstrap = element ? JSON.parse(element.textContent ?? 'null') as PageBootstrap : null;
-  element?.remove();
+  bootstrap = readBootstrap(document, agentPage);
+  document.getElementById(agentPage.id)?.remove();
   loadedAt = Date.now();
   return bootstrap;
 }

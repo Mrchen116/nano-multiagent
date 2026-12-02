@@ -1,6 +1,7 @@
 // Canonical REST client for the Chat surface. All calls share authFetch so
 // token refresh and retry semantics stay owned by the auth transport.
 
+import { chatRelayHttp,chatRequest, type ChatBody, type ChatRequest, type ChatQuery, type ChatResult } from '@nano/product-contracts/im-chat-http';
 import { InteractionSubmissionError } from "./interactive/submission-error";
 import { authFetch, authFetchJson } from "../auth/auth-fetch";
 import { useAuthStore } from "../auth/auth-store";
@@ -11,28 +12,21 @@ import type {
   Actor,
   Attachment,
   Conversation,
-  Message,
-  TimelineItem
+  Message
 } from "./chat-types";
 
+async function readChat<T>(request: ChatRequest<T>, label?: string, signal?: AbortSignal): Promise<T> {
+  return request.decode(await authFetchJson(request.path, signal ? {...request.init,signal} : request.init, label));
+}
+
 export async function listConversations(): Promise<Conversation[]> {
-  const payload = await authFetchJson<{ items: Conversation[] }>(
-    "/im/v1/conversations",
-    undefined,
-    "listConversations"
-  );
-  return payload.items;
+  return (await readChat(chatRequest('listConversations',{query:{}}),'listConversations')).items;
 }
 
-export interface MessageSearchResult {
-  messages: { message_id: string; conversation_id: string; conversation_name: string; sender_name: string; created_at: string; snippet: string; thread_root_message_id?: string }[];
-  next_cursor?: string;
-}
+export type MessageSearchResult = ChatResult<'searchMessages'>;
 
-export function searchMessages(query: string, kind: string, cursor?: string, signal?: AbortSignal): Promise<MessageSearchResult> {
-  const params = new URLSearchParams({ q: query, kind });
-  if (cursor) params.set('cursor', cursor);
-  return authFetchJson<MessageSearchResult>(`/im/v1/messages/search?${params}`, { signal }, 'searchMessages');
+export function searchMessages(query: string, kind: ChatQuery<'searchMessages'>['kind'], cursor?: string, signal?: AbortSignal): Promise<MessageSearchResult> {
+  return readChat(chatRequest('searchMessages',{query:{q:query, kind, cursor:cursor || undefined}},{signal}), 'searchMessages');
 }
 
 export interface ListMessagesOptions {
@@ -42,34 +36,21 @@ export interface ListMessagesOptions {
   signal?: AbortSignal;
 }
 
-export interface ListMessagesResult {
-  direct_read_through_message_id?: string;
-  execution_cleanup_revision?: number;
-  items: TimelineItem[];
-  unread_threads?: import("./chat-types").UnreadThreadSummary[];
-  next_before_message_id: string | null;
-}
+export type ListMessagesResult = ChatResult<'listMessages'>;
 
 export function listUnreadThreads(conversationId: string, signal?: AbortSignal) {
-  return authFetchJson<{ unread_threads: import("./chat-types").UnreadThreadSummary[] }>(
-    `/im/v1/conversations/${encodeURIComponent(conversationId)}/unread-threads`,
-    signal ? { signal } : undefined,
-    "listUnreadThreads"
-  );
+  return readChat(chatRelayHttp.unreadThreads.request({params:{conversation_id:conversationId}}),'listUnreadThreads',signal);
 }
 
 export async function listMessages(
   conversationId: string,
   opts: ListMessagesOptions = {}
 ): Promise<ListMessagesResult> {
-  const params = new URLSearchParams();
-  if (opts.limit) params.set("limit", String(opts.limit));
-  if (opts.beforeMessageId) params.set("before_message_id", opts.beforeMessageId);
-  if (opts.view) params.set("view", opts.view);
-  const qs = params.toString();
-  const url = `/im/v1/conversations/${encodeURIComponent(conversationId)}/messages${qs ? `?${qs}` : ""}`;
   const viewer = useAuthStore.getState().user?.id;
-  const page = await authFetchJson<ListMessagesResult>(url, opts.signal ? {signal:opts.signal} : undefined, "listMessages");
+  const page = await readChat(chatRequest('listMessages',{
+    params:{conversation_id:conversationId},
+    query:{limit:opts.limit || undefined,before_message_id:opts.beforeMessageId || undefined,view:opts.view},
+  },{signal:opts.signal}), 'listMessages');
   if (viewer && useAuthStore.getState().user?.id === viewer && !opts.signal?.aborted) {
     confirmMessageDelivery(page.items.flatMap(item => item.type === "message" ? [item.message] : []));
   }
@@ -77,10 +58,7 @@ export async function listMessages(
 }
 
 export function getMessageDetail(conversationId: string, messageId: string, signal: AbortSignal) {
-  return authFetchJson<{message: Message; execution_cleanup_revision: number}>(
-    `/im/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`,
-    { signal }, "getMessageDetail"
-  );
+  return readChat(chatRequest('getMessageDetail',{params:{conversation_id:conversationId,message_id:messageId}},{signal}), 'getMessageDetail');
 }
 
 import type { InteractionDraft, InteractionReplyInput } from "./interactive/types";
@@ -116,21 +94,19 @@ function messageOwner() {
 export async function createMessage(req: CreateMessageRequest): Promise<Message> {
   const self = messageOwner();
   const body = {
-    sender: { type: "user", id: self.id } as Actor,
+    sender: { type: "user" as const, id: self.id },
     content: req.content,
     ...(req.replyToMessageId ? {reply_to_message_id:req.replyToMessageId} : {}),
     ...(req.threadRootMessageId ? {thread_root_message_id:req.threadRootMessageId} : {}),
-    attachments: req.attachments ?? [],
+    attachments: (req.attachments ?? []).map(item => ({...item,content_type:item.content_type ?? undefined,file_name:item.file_name ?? undefined})),
     timezone: browserTimezone(),
     ...(req.interactionReply ? { interaction_reply: req.interactionReply } : {})
   };
-  const request = { method: "POST", body: JSON.stringify(body), ...(req.idempotencyKey ? { headers: { "Idempotency-Key": req.idempotencyKey } } : {}) };
+  const request = chatRequest('createMessage',{params:{conversation_id:req.conversationId},body},
+    req.idempotencyKey ? {headers:{'Idempotency-Key':req.idempotencyKey}} : undefined);
   const send = async (): Promise<Message> => {
     self.assert();
-    const response = await authFetch(
-      `/im/v1/conversations/${encodeURIComponent(req.conversationId)}/messages`,
-      request
-    );
+    const response = await authFetch(request.path, request.init);
     self.assert();
     if (!response.ok) {
       const text = await response.text();
@@ -149,7 +125,7 @@ export async function createMessage(req: CreateMessageRequest): Promise<Message>
       }
       throw Object.assign(new Error(`createMessage failed: ${response.status} ${text}`), { status: response.status });
     }
-    const message = await response.json() as Message;
+    const message = request.decode(await response.json());
     self.assert();
     return message;
   };
@@ -175,23 +151,18 @@ export async function createMessage(req: CreateMessageRequest): Promise<Message>
 export async function lookupMessageAttempt(conversationId: string, key: string): Promise<Message | null> {
   const self = messageOwner();
   try {
-    const response = await authFetch(`/im/v1/conversations/${encodeURIComponent(conversationId)}/message-attempts/${encodeURIComponent(key)}`);
+    const request = chatRequest('lookupMessageAttempt',{params:{conversation_id:conversationId,key}});
+    const response = await authFetch(request.path,request.init);
     self.assert();
     if (response.status === 404) return null;
     if (!response.ok) throw Object.assign(new Error(`message attempt failed: ${response.status}`), { status: response.status });
-    const message = await response.json() as Message;
+    const message = request.decode(await response.json());
     self.assert();
     return message;
   } finally { self.release(); }
 }
 
-export interface CreateConversationRequest {
-  title: string;
-  type: "direct" | "group";
-  participants: Actor[];
-  visibility?: "public" | "private";
-  confirm_project_context_share?: boolean;
-}
+export type CreateConversationRequest = ChatBody<'createConversation'>;
 
 export async function createConversation(req: CreateConversationRequest): Promise<Conversation> {
   const self = requireSelfUser();
@@ -199,20 +170,11 @@ export async function createConversation(req: CreateConversationRequest): Promis
     { type: "user", id: self.id },
     ...req.participants.filter((actor) => !(actor.type === "user" && actor.id === self.id))
   ];
-  return authFetchJson<Conversation>(
-    "/im/v1/conversations",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        title: req.title,
-        type: req.type,
-        participants,
-        ...(req.type === "group" ? { visibility: req.visibility ?? "public" } : {}),
-        ...(req.confirm_project_context_share ? { confirm_project_context_share: true } : {}),
-      }),
-    },
-    "createConversation"
-  );
+  return readChat(chatRequest('createConversation',{body:{
+    title:req.title, type:req.type, participants,
+    ...(req.type === "group" ? { visibility: req.visibility ?? "public" } : {}),
+    ...(req.confirm_project_context_share ? { confirm_project_context_share: true } : {}),
+  }}), 'createConversation');
 }
 
 export interface CreateDistillPromptRequest {
@@ -221,30 +183,16 @@ export interface CreateDistillPromptRequest {
   targetScope: "agent" | "global";
 }
 
-export interface CreateDistillPromptResult {
-  conversation: Conversation;
-  prompt: string;
-}
+export type CreateDistillPromptResult = ChatResult<'createDistillPrompt'>;
 
 /** Request a Gateway-produced draft and its same-Gateway execution chat. */
 export async function createDistillPrompt(
   req: CreateDistillPromptRequest,
 ): Promise<CreateDistillPromptResult> {
-  return authFetchJson<CreateDistillPromptResult>(
-    "/im/v1/conversations/distill-prompt",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        sources: req.sources.map((source) => ({
-          conversation_id: source.conversationId,
-          source_agent_id: source.sourceAgentId,
-        })),
-        execution_agent_id: req.executionAgentId,
-        target_scope: req.targetScope,
-      }),
-    },
-    "createDistillPrompt",
-  );
+  return readChat(chatRequest('createDistillPrompt',{body:{
+    sources:req.sources.map(source => ({conversation_id:source.conversationId,source_agent_id:source.sourceAgentId})),
+    execution_agent_id:req.executionAgentId,target_scope:req.targetScope,
+  }}), 'createDistillPrompt');
 }
 
 /**
@@ -256,11 +204,7 @@ export async function forkConversation(
   conversationId: string,
   forkMessageId: string
 ): Promise<Conversation> {
-  return authFetchJson<Conversation>(
-    `/im/v1/conversations/${encodeURIComponent(conversationId)}/fork`,
-    { method: "POST", body: JSON.stringify({ fork_message_id: forkMessageId }) },
-    "forkConversation"
-  );
+  return readChat(chatRequest('forkConversation',{params:{conversation_id:conversationId},body:{fork_message_id:forkMessageId}}), 'forkConversation');
 }
 
 // ─── Group settings (feat-438): rename / add / remove / dissolve ─────────────
@@ -270,11 +214,7 @@ export async function updateConversation(
   conversationId: string,
   patch: { visibility?: "public" | "private"; title?: string; is_pinned?: boolean; is_muted?: boolean }
 ): Promise<Conversation> {
-  return authFetchJson<Conversation>(
-    `/im/v1/conversations/${encodeURIComponent(conversationId)}`,
-    { method: "PATCH", body: JSON.stringify(patch) },
-    "updateConversation"
-  );
+  return readChat(chatRequest('updateConversation',{params:{conversation_id:conversationId},body:patch}), 'updateConversation');
 }
 
 /** Add agent participants to an existing group; returns the refreshed snapshot. */
@@ -283,17 +223,9 @@ export async function addParticipants(
   participants: Actor[],
   options?: { confirmProjectContextShare?: boolean }
 ): Promise<Conversation> {
-  return authFetchJson<Conversation>(
-    `/im/v1/conversations/${encodeURIComponent(conversationId)}/participants`,
-    {
-      method: "POST",
-      body: JSON.stringify({
-        participants,
-        ...(options?.confirmProjectContextShare ? { confirm_project_context_share: true } : {}),
-      }),
-    },
-    "addParticipants"
-  );
+  return readChat(chatRequest('addParticipants',{params:{conversation_id:conversationId},body:{
+    participants,...(options?.confirmProjectContextShare ? {confirm_project_context_share:true} : {}),
+  }}), 'addParticipants');
 }
 
 /**
@@ -305,25 +237,24 @@ export async function removeParticipant(
   conversationId: string,
   userId: string
 ): Promise<void> {
-  const res = await authFetch(
-    `/im/v1/conversations/${encodeURIComponent(conversationId)}/participants/${encodeURIComponent(userId)}`,
-    { method: "DELETE" }
-  );
+  const request = chatRequest('removeParticipant',{params:{conversation_id:conversationId,user_id:userId}});
+  const res = await authFetch(request.path,request.init);
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw new Error(`removeParticipant failed: ${res.status} ${body}`);
   }
+  if (res.status !== 204) throw new Error('removeParticipant expected HTTP 204');
 }
 
 /** Dissolve a group conversation (creator only; backend enforces 403 otherwise). */
 export async function deleteConversation(conversationId: string): Promise<void> {
-  const res = await authFetch(`/im/v1/conversations/${encodeURIComponent(conversationId)}`, {
-    method: "DELETE"
-  });
+  const request = chatRequest('deleteConversation',{params:{conversation_id:conversationId}});
+  const res = await authFetch(request.path,request.init);
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw new Error(`deleteConversation failed: ${res.status} ${body}`);
   }
+  if (res.status !== 204) throw new Error('deleteConversation expected HTTP 204');
 }
 
 /** Agent list row shared by the Chat workspace's authoritative agent snapshot. */
@@ -338,41 +269,29 @@ export interface AgentRow {
 
 /** Advance this person's read boundary only through a message actually displayed. */
 export async function markConversationRead(conversationId: string, messageId: string): Promise<Conversation> {
-  return authFetchJson<Conversation>(`/im/v1/conversations/${encodeURIComponent(conversationId)}/read`, {
-    method: "POST", body: JSON.stringify({ last_read_message_id: messageId })
-  }, "markConversationRead");
+  return readChat(chatRequest('markConversationRead',{params:{conversation_id:conversationId},body:{last_read_message_id:messageId}}), 'markConversationRead');
 }
 
-export interface ConversationCommands {
-  agent_id: string;
-  display_name: string;
-  status: string;
-  skills: { skill_key: string; name: string; description: string }[];
-  commands: { name: string; description: string }[];
-}
+export type ConversationCommands = ChatResult<'getConversationCommands'>['items'][number];
 export async function getConversationCommands(conversationId: string): Promise<ConversationCommands[]> {
-  return (await authFetchJson<{items: ConversationCommands[]}>(`/im/v1/conversations/${encodeURIComponent(conversationId)}/commands`)).items;
+  return (await readChat(chatRequest('getConversationCommands',{params:{conversation_id:conversationId}}))).items;
 }
 
 export function getConversation(id: string, signal?: AbortSignal): Promise<Conversation> {
-  return authFetchJson(`/im/v1/conversations/${encodeURIComponent(id)}`, { signal }, "getConversation");
+  return readChat(chatRequest('getConversation',{params:{conversation_id:id}},{signal}), 'getConversation');
 }
 export function joinConversation(id: string): Promise<Conversation> {
-  return authFetchJson(`/im/v1/conversations/${encodeURIComponent(id)}/join`, { method: "POST", body: "{}" });
+  return readChat(chatRequest('joinConversation',{params:{conversation_id:id},body:{}}));
 }
 export async function listPublicConversations(): Promise<Conversation[]> {
-  const result = await authFetchJson<{items: Conversation[]}>("/im/v1/conversations?scope=public");
-  return result.items;
+  return (await readChat(chatRequest('listConversations',{query:{scope:'public'}}))).items;
 }
 
-function interactionPath(cid: string, mid: string): string {
-  return `/im/v1/conversations/${encodeURIComponent(cid)}/messages/${encodeURIComponent(mid)}/interaction-state`;
-}
 export function readInteractionDraft(cid: string, mid: string): Promise<InteractionDraft> {
-  return authFetchJson(interactionPath(cid, mid));
+  return readChat(chatRequest('readInteractionDraft',{params:{conversation_id:cid,message_id:mid}}));
 }
 export function saveInteractionDraft(cid: string, mid: string, revision: number, state: Record<string, unknown>): Promise<InteractionDraft> {
-  return authFetchJson(interactionPath(cid, mid), { method: "PUT", body: JSON.stringify({expected_draft_revision: revision, state}) }, "saveInteractionDraft");
+  return readChat(chatRequest('saveInteractionDraft',{params:{conversation_id:cid,message_id:mid},body:{expected_draft_revision:revision,state}}),'saveInteractionDraft');
 }
 /** Report the highest draft save this browser confirmed before leaving a conversation.
  *
@@ -380,9 +299,9 @@ export function saveInteractionDraft(cid: string, mid: string, revision: number,
  * erase an edit from another device. Older servers answer 404/501; callers ignore those.
  */
 export async function discardInteractionBackground(cid: string, through: string): Promise<{ discarded_through: string | null } | null> {
-  const response = await authFetch(`/im/v1/conversations/${encodeURIComponent(cid)}/interaction-background/discard`,
-    { method: "POST", body: JSON.stringify({ through }) });
+  const request = chatRequest('discardInteractionBackground',{params:{conversation_id:cid},body:{through}});
+  const response = await authFetch(request.path,request.init);
   if (response.status === 404 || response.status === 501 || response.status === 204) return null;
   if (!response.ok) throw Object.assign(new Error("discardInteractionBackground failed"), { status: response.status });
-  return response.json() as Promise<{ discarded_through: string | null }>;
+  return request.decode(await response.json());
 }

@@ -46,7 +46,7 @@ export interface ChatPermission {
   tool_input?: unknown;
   [field: string]: unknown;
 }
-export interface ChatProcessItem {item_id:string;kind?:string;run_id?:string;draft_id?:string;text?:string;source?:string;status?:string;predecessor_message_id?:string|null;successor_message_id?:string;source_messages?:unknown[];[field:string]:unknown}
+export type ChatProcessItem = import('zod').output<typeof import('./chat-codec.js').replyProcessItem>;
 export interface ChatThinking {seq: number; text: string}
 export interface ChatUsage {context_used?:number;context_window?:number;output?:number;total?:number;cache_read_tokens?:number;cache_total_input_tokens?:number;[metric:string]:unknown}
 interface StreamCommon {
@@ -64,7 +64,7 @@ export interface ChatTurnStart extends StreamCommon {
   shadow_message_id?: string; idempotency_key?: string;
   background_returns?: unknown[];
   external_reply?: string;
-  reply_process_transition?: {predecessor_message_id?: string | null; run_id?: string; include_handoff?: boolean; source_messages?: unknown[]};
+  reply_process_transition?: {predecessor_message_id?: string | null; run_id: string; include_handoff?: boolean; source_messages?: {message_id:string;sender:string;timestamp:string}[]};
 }
 export interface WorkerPermissionRequest extends StreamCommon {
   kind: 'worker_permission_request';

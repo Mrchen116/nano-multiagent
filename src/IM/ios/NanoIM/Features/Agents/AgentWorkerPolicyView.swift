@@ -325,7 +325,7 @@ struct AgentWorkerPolicyDetailView: View {
     private func refreshWorkers(client: IMClient, nodeID: String) async {
         refreshing = true; refreshError = nil; defer { refreshing = false }
         do {
-            let res: NodeWorkersRefreshResponse = try await client.send("/im/v1/nodes/\(agentSegment(nodeID))/workers/refresh", method: "POST", body: [String: JSONValue]())
+            let res = try await client.refreshNodeWorkers(nodeID: nodeID)
             localCatalog = res.worker_runtimes
             onWorkersRefreshed?(res.worker_runtimes)
         } catch {

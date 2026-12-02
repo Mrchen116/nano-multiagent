@@ -22,7 +22,7 @@ final class ChatStateTests: XCTestCase {
     }
 
     func testDeliveryConfirmationRetriesWithoutASecondStreamEvent() async throws {
-        let pair = try JSONEncoder().encode(TokenPair(access_token: "test", refresh_token: "test", user: user))
+        let pair = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
         let transport = HistoryTransport(pair: pair, latest: Data(), bridge: Data())
         let store = try await authenticatedStore(transport)
         defer { store.stop() }
@@ -41,7 +41,7 @@ final class ChatStateTests: XCTestCase {
         let previous = UserDefaults.standard.object(forKey: key)
         UserDefaults.standard.set(true, forKey: key)
         defer { if let previous { UserDefaults.standard.set(previous, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
-        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
+        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
         let store = try await makeStore(list: list)
         await store.loadConversations()
         func event(_ type: String, _ id: Int, sender: String = "peer", kind: String = "user", pa: String? = nil, threadRecipients: [String]? = nil) throws -> UserEvent {
@@ -108,8 +108,8 @@ final class ChatStateTests: XCTestCase {
     }
 
     func testMembershipRenameKeepsDraftAndRestoresAuthorizedConversation() async throws {
-        let list = Data(#"{"items":[{"id":"chat","title":"Renamed","participants":[],"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
-        let detail = Data(#"{"id":"chat","title":"Renamed","participants":[],"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","can_write":true}"#.utf8)
+        let list = Data(#"{"items":[{"id":"chat","title":"Renamed","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
+        let detail = Data(#"{"id":"chat","title":"Renamed","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","can_write":true}"#.utf8)
         let store = try await makeStore(list: list, detail: detail)
         store.timelines["chat"] = [try message(1)]
         store.drafts["chat"] = "keep this draft"
@@ -128,11 +128,11 @@ final class ChatStateTests: XCTestCase {
     func testPublicVisitorAndDissolvedHistorySurviveSidebarRefreshUntilAccessIsRevoked() async throws {
         for dissolved in [false, true] {
             let json = """
-            {"id":"chat","title":"History","participants":[],"participant_ids":[],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","visibility":"public","is_member":false,"can_write":false,"dissolved_at":\(dissolved ? "\"now\"" : "null")}
+            {"id":"chat","title":"History","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":[],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","visibility":"public","is_member":false,"can_write":false,"dissolved_at":\(dissolved ? "\"now\"" : "null")}
             """
             let pair = TokenPair(access_token: "test", refresh_token: "test", user: user)
-            let page = try JSONEncoder().encode(MessagePage(items: [try message(1)]))
-            let transport = HistoryTransport(pair: try JSONEncoder().encode(pair), latest: page, bridge: page, detail: Data(json.utf8))
+            let page = try wireFixture(MessagePage(items: [try message(1)]))
+            let transport = HistoryTransport(pair: try pair.responseFixture(), latest: page, bridge: page, detail: Data(json.utf8))
             let store = try await authenticatedStore(transport)
             store.selectedID = "chat"
             await store.loadConversations(); await store.loadChat("chat")
@@ -148,7 +148,7 @@ final class ChatStateTests: XCTestCase {
     }
 
     func testOwnerObservationDecodesAsNetworkAndCannotSend() async throws {
-        let data = Data(#"{"id":"chat","title":"Atlas ↔ Scout","participants":[{"type":"agent","id":"atlas"},{"type":"agent","id":"scout"}],"participant_ids":["atlas","scout"],"type":"direct","direct_kind":"agent-agent","owner_id":"other","creator_id":"atlas","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","is_observer":true,"is_member":false,"can_write":false}"#.utf8)
+        let data = Data(#"{"id":"chat","title":"Atlas ↔ Scout","participants":[{"type":"agent","id":"atlas"},{"type":"agent","id":"scout"}],"last_message_preview":null,"last_message_at":null,"participant_ids":["atlas","scout"],"type":"direct","direct_kind":"agent-agent","owner_id":"other","creator_id":"atlas","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","is_observer":true,"is_member":false,"can_write":false}"#.utf8)
         let chat = try JSONDecoder().decode(Conversation.self, from: data)
         XCTAssertEqual(chat.is_observer, true)
         XCTAssertEqual(chat.category, "network")
@@ -165,8 +165,8 @@ final class ChatStateTests: XCTestCase {
     private func makeStore(list: Data = Data(#"{"items":[]}"#.utf8), detail: Data? = nil,
                            detailStatus: Int = 200) async throws -> ChatStore {
         let pair = TokenPair(access_token: "test", refresh_token: "test", user: user)
-        let page = try JSONEncoder().encode(MessagePage(items: [try message(1)]))
-        let transport = HistoryTransport(pair: try JSONEncoder().encode(pair), latest: page, bridge: page,
+        let page = try wireFixture(MessagePage(items: [try message(1)]))
+        let transport = HistoryTransport(pair: try pair.responseFixture(), latest: page, bridge: page,
                                          list: list, detail: detail, detailStatus: detailStatus)
         let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: DiscardingCredentials(), sendAttempts: attemptStore)
         _ = try await session.login(username: "user", password: "test")
@@ -174,10 +174,10 @@ final class ChatStateTests: XCTestCase {
     }
 
     func testMessageLocatorChecksAccessAndBridgesHistory() async throws {
-        let detail = Data(#"{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}"#.utf8)
-        let latest = try JSONEncoder().encode(MessagePage(items: [message(3)], next_before_message_id: "m3"))
-        let older = try JSONEncoder().encode(MessagePage(items: [message(1), message(2)]))
-        let pair = try JSONEncoder().encode(TokenPair(access_token: "test", refresh_token: "test", user: user))
+        let detail = Data(#"{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}"#.utf8)
+        let latest = try wireFixture(MessagePage(items: [message(3)], next_before_message_id: "m3"))
+        let older = try wireFixture(MessagePage(items: [message(1), message(2)]))
+        let pair = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
         let transport = HistoryTransport(pair: pair, latest: latest, bridge: older, detail: detail)
         let store = try await authenticatedStore(transport)
         let target = ChatMessageLocation(conversationID: "chat", messageID: "m1")
@@ -208,7 +208,7 @@ final class ChatStateTests: XCTestCase {
         let latest = try (62...121).map { try message($0) }
         let bridge = try (2...61).map { try message($0) }
         let pair = TokenPair(access_token: "test-access", refresh_token: "test-refresh", user: user)
-        let transport = HistoryTransport(pair: try JSONEncoder().encode(pair), latest: try JSONEncoder().encode(MessagePage(items: latest, next_before_message_id: "m62")), bridge: try JSONEncoder().encode(MessagePage(items: bridge, next_before_message_id: "m2")))
+        let transport = HistoryTransport(pair: try pair.responseFixture(), latest: try wireFixture(MessagePage(items: latest, next_before_message_id: "m62")), bridge: try wireFixture(MessagePage(items: bridge, next_before_message_id: "m2")))
         let store = try await authenticatedStore(transport)
         store.timelines["chat"] = try (1...60).map { try message($0) }
         store.before["chat"] = "m1"
@@ -220,12 +220,34 @@ final class ChatStateTests: XCTestCase {
         store.resetProjection()
     }
 
+    func testLiveProcessEventsRefreshTheSelectedChatFromTheIMSnapshot() async throws {
+        let pair = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
+        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"direct","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
+        let latest = Data(#"{"items":[{"type":"message","message":{"id":"m1","conversation_id":"chat","sender":{"type":"agent","id":"agent"},"sender_user_id":"agent-user","sender_type":"agent","content":"","attachments":[],"delivery_status":"running","created_at":"now","permission_requests":[],"thinking":[{"seq":7,"text":"Observed thought"}],"reply_process":[{"item_id":"draft-wire","kind":"draft","run_id":"run","text":"Unpublished draft"},{"item_id":"handoff","kind":"segment_handoff","run_id":"next","successor_message_id":"m2"},{"item_id":"revalidation","kind":"revalidation","run_id":"next","source_messages":[],"predecessor_message_id":"m1","status":"running"}]}}],"next_before_message_id":null}"#.utf8)
+        let transport = HistoryTransport(pair: pair, latest: latest, bridge: latest, list: list)
+        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: DiscardingCredentials(), sendAttempts: attemptStore)
+        _ = try await session.login(username: "user", password: "test")
+        let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+        defer { store.stop() }
+        store.selectedID = "chat"
+        let thought = Data(#"{"op":"event","event_id":10,"event_type":"thinking.segment","data":{"conversation_id":"chat","message_id":"m1","segment":{"seq":7,"text":"Observed thought"}}}"#.utf8)
+        let draft = Data(#"{"op":"event","event_id":11,"event_type":"reply_process.upserted","data":{"conversation_id":"chat","message_id":"m1","item":{"item_id":"draft-wire","kind":"draft","run_id":"run","text":"Unpublished draft"}}}"#.utf8)
+        for frame in [thought, draft] { await store.consume(try JSONDecoder().decode(UserEvent.self, from: frame)) }
+        for _ in 0..<120 {
+            if store.timelines["chat"]?.first?.message?.reply_process?.count == 3 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let message = try XCTUnwrap(store.timelines["chat"]?.first?.message)
+        XCTAssertEqual(message.thinking?.first?.text, "Observed thought")
+        XCTAssertEqual(message.reply_process?.compactMap { $0["kind"].stringValue }, ["draft", "segment_handoff", "revalidation"])
+    }
+
     func testExecutionCleanupOnReconnectDiscardsOldPagesAndRestoresReadingPosition() async throws {
         let pair = TokenPair(access_token: "test-access", refresh_token: "test-refresh", user: user)
-        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","execution_cleanup_revision":2}]}"#.utf8)
-        let latest = try JSONEncoder().encode(MessagePage(items: [message(2)], next_before_message_id: "m2", execution_cleanup_revision: 2))
-        let older = try JSONEncoder().encode(MessagePage(items: [message(1)], execution_cleanup_revision: 2))
-        let transport = HistoryTransport(pair: try JSONEncoder().encode(pair), latest: latest, bridge: older, list: list)
+        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","execution_cleanup_revision":2}]}"#.utf8)
+        let latest = try wireFixture(MessagePage(items: [message(2)], next_before_message_id: "m2", execution_cleanup_revision: 2))
+        let older = try wireFixture(MessagePage(items: [message(1)], execution_cleanup_revision: 2))
+        let transport = HistoryTransport(pair: try pair.responseFixture(), latest: latest, bridge: older, list: list)
         let store = try await authenticatedStore(transport)
         var prior = try message(1)
         prior.message?.thinking = [ChatThinking(seq: 1, text: "old execution details")]
@@ -248,8 +270,8 @@ final class ChatStateTests: XCTestCase {
     func testLostSendResponseRequiresExplicitRetryWithSameKeyAndNoDuplicateHistory() async throws {
         let pair = TokenPair(access_token: "test", refresh_token: "test", user: user)
         let received = try message(1)
-        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
-        let transport = LostSendTransport(pair: try JSONEncoder().encode(pair), message: try JSONEncoder().encode(received.message!), page: try JSONEncoder().encode(MessagePage(items: [received])), list: list)
+        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
+        let transport = LostSendTransport(pair: try pair.responseFixture(), message: try wireFixture(received.message!), page: try wireFixture(MessagePage(items: [received])), list: list)
         let store = try await authenticatedStore(transport)
         store.drafts["chat"] = "message 1"
         await store.send("chat")
@@ -351,8 +373,8 @@ final class ChatStateTests: XCTestCase {
 
     private func makeUploadStore(statuses: [Int], gated: Bool = false) async throws -> (ChatStore, UploadTransport) {
         let pair = TokenPair(access_token: "test", refresh_token: "test", user: user)
-        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
-        let transport = UploadTransport(pair: try JSONEncoder().encode(pair), message: try JSONEncoder().encode(message(1).message!), list: list, statuses: statuses, gated: gated)
+        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
+        let transport = UploadTransport(pair: try pair.responseFixture(), message: try wireFixture(message(1).message!), list: list, statuses: statuses, gated: gated)
         let store = try await authenticatedStore(transport)
         await store.loadConversations()
         return (store, transport)

@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuthStore } from "../../auth/auth-store";
+import type { UserStreamNotificationHint } from "@nano/product-contracts/client-parity";
 import type { Conversation } from "../chat-types";
 import {
   hasLocalUnreadFeedback,
@@ -21,13 +22,13 @@ vi.mock("../chat-api", () => ({
   listConversations: listConversationsMock, getConversation: getConversationMock
 }));
 
-let streamHandler: ((event: { eventType: string; payload: Record<string, unknown>; eventId?: number }) => void) | null = null;
+let streamHandler: ((event: { eventType: string; payload: Record<string, unknown>; eventId?: number; notificationHint?: UserStreamNotificationHint }) => void) | null = null;
 let recoveryHandler: (() => Promise<void>) | null = null;
 
 vi.mock("../../../realtime/user-stream", () => ({
   subscribeUserStream: vi.fn(
     (input: {
-      onEvent: (event: { eventType: string; payload: Record<string, unknown>; eventId?: number }) => void;
+      onEvent: (event: { eventType: string; payload: Record<string, unknown>; eventId?: number; notificationHint?: UserStreamNotificationHint }) => void;
       onRecovery?: () => Promise<void>;
     }) => {
       streamHandler = input.onEvent;
@@ -94,7 +95,7 @@ function buildRefetchingWrapper(
   };
 }
 
-function emit(conversationId: string, event: { eventType: string; payload: Record<string, unknown>; eventId?: number }) {
+function emit(conversationId: string, event: { eventType: string; payload: Record<string, unknown>; eventId?: number; notificationHint?: UserStreamNotificationHint }) {
   if (!streamHandler) {
     throw new Error("stream handler not attached");
   }
@@ -887,4 +888,112 @@ it("renders mention names in toast while preserving whole wire tags in the list 
   expect(result.current.toast?.preview).toBe("@小策 请准时到");
   expect(client.getQueryData<Conversation[]>(["chat", "conversations"])?.[0].last_message_preview).toBe(wire + " 请准时到");
 
+});
+
+it("keeps observer conversations silent across hint and fallback paths while refreshing previews and cold-cache lists", async () => {
+  const client = createTestQueryClient();
+  const initial = [
+    conversation("obs-pa", {
+      title: "Bob ↔ My PA",
+      direct_kind: "user-agent",
+      is_observer: true,
+      can_write: false,
+      unread_count: 0,
+      last_message_preview: "old"
+    })
+  ];
+  const refreshed = [
+    ...initial,
+    conversation("obs-new", {
+      title: "Carol ↔ My PA",
+      direct_kind: "user-agent",
+      is_observer: true,
+      can_write: false,
+      unread_count: 0,
+      last_message_preview: "Hello PA"
+    })
+  ];
+  const queryFn = vi.fn().mockResolvedValueOnce(initial).mockResolvedValue(refreshed);
+  const { result } = renderHook(() => useGlobalMessageToast(), {
+    wrapper: buildRefetchingWrapper(client, queryFn, "/chat/owner-dm")
+  });
+  await waitFor(() => expect(client.getQueryData(["chat", "conversations"])).toEqual(initial));
+
+  // 1) Existing observer conversation with server hint.eligible=false: no toast/unread, preview updates silently
+  emit("obs-pa", {
+    eventId: 1,
+    eventType: "message.created",
+    notificationHint: {
+      eligible: false,
+      dedupe_key: "message:m-obs-1",
+      is_muted: false,
+      mentions_viewer: false,
+      conversation_id: "obs-pa",
+      conversation_unread: 0,
+      target_route: "/chat/obs-pa"
+    },
+    payload: {
+      message_id: "m-obs-1",
+      sender_type: "user",
+      sender_user_id: "bob",
+      sender_display_name: "Bob",
+      content: "Can we reschedule?",
+      created_at: "2026-03-26T00:05:00Z"
+    }
+  });
+  expect(result.current.toast).toBeNull();
+  expect(result.current.agentCompletionCandidate).toBeNull();
+  expect(hasLocalUnreadFeedback("obs-pa")).toBe(false);
+  expect(client.getQueryData<Conversation[]>(["chat", "conversations"])?.find(c => c.id === "obs-pa")).toMatchObject({
+    last_message_preview: "Can we reschedule?",
+    unread_count: 0
+  });
+
+  // 2) Cold-cache newly created observer conversation with hint.eligible=false triggers silent list refresh
+  emit("obs-new", {
+    eventId: 2,
+    eventType: "message.created",
+    notificationHint: {
+      eligible: false,
+      dedupe_key: "message:m-obs-new",
+      is_muted: false,
+      mentions_viewer: false,
+      conversation_id: "obs-new",
+      conversation_unread: 0,
+      target_route: "/chat/obs-new"
+    },
+    payload: {
+      message_id: "m-obs-new",
+      sender_type: "user",
+      sender_user_id: "carol",
+      sender_display_name: "Carol",
+      content: "Hello PA",
+      created_at: "2026-03-26T00:06:00Z"
+    }
+  });
+  expect(result.current.toast).toBeNull();
+  expect(hasLocalUnreadFeedback("obs-new")).toBe(false);
+  await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+
+  // 3) Legacy fallback without notification_hint still blocks toast, desktop completion candidate, and unread
+  emit("obs-pa", {
+    eventId: 3,
+    eventType: "message.created",
+    payload: {
+      message_id: "m-obs-agent",
+      sender_type: "agent",
+      sender_user_id: "agent:my-pa",
+      sender_display_name: "My PA",
+      content: "",
+      created_at: "2026-03-26T00:07:00Z"
+    }
+  });
+  emit("obs-pa", {
+    eventId: 4,
+    eventType: "message.completed",
+    payload: { message_id: "m-obs-agent", content: "Sure, moved to 3pm." }
+  });
+  expect(result.current.toast).toBeNull();
+  expect(result.current.agentCompletionCandidate).toBeNull();
+  expect(hasLocalUnreadFeedback("obs-pa")).toBe(false);
 });

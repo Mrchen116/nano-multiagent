@@ -3,7 +3,7 @@ import { Archive, LoaderCircle } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 
 import { i18n } from "../../../i18n";
-import { hasSessionRecords, workerRuntimeNames, workAccessLost, workBase, workCatalogPath, workRequest, type WorkCatalogPage, type WorkDelegationNode, type WorkDelegationPage } from "./agent-work-api";
+import { hasSessionRecords, workerRuntimeNames, workAccessLost, workReads, workRequest, type WorkCatalogPage, type WorkDelegationNode, type WorkDelegationPage } from "./agent-work-api";
 import { formatWorkTokens, tr } from "./agent-work-text";
 
 type Window = WorkDelegationPage["window"];
@@ -62,7 +62,7 @@ export function WorkDelegation({agentId, agentName, visible, openSession}: {
     queryKey: ["work-historical-sessions", agentId],
     enabled: visible && historyOpen,
     initialPageParam: "",
-    queryFn: ({signal, pageParam}) => workRequest<WorkCatalogPage>(workCatalogPath(agentId, {
+    queryFn: ({signal, pageParam}) => workRequest(workReads.catalog(agentId, {
       historical: "1", ...(pageParam ? {after_session: pageParam} : {}),
     }), signal),
     getNextPageParam: page => page.next_cursor || undefined,
@@ -75,9 +75,7 @@ export function WorkDelegation({agentId, agentName, visible, openSession}: {
     gcTime: 0,
     initialPageParam: null as {after: string; until: string} | null,
     queryFn: ({signal, pageParam}) => {
-      const query = new URLSearchParams({window, limit: "8"});
-      if (pageParam) { query.set("after_session", pageParam.after); query.set("until", pageParam.until); }
-      return workRequest<WorkDelegationPage>(`${workBase(agentId)}/delegation?${query}`, signal);
+      return workRequest(workReads.delegation(agentId,{window,limit:8,after_session:pageParam?.after,until:pageParam?.until}),signal);
     },
     getNextPageParam: page => page.next_cursor ? {after: page.next_cursor, until: page.until} : undefined,
   });

@@ -1,5 +1,6 @@
+import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { createHash } from 'node:crypto';
-import { workSyncLimits as limits, workSyncPrefix, workRedactedType, type WorkJournalEvent, type WorkSyncCursor, type WorkSyncPart, type WorkReadyCut } from '@nano/product-contracts';
+import { workSyncLimits as limits, workSyncHttp, workSyncCursor, workObject, workRedactedType, type WorkJournalEvent, type WorkSyncCursor, type WorkSyncPart, type WorkReadyCut } from '@nano/product-contracts';
 import type { InboxStore } from './inbox.js';
 
 interface Options {
@@ -91,10 +92,9 @@ export class WorkSync {
     });
   }
 
-  private async request(method: 'GET' | 'POST' | 'PUT', suffix = '', body?: unknown): Promise<WorkSyncCursor> {
-    const path = `${workSyncPrefix}/journals/${encodeURIComponent(this.options.inbox.journalId)}${suffix}`;
-    const text = body === undefined ? undefined : JSON.stringify(body);
-    if (text !== undefined && Buffer.byteLength(text) > limits.requestMaxBytes) throw new SyncError('work_sync_request_too_large', true);
+  private async request({ path, init }: ReturnType<typeof workSyncHttp.cursor.request>): Promise<WorkSyncCursor> {
+    if (typeof init.body === 'string' && Buffer.byteLength(init.body) > limits.requestMaxBytes)
+      throw new SyncError('work_sync_request_too_large', true);
     const produced = this.options.inbox.journalSeq;
     const pending = this.options.inbox.workProcessingPending;
     const headers: Record<string, string> = {
@@ -107,18 +107,20 @@ export class WorkSync {
       // Keep ordinary Work delivery possible within the HTTP header budget.
       if (scoped.length <= 8192) headers['x-work-ready-agents'] = scoped;
     }
-    if (text) headers['content-type'] = 'application/json';
-    const response = await fetch(new URL(path, this.base), {
-      method, headers,
-      body: text, signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(limits.requestTimeoutMs)]),
+    new Headers(init.headers).forEach((value, key) => { headers[key] = value; });
+    const response = await fetchImHttp(new URL(path, this.base), {
+      ...init, headers, signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(limits.requestTimeoutMs)]),
     });
-    const result = await response.json() as WorkSyncCursor & { detail?: string };
+    const result: unknown = await response.json();
     if (!response.ok) {
       const retryAfter = Number(response.headers.get('retry-after')) * 1000;
-      throw new SyncError(result.detail ?? `work_sync_http_${response.status}`, [400, 409, 413].includes(response.status), Number.isFinite(retryAfter) ? Math.max(0, retryAfter) : 0);
+      const detail = workObject(result) && typeof result.detail === 'string' ? result.detail : `work_sync_http_${response.status}`;
+      throw new SyncError(detail, [400, 409, 413].includes(response.status), Number.isFinite(retryAfter) ? Math.max(0, retryAfter) : 0);
     }
     if (!this.started) throw new SyncError('work_sync_stopped');
-    return this.validateCursor(result);
+    const cursor = workSyncCursor.safeParse(result);
+    if (!cursor.success) throw new SyncError('work_sync_invalid_cursor', true);
+    return this.validateCursor(cursor.data);
   }
 
   private validateCursor(cursor: WorkSyncCursor): WorkSyncCursor {
@@ -142,7 +144,8 @@ export class WorkSync {
   private async synchronize(): Promise<void> {
     const inbox = this.options.inbox;
     if (!Number.isSafeInteger(inbox.throughSeq) || inbox.throughSeq < 0 || inbox.throughSeq > inbox.journalSeq) throw new SyncError('work_sync_invalid_local_cursor', true);
-    let cursor = await this.request('GET');
+    const params = { journal_id: inbox.journalId };
+    let cursor = await this.request(workSyncHttp.cursor.request({ params }));
     if (cursor.through_seq > inbox.throughSeq) this.backoff = 1_000;
     this.acknowledge(cursor);
     while (this.started && (this.options.available?.() ?? true) && cursor.through_seq < inbox.journalSeq) {
@@ -151,7 +154,7 @@ export class WorkSync {
       if (first.type === workRedactedType && cursor.pending_event?.event_id === first.event_id) {
         // A response issued before the redaction may still advertise the old partial.
         const previous = cursor.through_seq;
-        cursor = await this.request('GET');
+        cursor = await this.request(workSyncHttp.cursor.request({ params }));
         this.acknowledge(cursor);
         if (cursor.through_seq !== previous) continue;
       }
@@ -168,7 +171,7 @@ export class WorkSync {
           if (Buffer.byteLength(JSON.stringify({ from_seq: from, events: [...events, next] })) > limits.batchTargetBytes) break;
           events.push(next);
         }
-        cursor = await this.request('POST', '/events', { from_seq: from, events });
+        cursor = await this.request(workSyncHttp.append.request({ params, body: { from_seq: from, events } }));
       }
       this.acknowledge(cursor);
       if (cursor.through_seq <= previous) throw new SyncError('work_sync_no_progress');
@@ -191,7 +194,9 @@ export class WorkSync {
       if (received.has(part)) continue;
       const bytes = raw.subarray(part * limits.chunkBytes, Math.min(raw.length, (part + 1) * limits.chunkBytes));
       const payload: WorkSyncPart = { event_id: eventId, sha256: hash, total_bytes: raw.length, total_parts: count, part_sha256: sha(bytes), data: bytes.toString('base64') };
-      cursor = await this.request('PUT', `/events/${seq}/parts/${part}`, payload);
+      cursor = await this.request(workSyncHttp.uploadPart.request({
+        params: { journal_id: this.options.inbox.journalId, seq: String(seq), part: String(part) }, body: payload,
+      }));
       if (cursor.through_seq >= seq) return cursor;
       const accepted = cursor.pending_event;
       if (!accepted || accepted.seq !== seq || accepted.event_id !== eventId || accepted.sha256 !== hash || accepted.total_parts !== count || !accepted.received_parts.includes(part))

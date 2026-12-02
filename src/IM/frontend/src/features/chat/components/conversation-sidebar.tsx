@@ -229,6 +229,7 @@ export function ConversationSidebar({
     const q = search.trim().toLowerCase();
     return (searchActive ? searchConversations : conversations).filter((c) => {
       const kind = classifyConversationKind(c);
+      if (filter === "all" && !q && c.is_observer) return false;
       if (filter !== "all" && kind !== filter) return false;
       if (!q) return true;
       const haystack = `${c.title} ${previews.get(c.id) ?? ""}`.toLowerCase();

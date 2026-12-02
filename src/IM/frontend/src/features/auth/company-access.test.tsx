@@ -144,7 +144,7 @@ describe("company access", () => {
       if (init?.method === "POST") {
         if (!hasJsonPayload(init)) return response({ detail: "Unsupported Media Type" }, 415);
         member = { ...member, membership_status: "active" };
-        return response(member);
+        return response({ ...TEST_AUTH_USER, ...member, owner_id:member.id });
       }
       return response({ members: [member], next_cursor: null });
     });

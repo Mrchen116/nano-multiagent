@@ -1,0 +1,97 @@
+import {z} from 'zod';
+import {resourceHttp} from './im-service-http.js';
+
+const text = z.string(), number = z.number(), bool = z.boolean();
+const bookmark = z.object({top:number, firstSeq:number.optional(), rowKey:text.nullish(), detailTab:text.optional()});
+export const viewerInitialCatalog = z.object({capturedAt:number,result:z.json()});
+const viewerInit = z.object({type:z.literal('nano-trajectory-init'),sessionId:text,active:bool,version:text,assetBase:text,language:text,theme:text,
+  targetRunId:text.optional(), parentSessionId:text.optional(),position:bookmark.optional(),
+  initialCatalog:viewerInitialCatalog.optional()});
+export const viewerHostMessage = z.discriminatedUnion('type', [viewerInit,z.object({type:z.literal('viewer-visibility'),active:bool})]);
+export const viewerFrameMessage = z.discriminatedUnion('type', [
+  z.object({type:z.literal('nano-trajectory-ready')}),
+  bookmark.extend({type:z.literal('viewer-position')}),
+  z.object({type:z.literal('viewer-status'),state:z.enum(['ready','interrupted','error']),message:text.optional()}),
+  z.object({type:z.literal('viewer-navigate'),run:z.looseObject({runId:text,sessionId:text,parentSessionId:text,label:text.optional()})}),
+]);
+
+export const viewerRequest = z.discriminatedUnion('type', [
+  z.object({type:z.literal('call'),requestId:text,method:text,params:z.json().optional()}),
+  z.object({type:z.literal('open'),requestId:text,method:text,params:z.json().optional(),initialBatch:bool.optional()}),
+  z.object({type:z.literal('next'),requestId:text,streamId:text}), z.object({type:z.literal('abort'),requestId:text,streamId:text}),
+]);
+export const viewerResult = z.discriminatedUnion('type', [
+  z.object({type:z.literal('result'),requestId:text,value:z.json()}),
+  z.object({type:z.literal('error'),requestId:text,code:text,message:text}),
+]);
+export const viewerFragment = z.object({type:z.literal('trajectory-fragment'),transferId:text,index:number.int().nonnegative(),
+  final:bool,data:text,observerId:text.optional(),requestId:text.optional()});
+
+/** Frame families are distinct so only the host can transfer the read capability. */
+export function postViewerHost(target: Window, message:z.input<typeof viewerHostMessage>, ports:Transferable[] = []) {
+  target.postMessage(viewerHostMessage.parse(message), '*', ports);
+}
+export function postViewerFrame(target: Window, message:z.input<typeof viewerFrameMessage>) {
+  target.postMessage(viewerFrameMessage.parse(message), '*');
+}
+
+export const sessionChanges = z.enum(['login','logout']);
+export const sessionChannelName = 'im-session';
+export function receiveSessionChanges(channel:BroadcastChannel, receive:(change:typeof sessionChanges._output)=>void) {
+  channel.onmessage = ({data}) => {
+    const change = sessionChanges.safeParse(data);
+    if (change.success) receive(change.data);
+  };
+}
+export function sendSessionChange(channel:BroadcastChannel, change:typeof sessionChanges._output) {
+  channel.postMessage(sessionChanges.parse(change));
+}
+export const desktopShellReady = '__CREWDEN_SHELL_READY__';
+export const desktopWindowEvents = {
+  navigate:'crewden:navigate', updater:'crewden:updater-changed', autostart:'crewden:login-autostart-changed',
+  context:'crewden:host-context-updated', reload:'crewden:before-hot-reload',
+} as const;
+export const desktopNavigation = text;
+export const htmlFrameMeasure = 'iui-html-view-measure';
+export const htmlFrameHeight = z.object({type:z.literal('iui-html-view-height'),height:number});
+
+export const wkHandler = 'intelligentUI';
+export const wkStatusFunction = 'nanoSetStatus';
+export const wkStatus = z.object({disabled:bool});
+export const wkState = z.record(text,z.json());
+export const wkActionEvent = z.looseObject({type:text, params:wkState.optional(), humanFriendlyMessage:text.optional()});
+const stateReport = {state:wkState,sequence:number.int(),touched:bool.optional()};
+const report = {state:wkState.optional(),sequence:number.int().optional(),touched:bool.optional(),label:text.optional()};
+const receipt = z.object({message_id:text,delivery_status:text});
+const row = z.object({id:text,sender:text,content:text,delivery_status:text});
+const nativeOp = <const T extends string,S extends z.ZodRawShape,R extends z.ZodType>(type:T, fields:S, reply:R) =>
+  ({request:z.object({type:z.literal(type), ...fields}),reply});
+
+/** WebKit message names, envelopes and successful reply branches. Native authorization stays with the card runtime. */
+export const wkOperations = {
+  ready:nativeOp('ready',{},z.object({source:text,state:wkState,disabled:bool})),
+  height:nativeOp('height',{height:number},z.null()),
+  error:nativeOp('error',{message:text},z.null()),
+  state:nativeOp('state',stateReport,z.null()),
+  resource:nativeOp('resource',{path:text},z.record(text,z.json())),
+  tool:nativeOp('tool',{...report,name:z.enum(['conversation_messages','continue_conversation']),args:wkState},z.union([z.array(row),receipt])),
+  action:nativeOp('action',{...report,event:wkActionEvent},z.union([z.null(),z.literal(true),receipt])),
+  'attachment-image':nativeOp('attachment-image',{index:number.int()},z.object({data:text,mime:z.enum(['image/png','image/jpeg','image/webp','image/gif'])})),
+  'attachment-open':nativeOp('attachment-open',{index:number.int()},z.null()),
+  'attachment-visible':nativeOp('attachment-visible',{index:number.int(),visible:bool},z.null()),
+} as const;
+
+type WKOps = typeof wkOperations;
+export type WKOperation = keyof WKOps;
+export type WKInput<K extends WKOperation = WKOperation> = z.input<WKOps[K]['request']>;
+export type WKReply<K extends WKOperation> = z.output<WKOps[K]['reply']>;
+export function decodeWKReply<K extends WKOperation>(input: WKInput<K>, raw:unknown, resourcePath?:string): WKReply<K> {
+  if (input.type === 'resource') {
+    const path = resourcePath ?? new URL(input.path, 'http://im.invalid').pathname;
+    const resource = Object.values(resourceHttp).find(op => op.route.url === path);
+    if (!resource) throw new Error('This resource is not connected');
+    resource.response.parse(raw);
+  }
+  const reply = input.type === 'tool' ? input.name === 'conversation_messages' ? z.array(row) : receipt : wkOperations[input.type].reply;
+  return reply.parse(raw) as WKReply<K>;
+}

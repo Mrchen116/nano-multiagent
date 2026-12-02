@@ -1,3 +1,5 @@
+import { nodeUpdateHttp } from '@nano/product-contracts/im-settings-http';
+import { jsonRouteOptions } from './json-response.js';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { nodeUpdateCancellable, nodeUpdateTerminal, type NodeRelease, type NodeUpdateOperation,
@@ -80,7 +82,9 @@ export class NodeUpdates {
       const node = one(this.ctx.db, 'SELECT * FROM nodes WHERE node_id=?', nodeId)!;
       const view = this.view(node);
       if (!view.available || !view.target || !view.current) fail(409, 'Computer update is not available');
-      if (input.version !== view.target.version || input.sha256 !== view.target.sha256) fail(409, 'Published version changed; refresh and try again');
+      const selection = nodeUpdateHttp.begin.bodySchema.safeParse(input);
+      if (!selection.success || selection.data.version !== view.target.version || selection.data.sha256 !== view.target.sha256)
+        fail(409, 'Published version changed; refresh and try again');
       const operationId = randomUUID(); const at = now();
       this.ctx.db.prepare('INSERT INTO node_update_operations(id,request_id,node_id,owner_id,node_epoch,target_json,previous_json,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,\'requested\',?,?)')
         .run(operationId, input.request_id, nodeId, ownerId, id.node_epoch, JSON.stringify(view.target), JSON.stringify(view.current), at, at);
@@ -148,6 +152,7 @@ export class NodeUpdates {
         } else if (input.resumed === true) { gated = false; replay = true; }
         state = next;
       } else if (action !== 'poll') fail(400, 'Unknown update action');
+      if (!nodeUpdateHttp.report.bodySchema.safeParse({...input,node_id:id.node_id}).success) fail(400,'Invalid update report');
       const error = typeof input.error_code === 'string' && ['download_failed','install_failed','start_failed','rollback_failed','worker_lost','update_failed'].includes(input.error_code) ? input.error_code : op.error_code ?? null;
       this.ctx.db.prepare('UPDATE node_update_operations SET state=?,relay_gated=?,error_code=?,updated_at=? WHERE id=?')
         .run(state, +gated, error, now(), op.id);
@@ -203,9 +208,9 @@ export class NodeUpdates {
 
 export function registerNodeUpdateRoutes(app: FastifyInstance, ctx: ImContext, directory: string) {
   const updates = ctx.updates = new NodeUpdates(ctx, directory);
-  app.post('/im/v1/nodes/:node_id/update', req => updates.begin(params(req).node_id, ctx.identity.authenticateRequest(req).owner_id, body(req)));
-  app.post('/im/v1/nodes/:node_id/update/cancel', req => updates.cancel(params(req).node_id, ctx.identity.authenticateRequest(req).owner_id, body(req).operation_id));
-  app.post('/im/v1/node-update/report', req => {
+  app.route({...jsonRouteOptions(nodeUpdateHttp.begin), handler: req => updates.begin(params(req).node_id, ctx.identity.authenticateRequest(req).owner_id, body(req))});
+  app.route({...jsonRouteOptions(nodeUpdateHttp.cancel), handler: req => updates.cancel(params(req).node_id, ctx.identity.authenticateRequest(req).owner_id, body(req).operation_id)});
+  app.route({...jsonRouteOptions(nodeUpdateHttp.report), handler: req => {
     const id = ctx.identity.authenticateRuntime(bearer(req) ?? '');
     if (!id || id.node_id !== body(req).node_id) fail(401, 'Computer authorization required');
     if (body(req).action === 'request_install') {
@@ -213,5 +218,5 @@ export function registerNodeUpdateRoutes(app: FastifyInstance, ctx: ImContext, d
       return updates.report(id, {operation_id: op.id, action: 'poll'});
     }
     return updates.report(id, body(req));
-  });
+  }});
 }

@@ -1,9 +1,7 @@
-export type DesktopPlatformId = "darwin-arm64" | "win32-x64";
+import { desktopBootGlobal, desktopBootPayload, type DesktopBootPayload } from '@nano/product-contracts/desktop-local-wire';
 
-export interface PendingServerSwitch {
-  target_origin: string;
-  is_cleartext_http: boolean;
-}
+export type DesktopPlatformId = DesktopBootPayload['platform'];
+export type PendingServerSwitch = NonNullable<DesktopBootPayload['pendingServerSwitch']>;
 
 export type DesktopOriginSecurityKind =
   | "https"
@@ -12,22 +10,9 @@ export type DesktopOriginSecurityKind =
   | "rejected_public_http"
   | "invalid";
 
-export interface DesktopWindowBootContext {
-  bundleSha?: string;
-  imOrigin: string;
-  contextEpoch: number;
-  platform: DesktopPlatformId;
-  seedReady?: boolean;
-  seedError?: string | null;
-  hostLogPath?: string;
-  pendingServerSwitch?: PendingServerSwitch | null;
-  deepLinkError?: string | null;
-}
-
+export type DesktopWindowBootContext = Omit<DesktopBootPayload, 'bundleSha'> & {bundleSha?: string};
 declare global {
-  interface Window {
-    __CREWDEN_DESKTOP__?: DesktopWindowBootContext;
-  }
+  interface Window { [desktopBootGlobal]?: DesktopBootPayload }
 }
 
 let testOverride: DesktopWindowBootContext | null | undefined = undefined;
@@ -136,19 +121,26 @@ export function setDesktopBootContextForTest(context: DesktopWindowBootContext |
 export function getDesktopBootContext(): DesktopWindowBootContext | null {
   if (testOverride !== undefined) return testOverride;
   if (typeof window === "undefined") return null;
-  const raw = window.__CREWDEN_DESKTOP__;
-  if (!raw || typeof raw.imOrigin !== "string" || !raw.imOrigin.trim()) return null;
+  const parsed = desktopBootPayload.safeParse(window[desktopBootGlobal]);
+  if (!parsed.success || !parsed.data.imOrigin.trim()) return null;
+  const raw = parsed.data;
   return {
-    bundleSha: raw.bundleSha,
+    bundleSha: raw.bundleSha ?? undefined,
     imOrigin: raw.imOrigin.replace(/\/+$/, ""),
-    contextEpoch: typeof raw.contextEpoch === "number" ? raw.contextEpoch : 1,
-    platform: raw.platform === "win32-x64" ? "win32-x64" : "darwin-arm64",
+    contextEpoch: raw.contextEpoch,
+    platform: raw.platform,
     seedReady: raw.seedReady ?? true,
     seedError: raw.seedError ?? null,
     hostLogPath: raw.hostLogPath,
     pendingServerSwitch: raw.pendingServerSwitch ?? null,
     deepLinkError: raw.deepLinkError ?? null,
   };
+}
+
+/** Apply the new active host configuration to the injected context after a confirmed server switch. */
+export function updateDesktopBootContext(changes: Partial<DesktopBootPayload>): void {
+  const current = window[desktopBootGlobal];
+  if (current) window[desktopBootGlobal] = desktopBootPayload.parse({...current, ...changes});
 }
 
 if (typeof document !== "undefined") {

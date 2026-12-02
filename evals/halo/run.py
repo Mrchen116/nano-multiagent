@@ -69,6 +69,8 @@ class NodeWorkerClient:
         if not resp_line:
             raise RuntimeError("HaloEvalWorker exited unexpectedly")
         resp = json.loads(resp_line)
+        if resp.get("id") != req_id:
+            raise RuntimeError("HaloEvalWorker returned a mismatched request id")
         if not resp.get("ok"):
             raise RuntimeError(resp.get("error", "Unknown worker error"))
         return dict(resp.get("result") or {})

@@ -448,7 +448,7 @@ export function CronCard({ readOnly, operationReadOnly, agentId, draft, onToggle
   // When hideEnableToggle the card only renders when cron is on, so enabled||hideEnableToggle.
   const jobsQuery = useQuery({
     queryKey: ["settings", "agents", agentId, "cron"],
-    queryFn: ({signal}) => getAgentSettingsSection<CronJobSummary[]>(agentId, "cron", signal),
+    queryFn: ({signal}) => getAgentSettingsSection(agentId, "cron", signal),
     enabled: enabled || hideEnableToggle,  // when controlled externally, always fetch
     staleTime: 30_000,
   });
@@ -762,10 +762,10 @@ function SkillsListView({
                 <tr key={skill.skill_id} className="border-b border-slate-100 last:border-0">
                   <td className="px-2 py-3 font-semibold text-slate-900">{skill.name}<small className="block whitespace-nowrap text-[11px] font-normal text-slate-500">{statisticsLabel(skill.statistics_since)}</small></td>
                   <td className="px-2 py-3">
-                    <SkillBadge kind="source" value={skill.source}>{skillSourceLabel(skill.source)}</SkillBadge>
+                    <SkillBadge kind="source" value={skill.source ?? "unknown"}>{skillSourceLabel(skill.source ?? "unknown")}</SkillBadge>
                   </td>
                   <td className="px-2 py-3">
-                    <SkillBadge kind="state" value={skill.state}>{skill.state}</SkillBadge>
+                    <SkillBadge kind="state" value={skill.state ?? "unknown"}>{skill.state}</SkillBadge>
                   </td>
                   <td className="px-2 py-3 font-semibold text-slate-900">{skill.use_count}</td>
                   <td className="px-2 py-3 font-mono text-[12px] text-slate-500">{formatSkillTimestamp(skill.last_used_at)}</td>
@@ -829,7 +829,7 @@ function AgentHeatmapCard({ usage }: { usage: SkillsUsageResponse }) {
         <div>
           <h3 className="im-agent-card-title">{tr("使用热力图")}</h3>
           <p className="text-xs text-slate-500">{statisticsLabel(usage.statistics_since)}</p>
-          <p className="text-sm font-semibold">{usage.skills.reduce((sum, skill) => sum + skill.use_count, 0).toLocaleString()} {tr("新累计调用")}</p>
+          <p className="text-sm font-semibold">{usage.skills.reduce((sum, skill) => sum + (skill.use_count ?? 0), 0).toLocaleString()} {tr("新累计调用")}</p>
         </div>
       </div>
       {usage.statistics_since && <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white px-5 py-4">
@@ -906,7 +906,7 @@ function AgentHeatmapCard({ usage }: { usage: SkillsUsageResponse }) {
 }
 
 function AgentAutoSkillsCard({ usage }: { usage: SkillsUsageResponse }) {
-  const automatedSkills = usage.skills.filter((skill) => ["F3", "F4"].includes(skill.source));
+  const automatedSkills = usage.skills.filter((skill) => ["F3", "F4"].includes(skill.source ?? ""));
   return (
     <section className="im-agent-card">
       <div>
@@ -929,9 +929,9 @@ function AgentAutoSkillsCard({ usage }: { usage: SkillsUsageResponse }) {
               {automatedSkills.map((skill) => (
                 <tr key={skill.skill_id} className="border-b border-slate-100 last:border-0">
                   <td className="px-2 py-[7px] font-semibold text-slate-900">{skill.name}</td>
-                  <td className="px-2 py-[7px]"><SkillBadge kind="source" value={skill.source}>{skillSourceLabel(skill.source)}</SkillBadge></td>
+                  <td className="px-2 py-[7px]"><SkillBadge kind="source" value={skill.source ?? "unknown"}>{skillSourceLabel(skill.source ?? "unknown")}</SkillBadge></td>
                   <td className="px-2 py-[7px]">{skill.use_count}</td>
-                  <td className="px-2 py-[7px]"><SkillBadge kind="state" value={skill.state}>{skill.state}</SkillBadge></td>
+                  <td className="px-2 py-[7px]"><SkillBadge kind="state" value={skill.state ?? "unknown"}>{skill.state}</SkillBadge></td>
                 </tr>
               ))}
             </tbody>
@@ -957,10 +957,10 @@ function HealthFunnelView({ usage }: { usage: SkillsUsageResponse }) {
     { label: tr("still active"), value: usage.health.active_auto_total },
     { label: tr("use_count > 0"), value: usage.health.used_auto_total },
   ];
-  const survivalRate = usage.health.created_auto_total > 0
+  const survivalRate = usage.health.created_auto_total !== undefined && usage.health.created_auto_total > 0 && usage.health.used_auto_total !== undefined
     ? `${usage.health.used_auto_total} / ${usage.health.created_auto_total} = ${Math.round((usage.health.used_auto_total / usage.health.created_auto_total) * 100)}%`
     : "0 / 0 = 0%";
-  const automatedSkills = usage.skills.filter((skill) => ["F3", "F4"].includes(skill.source));
+  const automatedSkills = usage.skills.filter((skill) => ["F3", "F4"].includes(skill.source ?? ""));
   return (
     <div className="grid gap-3">
       <section className="im-agent-card">
@@ -1005,11 +1005,11 @@ function HealthFunnelView({ usage }: { usage: SkillsUsageResponse }) {
                   return (
                     <tr key={skill.skill_id} className="border-b border-slate-100 last:border-0">
                       <td className="px-2 py-3 font-semibold text-slate-900">{skill.name}</td>
-                      <td className="px-2 py-3"><SkillBadge kind="source" value={skill.source}>{skillSourceLabel(skill.source)}</SkillBadge></td>
+                      <td className="px-2 py-3"><SkillBadge kind="source" value={skill.source ?? "unknown"}>{skillSourceLabel(skill.source ?? "unknown")}</SkillBadge></td>
                       <td className="px-2 py-3 font-mono text-[12px] text-slate-500">{formatSkillTimestamp(skill.created_at)}</td>
                       <td className="px-2 py-3 font-mono text-[12px] text-slate-500">{formatSkillTimestamp(firstUsed)}</td>
                       <td className="px-2 py-3 font-mono text-[12px] text-slate-500">{formatSkillTimestamp(skill.last_used_at)}</td>
-                      <td className="px-2 py-3"><SkillBadge kind="state" value={skill.state}>{skill.state}</SkillBadge></td>
+                      <td className="px-2 py-3"><SkillBadge kind="state" value={skill.state ?? "unknown"}>{skill.state}</SkillBadge></td>
                     </tr>
                   );
                 })}
@@ -1028,7 +1028,7 @@ function AgentSkillsUsagePanel({ agentId }: { agentId: string }) {
   const [showArchived, setShowArchived] = useState(false);
   const usageQuery = useQuery({
     queryKey: ["settings", "agents", agentId, "skills-usage"],
-    queryFn: ({signal}) => getAgentSettingsSection<SkillsUsageResponse>(agentId, "usage", signal),
+    queryFn: ({signal}) => getAgentSettingsSection(agentId, "usage", signal),
     staleTime: 30_000,
   });
 

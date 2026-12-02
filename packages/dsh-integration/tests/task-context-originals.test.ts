@@ -51,7 +51,7 @@ it('records original IDs as native executed messages and repairs a lost product 
 it.each([{revoked:['stale-original']},{revoked:[]}])('withholds an unclaimed passive original while independent input continues ($revoked)',async({revoked})=>{
   const f=await fixture(),c=f.client();
   try{
-    c.rpc.handle('product.task_context.prepare',()=>({messages:[],revoked}));c.rpc.handle('product.task_context.commit',()=>null);
+    c.rpc.handle('product.task_context.prepare',()=>({messages:[],revoked}));c.rpc.handle('product.task_context.commit',()=>({confirmed:[]}));
     await f.start(c);
     await c.rpc.request('session.submit',{sessionId:'root',inputId:'stale-original',mode:'inject',source:{kind:'system',actorId:'a',channel:'task-context',messageId:'stale-original'},content:[{type:'text',text:'NO_LONGER_AUTHORIZED_SECRET'}]});
     await f.submit(c,'independent human');

@@ -1,0 +1,45 @@
+import type { SourceFinding } from './source.js';
+
+// Opening a new transport requires enrolling its peer/operation check in the inventory.
+// Wrappers using an established transport inherit its operation checks.
+const owners = {
+  websocket: [
+    'apps/desktop/src/host_server.rs', 'apps/desktop/src/notifications.rs',
+    'apps/im-server/src/gateway.ts', 'apps/im-server/src/trajectory.ts',
+    'apps/node/src/main.ts', 'apps/node/src/trajectory.ts', 'packages/channels/src/index.ts',
+    'packages/personal-assistant/src/external-task-cards.ts', 'packages/personal-assistant/src/single-thread.ts',
+    'src/IM/frontend/src/features/settings/agents/agent-trajectory.tsx',
+    'src/IM/frontend/src/realtime/user-stream/index.ts', 'src/IM/frontend/src/realtime/user-stream/user-stream-runtime.ts',
+    'src/IM/ios/NanoIM/Client/UserStream.swift',
+  ],
+  ipc: [
+    'apps/node/src/local-bridge.ts', 'apps/node/src/logical-clock.ts', 'scripts/proactivity_evidence.py',
+    'packages/dsh-integration/src/evaluation.ts', 'packages/dsh-integration/src/evaluation/control.ts',
+    'packages/dsh-integration/src/evaluation/dolphinbench.ts', 'packages/dsh-integration/src/evaluation/halo.ts',
+    'packages/dsh-integration/src/local-workers/report-bridge.ts',
+  ],
+  'native-http': [
+    'apps/desktop/src/generated_desktop_http.rs', 'apps/desktop/src/host_server.rs',
+    'apps/desktop/src/updater.rs', 'apps/desktop/src/updater/installer_download.rs',
+    'src/IM/ios/NanoIM/Client/Session.swift', 'src/IM/ios/NanoIM/Client/Transport.swift',
+  ],
+  'host-bridge': [
+    'apps/desktop/src/host_server.rs', 'apps/desktop/src/tray.rs', 'apps/im-server/src/server.ts',
+    'evals/ui/native.js', 'packages/dsh-trajectory-viewer/src/boot.jsx', 'packages/dsh-trajectory-viewer/src/transport.ts',
+    'packages/product-contracts/src/window-bridge.ts', 'src/IM/frontend/src/desktop/desktop-context.ts',
+    'src/IM/frontend/src/features/auth/auth-session.ts', 'src/IM/frontend/src/features/auth/page-bootstrap.ts',
+    'src/IM/frontend/src/features/home/public-download-section.tsx',
+    'src/IM/frontend/src/features/chat/interactive/open-intelligent-ui/components/html-view.tsx',
+    'src/IM/frontend/src/features/settings/agents/agent-trajectory.tsx',
+    'src/IM/frontend/src/features/settings/agents/trajectory-frame-port.ts',
+    'src/IM/frontend/src/ios-interactive/bridge.ts',
+    'src/IM/ios/NanoIM/Features/Chat/InteractiveCardPresentation.swift',
+    'src/IM/ios/NanoIM/Features/Chat/InteractiveWebView.swift',
+  ],
+  'line-stream': ['packages/dsh-integration/src/rpc.ts'],
+} satisfies Record<string,string[]>;
+
+export function unknownTransports(findings: readonly SourceFinding[]) {
+  return findings.filter(row => !row.file.startsWith('packages/personal-assistant/assets/skills/') && Object.hasOwn(owners, row.boundary) &&
+    !owners[row.boundary as keyof typeof owners].includes(row.file));
+}

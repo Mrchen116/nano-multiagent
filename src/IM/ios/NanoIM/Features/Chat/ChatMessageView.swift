@@ -241,7 +241,10 @@ private struct MessageReceiptButton: View {
             .frame(width: 252)
             .presentationCompactAdaptation(.popover)
             .task {
-                struct Detail: Decodable, Sendable { let message: ChatMessage }
+                struct Detail: Decodable, Sendable, IMHTTPReply {
+                    static let imReplies: Set<IMNativeOperation> = [.chatGetMessageDetail]
+                    let message: ChatMessage
+                }
                 let detail: Detail? = try? await client.get("/im/v1/conversations/\(conversationID.pathComponent)/messages/\(messageID.pathComponent)")
                 guard !Task.isCancelled, let detail else { return }
                 fetched = Dictionary(uniqueKeysWithValues: (detail.message.receipts ?? []).map { ($0.id, $0) })
@@ -368,7 +371,10 @@ struct ChatPermissionCard: View {
     }
     private func submit(_ option: ChatPermissionOption) async {
         guard !readOnly else { return }
-        struct Body: Encodable, Sendable { let message_id: String; let decision: String; let reason: String? }
+        struct Body: Encodable, Sendable, IMHTTPBody {
+            static let imRequests: Set<IMNativeOperation> = [.chatRelayPermission]
+            let message_id: String; let decision: String; let reason: String?
+        }
         busy = true; error = nil; defer { busy = false }
         do {
             let _: JSONValue = try await client.send("/im/v1/conversations/\(conversationID.pathComponent)/permissions/\(permission.id.pathComponent)", body: Body(message_id: messageID, decision: option.id, reason: reason.isEmpty ? nil : reason))

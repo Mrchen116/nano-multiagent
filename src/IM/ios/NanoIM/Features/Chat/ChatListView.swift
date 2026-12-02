@@ -29,8 +29,13 @@ struct ChatListView: View {
         return "\(sender): \(content)"
     }
     var filtered: [Conversation] {
-        store.conversations.filter { (category == "all" || $0.category == category) && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || (preview($0) ?? "").localizedCaseInsensitiveContains(search)) }
-            .sorted { a, b in a.is_pinned != b.is_pinned ? a.is_pinned : (a.last_message_at ?? a.created_at) > (b.last_message_at ?? b.created_at) }
+        let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return store.conversations.filter {
+            if category == "all" && trimmed.isEmpty && $0.is_observer == true { return false }
+            return (category == "all" || $0.category == category)
+                && (trimmed.isEmpty || $0.title.localizedCaseInsensitiveContains(trimmed) || (preview($0) ?? "").localizedCaseInsensitiveContains(trimmed))
+        }
+        .sorted { a, b in a.is_pinned != b.is_pinned ? a.is_pinned : (a.last_message_at ?? a.created_at) > (b.last_message_at ?? b.created_at) }
     }
     var body: some View {
         List {
@@ -387,8 +392,14 @@ struct DistillView: View {
         let sources = candidates.filter { selected.contains($0.id) }
         guard Set(sources.compactMap(\.source_node_id)).count == 1 else { error = L("来源必须属于同一设备。", "Sources must belong to one device."); return }
         struct Source: Encodable, Sendable { let conversation_id: String; let source_agent_id: String }
-        struct Body: Encodable, Sendable { let sources: [Source]; let execution_agent_id: String; let target_scope: String }
-        struct Result: Decodable, Sendable { let conversation: Conversation; let prompt: String }
+        struct Body: Encodable, Sendable, IMHTTPBody {
+            static let imRequests: Set<IMNativeOperation> = [.chatCreateDistillPrompt]
+            let sources: [Source]; let execution_agent_id: String; let target_scope: String
+        }
+        struct Result: Decodable, Sendable, IMHTTPReply {
+            static let imReplies: Set<IMNativeOperation> = [.chatCreateDistillPrompt]
+            let conversation: Conversation; let prompt: String
+        }
         busy = true; error = nil; defer { busy = false }
         do {
             let nodes: [AgentNode] = try await store.client.get("/im/v1/nodes")

@@ -1,9 +1,10 @@
+use crate::generated_desktop_local::LocalAdminCommand;
 use crate::autostart::get_desktop_login_autostart;
 use crate::config::{
     append_host_log, random_hex_token, show_error_dialog, show_fatal_startup_dialog_async,
     DesktopPaths,
 };
-use crate::host_server::{register_login, set_managed_login, HostSharedState};
+use crate::host_server::{desktop_http, register_login, set_managed_login, HostSharedState};
 use crate::local_node::{
     open_external_url, reconcile_webview_ui_cache, resolve_active_bundle, run_local_admin_sync,
 };
@@ -279,21 +280,12 @@ impl TauriUiCoordinator {
         cache_bust: Option<&str>,
     ) -> Option<url::Url> {
         let (port, ref nonce) = (*self.bootstrap_base.lock().unwrap()).clone()?;
-        let mut u = url::Url::parse(&format!("http://127.0.0.1:{}/desktop/bootstrap", port)).ok()?;
-        {
-            let mut pairs = u.query_pairs_mut();
-            pairs.append_pair("nonce", nonce).append_pair(
-                "next",
-                if next_route.starts_with('/') {
-                    next_route
-                } else {
-                    "/chat"
-                },
-            );
-            if let Some(cb) = cache_bust.filter(|s| !s.is_empty()) {
-                pairs.append_pair("_cb", cb);
-            }
-        }
+        let mut u = url::Url::parse(&format!("http://127.0.0.1:{}{}", port, desktop_http::BOOTSTRAP.path)).ok()?;
+        desktop_http::BootstrapQuery {
+            nonce: nonce.clone(),
+            next: Some(if next_route.starts_with('/') { next_route } else { "/chat" }.into()),
+            _cb: cache_bust.filter(|value| !value.is_empty()).map(str::to_owned),
+        }.append_to(&mut u);
         Some(u)
     }
 
@@ -324,8 +316,8 @@ impl TauriUiCoordinator {
                 self.set_current_route(route.clone());
                 if let Ok(encoded) = serde_json::to_string(route) {
                     let js = format!(
-                        "if (window.__CREWDEN_SHELL_READY__) {{ window.dispatchEvent(new CustomEvent('crewden:navigate', {{ detail: {0} }})); }} else if (window.location.origin.startsWith('http://127.0.0.1:')) {{ window.location.assign({0}); }}",
-                        encoded
+                        "if (window.{ready}) {{ window.dispatchEvent(new CustomEvent('{event}', {{ detail: {0} }})); }} else if (window.location.origin.startsWith('http://127.0.0.1:')) {{ window.location.assign({0}); }}",
+                        encoded, ready = desktop_http::SHELL_READY, event = desktop_http::WINDOW_NAVIGATE
                     );
                     let _ = win.eval(&js);
                 }
@@ -490,7 +482,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
                 let _ = m.auto_update.set_checked(auto_update);
             }
             if let Some(win) = app_clone.get_webview_window(MAIN_WINDOW_LABEL) {
-                let _ = win.eval("window.dispatchEvent(new CustomEvent('crewden:updater-changed'));");
+                let _ = win.eval(&format!("window.dispatchEvent(new CustomEvent('{}'));", desktop_http::WINDOW_UPDATER));
             }
         });
     }
@@ -541,7 +533,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
             let _ = item.set_checked(enabled);
         }
         if let Some(win) = self.app_handle.lock().unwrap().as_ref().and_then(|app| app.get_webview_window(MAIN_WINDOW_LABEL)) {
-            let _ = win.eval("window.dispatchEvent(new Event('crewden:login-autostart-changed'))");
+            let _ = win.eval(&format!("window.dispatchEvent(new Event('{}'))", desktop_http::WINDOW_AUTOSTART));
         }
     }
 
@@ -622,9 +614,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
         let app_clone = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(win) = app_clone.get_webview_window(MAIN_WINDOW_LABEL) {
-                let _ = win.eval(
-                    "window.dispatchEvent(new CustomEvent('crewden:host-context-updated'));",
-                );
+                let _ = win.eval(&format!("window.dispatchEvent(new CustomEvent('{}'));", desktop_http::WINDOW_CONTEXT));
             }
         });
     }
@@ -655,8 +645,8 @@ impl DesktopUiBridge for TauriUiCoordinator {
                         .ok()
                         .map(|encoded| {
                             win.eval(&format!(
-                                "window.dispatchEvent(new Event('crewden:before-hot-reload')); window.location.replace({});",
-                                encoded
+                                "window.dispatchEvent(new Event('{}')); window.location.replace({});",
+                                desktop_http::WINDOW_RELOAD, encoded
                             ))
                             .is_ok()
                         })
@@ -665,7 +655,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
                         let _ = win.navigate(url);
                     }
                 } else {
-                    let _ = win.eval("window.dispatchEvent(new Event('crewden:before-hot-reload')); window.location.reload();");
+                    let _ = win.eval(&format!("window.dispatchEvent(new Event('{}')); window.location.reload();", desktop_http::WINDOW_RELOAD));
                 }
             }
         });
@@ -870,7 +860,7 @@ fn spawn_tray_lifecycle_action(
                 &paths,
                 &bundle,
                 &im_origin,
-                "lifecycle",
+                LocalAdminCommand::Lifecycle,
                 Some(&owner),
                 None,
                 Some(&json!({ "action": action })),

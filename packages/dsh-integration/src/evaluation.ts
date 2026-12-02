@@ -193,7 +193,7 @@ export class NanoMemoryCandidate implements MemoryCandidate {
     const socket = new Socket();
     // Install ownership before any awaited runtime initialization, so deadlines can kill it.
     const binding = evaluationSession(identity, workspace);
-    const run: Running = { client, socket, peer: new RpcPeer(socket, socket), dir, socketDir, workspace, rootSessionId, binding };
+    const run: Running = { client, socket, peer: RpcPeer.open('evaluation', socket, socket), dir, socketDir, workspace, rootSessionId, binding };
     this.active = run;
     const { deliver } = evaluationDeliveries(dir);
     await writeFile(join(dir, 'deliveries.json'), '[]');

@@ -34,7 +34,7 @@ interface Options {
   taskStop?:(binding:SessionBinding,input:RelayInput)=>Promise<{wasRunning:boolean;paused:number}>;
 }
 export interface ProductCall {
-  method: string; args: Record<string, unknown>; operationId: string; callId: string;
+  method: import('@nano/product-contracts/runtime-rpc').ProductCallMethod; args: Record<string, unknown>; operationId: string; callId: string;
   sessionId: string; rootSessionId: string; agentId: string; ownerId: string; lifecycle_revision?:number;
 }
 type PublicationPosition = {turn?: number; seq?: number; threadRoot?:string};
@@ -1149,8 +1149,16 @@ export class GlobalAgent {
         const info = await this.query(binding, { action: 'info', target: baseTarget });
         this.options.inbox.updateTarget(call.agentId, baseTarget, String(info.name));
         controller.signal.throwIfAborted();
+        const ownerAccess = typeof info.owner_can_read === 'boolean'
+          ? {
+              ownerCanRead: info.owner_can_read,
+              ...(info.owner_can_read && typeof info.conversation_url === 'string' && info.conversation_url
+                ? { conversationUrl: info.conversation_url }
+                : {}),
+            }
+          : undefined;
         return this.options.inbox.read(call.agentId, call.sessionId, call.callId, call.args as { target: string; cursor?: string; limit?: number },
-          body => this.options.store.toolReferences.result(call.agentId, 'inbox', body) as Record<string, unknown>);
+          body => this.options.store.toolReferences.result(call.agentId, 'inbox', body) as Record<string, unknown>, ownerAccess);
       }
       if (call.method === 'inbox.image') {
         const source = this.options.inbox.imageSources(call.sessionId, call.callId).find(source => source.url === call.args.url && source.messageId === call.args.message_id);

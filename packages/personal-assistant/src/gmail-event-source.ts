@@ -1,3 +1,4 @@
+import { gmailReplies, type GmailMessageResponse } from '@nano/product-contracts/event-sources';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { EventDeliveryMode, GmailEventSourceConfig } from '@nano/product-contracts';
@@ -18,17 +19,6 @@ export interface GmailDriverOptions {
 interface GmailCursorState {
   historyId?: string;
   emailAddress?: string;
-}
-
-interface GmailMessageResponse {
-  id: string;
-  threadId?: string;
-  labelIds?: string[];
-  snippet?: string;
-  internalDate?: string;
-  payload?: {
-    headers?: { name?: string; value?: string }[];
-  };
 }
 
 const DEFAULT_IGNORE_CATEGORIES = ['CATEGORY_PROMOTIONS', 'SPAM', 'TRASH'];
@@ -182,7 +172,7 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
     });
-    const data = await res.json().catch(() => ({})) as { access_token?: string; expires_in?: number; error?: string; error_description?: string };
+    const data = gmailReplies.token.parse(await res.json().catch(() => ({})));
     if (!res.ok || !data.access_token) {
       const code = data.error ?? `http_${res.status}`;
       if (code === 'invalid_grant' || res.status === 400 || res.status === 401) {
@@ -201,11 +191,11 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
     return this.accessToken;
   }
 
-  private async gmailGet<T>(path: string, accessToken: string): Promise<{ status: number; data: T }> {
+  private async gmailGet<T>(path: string, accessToken: string, schema: {parse(value: unknown): T}): Promise<{ status: number; data?: T }> {
     const res = await this.fetchImpl(`${this.apiBase}${path}`, {
       headers: { authorization: `Bearer ${accessToken}` },
     });
-    const data = await res.json().catch(() => ({})) as T;
+    const data = res.ok ? schema.parse(await res.json()) : undefined;
     return { status: res.status, data };
   }
 
@@ -216,12 +206,12 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
 
       // Bootstrap cursor on first run without replaying existing old mail.
       if (!cursor.historyId) {
-        const profile = await this.gmailGet<{ historyId?: string; emailAddress?: string }>('/users/me/profile', accessToken);
+        const profile = await this.gmailGet('/users/me/profile', accessToken, gmailReplies.profile);
         if (profile.status === 401) {
           this.handleAuthExpired('invalid_grant', 'Gmail 授权已失效或被撤销，请重新授权以恢复监听。');
           return;
         }
-        if (profile.status < 200 || profile.status >= 300 || !profile.data.historyId) {
+        if (profile.status < 200 || profile.status >= 300 || !profile.data?.historyId) {
           this.handleTransientError(profile.status, `Gmail profile request failed (${profile.status})`);
           return;
         }
@@ -238,10 +228,7 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
         return;
       }
 
-      const historyRes = await this.gmailGet<{
-        historyId?: string;
-        history?: { messagesAdded?: { message?: { id?: string } }[] }[];
-      }>(`/users/me/history?startHistoryId=${encodeURIComponent(cursor.historyId)}&historyTypes=messageAdded`, accessToken);
+      const historyRes = await this.gmailGet(`/users/me/history?startHistoryId=${encodeURIComponent(cursor.historyId)}&historyTypes=messageAdded`, accessToken, gmailReplies.history);
 
       if (historyRes.status === 401) {
         this.accessToken = undefined;
@@ -251,8 +238,8 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
 
       // 404 means historyId expired after prolonged offline gap; reset cleanly to current baseline without replaying old mail.
       if (historyRes.status === 404) {
-        const profile = await this.gmailGet<{ historyId?: string; emailAddress?: string }>('/users/me/profile', accessToken);
-        if (profile.status >= 200 && profile.status < 300 && profile.data.historyId) {
+        const profile = await this.gmailGet('/users/me/profile', accessToken, gmailReplies.profile);
+        if (profile.status >= 200 && profile.status < 300 && profile.data?.historyId) {
           cursor = { historyId: String(profile.data.historyId), emailAddress: profile.data.emailAddress ?? cursor.emailAddress };
           await this.writeCursor(cursor);
           this.backoffMs = 0;
@@ -267,7 +254,7 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
         }
       }
 
-      if (historyRes.status < 200 || historyRes.status >= 300) {
+      if (!historyRes.data) {
         this.handleTransientError(historyRes.status, `Gmail history sync failed (${historyRes.status})`);
         return;
       }
@@ -282,9 +269,9 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
 
       for (const msgId of seenIds) {
         if (this.stopped) return;
-        const msgRes = await this.gmailGet<GmailMessageResponse>(
+        const msgRes = await this.gmailGet(
           `/users/me/messages/${encodeURIComponent(msgId)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`,
-          accessToken,
+          accessToken, gmailReplies.message,
         );
         if (msgRes.status === 404) continue;
         if (msgRes.status === 401) {
@@ -295,7 +282,7 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
           this.handleTransientError(msgRes.status, `Gmail message fetch transient error (${msgRes.status})`);
           return;
         }
-        if (msgRes.status < 200 || msgRes.status >= 300) continue;
+        if (!msgRes.data) continue;
 
         const decision = classifyGmailMessage(msgRes.data, this.options.config);
         if (decision.action === 'ignore') continue;

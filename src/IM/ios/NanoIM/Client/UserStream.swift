@@ -102,13 +102,17 @@ actor UserStream {
     func connect(after cursor: Int) async throws -> AsyncThrowingStream<UserEvent, Error> {
         stop()
         let owner = generation
-        struct Ticket: Decodable, Sendable { let ticket: String }
+        struct Ticket: Decodable, Sendable, IMHTTPReply {
+            static let imReplies: Set<IMNativeOperation> = [.chatRelayWsTicket]
+            let ticket: String
+        }
         let ticket: Ticket = try await client.send("/im/v1/auth/ws-ticket", body: EmptyResponse())
         guard owner == generation else { throw CancellationError() }
         try Task.checkCancellation()
         var url = URLComponents(url: client.baseURL, resolvingAgainstBaseURL: false)!
         url.scheme = url.scheme == "https" ? "wss" : "ws"
-        url.path = "/im/ws/user"; url.queryItems = [.init(name: "ticket", value: ticket.ticket)]
+        url.path = "/im/ws/user"; url.queryItems = IMQuery.chatRelayUserSocket(ticket: ticket.ticket).items
+        try IMHTTPRoute.validateQuery(url: url.url!, method: "GET", template: url.path)
         var request = URLRequest(url: url.url!)
         request.setValue(client.baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")), forHTTPHeaderField: "Origin")
         let connection = makeSocket?(request) ?? LiveUserStreamSocket(task: transport.webSocketTask(with: request))
@@ -117,7 +121,7 @@ actor UserStream {
         var receiveTask: Task<Void, Never>?
         do {
             try await withTaskCancellationHandler {
-                try await connection.send(.string("{\"op\":\"resume\",\"after_event_id\":\(cursor)}"))
+                try await connection.send(.string(try IMNativeValidator.shared.userFrame("{\"op\":\"resume\",\"after_event_id\":\(cursor)}", outgoing: true)))
                 try Task.checkCancellation()
                 guard owner == generation else { throw CancellationError() }
                 // Keep one receive pump active while confirming pong. Early events are buffered,
@@ -132,7 +136,13 @@ actor UserStream {
                             case .string(let value): data = Data(value.utf8)
                             @unknown default: continue
                             }
-                            continuation.yield(try JSONDecoder().decode(UserEvent.self, from: data))
+                            guard let json = String(data: data, encoding: .utf8) else { throw URLError(.cannotDecodeContentData) }
+                            _ = try IMNativeValidator.shared.userFrame(json, outgoing: false)
+                            var event = try JSONDecoder().decode(UserEvent.self, from: data)
+                            if event.event_id == nil, let inner = event.data?["event_id"].doubleValue, inner > 0 {
+                                event.event_id = Int(exactly: inner)
+                            }
+                            continuation.yield(event)
                         }
                         continuation.finish()
                     } catch {
@@ -171,7 +181,7 @@ actor UserStream {
         }
         ping = Task {
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(20)); try await connection.send(.string("{\"op\":\"ping\"}")) }
+                do { try await Task.sleep(for: .seconds(20)); try await connection.send(.string(try IMNativeValidator.shared.userFrame("{\"op\":\"ping\"}", outgoing: true))) }
                 catch { return }
             }
         }

@@ -15,7 +15,7 @@ vi.mock('../../../realtime/user-stream', () => ({
     return () => subscribers.delete(subscriber);
   }
 }));
-const snapshot = (desired = 'enabled', observed = desired, revision = 1) => ({ agent_id: 'a', desired, observed, revision, applied_revision: observed === desired ? revision : 0, error_detail: observed === 'stop_unconfirmed' ? 'Cleanup timed out' : null });
+const snapshot = (desired = 'enabled', observed = desired, revision = 1) => ({ agent_id:'a', desired, observed, revision, disabled_through_revision:0, actor_user_id:null, request_id:null, requested_at:'now', process_instance_id:null, confirmed_at:null, error_code:null, applied_revision: observed === desired ? revision : 0, error_detail: observed === 'stop_unconfirmed' ? 'Cleanup timed out' : null });
 function Surface({ owner = true, online = false }) {
   const lifecycle = useAgentLifecycle('a');
   return <><input aria-label="Draft" defaultValue="Unsaved name" /><AgentLifecycleAction lifecycle={lifecycle} canManage={owner} online={online} /><AgentLifecycleStatus lifecycle={lifecycle} online={online} /></>;

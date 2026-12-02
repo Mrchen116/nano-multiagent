@@ -1,0 +1,81 @@
+import {z} from 'zod';
+import {workerRuntimeCatalogItemSchema} from './worker-runtimes.js';
+import {imJsonOperation} from './im-json-operation.js';
+import {nodeCommands} from './node-rpc.js';
+import {scheduleActions} from './runtime-rpc-schedule.js';
+import {approvalView, catalog, createProfile, nodeInfo, profile, settings, settingsRead, summaries, updateProfile} from './im-control-catalog.js';
+
+export {channelHttp, channelForm, wechatInput, type CreateAgentChannelInput, type UpdateAgentChannelInput, type WeChatChannelSetupInput, type WeChatChannelSetupResponse} from './im-channel-http.js';
+export {type WireAgentConfig, type ConfigurationDisplay} from './im-control-catalog.js';
+const text = z.string();
+const strings = z.array(text);
+const rpc = nodeCommands;
+const role = rpc['node.agent.role.request'].input.shape.update.unwrap();
+const pluginResult = rpc['node.plugins.request'].result.shape.plugins.unwrap();
+const cron = scheduleActions.jobs.result.element.extend({sessionId:text.optional()}).array();
+const usageFromNode = rpc['node.skills.usage.request'].result.options[0].shape.usage;
+const skill = usageFromNode.shape.skills.element.extend({recent_call_keys:strings});
+const usage = usageFromNode.extend({agent_id:text,node_id:text.nullable(),node_online:z.boolean(),skills:skill.array(),
+  heatmap_data:z.array(z.number()),health:usageFromNode.shape.health.unwrap()});
+const pluginCommands = rpc['node.plugins.request'].input.options;
+export const pluginWrite = z.discriminatedUnion('action',[pluginCommands[1].omit({agent_id:true,workspace_root:true}).strict(), pluginCommands[2].omit({agent_id:true,workspace_root:true}).strict()]);
+const busy = rpc['agent.capability-usage.request'].result.shape.usage.unwrap().extend({
+  active_tasks:z.int(), busy:z.array(z.object({kind:z.enum(['feature','tool','skill']),name:text})),
+});
+const previewCommand = rpc['node.prompt.preview.request'];
+const previewWrite = previewCommand.input.partial();
+const preview = previewCommand.result.shape.preview.unwrap();
+const agent = '/im/v1/agents/:agent_id';
+const node = '/im/v1/nodes/:node_id';
+const sectionPath = `${agent}/settings/sections/:section`;
+const approvalOperation = imJsonOperation(`${node}/approval`,'GET',approvalView);
+const configOperation = imJsonOperation(`${agent}/config`,'GET',profile);
+const settingsOperation = imJsonOperation(`${agent}/settings`,'GET',settings);
+function settingsSection<S extends z.ZodType>(section: string, data: S) {
+  const operation = imJsonOperation(sectionPath, 'GET', settingsRead(data));
+  return {...operation, request(agentId:string) { return operation.request({params:{agent_id:agentId,section}}); }};
+}
+export const settingsSections = {
+  plugins:settingsSection('plugins',pluginResult),
+  cron:settingsSection('cron',cron),
+  usage:settingsSection('usage',usage),
+};
+const creationNodes = imJsonOperation('/im/v1/nodes','GET',nodeInfo.extend({creation_capabilities:catalog.optional()}).array());
+const refreshedWorkers = z.object({node_id:text,worker_runtimes:z.array(workerRuntimeCatalogItemSchema)});
+export const controlHttp = {
+  creationNodes:{...creationNodes, request() {
+    return creationNodes.request({query:{include:'creation_capabilities'}});
+  }},
+  refreshWorkers:imJsonOperation(`${node}/workers/refresh`,'POST',refreshedWorkers),
+  updateRuntimeSettings:imJsonOperation(`${node}/runtime-settings`,'PATCH',refreshedWorkers.extend({tool_approval_model:text.nullable()}),
+    rpc['node.runtime_settings.update'].input),
+  agents:imJsonOperation('/im/v1/agents','GET',summaries),
+  nodes:imJsonOperation('/im/v1/nodes','GET',nodeInfo.array()),
+  config:{...configOperation, request(agentId:string, source:"live" | "mirror") {
+    return configOperation.request({params:{agent_id:agentId},query:{source}});
+  }},
+  configure:imJsonOperation(`${agent}/config`,'PATCH',profile,updateProfile),
+  create:imJsonOperation(`${node}/agents`,'POST',profile,createProfile),
+  settings:{...settingsOperation, request(agentId:string, savedOnly:boolean) {
+    return settingsOperation.request({params:{agent_id:agentId},query:savedOnly ? {view:"saved"} : undefined});
+  }},
+  nodeApproval:{...approvalOperation, request(nodeId:string, workspaceRoot:string) {
+    return approvalOperation.request({params:{node_id:nodeId},query:{workspace_root:workspaceRoot}});
+  }},
+  nodeCatalog:imJsonOperation(`${node}/capabilities`,'GET',catalog),
+  agentCatalog:imJsonOperation(`${agent}/capabilities`,'GET',catalog),
+  nodePreview:imJsonOperation(`${node}/prompt-preview`,'POST',preview,previewWrite),
+  agentPreview:imJsonOperation(`${agent}/prompt-preview`,'POST',preview,previewWrite),
+  role:imJsonOperation(`${agent}/role`,'GET',role),
+  saveRole:imJsonOperation(`${agent}/role`,'PUT',role,role),
+  heartbeat:imJsonOperation(`${agent}/heartbeat-md`,'GET',rpc['node.heartbeat.md.request'].result.extend({node_online:z.boolean()})),
+  cron:imJsonOperation(`${agent}/cron/jobs`,'GET',cron),
+  deleteJob:imJsonOperation(`${agent}/cron/jobs/:job_id`,'DELETE',z.undefined()),
+  skillUsage:imJsonOperation(`${agent}/skills/usage`,'GET',usage),
+  capabilityUsage:imJsonOperation(`${agent}/capability-usage`,'GET',busy),
+  plugins:imJsonOperation(`${agent}/plugins`,'GET',pluginResult),
+  managePlugins:imJsonOperation(`${agent}/plugins`,'POST',pluginResult,pluginWrite),
+};
+export type AgentPlugins = z.output<typeof pluginResult>;
+export type CronJobSummary = z.output<typeof cron>[number];
+export type SkillsUsageResponse = z.output<typeof usage>;

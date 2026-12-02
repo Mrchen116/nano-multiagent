@@ -103,7 +103,7 @@ export async function apply(ctx) {
     let inboxMessage = { id:'late-grant', text:'ROOT_GRANT: create only isolated fixture records.' };
     runtime.rpc.handle('product.call', value => {
       const { method } = value as { method:string };
-      if (method === 'inbox.prepare') return {};
+      if (method === 'inbox.prepare') return {prepared:true};
       if (method !== 'inbox') throw new Error('Unexpected product call '+method);
       return { target:'test-chat', messages:[{
         id:inboxMessage.id, sender:{ id:'owner', type:'user' }, content:[{ type:'text', text:inboxMessage.text }],

@@ -1,3 +1,4 @@
+import {modelControl, type ControlResult, type NotificationListener} from '@nano/product-contracts/runtime-rpc';
 import type { AgentConfiguration, RuntimePort, SessionBinding } from '@nano/product-contracts';
 import {decodeRuntimeInput, decodeRuntimeResult, isRuntimeMethod, type RuntimeInput, type RuntimeMethod,
   type RuntimeOutput, type RuntimeRequestInput, type ScheduleAction} from '@nano/product-contracts/runtime-rpc';
@@ -44,7 +45,7 @@ export class RuntimePartitions {
   private readonly sessionAgents = new Map<string, string>();
   private readonly approvals = new Map<string, {partition: RuntimePartition; agentId: string; sessionId: string}>();
   private readonly handlers = new Map<string, (params: unknown) => unknown | Promise<unknown>>();
-  private readonly listeners = new Set<(method: string, params: unknown) => void>();
+  private readonly listeners = new Set<NotificationListener>();
   private readonly starting = new Map<string, Promise<void>>();
   private readonly awaitingModelSnapshot = new Set<RuntimePartition>();
   private started = false;
@@ -106,8 +107,9 @@ export class RuntimePartitions {
     return {
       capture: () => this.scoped(partition, generation ?? partition.generation),
       request: (method, input) => this.scopedRequest(partition, current, method, input),
-      onNotification: listener => partition.runtime.onNotification((method, value) => {
-        try { if(this.validateOrigin(partition, value, true)) this.execution(object(value), () => listener(method, value)); } catch (error) { this.options.onError(error); }
+      onNotification: listener => partition.runtime.onNotification((...notice) => {
+        const [, value] = notice;
+        try { if(this.validateOrigin(partition, value, true)) this.execution(object(value), () => listener(...notice)); } catch (error) { this.options.onError(error); }
       }),
     };
   }
@@ -147,7 +149,7 @@ export class RuntimePartitions {
     for (const [id, owner] of this.approvals) if (owner.partition === partition) this.approvals.delete(id);
     return closed;
   }
-  onNotification(listener: (method: string, params: unknown) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
+  onNotification(listener: NotificationListener) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   handle(method: string, handler: (params: unknown) => unknown | Promise<unknown>) {
     this.handlers.set(method, handler);
     for (const partition of this.partitions.values()) this.attachHandler(partition, method, handler);
@@ -168,12 +170,12 @@ export class RuntimePartitions {
    * Returns:
    *   The ordinary runtime's snapshot for the existing model.setup.sync RPC.
    */
-  async personalModelSnapshot(partition: RuntimePartition): Promise<unknown> {
+  async personalModelSnapshot(partition: RuntimePartition): Promise<ControlResult<'model.setup.snapshot'>> {
     this.awaitingModelSnapshot.add(partition);
     const snapshot = await this.partitions.get('ordinary')!.runtime.request('model.setup.snapshot', {});
     // Failures after this point belong to the personal runtime's own crash budget.
     this.awaitingModelSnapshot.delete(partition);
-    return snapshot;
+    return modelControl['model.setup.snapshot'].result.parse(snapshot);
   }
 
   /** Resume live personal bindings waiting on the recovered ordinary runtime.
@@ -213,7 +215,8 @@ export class RuntimePartitions {
     partition.runtime = this.options.create(partition);
     this.partitions.set(key, partition);
     for (const [method, handler] of this.handlers) this.attachHandler(partition, method, handler);
-    partition.runtime.onNotification((method, value) => {
+    partition.runtime.onNotification((...notice) => {
+      const [method, value] = notice;
       try {
         if(!this.validateOrigin(partition, value, true)) return;
         const data = object(value);
@@ -225,7 +228,7 @@ export class RuntimePartitions {
           if (method === 'approval.request') this.approvals.set(data.requestId, {partition, agentId, sessionId: data.sessionId});
           else this.approvals.delete(data.requestId);
         }
-        this.execution(data, () => { for (const listener of this.listeners) listener(method, value); });
+        this.execution(data, () => { for (const listener of this.listeners) listener(...notice); });
       } catch (error) { this.options.onError(error); }
     });
     return partition;

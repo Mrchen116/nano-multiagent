@@ -1,9 +1,11 @@
+import { mediaHttp, setMediaDownloadAgent } from '@nano/product-contracts/im-media-http';
+import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, createWriteStream, existsSync, unlinkSync } from 'node:fs';
 import { mkdir, open, rename } from 'node:fs/promises';
 import { once } from 'node:events';
 import { basename, extname, isAbsolute, join, resolve } from 'node:path';
-import { chatAttachments, isRasterImageMime, nativeAttachmentMimeType, type ChatAttachment } from '@nano/product-contracts';
+import { isRasterImageMime, nativeAttachmentMimeType, type ChatAttachment } from '@nano/product-contracts';
 import type { ImRequestOptions } from './im-http.js';
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -111,29 +113,23 @@ async function uploadLocalMedia(
   if (!isAbsolute(input.path)) {
     throw new Error(screenshot ? 'Use an absolute local image path' : 'Use an absolute local file path');
   }
-  const collection = screenshot ? 'images' : 'attachments';
-  const endpoint = `/im/v1/conversations/${encodeURIComponent(input.conversationId)}/${collection}`;
-  const query = new URLSearchParams({ agent_id: input.agentId, lifecycle_revision: String(input.lifecycleRevision) });
+  const params = { conversation_id: input.conversationId };
+  const receiptOperation = screenshot ? mediaHttp.imageReceipt : mediaHttp.fileReceipt;
+  const uploadOperation = screenshot ? mediaHttp.uploadImage : mediaHttp.uploadFile;
+  const source = {agent_id:input.agentId, lifecycle_revision:input.lifecycleRevision};
   const key = screenshot ? `${input.operationId}:${input.index}` : `${input.operationId}:file:${input.index}`;
   const recover = async () => {
-    const result = await im(`${endpoint}?${query}&upload_key=${encodeURIComponent(key)}`, { signal: input.signal }) as { attachment: unknown };
-    return result.attachment == null ? undefined : chatAttachments([result.attachment])[0];
+    const request = receiptOperation.request({params, query:{...source, upload_key:key}});
+    return request.decode(await im(request.path, { ...request.init, signal:input.signal })).attachment ?? undefined;
   };
   const existing = await recover();
   if (existing) return existing;
 
   const { name, mime, bytes } = await read();
-  query.set('file_name', name);
-  query.set(kind, '1');
+  const query = {...source, file_name:name, ...(screenshot ? {screenshot:'1'} : {file:'1'})};
   try {
-    const result = await im(`${endpoint}?${query}`, {
-      method: 'POST',
-      signal: input.signal,
-      timeoutMs: TRANSFER_TIMEOUT_MS,
-      body: bytes,
-      headers: { 'Content-Type': mime, 'Idempotency-Key': key },
-    });
-    return chatAttachments([result])[0]!;
+    const request = uploadOperation.request({ params, query, body:bytes, contentType:mime, idempotencyKey:key });
+    return request.decode(await im(request.path, { ...request.init, signal:input.signal, timeoutMs:TRANSFER_TIMEOUT_MS }));
   } catch (error) {
     if (input.signal.aborted) throw error;
     const receipt = await recover().catch(() => undefined);
@@ -263,10 +259,10 @@ export async function downloadAttachment(config: {
   if (target.origin !== base.origin || !NATIVE_ATTACHMENT_URL_RE.test(target.pathname)) {
     throw new Error('Attachment must come from the authenticated IM media service');
   }
-  target.searchParams.set('agent_id', input.agentId);
+  setMediaDownloadAgent(target, input.agentId);
 
   const signal = AbortSignal.any([AbortSignal.timeout(TRANSFER_TIMEOUT_MS), input.signal]);
-  const response = await fetch(target, {
+  const response = await fetchImHttp(target, {
     signal,
     headers: { Authorization: `Bearer ${config.token()}` },
   });

@@ -1,3 +1,4 @@
+import {postViewerFrame, viewerHostMessage} from '@nano/product-contracts/window-bridge';
 import * as React from 'react';
 import * as Cordis from '@deepseek-ai/cordis';
 import { staticModules } from './static-modules.js';
@@ -21,7 +22,7 @@ Object.defineProperty(window, 'localStorage', { value: {
   removeItem: key => { preferences.delete(String(key)); },
   clear: () => preferences.clear(),
 } });
-const status = (state, message) => parent.postMessage({ type: 'viewer-status', state, message }, '*');
+const status = (state, message) => postViewerFrame(parent, { type: 'viewer-status', state, message });
 let dispose = () => {};
 window.addEventListener('pagehide', () => dispose(), { once: true });
 
@@ -119,7 +120,7 @@ async function start(init, port) {
   ctx.provide('uiWorkspace', { openSession: readonly, openWorkspace: readonly });
   conversation.apply(ctx, { maxConcurrentFileUploads: 2 });
   let active = init.active !== false;
-  const visibility = event => { if (event.source === parent && event.data?.type === 'viewer-visibility') active = event.data.active === true; };
+  const visibility = event => { if (event.source !== parent) return; const message = viewerHostMessage.safeParse(event.data); if (message.success && message.data.type === 'viewer-visibility') active = message.data.active; };
   window.addEventListener('message', visibility);
   ctx.effect(() => () => window.removeEventListener('message', visibility));
   const navigation = {
@@ -134,8 +135,8 @@ async function start(init, port) {
     lastSeq: () => retainedEvents.getSnapshot().entries.at(-1)?.event.seq,
     hasMore: () => retainedSession.getSnapshot().hasMore,
     loadThrough: seq => retainedSession.loadThrough(seq),
-    navigate: run => parent.postMessage({ type: 'viewer-navigate', run: { ...run,
-      label: run.kind === 'combined' ? '记忆与技能复盘' : run.kind === 'memory' ? '记忆整理' : run.kind === 'skills' ? '技能复盘' : run.label || '子 Agent 执行' } }, '*'),
+    navigate: run => postViewerFrame(parent, { type: 'viewer-navigate', run: { ...run,
+      label: run.kind === 'combined' ? '记忆与技能复盘' : run.kind === 'memory' ? '记忆整理' : run.kind === 'skills' ? '技能复盘' : run.label || '子 Agent 执行' } }),
   };
   ctx.slots.register({ name: 'root', id: 'nano-trajectory', children: {
     'conversation.view': { kind: 'list', scope: 'session' },
@@ -155,10 +156,10 @@ async function start(init, port) {
     if (restoring) return;
     const pane = document.querySelector('[data-trajectory-scroll]');
     if (!pane || pane.closest('[hidden]')) return;
-    parent.postMessage({ type: 'viewer-position', top: pane.scrollTop,
+    postViewerFrame(parent, { type: 'viewer-position', top: pane.scrollTop,
       rowKey: pane.querySelector('[data-selected="true"]')?.getAttribute('data-trajectory-row-key'),
       detailTab: document.querySelector('[role=tab][aria-selected=true]')?.id,
-      firstSeq: retainedEvents.getSnapshot().entries[0]?.event.seq }, '*');
+      firstSeq: retainedEvents.getSnapshot().entries[0]?.event.seq });
   };
   document.addEventListener('scroll', publishPosition, true);
   const afterSelection = () => requestAnimationFrame(publishPosition);
@@ -200,14 +201,16 @@ async function start(init, port) {
 }
 
 window.addEventListener('message', function initialize(event) {
-  if (event.source !== parent || event.data?.type !== 'nano-trajectory-init' || !event.ports[0]) return;
+  if (event.source !== parent || !event.ports[0]) return;
+  const message = viewerHostMessage.safeParse(event.data);
+  if (!message.success || message.data.type !== 'nano-trajectory-init') return;
   window.removeEventListener('message', initialize);
   const port = event.ports[0];
-  start(event.data, port).catch(error => {
+  start(message.data, port).catch(error => {
     dispose();
     port.close();
     document.getElementById('root').textContent = `执行轨迹加载失败：${error.message}`;
     status('error', error.message);
   });
 });
-parent.postMessage({ type: 'nano-trajectory-ready' }, '*');
+postViewerFrame(parent, { type: 'nano-trajectory-ready' });

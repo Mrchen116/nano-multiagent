@@ -351,7 +351,31 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
           if (event.eventType === "message.completed" || hint.has_interactive_card) {
             void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }).catch(() => undefined);
           }
-          if (!hint.eligible || hint.replayed) return;
+          if (!hint.eligible || hint.replayed) {
+            // Keep observer/silent main-timeline previews fresh without adding unread or raising alerts.
+            if (
+              !hint.replayed &&
+              !threadRootId &&
+              payload.system_notice == null &&
+              (event.eventType === "message.sent" ||
+                (event.eventType === "message.created" && payload.sender_type === "user"))
+            ) {
+              const cachedConv = queryClient
+                .getQueryData<Conversation[]>(["chat", "conversations"])
+                ?.find((c) => c.id === conversationId);
+              if (!cachedConv) {
+                void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }).catch(() => undefined);
+              } else if (cachedConv.is_observer) {
+                const silentCandidate = buildNotificationCandidate(event);
+                if (silentCandidate) {
+                  queryClient.setQueryData<Conversation[] | undefined>(["chat", "conversations"], (previous) =>
+                    patchConversationPreview(previous, conversationId, silentCandidate, false, 0)
+                  );
+                }
+              }
+            }
+            return;
+          }
 
           const viewingConversation = isViewingConversation(pathnameRef.current, conversationId);
           const rawPreview =
@@ -453,7 +477,7 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
         const mentionsSelf = mentionsUserInContent(payload, selfUserIdRef.current);
         const targetRoute = buildConversationRoute(conversationId, threadRootId);
 
-        if (completion.candidate && (!cachedConversation?.is_muted || mentionsSelf)) {
+        if (completion.candidate && !cachedConversation?.is_observer && (!cachedConversation?.is_muted || mentionsSelf)) {
           setAgentCompletionCandidate({
             ...completion.candidate,
             targetRoute
@@ -477,13 +501,17 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
         const authoredByAccountUser = isSelfAuthoredUserMessage(payload, selfUserIdRef.current);
         const surfaceCandidate = (resolvedSelfAuthored: boolean): void => {
           if (!candidate) return;
-          const shouldMarkUnread = !viewingConversation && !resolvedSelfAuthored;
+          const preConv = queryClient
+            .getQueryData<Conversation[]>(["chat", "conversations"])
+            ?.find((item) => item.id === conversationId);
+          const isObserver = Boolean(preConv?.is_observer ?? cachedConversation?.is_observer);
+          const shouldMarkUnread = !viewingConversation && !resolvedSelfAuthored && !isObserver;
           if (shouldMarkUnread) markLocalUnreadFeedback(conversationId);
           if (threadRootId) {
             void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
           } else {
             queryClient.setQueryData<Conversation[] | undefined>(["chat", "conversations"], (previous) =>
-              patchConversationPreview(previous, conversationId, candidate, shouldMarkUnread)
+              patchConversationPreview(previous, conversationId, candidate, shouldMarkUnread, isObserver ? 0 : undefined)
             );
           }
           const latestConv = queryClient
@@ -493,6 +521,7 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
             viewingConversation ||
             isDesktopClient() ||
             resolvedSelfAuthored ||
+            isObserver ||
             (Boolean(latestConv?.is_muted) && !mentionsSelf) ||
             state.notifiedMessageKeys.has(candidate.messageKey)
           ) {

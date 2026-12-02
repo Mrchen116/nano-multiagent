@@ -65,8 +65,8 @@ extension ChatLocalFirstTests {
         XCTAssertEqual(store.errors["a"], "unsent business operation")
         XCTAssertEqual(store.listError, "failed pin operation")
         let chat = try conversation("a")
-        await stub.setList(try JSONSerialization.data(withJSONObject: ["items": [JSONSerialization.jsonObject(with: JSONEncoder().encode(chat))]]))
-        await stub.setMessages(Data(#"{"items":[]}"#.utf8))
+        await stub.setList(try JSONSerialization.data(withJSONObject: ["items": [JSONSerialization.jsonObject(with: wireFixture(chat))]]))
+        await stub.setMessages(Data(#"{"items":[],"next_before_message_id":null}"#.utf8))
         await store.loadConversations()
         await store.loadChat("a")
         XCTAssertNil(store.continuity.readFailures[.list])
@@ -112,13 +112,13 @@ extension ChatLocalFirstTests {
         store.connection = .online
         let latest = TimelineItem(type: "message", message: try message(2, conversation: "a"))
         let earlier = TimelineItem(type: "message", message: try message(1, conversation: "a"))
-        await stub.setMessages(try JSONEncoder().encode(MessagePage(items: [latest], next_before_message_id: latest.id)))
+        await stub.setMessages(try wireFixture(MessagePage(items: [latest], next_before_message_id: latest.id)))
         await store.loadChat("a")
         await stub.setMessages(Data("{}".utf8), before: latest.id)
         await store.loadChat("a", older: true)
         await store.loadChat("a")
         XCTAssertEqual(store.continuity.readFailures.count, 1)
-        await stub.setMessages(try JSONEncoder().encode(MessagePage(items: [earlier], next_before_message_id: nil)), before: latest.id)
+        await stub.setMessages(try wireFixture(MessagePage(items: [earlier], next_before_message_id: nil)), before: latest.id)
         await store.retryConnectionReads(.conversation("a"))
         XCTAssertEqual(store.timelines["a"]?.map(\.id), [earlier.id, latest.id])
         XCTAssertTrue(store.continuity.readFailures.isEmpty)
@@ -135,7 +135,7 @@ extension ChatLocalFirstTests {
         await store.consume(try JSONDecoder().decode(UserEvent.self, from: Data(#"{"op":"event","event_type":"conversation.membership_changed","data":{"conversation_id":"a"}}"#.utf8)))
         XCTAssertTrue(store.checkingAccess.contains("a"))
         await stub.failMessages(nil)
-        await stub.setDetail(try JSONEncoder().encode(try conversation("a")))
+        await stub.setDetail(try wireFixture(try conversation("a")))
         await store.retryConnectionReads(.conversation("a"))
         XCTAssertFalse(store.checkingAccess.contains("a"))
         XCTAssertNil(store.continuity.readFailures[.access("a")])
@@ -233,9 +233,9 @@ extension ChatLocalFirstTests {
         let (fixture, stub) = try await makeStore()
         let chat = try conversation("a")
         let row = TimelineItem(type: "message", message: try message(1, conversation: chat.id))
-        let page = try JSONEncoder().encode(MessagePage(items: [row], next_before_message_id: nil))
+        let page = try wireFixture(MessagePage(items: [row], next_before_message_id: nil))
         let sync = try JSONSerialization.data(withJSONObject: [
-            "items": [JSONSerialization.jsonObject(with: JSONEncoder().encode(chat))],
+            "items": [JSONSerialization.jsonObject(with: wireFixture(chat))],
             "max_event_id": 0
         ])
         await stub.setSync(sync)
@@ -290,20 +290,21 @@ extension ChatLocalFirstTests {
         store.timelines[chat.id] = [earlier, latest]
         store.before[chat.id] = earlier.id
         await stub.setDetail(nil, status: 503)
-        await stub.setMessages(try JSONEncoder().encode(MessagePage(items: [latest], next_before_message_id: latest.id)))
+        await stub.setMessages(try wireFixture(MessagePage(items: [latest], next_before_message_id: latest.id)))
         await stub.hold("/im/v1/conversations/visitor", body: Data(), status: 503)
         let run = Task { await store.run() }
         await stub.waitUntilHeld()
-        let failed = expectation(description: "the visitor detail failure leaves access unknown")
-        withObservationTracking { _ = store.continuity.readFailures } onChange: { failed.fulfill() }
         await stub.release()
-        await fulfillment(of: [failed], timeout: 3)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while store.continuity.readFailures[.access(chat.id)] == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertNotNil(store.continuity.readFailures[.access(chat.id)])
         await store.loadConversations()
         XCTAssertTrue(store.checkingAccess.contains(chat.id))
         XCTAssertFalse(store.revokedChats.contains(chat.id))
         XCTAssertEqual(store.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
-        await stub.setDetail(try JSONEncoder().encode(chat))
+        await stub.setDetail(try wireFixture(chat))
         await store.retryAccess(chat.id)
         XCTAssertFalse(store.checkingAccess.contains(chat.id))
         XCTAssertEqual(store.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
@@ -327,9 +328,9 @@ extension ChatLocalFirstTests {
         let latest = TimelineItem(type: "message", message: try message(2, conversation: chat.id))
         store.timelines[chat.id] = [earlier, latest]
         store.before[chat.id] = earlier.id
-        await stub.setMessages(try JSONEncoder().encode(MessagePage(items: [latest], next_before_message_id: latest.id)))
+        await stub.setMessages(try wireFixture(MessagePage(items: [latest], next_before_message_id: latest.id)))
         let messageReads = await stub.messageReadCount()
-        await stub.hold("/im/v1/conversations/visitor", body: try JSONEncoder().encode(chat))
+        await stub.hold("/im/v1/conversations/visitor", body: try wireFixture(chat))
         let run = Task { await store.run() }
         await stub.waitUntilHeld()
         XCTAssertTrue(store.checkingAccess.contains(chat.id))

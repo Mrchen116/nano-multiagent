@@ -4,6 +4,78 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./im-settings-http": {
+      "types": "./lib/im-settings-http.d.ts",
+      "default": "./lib/im-settings-http.js"
+    },
+    "./desktop-local-wire": {
+      "types": "./lib/desktop-local-wire.d.ts",
+      "default": "./lib/desktop-local-wire.js"
+    },
+    "./window-bridge": {
+      "types": "./lib/window-bridge.d.ts",
+      "default": "./lib/window-bridge.js"
+    },
+    "./im-trajectory-http": {
+      "types": "./lib/im-trajectory-http.d.ts",
+      "default": "./lib/im-trajectory-http.js"
+    },
+    "./im-service-http": {
+      "types": "./lib/im-service-http.d.ts",
+      "default": "./lib/im-service-http.js"
+    },
+    "./im-media-http": {
+      "types": "./lib/im-media-http.d.ts",
+      "default": "./lib/im-media-http.js"
+    },
+    "./im-device-http": {
+      "types": "./lib/im-device-http.d.ts",
+      "default": "./lib/im-device-http.js"
+    },
+    "./im-work-http": {
+      "types": "./lib/im-work-http.d.ts",
+      "default": "./lib/im-work-http.js"
+    },
+    "./im-task-http": {
+      "types": "./lib/im-task-http.d.ts",
+      "default": "./lib/im-task-http.js"
+    },
+    "./im-control-http": {
+      "types": "./lib/im-control-http.d.ts",
+      "default": "./lib/im-control-http.js"
+    },
+    "./im-onboarding-http": {
+      "types": "./lib/im-onboarding-http.d.ts",
+      "default": "./lib/im-onboarding-http.js"
+    },
+    "./im-personal-http": {
+      "types": "./lib/im-personal-http.d.ts",
+      "default": "./lib/im-personal-http.js"
+    },
+    "./desktop-http": {
+      "types": "./lib/desktop-http.d.ts",
+      "default": "./lib/desktop-http.js"
+    },
+    "./im-chat-http": {
+      "types": "./lib/im-chat-http.d.ts",
+      "default": "./lib/im-chat-http.js"
+    },
+    "./im-bootstrap": {
+      "types": "./lib/im-bootstrap.d.ts",
+      "default": "./lib/im-bootstrap.js"
+    },
+    "./im-identity-http": {
+      "types": "./lib/im-identity-http.d.ts",
+      "default": "./lib/im-identity-http.js"
+    },
+    "./im-http-wire": {
+      "types": "./lib/im-http-wire.d.ts",
+      "default": "./lib/im-http-wire.js"
+    },
+    "./im-http-routes": {
+      "types": "./lib/im-http-routes.d.ts",
+      "default": "./lib/im-http-routes.js"
+    },
     ".": {
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
@@ -71,6 +143,14 @@
     "./event-sources": {
       "types": "./lib/event-sources.d.ts",
       "default": "./lib/event-sources.js"
+    },
+    "./im-event-source-http": {
+      "types": "./lib/im-event-source-http.d.ts",
+      "default": "./lib/im-event-source-http.js"
+    },
+    "./im-http-error": {
+      "types": "./lib/im-http-error.d.ts",
+      "default": "./lib/im-http-error.js"
     }
   },
   "scripts": {

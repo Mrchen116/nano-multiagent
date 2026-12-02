@@ -81,7 +81,7 @@ it('recycles a live process with stalled asynchronous FS and retains old and new
     initialize:async rpc=>{await rpc.request('initialize',{protocol:1,agents:[{agentId:'test',revision:'1',provider:'fixture',model:'fixture',toolAllowlist:[],features:{dreaming:false}}],bindings:[binding]});await rpc.request('session.ensure',binding);},
     onReady:async()=>{generations++;},onError:error=>errors.push(String(error))});
   supervisor.handle('product.task_context.prepare',()=>({messages:[],revoked:[]}));
-  supervisor.handle('product.task_context.commit',()=>null);
+  supervisor.handle('product.task_context.commit',()=>({confirmed:[]}));
   supervisor.handle('product.task_execution.snapshot',()=>({kind:'quiescent',tasks:[]}));
   try {
     // First a busy JS thread cannot accept a probe. Then an admitted stat stalls

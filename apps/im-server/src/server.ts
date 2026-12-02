@@ -1,3 +1,14 @@
+import {eventRequests} from '@nano/product-contracts/event-sources';
+import {chatRequest} from '@nano/product-contracts/im-chat-http';
+import {controlHttp} from '@nano/product-contracts/im-control-http';
+import {settingsHttp} from '@nano/product-contracts/im-settings-http';
+import {workReads} from '@nano/product-contracts/im-work-http';
+import { imHttpRoutes, imHttpRequestBody, validateImQuery, type ImHttpRouteTemplate } from '@nano/product-contracts/im-http-routes';
+import {trajectoryHttp} from '@nano/product-contracts/im-trajectory-http';
+import { serviceHttp } from '@nano/product-contracts/im-service-http';
+import { checkErrorResponse, jsonRouteOptions } from './json-response.js';
+import { agentPage as agentPageBootstrap, publicInstall, renderBootstrap } from '@nano/product-contracts/im-bootstrap';
+import { identityHttp } from '@nano/product-contracts/im-identity-http';
 import { registerIntelligentUIResources } from './intelligent-ui-resources.js';
 import {registerWorkSyncRoutes,authenticateWorkSync} from './work-sync.js';
 import {registerMessageAttemptRoutes} from './message-attempts.js';
@@ -26,7 +37,7 @@ import { ChannelService, registerChannelRoutes } from "./channels.js";
 import { EventDeliveryLoop } from "./event-delivery.js";
 import { EventSourceService, registerEventSourceRoutes } from "./event-sources.js";
 import { EventSourceProposals, registerEventSourceProposalRoutes } from "./event-source-proposals.js";
-import { fail, one, all, type Row, type ImContext } from "./context.js";
+import { fail, one, all, query, type Row, type ImContext } from "./context.js";
 export interface ServerOptions {
   dbPath?: string;
   publicUrl?: string;
@@ -117,11 +128,11 @@ export async function createServer(options: ServerOptions = {}) {
       .filter(Boolean),
   ];
   const publicIdentity = new Set([
-    "/im/v1/auth/register",
-    "/im/v1/auth/login",
-    "/im/v1/auth/refresh",
-    "/im/v1/auth/logout",
-    "/im/v1/auth/me",
+    identityHttp.register.route.url,
+    identityHttp.login.route.url,
+    identityHttp.refresh.route.url,
+    identityHttp.logout.route.url,
+    identityHttp.me.route.url,
     "/im/v1/public/install",
   ]);
   app.addHook("preHandler", async (req, reply) => {
@@ -136,8 +147,20 @@ export async function createServer(options: ServerOptions = {}) {
       const cfg = req.routeOptions.config as { workSync?: boolean; selfManagedAuth?: boolean };
       if (!cfg.selfManagedAuth) cfg.workSync === true ? authenticateWorkSync(ctx, req) : ctx.messaging.principal(req);
     }
+    const template = req.routeOptions.url;
+    if (template && Object.hasOwn(imHttpRoutes, template)) {
+      validateImQuery(req.method, template, req.query as Record<string,unknown>);
+      const mode = imHttpRequestBody(req.method, template as ImHttpRouteTemplate);
+      const media = req.headers['content-type']?.split(';',1)[0]?.trim().toLowerCase();
+      if (mode === 'json' || mode === 'optional-json' && (req.body !== undefined || media)) {
+        if (media !== 'application/json') return reply.code(415).send({detail:'application/json body required'});
+        if (req.body === undefined) return reply.code(400).send({detail:'JSON body required'});
+      }
+      if (mode === 'none' && req.body !== undefined) return reply.code(400).send({detail:'operation accepts no body'});
+    }
   });
   app.addHook("onSend", async (req, reply, payload) => {
+    checkErrorResponse(req,reply,payload);
     const viewerAsset = req.url.split('?')[0]!.startsWith('/trajectory/');
     reply
       .header("X-Frame-Options", viewerAsset ? "SAMEORIGIN" : "DENY")
@@ -220,7 +243,7 @@ export async function createServer(options: ServerOptions = {}) {
   await registerUserAvatarRoutes(app, ctx);
   registerSockets(app, ctx);
   registerTrajectorySockets(app, ctx);
-  app.get("/im/v1/gateway/identity", (req) => {
+  app.route({ ...jsonRouteOptions(serviceHttp.gateway), handler: (req) => {
     const p = ctx.gateway.authenticate(
       (req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""),
     );
@@ -236,7 +259,7 @@ export async function createServer(options: ServerOptions = {}) {
         p.owner_id,
       ).map((a) => a.agent_id),
     };
-  });
+  } });
   const channels = new ChannelService(db);
   ctx.gateway.channelInitialize = (node) => {
     if (!one(db, "SELECT 1 FROM node_credential_keys WHERE node_id=?", node)) return;
@@ -314,35 +337,35 @@ export async function createServer(options: ServerOptions = {}) {
   };
   ctx.gateway.eventSourceHandler = (conn, type, p) => {
     if (type === "event_source.reconcile.result") {
-      const result = eventSources.recordReconcile(conn.node_id, p as any);
+      const result = eventSources.recordReconcile(conn.node_id, eventRequests[type].parse(p));
       return {
         type: "event_source.reconcile.result.ack",
         payload: { request_id: p.request_id, ...result },
       };
     }
     if (type === "event_source.status") {
-      const result = eventSources.recordStatus(conn.node_id, p as any);
+      const result = eventSources.recordStatus(conn.node_id, eventRequests[type].parse(p));
       return {
         type: "event_source.status.result",
         payload: { request_id: p.request_id, ...result },
       };
     }
     if (type === "event.delivery.ack") {
-      const result = eventDeliveries.handleAck(conn.node_id, p as any);
+      const result = eventDeliveries.handleAck(conn.node_id, eventRequests[type].parse(p));
       return {
         type: "event.delivery.ack.result",
         payload: { request_id: p.request_id, ...result },
       };
     }
     if (type === "event.recent_report") {
-      const result = eventSources.recordRecent(conn.node_id, p as any);
+      const result = eventSources.recordRecent(conn.node_id, eventRequests[type].parse(p));
       return {
         type: "event.recent_report.result",
         payload: { request_id: p.request_id, ...result },
       };
     }
     if (type === "event_source.proposal.create") {
-      const result = eventSourceProposals.create(conn, p as any);
+      const result = eventSourceProposals.create(conn, eventRequests[type].parse(p));
       return {
         type: "event_source.proposal.create.result",
         payload: { request_id: p.request_id, ...result },
@@ -352,8 +375,8 @@ export async function createServer(options: ServerOptions = {}) {
   };
   eventDeliveries.start();
 
-  app.get("/health", () => ({ status: "ok" }));
-  app.get("/healthz", () => ({ status: "ok" }));
+  app.route({ ...jsonRouteOptions(serviceHttp.health), handler: () => ({status:"ok"}) });
+  app.route({ ...jsonRouteOptions(serviceHttp.healthz), handler: () => ({status:"ok"}) });
   app.options("/*", (_req, reply) => reply.code(204).send());
   const dist = resolve(
       options.frontendDistDir ?? process.env.IM_FRONTEND_DIST_DIR ?? "src/IM/frontend/dist",
@@ -373,13 +396,13 @@ export async function createServer(options: ServerOptions = {}) {
   const trajectoryDist = resolve(options.trajectoryDistDir ?? process.env.IM_TRAJECTORY_DIST_DIR ?? 'packages/dsh-trajectory-viewer/dist');
   let trajectoryRevision: string | undefined;
   try { trajectoryRevision = JSON.parse(readFileSync(join(trajectoryDist, 'manifest.json'), 'utf8')).rev; } catch { /* viewer may not be installed */ }
-  app.get('/trajectory/*', (req, reply) => {
+  app.get(trajectoryHttp.assets.route.url, (req, reply) => {
     const relative = (req.params as { '*': string })['*'] || 'index.html';
     const file = resolve(trajectoryDist, relative);
     if (!file.startsWith(trajectoryDist + '/') || !existsSync(file) || !extname(file)) return reply.code(404).send({ detail: 'viewer asset not found' });
     // Published DSH client bundles carry their package revision in the URL.
     // The viewer shell and our own unversioned modules must always revalidate.
-    const rev = (req.query as Row).rev;
+    const rev = query(req, trajectoryHttp.assets.route).rev;
     if (relative.startsWith('plugins/@deepseek-ai/') && typeof rev === 'string') {
       if (rev !== trajectoryRevision) return reply.code(404).send({detail: 'viewer version unavailable'});
       reply.header('Cache-Control', 'public, max-age=31536000, immutable');
@@ -408,8 +431,7 @@ export async function createServer(options: ServerOptions = {}) {
       const index = join(dist, "index.html");
       if (existsSync(index)) {
         reply.header('Cache-Control','private, no-store').header('Vary','Cookie');
-        const publicInstallJson = JSON.stringify(installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, { allowPrivateHttp: ctx.allowPrivateHttp, releaseBaseUrl: ctx.releaseBaseUrl })).replace(/</g, '\\u003c');
-        const publicInstallScript = `<script id="nano-public-install" type="application/json">${publicInstallJson}</script>`;
+        const publicInstallScript = renderBootstrap(publicInstall, installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, { allowPrivateHttp: ctx.allowPrivateHttp, releaseBaseUrl: ctx.releaseBaseUrl }));
         const agentPage = /^\/settings\/agents\/([^/]+)$/.exec(path);
         const directoryEntry = path === '/' || path === '/chat' || path.startsWith('/chat/')
           || path === '/settings/agents' || path === '/settings/agents/new';
@@ -419,40 +441,40 @@ export async function createServer(options: ServerOptions = {}) {
           try {
             const session = ctx.identity.browserSession(cookie);
             const data: Row = {};
-            const includeReads = async (urls: string[]) => {
-              await Promise.all(urls.map(async url => {
-                const response = await app.inject({url, headers:{authorization:`Bearer ${session.access_token}`}});
-                if (response.statusCode === 200) data[url] = response.json();
-              }));
-            };
+            const auth = {authorization:`Bearer ${session.access_token}`};
+            async function loadRead<T>(op:{path:string;decode(value:unknown):T}):Promise<T | undefined> {
+              const response = await app.inject({url:op.path,headers:auth});
+              if (response.statusCode !== 200) return;
+              const value = op.decode(response.json());
+              data[op.path] = value;
+              return value;
+            }
             if (directoryEntry) {
-              await includeReads(['/im/v1/nodes?include=creation_capabilities']);
+              await loadRead(controlHttp.creationNodes.request());
             } else if (agentPage) {
-              const base = `/im/v1/agents/${agentPage[1]}`;
+              const agentId = decodeURIComponent(agentPage[1]!);
               const search = new URL(req.url, publicUrl).searchParams;
-              const workUrl = `${base}/work?view=summary&catalog=separate`;
+              const work = workReads.view(agentId,{view:'summary',catalog:'separate'});
               const messageId = search.get('message_id');
-              const focusUrl = messageId && `${base}/work/focus?message_id=${encodeURIComponent(messageId)}&catalog=separate`;
-              const urls = ['/im/v1/contacts?q=&kind=agent', `${base}/settings?view=saved`, `${base}/lifecycle`];
-              if (search.get('view') === 'work') {
-                urls.push(workUrl);
-                if (focusUrl) urls.push(focusUrl);
-              }
-              // Reuse the actual API authorization and projections. Only local,
-              // saved reads belong in HTML; node inspection stays asynchronous.
-              await includeReads(urls);
-              const work = data[workUrl];
-              const focus = focusUrl ? data[focusUrl]?.focus : undefined;
-              const selected = search.get('execution') || focus?.turn?.session_id || work?.main_session_id;
-              if (search.get('work_view') === 'trajectory' && typeof selected === 'string' && work) {
-                const prepared = await app.inject({ method: 'POST', url: `${base}/trajectory/prepare`,
-                  headers: { authorization: `Bearer ${session.access_token}` }, payload: { session_id: selected } });
-                if (prepared.statusCode === 200) data[`${base}/trajectory/prepare?session_id=${encodeURIComponent(selected)}`] = prepared.json();
+              const focus = messageId ? workReads.focus(agentId,messageId,true) : undefined;
+              // Only authorized, saved reads belong in HTML; node inspection stays asynchronous.
+              await Promise.all([
+                loadRead(chatRequest('listContacts',{query:{q:'',kind:'agent'}})),
+                loadRead(controlHttp.settings.request(agentId,true)),
+                loadRead(settingsHttp.lifecycle.request({params:{agent_id:agentId}})),
+                ...(search.get('view') === 'work' ? [loadRead(work), ...(focus ? [loadRead(focus)] : [])] : []),
+              ]);
+              const selected = search.get('execution') || (focus && data[focus.path]?.focus?.turn?.session_id) || data[work.path]?.main_session_id;
+              if (search.get('work_view') === 'trajectory' && typeof selected === 'string' && data[work.path]) {
+                const op = trajectoryHttp.prepare.request({params:{agent_id:agentId},body:{session_id:selected}});
+                const response = await app.inject({method:trajectoryHttp.prepare.route.method,url:op.path,payload:op.init.body as string,
+                  headers:{...auth,'content-type':'application/json'}});
+                if (response.statusCode === 200) data[`${op.path}?session_id=${encodeURIComponent(selected)}`] = op.decode(response.json());
               }
             }
             ctx.identity.browserSession(cookie);
-            const bootstrap = JSON.stringify({session,data}).replace(/</g,'\\u003c');
-            return reply.type('text/html').send(readFileSync(index,'utf8').replace('<div id="root">',`${publicInstallScript}<script id="nano-page-bootstrap" type="application/json">${bootstrap}</script><div id="root">`));
+            const bootstrap = renderBootstrap(agentPageBootstrap, { session, data });
+            return reply.type('text/html').send(readFileSync(index,'utf8').replace('<div id="root">',`${publicInstallScript}${bootstrap}<div id="root">`));
           } catch { /* Invalidated browser sessions use the normal login flow. */ }
         }
         return reply.type('text/html').send(readFileSync(index,'utf8').replace('<div id="root">',`${publicInstallScript}<div id="root">`));

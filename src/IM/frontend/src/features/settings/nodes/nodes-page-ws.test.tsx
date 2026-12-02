@@ -88,9 +88,15 @@ describe("nodes page — node.status_changed WS subscription", () => {
           Response.json({ items: [] })
         );
       }
+      if (url === "/im/v1/auth/ws-ticket") {
+        return Promise.resolve(Response.json({ticket:"test-socket-ticket",expires_in:30}));
+      }
       if (url === "/im/v1/sync?view=cursor") {
         return Promise.resolve(
-          Response.json({ max_event_id: 0, events: [] })
+          new Response(JSON.stringify({ max_event_id: 0, execution_cleanup_revisions: {} }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" }
+          })
         );
       }
       if (url.split("?")[0] === "/im/v1/nodes") {

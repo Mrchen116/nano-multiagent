@@ -1,3 +1,5 @@
+import { jsonRouteOptions } from './json-response.js';
+import { mediaHttp } from '@nano/product-contracts/im-media-http';
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   createReadStream,
@@ -158,7 +160,7 @@ export async function registerUserAvatarRoutes(app: FastifyInstance, ctx: ImCont
     uploads.removeAllContentTypeParsers();
     uploads.addContentTypeParser("*", (_req, payload, done) => done(null, payload));
 
-    uploads.put("/im/v1/me/avatar", { bodyLimit: AVATAR_BODY_LIMIT }, async (req) => {
+    uploads.route({ ...jsonRouteOptions(mediaHttp.setAvatar), bodyLimit: AVATAR_BODY_LIMIT, handler: async (req) => {
       const user = ctx.identity.authenticateRequest(req);
       if (isReservedRuntimeUsername(user.username)) fail(403, "human account required");
       ctx.identity.rateLimit("avatar:write:" + user.id, 15, 60);
@@ -236,10 +238,10 @@ export async function registerUserAvatarRoutes(app: FastifyInstance, ctx: ImCont
           }
         }
       });
-    });
+    } });
   });
 
-  app.delete("/im/v1/me/avatar", async (req) => {
+  app.route({ ...jsonRouteOptions(mediaHttp.deleteAvatar), handler: async (req) => {
     const user = ctx.identity.authenticateRequest(req);
     if (isReservedRuntimeUsername(user.username)) fail(403, "human account required");
     ctx.identity.rateLimit("avatar:write:" + user.id, 15, 60);
@@ -266,9 +268,9 @@ export async function registerUserAvatarRoutes(app: FastifyInstance, ctx: ImCont
       broadcastUserProfileUpdated(ctx, updated);
       return formatAccountProfile(updated);
     });
-  });
+  } });
 
-  app.get("/im/v1/users/:user_id/avatar", { config: { selfManagedAuth: true } }, (req, reply) => {
+  app.get(mediaHttp.readAvatar.url, { config: { selfManagedAuth: true } }, (req, reply) => {
     const viewer = ctx.identity.authenticateRequest(req, false);
     if (isReservedRuntimeUsername(viewer.username)) fail(401, "human session required");
     const targetId = params(req).user_id;

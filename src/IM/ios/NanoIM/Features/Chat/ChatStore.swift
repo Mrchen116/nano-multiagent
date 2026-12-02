@@ -2,6 +2,11 @@ import Foundation
 import Observation
 import os
 
+private struct MessageDetailEnvelope: IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.chatGetMessageDetail]
+    let message: ChatMessage
+}
+
 /// Projection of the local chat store plus the user's intents.
 ///
 /// The database is the durable truth; the arrays below are what the UI renders. Every write
@@ -574,7 +579,6 @@ final class ChatStore {
     func refreshThreadRoot(_ conversationID: String, rootID: String) async {
         guard !revokedChats.contains(conversationID), !checkingAccess.contains(conversationID) else { return }
         guard timelines[conversationID]?.contains(where: { $0.message?.id == rootID }) == true else { return }
-        struct MessageDetailEnvelope: Decodable, Sendable { let message: ChatMessage }
         let path = "/im/v1/conversations/\(conversationID.pathComponent)/messages/\(rootID.pathComponent)"
         guard let updated = (try? await client.get(path) as MessageDetailEnvelope)?.message else { return }
         if var timeline = timelines[conversationID],
@@ -592,7 +596,6 @@ final class ChatStore {
             pendingThreadTarget = nil
             return found
         }
-        struct MessageDetailEnvelope: Decodable, Sendable { let message: ChatMessage }
         let path = "/im/v1/conversations/\(conversationID.pathComponent)/messages/\(target.rootMessageID.pathComponent)"
         let loaded = (try? await client.get(path) as MessageDetailEnvelope)?.message
         if pendingThreadTarget == target {
@@ -1286,7 +1289,7 @@ final class ChatStore {
             let newMessage = (event.event_type == "message.sent" && data["sender_type"].stringValue == "user")
                 || (event.event_type == "message.created" && (data["sender_type"].stringValue != "user" || data["pa_agent_id"].stringValue != nil))
             if newMessage, shouldNotify, eventID > notificationFloor,
-               let chat, chat != selectedID, conversations.contains(where: { $0.id == chat && !$0.is_muted }),
+               let chat, chat != selectedID, conversations.contains(where: { $0.id == chat && !$0.is_muted && $0.is_observer != true }),
                data["sender_user_id"].stringValue != user.id,
                UserDefaults.standard.object(forKey: "nano.foregroundReminders") as? Bool ?? true {
                 banner = ChatBanner(conversationID: chat, threadRootID: data["thread_root_message_id"].stringValue)
@@ -1312,7 +1315,10 @@ final class ChatStore {
         guard deliveryTask == nil, !pendingDelivery.isEmpty else { return }
         deliveryTask = Task { [weak self] in
             guard let self else { return }
-            struct Acknowledgment: Decodable, Sendable { let ok: Bool }
+            struct Acknowledgment: Decodable, Sendable, IMHTTPReply {
+                static let imReplies: Set<IMNativeOperation> = [.chatRelayReceipts]
+                let ok: Bool
+            }
             var delay = 1.0
             while !Task.isCancelled, !pendingDelivery.isEmpty {
                 let batch = Array(pendingDelivery.prefix(100))

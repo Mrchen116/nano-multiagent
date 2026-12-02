@@ -130,7 +130,8 @@ function hydrateStoreFromSessionStorage(
   }
 }
 
-function persistStoreToSessionStorage(store: Map<string, ComposerSnapshot>): void {
+/** Flush the current Desktop draft store before its WebView reloads. */
+export function persistDesktopComposerDrafts(store: Map<string, ComposerSnapshot>): void {
   const storageKey = sessionStorageKeys.get(store);
   if (!storageKey || typeof window === "undefined") return;
   try {
@@ -205,7 +206,7 @@ export function writeComposerSnapshot(
   const revoked = revokedConversations.get(store);
   if (revoked?.has(membershipId) || revoked?.has(conversationId)) return;
   store.set(conversationId, cloneComposerSnapshot(snapshot));
-  persistStoreToSessionStorage(store);
+  persistDesktopComposerDrafts(store);
   listeners.get(store)?.forEach((listener) => listener(conversationId));
 }
 
@@ -275,7 +276,7 @@ export function forgetComposerConversation(store: Map<string, ComposerSnapshot>,
   store.delete(conversationId);
   const threadPrefix = threadDraftKey(conversationId, "");
   for (const key of store.keys()) if (key.startsWith(threadPrefix)) store.delete(key);
-  persistStoreToSessionStorage(store);
+  persistDesktopComposerDrafts(store);
   listeners.get(store)?.forEach(listener => listener(conversationId));
 }
 

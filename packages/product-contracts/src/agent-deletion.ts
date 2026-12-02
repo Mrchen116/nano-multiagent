@@ -3,7 +3,8 @@ export interface AgentWorkspaceWitness {
   witness: string;
 }
 
-export type AgentDeletionState = 'waiting_node' | 'deleting' | 'failed' | 'deleted';
+export const agentDeletionStates = ['waiting_node','deleting','failed','deleted'] as const;
+export type AgentDeletionState = (typeof agentDeletionStates)[number];
 
 export interface AgentDeletionIntent {
   agent_id: string;

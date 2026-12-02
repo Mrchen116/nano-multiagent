@@ -1,3 +1,4 @@
+import {chatRelayHttp,gatewayReplyCorrelation,checkNodeNotice,checkGatewayReply,checkNodeChatOperation,imToNodeFrame,nodeToImFrame,nodeRegistrationAck,type ImGatewayFrame} from '@nano/product-contracts/im-chat-http';
 import {inspectionReplies} from '@nano/product-contracts/node-rpc';
 import WebSocket from 'ws';
 import {inspectionTimeouts} from '@nano/product-contracts';
@@ -6,10 +7,7 @@ import http from 'node:http';
 import https from 'node:https';
 
 /** Carries the existing IM envelope without translating business payloads. */
-export interface ProtocolFrame {
-  type: string;
-  payload: Record<string, unknown>;
-}
+export type ProtocolFrame = ImGatewayFrame;
 /** Preserves registration metadata returned by IM; node_epoch is optional on older IM. */
 export interface RegistrationAck extends Record<string, unknown> {
   gateway_access_token?: string;
@@ -72,25 +70,6 @@ interface Pending {
   timer?: ReturnType<typeof setTimeout>;
   control: boolean;
 }
-const results: Record<string, [string, string]> = {
-  'agent.work.append': ['agent.work.ack', 'journal_id'],
-  'conversation.query': ['conversation.query.result', 'request_id'],
-  'task_graph.command': ['task_graph.result', 'request_id'],
-  'task.context.sync': ['task.context.sync.result', 'request_id'],
-  'task.execution.snapshot': ['task.execution.snapshot.result','request_id'],
-  'task.execution.scopes': ['task.execution.scopes.result','request_id'],
-  'task.execution.pause': ['task.execution.pause.result','request_id'],
-  'channel.status': ['channel.status.result', 'request_id'],
-  'channel.runtime_metadata': ['channel.runtime_metadata.result', 'request_id'],
-  'channel.reconcile.result': ['channels.reconcile.result.ack', 'request_id'],
-  'channels.bootstrap': ['channels.bootstrap.result', 'request_id'],
-  'event_source.reconcile.result': ['event_source.reconcile.result.ack', 'request_id'],
-  'event_source.status': ['event_source.status.result', 'request_id'],
-  'event.delivery.ack': ['event.delivery.ack.result', 'request_id'],
-  'event.recent_report': ['event.recent_report.result', 'request_id'],
-  'event_source.proposal.create': ['event_source.proposal.create.result', 'request_id'],
-};
-
 /** Owns the existing IM socket protocol; durable delivery and retry decisions belong to its caller. */
 export class WebRelayConnection {
   private socket?: WebSocket;
@@ -182,7 +161,7 @@ export class WebRelayConnection {
       this.registrationPayload = credentials.registration;
       const url = new URL(this.options.url);
       url.protocol = url.protocol === 'https:' || url.protocol === 'wss:' ? 'wss:' : 'ws:';
-      url.pathname = '/im/ws/gateway'; url.search = ''; url.hash = '';
+      url.pathname = chatRelayHttp.gatewaySocket.route.url; url.search = ''; url.hash = '';
       // ws supplies createConnection, so Node otherwise bypasses its global agent.
       const socket = new WebSocket(url, { agent: url.protocol === 'wss:' ? https.globalAgent : http.globalAgent,
         headers: { Authorization: `Bearer ${credentials.accessToken}`, 'User-Agent': 'nano-multiagent-gateway' } });
@@ -207,8 +186,7 @@ export class WebRelayConnection {
         if (generation !== this.generation) return;
         try {
           const frame: unknown = JSON.parse(data.toString());
-          if (!frame || typeof frame !== 'object' || !('type' in frame) || typeof frame.type !== 'string' || !('payload' in frame) || !frame.payload || typeof frame.payload !== 'object' || Array.isArray(frame.payload)) throw new Error('Invalid IM frame');
-          this.receive(frame as ProtocolFrame, generation);
+          this.receive(imToNodeFrame(frame),generation);
         } catch { this.disconnect(generation, false, 'Invalid IM WebSocket frame'); }
       });
       socket.once('open', () => {
@@ -217,6 +195,7 @@ export class WebRelayConnection {
         this.diagnose('registering', 'register');
         void this.enqueue({ type: 'node.register', payload: credentials.registration }).then(frame => {
           if (generation !== this.generation) return;
+          nodeRegistrationAck.received.parse(frame.payload);
           clearTimeout(this.connectTimer); this.connectTimer = undefined;
           if (this.options.requiredCapabilities?.some(key=>frame.payload[key]!==1)) {
             this.running=false;this.generation++;this.clearTimers();this.failRequests('IM upgrade required');
@@ -247,9 +226,10 @@ export class WebRelayConnection {
     return String(frame.payload.agent_id ?? (typeof frame.payload.from_session_id === 'string' ? frame.payload.from_session_id.split('|')[0] : ''));
   }
   private enqueue(frame: ProtocolFrame, priority?:'control'|'normal'): Promise<ProtocolFrame> {
+    frame = {type:frame.type,payload:{node_id:this.registrationPayload.node_id,...frame.payload,request_id:frame.payload.request_id ?? randomUUID()}};
+    try { checkNodeChatOperation(frame.type,frame.payload); }
+    catch (error) { return Promise.reject(new RelayDeliveryError(`${frame.type}: ${error instanceof Error ? error.message : 'invalid payload'}`, 'not-sent')); }
     const control = priority==='control' || priority!=='normal' && (this.control(frame.type) || frame.type==='node.streaming_delta' && String(frame.payload.kind).startsWith('permission_'));
-    // Server-initiated request IDs are retained in their response frames.
-    frame = { type: frame.type, payload: { ...frame.payload, request_id: frame.payload.request_id ?? randomUUID() } };
     if ((!control && this.queue.filter(item => !item.control).length >= 256) || this.queue.length >= 258
       || this.pending.has(String(frame.payload.request_id)) || this.queue.some(item => item.frame.payload.request_id === frame.payload.request_id)) {
       return Promise.reject(new RelayDeliveryError('Relay request window is full', 'not-sent'));
@@ -281,7 +261,7 @@ export class WebRelayConnection {
         else this.pump();
       }, this.options.ackTimeoutMs ?? 10000);
       try {
-        this.socket.send(JSON.stringify(pending.frame), error => {
+        this.socket.send(JSON.stringify(nodeToImFrame(pending.frame)), error => {
           if (error) this.disconnect(generation, false, 'IM frame send failed');
         });
       } catch { this.disconnect(generation, false, 'IM frame send failed'); return; }
@@ -297,13 +277,19 @@ export class WebRelayConnection {
       : [...this.pending.values()].find(item => this.matches(item.frame, frame));
     if (pending && this.matches(pending.frame, frame)) {
       clearTimeout(pending.timer); this.pending.delete(String(pending.frame.payload.request_id));
+      try { checkGatewayReply(pending.frame.type,frame,pending.frame.payload); }
+      catch {
+        pending.reject(new RelayDeliveryError('Invalid IM receipt for '+pending.frame.type,'unknown'));
+        this.pump(); return;
+      }
       if (frame.type === 'error') {
-        const code = String(frame.payload.code ?? 'error');
+        const code = String(frame.payload.code);
         pending.reject(new RelayDeliveryError(`IM rejected the request: ${code}`, 'rejected', code, frame.payload.detail));
         if (pending.frame.type === 'node.register') { this.disconnect(generation, false, 'IM rejected registration'); return; }
       } else pending.resolve(frame);
       this.pump(); return;
     }
+    checkNodeNotice(frame.type,frame.payload);
     const serverId = typeof frame.payload.request_id==='string' && frame.type!=='ack' && frame.type!=='error' && !frame.type.endsWith('.result') ? frame.payload.request_id : undefined;
     if (serverId) {
       this.releaseServerRequest(serverId);
@@ -319,11 +305,11 @@ export class WebRelayConnection {
   }
   private matches(sent: ProtocolFrame, received: ProtocolFrame): boolean {
     if (received.type === 'error') {
-      const key = sent.type.startsWith('pa.') ? 'request_id' : results[sent.type]?.[1];
+      const key = gatewayReplyCorrelation(sent.type)?.[1];
       return (received.payload.message_type === undefined || received.payload.message_type === sent.type)
         && (!key || received.payload[key] === undefined || received.payload[key] === sent.payload[key]);
     }
-    const typed = sent.type.startsWith('pa.') ? [`${sent.type}.result`, 'request_id'] : results[sent.type];
+    const typed = gatewayReplyCorrelation(sent.type);
     if (typed) {
       const [type, key] = typed;
       return received.type === type && sent.payload[key] !== undefined && received.payload[key] === sent.payload[key];

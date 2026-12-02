@@ -23,7 +23,7 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o){
  yield{type:'block-end',index:0,block:{type:'text',text:'NO_REPLY'}};yield{type:'finish',reason:{kind:'stop'}};
 });}`);
     client=startClient({ onLog:text=>{logs+=text;} });registerNoopTaskContext(client);
-    client.rpc.handle('product.task_execution.ack',()=>null);
+    client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     let task:TaskExecutionSnapshot={kind:'quiescent',tasks:[]};
     let reads=0,blockRead:undefined|(()=>Promise<void>);
     const calls=async()=>{const text=await readFile(join(home,'calls.jsonl'),'utf8').catch(()=>'');return text.trim()?text.trim().split('\n').map(line=>JSON.parse(line)):[];};
@@ -91,7 +91,7 @@ export function apply(ctx){
  });
 }`);
     client = startClient({ onLog: text => {logs += text;} });registerNoopTaskContext(client);
-    client.rpc.handle('product.task_execution.ack',()=>null);
+    client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     client.rpc.onNotification((method,payload)=>{if(method==='approval.request')void client!.rpc.request('approval.answer',{requestId:(payload as {requestId:string}).requestId,decision:'rejected'});});
     const revision = 1, updated = '2026-10-23T15:00:00Z';
     client.rpc.handle('product.task_execution.snapshot', async () => {
@@ -129,7 +129,7 @@ export function apply(ctx){ctx.on('llm/stream',async function*(){
  yield{type:'block-end',index:0,block:{type:'text',text:'Recovered result'}};yield{type:'finish',reason:{kind:'stop'}};
 });}`);
     client = startClient();registerNoopTaskContext(client);
-    client.rpc.handle('product.task_execution.ack',()=>null);
+    client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     client.rpc.handle('product.task_execution.snapshot', async () => await readFile(join(home,'completed'),'utf8').catch(()=>null)
       ? {kind:'quiescent',tasks:[]}
       : {kind:'continue',tasks:[{graph_id:'g',node_id:'n1',title:'Task',status:'doing',revision:1,updated_at:'2026-10-23T15:00:00Z',unwoken_doing:true,doing_wake:doingWake(1),conversation:{id:'c'},relative_url:'/tasks/g'}]});
@@ -181,7 +181,7 @@ export function apply(ctx){let step=0,denied=false;
  });
 }`);
     client=startClient();registerNoopTaskContext(client);
-    client.rpc.handle('product.task_execution.ack',()=>null);
+    client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     let revision=1;const updated='2026-10-23T15:00:00Z';const completed:string[]=[];
     client.rpc.handle('product.task_execution.snapshot',()=>({kind:completed.length===2?'quiescent':'continue',tasks:['A','B'].filter(id=>!completed.includes(id)).map(id=>({graph_id:id==='B'&&scope==='subtree'?'other':'g',node_id:id,title:id,status:'doing',revision,updated_at:updated,unwoken_doing:true,doing_wake:doingWake(1),conversation:{id:'c'},relative_url:'/tasks/g'}))}));
     client.rpc.handle('product.call',value=>{
@@ -216,14 +216,14 @@ export function apply(ctx){let call=0;
  });
 }`);
     client=startClient();
-    client.rpc.handle('product.task_execution.ack',()=>null);
+    client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     let withdrawn=false;
     const original={inputId:'withdraw-A-original',conversationId:'c',content:[{type:'text',text:'ORIGINAL_WITHDRAW_A: Task g/n1 was reassigned; g/n2 remains doing.'}]};
     client.rpc.handle('product.task_context.prepare',()=>({messages:withdrawn?[original]:[],revoked:[]}));
-    client.rpc.handle('product.task_context.commit',()=>null);
+    client.rpc.handle('product.task_context.commit',()=>({confirmed:[]}));
     client.rpc.handle('product.task_execution.snapshot',async()=>{
       if(await readFile(join(home,'completed'),'utf8').catch(()=>null))return {kind:'quiescent',tasks:[]};
-      return {kind:'continue',tasks:(withdrawn?['B']:['A','B']).map(task=>({graph_id:'g',node_id:task==='A'?'n1':'n2',title:task,status:'doing',revision:withdrawn?2:1,unwoken_doing:true,doing_wake:doingWake(1),conversation:{id:'c'},relative_url:'/tasks/g'}))};
+      return {kind:'continue',tasks:(withdrawn?['B']:['A','B']).map(task=>({graph_id:'g',node_id:task==='A'?'n1':'n2',title:task,status:'doing',revision:withdrawn?2:1,updated_at:doingWake().at,unwoken_doing:true,doing_wake:doingWake(1),conversation:{id:'c'},relative_url:'/tasks/g'}))};
     });
     await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',revision:'1',provider:'deepseek-official',model:'deepseek-flash'}],bindings:[]});
     await client.rpc.request('session.ensure',{sessionId:'s',agentId:'a',ownerId:'o',revision:'1',cwd:home});
@@ -258,7 +258,7 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o){await appendFi
     const binding={sessionId:'s',agentId:'a',ownerId:'o',revision:'1',cwd:home};
     const empty={kind:'quiescent' as const,tasks:[]};
     client=startClient();registerNoopTaskContext(client);
-    client.rpc.handle('product.task_execution.ack',()=>null);
+    client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     client.rpc.handle('product.task_execution.snapshot',()=>empty);
     await client.rpc.request('initialize',{protocol:1,agents:[agent],bindings:[]});
     await client.rpc.request('session.ensure',binding);
@@ -266,7 +266,7 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o){await appendFi
     await client.rpc.request('schedule.command',{agentId:'a',sessionId:'s',action:'create',args:{title:'STOP_OLD_SCHEDULE',prompt:'STOP_OLD_SCHEDULE: read current Task before considering any action.',after_seconds:2}});
     await client.shutdown();
     client=startClient();registerNoopTaskContext(client);
-    client.rpc.handle('product.task_execution.ack',()=>null);
+    client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     let pending=true;
     client.rpc.handle('product.task_execution.snapshot',()=>pending?{kind:'continue',tasks:[{graph_id:'g',node_id:'n1',title:'Unconfirmed stop',status:'doing',revision:1,updated_at:'2026-10-23T15:00:00Z',unwoken_doing:true,doing_wake:doingWake(1),conversation:{id:'c'},relative_url:'/tasks/g'}]}:empty);
     await client.rpc.request('initialize',{protocol:1,agents:[agent],bindings:[binding],taskStops:['s']});
@@ -307,7 +307,7 @@ it('delivers scheduled check context for a waiting Task and stays quiet after re
 export const name='task-schedule-probe';export const inject=['llm'];
 export function apply(ctx){ctx.on('llm/stream',async function*(o){await appendFile(process.env.DSH_HOME+'/calls',JSON.stringify(o.messages)+'\\n');while(!await readFile(process.env.DSH_HOME+'/release','utf8').catch(()=>''))await new Promise(r=>setTimeout(r,20));yield{type:'block-end',index:0,block:{type:'text',text:'NO_REPLY'}};yield{type:'finish',reason:{kind:'stop'}};});}`);
     client=startClient();registerNoopTaskContext(client);
-    client.rpc.handle('product.task_execution.ack',()=>null);
+    client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     let scheduleId:string|undefined;
     client.rpc.handle('product.task_execution.snapshot',async()=>({
       kind:'quiescent',

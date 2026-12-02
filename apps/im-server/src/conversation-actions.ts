@@ -1,3 +1,5 @@
+import { chatHttp, chatRelayHttp } from '@nano/product-contracts/im-chat-http';
+import { chatRoute } from './chat-http.js';
 import {isRecord} from './node-rpc-values.js';
 import { requireLifecycle } from './agent-lifecycle.js';
 import { canAgentAccessConversation } from "./collaboration.js";
@@ -21,8 +23,8 @@ import {
 export function registerConversationActions(app: FastifyInstance, ctx: ImContext) {
   const s = ctx.messaging,
     db = ctx.db;
-  app.post("/im/v1/conversations/:conversation_id/external-incoming",req=>s.incomingExternal(req));
-  app.post("/im/v1/conversations/external/find-or-create", (req, reply) => {
+  app.route({ ...chatRelayHttp.externalIncoming.route, handler:req=>chatRelayHttp.externalIncoming.response.parse(s.incomingExternal(req)) });
+  app.route({ ...chatRelayHttp.externalChat.route, handler: (req, reply) => {
     const p = s.principal(req),
       b = body(req);
     if (p.kind !== "gateway") fail(401, "gateway credential required");
@@ -86,11 +88,9 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
         db.prepare("UPDATE conversations SET title=? WHERE id=?").run(b.title, c.id);
       reply.code(200);
     }
-    return s.conversation(c.id, p.owner_id);
-  });
-  app.put(
-    "/im/v1/conversations/:conversation_id/external-agent-messages/:shadow_message_id",
-    (req) => {
+    return chatRelayHttp.externalChat.response.parse(s.conversation(c.id, p.owner_id));
+  } });
+  app.route({ ...chatRelayHttp.externalTerminal.route, handler: (req) => {
       const p = s.principal(req),
         b = body(req),
         r = params(req);
@@ -130,10 +130,9 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
       );
       const result = s.message(m.id);
       s.event(c.id, m.id, "message.reconciled", { ...result, message_id: m.id }, b.delivery_status);
-      return result;
-    },
-  );
-  app.get("/im/v1/conversations/:conversation_id/commands", async (req) => {
+      return chatRelayHttp.externalTerminal.response.parse(result);
+  } });
+  app.route({ ...chatRoute('getConversationCommands'), handler: async (req) => {
     const p = ctx.identity.authenticateRequest(req),
       id = params(req).conversation_id;
     s.access(p, id);
@@ -195,14 +194,14 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
     s.access(ctx.identity.authenticateRequest(req), id);
     const current = new Set(s.members(id).map((u) => u.username));
     return { items: items.filter((x) => current.has(`agent:${x.agent_id}`)) };
-  });
-  app.post("/im/v1/conversations/distill-prompt", async (req, reply) => {
+  } });
+  app.route({ ...chatRoute('createDistillPrompt'), handler: async (req, reply) => {
     const p = ctx.identity.authenticateRequest(req),
       b = body(req);
     if (
       !Array.isArray(b.sources) ||
       !b.sources.length ||
-      !["agent", "global"].includes(b.target_scope)
+      !chatHttp.createDistillPrompt.body.shape.target_scope.safeParse(b.target_scope).success
     )
       fail(422, "invalid distill sources");
     let node: string | undefined;
@@ -261,8 +260,8 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
     db.prepare("UPDATE conversations SET target_node_id=? WHERE id=?").run(node!, c.id);
     reply.code(201);
     return { conversation: attachHumanAvatars(db, s.conversation(c.id, fresh.id)), prompt: r.prompt };
-  });
-  app.post("/im/v1/conversations/:conversation_id/fork", async (req, reply) => {
+  } });
+  app.route({ ...chatRoute('forkConversation'), handler: async (req, reply) => {
     const p = ctx.identity.authenticateRequest(req),
       id = params(req).conversation_id;
     s.access(p, id);
@@ -277,8 +276,10 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
     }
     const agent = c.participants.find((x: Row) => x.type === "agent"),
       a = one(db, "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0", agent.id)!;
+    const input = chatHttp.forkConversation.body.safeParse(body(req));
+    if (!input.success) fail(400, "this message does not support fork");
     const history = all(db, "SELECT * FROM messages WHERE conversation_id=? AND thread_root_id IS NULL AND NOT EXISTS (SELECT 1 FROM worker_permission_cards WHERE message_id=messages.id) ORDER BY rowid", id),
-      index = history.findIndex((m) => m.id === body(req).fork_message_id),
+      index = history.findIndex((m) => m.id === input.data.fork_message_id),
       anchor = history[index];
     if (
       !anchor ||
@@ -415,8 +416,8 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
         db.prepare("DELETE FROM conversations WHERE id=?").run(branch.id);
       throw e;
     }
-  });
-  app.post("/im/v1/conversations/:conversation_id/permissions/:request_id", (req) => {
+  } });
+  app.route({ ...chatRelayHttp.permission.route, handler: (req) => {
     const user = ctx.identity.authenticateRequest(req),
       r = params(req),
       b = body(req);
@@ -437,12 +438,12 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
       if (b.decision!=='allow_once' && b.decision!=='deny') fail(409,'invalid_worker_decision');
     }
     if (["submitted", "resolved"].includes(card.status ?? ""))
-      return {
+      return chatRelayHttp.permission.response.parse({
         status: card.status,
         request_id: r.request_id,
         decision: card.decision,
         decided_by: card.decided_by,
-      };
+      });
     const a = one(
       db,
       "SELECT a.* FROM agent_profiles a JOIN users u ON u.username='agent:'||a.agent_id JOIN conversation_participants p ON p.user_id=u.id WHERE p.conversation_id=? AND a.agent_id=? AND a.node_id=? AND (a.work_mode='single_thread' OR ?=1) AND a.is_stale=0",
@@ -483,15 +484,15 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
         kind: "permission_response",
         message_id: m.id,
         request_id: r.request_id,
-        decision: card.decision,
-        reason: card.reason ?? "",
+        decision: b.decision,
+        reason: b.reason?.trim() ?? "",
       },
     });
-    return {
+    return chatRelayHttp.permission.response.parse({
       status: "submitted",
       request_id: r.request_id,
       decision: card.decision,
       decided_by: user.id,
-    };
-  });
+    });
+  } });
 }

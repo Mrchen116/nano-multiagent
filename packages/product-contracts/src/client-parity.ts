@@ -100,6 +100,7 @@ export interface UnreadBadgeConversationInput {
   main_unread_count?: number | null;
   unread_thread_count?: number | null;
   is_muted?: boolean | null;
+  is_observer?: boolean | null;
   local_unseen?: boolean | null;
 }
 
@@ -227,17 +228,17 @@ export function selectUnreadThreadJumpTarget(
   return null;
 }
 
-/** Compute the global app/navigation unread badge total (excludes muted conversations).
+/** Compute the global app/navigation unread badge total (excludes muted and observer conversations).
  *
  * Args:
  *   conversations: Visible conversation summaries for the current account.
  * Returns:
- *   Sum of unread counts across non-muted conversations only.
+ *   Sum of unread counts across non-muted member conversations only.
  */
 export function computeUnreadBadgeTotal(conversations: readonly UnreadBadgeConversationInput[]): number {
   let total = 0;
   for (const item of conversations) {
-    if (item.is_muted) continue;
+    if (item.is_muted || item.is_observer) continue;
     total += computeConversationRowUnread(item);
   }
   return total;

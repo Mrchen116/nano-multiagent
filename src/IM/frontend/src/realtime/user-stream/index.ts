@@ -1,3 +1,4 @@
+import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { desktopScopedKey } from "../../desktop/desktop-context";
 import { confirmMessageDelivery } from "./delivery-receipts";
 import { authFetch, authFetchJson } from "../../features/auth/auth-fetch";
@@ -17,18 +18,18 @@ export type { UserStreamConnectionStatus, UserStreamSync } from "./user-stream-r
 const CURSOR_PREFIX = "im:user_stream_cursor:";
 
 async function resolveUserStreamUrl(_accessToken: string): Promise<string> {
-  const response = await authFetch("/im/v1/auth/ws-ticket", { method: "POST", body: "{}" });
+  const op = chatRelayHttp.wsTicket.request({body:{}});
+  const response = await authFetch(op.path,op.init);
   if (response.status === 429) {
     const seconds = Number(response.headers.get("Retry-After"));
     throw new UserStreamCooldownError(Number.isFinite(seconds) && seconds > 0 ? seconds : 30);
   }
   if (!response.ok) throw new Error("Real-time session unavailable");
-  const { ticket } = await response.json() as { ticket: string };
+  const {ticket} = op.decode(await response.json());
   const configuredBase = (import.meta.env.VITE_IM_API_BASE_URL ?? "").replace(/\/$/, "");
   const httpOrigin = configuredBase ? new URL(configuredBase, window.location.origin).origin : window.location.origin;
-  const url = new URL("/im/ws/user", httpOrigin);
+  const url = new URL(chatRelayHttp.userSocket.request({query:{ticket}}).path,httpOrigin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  url.searchParams.set("ticket", ticket);
   return url.toString();
 }
 
@@ -49,7 +50,8 @@ const runtime = createUserStreamRuntime({
   },
   writeCursor: (userId, cursor) => window.sessionStorage.setItem(desktopScopedKey(`${CURSOR_PREFIX}${userId}`), String(cursor)),
   sync: async () => {
-    const result = await authFetchJson<{ max_event_id: number; execution_cleanup_revisions?: Record<string, number> }>("/im/v1/sync?view=cursor");
+    const op = chatRelayHttp.syncCursor.request({query:{view:"cursor"}});
+    const result = op.decode(await authFetchJson(op.path,op.init));
     if (!Number.isFinite(result.max_event_id) || result.max_event_id < 0) {
       throw new Error("GET /im/v1/sync returned an invalid max_event_id");
     }

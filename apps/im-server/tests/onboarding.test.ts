@@ -38,7 +38,7 @@ it('offers only the current account resources and server-origin installation mat
 it('refuses setup on another owner node and rechecks transfer after an in-flight response', async () => {
   const { app, headers, owner } = await fixture();
   app.im.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version) VALUES('mine',?,'Laptop','online','',0,''),('other','other','Other','online','',0,'')").run(owner);
-  const rpc = vi.spyOn(app.im.gateway, 'request').mockResolvedValue({ models: [], api_key: 'never-return', operation: { state: 'testing', api_key: 'never-return' } });
+  const rpc = vi.spyOn(app.im.gateway, 'request').mockResolvedValue({ revision:'r1', models: [], api_key: 'never-return', operation: { id:'save-1', state: 'testing', api_key: 'never-return' } });
   expect((await app.inject({ method: 'POST', url: '/im/v1/nodes/other/setup', headers, payload: { action: 'status' } })).statusCode).toBe(404);
   expect(rpc).not.toHaveBeenCalled();
   const response = await app.inject({ method: 'POST', url: '/im/v1/nodes/mine/setup', headers, payload: { action: 'status' } });

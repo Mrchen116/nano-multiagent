@@ -1,0 +1,70 @@
+import {z} from 'zod';
+import {isRasterImageMime} from './chat.js';
+import {bool,count,dataObject,id,ids,rpc,text} from './runtime-rpc-schema.js';
+
+const page = {cursor:text.optional(),limit:count.optional()};
+const history = {target:text.optional(),before:text.optional(),after:text.optional(),
+  participant_id:text.optional(),sender_source_id:text.optional(),...page};
+const message = z.object({target:id,text:text.optional(),reply_to_message_id:id.optional(),incident_ref:id.optional(),
+  local_images:ids.optional(),local_files:ids.optional(),attachments:z.array(z.object({url:text})).max(5).optional(),receipt_of:id.optional(),
+  interactive:dataObject.optional(),task_cards:z.array(dataObject).optional()});
+const content = z.array(z.object({type:id,text:text.optional()}));
+const schedule = z.object({id});
+const none = z.object({});
+
+const inboxPart = z.object({type:id, text:text.optional(), content_type:text.optional(), url:text.optional(), file_name:text.optional()})
+  .refine(part => !isRasterImageMime(part.content_type) || Boolean(part.url), {path:['url'],message:'An image part requires its attachment URL'});
+const inboxReplies = {
+  read: z.object({messages:z.array(z.object({id,content:z.array(inboxPart)}))}),
+  check: z.object({sources:z.array(z.object({target:id,unread:count,mentions:count}))}),
+  review: z.object({kind:id,other_admitted_inputs_available:z.literal(true)}),
+};
+
+// Relay-owned tool results retain their product fields for the model. Native code that reads a
+// result consumes the fields declared for that call (e.g. clipboard claims and image admission).
+export const productCalls = {
+  inbox:rpc(z.discriminatedUnion('action',[z.object({action:z.literal('check')}),
+    z.object({action:z.literal('read'),target:id,...page}),z.object({action:z.literal('review'),message_id:id})]),dataObject),
+  conversations:rpc(z.object({action:z.enum(['list','info','create','join']),scope:text.optional(),target:text.optional(),
+    query:text.optional(),title:text.optional(),visibility:text.optional(),participant_ids:ids.optional(),...page}),dataObject),
+  read_messages:rpc(z.object({...history,message_id:id.optional(),around_message_id:id.optional()}),dataObject),
+  search_messages:rpc(z.object({...history,query:text.optional(),keywords:ids.optional(),sort:text.optional()}),dataObject),
+  threads:rpc(z.object({action:z.enum(['list','follow','unfollow']),target:text.optional(),reason:text.optional(),...page}),dataObject),
+  download_attachment:rpc(z.object({attachment_id:id,attachment_url:id.optional()}),
+    z.object({attachment_id:id,local_path:id,file_name:text,content_type:text,byte_size:count,sha256:id})),
+  events:rpc(z.object({action:z.enum(['list','read','ack','sources']),event_id:id.optional(),event_ids:ids.optional(),source_id:id.optional(),status:text.optional(),...page}),dataObject),
+  propose_event_source:rpc(z.object({action:z.enum(['create','update','disable','delete']),request_key:id,source_message_id:id,target_source_id:id.optional(),draft:dataObject}),dataObject),
+  send_message:rpc(message,dataObject),
+  send_user_message:rpc(message,dataObject),
+  'send_message.context':rpc(z.object({target:text.optional()}),z.object({target:text,sender:z.object({type:z.literal('agent'),agent_id:id}),
+    recipient:z.object({kind:z.enum(['owner','user','agent','group','unknown'])}),channel:text.optional()})),
+  'computer.request':rpc(z.object({ref:id,read:id,afterReads:ids.optional()}),z.object({id,text,ownerContext:text.optional()}).nullable()),
+  'computer.claim':rpc(z.object({id}),bool),
+  'inbox.image':rpc(z.object({url:id,message_id:id}),z.object({data:text,source:z.object({conversationId:id,messageId:id,url:id})})),
+  'inbox.prepare':rpc(z.object({content}),z.object({prepared:z.literal(true)})),
+  'memory.resolve_request':rpc(z.object({ref:id}),id),
+  'memory.sources.refresh':rpc(z.object({includePendingTaskContext:bool.optional()}),z.object({synchronized:bool,pendingTaskContext:z.array(dataObject).optional()})),
+  'memory.conversations':rpc(z.object({action:z.enum(['info','read','search']),target:id,message_id:text.optional(),cutoff:z.number(),afterTime:z.number()})
+    .refine(v=>v.afterTime<=v.cutoff),dataObject),
+  'schedule.run':rpc(schedule,dataObject),
+  'schedule.history':rpc(schedule,dataObject),
+  'schedule.delete':rpc(schedule,dataObject),
+  task_graph:rpc(z.object({action:id,target:text.optional()}),dataObject),
+  personal_sources:rpc(z.object({action:z.enum(['list','include','exclude']),conversation_id:id.optional(),source_message_id:id.optional(),expected_revision:count.optional()}),dataObject),
+  agent_creation:rpc(z.object({action:z.enum(['options','create','status']),node_id:id.optional(),request_key:id.optional(),source_message_id:id.optional(),configuration:dataObject.optional()}),dataObject),
+  'pa.authorization':rpc(none,dataObject),
+};
+
+export type ProductCallMethod = keyof typeof productCalls;
+
+/** Decode the nested tool operation at the same boundary as its identity envelope. */
+export function checkProductCall(side:'input'|'result', envelope:unknown, value:unknown) {
+  const check = z.object({method:z.enum(Object.keys(productCalls) as ProductCallMethod[]),args:dataObject}).parse(envelope);
+  let schema: z.ZodType = productCalls[check.method][side];
+  if (side === 'result' && check.method === 'inbox') {
+    const {action} = productCalls.inbox.input.parse(check.args);
+    schema = inboxReplies[action];
+  }
+  const result = schema.safeParse(side === 'input' ? check.args : value);
+  if (!result.success) throw new Error('Invalid product.call '+check.method+' '+side+' at '+(result.error.issues[0]?.path.join('.') || '<root>'));
+}

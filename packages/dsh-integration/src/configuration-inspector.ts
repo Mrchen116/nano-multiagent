@@ -343,10 +343,8 @@ export class ConfigurationInspector {
       const operation = (async () => {
         if (startupMs) {
           const unsubscribe = worker!.rpc.onNotification((method,value) => {
-            const count = (value as {modules?:number} | null)?.modules;
-            if (method !== 'configuration.startup.progress' || typeof count !== 'number' || !Number.isSafeInteger(count)
-              || count <= modules || signal.aborted || Date.now() >= expiresAt) return;
-            modules = count;
+            if (method !== 'configuration.startup.progress' || value.modules <= modules || signal.aborted || Date.now() >= expiresAt) return;
+            modules = value.modules;
             clearTimeout(timer);
             timer = armStartup();
           });

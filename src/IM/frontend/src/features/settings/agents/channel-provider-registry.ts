@@ -1,3 +1,4 @@
+import {channelForm, type CreateAgentChannelInput} from "@nano/product-contracts/im-control-http";
 import type {
   AgentChannel,
   AgentChannelRemoval,
@@ -58,10 +59,7 @@ export interface ChannelProviderFormState {
   credentialMode: CredentialMode;
 }
 
-export interface SerializedChannelProviderForm {
-  config: Record<string, string>;
-  credentials: ChannelCredentialsInput;
-}
+export type SerializedChannelProviderForm = Pick<CreateAgentChannelInput, "config" | "credentials">;
 
 export const FEISHU_OPEN_PLATFORM_URL =
   "https://open.feishu.cn/page/launcher?from=backend_oneclick";
@@ -244,7 +242,7 @@ export function serializeProviderForm(
       credentials[field.wireKey] = form.values[field.name]?.trim() ?? "";
     }
   }
-  return { config, credentials };
+  return channelForm.parse({config,credentials});
 }
 
 export function providerSummary(

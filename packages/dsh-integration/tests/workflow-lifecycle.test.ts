@@ -101,6 +101,8 @@ export function apply(ctx){const seen=new Set();ctx.on('llm/stream',async functi
       });
     await init([]);
     await client!.rpc.request("session.ensure", binding);
+    expect(await client!.rpc.request('session.status', {sessionId:binding.sessionId})).toEqual({status:'idle'});
+    expect(await client!.rpc.request('workflow.catalog', {sessionId:binding.sessionId})).toEqual(expect.any(Array));
     const first = await launch(
       "restart",
       `const a=await agent('CHILD:BLOCK');return [a,await agent('CHILD:NEXT')];`,

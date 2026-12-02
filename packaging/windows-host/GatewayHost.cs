@@ -30,73 +30,74 @@ internal static class GatewayHost {
         Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), Utf8) {AutoFlush = true});
         Console.SetError(new StreamWriter(Console.OpenStandardError(), Utf8) {AutoFlush = true});
         try {
-            switch (args[0]) {
-                case "birth": Console.Write(Birth(Int32.Parse(args[1]))); return 0;
-                case "boot":
-                case "boot-filetime":
+            var call = WindowsHostCall.Parse(args, false);
+            switch (call.Name) {
+                case WindowsHostCall.Birth: call.Write(Birth(Int32.Parse(call.ArgPid))); return 0;
+                case WindowsHostCall.Boot:
+                case WindowsHostCall.BootFiletime:
                     using (var os = new ManagementObjectSearcher("SELECT LastBootUpTime FROM Win32_OperatingSystem"))
                     using (var rows = os.Get()) foreach (ManagementObject row in rows) {
                         DateTime boot = ManagementDateTimeConverter.ToDateTime((string)row["LastBootUpTime"]).ToUniversalTime();
-                        Console.Write(args[0] == "boot-filetime" ? boot.ToFileTimeUtc() : boot.Ticks); return 0;
+                        call.Write(call.Name == WindowsHostCall.BootFiletime ? boot.ToFileTimeUtc() : boot.Ticks); return 0;
                     }
                     throw new Exception("Windows did not report LastBootUpTime");
-                case "open-browser":
-                    var url = new Uri(args[1], UriKind.Absolute);
+                case WindowsHostCall.OpenBrowser:
+                    var url = new Uri(call.ArgUrl, UriKind.Absolute);
                     if ((url.Scheme != "https" && url.Scheme != "http") || url.UserInfo != "") throw new Exception("Invalid account confirmation URL");
                     Process.Start(new ProcessStartInfo(url.AbsoluteUri) {UseShellExecute = true}); return 0;
-                case "confirm-transfer":
-                    var answer = MessageBox.Show(args[1], "Crewden", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
-                    Console.Write(answer == DialogResult.Yes ? "yes" : "no"); return 0;
-                case "private-directory":
+                case WindowsHostCall.ConfirmTransfer:
+                    var answer = MessageBox.Show(call.ArgMessage, "Crewden", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                    call.Write(answer == DialogResult.Yes ? "yes" : "no"); return 0;
+                case WindowsHostCall.PrivateDirectory:
                     var acl = new DirectorySecurity();
                     acl.SetAccessRuleProtection(true, false);
                     acl.AddAccessRule(new FileSystemAccessRule(User, FileSystemRights.FullControl,
                         InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                    var dir = new DirectoryInfo(args[1]);
+                    var dir = new DirectoryInfo(call.ArgDirectory);
                     // An explicit config path may sit in an existing user directory.
                     // Only the product's own newly created connection directory is re-ACL'd.
                     if (!dir.Exists) dir.Create(acl);
                     return 0;
             }
-            string config = Path.GetFullPath(args[1]);
+            string config = Path.GetFullPath(call.ArgConfig);
             string key = Key(config);
-            if (args[0] == "serve") return Serve(config, key, Int32.Parse(args[2]), args.Length > 3 ? args[3] : null);
-            if (args[0] == "worker") return Worker(config, args[2], args[3]);
-            if (args[0] == "launch-worker") {
-                Request(key, "worker " + Int32.Parse(args[3]) + " " + args[4] + " " + Guid.Parse(args[2]).ToString());
+            if (call.Name == WindowsHostCall.Serve) return Serve(config, key, Int32.Parse(call.ArgGraceMs), call.ArgEncodedOrigin);
+            if (call.Name == WindowsHostCall.Worker) return Worker(config, call.ArgOperation, call.ArgPackage);
+            if (call.Name == WindowsHostCall.LaunchWorker) {
+                Request(key, WindowsPipeCall.Worker(call.ArgPid, call.ArgBirth, call.ArgOperation));
                 return 0;
             }
             dynamic service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
             service.Connect();
             dynamic folder = service.GetFolder("\\");
             dynamic task = FindTask(folder, key);
-            switch (args[0]) {
-                case "stop":
-                    if (args[2] != "0" || (task != null && task.GetInstances(0).Count != 0)) {
-                        Request(key, "stop " + args[2] + " " + args[3]);
+            switch (call.Name) {
+                case WindowsHostCall.Stop:
+                    if (call.ArgPid != "0" || (task != null && task.GetInstances(0).Count != 0)) {
+                        Request(key, WindowsPipeCall.Stop(call.ArgPid, call.ArgBirth));
                         // Wait for the scheduler to release its instance before an immediate restart.
                         for (int i = 0; i < 100 && task != null && task.GetInstances(0).Count != 0; i++) Thread.Sleep(100);
                         if (task != null && task.GetInstances(0).Count != 0) throw new Exception("Windows task did not finish");
                     }
                     if (task != null) task.Stop(0);
                     return 0;
-                case "autostart-status":
-                    Console.Write(Enabled(task) ? "enabled" : "disabled"); return 0;
-                case "autostart-on":
-                case "autostart-off":
-                case "start":
-                    bool start = args[0] == "start";
-                    bool configured = Boolean.Parse(args[3]);
+                case WindowsHostCall.AutostartStatus:
+                    call.Write(Enabled(task) ? "enabled" : "disabled"); return 0;
+                case WindowsHostCall.AutostartOn:
+                case WindowsHostCall.AutostartOff:
+                case WindowsHostCall.Start:
+                    bool start = call.Name == WindowsHostCall.Start;
+                    bool configured = Boolean.Parse(call.ArgAutostart);
                     string source = "Crewden gateway.autostart=" + configured;
                     // Preserve an applied GUI choice until an explicit change to gateway.autostart.
-                    bool enable = start ? (task != null && task.Definition.RegistrationInfo.Description == source ? Enabled(task) : configured) : args[0] == "autostart-on";
-                    task = Register(service, folder, key, enable, "serve " + Quote(config) + " " + Int32.Parse(args[2]) + " $(Arg0)", source);
+                    bool enable = start ? (task != null && task.Definition.RegistrationInfo.Description == source ? Enabled(task) : configured) : call.Name == WindowsHostCall.AutostartOn;
+                    task = Register(service, folder, key, enable, WindowsHostCall.ServeArguments(config: Quote(config), graceMs: Int32.Parse(call.ArgGraceMs).ToString(), encodedOrigin: "$(Arg0)"), source);
                     if (Enabled(task) != enable) throw new Exception("Windows did not apply the requested login setting");
                     if (start) {
-                        string origin = args.Length == 6 && args[4] == "--im-service-url" ? Convert.ToBase64String(Utf8.GetBytes(args[5])) : "-";
+                        string origin = call.ArgOrigin != null ? Convert.ToBase64String(Utf8.GetBytes(call.ArgOrigin)) : "-";
                         task.Run(origin);
                     }
-                    Console.Write(enable ? "enabled" : "disabled"); return 0;
+                    call.Write(enable ? "enabled" : "disabled"); return 0;
                 default: throw new Exception("Unknown GatewayHost command");
             }
         } catch (Exception ex) {
@@ -151,7 +152,7 @@ internal static class GatewayHost {
         string name = key + "-Update";
         dynamic task = FindTask(folder, name);
         if (task != null && task.GetInstances(0).Count > 0) return;
-        task = Register(service, folder, name, false, "worker " + Quote(config) + " " + Guid.Parse(operation).ToString() + " " + Quote(package), "Crewden update coordinator");
+        task = Register(service, folder, name, false, WindowsHostCall.WorkerArguments(config: Quote(config), operation: Guid.Parse(operation).ToString(), package: Quote(package)), "Crewden update coordinator");
         task.Run(null);
     }
     static int Worker(string config, string operation, string package) {
@@ -216,14 +217,14 @@ internal static class GatewayHost {
         return start.ToString(CultureInfo.InvariantCulture);
     }
 
-    static void Request(string key, string command) {
+    static void Request(string key, WindowsPipeCall command) {
         using (var pipe = new NamedPipeClientStream(".", key, PipeDirection.InOut, PipeOptions.None, TokenImpersonationLevel.Identification)) {
             pipe.Connect(5000);
             using (var writer = new StreamWriter(pipe, Utf8, 1024, true))
             using (var reader = new StreamReader(pipe, Utf8, false, 1024, true)) {
-                writer.WriteLine(command); writer.Flush();
+                writer.WriteLine(command.Encode()); writer.Flush();
                 string reply = reader.ReadLine();
-                if (reply != "OK") throw new Exception(reply ?? "Gateway control channel closed");
+                if (reply != WindowsPipeCall.Acknowledged) throw new Exception(reply ?? "Gateway control channel closed");
             }
         }
     }
@@ -251,18 +252,17 @@ internal static class GatewayHost {
                         using (var reader = new StreamReader(pipe, Utf8, false, 1024, true))
                         using (var writer = new StreamWriter(pipe, Utf8, 1024, true)) {
                             try {
-                                var fields = (reader.ReadLine() ?? "").Split(' ');
-                                bool stop = fields[0] == "stop";
-                                if (fields.Length < 3 || (!stop && fields[0] != "worker")) throw new Exception("Unknown host request");
+                                var request = WindowsPipeCall.Decode(reader.ReadLine());
+                                bool stop = request.StopsGateway;
                                 lock (gate) {
-                                    if (!(stop && fields[1] == "0") && (child == null || Int32.Parse(fields[1]) != child.Pid || fields[2] != child.Birth))
+                                    if (!(stop && request.Pid == 0) && (child == null || request.Pid != child.Pid || request.Birth != child.Birth))
                                         throw new Exception("Gateway process identity changed");
                                     if (stop) {
                                         graceful.Set();
                                         if (child != null) child.Stop(grace);
-                                    } else ScheduleWorker(config, key, fields[3], package);
+                                    } else ScheduleWorker(config, key, request.Operation.Value.ToString(), package);
                                 }
-                                writer.WriteLine("OK");
+                                writer.WriteLine(WindowsPipeCall.Acknowledged);
                             } catch (Exception e) { writer.WriteLine(e.Message); }
                             writer.Flush();
                         }

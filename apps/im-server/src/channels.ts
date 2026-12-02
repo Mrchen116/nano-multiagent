@@ -1,3 +1,6 @@
+import { gatewayChannelManifest, type GatewayChannelManifest } from '@nano/product-contracts/im-chat-http';
+import { channelHttp, wechatInput } from '@nano/product-contracts/im-control-http';
+import { jsonRouteOptions } from './json-response.js';
 import { requireSettingsNodeOnline } from "./agent-settings.js";
 import { agentAvailable } from "./identity.js";
 import {
@@ -218,6 +221,8 @@ function view(r: Row): Row {
   };
 }
 /** Own the desired manifest, secret-free projections and runtime receipt CAS. */
+const storedChannelManifest = gatewayChannelManifest.omit({request_id: true});
+
 export class ChannelService {
   constructor(private db: DatabaseSync) {}
   private agent(owner: string, agent: string) {
@@ -282,10 +287,10 @@ export class ChannelService {
       ).map(removalView),
     ];
   }
-  manifest(node: string): Row | null {
+  manifest(node: string) {
     const h = one(this.db, "SELECT * FROM channel_manifest_heads WHERE node_id=?", node);
     if (!h) return null;
-    return {
+    return storedChannelManifest.parse({
       owner_id: h.owner_id,
       node_id: node,
       manifest_revision: h.manifest_revision,
@@ -319,7 +324,7 @@ export class ChannelService {
         node,
         h.owner_id,
       ),
-    };
+    });
   }
   private changedChannel(owner: string, agent: string, node: string, id: string) {
     this.advance(owner, node);
@@ -863,7 +868,7 @@ export class ChannelService {
 }
 export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
   const service = new ChannelService(ctx.db),
-    push = (manifest: Row) =>
+    push = (manifest: Omit<GatewayChannelManifest, 'request_id'>) =>
       ctx.gateway.send(manifest.node_id, {
         type: "channel.reconcile",
         payload: { ...manifest, request_id: randomUUID().replaceAll("-", "") },
@@ -877,10 +882,9 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
     requireSettingsNodeOnline(ctx,profile);
     return owner;
   };
-  app.get("/im/v1/agents/:agent_id/channels", async (req) =>
-    service.list((await ctx.identity.authenticateRequest(req)).owner_id, params(req).agent_id),
-  );
-  app.post("/im/v1/agents/:agent_id/channels", async (req, reply) => {
+  app.route({...jsonRouteOptions(channelHttp.list), handler: async (req) =>
+    service.list((await ctx.identity.authenticateRequest(req)).owner_id, params(req).agent_id)});
+  app.route({...jsonRouteOptions(channelHttp.create), handler: async (req, reply) => {
     const result = service.create(
       writable(req),
       params(req).agent_id,
@@ -888,8 +892,8 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
     );
     push(result.manifest);
     return reply.code(201).send(result.resource);
-  });
-  app.patch("/im/v1/agents/:agent_id/channels/:channel_id", async (req) => {
+  }});
+  app.route({...jsonRouteOptions(channelHttp.edit), handler: async (req) => {
     const p = params(req),
       result = service.update(
         writable(req),
@@ -899,10 +903,10 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
       );
     push(result.manifest);
     return result.resource;
-  });
-  app.delete("/im/v1/agents/:agent_id/channels/:channel_id", async (req) => {
+  }});
+  app.route({...jsonRouteOptions(channelHttp.remove), handler: async (req) => {
     const p = params(req),
-      revision = Number(query(req).channel_revision);
+      revision = Number(query(req, channelHttp.remove.route).channel_revision);
     if (!Number.isInteger(revision) || revision < 1) channelError("channel_revision_invalid");
     const result = service.delete(
       writable(req),
@@ -912,8 +916,8 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
     );
     push(result.manifest);
     return result.resource;
-  });
-  app.post("/im/v1/agents/:agent_id/channels/:channel_id/actions/reconnect", async (req) => {
+  }});
+  app.route({...jsonRouteOptions(channelHttp.reconnect), handler: async (req) => {
     const p = params(req),
       r = service.reconnect(
         writable(req),
@@ -931,8 +935,8 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
     )
       channelError("channel_node_offline", 409);
     return r.resource;
-  });
-  app.post("/im/v1/agents/:agent_id/channel-removals/:channel_id/actions/retry", async (req) => {
+  }});
+  app.route({...jsonRouteOptions(channelHttp.retryRemoval), handler: async (req) => {
     const p = params(req),
       r = service.retry(
         writable(req,true),
@@ -941,12 +945,12 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
       );
     if (!push(r.manifest)) channelError("channel_node_offline", 409);
     return r.resource;
-  });
+  }});
   const wechatSetups = new Map<
     string,
     { owner: string; agentId: string; editingChannelId?: string; channelRevision?: number; committed?: Row }
   >();
-  app.post("/im/v1/agents/:agent_id/channels/wechat/setup", async (req) => {
+  app.route({...jsonRouteOptions(channelHttp.wechat), handler: async (req) => {
     const owner = writable(req),
       agentId = params(req).agent_id,
       b = body(req) ?? {},
@@ -963,6 +967,8 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
       channelError("channel_revision_invalid");
 
     if (action === "start") {
+      if (!wechatInput.safeParse({action,editing_channel_id:editingChannelId,channel_revision:channelRevision}).success)
+        channelError("channel_config_invalid");
       const nodeId = service.preflightWeChatSetup(owner, agentId, editingChannelId, channelRevision);
       const reply = await ctx.gateway.request(nodeId, "node.wechat.setup.request", {
         action: "start",
@@ -1004,6 +1010,7 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
       rpcPayload = { action: "status", agent_id: agentId, setup_id: setupId };
     }
 
+    if (!wechatInput.safeParse(rpcPayload).success) channelError("channel_config_invalid");
     const reply = await ctx.gateway.request(profile.node_id, "node.wechat.setup.request", rpcPayload);
     if (action === "cancel") wechatSetups.delete(setupId);
     if (reply.state === "confirmed" && reply.binding) {
@@ -1016,5 +1023,5 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
     }
     const { binding: _neverEcho, ...safe } = reply;
     return safe;
-  });
+  }});
 }

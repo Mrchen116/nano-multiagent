@@ -1,3 +1,6 @@
+import { onboardingHttp } from '@nano/product-contracts/im-onboarding-http';
+import { publicInstall, readBootstrap } from '@nano/product-contracts/im-bootstrap';
+import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { MacInstallGuide } from '../../desktop/mac-install-guide';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -31,15 +34,7 @@ export function detectVisitorPlatform(
 }
 
 function readPublicInstallBootstrap(): PublicInstallMaterials | null {
-  if (typeof document === 'undefined') return null;
-  const el = document.getElementById('nano-public-install');
-  if (!el?.textContent) return null;
-  try {
-    const parsed = JSON.parse(el.textContent) as PublicInstallMaterials;
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
-  }
+  return typeof document === 'undefined' ? null : readBootstrap(document, publicInstall);
 }
 
 /** Load public client download metadata from HTML bootstrap (0 network calls on Web) or loopback/dev API. */
@@ -60,15 +55,17 @@ export function usePublicInstallMaterials() {
       return;
     }
     const controller = new AbortController();
+    const install = onboardingHttp.install.request({});
     Promise.resolve(
-      globalThis.fetch('/im/v1/public/install', {
+      fetchImHttp(install.path, {
+        ...install.init,
         credentials: 'same-origin',
         signal: controller.signal,
       }),
     )
       .then(async response => {
         if (!response || !response.ok) return null;
-        return (await response.json()) as PublicInstallMaterials;
+        return install.decode(await response.json());
       })
       .then(data => {
         if (!controller.signal.aborted && data && typeof data === 'object') {

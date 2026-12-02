@@ -122,7 +122,10 @@ describe("Desktop draft and unsaved-form preservation", () => {
         return Response.json(makeSnapshot());
       }
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
-        return Response.json({ ownership: "unbound" });
+        return new Response(JSON.stringify({ ownership: "unbound", node_name: "Fixture computer" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
       }
       if (url === "/im/v1/conversations" || url.split("?")[0] === "/im/v1/nodes") {
         return Response.json([]);
@@ -210,19 +213,28 @@ describe("Desktop draft and unsaved-form preservation", () => {
         return Response.json(currentSnap);
       }
       if (url === "/im/v1/onboarding") {
-        return Response.json({
-          nodes: [{ node_id: "node-1", node_name: "Mac", status: "online", alias: null }],
-          install: { available: true, origin: "https://im.crewden.work", command: "curl" },
-        });
+        return new Response(
+          JSON.stringify({
+            nodes: [{ node_id: "node-1", node_name: "Mac", status: "online", alias: null }],
+            agents:[], install: { available: true, origin: "https://im.crewden.work", command: "curl", script_url:"https://im.crewden.work/install.sh" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
       }
       if (url.includes("/im/v1/nodes/node-1/setup")) {
-        return Response.json({
-          default_model: "gpt-5",
-          models: [{ model: "gpt-5", display_name: "GPT-5" }],
-        });
+        return new Response(
+          JSON.stringify({
+            default_model: "gpt-5",
+            revision:"1", services:[], catalog:[], workspace_base:"/tmp/workspace", models:[{provider:"fixture",model:"gpt-5",display_name:"GPT-5"}],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
       }
       if (url === "/im/v1/personal-agent") {
-        return Response.json({ binding: null, creation: null });
+        return new Response(JSON.stringify({ binding: null, policy:null, creation: null }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
       }
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
         return Response.json({ ownership: "managed_online", node_id: "node-1", node_name: "Mac" });

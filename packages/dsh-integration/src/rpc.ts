@@ -1,7 +1,10 @@
 /** Bidirectional JSON-RPC for the private node/runtime stdio connection. */
+import {decodeRuntimeNotification, knownWireMethod, validateWireValue, type RpcCarrier, type PrivateWireInput, type NotificationListener, type NotificationParams, type RuntimeNotification} from '@nano/product-contracts/runtime-rpc';
 import { createInterface, type Interface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 
+type RpcStreams = [input: Readable, output: Writable, onFailure?: (error: Error, source: RpcFailureSource) => void];
+interface HandlerOptions {pull?: string; beforeInput?: () => void}
 type Handler = (params: unknown) => unknown | Promise<unknown>;
 interface Pending { resolve(value: unknown): void; reject(error: Error): void }
 interface Frame { value: unknown; resolve(): void; reject(error: Error): void; key?: string }
@@ -16,9 +19,9 @@ export class RpcError extends Error {
 /** Keep response dispatch independent from handlers awaiting reverse calls. */
 export class RpcPeer {
   private readonly lines: Interface;
-  private readonly handlers = new Map<string, { handler: Handler; pull?: string }>();
+  private readonly handlers = new Map<string, HandlerOptions & { handler: Handler }>();
   private readonly pending = new Map<number, Pending>();
-  private readonly listeners = new Set<(method: string, params: unknown) => void>();
+  private readonly listeners = new Set<NotificationListener>();
   private nextId = 1;
   private closed = false;
   private readonly frames: Frame[] = [];
@@ -26,7 +29,13 @@ export class RpcPeer {
   private readonly pulls = new Map<string, Promise<void>>();
   private pulling = 0;
 
-  constructor(input: Readable, private readonly output: Writable, private readonly onFailure?: (error: Error, source: RpcFailureSource) => void) {
+  /** Open one declared wire protocol; the unbound constructor is also used by transport unit tests. */
+  static open(carrier: RpcCarrier, ...streams: RpcStreams): RpcPeer {
+    const [input, output, onFailure] = streams;
+    return new RpcPeer(input, output, onFailure, carrier);
+  }
+
+  constructor(input: Readable, private readonly output: Writable, private readonly onFailure?: (error: Error, source: RpcFailureSource) => void, private readonly carrier?: RpcCarrier) {
     this.lines = createInterface({ input, crlfDelay: Infinity });
     this.lines.on('line', line => { void this.receive(line); });
     this.lines.on('close', () => this.fail(new Error('RPC input ended'), 'input_closed'));
@@ -39,24 +48,31 @@ export class RpcPeer {
   }
 
   /** Register a method. Paged producers in one lane serialize through writeout. */
-  handle(method: string, handler: Handler, options?: {pull?: string}): () => void {
+  handle(method: string, handler: Handler, options?: HandlerOptions): () => void {
+    if (this.carrier && !knownWireMethod(this.carrier, method)) throw new RpcError(-32601, 'Unknown '+this.carrier+' method: '+method);
     if (this.handlers.has(method)) throw new Error(`RPC handler already registered: ${method}`);
-    this.handlers.set(method, {handler, pull: options?.pull});
+    this.handlers.set(method, {handler, ...options});
     return () => { this.handlers.delete(method); };
   }
 
   /** Observe one-way events without waiting for any in-flight request. */
-  onNotification(listener: (method: string, params: unknown) => void): () => void {
+  onNotification(listener: NotificationListener): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   }
 
   /** Send once; callers must query durable operation identity after uncertain loss. */
-  request(method: string, params: unknown): Promise<unknown> {
+  request<M extends string>(method: M, params: PrivateWireInput<NoInfer<M>>): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error('RPC connection closed'));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      if (this.carrier && !knownWireMethod(this.carrier, method)) throw new RpcError(-32601, 'Unknown '+this.carrier+' method: '+method);
+      this.pending.set(id, {resolve: value => {
+        try {
+          if (this.carrier) validateWireValue(this.carrier, method, 'result', params, value);
+          resolve(value);
+        } catch (error) { reject(new RpcError(-32603, (error as Error).message)); }
+      }, reject});
       void this.send({ jsonrpc: '2.0', id, method, params }).catch(error => {
         this.pending.delete(id); reject(error);
       });
@@ -64,7 +80,7 @@ export class RpcPeer {
   }
 
   /** Publish a notification; replaceable hints may be combined while blocked. */
-  notify(method: string, params: unknown, key?: string): void {
+  notify<N extends RuntimeNotification>(method: N, params: NotificationParams<NoInfer<N>>, key?: string): void {
     if (!this.closed) void this.send({ jsonrpc: '2.0', method, params }, key).catch(error => this.fail(error));
   }
 
@@ -143,7 +159,10 @@ export class RpcPeer {
     }
     if (typeof message.method === 'string') {
       if (message.id === undefined) {
-        for (const listener of this.listeners) listener(message.method, message.params);
+        let notice;
+        try { notice = decodeRuntimeNotification(message.method, message.params); }
+        catch (error) { this.fail(error as Error); return; }
+        for (const listener of this.listeners) listener(...notice);
         return;
       }
       const entry = this.handlers.get(message.method);
@@ -152,6 +171,11 @@ export class RpcPeer {
         let response: unknown;
         try {
           if (!entry) throw new RpcError(-32601, `Unknown method: ${message.method}`);
+          entry.beforeInput?.();
+          if (this.carrier) {
+            try { validateWireValue(this.carrier, message.method as string, 'input', message.params, message.params); }
+            catch (error) { throw new RpcError(-32602, (error as Error).message); }
+          }
           const result = await entry.handler(message.params);
           response = {jsonrpc:'2.0', id:message.id, result:result ?? null};
         } catch (error) {

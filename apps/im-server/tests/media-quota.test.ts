@@ -18,7 +18,9 @@ async function fixture(seed: {owner: string; bytes: number; state?: string}[] = 
   db.prepare("INSERT INTO conversations(id,title,type,created_at) VALUES('chat','Chat','group','2026-01-01')").run();
   for (const [index, row] of seed.entries()) db.prepare('INSERT INTO attachment_storage VALUES(?,?,?,?)').run(`seed-${index}`, row.owner, row.bytes, row.state ?? 'stored');
   const handlers = new Map<string, (req: any, reply: any) => Promise<any>>();
-  const app = { get() {}, post(path: string, handler: any) { handlers.set(path, handler); },
+  const app = { route({method,url,handler}: {method:string;url:string;handler:(req:any,reply:any)=>Promise<any>}) {
+      if (method === 'POST') handlers.set(url,handler);
+    },
     async register(install: (app: any) => Promise<void>) { await install(app); }, removeAllContentTypeParsers() {}, addContentTypeParser() {} };
   let denied = false;
   const ctx = { db, dbPath: join(directory, 'im.db'), identity: { rateLimit() {} },

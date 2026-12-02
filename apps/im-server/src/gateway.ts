@@ -1,3 +1,5 @@
+import type {ToNodeRequest} from '@nano/product-contracts/im-chat-http';
+import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeChatOperation, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync } from '@nano/product-contracts/im-chat-http';
 import { cancelChatRelay, canAgentAccessConversation, chatAllowed } from './collaboration.js';
 import {registerWorkRedactions} from './work-sync.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
@@ -17,7 +19,7 @@ import type { ChatStreamReceipt } from '@nano/product-contracts';
 import { randomBytes, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type WebSocket from "ws";
-import { all, chatId, one, now, fail, transaction, type Row, type ImContext } from "./context.js";
+import { all, chatId, one, now, fail, query, transaction, type Row, type ImContext } from "./context.js";
 import { threadAddressesAgent, threadRelayMetadata } from "./threads.js";
 import { TaskGraphService, TaskGraphError } from "./task-graphs.js";
 import { Work } from "./work.js";
@@ -130,9 +132,23 @@ export class Gateway {
       socket.close(1013, "outbound backlog");
       return false;
     }
+    if (frame.op === 'event') {
+      // An old or malformed durable event must not abort the mutation or poison replay for this viewer.
+      try {
+        if (!userEventFrame(frame)) throw new TypeError('invalid IM user event');
+      } catch {
+        socket.send(JSON.stringify(userResync.frame('invalid_event')));
+        return false;
+      }
+    } else if (frame.type !== undefined) {
+      imToNodeFrame(frame);
+      if (frame.type === 'relay.message') decodeRelayInput(frame.payload);
+      else checkNodeNotice(frame.type,frame.payload);
+    }
     socket.send(JSON.stringify(frame));
     return true;
   }
+  send(nodeId: string, frame: ToNodeRequest): boolean;
   send(nodeId: string, frame: Row): boolean {
     const c = this.nodes.get(nodeId);
     if(frame.type==='agent.work.permission'&&!lifecycleAllows(this.ctx.db,frame.payload.root_agent_id,frame.payload.lifecycle_revision))return false;
@@ -349,10 +365,7 @@ export class Gateway {
     const cutoff = new Date(Date.now() - 15 * 60000).toISOString();
     const expired = cursor > 0 && heads.some(e => e.created_at < cutoff);
     if (heads.length > 2000 || expired) {
-      this.write(b.socket, {
-        op: "resync_required",
-        reason: heads.length > 2000 ? "gap_too_large" : "replay_window_expired",
-      });
+      this.write(b.socket,userResync.frame(heads.length > 2000 ? 'gap_too_large' : 'replay_window_expired'));
     } else if (heads.length) {
       const replayFrames: Row[] = [];
       for (const e of all(
@@ -401,8 +414,9 @@ export class Gateway {
   register(c: Connection, p: Row): Row {
     const db = this.ctx.db;
     if (p.node_id !== c.node_id || !this.valid(c)) fail(403, "node identity mismatch");
-    if (!Array.isArray(p.agents) || p.agents.some((x: unknown) => typeof x !== "string"))
+    if (!nodeRegistration.shape.agents.safeParse(p.agents).success)
       fail(400, "agents must be strings");
+    if (!nodeRegistration.safeParse(p).success) fail(400,"invalid node registration");
     // A restored PA no longer belongs to this node; keep its ordinary Agents reconnectable.
     p={...p,agents:p.agents.filter((id:string)=>{
       if (one(db,"SELECT 1 FROM agent_deletions WHERE agent_id=? AND state='deleted'",id)) return false;
@@ -526,7 +540,9 @@ export class Gateway {
       const writes=this.taskWrites.get(key)??new Set<Promise<Row>>();this.taskWrites.set(key,writes);writes.add(work);
       void work.finally(()=>{writes.delete(work);if(!writes.size)this.taskWrites.delete(key);}).catch(()=>{});
     }
-    return work;
+    const reply=await work;
+    checkGatewayReply(type,imToNodeFrame(reply),p);
+    return reply;
   }
   private async handleFrame(c: Connection, type: string, p: Row): Promise<Row> {
     const db = this.ctx.db,
@@ -728,7 +744,7 @@ export class Gateway {
     }
     if (type === "node.delivery_receipt") {
       if (typeof p.external_source_message_id === "string") {
-        if (!['sent','accepted','completed','failed','read'].includes(String(p.delivery_status))) fail(400,'invalid_delivery_status');
+        if (!receiptStatus.safeParse(p.delivery_status).success) fail(400,'invalid_delivery_status');
         const targetAgent = this.requireAgent(c, String(p.agent_id ?? ""));
         const m = one(
           db,
@@ -777,7 +793,7 @@ export class Gateway {
         s.delivery.receipt(c.node_id,p.relay_task_id);
         return ack({relay_task_id:p.relay_task_id});
       }
-      if (!['sent','accepted','completed','failed','read'].includes(p.delivery_status)) fail(400,'invalid_delivery_status');
+      if (!receiptStatus.safeParse(p.delivery_status).success) fail(400,'invalid_delivery_status');
       const scopeCancelled=relay.status==='cancelled' && relay.receipt_detail==='collaboration_scope' && relay.receipt_status!=='skipped';
       if (input.metadata?.agent_receipt && (relay.status !== 'cancelled'||scopeCancelled) && ['sent','read'].includes(p.delivery_status)) {
         const stage = p.delivery_status === 'read' ? 2 : 1;
@@ -1025,7 +1041,7 @@ export class Gateway {
 }
 export function registerSockets(app: FastifyInstance, ctx: ImContext) {
   const g = ctx.gateway;
-  app.get("/im/ws/gateway", { websocket: true }, (socket, req) => {
+  app.get(chatRelayHttp.gatewaySocket.route.url, { websocket: true }, (socket, req) => {
     const token = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
     const identity = ctx.identity.authenticateRuntime(token);
     if (!identity) {
@@ -1063,11 +1079,12 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
         let frame: Row = {};
         try {
           const decoded: unknown = JSON.parse(raw.toString());
-          if (!isRecord(decoded) || typeof decoded.type !== 'string'
-            || decoded.payload != null && !isRecord(decoded.payload)) fail(400, 'invalid_message');
-          frame = decoded;
+          frame = nodeToImFrame(decoded);
           if(frame.type!=='node.register')await registration;
-          const result = await g.handle(c, frame.type, frame.payload ?? {});
+          try { checkNodeChatOperation(frame.type,frame.payload); }
+          catch (error) { fail(400,error instanceof Error && error.message.startsWith('unsupported_message_type') ? 'unsupported_message_type' : 'invalid_message'); }
+          const result = await g.handle(c, frame.type, frame.payload);
+          if (frame.type === 'node.register' && result.type === 'ack') nodeRegistrationAck.provided.parse(result.payload);
           g.write(socket, {...result,payload:{...result.payload,request_id:frame.payload?.request_id}});
           if (frame.type === "node.register" && result.type === "ack") {
             ctx.updates?.reconnect(c);
@@ -1104,6 +1121,8 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
             ctx.messaging.delivery.drain(c.node_id);
           }
         } catch (e) {
+          // A command may already have committed. A disconnect lets the Node reconcile an unknown delivery.
+          if (e instanceof GatewayReplyError) {socket.close(1011,"invalid IM receipt");return;}
           g.write(socket, {
             type: "error",
             payload: {
@@ -1126,7 +1145,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
     });
     socket.on("close", () => g.disconnect(c));
   });
-  app.get("/im/ws/user", { websocket: true }, (socket, req) => {
+  app.get(chatRelayHttp.userSocket.route.url, { websocket: true }, (socket, req) => {
     const origin = req.headers.origin;
     if (
       ![
@@ -1143,7 +1162,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
       socket.close(1013);
       return;
     }
-    const session = ctx.identity.consumeTicket((req.query as Row).ticket ?? "");
+    const session = ctx.identity.consumeTicket(query(req, chatRelayHttp.userSocket.route).ticket ?? "");
     if (!session) {
       socket.close(1008);
       return;
@@ -1186,14 +1205,14 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
         return;
       }
       try {
-        const p = JSON.parse(raw.toString());
-        if (p.op === "resume") {
+        const p = userControl(JSON.parse(raw.toString()));
+        if (p?.op === "resume") {
           clearTimeout(timer);
           g.replay(
             b,
-            Number.isSafeInteger(p.after_event_id) && p.after_event_id >= 0 ? p.after_event_id : 0,
+            p.after_event_id,
           );
-        } else if (p.op === "ping") g.write(socket, { op: "pong" });
+        } else if (p?.op === "ping") g.write(socket,userPong);
       } catch {
         socket.close(1003);
       }

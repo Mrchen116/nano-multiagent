@@ -25,7 +25,7 @@ function mockNodes(nodes: unknown[]) {
         Response.json(nodes)
       );
     }
-    if (url === "/im/v1/onboarding") return Promise.resolve(new Response(JSON.stringify({ agents: [], install: { available: false } }), { status: 200 }));
+    if (url === "/im/v1/onboarding") return Promise.resolve(new Response(JSON.stringify({nodes:[],agents:[],install:{available:false,origin:"https://im.test",command:"",script_url:""}}), { status: 200 }));
     if (url === "/im/v1/agents") {
       return Promise.resolve(
         Response.json({ items: [] })
@@ -91,7 +91,7 @@ describe("nodes page — status pill + last_error + empty state", () => {
 
     mockNodes([{
       node_id: "new-device", node_name: "My laptop", owner_id: "owner-1", status: "online",
-      last_heartbeat_at: null, agent_count: 0, version: "1.8.2", alias: null,
+      last_heartbeat_at: "", agent_count: 0, version: "1.8.2", alias: null,
       relay_enabled: true, reporting_enabled: true, last_error: null
     }]);
     await userEvent.setup().click(screen.getByRole("button", { name: "Finished on the computer? Refresh list" }));
@@ -104,7 +104,7 @@ describe("nodes page — status pill + last_error + empty state", () => {
   it("keeps loaded devices and marks stale data when a background refresh fails", async () => {
     mockNodes([{
       node_id: "node-a", node_name: "My laptop", owner_id: "owner-1", status: "online",
-      last_heartbeat_at: null, agent_count: 0, version: "1.8.2", alias: null,
+      last_heartbeat_at: "", agent_count: 0, version: "1.8.2", alias: null,
       relay_enabled: true, reporting_enabled: true, last_error: null
     }]);
     const client = createTestQueryClient();

@@ -1,3 +1,4 @@
+use crate::generated_desktop_local::{self, LocalAdminCommand, LocalBridgeMethod, LocalBridgeReply};
 use crate::autostart::{get_desktop_login_autostart, set_desktop_login_autostart};
 use crate::config::{
     append_host_log, classify_deep_link_connect, current_desktop_platform_id,
@@ -36,6 +37,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as TungsteniteMsg;
+
+#[path = "generated_desktop_http.rs"]
+pub(crate) mod desktop_http;
 
 const CAP_COOKIE_NAME: &str = "__crewden_desktop_cap";
 
@@ -142,11 +146,9 @@ impl RunningHostServer {
         } else {
             "/chat"
         };
-        let mut u = url::Url::parse(&format!("http://127.0.0.1:{}/desktop/bootstrap", self.port))
+        let mut u = url::Url::parse(&format!("http://127.0.0.1:{}{}", self.port, desktop_http::BOOTSTRAP.path))
             .expect("valid loopback url");
-        u.query_pairs_mut()
-            .append_pair("nonce", &self.state.boot_nonce)
-            .append_pair("next", next);
+        desktop_http::BootstrapQuery { nonce: self.state.boot_nonce.clone(), next: Some(next.into()), _cb: None }.append_to(&mut u);
         u.to_string()
     }
 
@@ -472,10 +474,10 @@ pub async fn start_host_server_full(
         let _ = axum::serve(listener, router).await;
     });
 
-    let bootstrap_url = format!(
-        "http://127.0.0.1:{}/desktop/bootstrap?nonce={}&next=%2Fchat",
-        port, boot_nonce
-    );
+    let mut url = url::Url::parse(&format!("http://127.0.0.1:{}{}", port, desktop_http::BOOTSTRAP.path))
+        .expect("valid loopback URL");
+    desktop_http::BootstrapQuery { nonce: boot_nonce, next: Some("/chat".into()), _cb: None }.append_to(&mut url);
+    let bootstrap_url = url.to_string();
     Ok(RunningHostServer {
         state,
         port,
@@ -485,63 +487,33 @@ pub async fn start_host_server_full(
 }
 
 fn build_router(state: Arc<HostSharedState>) -> Router {
-    Router::new()
-        .route("/desktop/bootstrap", get(handle_bootstrap))
-        .route("/desktop/internal/status", get(handle_internal_status))
-        .route("/desktop/internal/reload-assets", post(handle_internal_reload))
-        .route("/desktop/internal/deep-link", post(handle_internal_deep_link))
-        .route("/desktop/internal/window-attention", post(handle_internal_attention))
-        .route("/desktop/internal/shutdown", post(handle_internal_shutdown))
-        .route("/desktop/v1/context", get(handle_get_context))
-        .route("/desktop/v1/attention", post(handle_v1_attention))
-        .route("/desktop/v1/updater", get(handle_get_updater))
-        .route("/desktop/v1/updater/check", post(handle_post_updater_check))
-        .route(
-            "/desktop/v1/updater/preferences",
-            put(handle_put_updater_preferences),
-        )
-        .route("/desktop/v1/updater/apply", post(handle_post_updater_apply))
-        .route("/desktop/v1/updater/cancel", post(handle_post_updater_cancel))
-        .route(
-            "/desktop/v1/updater/open-installer",
-            post(handle_post_updater_open_installer),
-        )
-        .route("/desktop/v1/updater/dismiss", post(handle_post_updater_dismiss))
-        .route("/desktop/v1/server", put(handle_put_server))
-        .route(
-            "/desktop/v1/server/pending/dismiss",
-            post(handle_dismiss_pending_server),
-        )
-        .route("/desktop/v1/seed/retry", post(handle_seed_retry))
-        .route("/desktop/v1/open-external", post(handle_open_external))
-        .route("/desktop/v1/local-node/inspect", get(handle_local_inspect))
-        .route(
-            "/desktop/v1/local-node/probe-workers",
-            post(handle_local_probe_workers),
-        )
-        .route(
-            "/desktop/v1/local-node/refresh-workers",
-            post(handle_local_refresh_workers),
-        )
-        .route("/desktop/v1/local-node/browser", post(handle_local_browser))
-        .route("/desktop/v1/local-node/connect", post(handle_local_connect))
-        .route("/desktop/v1/local-node/lifecycle", post(handle_local_lifecycle))
-        .route("/desktop/v1/local-node/config", put(handle_local_config))
-        .route("/desktop/v1/workspace/open", post(handle_workspace_open))
-        .route(
-            "/desktop/v1/trajectory/prepare",
-            post(handle_local_trajectory_prepare),
-        )
-        .route("/desktop/ws/trajectory", get(handle_local_trajectory_ws))
-        .route("/im/v1/auth/login", post(handle_im_auth_login))
-        .route("/im/v1/auth/register", post(handle_im_auth_register))
-        .route("/im/v1/auth/refresh", post(handle_im_auth_refresh))
-        .route("/im/v1/auth/logout", post(handle_im_auth_logout))
-        .route("/im/ws/*path", get(handle_im_ws_proxy))
-        .route("/im/*path", any(handle_im_http_proxy))
-        .fallback(get(handle_static_or_spa))
+    desktop_http::routes()
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(state)
+}
+
+// The declared JSON routes already return buffered payloads. Check the exact serialized bytes before the WebView receives them.
+async fn checked_json_response(response: Response, valid: fn(&Value) -> bool) -> Response {
+    let status = response.status();
+    let failure = status.is_client_error() || status.is_server_error();
+    if !status.is_success() && !failure {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    if let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await {
+        if failure {
+            // Axum extractors reject invalid input before entering the handler, sometimes with plain text.
+            if parts.headers.get("content-type").and_then(|h| h.to_str().ok()).is_none_or(|h| !h.starts_with("application/json")) {
+                return json_error(status, status.canonical_reason().unwrap_or("Desktop request failed"));
+            }
+            if serde_json::from_slice::<Value>(&bytes).is_ok_and(|value| desktop_http::valid_http_error(&value)) {
+                return Response::from_parts(parts, Body::from(bytes));
+            }
+        } else if serde_json::from_slice::<Value>(&bytes).is_ok_and(|value| valid(&value)) {
+            return Response::from_parts(parts, Body::from(bytes));
+        }
+    }
+    json_error(StatusCode::INTERNAL_SERVER_ERROR, "Invalid Desktop operation response")
 }
 
 fn json_error(status: StatusCode, detail: impl Into<String>) -> Response {
@@ -618,10 +590,7 @@ async fn authenticate_caller(
         }
     }
 
-    let me_url = format!("{}/im/v1/auth/me", im_origin);
-    let res = state
-        .http_client
-        .get(&me_url)
+    let res = desktop_http::IM_ME.request(&state.http_client, &im_origin)
         .bearer_auth(&token)
         .send()
         .await
@@ -661,17 +630,11 @@ async fn authenticate_caller(
     Ok((token, verified))
 }
 
-#[derive(Deserialize)]
-struct BootstrapQuery {
-    nonce: Option<String>,
-    next: Option<String>,
-}
-
 async fn handle_bootstrap(
     State(state): State<Arc<HostSharedState>>,
-    Query(query): Query<BootstrapQuery>,
+    Query(query): Query<desktop_http::BootstrapQuery>,
 ) -> Response {
-    if query.nonce.as_deref() != Some(state.boot_nonce.as_str()) {
+    if query.nonce != state.boot_nonce {
         return json_error(StatusCode::FORBIDDEN, "Invalid bootstrap nonce");
     }
     let next = query
@@ -884,9 +847,13 @@ async fn handle_put_updater_preferences(
     }
 }
 
+#[derive(Deserialize)]
+struct EmptyUpdaterBody {}
+
 async fn handle_post_updater_apply(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
+    Json(_body): Json<EmptyUpdaterBody>,
 ) -> Response {
     if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
@@ -901,6 +868,7 @@ async fn handle_post_updater_apply(
 async fn handle_post_updater_cancel(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
+    Json(_body): Json<EmptyUpdaterBody>,
 ) -> Response {
     if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
@@ -915,6 +883,7 @@ async fn handle_post_updater_cancel(
 async fn handle_post_updater_open_installer(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
+    Json(_body): Json<EmptyUpdaterBody>,
 ) -> Response {
     if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
@@ -1096,11 +1065,6 @@ async fn handle_open_external(
     }
 }
 
-#[derive(Deserialize)]
-struct InspectQuery {
-    log_query: Option<String>,
-}
-
 fn require_seed_ready(state: &HostSharedState) -> Result<(), Response> {
     if !state.is_seed_ready() {
         return Err((
@@ -1132,7 +1096,7 @@ pub(crate) fn set_managed_login(
 ) -> Result<LocalAdminResult, String> {
     let paths = &state.paths;
     let inspect =
-        run_local_admin_sync(paths, bundle, origin, "supervise", Some(owner), None, None)?;
+        run_local_admin_sync(paths, bundle, origin, LocalAdminCommand::Supervise, Some(owner), None, None)?;
     if !inspect.ok {
         return Ok(inspect);
     }
@@ -1168,7 +1132,7 @@ pub(crate) fn set_managed_login(
         paths,
         bundle,
         origin,
-        "lifecycle",
+        LocalAdminCommand::Lifecycle,
         Some(owner),
         None,
         Some(&json!({ "action": action })),
@@ -1209,7 +1173,7 @@ async fn local_admin_task(
 
 async fn invoke_local_admin(
     state: Arc<HostSharedState>,
-    subcommand: &'static str,
+    subcommand: LocalAdminCommand,
     owner_id: String,
     log_query: Option<String>,
     stdin_payload: Option<Value>,
@@ -1234,12 +1198,12 @@ async fn invoke_local_admin(
 async fn handle_local_inspect(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
-    Query(query): Query<InspectQuery>,
+    Query(query): Query<desktop_http::LocalInspectQuery>,
 ) -> Result<Response, Response> {
     let (_, caller) = local_node_caller(&state, &headers).await?;
     let result = invoke_local_admin(
         state,
-        "inspect",
+        LocalAdminCommand::Inspect,
         caller.owner_id,
         query.log_query,
         None,
@@ -1270,7 +1234,7 @@ async fn handle_local_probe_workers(
     let candidate = body.extra_path.or(body.path);
     invoke_local_admin(
         state,
-        "probe-workers",
+        LocalAdminCommand::ProbeWorkers,
         caller.owner_id,
         None,
         Some(json!({ "path": candidate })),
@@ -1281,9 +1245,10 @@ async fn handle_local_probe_workers(
 async fn handle_local_refresh_workers(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
+    _input: Option<Json<EmptyUpdaterBody>>,
 ) -> Result<LocalAdminResult, Response> {
     let (_, caller) = local_node_caller(&state, &headers).await?;
-    invoke_local_admin(state, "refresh-workers", caller.owner_id, None, None).await
+    invoke_local_admin(state, LocalAdminCommand::RefreshWorkers, caller.owner_id, None, None).await
 }
 
 async fn handle_local_browser(
@@ -1292,7 +1257,7 @@ async fn handle_local_browser(
     Json(body): Json<Value>,
 ) -> Result<LocalAdminResult, Response> {
     let (_, caller) = local_node_caller(&state, &headers).await?;
-    invoke_local_admin(state, "browser", caller.owner_id, None, Some(body)).await
+    invoke_local_admin(state, LocalAdminCommand::Browser, caller.owner_id, None, Some(body)).await
 }
 
 // Lifecycle, connect and configuration must select their bundle under the same lock.
@@ -1335,7 +1300,7 @@ async fn handle_local_connect(
             &state.paths,
             bundle,
             origin,
-            "connect",
+            LocalAdminCommand::Connect,
             Some(&owner_id),
             None,
             Some(&json!({
@@ -1383,11 +1348,11 @@ async fn handle_local_lifecycle(
             if !matches!(body.action.as_str(), "start" | "stop" | "restart") {
                 return Ok(LocalAdminResult { status: 400, ok: false, body: json!({ "code": "invalid_action", "detail": "Unsupported lifecycle action" }) });
             }
-            run_local_admin_sync(&state.paths, bundle, origin, "lifecycle", Some(&owner_id), None,
+            run_local_admin_sync(&state.paths, bundle, origin, LocalAdminCommand::Lifecycle, Some(&owner_id), None,
                 Some(&json!({ "action": body.action })))?
         };
         if !out.ok { return Ok(out); }
-        run_local_admin_sync(&state.paths, bundle, origin, "inspect", Some(&owner_id), None, None)
+        run_local_admin_sync(&state.paths, bundle, origin, LocalAdminCommand::Inspect, Some(&owner_id), None, None)
     })
     .await
 }
@@ -1405,7 +1370,7 @@ async fn handle_local_config(
             &state.paths,
             bundle,
             origin,
-            "config",
+            LocalAdminCommand::Config,
             Some(&owner_id),
             None,
             Some(&body),
@@ -1413,17 +1378,10 @@ async fn handle_local_config(
         if !cfg_res.ok {
             return Ok::<_, String>(cfg_res);
         }
-        let restarted = cfg_res
-            .body
-            .get("restarted")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
         let mut inspect_res =
-            run_local_admin_sync(&state.paths, bundle, origin, "inspect", Some(&owner_id), None, None)?;
+            run_local_admin_sync(&state.paths, bundle, origin, LocalAdminCommand::Inspect, Some(&owner_id), None, None)?;
         if inspect_res.ok {
-            if let Some(obj) = inspect_res.body.as_object_mut() {
-                obj.insert("restarted".to_string(), serde_json::Value::Bool(restarted));
-            }
+            inspect_res.body["restarted"] = cfg_res.body["restarted"].clone();
         }
         Ok(inspect_res)
     })
@@ -1452,16 +1410,8 @@ async fn handle_workspace_open(
     let im_origin = state.host_config.read().unwrap().im_origin.clone();
 
     // Verify IM-level space / Personal Agent / deletion access for both `global` and `single_thread` Agents
-    let auth_url = format!(
-        "{}/im/v1/agents/{}/workspace/authorize",
-        im_origin,
-        urlencoding_segment(&body.agent_id)
-    );
-    if let Ok(auth_res) = state
-        .http_client
-        .post(&auth_url)
+    if let Ok(auth_res) = desktop_http::WORKSPACE_AUTHORIZE.with_id(&state.http_client, &im_origin, &body.agent_id, &json!({}))
         .bearer_auth(&access_token)
-        .json(&json!({}))
         .send()
         .await
     {
@@ -1479,6 +1429,10 @@ async fn handle_workspace_open(
         {
             return json_error(StatusCode::FORBIDDEN, "Not authorized to access this Agent workspace");
         }
+        if auth_res.status().is_success() {
+            let allowed = auth_res.json::<Value>().await.ok().is_some_and(|v| desktop_http::valid_trajectory_workspace(&v));
+            if !allowed { return json_error(StatusCode::BAD_GATEWAY, "Invalid workspace authorization"); }
+        }
     }
 
     let mode = if body.action == "open" { "open" } else { "reveal" };
@@ -1495,7 +1449,7 @@ async fn handle_workspace_open(
             &paths,
             &bundle,
             &im_origin,
-            "resolve-workspace",
+            LocalAdminCommand::ResolveWorkspace,
             Some(&owner_id),
             None,
             Some(&json!({
@@ -1552,16 +1506,8 @@ async fn handle_local_trajectory_prepare(
     let im_origin = state.host_config.read().unwrap().im_origin.clone();
 
     // Step 1: Verify IM Agent-level trajectory authorization first (rejects deleted executions 410 and unauthorized 403)
-    let auth_url = format!(
-        "{}/im/v1/agents/{}/trajectory/authorize",
-        im_origin,
-        urlencoding_segment(&body.agent_id)
-    );
-    let upstream = match state
-        .http_client
-        .post(&auth_url)
+    let upstream = match desktop_http::TRAJECTORY_AUTHORIZE.with_id(&state.http_client, &im_origin, &body.agent_id, &json!({ "session_id": body.session_id }))
         .bearer_auth(&access_token)
-        .json(&json!({ "session_id": body.session_id }))
         .send()
         .await
     {
@@ -1592,8 +1538,8 @@ async fn handle_local_trajectory_prepare(
         return Json(json!({ "mode": "remote" })).into_response();
     }
     let auth_body: Value = match upstream.json().await {
-        Ok(v) => v,
-        Err(_) => return Json(json!({ "mode": "remote" })).into_response(),
+        Ok(v) if desktop_http::valid_trajectory_authorize(&v) => v,
+        _ => return Json(json!({ "mode": "remote" })).into_response(),
     };
     let target_node_id = auth_body["node_id"].as_str().unwrap_or("").to_string();
     let target_owner_id = auth_body["owner_id"].as_str().unwrap_or("").to_string();
@@ -1673,40 +1619,40 @@ async fn connect_local_bridge_ipc(endpoint: &str) -> Result<(BoxedIpcRead, Boxed
     Err("Unsupported platform".to_string())
 }
 
+async fn write_local_bridge(writer: &mut BoxedIpcWrite, method: LocalBridgeMethod, mut fields: Value) -> std::io::Result<()> {
+    fields["method"] = json!(method.name());
+    if !method.valid(&fields) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid local bridge request"));
+    }
+    let mut frame = serde_json::to_vec(&fields)?;
+    frame.push(b'\n');
+    writer.write_all(&frame).await
+}
+
 pub(crate) async fn ping_local_bridge(endpoint: &str) -> Option<Value> {
     let Ok(Ok((reader, mut writer))) =
         tokio::time::timeout(Duration::from_millis(600), connect_local_bridge_ipc(endpoint)).await
     else {
         return None;
     };
-    writer
-        .write_all(b"{\"id\":\"ping\",\"method\":\"local.ping\"}\n")
-        .await
-        .ok()?;
+    write_local_bridge(&mut writer, LocalBridgeMethod::Ping, json!({"id":"ping"})).await.ok()?;
     let mut lines = BufReader::new(reader).lines();
     let line = tokio::time::timeout(Duration::from_millis(600), lines.next_line())
         .await
         .ok()?
         .ok()??;
     let parsed: Value = serde_json::from_str(&line).ok()?;
-    if parsed["ok"].as_bool() == Some(true) {
+    if parsed["id"] == "ping" && LocalBridgeReply::Ping.valid(&parsed) {
         Some(parsed["result"].clone())
     } else {
         None
     }
 }
 
-#[derive(Deserialize)]
-struct TrajectoryWsQuery {
-    ticket: String,
-    agent_id: String,
-    session_id: String,
-}
-
 async fn handle_local_trajectory_ws(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
-    Query(query): Query<TrajectoryWsQuery>,
+    Query(query): Query<desktop_http::TrajectorySocketQuery>,
     ws: WebSocketUpgrade,
 ) -> Response {
     if let Err(err) = verify_capability_guard(&state, &headers) {
@@ -1747,20 +1693,11 @@ async fn run_local_trajectory_ws_bridge(
     };
 
     let observer_id = format!("desktop-obs-{}", random_hex_token(10));
-    let prepare_cmd = json!({
-        "id": "prep",
-        "method": "local.trajectory.prepare",
-        "observerId": observer_id,
-        "agentId": ticket.agent_id,
-        "sessionId": ticket.session_id,
-        "ownerId": ticket.owner_id,
-        "nodeEpoch": ticket.node_epoch,
+    let prepare = json!({
+        "id": "prep", "observerId": observer_id, "agentId": ticket.agent_id, "sessionId": ticket.session_id,
+        "ownerId": ticket.owner_id, "nodeEpoch": ticket.node_epoch,
     });
-    if ipc_write
-        .write_all(format!("{}\n", prepare_cmd).as_bytes())
-        .await
-        .is_err()
-    {
+    if write_local_bridge(&mut ipc_write, LocalBridgeMethod::Prepare, prepare).await.is_err() {
         let _ = ws_socket.close().await;
         return;
     }
@@ -1772,8 +1709,7 @@ async fn run_local_trajectory_ws_bridge(
     loop {
         tokio::select! {
             _ = epoch_rx.changed() => {
-                let close_cmd = json!({ "method": "local.trajectory.close", "observerId": observer_id });
-                let _ = ipc_write.write_all(format!("{}\n", close_cmd).as_bytes()).await;
+                let _ = write_local_bridge(&mut ipc_write, LocalBridgeMethod::Close, json!({"observerId":observer_id})).await;
                 let _ = ws_socket.send(AxumWsMessage::Close(Some(axum::extract::ws::CloseFrame {
                     code: 1008,
                     reason: "会话已切换".into(),
@@ -1786,7 +1722,9 @@ async fn run_local_trajectory_ws_bridge(
                         if line.trim().is_empty() {
                             continue;
                         }
-                        if let Ok(parsed) = serde_json::from_str::<Value>(&line) {
+                        let Ok(parsed) = serde_json::from_str::<Value>(&line) else { break; };
+                        if !generated_desktop_local::valid_local_bridge_reply(&parsed) { break; }
+                        {
                             if parsed["ok"].as_bool() == Some(false) && parsed["id"].as_str() == Some("prep") {
                                 let msg = parsed["message"].as_str().unwrap_or("该执行不可访问");
                                 let _ = ws_socket.send(AxumWsMessage::Text(json!({ "type": "failed", "message": msg }).to_string())).await;
@@ -1800,19 +1738,18 @@ async fn run_local_trajectory_ws_bridge(
                                         .as_array()
                                         .map(|arr| !arr.is_empty())
                                         .unwrap_or(false);
-                                    let allowed = if parsed["ok"].as_bool() == Some(true) && non_empty_sources {
+                                    let allowed = if LocalBridgeReply::Sources.valid(&parsed) && non_empty_sources {
                                         authorize_chat_attachment(&state, &ticket, &sources).await
                                     } else {
                                         false
                                     };
                                     if allowed {
                                         let rpc = json!({
-                                            "method": "local.trajectory.request",
                                             "observerId": observer_id,
                                             "hostAttachmentAuthorized": true,
                                             "request": orig_req,
                                         });
-                                        if ipc_write.write_all(format!("{}\n", rpc).as_bytes()).await.is_err() {
+                                        if write_local_bridge(&mut ipc_write, LocalBridgeMethod::Request, rpc).await.is_err() {
                                             break;
                                         }
                                     } else {
@@ -1853,22 +1790,20 @@ async fn run_local_trajectory_ws_bridge(
                             let src_rpc_id = format!("att-src-{}", attachment_seq);
                             let src_rpc = json!({
                                 "id": src_rpc_id,
-                                "method": "local.trajectory.attachment_sources",
                                 "observerId": observer_id,
                                 "params": req_val["params"],
                             });
                             pending_attachments.insert(src_rpc_id, req_val);
-                            if ipc_write.write_all(format!("{}\n", src_rpc).as_bytes()).await.is_err() {
+                            if write_local_bridge(&mut ipc_write, LocalBridgeMethod::AttachmentSources, src_rpc).await.is_err() {
                                 break;
                             }
                             continue;
                         }
                         let rpc = json!({
-                            "method": "local.trajectory.request",
                             "observerId": observer_id,
                             "request": req_val,
                         });
-                        if ipc_write.write_all(format!("{}\n", rpc).as_bytes()).await.is_err() {
+                        if write_local_bridge(&mut ipc_write, LocalBridgeMethod::Request, rpc).await.is_err() {
                             break;
                         }
                     }
@@ -1879,10 +1814,7 @@ async fn run_local_trajectory_ws_bridge(
         }
     }
 
-    let close_cmd = json!({ "method": "local.trajectory.close", "observerId": observer_id });
-    let _ = ipc_write
-        .write_all(format!("{}\n", close_cmd).as_bytes())
-        .await;
+    let _ = write_local_bridge(&mut ipc_write, LocalBridgeMethod::Close, json!({"observerId":observer_id})).await;
 }
 
 async fn authorize_chat_attachment(
@@ -1890,16 +1822,8 @@ async fn authorize_chat_attachment(
     ticket: &LocalTrajectoryTicket,
     sources: &Value,
 ) -> bool {
-    let url = format!(
-        "{}/im/v1/agents/{}/trajectory/authorize-attachment",
-        ticket.im_origin,
-        urlencoding_segment(&ticket.agent_id)
-    );
-    let Ok(res) = state
-        .http_client
-        .post(&url)
+    let Ok(res) = desktop_http::ATTACHMENT_AUTHORIZE.with_id(&state.http_client, &ticket.im_origin, &ticket.agent_id, &json!({ "sources": sources }))
         .bearer_auth(&ticket.access_token)
-        .json(&json!({ "sources": sources }))
         .send()
         .await
     else {
@@ -1911,6 +1835,7 @@ async fn authorize_chat_attachment(
     res.json::<Value>()
         .await
         .ok()
+        .filter(desktop_http::valid_trajectory_attachment)
         .and_then(|v| v["allowed"].as_bool())
         .unwrap_or(false)
 }
@@ -1921,28 +1846,20 @@ fn persist_auth_session_from_im(
     upstream_json: &Value,
     refreshing_token: Option<&str>,
 ) -> Result<Value, String> {
-    let access_token = upstream_json["access_token"]
-        .as_str()
-        .ok_or_else(|| "Upstream response missing access_token".to_string())?;
-    let refresh_token = upstream_json["refresh_token"]
-        .as_str()
-        .ok_or_else(|| "Upstream response missing refresh_token".to_string())?;
+    let session: desktop_http::ProgramSession = serde_json::from_value(upstream_json.clone())
+        .map_err(|_| "Invalid program session from IM server".to_string())?;
+    let access_token = session.access_token;
+    let refresh_token = session.refresh_token;
+    let user_id = session.user.id;
+    let owner_id = session.user.owner_id;
+    let username = session.user.username;
     let user = &upstream_json["user"];
-    let user_id = user["id"]
-        .as_str()
-        .ok_or_else(|| "Upstream response missing user.id".to_string())?
-        .to_string();
-    let owner_id = user["owner_id"]
-        .as_str()
-        .unwrap_or(&user_id)
-        .to_string();
-    let username = user["username"].as_str().unwrap_or("").to_string();
 
     let entry = StoredSessionEntry {
         user_id: user_id.clone(),
         owner_id,
         username,
-        refresh_token: refresh_token.to_string(),
+        refresh_token,
         updated_at: now_secs(),
     };
 
@@ -1990,20 +1907,15 @@ fn clear_auth_session_for_origin(state: &HostSharedState, im_origin: &str, expec
 async fn forward_im_auth_establish(
     state: Arc<HostSharedState>,
     headers: HeaderMap,
-    endpoint_suffix: &str,
+    endpoint: desktop_http::Endpoint<true>,
     body_bytes: bytes::Bytes,
 ) -> Response {
     if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
     }
     let im_origin = state.host_config.read().unwrap().im_origin.clone();
-    let target = format!("{}{}", im_origin, endpoint_suffix);
     // Deliberately omit X-IM-Session: browser so IM returns JSON { access_token, refresh_token, user }.
-    let res = match state
-        .http_client
-        .post(&target)
-        .header("content-type", "application/json")
-        .body(body_bytes)
+    let res = match endpoint.encoded(&state.http_client, &im_origin, body_bytes)
         .send()
         .await
     {
@@ -2045,7 +1957,7 @@ async fn handle_im_auth_login(
     headers: HeaderMap,
     body: bytes::Bytes,
 ) -> Response {
-    forward_im_auth_establish(state, headers, "/im/v1/auth/login", body).await
+    forward_im_auth_establish(state, headers, desktop_http::AUTH_LOGIN, body).await
 }
 
 async fn handle_im_auth_register(
@@ -2053,7 +1965,7 @@ async fn handle_im_auth_register(
     headers: HeaderMap,
     body: bytes::Bytes,
 ) -> Response {
-    forward_im_auth_establish(state, headers, "/im/v1/auth/register", body).await
+    forward_im_auth_establish(state, headers, desktop_http::AUTH_REGISTER, body).await
 }
 
 /// Serialized refresh_token exchange shared by both WebView `/im/v1/auth/refresh` and the
@@ -2073,11 +1985,7 @@ pub async fn refresh_stored_session_serialized(
     let Some(entry) = stored else {
         return Err((StatusCode::UNAUTHORIZED, "Not signed in".to_string()));
     };
-    let target = format!("{}/im/v1/auth/refresh", im_origin);
-    let res = match state
-        .http_client
-        .post(&target)
-        .json(&json!({ "refresh_token": entry.refresh_token }))
+    let res = match desktop_http::AUTH_REFRESH.request(&state.http_client, im_origin, &json!({ "refresh_token": entry.refresh_token }))
         .send()
         .await
     {
@@ -2151,11 +2059,7 @@ async fn handle_im_auth_logout(
         .cloned();
     clear_auth_session_for_origin(&state, &im_origin, None);
     if let Some(entry) = stored {
-        let target = format!("{}/im/v1/auth/logout", im_origin);
-        let _ = state
-            .http_client
-            .post(&target)
-            .json(&json!({ "refresh_token": entry.refresh_token }))
+        let _ = desktop_http::AUTH_LOGOUT.request(&state.http_client, &im_origin, &json!({ "refresh_token": entry.refresh_token }))
             .send()
             .await;
     }
@@ -2194,11 +2098,11 @@ fn im_proxy_request(
         // inspect skills and apply the new selection through the same receipt path.
         ("POST", ["agents", _, "skills", "migrate"]) => 5,
         ("GET", ["agents", _, "settings"]) => {
-            let saved = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
-                .filter(|(key, _)| key == "view")
-                .map(|(_, value)| value)
-                .eq(["saved"]);
-            if saved {
+            let Ok(query) = Query::<desktop_http::SettingsQuery>::try_from_uri(uri) else {
+                // Invalid queries are rejected by IM without an inspection RPC.
+                return request;
+            };
+            if query.view.as_deref() == Some("saved") {
                 return request;
             }
             0
@@ -2451,9 +2355,10 @@ fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cfg: &Persist
         "pendingServerSwitch": state.pending_server_switch.lock().unwrap().clone(),
         "deepLinkError": state.deep_link_error.lock().unwrap().clone(),
     });
+    assert!(generated_desktop_local::valid_desktop_boot(&payload), "Invalid Desktop boot context");
     let tag = format!(
-        "<script>window.__CREWDEN_DESKTOP__={};document.documentElement.dataset.crewdenDesktop='true';</script>",
-        payload
+        "<script>window.{}={};document.documentElement.dataset.crewdenDesktop='true';</script>",
+        generated_desktop_local::DESKTOP_BOOT_GLOBAL, payload.to_string().replace('<', "\\u003c")
     );
     if let Some(idx) = html.find("</head>") {
         let mut out = String::with_capacity(html.len() + tag.len() + 1);
@@ -2470,6 +2375,8 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     let seed_err = state.seed_error();
     let seed_guidance = seed_err.as_deref().map(seed_error_guidance);
     let init = json!({
+        "retry": {"path": desktop_http::SEED_RETRY.path, "method": desktop_http::SEED_RETRY.method.as_str()},
+        "context": {"path": desktop_http::CONTEXT.path, "method": desktop_http::CONTEXT.method.as_str()},
         "seedError": seed_err,
         "seedErrorGuidance": seed_guidance,
         "hostLogPath": state.paths.host_log_path().to_string_lossy(),
@@ -2584,11 +2491,11 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
   applyState(INIT.seedError, INIT.seedErrorGuidance, INIT.hostLogPath);
   document.getElementById("retry-btn").addEventListener("click", async () => {
     applyState(null, null, INIT.hostLogPath);
-    try { await fetch("/desktop/v1/seed/retry", { method: "POST" }); } catch {}
+    try { await fetch(INIT.retry.path, { method: INIT.retry.method }); } catch {}
   });
   setInterval(async () => {
     try {
-      const res = await fetch("/desktop/v1/context", { cache: "no-store" });
+      const res = await fetch(INIT.context.path, { method: INIT.context.method, cache: "no-store" });
       if (!res.ok) return;
       const ctx = await res.json();
       if (ctx.seed_ready) {
@@ -2706,6 +2613,10 @@ pub async fn wait_for_addr_ready(addr: SocketAddr) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+#[path = "local_wire_tests.rs"]
+mod local_wire_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2843,16 +2754,7 @@ mod tests {
             (Method::GET, "/im/v1/nodes/pc/capabilities", rpc),
             (Method::GET, "/im/v1/agents/bot/capabilities", rpc),
             (Method::GET, "/im/v1/agents/bot/settings?view=live", rpc),
-            (
-                Method::GET,
-                "/im/v1/agents/bot/settings?section=models",
-                rpc,
-            ),
-            (
-                Method::GET,
-                "/im/v1/agents/bot/settings?view=saved&view=live",
-                rpc,
-            ),
+            (Method::GET, "/im/v1/agents/bot/settings", rpc),
             (
                 Method::POST,
                 "/im/v1/agents/bot/skills/migrate",
@@ -2873,7 +2775,9 @@ mod tests {
             (Method::PATCH, "/im/v1/personal-agent"),
             (Method::POST, "/im/v1/personal-agent/policy"),
             (Method::POST, "/im/v1/personal-agent/"),
-            (Method::GET, "/im/v1/agents/bot/settings?x=1&view=%73aved"),
+            (Method::GET, "/im/v1/agents/bot/settings?view=%73aved"),
+            (Method::GET, "/im/v1/agents/bot/settings?section=models"),
+            (Method::GET, "/im/v1/agents/bot/settings?view=saved&view=live"),
             (Method::GET, "/im/v1/agents/bot/settings/sections/skills"),
             (Method::GET, "/im/v1/nodes//capabilities"),
             (Method::POST, "/im/v1/nodes/pc/capabilities"),
@@ -2888,6 +2792,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mounted_http_contract_dispatches_every_method_and_path() {
+        use axum::extract::MatchedPath;
+        use axum::middleware::{from_fn, Next};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()), ..Default::default()
+        }).unwrap();
+        let host = start_host_server(paths, Some("http://127.0.0.1:1"), None, Arc::new(NoopUiBridge::default())).await.unwrap();
+        let app = build_router(host.state.clone()).layer(from_fn(|request: Request, next: Next| async move {
+            let matched = request.extensions().get::<MatchedPath>()
+                .map(|p| p.as_str().to_owned()).unwrap_or_else(|| "<fallback>".into());
+            let mut response = next.run(request).await;
+            response.headers_mut().insert("x-matched-route", HeaderValue::from_str(&matched).unwrap());
+            response
+        }));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+        for &(method, path) in desktop_http::OPERATIONS {
+            let methods: &[&str] = match method {
+                "GET" if !path.contains("/ws/") => &["GET", "HEAD"],
+                "ANY" => &["GET", "POST", "PATCH"],
+                _ => &[method],
+            };
+            for m in methods {
+                let target = if path == "<fallback>" { "/chat/contract-probe".into() } else { path.replace("*path", "contract-probe") };
+                let res = client.request(Method::from_bytes(m.as_bytes()).unwrap(), format!("http://{address}{target}"))
+                    .send().await.unwrap();
+                assert_eq!(res.headers()["x-matched-route"], path, "{m} {target}");
+                assert_ne!(res.status(), StatusCode::METHOD_NOT_ALLOWED, "{m} {target}");
+            }
+        }
+        for path in [
+            "/desktop/bootstrap",
+            "/desktop/bootstrap?nonc=x",
+            "/desktop/bootstrap?nonce=x&nonce=y",
+            "/desktop/v1/context?debug=1",
+            "/desktop/v1/local-node/inspect?log_qurey=x",
+        ] {
+            let response = client.get(format!("http://{address}{path}")).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        }
+        server.abort();
+    }
+
+    #[test]
+    fn upstream_node_operation_encodes_one_id_and_its_json_body() {
+        let request = desktop_http::NODE_UPDATE.with_id(
+            &reqwest::Client::new(), "http://127.0.0.1", "node/a%2Fb", &desktop_http::BeginNodeUpdate {request_id:"test".into(),version:"1.0.0".into(),sha256:"a".repeat(64)}
+        ).build().unwrap();
+        assert_eq!(request.method(), Method::POST);
+        assert_eq!(request.url().path(), "/im/v1/nodes/node%2Fa%252Fb/update");
+        assert_eq!(request.headers()["content-type"], "application/json");
+        let payload: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(payload, json!({"request_id":"test","version":"1.0.0","sha256":"a".repeat(64)}));
+        for broken in [json!({"state":"waiting","cancel_requested":false}),json!({"id":"op","cancel_requested":false}),json!({"id":"op","state":"unknown","cancel_requested":false})] {
+            assert!(serde_json::from_value::<desktop_http::UpdateProgress>(broken).is_err());
+        }
+        let reply:desktop_http::UpdateProgress = serde_json::from_value(json!({"id":"op","state":"waiting","cancel_requested":false})).unwrap();
+        assert_eq!(reply.state.as_str(),"waiting");
+    }
+
+    #[tokio::test]
     async fn notification_clicks_and_late_updates_follow_the_active_service_and_user() {
         let tmp = tempfile::tempdir().unwrap();
         let paths = DesktopPaths::resolve(&DesktopCliOptions {
@@ -2899,7 +2868,18 @@ mod tests {
         let host = start_host_server(paths.clone(), Some(origin), None, ui.clone()).await.unwrap();
         assert!(!paths.notifications_log_path().exists());
 
-        let login = |user: &str| json!({"user":{"id":user},"access_token":"access","refresh_token":user});
+        let login = |user: &str| json!({
+            "user": {"id":user,"username":user,"owner_id":user,"display_name":user,"locale":"en",
+                "default_entry_node_id":null,"owned_node_ids":[],"created_at":"now","membership_status":"active","is_company_admin":false},
+            "access_token":"access","refresh_token":user
+        });
+        let mut bad = login("A");
+        bad["refresh_token"] = json!("");
+        assert!(persist_auth_session_from_im(&host.state, origin, &bad, None).is_err());
+        let mut bad = login("A");
+        bad["user"].as_object_mut().unwrap().remove("default_entry_node_id");
+        assert!(persist_auth_session_from_im(&host.state, origin, &bad, None).is_err());
+        assert!(host.state.sessions.read().unwrap().by_origin.is_empty());
         persist_auth_session_from_im(&host.state, origin, &login("A"), None).unwrap();
         let a = host.state.session_tx.borrow().clone().unwrap();
         let link = a.notification_link("/chat/thread?thread=root");

@@ -324,7 +324,7 @@ describe("Agent work view", () => {
     }}]};
     view = {...view, catalog: "separate", timeline: "combined", turns: [turn]};
     mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
-      url.includes("/sessions/known/turns?") ? {turns: [turn]} : url.includes("/sessions/empty/turns?") ? {turns: view.execution_links_revision ? [turn] : []}
+      url.includes("/sessions/known/turns?") ? {turns: [turn],next_cursor:null} : url.includes("/sessions/empty/turns?") ? {turns: view.execution_links_revision ? [turn] : [],next_cursor:null}
       : url === "/im/v1/conversations" ? {items: []} : view
     )));
     renderWork();
@@ -421,7 +421,7 @@ it("renders named targets and hides lifecycle noise", async () => {
     {item_id: "status", seq: 3, kind: "run_status", payload: {status: "completed"}},
     {item_id: "sent", seq: 4, kind: "tool", payload: {id: "sent", name: "send_message", status: "completed", input: {to: "group-a", text: "Delivery"}, detail: {target: "group-a", status: "ok", text: "Delivery"}}}
   );
-  mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(url === "/im/v1/conversations" ? {items: [{id: "group-a", title: "Project A"}]} : view)));
+  mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(url === "/im/v1/conversations" ? {items: [{id:"group-a",title:"Project A",type:"group",direct_kind:null,participants:[],participant_ids:[],owner_id:"alice",creator_id:"alice",created_at:"now",is_pinned:false,is_muted:false,unread_count:0,last_message_at:null,last_message_preview:null}]} : view)));
   renderWork();
   fireEvent.click(await screen.findByText("Inbox 唤醒"));
   fireEvent.click(await screen.findByRole("button", {name: /inbox.*Project A/}));
@@ -742,7 +742,7 @@ it("loads combined history at the visible boundary and offers retry after a fail
     if (!url.includes("before_seq=4")) return new Response(JSON.stringify(view));
     attempts += 1;
     return attempts === 1 ? new Response("Unavailable", {status: 503})
-      : new Response(JSON.stringify({turns: [older], next_turn_seq: null}));
+      : new Response(JSON.stringify({...view,turns: [older],next_cursor:null,next_turn_seq: null}));
   });
   renderWork();
   await screen.findByText("Inbox 唤醒");
@@ -797,7 +797,7 @@ it("opens nested delegation from its real graph node and restores the chosen win
   view = {...view, timeline: "combined", catalog: "separate", record_sync_state: "current", latest_main_usage: {turn_id: "turn", context_used: 42, output: 7}};
   mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
     url === "/im/v1/conversations" ? {items: []}
-    : url.includes("/work/delegation") ? {main_session_id: "main", record_sync_state: url.includes("window=2h") ? "catching_up" : "unknown", nodes: [
+    : url.includes("/work/delegation") ? {revision:1,node_connection_state:'online',window:new URL(url,'http://im.test').searchParams.get('window'),from:'2026-01-01',until:'2026-01-02',main_session_id: "main", record_sync_state: url.includes("window=2h") ? "catching_up" : "unknown", nodes: [
       {session_id:"worker",parent_session_id:"main",scope:"worker",runtime:"codex",title:"核对报表",status:"completed",
         usage:{total_tokens:1234,reported_turns:1,missing_turns:1}},
       {session_id:"legacy-worker",parent_session_id:"main",scope:"worker",runtime:"dsh",title:"旧事项",status:"completed"},
@@ -858,7 +858,7 @@ it("opens saved Cron delivery from the on-demand history in delegation", async (
     payload: {conversation_id: "target-chat", message_id: "sent-message", text: "Saved report"}};
   mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
     url === "/im/v1/conversations" ? {items: []}
-    : url.includes("/work/delegation") ? {record_sync_state: "current", nodes: [], next_cursor: null}
+    : url.includes("/work/delegation") ? {revision:1,node_connection_state:'online',window:'3d',from:'2026-01-01',until:'2026-01-02',main_session_id:'main',record_sync_state:"current",nodes:[],next_cursor:null}
     : url.includes("/work/sessions?historical=1") ? {sessions: [session], next_cursor: null}
     : url.includes("/sessions/cron-history/controls") ? {items: [delivery], next_cursor: null}
     : url.includes("/sessions/cron-history/turns") ? {turns: [], next_cursor: null}
@@ -944,7 +944,7 @@ it.each(workerRuntimes)(
     view = {...view, timeline: "combined", catalog: "separate"};
     mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
       url === "/im/v1/conversations" ? {items: []}
-      : url.includes("/work/delegation?") ? {main_session_id: "main", record_sync_state: "current", nodes: [
+      : url.includes("/work/delegation?") ? {revision:1,node_connection_state:'online',window:'3d',from:'2026-01-01',until:'2026-01-02',next_cursor:null,main_session_id: "main", record_sync_state: "current", nodes: [
         {session_id: "main", title: "Root", status: "idle"}, session,
       ]}
       : url.endsWith("/sessions/external") ? session
@@ -1010,7 +1010,7 @@ it("links dispatch, follow-up and report cards when worker records arrive after 
   mocks.fetch.mockImplementation(async (url: string) => {
     const query = new URL(url, "http://nano.test").searchParams;
     return new Response(JSON.stringify(url === "/im/v1/conversations" ? {items: []}
-      : url.includes("/items?") ? {items: query.get("limit") === "1" ? [items()[Number(query.get("after_seq"))]] : items(), revision: 3}
+      : url.includes("/items?") ? {items: query.get("limit") === "1" ? [items()[Number(query.get("after_seq"))]] : items(), revision: 3,next_cursor:null}
       : url.includes("/sessions/external/turns?") ? {turns: [], next_cursor: null}
       : url.endsWith("/sessions/external") ? session : view));
   });

@@ -27,6 +27,7 @@ final class ConventionsParityTests: XCTestCase {
             let id: String
             let unread_count: Int?
             let is_muted: Bool?
+            let is_observer: Bool?
             let local_unseen: Bool?
         }
 
@@ -51,7 +52,8 @@ final class ConventionsParityTests: XCTestCase {
                     is_pinned: false,
                     is_muted: raw.is_muted ?? false,
                     unread_count: raw.unread_count ?? 0,
-                    created_at: "2026-10-20T00:00:00Z"
+                    created_at: "2026-10-20T00:00:00Z",
+                    is_observer: raw.is_observer
                 )
                 XCTAssertEqual(
                     conv.rowUnreadBadge(localUnseen: raw.local_unseen == true),
@@ -231,10 +233,44 @@ final class ConventionsParityTests: XCTestCase {
         """#.utf8)
         await store.consume(try JSONDecoder().decode(UserEvent.self, from: readFrame))
         XCTAssertEqual(Conversation.totalUnreadBadge(store.conversations), 0)
+
+        // 7. Read-only observer PA direct categorizes as `network` and suppresses both hint & fallback banners
+        let obsPA = Conversation(
+            id: "bob-pa",
+            title: "Bob ↔ My PA",
+            participants: [],
+            participant_ids: ["bob", "agent:my-pa"],
+            type: "direct",
+            direct_kind: "user-agent",
+            owner_id: "bob",
+            creator_id: "bob",
+            is_pinned: false,
+            is_muted: false,
+            unread_count: 0,
+            created_at: "2026-10-20T00:00:00Z",
+            is_observer: true
+        )
+        XCTAssertEqual(obsPA.category, "network")
+        store.conversations.append(obsPA)
+
+        let obsHint = Data(#"""
+        {"op":"event","event_type":"message.created","event_id":6,"conversation_id":"bob-pa",
+         "data":{"conversation_id":"bob-pa","message_id":"m-obs-1","sender_type":"user","sender_user_id":"bob"},
+         "notification_hint":{"eligible":false,"dedupe_key":"message:m-obs-1","is_muted":false,"mentions_viewer":false,"conversation_id":"bob-pa","conversation_unread":0,"target_route":"/chat/bob-pa"}}
+        """#.utf8)
+        await store.consume(try JSONDecoder().decode(UserEvent.self, from: obsHint))
+        XCTAssertNil(store.banner)
+
+        let obsFallback = Data(#"""
+        {"op":"event","event_type":"message.sent","event_id":7,"conversation_id":"bob-pa",
+         "data":{"conversation_id":"bob-pa","message_id":"m-obs-2","sender_type":"user","sender_user_id":"bob"}}
+        """#.utf8)
+        await store.consume(try JSONDecoder().decode(UserEvent.self, from: obsFallback))
+        XCTAssertNil(store.banner)
     }
 
     func testPendingThreadTargetScopesToConversationAndDecodesMessageDetailEnvelope() async throws {
-        let pair = try JSONEncoder().encode(TokenPair(access_token: "tok", refresh_token: "ref", user: user))
+        let pair = try TokenPair(access_token: "tok", refresh_token: "ref", user: user).responseFixture()
         let transport = ThreadDetailMockTransport(pair: pair)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -373,7 +409,7 @@ final class ConventionsParityTests: XCTestCase {
         try await repo.close()
 
         // Verify conversation.read immediately updates split counts, open timeline root unread_count, and unreadThreads.
-        let pair = try JSONEncoder().encode(TokenPair(access_token: "tok", refresh_token: "ref", user: user))
+        let pair = try TokenPair(access_token: "tok", refresh_token: "ref", user: user).responseFixture()
         let transport = ThreadDetailMockTransport(pair: pair)
         let session = Session(
             baseURL: URL(string: "https://im.example.test")!,
@@ -422,7 +458,7 @@ final class ConventionsParityTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let pair = try JSONEncoder().encode(TokenPair(access_token: "tok", refresh_token: "ref", user: user))
+        let pair = try TokenPair(access_token: "tok", refresh_token: "ref", user: user).responseFixture()
         let transport = ThreadDetailMockTransport(pair: pair)
         let session = Session(
             baseURL: URL(string: "https://im.example.test")!,
@@ -455,7 +491,7 @@ private actor ThreadDetailMockTransport: HTTPTransport {
         }
         requestedPaths.append(url.path)
         let envelope = Data(#"""
-        {"message":{"id":"root-88","conversation_id":"chat-muted","sender_type":"user","sender_user_id":"bob","sender":{"type":"user","id":"bob","display_name":"Bob"},"content":"Older thread root outside latest 50","attachments":[],"delivery_status":"completed","created_at":"2026-04-17T08:00:00.000Z","thread":{"reply_count":2,"unread_count":1}},"execution_cleanup_revision":3}
+        {"message":{"permission_requests":[],"id":"root-88","conversation_id":"chat-muted","sender_type":"user","sender_user_id":"bob","sender":{"type":"user","id":"bob","display_name":"Bob"},"content":"Older thread root outside latest 50","attachments":[],"delivery_status":"completed","created_at":"2026-04-17T08:00:00.000Z","thread":{"reply_count":2,"unread_count":1}},"execution_cleanup_revision":3}
         """#.utf8)
         return (envelope, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [:])!)
     }

@@ -1,3 +1,4 @@
+import {htmlFrameMeasure, htmlFrameHeight} from '@nano/product-contracts/window-bridge';
 "use client";
 
 import { defineComponent, useIsStreaming } from "@openuidev/react-lang";
@@ -30,7 +31,7 @@ const AUTO_START = 360;
 // Reports the content height to the parent, so the view fits the page. The
 // parent can ask again ("iui-html-view-measure"): a server-rendered frame may
 // report before the app is listening.
-const REPORTER = `<script>(function(){var last=0;function send(){var h=Math.ceil(document.documentElement.getBoundingClientRect().height);if(Math.abs(h-last)>1){last=h;parent.postMessage({type:"iui-html-view-height",height:h},"*")}}addEventListener("message",function(e){if(e.source===parent&&e.data==="iui-html-view-measure"){last=0;send()}});addEventListener("load",send);new ResizeObserver(send).observe(document.documentElement);send()})()</script>`;
+const REPORTER = `<script>(function(){var last=0;function send(){var h=Math.ceil(document.documentElement.getBoundingClientRect().height);if(Math.abs(h-last)>1){last=h;parent.postMessage({type:${JSON.stringify(htmlFrameHeight.shape.type.value)},height:h},"*")}}addEventListener("message",function(e){if(e.source===parent&&e.data===${JSON.stringify(htmlFrameMeasure)}){last=0;send()}});addEventListener("load",send);new ResizeObserver(send).observe(document.documentElement);send()})()</script>`;
 
 function documentFor(html: string, scheme: "light" | "dark") {
   // The policy comes first, so it covers everything in the model's markup.
@@ -59,13 +60,13 @@ export const HtmlView = defineComponent({
       if (fixed) return;
       const onMessage = (event: MessageEvent) => {
         if (event.source !== frame.current?.contentWindow) return;
-        const data = event.data as { type?: unknown; height?: unknown };
-        if (data?.type === "iui-html-view-height" && typeof data.height === "number" && Number.isFinite(data.height)) {
-          setMeasured(Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, data.height)));
+        const message = htmlFrameHeight.safeParse(event.data);
+        if (message.success) {
+          setMeasured(Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, message.data.height)));
         }
       };
       window.addEventListener("message", onMessage);
-      frame.current?.contentWindow?.postMessage("iui-html-view-measure", "*");
+      frame.current?.contentWindow?.postMessage(htmlFrameMeasure, "*");
       return () => window.removeEventListener("message", onMessage);
     }, [fixed]);
 

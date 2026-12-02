@@ -1,3 +1,4 @@
+import type {NotificationListener} from '@nano/product-contracts/runtime-rpc';
 /** Product-facing lifecycle for one owner node's official DSH process. */
 import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -136,7 +137,7 @@ export class RuntimeClient {
       },
     });
     // Inspection RPC failures reject the request, so its owner can stop the whole group.
-    this.rpc = new RpcPeer(this.process.stdout, this.process.stdin, (error, source) => {
+    this.rpc = RpcPeer.open('stdio', this.process.stdout, this.process.stdin, (error, source) => {
       this.rpcDisconnect = {source, errno: (error as NodeJS.ErrnoException).code,
         terminationRequested: !options.inspectionWorker && this.process.kill('SIGTERM')};
     });
@@ -147,7 +148,7 @@ export class RuntimeClient {
         const profilePatch = loadYaml(await readFile(join(options.home,'profiles','nano','cordis.patch.yml'),'utf8')) as unknown[];
         return this.inspector!.inspect({...input,profilePatch});
       });
-      this.rpc.onNotification(method => {if (this.ownsInspector && method === 'configuration.catalog.changed') this.inspector!.invalidate();});
+      this.rpc.onNotification((method, _params) => {if (this.ownsInspector && method === 'configuration.catalog.changed') this.inspector!.invalidate();});
     }
     this.process.stderr.setEncoding('utf8');
     this.process.stderr.on('data', chunk => options.onLog?.(String(chunk)));
@@ -198,7 +199,7 @@ export class RuntimeSupervisor {
   private wakeTimer?: () => void;
   private health?: RuntimeHealth;
   private readonly handlers = new Map<string, (params: unknown) => unknown | Promise<unknown>>();
-  private readonly listeners = new Set<(method: string, params: unknown) => void>();
+  private readonly listeners = new Set<NotificationListener>();
   constructor(private readonly options: SupervisorOptions) {}
   get process() { return this.client?.process; }
   get available() { return this.ready; }
@@ -209,7 +210,7 @@ export class RuntimeSupervisor {
     if (!this.ready || !this.client) return Promise.reject(new Error('DSH runtime unavailable'));
     return this.client.rpc.request(method, params);
   }
-  onNotification(listener: (method: string, params: unknown) => void): () => void {
+  onNotification(listener: NotificationListener): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   }
@@ -259,13 +260,14 @@ export class RuntimeSupervisor {
     this.retiring = undefined;
     for (const [method, handler] of this.handlers) this.installHandler(client, method, handler);
     let dispatch: {id:string;started:()=>void} | undefined;
-    client.rpc.onNotification((method, params) => {
+    client.rpc.onNotification((...notice) => {
+      const [method, params] = notice;
       if (this.client !== client || this.stopping) return;
       if (method === 'runtime.health.started') {
-        if (dispatch && (params as {probe_id?:unknown} | null)?.probe_id === dispatch.id) dispatch.started();
+        if (dispatch && params.probe_id === dispatch.id) dispatch.started();
         return;
       }
-      for (const listener of this.listeners) listener(method, params);
+      for (const listener of this.listeners) listener(...notice);
     });
     let failed = false, unhealthy = false;
     let settleLaunch!: () => void;

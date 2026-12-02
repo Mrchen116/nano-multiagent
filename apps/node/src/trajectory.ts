@@ -1,3 +1,5 @@
+import {viewerRequest} from '@nano/product-contracts/window-bridge';
+import {trajectoryHttp} from '@nano/product-contracts/im-trajectory-http';
 import type {PartitionRuntime} from './runtime-partitions.js';
 import WebSocket from 'ws';
 import http from 'node:http';
@@ -13,10 +15,7 @@ export class NodeTrajectory {
   prepare(scope: TrajectoryScope, ticket: string): void {
     this.close(scope.observerId);
     if (!this.options.valid(scope)) return;
-    const url = new URL(this.options.imUrl);
-    url.protocol = ['https:', 'wss:'].includes(url.protocol) ? 'wss:' : 'ws:';
-    url.pathname = '/im/ws/node-trajectory'; url.search = ''; url.hash = '';
-    url.searchParams.set('ticket', ticket);
+    const url = trajectoryHttp.node.socketUrl(this.options.imUrl, {ticket});
     // Match the control relay: ws supplies createConnection and otherwise
     // bypasses the global agent that owns this node's configured proxy.
     const socket = new WebSocket(url, {agent:url.protocol === 'wss:' ? https.globalAgent : http.globalAgent, handshakeTimeout: 12_000});
@@ -44,15 +43,17 @@ export class NodeTrajectory {
     socket.on('message', raw => {
       const bytes = Array.isArray(raw) ? raw.reduce((size, item) => size + item.byteLength, 0) : raw.byteLength;
       if (!active() || !initialized || bytes > TRAJECTORY_MAX_BYTES) { this.close(scope.observerId); return; }
-      let request: TrajectoryRequest;
-      try { request = JSON.parse(raw.toString()); }
-      catch { this.close(scope.observerId); return; }
-      if (!['call', 'open', 'next', 'abort'].includes(request.type) || typeof request.requestId !== 'string') { this.close(scope.observerId); return; }
+      let request: TrajectoryRequest, attachmentAuthorized: boolean;
+      try {
+        const frame = JSON.parse(raw.toString());
+        request = viewerRequest.parse(frame);
+        attachmentAuthorized = frame.attachmentAuthorized === true;
+      } catch { this.close(scope.observerId); return; }
       // A long next must not delay abort or another reader.
       void this.options.runtime.request(`trajectory.${request.type}`, {
         observerId: scope.observerId, method: request.method, params: request.params, streamId: request.streamId,
         ...(request.type === 'open' && request.initialBatch === true ? { initialBatch: true } : {}),
-        ...((request as TrajectoryRequest & { attachmentAuthorized?: boolean }).attachmentAuthorized ? { attachmentAuthorized: true } : {}),
+        ...(attachmentAuthorized ? { attachmentAuthorized: true } : {}),
       }).then(value => write({ type: 'result', observerId: scope.observerId, requestId: request.requestId, value }))
         .catch(error => write({ type: 'error', observerId: scope.observerId, requestId: request.requestId,
           code: String(error).includes('generation_changed') ? 'generation_changed' : 'trajectory_read_failed', message: error instanceof Error ? error.message : String(error) }));

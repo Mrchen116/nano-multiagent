@@ -1,3 +1,5 @@
+import { readImQuery } from '@nano/product-contracts/im-http-routes';
+import { resourceHttp } from '@nano/product-contracts/im-service-http';
 // Wikipedia lookups for photo fallbacks and coordinates. Runs on the server so
 // the browser makes one same-origin request per place and results are cached.
 
@@ -17,7 +19,7 @@ async function get(url: string) {
 }
 
 export async function GET(req: Request) {
-  const title = new URL(req.url).searchParams.get("title")?.trim();
+  const title = readImQuery(resourceHttp.wiki.route, new URL(req.url).searchParams).title?.trim();
   if (!title || title.length > 200) return Response.json({ error: { message: "title is required" } }, { status: 400 });
   let info = cache.get(title);
   if (!info) {

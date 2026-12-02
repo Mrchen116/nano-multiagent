@@ -197,8 +197,8 @@ private actor BootstrapTransport: HTTPTransport {
         requests += 1
         let data: Data
         if request.url!.path.hasSuffix("/refresh") || request.url!.path.hasSuffix("/login") {
-            data = try JSONEncoder().encode(TokenPair(access_token: "test", refresh_token: "test", user: user))
-        } else if request.url!.path.hasSuffix("/me") { data = try JSONEncoder().encode(user) }
+            data = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
+        } else if request.url!.path.hasSuffix("/me") { data = try wireFixture(user) }
         else { throw URLError(.notConnectedToInternet) }
         return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
     }

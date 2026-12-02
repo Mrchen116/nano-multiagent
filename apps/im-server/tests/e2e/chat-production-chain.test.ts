@@ -6,6 +6,7 @@ import { InboxStore } from '../../../../packages/personal-assistant/src/inbox.js
 import { openDatabase } from '../../src/db.js';
 import { GlobalAgent } from '../../../../packages/personal-assistant/src/global-agent.js';
 import { SingleThread } from '../../../../packages/personal-assistant/src/single-thread.js';
+import {decodeRelayInput} from '@nano/product-contracts/im-chat-http';
 import type { RuntimeEvent, RuntimePort } from '@nano/product-contracts';
 
 it('preserves real SingleThread facts through relay and persistent chat history', async () => {
@@ -28,7 +29,8 @@ it('preserves real SingleThread facts through relay and persistent chat history'
     agents: [{agentId: 'assistant', revision: '1', workspace: center.dir, provider: 'fixture', model: 'fixture-model', mode: 'single_thread'}],
     relay: {request: (type, payload) => node.frames.send(type, payload)}, image: async () => '', onError: error => errors.push(error)});
   cleanups.push(() => product.stop());
-  await product.receive(inbound.payload);
+  expect(()=>decodeRelayInput({...inbound.payload,metadata:{...inbound.payload.metadata,node_epoch:'broken'}})).toThrow('metadata.node_epoch');
+  await product.receive(decodeRelayInput(inbound.payload));
   expect(submitted[0].content).toContainEqual({type: 'text', text: '核对工具结果'});
   const toolOutput = '中文😀\n"结果"';
   events = [
@@ -50,7 +52,7 @@ it('preserves real SingleThread facts through relay and persistent chat history'
   const followup=await center.http('POST',`/im/v1/conversations/${cid}/messages`,{sender_user_id:'alice',content:'展开这个',reply_to_message_id:reply.id},center.tokens.alice,{'Idempotency-Key':'quoted-followup'});
   expect(followup.status,followup.body).toBe(201);
   const quotedInput=await node.frames.next(frame=>frame.type==='relay.message'&&frame.payload.message.id===followup.body.id);
-  await product.receive(quotedInput.payload);
+  await product.receive(decodeRelayInput(quotedInput.payload));
   const delivered = submitted.at(-1)!.content;
   expect(delivered).toEqual(expect.arrayContaining([
     { type: 'text', text: expect.stringContaining(`IM message ID ${reply.id.slice(0, 8)}:\n> 已经核对。`) },
@@ -82,7 +84,7 @@ it('preserves real SingleThread facts through relay and persistent chat history'
     expect(quote.reply_to).toEqual({message_id:messageId,
       sender:{name:cardReply.body.reply_to.sender.display_name,type:'agent'},interactive:{source:quotedSource}});
     expect(quote.content).toEqual([{type:'text',text:'这张卡片里的代号是什么？'}]);
-    await product.receive(cardInput.payload);
+    await product.receive(decodeRelayInput(cardInput.payload));
     expect(submitted.at(-1)!.content).toEqual(expect.arrayContaining([
       {type:'text',text:expect.stringContaining(`[Interactive UI content from the quoted message]\n${JSON.stringify({source:quotedSource})}`)},
       {type:'text',text:'这张卡片里的代号是什么？'},

@@ -297,7 +297,7 @@ final class InteractionDraftLifecycleTests: XCTestCase {
     }
     func fixture(wrapping wrap: ((DraftLifecycleTransport) -> any HTTPTransport)? = nil) async throws -> (InteractiveRuntime, DraftLifecycleTransport) {
         let user = AuthUser(id: "viewer", username: "viewer", display_name: "Viewer", owner_id: "viewer", locale: "zh", membership_status: "active", is_company_admin: false, owned_node_ids: [], created_at: "now")
-        let transport = DraftLifecycleTransport(pair: try JSONEncoder().encode(TokenPair(access_token: "t", refresh_token: "r", user: user)))
+        let transport = DraftLifecycleTransport(pair: try TokenPair(access_token: "t", refresh_token: "r", user: user).responseFixture())
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let session = Session(baseURL: URL(string: "https://draft.example.test")!, transport: wrap?(transport) ?? transport, credentials: LocalMemoryCredentials(), sendAttempts: SendAttemptStore(directory: directory))
@@ -315,7 +315,7 @@ final class InteractionDraftLifecycleTests: XCTestCase {
 
 actor DraftLifecycleTransport: HTTPTransport {
     let pair: Data
-    nonisolated let message = Data(#"{"id":"sent","conversation_id":"chat","sender":{"type":"user","id":"viewer"},"sender_user_id":"viewer","sender_type":"user","content":"安排会议","attachments":[],"delivery_status":"pending","created_at":"now"}"#.utf8)
+    nonisolated let message = Data(#"{"id":"sent","conversation_id":"chat","sender":{"type":"user","id":"viewer"},"sender_user_id":"viewer","sender_type":"user","content":"安排会议","attachments":[],"permission_requests":[],"delivery_status":"pending","created_at":"now"}"#.utf8)
     var posts: [JSONValue] = []
     var events: [String] = []
     var discards: [String] = []
@@ -368,16 +368,18 @@ actor DraftLifecycleTransport: HTTPTransport {
             }
             let options = ["wed": "周三 13:00", "thu": "周四 14:00", "fri": "周五 15:00"]
             let slot = state["$slot"]?.stringValue ?? "wed"
-            data = try JSONEncoder().encode(InteractionDraft(can_interact: true, draft_revision: revision, updated_at: observedTimestamp, state: state,
+            data = try wireFixture(InteractionDraft(can_interact: true, draft_revision: revision, updated_at: observedTimestamp, state: state,
                 fields: [InteractionDraftField(name: "$slot", label: "会议时间", value: .string(slot), display_value: options[slot], options: options.map { .init(label: $0.value, value: $0.key) })]))
         } else if path.hasSuffix("/interaction-background/discard") {
             let at = try JSONDecoder().decode(JSONValue.self, from: request.httpBody!)["through"].stringValue!
             discards.append(at); events.append("discard:\(at)"); code = discardStatus
+            if code == 204 { data = Data() }
+            else if code == 200 { data = try JSONEncoder().encode(["discarded_through": at]) }
             if let (count, continuation) = discardWait, discards.count >= count { discardWait = nil; continuation.resume(returning: true) }
         } else if path.hasSuffix("/messages") && request.httpMethod == "POST" {
             posts.append(try JSONDecoder().decode(JSONValue.self, from: request.httpBody!)); events.append("send"); data = message
-        } else if path.hasSuffix("/messages") { data = Data(#"{"items":[]}"#.utf8) }
-        else if path == "/im/v1/conversations" { data = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"participant_ids":["viewer"],"type":"direct","owner_id":"viewer","creator_id":"viewer","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","can_write":true}]}"#.utf8) }
+        } else if path.hasSuffix("/messages") { data = Data(#"{"items":[],"next_before_message_id":null}"#.utf8) }
+        else if path == "/im/v1/conversations" { data = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["viewer"],"type":"direct","owner_id":"viewer","creator_id":"viewer","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","can_write":true}]}"#.utf8) }
         else { code = 404 }
         return (data, HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!)
     }

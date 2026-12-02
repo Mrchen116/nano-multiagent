@@ -1,3 +1,4 @@
+import {wkState, wkActionEvent, wkStatus, wkStatusFunction, wkOperations} from '@nano/product-contracts/window-bridge';
 import React, { Component, useCallback, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Renderer, type ActionEvent } from '@openuidev/react-lang';
@@ -10,7 +11,7 @@ import { CardAttachmentImage } from '../features/chat/interactive/open-intellige
 import { NativeAttachmentImage } from './attachment-image';
 import './style.css';
 
-interface Configuration {source: string; state: Record<string, unknown>; disabled: boolean}
+type Configuration = typeof wkOperations.ready.reply._output;
 
 class Boundary extends Component<React.PropsWithChildren, {failed: boolean}> {
   state = {failed: false};
@@ -21,10 +22,10 @@ class Boundary extends Component<React.PropsWithChildren, {failed: boolean}> {
 
 function Card({config}: {config: Configuration}) {
   const [disabled, setDisabled] = useState(config.disabled);
-  window.nanoSetStatus = value => setDisabled(value.disabled);
+  window[wkStatusFunction] = value => setDisabled(wkStatus.parse(value).disabled);
   const label = React.useRef('');
   // Refs persist through host status changes; Renderer owns reactive local state.
-  const state = React.useRef(config.state);
+  const state = React.useRef<Record<string,unknown>>(config.state);
   const touched = React.useRef(false);
   const sequence = React.useRef(0);
   const visibleImages = React.useRef(new Map<number, number>());
@@ -51,15 +52,15 @@ function Card({config}: {config: Configuration}) {
     return true;
   }
   function report() {
-    return {state: state.current, touched: touched.current, sequence: ++sequence.current};
+    return {state: wkState.parse(state.current), touched: touched.current, sequence: ++sequence.current};
   }
   async function action(event: ActionEvent) {
     if (disabled) return;
-    try { await nativeRequest({type: 'action', event, label: label.current, ...report()}); }
+    try { await nativeRequest({type: 'action', event:wkActionEvent.parse(event), label: label.current, ...report()}); }
     catch (error) { await nativeRequest({type: 'error', message: String(error)}); }
   }
-  const tools = React.useMemo(() => Object.fromEntries(['conversation_messages', 'continue_conversation'].map(name => [name,
-    (args: Record<string, unknown>) => nativeRequest({type: 'tool', name, args, label: label.current, ...report()}),
+  const tools = React.useMemo(() => Object.fromEntries((['conversation_messages', 'continue_conversation'] as const).map(name => [name,
+    (args: Record<string, unknown>) => nativeRequest({type: 'tool', name, args:wkState.parse(args), label: label.current, ...report()}),
   ])), []);
   return <section className="native-card" onPointerDownCapture={allowInput}
     onKeyDownCapture={event => { if (event.key !== 'Tab') allowInput(event); }} onChangeCapture={allowInput}
@@ -90,7 +91,7 @@ function Card({config}: {config: Configuration}) {
 }
 
 async function start() {
-  const config = await nativeRequest({type: 'ready'}) as Configuration;
+  const config = await nativeRequest({type: 'ready'});
   createRoot(document.getElementById('root')!).render(<Boundary><Card config={config}/></Boundary>);
   let last = 0;
   new ResizeObserver(() => {

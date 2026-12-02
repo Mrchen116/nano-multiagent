@@ -295,7 +295,7 @@ describe('im-server cross-platform notification_hint and unread parity', () => {
         event_id: 99999,
         conversation_id: 'owner-chat',
         event_type: 'message.delta',
-        data: { delta: 'hi', delta_text: 'hi' },
+        data: { conversation_id:'owner-chat',message_id:permReceipt.message_id,delta:'hi',delta_text:'hi' },
       });
       const deltaFrame = ownerStream.frames.find(f => f.event_type === 'message.delta')!;
       expect('notification_hint' in deltaFrame).toBe(false);
@@ -360,6 +360,56 @@ describe('im-server cross-platform notification_hint and unread parity', () => {
       expect(countSql(() => app.im.gateway.broadcast(extraAudience, { op: 'event', event_type: 'agent.work.updated', data: { agent_id: 'team_bot', revision: 4 } }))).toBe(workAt3);
       const replayBrowser = { socket: { readyState: 1, bufferedAmount: 0, send() {}, close() {} } as unknown as WebSocket, userId: 'owner', sessionId: 'sess-owner', ready: false, cursor: 0 };
       expect(countSql(() => app.im.gateway.replay(replayBrowser, 0))).toBeLessThanOrEqual(16);
+
+      // 10) Read-only observer conversations (other user <-> owner's PA & Agent <-> Agent) are always ineligible
+      // Attach fresh browsers because step 7 injected a synthetic high event_id (99999) into ownerStream.cursor.
+      const obsOwnerStream = attachFakeBrowser(app, 'owner', 'sess-owner');
+      const obsBobStream = attachFakeBrowser(app, 'bob', 'sess-bob');
+      const paAgentUserId = app.im.messaging.agentUser('pa_main').id;
+      const teamAgentUserId = app.im.messaging.agentUser('team_bot').id;
+      // Ensure pa_main is company-accessible so Bob <-> owner's PA is a valid company:default observed direct.
+      db.prepare("UPDATE agent_profiles SET space_id='company:default' WHERE agent_id='pa_main'").run();
+      db.prepare("INSERT INTO conversations(id,title,type,owner_id,creator_id,space_id,created_at) VALUES('bob-pa-dm','Bob ↔ PA','direct','bob','bob','company:default',?)").run(now);
+      db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('bob-pa-dm','bob'),('bob-pa-dm',?)").run(paAgentUserId);
+      obsOwnerStream.frames.length = 0;
+      obsBobStream.frames.length = 0;
+      app.im.messaging.insertMessage('bob-pa-dm', 'bob', 'user', 'Hi PA, can we move the meeting?', [], null, 'completed');
+      const obsHumanOwner = obsOwnerStream.frames.find(f => f.conversation_id === 'bob-pa-dm' && f.event_type === 'message.created')!;
+      expect(obsHumanOwner.notification_hint).toMatchObject({ eligible: false, conversation_id: 'bob-pa-dm', conversation_unread: 0 });
+
+      obsOwnerStream.frames.length = 0;
+      obsBobStream.frames.length = 0;
+      const paReply = app.im.messaging.insertMessage('bob-pa-dm', paAgentUserId, 'agent', '', [], null, 'running');
+      app.im.messaging.records.event('bob-pa-dm', paReply.id, 'permission.request', {
+        permission_request: {
+          request_id: 'obs-perm-1', status: 'pending', tool_name: 'calendar', tool_input: {},
+          question: 'Check schedule?', agent_id: 'pa_main', options: [],
+        },
+      }, 'running');
+      db.prepare("UPDATE messages SET content='Sure, moved to 3pm.', delivery_status='completed' WHERE id=?").run(paReply.id);
+      app.im.messaging.records.event('bob-pa-dm', paReply.id, 'message.completed', {
+        ...app.im.messaging.records.message(paReply.id),
+      }, 'completed');
+      expect(obsOwnerStream.frames.find(f => f.event_type === 'permission.request')?.notification_hint?.eligible).toBe(false);
+      expect(obsOwnerStream.frames.find(f => f.event_type === 'message.completed')?.notification_hint).toMatchObject({ eligible: false, conversation_unread: 0 });
+      expect(obsBobStream.frames.find(f => f.event_type === 'message.completed')?.notification_hint).toMatchObject({ eligible: true, kind: 'message_completed' });
+
+      // Agent <-> Agent collaboration direct observed by both owners is also ineligible
+      db.prepare(
+        `INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,collaboration_scope,space_id,created_at,updated_at)
+         VALUES('bob_bot','bob','node-1','Bob Bot','/ws3','global','team','company:default',?,?)`,
+      ).run(now, now);
+      const bobBotUserId = app.im.messaging.agentUser('bob_bot').id;
+      db.prepare("INSERT INTO conversations(id,title,type,owner_id,creator_id,space_id,created_at) VALUES('agent-collab','团队助手 ↔ Bob Bot','direct','owner','owner','company:default',?)").run(now);
+      db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('agent-collab',?),('agent-collab',?)").run(teamAgentUserId, bobBotUserId);
+      obsOwnerStream.frames.length = 0;
+      obsBobStream.frames.length = 0;
+      const collabMsg = app.im.messaging.insertMessage('agent-collab', bobBotUserId, 'agent', 'Ready to coordinate', [], null, 'completed');
+      app.im.messaging.records.event('agent-collab', collabMsg.id, 'message.completed', {
+        ...app.im.messaging.records.message(collabMsg.id),
+      }, 'completed');
+      expect(obsOwnerStream.frames.find(f => f.conversation_id === 'agent-collab' && f.event_type === 'message.completed')?.notification_hint).toMatchObject({ eligible: false, conversation_unread: 0 });
+      expect(obsBobStream.frames.find(f => f.conversation_id === 'agent-collab' && f.event_type === 'message.completed')?.notification_hint).toMatchObject({ eligible: false, conversation_unread: 0 });
     } finally {
       await app.close();
       await rm(dir, { recursive: true, force: true });

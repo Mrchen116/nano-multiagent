@@ -1,3 +1,4 @@
+import { chatRoute } from './chat-http.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import type { FastifyInstance } from 'fastify';
 
@@ -57,7 +58,7 @@ export function assertMessageAttempt(existing: MessageRecord, senderId: string, 
  *   ctx: Existing identity, membership and message projection owners.
  */
 export function registerMessageAttemptRoutes(app: FastifyInstance, ctx: ImContext): void {
-  app.get('/im/v1/conversations/:conversation_id/message-attempts/:key', async request => {
+  app.route({ ...chatRoute('lookupMessageAttempt'), handler: async request => {
     const principal = ctx.messaging.principal(request);
     if (principal.kind === 'gateway' || principal.username?.startsWith('agent:')) fail(403, 'Human sender required');
     const {conversation_id:cid, key} = params(request);
@@ -66,5 +67,5 @@ export function registerMessageAttemptRoutes(app: FastifyInstance, ctx: ImContex
     const message = one(ctx.db, 'SELECT id FROM messages WHERE conversation_id=? AND caller_idempotency_key=? AND sender_user_id=? AND sender_type=\'user\'', cid, key, principal.id);
     if (!message) fail(404, 'message attempt not found');
     return attachHumanAvatars(ctx.db, ctx.messaging.records.senderView(ctx.messaging.message(message.id),principal.id));
-  });
+  } });
 }

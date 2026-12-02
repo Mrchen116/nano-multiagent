@@ -1,3 +1,5 @@
+import type { NodeUpdateView } from "@nano/product-contracts/node-update";
+import { desktopManifest } from '../test/desktop-release';
 import "fake-indexeddb/auto";
 import userEvent from "@testing-library/user-event";
 import { screen, waitFor, within } from "@testing-library/react";
@@ -22,7 +24,7 @@ describe("Desktop update entry points", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       if (String(input) === "/desktop/v1/updater") return Response.json(makeSnapshot({ phase: "failed", error_code: errorCode }));
       if (String(input).split("?")[0] === "/im/v1/nodes") return Response.json([]);
-      return Response.json({ ownership: "unbound" });
+      return Response.json({ ownership: "unbound", node_name: "Fixture computer" });
     }));
     renderRouter({ routes: [{ path: "/settings/nodes", element: <DesktopClientUpdateCard /> }], initialEntries: ["/settings/nodes"] });
     expect(await screen.findByText(message)).toBeVisible();
@@ -39,7 +41,7 @@ describe("Desktop update entry points", () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).startsWith("/desktop/v1/updater")) return Response.json(snap);
       if (String(input).split("?")[0] === "/im/v1/nodes") return Response.json([]);
-      return Response.json({ownership: "unbound"});
+      return Response.json({ownership: "unbound", node_name: "Fixture computer"});
     });
     vi.stubGlobal("fetch", fetcher);
     renderRouter({ routes: [{path: "/chat", element}], initialEntries: ["/chat"] });
@@ -85,7 +87,10 @@ describe("Desktop update entry points", () => {
         return Response.json(currentSnap);
       }
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
-        return Response.json({ ownership: "unbound" });
+        return new Response(JSON.stringify({ ownership: "unbound", node_name: "Fixture computer" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
       }
       if (url.split("?")[0] === "/im/v1/nodes") {
         return Response.json([]);
@@ -140,7 +145,7 @@ describe("Desktop update entry points", () => {
       platform: "darwin-arm64",
     });
 
-    let inspectPayload: Record<string, unknown> = { ownership: "unbound" };
+    let inspectPayload: Record<string, unknown> = { ownership: "unbound", node_name: "Fixture computer" };
     let nodesPayload: unknown[] = [];
     const controlCalls: unknown[] = [];
 
@@ -189,6 +194,21 @@ describe("Desktop update entry points", () => {
       ready: false,
       connected: false,
     };
+    const update: NodeUpdateView = {
+      installation: "managed",
+      current: { kind:"managed", version: "1.3.2", platform: "desktop-darwin-arm64" },
+      target: desktopManifest("1.4.0"),
+      available: true,
+      reason: "available",
+      operation: {
+        id: "op-1", node_id:"node-1", owner_id:"user-1", node_epoch:1, target:desktopManifest("1.4.0"), updated_at:"2026-11-20T00:00:00Z",
+        state: "interrupted",
+        cancel_requested: false,
+        relay_gated: true,
+        request_id: "req-1",
+      },
+      install_command: "",
+    };
     nodesPayload = [
       settingsNode({
         owner_id: "user-1",
@@ -197,21 +217,7 @@ describe("Desktop update entry points", () => {
         last_heartbeat_at: "",
         agent_count: 1,
         version: "1.3.2",
-        update: {
-          installation: "managed",
-          current: { version: "1.3.2", platform: "desktop-darwin-arm64" },
-          target: { version: "1.4.0", sha256: "a".repeat(64) },
-          available: true,
-          reason: "available",
-          operation: {
-            id: "op-1",
-            state: "interrupted",
-            cancel_requested: false,
-            relay_gated: true,
-            request_id: "req-1",
-          },
-          install_command: "",
-        },
+        update,
       }),
     ];
 

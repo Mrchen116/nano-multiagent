@@ -1,3 +1,4 @@
+import type { TaskGraphOperation } from '@nano/product-contracts/im-task-http';
 import { useMemo, useState } from "react";
 import { useTranslation } from "../../i18n";
 import { layoutTaskScope } from "./task-graph-layout";
@@ -57,7 +58,7 @@ export function TaskStageSpine({
   const childCountFor = (nodeId: string) =>
     graph.nodes.filter(candidate => candidate.container_id === nodeId).length;
 
-  const applyNodeOp = (operations: Record<string, unknown>[]) =>
+  const applyNodeOp = (operations: TaskGraphOperation[]) =>
     onAct(() => applyTaskOperations(graph, operations));
 
   if (layout.nodes.length === 0) {

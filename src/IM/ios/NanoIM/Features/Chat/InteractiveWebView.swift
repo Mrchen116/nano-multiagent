@@ -25,7 +25,7 @@ struct InteractiveWebContent: UIViewRepresentable {
         view.stopLoading()
         view.navigationDelegate = nil
         view.uiDelegate = nil
-        view.configuration.userContentController.removeScriptMessageHandler(forName: "intelligentUI", contentWorld: .page)
+        view.configuration.userContentController.removeScriptMessageHandler(forName: WKBridgeOperation.handler, contentWorld: .page)
     }
 
     @MainActor final class Coordinator: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate {
@@ -44,13 +44,13 @@ struct InteractiveWebContent: UIViewRepresentable {
         func updateStatus(_ view: WKWebView, disabled: Bool) {
             guard lastDisabled != disabled else { return }
             lastDisabled = disabled
-            view.evaluateJavaScript("window.nanoSetStatus?.({disabled:\(disabled)})", completionHandler: nil)
+            view.evaluateJavaScript("window." + WKBridgeOperation.statusFunction + "?.({disabled:\(disabled)})", completionHandler: nil)
         }
         func makeWebView() -> WKWebView {
             let config = WKWebViewConfiguration()
             // No shared browser cookies, storage or IM credentials enter the rendering surface.
             config.websiteDataStore = .nonPersistent()
-            config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "intelligentUI")
+            config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: WKBridgeOperation.handler)
             let view = WKWebView(frame: .zero, configuration: config)
             view.isOpaque = false; view.backgroundColor = .clear
             view.scrollView.isScrollEnabled = false
@@ -70,7 +70,7 @@ struct InteractiveWebContent: UIViewRepresentable {
                 replyHandler(nil, "This frame cannot access Nano"); return
             }
             let lease = runtime.presentationLease
-            let imageLoad = (message.body as? [String: Any])?["type"] as? String == "attachment-image"
+            let imageLoad = (message.body as? [String: Any])?["type"] as? String == WKBridgeOperation.attachmentImage.rawValue
             if imageLoad { pendingImageLoads += 1 }
             Task {
                 defer { if imageLoad { pendingImageLoads -= 1 } }
@@ -81,8 +81,10 @@ struct InteractiveWebContent: UIViewRepresentable {
                         replyHandler(nil, "This card is no longer active"); return
                     }
                     let request = try JSONValue(foundationObject: message.body)
+                    guard let name = request["type"].stringValue, let operation = WKBridgeOperation(rawValue: name),
+                          IMNativeValidator.shared.acceptsWindowCall(operation.rawValue, request: request) else { throw URLError(.cannotParseResponse) }
                     isAttachment = request["type"].stringValue?.hasPrefix("attachment-") == true
-                    if request["type"].stringValue == "height", generation == runtime.webID,
+                    if operation == .height, generation == runtime.webID,
                        let value = request["height"].doubleValue, value.isFinite, value > 0 {
                         heightChanged(CGFloat(value))
                         if !sentMountedStatus, let page = message.webView {
@@ -97,6 +99,7 @@ struct InteractiveWebContent: UIViewRepresentable {
                         if imageLoad { interruptedImageLoad = true }
                         replyHandler(nil, "This card is no longer active"); return
                     }
+                    guard IMNativeValidator.shared.acceptsWindowCall(operation.rawValue, request: request, reply: result) else { throw URLError(.cannotParseResponse) }
                     replyHandler(result.foundationObject, nil)
                 } catch {
                     if imageLoad, runtime.presentationLease != lease { interruptedImageLoad = true }

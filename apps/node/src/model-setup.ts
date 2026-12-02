@@ -1,3 +1,4 @@
+import type {NotificationListener} from '@nano/product-contracts/runtime-rpc';
 import type {NodeParams} from '@nano/product-contracts/node-rpc';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
@@ -8,7 +9,7 @@ import { ModelSetupError, type ModelDefinition, type ModelProvider, type ModelCo
 
 interface Runtime {
   request(method: string, params: unknown): Promise<unknown>;
-  onNotification(listener: (method: string, value: unknown) => void): () => void;
+  onNotification(listener: NotificationListener): () => void;
 }
 interface PublicError {code: string; message: string; dependencies?: {agent_id: string; display_name: string}[]}
 interface Operation { id: string; state: 'waiting' | 'testing' | 'succeeded' | 'failed' | 'cancelled'; code?: string; url?: string; message?: string; error?: PublicError }
@@ -35,8 +36,7 @@ export class ModelSetup {
   constructor(private readonly configuration: NodeConfiguration, private readonly runtime: Runtime, private readonly probe = probeModels) {
     this.unsubscribe = runtime.onNotification((method, value) => {
       if (method !== 'model.setup.notice') return;
-      const notice = value as Operation;
-      if (notice.id === this.operation?.id && this.pending) this.operation = {...notice};
+      if (value.id === this.operation?.id && this.pending) this.operation = {...value};
     });
   }
   /** An in-flight credential/provider change must finish before a process update. */

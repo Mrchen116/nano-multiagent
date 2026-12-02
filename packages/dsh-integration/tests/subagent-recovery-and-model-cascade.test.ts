@@ -124,7 +124,7 @@ export function apply(ctx) {
       prepareCalls++;
       return { messages: [], revoked: [] };
     });
-    client.rpc.handle('product.task_context.commit', () => null);
+    client.rpc.handle('product.task_context.commit', () => ({confirmed:[]}));
     client.rpc.handle('product.task_execution.snapshot', () => ({ kind: 'quiescent', tasks: [], repair_task_ids: [] }));
     await client.rpc.request('initialize', { protocol: 1, agents: [config], bindings: [binding] });
     await client.rpc.request('session.ensure', binding);
@@ -161,14 +161,18 @@ it('recovers an interrupted continuable child inside SubagentManager without fab
   let logs = '';
   try {
     await mkdir(workspace, { recursive: true });
-    await writeFile(join(home, 'fixture.mjs'), `import { appendFile, writeFile, access } from 'node:fs/promises';
+    await writeFile(join(home, 'fixture.mjs'), `import { rename, writeFile, access } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 export const name = 'recovery-fixture';
 export const inject = ['llm', 'agents', 'sessions'];
 export function apply(ctx) {
   let hungOnce = false;
   ctx.on('llm/stream', async function*(options) {
     const agent = ctx.agents.get(options.sessionId);
-    await appendFile(process.env.DSH_HOME + '/wire.jsonl', JSON.stringify({ id: agent.id, model: options.model, messages: options.messages }) + '\\n');
+    const wire = process.env.DSH_HOME + '/wire-' + encodeURIComponent(agent.id);
+    const pending = wire + '-' + randomUUID();
+    await writeFile(pending, JSON.stringify({id:agent.id, model:options.model, messages:options.messages}));
+    await rename(pending, wire);
     const alreadyDelegated = options.messages.some(m => m.role === 'assistant' && m.content?.some(b => b.type === 'tool-call' && b.name === 'delegate_worker'));
     if (agent.id === 'root' && !alreadyDelegated) {
       yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'spawn-1', name: 'delegate_worker', arguments: JSON.stringify({ action: 'start', label: 'Interruptible worker', message: 'Start long child task' }) } };
@@ -219,11 +223,12 @@ export function apply(ctx) {
     const childId = await readFile(join(home, 'child-running'), 'utf8');
 
     // Verify R2-R1 schedule_ended and v2 rrule creation before restart.
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
     const rruleTask = await client!.rpc.request('schedule.command', {
       agentId: 'a',
       sessionId: 'root',
       action: 'create',
-      args: { title: 'RRULE check', prompt: 'Ping', rrule: 'DTSTART:20261201T090000Z\nRRULE:FREQ=DAILY;COUNT=2' },
+      args: { title: 'RRULE check', prompt: 'Ping', rrule: `DTSTART:${tomorrow}\nRRULE:FREQ=DAILY;COUNT=2` },
     }) as { id: string; kind: string };
     expect(rruleTask.kind).toBe('rrule');
     await client!.rpc.request('schedule.command', { agentId: 'a', sessionId: 'root', action: 'delete', args: { id: rruleTask.id } });
@@ -259,8 +264,7 @@ export function apply(ctx) {
       return target?.events.filter((e: { type: string }) => e.type === 'turn/end').length ?? 0;
     }, { timeout: 15_000 }).toBeGreaterThanOrEqual(1);
 
-    const wire = (await readFile(join(home, 'wire.jsonl'), 'utf8')).trim().split('\n').map(l => JSON.parse(l));
-    const recoveredTurn = wire.findLast(row => row.id === childId);
+    const recoveredTurn = JSON.parse(await readFile(join(home, 'wire-' + encodeURIComponent(childId)), 'utf8'));
     expect(JSON.stringify(recoveredTurn.messages)).toContain('The execution runtime was interrupted and has recovered.');
     expect(JSON.stringify(recoveredTurn.messages)).not.toContain('Agent lead sent a message:');
 

@@ -49,7 +49,7 @@ struct PublicGroupsView: View {
 
     private func load() async {
         do {
-            let page: ItemsPage<Conversation> = try await client.get("/im/v1/conversations", query: [.init(name: "scope", value: "public")])
+            let page: ItemsPage<Conversation> = try await client.get("/im/v1/conversations", query: IMQuery.chatListConversations(scope: "public"))
             groups = page.items; loaded = true; error = nil
         } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }

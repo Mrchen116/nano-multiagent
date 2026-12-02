@@ -10,7 +10,8 @@ struct PersonalAgentPolicy: Decodable, Sendable, Equatable {
     }
 }
 
-private struct PersonalSettings: Decodable, Sendable {
+private struct PersonalSettings: Decodable, Sendable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.personalRename, .personalState]
     struct Binding: Decodable, Sendable, PersonalAvatarBinding {
         let binding_id, agent_id, conversation_id, display_name, status: String
         let avatar_variant: Int?
@@ -19,7 +20,8 @@ private struct PersonalSettings: Decodable, Sendable {
     let policy: PersonalAgentPolicy?
 }
 
-private struct PersonalSavedRuntimeSettings: Decodable, Sendable {
+private struct PersonalSavedRuntimeSettings: Decodable, Sendable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.controlSettings]
     struct NodeState: Decodable, Sendable {
         let state: String?
     }
@@ -47,12 +49,13 @@ private struct PersonalSavedRuntimeSettings: Decodable, Sendable {
     }
 }
 
-private struct PersonalIncident: Identifiable, Decodable, Sendable {
+struct PersonalIncident: Identifiable, Decodable, Sendable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.personalDecide]
     let id, actor_name, conversation_id, source_message_id, reason, status: String
     let count: Int
 }
 
-private struct PersonalBlockedContact: Identifiable, Decodable, Sendable {
+struct PersonalBlockedContact: Identifiable, Decodable, Sendable {
     let actor_id, actor_name, reason: String
     let evidence: [Evidence]
     var id: String { actor_id }
@@ -303,7 +306,7 @@ struct PersonalAgentManagementView: View {
             async let conversationList: ItemsPage<Conversation> = client.get("/im/v1/conversations")
             async let incidentList: ItemsPage<PersonalIncident> = client.get(base + "/incidents")
             async let blockedList: ItemsPage<PersonalBlockedContact> = client.get(base + "/blocked-contacts")
-            async let runtimeSnapshot: PersonalSavedRuntimeSettings? = try? client.get(agentPath(agentID) + "/settings", query: [.init(name: "view", value: "saved")])
+            async let runtimeSnapshot: PersonalSavedRuntimeSettings? = try? client.get(agentPath(agentID) + "/settings", query: IMQuery.controlSettings(view: "saved"))
             let lists = try await (conversationList, incidentList, blockedList)
             let savedSettings = await runtimeSnapshot
             try Task.checkCancellation()

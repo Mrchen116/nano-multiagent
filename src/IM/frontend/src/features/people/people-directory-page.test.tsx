@@ -81,7 +81,11 @@ describe("PeopleDirectoryPage", () => {
         }
         if (url.endsWith("/im/v1/conversations") && init?.method === "POST") {
           postBodies.push(JSON.parse(String(init.body)));
-          return jsonResponse({ id: "dm-1" });
+          return jsonResponse({
+            id:"dm-1",title:"Lin Assistant",type:"direct",direct_kind:"user-agent",participants:[],participant_ids:[],
+            owner_id:"u-self",creator_id:"u-self",created_at:"2026-01-01",is_pinned:false,is_muted:false,unread_count:0,
+            last_message_preview:null,last_message_at:null,
+          });
         }
         return new Response(null, { status: 404 });
       })

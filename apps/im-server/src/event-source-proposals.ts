@@ -1,3 +1,5 @@
+import { eventHttp } from '@nano/product-contracts/im-event-source-http';
+import { jsonRouteOptions } from './json-response.js';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import {
@@ -510,16 +512,16 @@ export function registerEventSourceProposalRoutes(
   ctx: ImContext,
   proposals: EventSourceProposals,
 ): void {
-  app.post('/im/v1/event-source-proposals/:proposal_id/confirm', async (req, reply) => {
+  app.route({ ...jsonRouteOptions(eventHttp.confirm), handler: async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const user = ctx.identity.authenticateRequest(req);
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
     return proposals.confirm(params(req).proposal_id, user, origin);
-  });
+  }});
 
-  app.post('/im/v1/event-source-proposals/:proposal_id/cancel', async (req, reply) => {
+  app.route({ ...jsonRouteOptions(eventHttp.cancel), handler: async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const user = ctx.identity.authenticateRequest(req);
     return proposals.cancel(params(req).proposal_id, user);
-  });
+  }});
 }

@@ -73,13 +73,13 @@ export async function ensurePrivateDirectory(
   dirPath: string,
   options: {
     platform?: NodeJS.Platform;
-    runWindowsHost?: (command: string, ...args: string[]) => Promise<string>;
+    runWindowsHost?: typeof windowsHost;
   } = {},
 ): Promise<void> {
   const platform = options.platform ?? process.platform;
   await mkdir(dirPath, { recursive: true, mode: 0o700 });
   if (platform === 'win32') {
-    await (options.runWindowsHost ?? windowsHost)('private-directory', dirPath);
+    await (options.runWindowsHost ?? windowsHost)('private-directory', {directory:dirPath});
     return;
   }
   await chmod(dirPath, 0o700).catch(() => {});
@@ -125,14 +125,14 @@ export function isPathWithinRoot(
 export async function readMachineBootToken(
   options: {
     platform?: NodeJS.Platform;
-    runWindowsHost?: (command: string, ...args: string[]) => Promise<string>;
+    runWindowsHost?: typeof windowsHost;
     execDarwinBootTime?: () => string;
     readLinuxBootId?: () => Promise<string>;
   } = {},
 ): Promise<string> {
   const platform = options.platform ?? process.platform;
   if (platform === 'win32') {
-    return (await (options.runWindowsHost ?? windowsHost)('boot')).trim();
+    return (await (options.runWindowsHost ?? windowsHost)('boot', {})).trim();
   }
   if (platform === 'darwin') {
     const raw = options.execDarwinBootTime

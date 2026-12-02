@@ -33,7 +33,8 @@ struct PersonalAssistantSetup: View {
     @State private var copyDone = false
     @State private var choosingAppearance = false
 
-    private struct ModelState: Decodable {
+    private struct ModelState: Decodable, IMHTTPReply {
+        static let imReplies: Set<IMNativeOperation> = [.onboardingSetup]
         struct Choice: Decodable { let model: String }
         let default_model: String
         let models: [Choice]

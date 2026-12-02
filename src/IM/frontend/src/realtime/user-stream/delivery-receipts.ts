@@ -1,3 +1,4 @@
+import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { authFetch } from "../../features/auth/auth-fetch";
 import { useAuthStore } from "../../features/auth/auth-store";
 
@@ -12,8 +13,10 @@ async function flushDelivery(queue: DeliveryQueue) {
   try {
     while (delivery === queue && queue.pending.size) {
       const ids = [...queue.pending].slice(0, 100);
-      const response = await authFetch("/im/v1/message-receipts", {
-        method: "POST", body: JSON.stringify({ message_ids: ids })
+      const op = chatRelayHttp.receipts.request({body:{message_ids:ids}});
+      const response = await authFetch(op.path,op.init).then(async res => {
+        if (res.ok) op.decode(await res.json());
+        return res;
       }).catch(() => undefined);
       if (response && (response.ok || (response.status >= 400 && response.status < 500 && ![401, 408, 429].includes(response.status)))) {
         for (const id of ids) queue.pending.delete(id);

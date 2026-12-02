@@ -53,7 +53,10 @@ describe("Desktop update capsule", () => {
         return Response.json(currentSnap);
       }
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
-        return Response.json({ ownership: "unbound" });
+        return new Response(JSON.stringify({ ownership: "unbound", node_name: "Fixture computer" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
       }
       if (url.split("?")[0] === "/im/v1/nodes") {
         return Response.json([]);
@@ -148,7 +151,10 @@ describe("Desktop update capsule", () => {
         return Response.json(currentSnap);
       }
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
-        return Response.json({ ownership: "unbound" });
+        return new Response(JSON.stringify({ ownership: "unbound", node_name: "Fixture computer" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
       }
       if (url.split("?")[0] === "/im/v1/nodes") {
         return Response.json([]);

@@ -33,11 +33,6 @@ struct AgentWorkView: View {
     private var executionHistory: AgentWorkHistory? { executionID.flatMap { history[$0] } }
     private var visibleTurns: [AgentWorkTurn] { executionHistory?.turns ?? [] }
     private var sessions: [AgentWorkSession] { separate ? catalog : root?.other_executions ?? [] }
-    private var summaryQuery: [URLQueryItem] {
-        var query = [URLQueryItem(name: "view", value: "summary"), URLQueryItem(name: "catalog", value: "separate")]
-        if sessionID == nil { query.append(URLQueryItem(name: "timeline", value: "combined")) }
-        return query
-    }
     private var base: String { agentPath(agentID) + "/work" }
     private var path: String { sessionID.map { base + "/sessions/" + agentSegment($0) + "/turns" } ?? base }
     private var online: Bool { root?.node_connection_state == "online" }
@@ -213,7 +208,7 @@ struct AgentWorkView: View {
             if let sessionID {
                 // A selected execution can negotiate on its own head and only
                 // needs the legacy root catalog if the old center answered.
-                page = try await client.get(path, query: summaryQuery)
+                page = try await client.get(path, query: IMQuery.workTurns(view: "summary", catalog: "separate"))
                 if page.catalog == "separate" {
                     nextRoot = page
                     if selectedSession == nil {
@@ -226,7 +221,7 @@ struct AgentWorkView: View {
                     nextRoot = try await client.get(base)
                 }
             } else {
-                page = try await client.get(path, query: summaryQuery)
+                page = try await client.get(path, query: IMQuery.workView(view: "summary", timeline: "combined", catalog: "separate"))
                 nextRoot = page
             }
             guard !Task.isCancelled else { return }
@@ -254,9 +249,13 @@ struct AgentWorkView: View {
         let combined = root?.timeline == "combined" && sessionID == nil
         let useCatalog = separate
         let pagePath = combined ? base : base + "/sessions/" + agentSegment(id) + "/turns"
-        let cursor = combined ? URLQueryItem(name: "before_seq", value: turn.seq.map(String.init)) : URLQueryItem(name: "before_turn", value: turn.turn_id)
+        let summary = useCatalog ? "summary" : nil
+        let catalog = useCatalog ? "separate" : nil
+        let query = combined
+            ? IMQuery.workView(view: summary, timeline: useCatalog ? "combined" : nil, catalog: catalog, before_seq: turn.seq.map(String.init))
+            : IMQuery.workTurns(before_turn: turn.turn_id, view: summary, catalog: catalog)
         do {
-            let page: AgentWorkPage = try await client.get(pagePath, query: (useCatalog ? summaryQuery.filter { combined || $0.name != "timeline" } : []) + [cursor])
+            let page: AgentWorkPage = try await client.get(pagePath, query: query)
             guard !executionDeleted, loaded, executionID == id, separate == useCatalog, useCatalog == (page.catalog == "separate") else { return }
             history[id, default: AgentWorkHistory()].merge(page, after: turn)
             earlierErrors[turn.id] = nil
@@ -270,7 +269,7 @@ struct AgentWorkView: View {
         guard separate, !catalogLoading else { return }
         catalogLoading = true; defer { catalogLoading = false }
         do {
-            let page: AgentWorkCatalogPage = try await client.get(base + "/sessions", query: (reset ? nil : catalogCursor).map { [URLQueryItem(name: "after_session", value: $0)] } ?? [])
+            let page: AgentWorkCatalogPage = try await client.get(base + "/sessions", query: IMQuery.workCatalog(after_session: reset ? nil : catalogCursor))
             guard separate else { return }
             catalog = reset ? page.sessions : catalog + page.sessions
             catalogCursor = page.next_cursor; catalogLoaded = true; catalogError = nil
@@ -314,7 +313,7 @@ private struct AgentWorkControls: View {
         loading = true; defer { loading = false }
         do {
             let page: AgentWorkItemPage = try await client.get(base + "/sessions/" + agentSegment(sessionID) + "/controls",
-                query: [URLQueryItem(name: "after_seq", value: cursor)])
+                query: IMQuery.workControls(after_seq: cursor))
             items += page.items; self.cursor = page.next_cursor; error = nil
         } catch { self.error = agentError(error) }
     }
@@ -418,7 +417,10 @@ struct AgentWorkTurnView: View {
         .task(id: previewLatest ? delivery : nil) {
             preview = nil
             guard previewLatest, let delivery else { return }
-            struct Reply: Decodable { let message: ChatMessage }
+            struct Reply: Decodable, IMHTTPReply {
+                static let imReplies: Set<IMNativeOperation> = [.chatGetMessageDetail]
+                let message: ChatMessage
+            }
             let reply: Reply? = try? await client.get("/im/v1/conversations/" + agentSegment(delivery.conversation) + "/messages/" + agentSegment(delivery.message))
             guard !Task.isCancelled else { return }
             preview = reply?.message.availableReply?.preview(participants: [])
@@ -438,8 +440,7 @@ struct AgentWorkTurnView: View {
         let after = didLoad ? extraCursor : separate ? "0" : turn.next_items_cursor
         guard let after else { return }
         busy = true; defer { busy = false }
-        var query = [URLQueryItem(name: "after_seq", value: after)]
-        if separate { query.append(URLQueryItem(name: "catalog", value: "separate")) }
+        let query = IMQuery.workItems(after_seq: after, catalog: separate ? "separate" : nil)
         do {
             let page: AgentWorkItemPage = try await client.get(path, query: query)
             store(page.items, linksReadAt: linkRevision)
@@ -451,10 +452,7 @@ struct AgentWorkTurnView: View {
         guard !busy, let revision else { return }
         busy = true; defer { busy = false }
         do {
-            let page: AgentWorkItemPage = try await client.get(path, query: [
-                URLQueryItem(name: "catalog", value: "separate"),
-                URLQueryItem(name: "after_revision", value: String(revision)),
-            ])
+            let page: AgentWorkItemPage = try await client.get(path, query: IMQuery.workItems(after_revision: String(revision), catalog: "separate"))
             store(page.items, linksReadAt: linkRevision)
             self.revision = page.revision ?? revision
             moreChanges = page.next_cursor != nil; wasActive = active; changesError = nil

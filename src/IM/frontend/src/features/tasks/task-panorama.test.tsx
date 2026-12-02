@@ -1,3 +1,4 @@
+import { taskReceipt } from '../../test/task-receipt';
 import { createTestQueryClient, withDataRouter } from "../../test/query-providers";
 import { completedMessage } from "../../test/chat-records";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -141,7 +142,7 @@ describe("panorama, focus pagination, and chat return context", () => {
         const body = JSON.parse(init.body as string);
         writes.push(body);
         Object.assign(waiting, { status: body.operations[0].patch.status, wait: undefined });
-        return Response.json({ graph_id: scene.currentGraph.graph_id });
+        return Response.json(taskReceipt(scene.currentGraph.graph_id,scene.currentGraph.revision + 1));
       }
       return fetchBefore(url);
     });

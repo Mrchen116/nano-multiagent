@@ -1,24 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
-import { authFetchJson } from "../../auth/auth-fetch";
-
-type Usage = {
-  used_bytes: number;
-  reserved_bytes: number;
-  limit_bytes: number;
-  full: boolean;
-};
-type Capacity = {
-  service: Usage;
-  owners: Array<
-    Usage & {
-      owner_id: string;
-      username: string | null;
-      display_name: string | null;
-    }
-  >;
-};
+import { mediaHttp } from '@nano/product-contracts/im-media-http';
+import { sendImJson } from "../../auth/auth-fetch";
 
 function formatBytes(bytes: number, locale: string) {
   const unit =
@@ -33,7 +17,7 @@ export function AttachmentCapacityPanel() {
   const query = useQuery({
     queryKey: ["settings", "attachment-capacity"],
     retry: false,
-    queryFn: () => authFetchJson<Capacity>("/im/v1/attachments/capacity"),
+    queryFn: () => sendImJson(mediaHttp.capacity.request({})),
   });
   const usage = query.data?.service;
   const occupied = usage ? usage.used_bytes + usage.reserved_bytes : 0;

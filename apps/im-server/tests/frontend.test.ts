@@ -1,3 +1,5 @@
+import { JSDOM } from 'jsdom';
+import { agentPage, publicInstall, readBootstrap } from '@nano/product-contracts/im-bootstrap';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,6 +52,11 @@ it.each([
     expect(page.headers['set-cookie']).toBeUndefined();
     const raw=page.body.match(/<script id="nano-page-bootstrap" type="application\/json">(.*?)<\/script>/)![1]!;
     const bootstrap=JSON.parse(raw);
+    const { window } = new JSDOM(page.body);
+    try {
+      expect(readBootstrap(window.document, agentPage)?.session.user.id).toBe(registered.json().user.id);
+      expect(readBootstrap(window.document, publicInstall)?.origin).toBe(publicUrl);
+    } finally { window.close(); }
     expect(raw).not.toContain('<img');
     expect(raw).not.toContain('refresh_token');
     expect(bootstrap.session.user.id).toBe(registered.json().user.id);

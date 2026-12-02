@@ -1,3 +1,4 @@
+import {checkGatewayReply} from '@nano/product-contracts/im-chat-http';
 import {expect, it} from 'vitest';
 import {personalFixture} from './personal-fixture.js';
 import {connectFixtureGateway} from './control-fixture.js';
@@ -27,7 +28,11 @@ function setup() {
     return null;
   };
   const source=f.ctx.messaging.insertMessage('chat','u1','user','Create an English coach using the options we agreed.',[],'create-request','completed');
-  const call=(extra:Record<string,unknown>)=>f.service.handle(f.principal,'pa.agent.creation',{...f.args,...extra});
+  const call=async(extra:Record<string,unknown>)=>{
+    const args={...f.args,...extra}, result=await f.service.handle(f.principal,'pa.agent.creation',args);
+    checkGatewayReply('pa.agent.creation',{type:'pa.agent.creation.result',payload:{ok:true,result}},args);
+    return result;
+  };
   const create={action:'create',request_key:'english-request',source_message_id:source.id,configuration};
   return {...f,call,create,receipts,intents,pending:(value:boolean)=>{pending=value;}};
 }

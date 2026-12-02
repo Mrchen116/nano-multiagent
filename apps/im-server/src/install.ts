@@ -1,3 +1,6 @@
+import { serviceHttp } from '@nano/product-contracts/im-service-http';
+import { onboardingHttp } from '@nano/product-contracts/im-onboarding-http';
+import { jsonRouteOptions } from './json-response.js';
 import type { FastifyInstance } from 'fastify';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -6,7 +9,6 @@ import type { ImContext } from './context.js';
 import { fail } from './context.js';
 import {
   classifyOriginSecurity,
-  parseReleaseManifest,
   type ParseReleaseManifestOptions,
 } from '@nano/product-contracts';
 
@@ -18,10 +20,9 @@ export interface InstallReleaseOptions {
   releaseBaseUrl?: string;
 }
 
-const MANIFEST_FILES: Record<string, string> = {
-  'win32-x64': 'manifest.win32-x64.json',
-  'desktop-darwin-arm64': 'manifest.desktop-darwin-arm64.json',
-  'desktop-win32-x64': 'manifest.desktop-win32-x64.json',
+const desktopManifests = {
+  'win32-x64':serviceHttp.windows, 'desktop-darwin-arm64':serviceHttp.macDesktop,
+  'desktop-win32-x64':serviceHttp.windowsDesktop,
 };
 
 function manifestParseOptions(options?: InstallReleaseOptions): ParseReleaseManifestOptions {
@@ -64,14 +65,12 @@ function parseIosDownloadUrl(raw?: string): { download_url: string } | null {
  *   Manifest matching the requested platform, or null when unavailable.
  */
 export function releaseManifest(directory: string, platform?: string, options?: InstallReleaseOptions) {
-  if (platform !== undefined && !(platform in MANIFEST_FILES)) return null;
-  const filename = platform === undefined ? 'manifest.json' : MANIFEST_FILES[platform]!;
+  if (platform !== undefined && !Object.hasOwn(desktopManifests,platform)) return null;
+  const declaration = platform === undefined ? serviceHttp.unix : desktopManifests[platform as keyof typeof desktopManifests];
+  const filename = declaration.route.url.split('/').at(-1)!;
   try {
-    const manifest = parseReleaseManifest(
-      JSON.parse(readFileSync(join(directory, filename), 'utf8')),
-      manifestParseOptions(options),
-    );
-    return manifest?.platform === platform ? manifest : null;
+    const data: unknown = JSON.parse(readFileSync(join(directory, filename), 'utf8'));
+    return declaration.decode(data,manifestParseOptions(options));
   } catch { return null; }
 }
 
@@ -143,34 +142,34 @@ export function installMaterials(
  */
 export function registerInstallRoutes(app: FastifyInstance, ctx: ImContext, directory: string, iosDownloadUrl?: string) {
   const opts: InstallReleaseOptions = { allowPrivateHttp: ctx.allowPrivateHttp, releaseBaseUrl: ctx.releaseBaseUrl };
-  app.get('/im/v1/public/install', (_req, reply) => {
+  app.route({ ...jsonRouteOptions(onboardingHttp.install), handler: (_req, reply) => {
     return reply.header('Cache-Control', 'no-store').send(installMaterials(ctx.publicUrl, directory, iosDownloadUrl, opts));
-  });
-  app.get('/install.sh', (_req, reply) => {
+  } });
+  app.get(serviceHttp.script.url, (_req, reply) => {
     const originUrl = new URL(ctx.publicUrl);
     if (!isUnixScriptInstallSupported(originUrl, directory, opts)) fail(503, 'Computer installer is not published yet');
     const template = readFileSync(new URL('../assets/install.sh', import.meta.url), 'utf8');
     return reply.header('Cache-Control', 'no-store').type('text/x-shellscript')
       .send(template.replace('__NANO_ORIGIN__', quote(originUrl.origin)));
   });
-  app.get('/install/manifest.json', (_req, reply) => {
+  app.get(serviceHttp.unix.route.url, (_req, reply) => {
     const manifest = releaseManifest(directory, undefined, opts);
     if (!manifest) fail(503, 'Computer installer is not published yet');
     return reply.header('Cache-Control', 'no-store').send(manifest);
   });
-  app.get('/install/manifest.win32-x64.json', (_req, reply) => {
+  app.get(serviceHttp.windows.route.url, (_req, reply) => {
     const manifest = releaseManifest(directory, 'win32-x64', opts);
     if (!manifest) fail(503, 'Windows installer is not published yet');
     return reply.header('Cache-Control', 'no-store').send(manifest);
   });
-  app.get('/install/manifest.desktop-darwin-arm64.json', (_req, reply) => {
+  app.get(serviceHttp.macDesktop.route.url, (_req, reply) => {
     const manifest = releaseManifest(directory, 'desktop-darwin-arm64', opts);
     if (!manifest) fail(503, 'macOS Desktop installer is not published yet');
     return reply.header('Cache-Control', 'no-store').send(manifest);
   });
   if (opts.releaseBaseUrl) {
     // Only the publisher can stage a candidate on disk. Verify it against this running IM before promotion.
-    app.get<{Params: {id: string}}>('/install/candidates/:id/manifest.desktop-win32-x64.json', (req, reply) => {
+    app.get<{Params: {id: string}}>(serviceHttp.candidate.route.url, (req, reply) => {
       const {id} = req.params;
       if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) return reply.code(404).send();
       const manifest = releaseManifest(join(directory, '.activate-' + id), 'desktop-win32-x64', opts);
@@ -180,13 +179,13 @@ export function registerInstallRoutes(app: FastifyInstance, ctx: ImContext, dire
       return reply.header('Cache-Control', 'no-store').send(manifest);
     });
   }
-  app.get('/install/manifest.desktop-win32-x64.json', (_req, reply) => {
+  app.get(serviceHttp.windowsDesktop.route.url, (_req, reply) => {
     const manifest = releaseManifest(directory, 'desktop-win32-x64', opts);
     if (!manifest) fail(503, 'Windows Desktop installer is not published yet');
     return reply.header('Cache-Control', 'no-store').send(manifest);
   });
   // Old scripts still request the IM path; redirect without reading the archive.
-  app.get('/install/nano-node.tgz', (_req, reply) => {
+  app.get(serviceHttp.archiveRedirect.url, (_req, reply) => {
     const manifest = releaseManifest(directory, undefined, opts);
     if (!manifest) fail(503, 'Computer installer is not published yet');
     return reply.header('Cache-Control', 'no-store').redirect(manifest.download_url, 302);

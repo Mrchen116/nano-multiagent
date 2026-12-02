@@ -1,3 +1,4 @@
+import { desktopManifest } from '../test/desktop-release';
 import { createTestQueryClient, withDataRouter } from "../test/query-providers";
 import "fake-indexeddb/auto";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -39,7 +40,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       const path = new URL(String(input), window.location.origin).pathname;
       if (path === "/desktop/v1/local-node/connect") {
         bound = true;
-        return Response.json({ ok: true, ownership: "managed_online", node_id: "win", node_name: "Windows", ready: false });
+        return Response.json({ ok: true, autostart: true, ownership: "managed_online", node_id: "win", node_name: "Windows", ready: false });
       }
       if (path === "/desktop/v1/local-node/inspect") {
         return Response.json(bound
@@ -64,7 +65,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       const path = new URL(String(input), window.location.origin).pathname;
       if (path === "/desktop/v1/local-node/connect") {
         bound = true;
-        return Response.json({ok: true, ownership: "managed_online", node_id: "win", node_name: "Windows", ready: false});
+        return Response.json({ok: true, autostart: true, ownership: "managed_online", node_id: "win", node_name: "Windows", ready: false});
       }
       if (path === "/desktop/v1/local-node/inspect") {
         return bound ? Response.json({code: "local_inspect_failed"}, {status: 500}) : Response.json({ownership: "unbound", node_name: "Windows"});
@@ -124,8 +125,8 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       last_heartbeat_at: "2026-11-25T10:00:00Z",
       last_error: null,
       update: {
-        current: { version: "2.4.0", platform: "desktop-darwin-arm64" },
-        target: { version: "2.4.1", sha256: "a".repeat(64) },
+        installation:"managed", available:true, operation:null, current: { kind:"managed", version: "2.4.0", platform: "desktop-darwin-arm64" },
+        target: desktopManifest("2.4.1"),
         reason: "available",
         install_command: "",
       },
@@ -197,6 +198,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
               { runtime: "antigravity", available: true, resolved_path: "/opt/homebrew/bin/agy", detail: "Found", model_probe_status: "ready", default_model: "gemini-3-pro", models: [{ id: "gemini-3-pro", is_default: true }] },
             ],
             worker_runtimes: [],
+            delegated_to_daemon: true,
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );

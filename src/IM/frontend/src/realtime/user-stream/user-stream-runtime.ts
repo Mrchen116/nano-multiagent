@@ -1,9 +1,6 @@
 import type { UserStreamNotificationHint } from "@nano/product-contracts/client-parity";
 import type { SessionReadiness } from "../../features/auth/auth-session";
-import {
-  UserStreamRecoveryError,
-  validateCanonicalUserStreamEvent
-} from "./canonical-event";
+import { UserStreamRecoveryError, userEventFrame, userPing, userPong, userResume, userResync } from '@nano/product-contracts/im-chat-http';
 
 export { UserStreamRecoveryError } from "./canonical-event";
 
@@ -231,27 +228,6 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     await signalRecovery(currentGeneration, result);
   }
 
-  function parseEvent(frame: Record<string, unknown>): UserStreamEvent | null {
-    if (frame.op !== "event" || typeof frame.event_type !== "string" || frame.event_type.length === 0) return null;
-    const data = frame.data;
-    if (!data || typeof data !== "object" || Array.isArray(data)) return null;
-    const payload = data as Record<string, unknown>;
-    const rawEventId = typeof frame.event_id === "number" ? frame.event_id : payload.event_id;
-    const eventId =
-      typeof rawEventId === "number" && Number.isFinite(rawEventId) && rawEventId > 0 ? rawEventId : undefined;
-    const rawHint = frame.notification_hint;
-    const notificationHint =
-      rawHint && typeof rawHint === "object" && !Array.isArray(rawHint)
-        ? (rawHint as UserStreamNotificationHint)
-        : undefined;
-    return {
-      eventType: frame.event_type,
-      payload,
-      ...(eventId === undefined ? {} : { eventId }),
-      ...(notificationHint === undefined ? {} : { notificationHint })
-    };
-  }
-
   function dispatchFrame(raw: string, currentGeneration: number, userId: string): void {
     if (currentGeneration !== generation) return;
     let frame: unknown;
@@ -263,21 +239,21 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     }
     if (!frame || typeof frame !== "object" || Array.isArray(frame)) return;
     const record = frame as Record<string, unknown>;
-    if (record.op === "pong") return;
+    if (record.op === userPong.op) return;
     if (record.op === "membership_changed") {
       dependencies.onMembershipChanged?.();
       invalidateConnection();
       return;
     }
-    if (record.op === "resync_required") {
-      const reason = typeof record.reason === "string" ? record.reason : undefined;
-      void handleResync(currentGeneration, userId, reason);
+    if (record.op === userResync.schema.shape.op.value) {
+      const frame = userResync.schema.safeParse(record);
+      void handleResync(currentGeneration, userId, frame.success ? frame.data.reason : undefined);
       return;
     }
-    const event = parseEvent(record);
-    if (!event) return;
+    let event: UserStreamEvent | null;
     try {
-      validateCanonicalUserStreamEvent(event.eventType, event.payload);
+      event = userEventFrame(record);
+      if (!event) return;
     } catch (error) {
       reportSubscriberError(error);
       if (error instanceof UserStreamRecoveryError) {
@@ -399,11 +375,11 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       setConnectionStatus(null);
       setReadContinuity(readiness.userId);
       nextSocket.send(
-        JSON.stringify({ op: "resume", after_event_id: readCursor(readiness.userId) })
+        JSON.stringify(userResume(readCursor(readiness.userId)))
       );
       pingTimer = window.setInterval(() => {
         if (currentGeneration === generation && nextSocket.readyState === SOCKET_OPEN) {
-          nextSocket.send(JSON.stringify({ op: "ping" }));
+          nextSocket.send(JSON.stringify(userPing));
         }
       }, 25_000);
     };

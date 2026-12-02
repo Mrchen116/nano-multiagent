@@ -1,10 +1,11 @@
+import { resourceHttp } from '@nano/product-contracts/im-service-http';
 "use client";
 
 import { defineComponent } from "@openuidev/react-lang";
 import { ImageIcon } from "lucide-react";
 import { useContext, useEffect, useState } from "react";
 import { z } from "zod/v4";
-import { withBase, resourceFetch } from "../base-path";
+import { resourceFetch } from "../base-path";
 import { CardAttachmentImage } from "../attachment-images";
 import { Glyph } from "./glyph";
 import { color, cx, fg, radius, radiusSchema, webUrl } from "./style";
@@ -29,9 +30,10 @@ export const Icon = defineComponent({
 // Image search
 const searches = new Map<string, Promise<string[]>>();
 
-async function getJson(url: string): Promise<Record<string, unknown>> {
-  const response = await resourceFetch(url);
-  return response.ok ? ((await response.json()) as Record<string, unknown>) : {};
+async function getJson<T>(request:{path:string; decode(value:unknown):T}): Promise<T> {
+  const response = await resourceFetch(request.path);
+  if (!response.ok) throw new Error('Image lookup failed');
+  return request.decode(await response.json());
 }
 
 const urls = (value: unknown) => (Array.isArray(value) ? value.flatMap((u) => (webUrl(u) ? [u as string] : [])) : []);
@@ -45,10 +47,10 @@ function searchImages(query: string): Promise<string[]> {
   let request = searches.get(query);
   if (!request) {
     request = Promise.all([
-      getJson(withBase(`/api/wiki?title=${encodeURIComponent(query)}`)).catch((): Record<string, unknown> => ({})),
-      getJson(withBase(`/api/image-search?q=${encodeURIComponent(query)}`)).catch((): Record<string, unknown> => ({})),
+      getJson(resourceHttp.wiki.request({query:{title:query}})).then(result => result.photos).catch(() => []),
+      getJson(resourceHttp.images.request({query:{q:query}})).then(result => result.images).catch(() => []),
     ]).then(([wiki, found]) => {
-      const all = [...urls(wiki.photos), ...urls(found.images)];
+      const all = [...urls(wiki), ...urls(found)];
       if (!all.length) searches.delete(query);
       return [...new Set(all)];
     });

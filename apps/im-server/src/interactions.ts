@@ -1,3 +1,4 @@
+import { chatHttp } from '@nano/product-contracts/im-chat-http';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import { mergeStatements } from '@openuidev/lang-core';
 import type { FastifyRequest } from 'fastify';
@@ -107,7 +108,7 @@ export class Interactions {
     this.ctx.messaging.access(p, cid, undefined, 'write');
     const source = this.source(mid, cid); this.writable(source);
     const {state} = this.state(source, b.state);
-    if (!Number.isSafeInteger(b.expected_draft_revision) || b.expected_draft_revision < 0) fail(422, 'expected_draft_revision required');
+    if (!chatHttp.saveInteractionDraft.body.shape.expected_draft_revision.safeParse(b.expected_draft_revision).success) fail(422, 'expected_draft_revision required');
     transaction(this.db, () => {
       this.db.prepare('INSERT OR IGNORE INTO interaction_drafts(source_message_id,user_id) VALUES(?,?)').run(mid, p.id);
       const changed = this.db.prepare('UPDATE interaction_drafts SET draft_revision=draft_revision+1,state_json=?,updated_at=?,submission_message_id=NULL WHERE source_message_id=? AND user_id=? AND draft_revision=?')

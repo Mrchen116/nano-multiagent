@@ -14,6 +14,11 @@ vi.mock("../../../realtime/user-stream", () => ({ subscribeUserStream: () => () 
 
 const visitor = {id:"visitor",membership_status:"active" as const,is_company_admin:true,username:"visitor",display_name:"Visitor",owner_id:"visitor",locale:"en",default_entry_node_id:null,owned_node_ids:[],created_at:""};
 const contact = {user_id:"agent-user",kind:"agent",agent_id:"colleague-agent",owner_id:"colleague",owner_display_name:"Colleague",display_name:"Muse",node_name:"Workstation",status:"online",work_mode:"global"};
+function directConversation(id:string) {
+  return {id,title:'Private conversation',type:'direct',direct_kind:'user-agent',participants:[],participant_ids:[],
+    owner_id:'viewer',creator_id:'viewer',created_at:'2026-01-01',is_pinned:false,is_muted:false,unread_count:0,
+    last_message_preview:null,last_message_at:null};
+}
 function response(data: unknown) { return new Response(JSON.stringify(data), {headers:{"Content-Type":"application/json"}}); }
 function view(element: React.ReactNode, path = "/settings/agents/colleague-agent") {
   const client = createTestQueryClient();
@@ -51,7 +56,7 @@ it("allows an account with no Gateway to message someone else's Agent using its 
   const bodies: unknown[] = [];
   vi.stubGlobal("fetch", httpFixture(async (url, init) => {
     if (url.includes("/contacts?")) return response({items:[contact],next_cursor:null});
-    if (url.endsWith("/conversations") && init?.method === "POST") { bodies.push(JSON.parse(String(init.body))); return response({id:"my-dm"}); }
+    if (url.endsWith("/conversations") && init?.method === "POST") { bodies.push(JSON.parse(String(init.body))); return response(directConversation("my-dm")); }
     return response({items:[]});
   }));
   view(<AgentProfilePage />);
@@ -62,7 +67,7 @@ it("allows an account with no Gateway to message someone else's Agent using its 
 
 it("finds a person on a later contacts page and keeps mixed group actors distinct", async () => {
   const chosen = vi.fn(async () => {});
-  const human = {user_id:"person-b",kind:"human",display_name:"Bo"};
+  const human = {user_id:"person-b",kind:"human",display_name:"Bo",username:"bo"};
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input),"http://localhost");
     return response(url.searchParams.has("cursor") ? {items:[human],next_cursor:null} : {items:[contact],next_cursor:"page-two"});
@@ -163,7 +168,7 @@ it("lets a teammate message an Agent's human owner via owner_user_id and hides W
     if (url.includes("kind=human")) return response({ items: [colleagueHuman], next_cursor: null });
     if (url.endsWith("/conversations") && init?.method === "POST") {
       bodies.push(JSON.parse(String(init.body)));
-      return response({ id: "owner-dm" });
+      return response(directConversation("owner-dm"));
     }
     return response({ items: [] });
   }));
