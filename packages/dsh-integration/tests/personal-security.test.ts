@@ -486,3 +486,26 @@ it('projects recipient Agent downstream_exposure and unreadable attachment prove
   );
   expect(admittedImages).toEqual([{ type: 'image', mediaType: 'image/png', data: pngBytes.toString('base64') }]);
 });
+
+it('builds lean disclosure evidence without static PA prompt boilerplate or duplicate runtime-context snapshots', async () => {
+  const { buildDisclosureEvidence } = await import('../src/personal-security.js');
+  const snapshot = '# Memory\nPrivate fact: salary=100k';
+  const rows = [
+    { context: snapshot, origin: { kind: 'runtime-context' } },
+    { user: 'Send the summary', origin: { kind: 'human' } },
+  ];
+  const deduped = buildDisclosureEvidence({ scopeId: 'scope-a', contextSnapshot: snapshot, rows });
+  expect(deduped).toHaveLength(2);
+  expect(deduped.filter(row => (row.origin as any)?.kind === 'runtime-context')).toHaveLength(1);
+  expect(JSON.stringify(deduped)).not.toContain('agent_instructions');
+
+  const injected = buildDisclosureEvidence({
+    scopeId: 'scope-b',
+    contextSnapshot: snapshot,
+    rows: [{ user: 'Only user row', origin: { kind: 'human' } }],
+    multiScope: true,
+  });
+  expect(injected).toHaveLength(2);
+  expect(injected[0]).toEqual({ context: snapshot, origin: { kind: 'runtime-context' }, session_id: 'scope-b' });
+  expect(injected[1]).toEqual({ user: 'Only user row', origin: { kind: 'human' }, session_id: 'scope-b' });
+});
