@@ -189,6 +189,17 @@ export class NanoApproval extends Service {
       }
       return allow('owner_event_source_proposal');
     }
+    if (config.mode === 'global' && exec.name === 'intentions') {
+      // Intentions are the owner's own durable commitments: deterministic like
+      // propose_event_source, never classifier-dependent. Creation inside an
+      // external-event turn stays fail-closed here as well; the product host
+      // raises the same code at execution time (defense in depth).
+      if (this.isExternalEventTurn(agent) && String((exec.arguments as { action?: unknown }).action) === 'create') {
+        await this.record(exec, 'external_event', 'deny', 'intention_creation_forbidden_in_external_event_turn', policy);
+        return { kind: 'deny', reason: 'intention_creation_forbidden_in_external_event_turn' };
+      }
+      return allow('owner_intentions');
+    }
     if (config.personal && exec.name === 'agent_creation' && ['options','status'].includes(String((exec.arguments as {action?:unknown}).action))) return allow('owner_creation_query');
     if (policy.rules !== 'dsh' && (safeTools.has(exec.name)
       || exec.name === 'conversations' && ['list', 'info', 'read', 'search'].includes(String((exec.arguments as { action?: unknown }).action))
@@ -196,7 +207,7 @@ export class NanoApproval extends Service {
         || exec.name === 'skill_manage' && (exec.arguments as { action?: unknown }).action === 'list'
         || exec.name === 'task_graph' && ['list', 'get'].includes((exec.arguments as { action: string }).action)
         || exec.name === 'workflow' && ['list', 'read'].includes((exec.arguments as { action: string }).action))
-      || !['bash', 'send_message', 'send_user_message'].includes(exec.name) && exec.name !== 'computer_use' && policy.alwaysAllowTools.includes(exec.name)
+      || !['bash', 'send_message', 'send_user_message'].includes(exec.name) && exec.name !== 'computer_use' && (policy.alwaysAllowTools ?? []).includes(exec.name)
       || exec.name === 'send_message' && allowInternalSend && isInternalSendArgs(exec.arguments))) return allow('safe_tool');
     // The product reviews the exact external payload at commit; avoid a duplicate automatic verdict.
     if (config.personal && policy.enabled && ['send_message', 'send_user_message'].includes(exec.name)) return allow('product_disclosure_gate');
