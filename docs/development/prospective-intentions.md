@@ -112,16 +112,18 @@ apply unchanged. The engine adds no send channel of its own.
 ### Tool surface and guards
 
 - A root-only `intentions` tool (global mode) with `create / list / cancel /
-  complete / history` actions, registered next to `events` in
+  complete / history / update` actions, registered next to `events` in
   `packages/dsh-integration/src/global-mode.ts`; the root prompt carries a
   "Prospective intentions" guidance section.
 - Sub-agents and global work roles cannot use it (denylists in
   `packages/dsh-integration/src/capabilities.ts`, same treatment as
   `events`).
-- **Intentions cannot be created during an external-event turn** (guard
-  reuses the `propose_event_source` pattern; error code
-  `intention_creation_forbidden_in_external_event_turn`). External content
-  must not be able to plant future intentions for itself — proactivity
+- **Intentions cannot be created or revised during an external-event
+  turn** (guard reuses the `propose_event_source` pattern; error codes
+  `intention_creation_forbidden_in_external_event_turn` and
+  `intention_update_forbidden_in_external_event_turn`, enforced both at
+  the approval layer and at execution time). External content must not be
+  able to plant or rewrite future intentions for itself — proactivity
   authority comes from the principal, not from the environment.
 - Wiring lives in `apps/node/src/main.ts`: store/engine construction,
   attach to `GlobalAgent`, logical-clock tick integration, busy guard,
@@ -129,13 +131,50 @@ apply unchanged. The engine adds no send channel of its own.
 
 ### Tests
 
-`packages/personal-assistant/tests/intentions.test.ts` (11 tests): store
+`packages/personal-assistant/tests/intentions.test.ts` (24 tests): store
 lifecycle (one-shot retirement, repeat re-arm, cancel, expiry scope), cue
 validation and matching, engine firing on external-event and time cues,
 ready persistence and retry while busy, `session.lookup` reconciliation
 after a crash, no surfacing while the runtime is unavailable, wake-text
 rendering, and `GlobalAgent` integration (root-tool creation, sub-session
-guard rejection, silent-inbox firing).
+guard rejection, silent-inbox firing) — plus the feat-852 coverage listed
+below. The dsh-integration scripted-LLM security suite
+(`external-event-security.test.ts`) covers the approval position of
+create/update in owner and external-event turns.
+
+## Evolution (feat-852): revision, occurrence dedup, quiet-hours arbitration
+
+The external proactivity evaluation set (53 L1 samples, kept outside the
+repo) converted three semantic-layer gaps into deterministic behaviour:
+
+- **Revision (`update` action).** Plans change after an intention is
+  formed, so pending and ready intentions can be revised in place
+  (goal / cue / expires_at / repeat / urgent). Revising a ready intention
+  voids its unaccepted firing and re-arms it under the new cue; issued and
+  terminal intentions refuse revision (`intention_not_updatable`, naming
+  the current state). Every revision writes a before/after audit entry.
+  `markIssued` revalidates that its firing still exists unaccepted, so a
+  wake submission that was in flight during a revision cannot issue the
+  intention under its old condition.
+- **Occurrence dedup.** The same story reported again by another source
+  (same normalized title, same occurred-at moment) must not refire an
+  intention that already surfaced for that occurrence. The fingerprint
+  (`normalizeOccurrenceTitle` + `occurrenceFingerprint`) is recorded in
+  the `intention_occurrences` table inside the `markReady` transaction;
+  duplicates are suppressed with a `duplicate_suppressed` audit entry and
+  survive restarts. Known misses: reworded titles, ingest-defaulted
+  timestamps, and cross-source timestamp-precision differences.
+- **Quiet-hours arbitration + busy backoff.** All surfacing paths
+  converge on `IntentionEngine.surface()`, which now applies two rules:
+  during owner-local quiet hours (22:00–08:00, `isQuietHoursAt` shared
+  with `ProactiveCoordinator`) only intentions the owner explicitly
+  marked `urgent` are submitted — the rest stay ready (one
+  `quiet_deferred` audit entry per firing) and surface after the window,
+  unless they expire first (deferral never extends a deadline); and a
+  busy rejection backs the next attempt off exponentially per intention
+  (5 s base, 5 min cap, reset on acceptance) instead of retrying every
+  tick. The `urgent` flag is only ever set from an explicit owner
+  instruction via create/update — the engine never infers urgency.
 
 ## Paper ideas deliberately not implemented
 
@@ -151,9 +190,14 @@ guard rejection, silent-inbox firing).
   a new polling loop. When those subsystems grow change notifications, the
   synchronous evaluation point used by `onExternalEvent` can be reused
   as-is.
-- **A proactivity evaluation set.** The papers' symmetric treatment of
-  false positives and misses informed the design (anti-duplicate firing,
-  expiry-before-trigger), but no PM-Bench-style benchmark was added.
+- **A proactivity evaluation set in-repo.** The papers' symmetric
+  treatment of false positives and misses informed the design
+  (anti-duplicate firing, expiry-before-trigger). A PM-Bench-style
+  evaluation set now exists outside the repo
+  (`~/workspace/proactivity-eval/`, 53 deterministic L1 samples plus a
+  semantic L2 layer); feat-852 converted its three mechanism-level gaps
+  (revision, occurrence dedup, quiet hours) into L1 assertions, all
+  passing. It is deliberately not shipped in-repo.
 
 ## Extension guide for future features
 
@@ -178,3 +222,6 @@ guard rejection, silent-inbox firing).
 2. `a01da725` feat(dsh-integration): register global-only intentions tool
 3. `c638eb98` feat(node): wire intention engine into startup, logical clock, and lifecycle
 4. `87a54f6b` test(personal-assistant): cover prospective intention lifecycle and surfacing
+5. feat-852 (change unit `docs/changes/feat-852-prospective-intention-evolution/`):
+   `437c13cc` feat(dsh-integration): intentions update action with F1-grade guards (M1);
+   `c8036557` feat(personal-assistant): intention revision, occurrence dedup, quiet-hours arbitration (M1–M3)
