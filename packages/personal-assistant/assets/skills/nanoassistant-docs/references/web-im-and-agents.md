@@ -40,7 +40,7 @@ Web IM 是默认浏览器入口；macOS / Windows Desktop 客户端复用同一�
 ### 创建 Agent
 
 - **配置页创建**：只能在当前 owner 已绑定且 online 的节点下创建。Node 分配并返回 `workspace_root`（创建后不可经普通配置更新修改）；`agent_id` 为稳定身份，显示名称、描述、头像等可独立修改；候选项（models、skills、tools、features）来自目标在线 Gateway 实时上报目录。
-- **在聊天中创建（主 PA）**：主人可向主 PA 明确要求创建长期独立 Agent，由 PA 调用 `agent_creation`（配合 `nano-agent-creation` Skill）在对话中对齐节点、工作模式、协作范围、模型、能力与初始 `ROLE.md` 后提交创建。
+- **在聊天中创建（主 PA）**：主人可向主 PA 明确要求创建长期独立 Agent，由 PA 调用 `agent_creation`（配合 `nano-agent-creation` Skill）先对齐用途、职责与关键使用场景，技术配置默认沿用目标电脑推荐项并仅按需微调，确认后提交创建并写入初始 `ROLE.md`。
 
 ### 工作模式与角色约定（`ROLE.md`）
 
