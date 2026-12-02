@@ -59,7 +59,7 @@ const contracts: Record<string, string[]> = {
   [desktopRelease]: ['GET entry["download_url"]', 'GET {im_origin}/install/candidates/{token}/{MANIFEST}'],
   [nodeRelease]: [
     'gh repo view repository --json visibility --jq .visibility',
-    'gh release create tag archive ...assets --repo repository --target revision --title Nano Node v{} --notes notes --latest=false',
+    'gh release create tag archive ...assets --repo repository --target revision --title Nano Node v{} --notes notes',
     'curl GET asset.url',
   ],
   [archives]: ['curl GET url', 'GET {NODE_DIST_BASE}/SHASUMS256.txt', 'GET {NODE_DIST_BASE}/{archive_name}', 'GET https://registry.npmjs.org/pnpm/-/pnpm-11.7.0.tgz'],

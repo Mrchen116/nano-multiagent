@@ -114,7 +114,7 @@ const notes = [
 ].join('\n\n');
 // gh release create fails if this tag already has a Release; never use upload --clobber.
 execFileSync('gh', ['release', 'create', tag, archive, ...extraAssets.map(asset => asset.path), '--repo', repository, '--target', revision,
-  '--title', `Nano Node v${version}`, '--notes', notes, '--latest=false'], { stdio: 'inherit' });
+  '--title', `Nano Node v${version}`, '--notes', notes], { stdio: 'inherit' });
 const temporary = await mkdtemp(join(directory, '.verify-'));
 try {
   // Disable curl config so publisher credentials cannot mask anonymous access failures.
