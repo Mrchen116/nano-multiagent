@@ -1,3 +1,5 @@
+import {encodeImQuery} from './im-http-query.js';
+import {eventProposal} from './event-sources.js';
 import { z } from 'zod';
 import {replyProcessItem} from './chat-codec.js';
 import type { RelayInput } from './index.js';
@@ -75,7 +77,7 @@ const background = z.object({
 const message = z.object({
   id:string,conversation_id:string,sender:actor,sender_user_id:string,sender_type:string,content:string,attachments:z.array(attachment),
   delivery_status:z.enum(['pending','sent','running','completed','failed']),created_at:string,
-  permission_requests:z.array(permission),reply_to:z.object({message_id:string,sender:actor,content:string,attachments:z.array(attachment)}).optional(),
+  event_source_proposals:z.array(eventProposal).optional(),permission_requests:z.array(permission),reply_to:z.object({message_id:string,sender:actor,content:string,attachments:z.array(attachment)}).optional(),
   thread_root_message_id:string.optional(),thread:z.object({
     reply_count:number,unread_count:z.int().nonnegative().optional(),recent_replies:z.array(z.object({id:string,sender_user_id:string,display_name:string,preview:string})).optional(),
     latest_preview:string.optional(),latest_at:string.optional(),participants:z.array(z.object({id:string,display_name:string})).optional(),
@@ -219,8 +221,7 @@ export function chatRequest(name:ChatOperation, input:{params?:Record<string,str
     if (typeof value !== 'string' || !value) throw new TypeError(`${name} requires ${key}`);
     return encodeURIComponent(value);
   });
-  const query = new URLSearchParams();
-  if (input.query) for (const [key,value] of Object.entries(input.query)) if (value !== undefined) query.set(key,String(value));
+  const query = encodeImQuery(op.route.method,op.route.url,input.query);
   const init: RequestInit = {method:op.route.method,...options};
   if (input.body !== undefined) {
     const headers = new Headers(options?.headers);
@@ -277,3 +278,5 @@ export {isCanonicalChatStreamEventType,UserStreamRecoveryError,validateCanonical
 export {GatewayReplyError,gatewayReplyCorrelation,checkNodeNotice,nodeNotices,checkGatewayReply,checkNodeChatOperation,nodeChatReceipt,receiptStatus,nodeRegistration,nodeRegistrationAck,nodeToImFrame,imToNodeFrame,userResume,userPing,userPong,userResync,userControl,userEventFrame,type ImGatewayFrame} from './im-chat-frames.js';
 
 export {gatewayBusinessResult,gatewayChannelManifest,type GatewayChannelManifest,type ManagedGatewayChannel} from './im-gateway-results.js';
+
+export type {ToNodeRequest} from './im-chat-frames.js';

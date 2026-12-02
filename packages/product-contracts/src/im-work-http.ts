@@ -86,11 +86,6 @@ export type WorkDelegationPage = z.output<typeof delegation>;
 
 export interface WorkRead<T> {path:string; init:RequestInit; decode(value:unknown):T}
 type Page<Q extends string> = Partial<Record<Q, string | number>>;
-function query(fields?: object) {
-  const result = new URLSearchParams();
-  for (const [key,value] of Object.entries(fields ?? {})) if (value !== undefined) result.set(key,String(value));
-  return result;
-}
 export interface WorkItemTarget {agent_id:string;session_id:string;turn_id:string}
 
 type ViewQuery = {view?:'summary';message_id?:string} & (
@@ -101,28 +96,28 @@ type ViewQuery = {view?:'summary';message_id?:string} & (
 /** Construct read requests for the existing Work modes. The main and combined timelines use different cursors. */
 export const workReads = {
   view(agent_id:string, q:ViewQuery) {
-    return workHttp.view.request({params:{agent_id},query:query(q)});
+    return workHttp.view.request({params:{agent_id},query:q});
   },
-  activity(agent_id:string, q?:Page<'after_session'>) {return workHttp.activity.request({params:{agent_id},query:query(q)});},
+  activity(agent_id:string, q?:Page<'after_session'>) {return workHttp.activity.request({params:{agent_id},query:q});},
   delegation(agent_id:string, q:{window:'3d'|'2h';limit:number;after_session?:string;until?:string}) {
-    return workHttp.delegation.request({params:{agent_id},query:query(q)});
+    return workHttp.delegation.request({params:{agent_id},query:q});
   },
   focus(agent_id:string,message_id:string,separate:boolean) {
-    return workHttp.focus.request({params:{agent_id},query:query({message_id,catalog:separate?'separate':undefined})});
+    return workHttp.focus.request({params:{agent_id},query:{message_id,catalog:separate?'separate':undefined}});
   },
   catalog(agent_id:string,q:Page<'after_session'|'parent_session_id'|'tool_call_id'|'child_agent_id'|'historical'|'limit'>) {
-    return workHttp.catalog.request({params:{agent_id},query:query(q)});
+    return workHttp.catalog.request({params:{agent_id},query:q});
   },
   session(agent_id:string,session_id:string) {return workHttp.session.request({params:{agent_id,session_id}});},
   turns(agent_id:string,session_id:string,q:Page<'before_turn'|'limit'>&{view?:'summary';catalog?:'separate'}) {
-    return workHttp.turns.request({params:{agent_id,session_id},query:query(q)});
+    return workHttp.turns.request({params:{agent_id,session_id},query:q});
   },
   turn(agent_id:string,session_id:string,turn_id:string) {return workHttp.turn.request({params:{agent_id,session_id,turn_id}});},
   controls(agent_id:string,session_id:string,after_seq:number|string) {
-    return workHttp.controls.request({params:{agent_id,session_id},query:query({after_seq})});
+    return workHttp.controls.request({params:{agent_id,session_id},query:{after_seq}});
   },
   items(params:WorkItemTarget,q:Page<'after_seq'|'after_revision'|'limit'>&{view?:'preview';catalog?:'separate'}={}): WorkRead<WorkItemsPage> {
-    return workHttp.items.request({params,query:query(q)});
+    return workHttp.items.request({params,query:q});
   },
   item(params:WorkItemTarget,item_id:string) {return workHttp.item.request({params:{...params,item_id}});},
 };

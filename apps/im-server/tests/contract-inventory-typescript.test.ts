@@ -101,3 +101,27 @@ it('checks imports against the published module declarations and the built JavaS
     expect(errors.map(error=>error.operation).sort()).toEqual(['@nano/transport#connect missing from built JS','@nano/transport#missing']);
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
+
+it('rejects an untested Fastify 409 with a renamed error field and an unowned HTTP transport', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nano-http-errors-'));
+  try {
+    const files = {
+      'packages/product-contracts/src/im-http-error.ts': 'export type ImHttpErrorEnvelope = {detail:string}',
+      'apps/im-server/src/example.ts': [
+        'declare const reply: any;',
+        'reply.code(409).send({detail:"busy"});',
+        'reply.code(409).send({renamed_error_key:"busy"});',
+        'new XMLHttpRequest();',
+      ].join('\n'),
+    };
+    for (const [name,source] of Object.entries(files)) {
+      mkdirSync(dirname(join(root,name)),{recursive:true});
+      writeFileSync(join(root,name),source);
+    }
+    const rows = discoverTypeScript(root,Object.keys(files));
+    expect(rows.filter(r=>r.boundary==='http-error-envelope').map(r=>r.line)).toEqual([3]);
+    expect(findFetchBypasses(rows).map(r=>r.line)).toContain(4);
+  } finally {
+    rmSync(root,{recursive:true,force:true});
+  }
+});

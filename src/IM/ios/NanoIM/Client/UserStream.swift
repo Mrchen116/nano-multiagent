@@ -111,7 +111,8 @@ actor UserStream {
         try Task.checkCancellation()
         var url = URLComponents(url: client.baseURL, resolvingAgainstBaseURL: false)!
         url.scheme = url.scheme == "https" ? "wss" : "ws"
-        url.path = "/im/ws/user"; url.queryItems = [.init(name: "ticket", value: ticket.ticket)]
+        url.path = "/im/ws/user"; url.queryItems = IMQuery.chatRelayUserSocket(ticket: ticket.ticket).items
+        try IMHTTPRoute.validateQuery(url: url.url!, method: "GET", template: url.path)
         var request = URLRequest(url: url.url!)
         request.setValue(client.baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")), forHTTPHeaderField: "Origin")
         let connection = makeSocket?(request) ?? LiveUserStreamSocket(task: transport.webSocketTask(with: request))
@@ -120,7 +121,7 @@ actor UserStream {
         var receiveTask: Task<Void, Never>?
         do {
             try await withTaskCancellationHandler {
-                try await connection.send(.string("{\"op\":\"resume\",\"after_event_id\":\(cursor)}"))
+                try await connection.send(.string(try IMNativeValidator.shared.userFrame("{\"op\":\"resume\",\"after_event_id\":\(cursor)}", outgoing: true)))
                 try Task.checkCancellation()
                 guard owner == generation else { throw CancellationError() }
                 // Keep one receive pump active while confirming pong. Early events are buffered,
@@ -135,6 +136,8 @@ actor UserStream {
                             case .string(let value): data = Data(value.utf8)
                             @unknown default: continue
                             }
+                            guard let json = String(data: data, encoding: .utf8) else { throw URLError(.cannotDecodeContentData) }
+                            _ = try IMNativeValidator.shared.userFrame(json, outgoing: false)
                             continuation.yield(try JSONDecoder().decode(UserEvent.self, from: data))
                         }
                         continuation.finish()
@@ -174,7 +177,7 @@ actor UserStream {
         }
         ping = Task {
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(20)); try await connection.send(.string("{\"op\":\"ping\"}")) }
+                do { try await Task.sleep(for: .seconds(20)); try await connection.send(.string(try IMNativeValidator.shared.userFrame("{\"op\":\"ping\"}", outgoing: true))) }
                 catch { return }
             }
         }

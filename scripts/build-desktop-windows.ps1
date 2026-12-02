@@ -59,13 +59,13 @@ $ref = @(
     '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll',
     '/r:Microsoft.CSharp.dll', '/r:System.Management.dll'
 )
-Checked $csc ($ref + @('/target:winexe', "/out:$build\DesktopGatewayHost.exe", 'packaging\desktop\windows\DesktopGatewayHost.cs'))
+Checked $csc ($ref + @('/target:winexe', "/out:$build\DesktopGatewayHost.exe", 'packaging\desktop\windows\DesktopGatewayHost.cs', 'packaging\windows-host\WindowsHostContract.generated.cs'))
 Copy-Item "$build\DesktopGatewayHost.exe" 'apps\node\lib\DesktopGatewayHost.exe' -Force
 
 if (!$SkipHostTests) {
     if (Test-Path 'packaging\windows-host\GatewayHost.cs') {
         New-Item -ItemType Directory -Force 'dist\windows-build' | Out-Null
-        Checked $csc ($ref + @('/target:winexe', '/out:dist\windows-build\GatewayHost.exe', 'packaging\windows-host\GatewayHost.cs'))
+        Checked $csc ($ref + @('/target:winexe', '/out:dist\windows-build\GatewayHost.exe', 'packaging\windows-host\GatewayHost.cs', 'packaging\windows-host\WindowsHostContract.generated.cs'))
     }
     Checked 'node' @('--test', 'apps/node/tests/desktop-windows-host.test.mjs')
     Checked 'cargo' @('test', '--manifest-path', 'apps/desktop/Cargo.toml')

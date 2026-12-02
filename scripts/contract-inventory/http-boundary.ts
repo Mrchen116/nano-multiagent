@@ -8,6 +8,8 @@ const transportModules = new Set([
   'apps/node/src/update-worker.ts', // Desktop loopback reload after a verified update.
   'src/IM/frontend/src/features/chat/attachments/attachment-preview-modal.tsx', // External preview URLs.
   'packages/dsh-integration/src/web.ts',
+  'apps/im-server/src/event-sources.ts', // Google OAuth exchange and profile lookup.
+  'packages/personal-assistant/src/gmail-event-source.ts',
   'packages/channels/src/wechat/ilink.ts',
   'packages/channels/src/wechat/inbound.ts',
   'packages/channels/src/wechat/outbound.ts',

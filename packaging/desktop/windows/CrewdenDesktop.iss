@@ -66,6 +66,7 @@ Root: HKCU; Subkey: "Software\Classes\crewden-desktop\shell\open\command"; Value
 ; Setup children inherit RedirectionGuard and cannot traverse the per-user runtime junctions.
 
 [Code]
+#include "WindowsHostArgs.generated.iss"
 
 function DesktopHome(Param: String): String;
 begin
@@ -81,7 +82,7 @@ begin
   if Step <> usUninstall then Exit;
   AppExe := ExpandConstant('{app}\CrewdenDesktop.exe');
   if not Exec(ExpandConstant('{app}\DesktopGatewayHost.exe'),
-      'uninstall "' + AppExe + '" "' + DesktopHome('') + '"', '', SW_HIDE, ewWaitUntilTerminated, ExitCode)
+      UninstallHostArgs(AppExe, DesktopHome('')), '', SW_HIDE, ewWaitUntilTerminated, ExitCode)
       or (ExitCode <> 0) then begin
     SuppressibleMsgBox(CustomMessage('StopFailed'), mbError, MB_OK, IDOK);
     Abort;
@@ -105,7 +106,7 @@ begin
   if FileExists(InstalledExe) then begin
     ExtractTemporaryFile('DesktopGatewayHost.exe');
     if not Exec(ExpandConstant('{tmp}\DesktopGatewayHost.exe'),
-        'prepare-overwrite "' + InstalledExe + '" "' + DesktopHome('') + '"', '', SW_HIDE, ewWaitUntilTerminated, ExitCode)
+        PrepareOverwriteHostArgs(InstalledExe, DesktopHome('')), '', SW_HIDE, ewWaitUntilTerminated, ExitCode)
         or (ExitCode <> 0) then begin
       Result := CustomMessage('StopFailed');
       Exit;

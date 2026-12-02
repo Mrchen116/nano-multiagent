@@ -39,6 +39,61 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/im/ws/*path", get(handle_im_ws_proxy))
         .route("/im/*path", any(handle_im_http_proxy))
         .fallback(get(handle_static_or_spa))
+        .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
+            if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!(request.uri().path(),
+                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/open-external" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
+                return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
+            }
+            next.run(request).await
+        }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BootstrapQuery {
+    pub(crate) nonce: String,
+    pub(crate) next: Option<String>,
+    pub(crate) _cb: Option<String>,
+}
+impl BootstrapQuery {
+    pub(crate) fn append_to(&self, target: &mut url::Url) {
+        let mut pairs = target.query_pairs_mut();
+        pairs.append_pair("nonce", &self.nonce);
+        if let Some(value) = &self.next { pairs.append_pair("next", value); }
+        if let Some(value) = &self._cb { pairs.append_pair("_cb", value); }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LocalInspectQuery {
+    pub(crate) log_query: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TrajectorySocketQuery {
+    pub(crate) ticket: String,
+    pub(crate) agent_id: String,
+    pub(crate) session_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SettingsQuery {
+    pub(crate) view: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UserSocketQuery {
+    pub(crate) ticket: String,
+}
+impl UserSocketQuery {
+    pub(crate) fn append_to(&self, target: &mut url::Url) {
+        let mut pairs = target.query_pairs_mut();
+        pairs.append_pair("ticket", &self.ticket);
+    }
 }
 
 #[cfg(test)]
@@ -198,6 +253,20 @@ pub(crate) struct CancelNodeUpdate {
 pub(crate) const CANCEL_NODE_UPDATE: KeyedUpdate<CancelNodeUpdate> = KeyedUpdate(Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/update/cancel" }, std::marker::PhantomData);
 pub(crate) const WINDOWS_MANIFEST: Endpoint<false> = Endpoint { method: Method::GET, path: "/install/manifest.desktop-win32-x64.json" };
 pub(crate) const MAC_MANIFEST: Endpoint<false> = Endpoint { method: Method::GET, path: "/install/manifest.desktop-darwin-arm64.json" };
+
+pub(super) fn valid_http_error(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("detail").is_some_and(|v| v.is_string())
+        && obj.get("code").is_none_or(|v| v.is_string())
+        && obj.get("agent_id").is_none_or(|v| v.is_string())
+        && obj.get("blocks").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("code").is_some_and(|v| matches!(v.as_str(), Some("required_by_feature" | "fixed_capability" | "provided_by_plugin" | "plugin_requires_manager" | "active_tasks" | "active_schedules" | "capability_busy" | "capability_unavailable")))
+        && obj.get("target").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("kind").is_some_and(|v| matches!(v.as_str(), Some("feature" | "tool" | "skill")))
+        && obj.get("name").is_some_and(|v| v.is_string())))
+        && obj.get("required_by").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("plugin").is_none_or(|v| v.is_string()))))))
+}
 
 pub(super) fn valid_context_reply(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|

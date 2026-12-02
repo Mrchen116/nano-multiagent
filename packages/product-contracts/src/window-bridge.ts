@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {resourceHttp} from './im-service-http.js';
 
 const text = z.string(), number = z.number(), bool = z.boolean();
 const bookmark = z.object({top:number, firstSeq:number.optional(), rowKey:text.nullish(), detailTab:text.optional()});
@@ -84,7 +85,13 @@ type WKOps = typeof wkOperations;
 export type WKOperation = keyof WKOps;
 export type WKInput<K extends WKOperation = WKOperation> = z.input<WKOps[K]['request']>;
 export type WKReply<K extends WKOperation> = z.output<WKOps[K]['reply']>;
-export function decodeWKReply<K extends WKOperation>(input: WKInput<K>, raw:unknown): WKReply<K> {
+export function decodeWKReply<K extends WKOperation>(input: WKInput<K>, raw:unknown, resourcePath?:string): WKReply<K> {
+  if (input.type === 'resource') {
+    const path = resourcePath ?? new URL(input.path, 'http://im.invalid').pathname;
+    const resource = Object.values(resourceHttp).find(op => op.route.url === path);
+    if (!resource) throw new Error('This resource is not connected');
+    resource.response.parse(raw);
+  }
   const reply = input.type === 'tool' ? input.name === 'conversation_messages' ? z.array(row) : receipt : wkOperations[input.type].reply;
   return reply.parse(raw) as WKReply<K>;
 }

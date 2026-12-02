@@ -77,19 +77,18 @@ export type TaskFocusOptions = {
 };
 
 export async function getTaskFocus(options: TaskFocusOptions, signal?: AbortSignal): Promise<TaskFocusResponse | null> {
-  const params = new URLSearchParams();
   const scope = options.scope ?? "mine";
-  params.set("scope", scope);
-  if (scope === "assignee" && options.assignee_type && options.assignee_id) {
-    params.set("assignee_type", options.assignee_type);
-    params.set("assignee_id", options.assignee_id);
-  }
-  if (options.conversation_id) params.set("conversation_id", options.conversation_id);
-  if (options.query) params.set("query", options.query);
-  if (options.section) params.set("section", options.section);
-  if (options.cursor) params.set("cursor", options.cursor);
-  if (options.limit !== undefined) params.set("limit", String(options.limit));
-  const raw = await read(taskHttp.focus.request({query:params}), signal);
+  const assigned = scope === "assignee" && options.assignee_type && options.assignee_id;
+  const raw = await read(taskHttp.focus.request({query: {
+    scope,
+    assignee_type: assigned ? options.assignee_type : undefined,
+    assignee_id: assigned ? options.assignee_id : undefined,
+    conversation_id: options.conversation_id || undefined,
+    query: options.query || undefined,
+    section: options.section || undefined,
+    cursor: options.cursor || undefined,
+    limit: options.limit,
+  }}), signal);
   if (!raw) return null;
   const needsYou = (raw.needs_you ?? []).map(normalizeCard);
   const stashed = (raw.stashed ?? []).map(normalizeCard);
@@ -124,14 +123,13 @@ export async function getTaskFocus(options: TaskFocusOptions, signal?: AbortSign
 export async function getTaskCardNodes(refs: TaskCardRef[], signal?: AbortSignal): Promise<{ items: TaskGraphSummary[] } | null> {
   const unique = [...new Set(refs.filter(r => r.graph_id && r.node_id).map(r => `${r.graph_id}:${r.node_id}`))].slice(0, 50);
   if (!unique.length) return { items: [] };
-  const params = new URLSearchParams({ refs: unique.join(",") });
-  const raw = await read(taskHttp.nodes.request({query:params}), signal);
+  const raw = await read(taskHttp.nodes.request({query:{refs:unique.join(",")}}), signal);
   if (!raw) return null;
   return { items: (raw.items ?? []).map(normalizeCard) };
 }
 
 export async function getTaskGraph(graphId: string, signal?: AbortSignal) {
-  const request = taskHttp.get.request({params:{graph_id:graphId}, query:new URLSearchParams({view:'all'})});
+  const request = taskHttp.get.request({params:{graph_id:graphId}, query:{view:'all'}});
   return read({...request, decode(value: unknown) {
     if ((value as {schema_version?: unknown} | null)?.schema_version !== 2) {
       throw new TaskGraphReadError(400, "unsupported_schema", "Unsupported task graph schema");
@@ -267,4 +265,4 @@ export const applyTaskGraph = (graphId: string, body: Parameters<typeof taskHttp
 export const deleteTaskGraph = (graphId: string, body: Parameters<typeof taskHttp.delete.request>[0]['body']) =>
   write(taskHttp.delete.request({params:{graph_id:graphId}, body}));
 export const getTaskRuntime = (graphId: string, nodeId: string) =>
-  read(taskHttp.runtime.request({params:{graph_id:graphId},query:new URLSearchParams({node_id:nodeId})}));
+  read(taskHttp.runtime.request({params:{graph_id:graphId},query:{node_id:nodeId}}));

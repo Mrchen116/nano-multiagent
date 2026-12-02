@@ -1,3 +1,4 @@
+import type {ToNodeRequest} from '@nano/product-contracts/im-chat-http';
 import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync } from '@nano/product-contracts/im-chat-http';
 import { cancelChatRelay, canAgentAccessConversation, chatAllowed } from './collaboration.js';
 import {registerWorkRedactions} from './work-sync.js';
@@ -18,7 +19,7 @@ import type { ChatStreamReceipt } from '@nano/product-contracts';
 import { randomBytes, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type WebSocket from "ws";
-import { all, chatId, one, now, fail, transaction, type Row, type ImContext } from "./context.js";
+import { all, chatId, one, now, fail, query, transaction, type Row, type ImContext } from "./context.js";
 import { threadAddressesAgent, threadRelayMetadata } from "./threads.js";
 import { TaskGraphService, TaskGraphError } from "./task-graphs.js";
 import { Work } from "./work.js";
@@ -147,6 +148,7 @@ export class Gateway {
     socket.send(JSON.stringify(frame));
     return true;
   }
+  send(nodeId: string, frame: ToNodeRequest): boolean;
   send(nodeId: string, frame: Row): boolean {
     const c = this.nodes.get(nodeId);
     if(frame.type==='agent.work.permission'&&!lifecycleAllows(this.ctx.db,frame.payload.root_agent_id,frame.payload.lifecycle_revision))return false;
@@ -1158,7 +1160,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
       socket.close(1013);
       return;
     }
-    const session = ctx.identity.consumeTicket((req.query as Row).ticket ?? "");
+    const session = ctx.identity.consumeTicket(query(req, chatRelayHttp.userSocket.route).ticket ?? "");
     if (!session) {
       socket.close(1008);
       return;

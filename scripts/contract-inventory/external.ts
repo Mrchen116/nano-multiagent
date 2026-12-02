@@ -5,6 +5,8 @@ import { matchImHttpRoute } from '@nano/product-contracts/im-http-routes';
 import type { SourceFinding } from './source.js';
 
 const wechat = 'packages/channels/src/wechat/';
+const gmailDriver = 'packages/personal-assistant/src/gmail-event-source.ts';
+const gmailCallback = 'apps/im-server/src/event-sources.ts';
 const resource = 'apps/im-server/src/open-intelligent-resources/';
 const web = 'packages/dsh-integration/src/web.ts';
 const feishu = 'packages/channels/src/feishu.ts';
@@ -18,6 +20,12 @@ const tunnel = 'scripts/prod_tunnel.py';
 // Independent operations of the upstream protocols. URLs provided by the caller or signed
 // by the peer have a named slot; their concrete values are observed only in wire tests.
 const contracts: Record<string, string[]> = {
+  [gmailDriver]: [
+    'fetch POST this.tokenUrl', 'fetch GET {}{}', 'GET /users/me/profile',
+    'GET /users/me/history?startHistoryId={}&historyTypes=messageAdded',
+    'GET /users/me/messages/{}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date',
+  ],
+  [gmailCallback]: ['fetch POST tokenUrl','fetch GET {}/users/me/profile'],
   [wechat + 'ilink.ts']: [
     'fetch GET url', 'fetch POST url', 'POST ilink/bot/get_bot_qrcode?bot_type={}',
     'GET ilink/bot/get_qrcode_status?qrcode={}', 'POST ilink/bot/getupdates',
@@ -124,6 +132,10 @@ function inspectAdapter(file: string, source: string, report: Report) {
       const add = (s: string) => report(tree.getLineAndCharacterOfPosition(node.getStart()).line + 1, s);
       if (/^(?:(?:globalThis|window)\.)?fetch$|^proxyFetch$/.test(op)) {
         for (const method of fetchMethods(prop(options, 'method'))) add(op + ' ' + method + ' ' + endpoint(arg));
+      } else if (file === gmailDriver && op === 'this.fetchImpl') {
+        for (const method of fetchMethods(prop(options, 'method'))) add('fetch ' + method + ' ' + endpoint(arg));
+      } else if (file === gmailDriver && op === 'this.gmailGet') {
+        add('GET ' + endpoint(arg));
       } else if (botPost && op === 'botPost') {
         botCalls.push({line: tree.getLineAndCharacterOfPosition(node.getStart()).line + 1, name: endpoint(options)});
       } else if (/^wechat(?:Post|Get)$/.test(op)) {

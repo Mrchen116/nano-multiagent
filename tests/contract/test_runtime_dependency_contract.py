@@ -49,6 +49,8 @@ ALLOWED = {
         "@nano/product-contracts/im-chat-http",
     },
     "packages/personal-assistant": {
+        "@nano/product-contracts/capabilities",
+        "@nano/product-contracts/event-sources",
         "@nano/product-contracts/im-control-http",
         "@nano/product-contracts/im-http-wire",
         "@nano/product-contracts/im-media-http",
@@ -74,6 +76,8 @@ ALLOWED = {
     },
     "packages/trajectory-ui": {"@nano/product-contracts"},
     "src/IM/frontend": {
+        "@nano/product-contracts/im-http-error",
+        "@nano/product-contracts/im-event-source-http",
         "@nano/product-contracts/configuration",
         "@nano/product-contracts/task-graphs",
         "@nano/product-contracts/window-bridge",
@@ -111,6 +115,9 @@ ALLOWED = {
         "@nano/product-contracts/worker-runtimes",
     },
     "apps/im-server": {
+        "@nano/product-contracts/event-sources",
+        "@nano/product-contracts/im-http-error",
+        "@nano/product-contracts/im-event-source-http",
         "@nano/product-contracts/im-http-routes",
         "@nano/product-contracts/window-bridge",
         "@nano/product-contracts/im-trajectory-http",

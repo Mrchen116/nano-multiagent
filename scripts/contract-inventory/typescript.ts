@@ -1,3 +1,9 @@
+import {httpFailureChecks} from './http-failure.js';
+import {recordRawHttpQuery, scriptQueryError} from './http-query.js';
+import {recordRelayWire} from './relay-wire.js';
+import {recordRuntimeListener,publicRuntimeRegistration,runtimeDiagnostics,recordProductHandler} from './runtime-wire.js';
+import {runtimeMethods} from '../../packages/product-contracts/src/runtime-rpc.js';
+import {recordWindowsHostCall} from './windows-host.js';
 import {recordWindowBridge} from './window-bridge.js';
 import {desktopBootGlobal, localAdminArgv} from './desktop-local.js';
 import { relative, resolve, sep } from 'node:path';
@@ -16,6 +22,8 @@ type Transport = {
   directBody?: boolean;
   message?: boolean;
 };
+
+const boundaryIsRuntime = (value: string) => value === 'runtime-rpc' || value === 'runtime-notification';
 
 function compact(node: ts.Node): string {
   return node.getText().replace(/\s+/g, ' ').slice(0, 110);
@@ -58,13 +66,15 @@ function declarationOwner(decl: ts.Declaration | undefined): string {
  *   Source evidence. A candidate or dynamic expression still requires an owner and wire verification.
  */
 export function discoverTypeScript(root: string, files: readonly string[]): SourceFinding[] {
-  const names = files.filter(f => /\.[cm]?[jt]sx?$/i.test(f) && !/\.d\.[cm]?ts$/.test(f)).map(f => resolve(root, f));
+  const diagnostics = files.includes('packages/dsh-integration/src/index.ts') ? [...runtimeDiagnostics.keys()] : [];
+  const names = [...files,...diagnostics].filter(f => /\.[cm]?[jt]sx?$/i.test(f) && !/\.d\.[cm]?ts$/.test(f)).map(f => resolve(root, f));
   const entries = workspaceExports(root);
   const program = ts.createProgram([...names, ...entries.flatMap(entry => [entry.types,entry.runtime])], {
     allowJs: true, jsx: ts.JsxEmit.Preserve, module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler, target: ts.ScriptTarget.Latest, types: [], noEmit: true,
   });
   const checker = program.getTypeChecker();
+  const checkHttpFailure = httpFailureChecks(program,checker);
   const findings = new Map<string, SourceFinding>();
   const calls: Call[] = [];
   const references = new Map<ts.Symbol, Call[]>();
@@ -75,6 +85,8 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
   function add(node: ts.Node, boundary: string, role: SourceFinding['role'], operation: string, symbol: string) {
     const source = node.getSourceFile();
     const file = relative(root, source.fileName).split(sep).join('/');
+    const diagnostic = runtimeDiagnostics.get(file);
+    if (diagnostic && !(['runtime-rpc','runtime-product-call'].includes(boundary) && role==='consumer' && diagnostic.includes(operation))) return;
     const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
     const item = {file, line, boundary, role, operation, symbol};
     findings.set(JSON.stringify(item), item);
@@ -226,6 +238,28 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
     const declaredSocket = wire.boundary === 'websocket' && wire.role === 'provider' && target && checker.getTypeAtLocation(target);
     const routes = wire.message ? [messageType(target)]
       : declaredSocket && declaredSocket.isStringLiteral() ? [declaredSocket.value] : routeVariants(target);
+    if (wire.boundary==='runtime-rpc' && wire.role==='consumer' && routes.includes('product.call') && args[wire.argument+1] && ts.isObjectLiteralExpression(args[wire.argument+1])) {
+      const method=property(args[wire.argument+1] as ts.ObjectLiteralExpression,'method');
+      if (method && ts.isStringLiteralLike(method)) add(call,'runtime-product-call','consumer',method.text,compact(call.expression));
+    }
+    if (boundaryIsRuntime(wire.boundary) && target) {
+      if (wire.role === 'provider' && publicRuntimeRegistration(target, checker)) {
+        for (const method of runtimeMethods) add(call,wire.boundary,'provider',method,compact(call.expression));
+        return;
+      }
+      const decl=checker.getSymbolAtLocation(target)?.valueDeclaration;
+      const loop=decl && ts.isVariableDeclaration(decl) && decl.parent.parent;
+      if (loop && ts.isForOfStatement(loop) && ts.isArrayLiteralExpression(loop.expression) && loop.expression.elements.every(ts.isStringLiteralLike)) {
+        routes.splice(0,routes.length,...loop.expression.elements.map(e=>(e as ts.StringLiteralLike).text));
+      }
+      const tail = ts.isTemplateExpression(target) ? target.templateSpans.at(-1)?.expression
+        : ts.isBinaryExpression(target) && target.operatorToken.kind === ts.SyntaxKind.PlusToken ? target.right : undefined;
+      if (tail && routes.length===1 && routes[0].endsWith(dynamic(tail))) {
+        const t=checker.getTypeAtLocation(tail);
+        if (t.isUnion() && t.types.every(v=>v.isStringLiteral()))
+          routes.splice(0,1,...t.types.map(v=>routes[0].slice(0,-dynamic(tail).length)+(v as ts.StringLiteralType).value));
+      }
+    }
     const route = routes[0];
     let boundary = wire.boundary;
     let method: ReturnType<typeof methodValue> | undefined;
@@ -258,7 +292,13 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
         }
       }
     }
-    for (const variant of routes) add(call, boundary, wire.role, method ? `${method.text} ${variant}` : variant, compact(call.expression));
+    for (const variant of routes) {
+      if (wire.role === 'consumer' && method && ['im-http','desktop-http'].includes(boundary) && !variant.includes('<dynamic:')) {
+        const error = scriptQueryError(method.text,variant);
+        if (error) add(call,'http-query-error','consumer',error,compact(call.expression));
+      }
+      add(call, boundary, wire.role, method ? `${method.text} ${variant}` : variant, compact(call.expression));
+    }
 
     const param = target && parameter(target);
     if (!param || !ts.isFunctionLike(param.parent)) return;
@@ -334,7 +374,12 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
   }
 
   function visit(node: ts.Node) {
+    recordProductHandler(node,checker,add);
+    checkHttpFailure(node,add);
+    recordRelayWire(node,add);
     recordWindowBridge(node,checker,add);
+    recordRawHttpQuery(node,checker,add);
+    recordWindowsHostCall(node,checker,add);
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)
       && node.moduleSpecifier.text.startsWith('@nano/')) {
       const dependency = node.moduleSpecifier.text;
@@ -415,6 +460,34 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
     const builtin = (pkg: string) => origin.endsWith(`/@types/node/${pkg}.d.ts`) || origin.endsWith(`/@types/node/${pkg}/promises.d.ts`);
     const receiver = ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr) ? expr.expression : undefined;
     const enqueue = (boundary: string, role: SourceFinding['role'], argument = 0, message = false) => queue.push({call, wire:{boundary, role, argument, message}});
+    if (ts.isNewExpression(call) && name === 'RpcPeer' && origin.endsWith('/dsh-integration/src/rpc.ts')
+        && !call.getSourceFile().fileName.endsWith('/dsh-integration/src/rpc.ts')) {
+      add(call,'runtime-wire-error','consumer','direct RpcPeer construction outside the declared protocol',compact(expr));
+    }
+    if (builtin('fs') && name === 'writeSync' && args[0]?.getText() === '1' && args[1]) {
+      function scanPreload(node:ts.Node) {
+        if (ts.isObjectLiteralExpression(node) && property(node,'jsonrpc')) {
+          const method=property(node,'method');
+          add(node,'runtime-notification','consumer',method && ts.isStringLiteralLike(method) ? method.text : dynamic(method),compact(expr));
+        }
+        ts.forEachChild(node,scanPreload);
+      }
+      scanPreload(args[1]);
+    }
+    if (key==='call' && declarationOwner(decl)==='ProductBridge' && args[0]) {
+      const t=checker.getTypeAtLocation(args[0]);
+      const types=t.isUnion()?t.types:[t];
+      for (const item of types) add(call,'runtime-product-call','consumer',item.isStringLiteral()?item.value:dynamic(args[0]),compact(expr));
+    }
+    const callable=ts.isIdentifier(expr) && checker.getTypeAtLocation(expr).getCallSignatures()[0]?.declaration;
+    if (callable && declarationOwner(callable)==='RuntimeRequest' && callable.getSourceFile().fileName.includes('/product-contracts/')) {
+      enqueue('runtime-rpc','consumer');
+    }
+    if (browser && (ts.isNewExpression(call) && ['XMLHttpRequest','EventSource','WebTransport'].includes(name) ||
+        name === 'sendBeacon' && declarationOwner(decl) === 'Navigator') ||
+        (builtin('http') || builtin('https') || builtin('http2')) && ['get','request','connect'].includes(name)) {
+      add(call,'raw-fetch','consumer',path(args[0]),compact(expr));
+    }
     if (/\/im-bootstrap(?:\.d)?\.ts$/.test(origin) && (name === 'renderBootstrap' || name === 'readBootstrap')) {
       const contract = args[name === 'renderBootstrap' ? 0 : 1];
       const id = contract && checker.getTypeAtLocation(contract).getProperty('id');
@@ -482,9 +555,10 @@ export function discoverTypeScript(root: string, files: readonly string[]): Sour
       const sig = checker.getTypeAtLocation(expr).getCallSignatures()[0]?.declaration;
       const type = sig && (ts.isFunctionTypeNode(sig) && ts.isTypeAliasDeclaration(sig.parent) ? sig.parent.name.text : declarationOwner(sig));
       if (type === 'NodeRequest') enqueue('node-rpc', 'consumer', 1);
-      else if (['RpcPeer','RuntimePort','PartitionRuntime','RuntimePartitions'].includes(owner) || type === 'RuntimeRequest') {
-        if (key === 'onNotification') add(call,'runtime-rpc','provider',dynamic(args[0]),compact(expr));
-        else enqueue('runtime-rpc', key === 'handle' ? 'provider' : 'consumer');
+      else if (['RpcPeer','RuntimeSupervisor','RuntimePort','PartitionRuntime','RuntimePartitions'].includes(owner) || type === 'RuntimeRequest'
+          || owner==='Runtime' && origin.endsWith('/apps/node/src/model-setup.ts')) {
+        if (key === 'onNotification') recordRuntimeListener(args[0],checker,add);
+        else enqueue(key==='notify' ? 'runtime-notification' : 'runtime-rpc', key === 'handle' ? 'provider' : 'consumer');
       } else if (['RelayPort','WebRelayConnection'].includes(owner)) enqueue('websocket','consumer');
     }
     if (key === 'parse' && receiver?.getText() === 'JSON' && args[0]) {

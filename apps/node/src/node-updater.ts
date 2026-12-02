@@ -56,7 +56,7 @@ export class NodeUpdater {
   async request(operationId: string): Promise<void> {
     if (!operationId || this.closed) throw new Error('Invalid update request');
     if (process.platform === 'win32') {
-      await windowsHost('launch-worker', this.config.path, operationId, String(process.pid), (await processBirth(process.pid))!);
+      await windowsHost('launch-worker', {config:this.config.path, operation:operationId, pid:String(process.pid), birth:(await processBirth(process.pid))!});
       return;
     }
     const fd = await open(updatePath(this.config.path, 'node-update.log'), 'a', 0o600);

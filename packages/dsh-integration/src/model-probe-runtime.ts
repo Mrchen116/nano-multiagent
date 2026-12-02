@@ -8,7 +8,7 @@ export default class ModelProbeRuntime {
   static inject = ['llm', 'settings', 'credentials'];
 
   constructor(ctx: Context) {
-    const peer = new RpcPeer(process.stdin, process.stdout, () => process.kill(process.pid, 'SIGTERM'));
+    const peer = RpcPeer.open('stdio', process.stdin, process.stdout, () => process.kill(process.pid, 'SIGTERM'));
     installStandaloneModelRetry(ctx);
     new NativeModelSetup(ctx, peer);
     peer.handle('model.probe.ready', async () => { await ctx.loader.await(); return {}; });

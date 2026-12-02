@@ -22,7 +22,7 @@ export class KnowledgeUpdates {
   private readonly unsubscribe: () => void;
   constructor(private readonly options: Options) {
     this.unsubscribe = options.runtime.onNotification((method, value) => {
-      if (method === 'knowledge.changed' || method === 'session.event' && (value as { event?: { type: string } }).event?.type === 'turn/end') void this.recover().catch(options.onError);
+      if (method === 'knowledge.changed' || method === 'session.event' && value.event.type === 'turn/end') void this.recover().catch(options.onError);
     });
   }
   /** Local knowledge notices must settle before the Node stops. */

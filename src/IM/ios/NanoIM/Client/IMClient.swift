@@ -41,38 +41,34 @@ actor IMClient {
         }
         let _: Result = try await send("/im/v1/me/timezone", method: "PATCH", body: ["timezone": timezone])
     }
-    func get<T: IMHTTPReply>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
+    func get<T: IMHTTPReply>(_ path: String, query: IMQuery = .empty) async throws -> T {
         try await decode(path, query: query)
     }
     func send<T: IMHTTPReply, B: IMHTTPBody>(_ path: String, method: String = "POST", body: B) async throws -> T {
         try await decode(path, method: method, body: .json(try JSONEncoder().encode(body)), requests: B.imRequests)
     }
-    func delete<T: IMHTTPReply>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
+    func delete<T: IMHTTPReply>(_ path: String, query: IMQuery = .empty) async throws -> T {
         try await decode(path, method: "DELETE", query: query)
     }
     /// Persisted message bytes and binary uploads use their specific wire operation on replay.
     func encodedRequest<T: IMHTTPReply>(_ operation: IMNativeOperation, _ path: String, body: IMHTTPPayload,
-                                        query: [URLQueryItem] = [], idempotencyKey: String? = nil) async throws -> T {
+                                        query: IMQuery = .empty, idempotencyKey: String? = nil) async throws -> T {
         try await decode(path, method: operation.method, body: body, query: query,
                          idempotencyKey: idempotencyKey, requests: [operation])
     }
     private func decode<T: IMHTTPReply>(_ path: String, method: String = "GET", body: IMHTTPPayload = .none,
-                                         query: [URLQueryItem] = [], idempotencyKey: String? = nil, requests: Set<IMNativeOperation>? = nil) async throws -> T {
+                                         query: IMQuery = .empty, idempotencyKey: String? = nil, requests: Set<IMNativeOperation>? = nil) async throws -> T {
         let projections = requests.map(T.imReplies.intersection) ?? T.imReplies
-        let (data, response) = try await session.request(path: path, method: method, body: body, query: query,
+        let (data, response) = try await session.request(path: path, method: method, body: body, query: query.items,
                                                   idempotencyKey: idempotencyKey, operations: projections)
-        if T.self is any IMHTTPCheckedReply.Type {
-            try IMHTTPRoute.validateReply(data, path: path, method: method, operations: projections, status: response.statusCode)
-        }
+        try IMHTTPRoute.validateReply(data, path: path, method: method, operations: projections, status: response.statusCode)
         return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data)
     }
     func contacts(kind: String? = nil, search: String = "") async throws -> [Contact] {
         let account = await session.currentUser()?.id
         var result: [Contact] = [], cursor: String?
         repeat {
-            var query = [URLQueryItem(name: "q", value: search)]
-            if let kind { query.append(.init(name: "kind", value: kind)) }
-            if let cursor { query.append(.init(name: "cursor", value: cursor)) }
+            let query = IMQuery.chatListContacts(q: search, kind: kind, cursor: cursor)
             let page: ItemsPage<Contact> = try await get("/im/v1/contacts", query: query)
             result += page.items; cursor = page.next_cursor
         } while cursor != nil
@@ -84,10 +80,10 @@ actor IMClient {
         }
         return result
     }
-    func protectedResource(_ source: String) async throws -> (Data, String) {
+    func protectedResource(_ source: String, query: IMQuery = .empty) async throws -> (Data, String) {
         let url = try ServerOrigin.resource(source, base: baseURL)
         let path = url.path(percentEncoded: true) + (url.query(percentEncoded: true).map { "?" + $0 } ?? "")
-        let (data, response) = try await session.request(path: path, operations: [.mediaReadAvatar, .mediaReadImage, .mediaReadFile])
+        let (data, response) = try await session.request(path: path, query: query.items, operations: [.mediaReadAvatar, .mediaReadImage, .mediaReadFile])
         return (data, response.mimeType ?? "application/octet-stream")
     }
 }

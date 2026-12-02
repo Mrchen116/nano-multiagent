@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -26,7 +26,8 @@ const unread = chatRelayHttp.unreadThreads.response.parse({unread_threads:[{
 const directory = mkdtempSync(join(tmpdir(), 'nano-ios-projections-'));
 try {
   const binary = join(directory, 'check');
-  const sources = ['GeneratedContracts.swift','IMHTTPRoute.swift','IMNativePacket.swift','IMAuthModels.swift'].map(f => join(client, f));
+  copyFileSync(resolve(client, '../Resources/NativeHTTPValidation.js'), join(directory, 'NativeHTTPValidation.js'));
+  const sources = ['GeneratedContracts.swift','IMHTTPRoute.swift','IMNativeValidator.swift','JSONValue.swift','IMAuthModels.swift'].map(f => join(client, f));
   sources.push(resolve(client, '../Features/Chat/UnreadThreadsResponse.swift'));
   sources.push(resolve(client, '../Features/Agents/WorkerRuntimeCatalog.swift'));
   if (process.platform === 'darwin') execFileSync('xcrun',['--sdk','macosx','swiftc',...sources,join(import.meta.dirname,'NativeHTTPFixture.swift'),'-o',binary], {stdio:'inherit'});

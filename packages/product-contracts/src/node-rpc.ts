@@ -1,3 +1,4 @@
+import {capabilityBlock} from './capabilities.js';
 /** Product commands initiated by IM. Transport correlation and authorization belong to their owners. */
 import {z} from 'zod';
 import {parseAgentConfigurationFields, type AgentConfigurationFields} from './configuration-rpc.js';
@@ -23,7 +24,7 @@ const configuration = z.custom<AgentConfigurationFields>(value => {
 const intent = z.object({operation_id:id,candidate_fingerprint:id,expected_previous_fingerprint:text.nullable(),
   agent:configuration.and(agent),initial_role:text.optional()});
 const receipt = z.object({operation_id:text.optional(),candidate_fingerprint:text.optional(),status:text.optional(),
-  agent:configuration.nullish(),blocks:list.optional(),...failure});
+  agent:configuration.nullish(),blocks:z.array(capabilityBlock).optional(),...failure});
 const writtenReceipt = receipt.extend({operation_id:id,status:z.enum(['pending','applied','rejected'])});
 const capabilities = z.object({models:list.optional(),skills:list.optional(),tools:list.optional(),commands:list.optional(),
   features:list.optional(),fixed_tools:strings.optional(),platform_default_model:text.nullish(),

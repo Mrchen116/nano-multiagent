@@ -1323,7 +1323,7 @@ async fn run_single_session_stream(
     };
     let _ = ws_url.set_scheme(ws_scheme);
     ws_url.set_path(desktop_http::USER_SOCKET.path);
-    ws_url.query_pairs_mut().append_pair("ticket", ticket);
+    desktop_http::UserSocketQuery { ticket: ticket.to_owned() }.append_to(&mut ws_url);
 
     let Ok(mut req) = ws_url.as_str().into_client_request() else {
         return;

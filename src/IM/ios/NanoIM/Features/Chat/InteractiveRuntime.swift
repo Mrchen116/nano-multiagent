@@ -163,7 +163,7 @@ final class InteractiveRuntime {
         guard usesWebRenderer, loaded, await current(), acceptsPresentation(token), presentationLease == lease else {
             throw runtimeError("This card session is no longer active")
         }
-        guard let tag = request["type"].stringValue, let type = WKBridgeOperation(rawValue: tag), type.input.accepts(request) else { throw runtimeError("Invalid card request") }
+        guard let tag = request["type"].stringValue, let type = WKBridgeOperation(rawValue: tag), IMNativeValidator.shared.acceptsWindowCall(type.rawValue, request: request) else { throw runtimeError("Invalid card request") }
         switch type {
         case .ready:
             return .object(["source": .string(message.interactive?.source ?? ""), "state": .object(state), "disabled": .bool(webDisabled)])
@@ -184,17 +184,17 @@ final class InteractiveRuntime {
         if type == .resource {
             guard let path = request["path"].stringValue, let parts = URLComponents(string: path),
                   parts.scheme == nil, parts.host == nil, parts.fragment == nil,
-                  WKBridgeOperation.resourceReplies[parts.path] != nil else {
+                  WKBridgeOperation.resourcePaths.contains(parts.path) else {
                 throw runtimeError("This resource is not connected")
             }
-            return try await client.get(parts.path, query: parts.queryItems ?? [])
+            return try await client.get(path)
         }
         let action = type == .action ? request["event"] : .null
         let name = type == .tool ? request["name"].stringValue : action["type"].stringValue
         let args = type == .tool ? request["args"] : action["params"]
         if name == "conversation_messages", type == .tool {
             let limit = max(1, min(100, args["limit"].intValue ?? 20))
-            let page: MessagePage = try await client.get("/im/v1/conversations/\(message.conversation_id.pathComponent)/messages", query: [.init(name: "limit", value: String(limit))])
+            let page: MessagePage = try await client.get("/im/v1/conversations/\(message.conversation_id.pathComponent)/messages", query: IMQuery.chatListMessages(limit: String(limit)))
             return .array(page.items.compactMap(\.message).map { .object(["id": .string($0.id), "sender": .string($0.sender.display_name ?? $0.sender.id), "content": .string($0.content), "delivery_status": .string($0.delivery_status)]) })
         }
         guard !webDisabled else { throw runtimeError("This card cannot perform actions right now") }
@@ -529,7 +529,7 @@ final class InteractiveRuntime {
                 do {
                     guard query["tool"].stringValue == "conversation_messages" else { throw runtimeError(L("此查询工具未接入。", "This query tool is not connected.")) }
                     let limit = max(1, min(100, query["args"]["limit"].intValue ?? 20))
-                    let page: MessagePage = try await client.get("/im/v1/conversations/\(message.conversation_id.pathComponent)/messages", query: [.init(name: "limit", value: String(limit))])
+                    let page: MessagePage = try await client.get("/im/v1/conversations/\(message.conversation_id.pathComponent)/messages", query: IMQuery.chatListMessages(limit: String(limit)))
                     guard token == generation, !Task.isCancelled, await current() else { return }
                     let rows: [[String: Any]] = page.items.compactMap(\.message).map { ["id":$0.id, "sender":$0.sender.display_name ?? $0.sender.id, "content":$0.content, "delivery_status":$0.delivery_status] }
                     try receive(call("result", [id, signature, rows]))

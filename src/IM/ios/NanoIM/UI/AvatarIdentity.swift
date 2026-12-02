@@ -204,13 +204,12 @@ final class AvatarImageStore {
         if images[key] != nil || inFlight[key] != nil || failed.contains(key) { return }
 
         let encodedID = ref.userID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ref.userID
-        let encodedVer = ref.version.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ref.version
-        let path = "/im/v1/users/\(encodedID)/avatar?v=\(encodedVer)"
+        let path = "/im/v1/users/\(encodedID)/avatar"
 
         let task = Task { @MainActor [weak self] in
             defer { self?.inFlight.removeValue(forKey: key) }
             do {
-                let (data, mime) = try await client.protectedResource(path)
+                let (data, mime) = try await client.protectedResource(path, query: IMQuery.mediaReadAvatar(v: ref.version))
                 guard !Task.isCancelled, let self else { return }
                 guard mime.lowercased().hasPrefix("image/"), let decoded = UIImage(data: data) else {
                     self.failed.insert(key)

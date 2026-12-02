@@ -44,7 +44,7 @@ const creationNodes = imJsonOperation('/im/v1/nodes','GET',nodeInfo.extend({crea
 const refreshedWorkers = z.object({node_id:text,worker_runtimes:z.array(workerRuntimeCatalogItemSchema)});
 export const controlHttp = {
   creationNodes:{...creationNodes, request() {
-    return creationNodes.request({query:new URLSearchParams({include:'creation_capabilities'})});
+    return creationNodes.request({query:{include:'creation_capabilities'}});
   }},
   refreshWorkers:imJsonOperation(`${node}/workers/refresh`,'POST',refreshedWorkers),
   updateRuntimeSettings:imJsonOperation(`${node}/runtime-settings`,'PATCH',refreshedWorkers.extend({tool_approval_model:text.nullable()}),
@@ -52,15 +52,15 @@ export const controlHttp = {
   agents:imJsonOperation('/im/v1/agents','GET',summaries),
   nodes:imJsonOperation('/im/v1/nodes','GET',nodeInfo.array()),
   config:{...configOperation, request(agentId:string, source:"live" | "mirror") {
-    return configOperation.request({params:{agent_id:agentId},query:new URLSearchParams({source})});
+    return configOperation.request({params:{agent_id:agentId},query:{source}});
   }},
   configure:imJsonOperation(`${agent}/config`,'PATCH',profile,updateProfile),
   create:imJsonOperation(`${node}/agents`,'POST',profile,createProfile),
   settings:{...settingsOperation, request(agentId:string, savedOnly:boolean) {
-    return settingsOperation.request({params:{agent_id:agentId},query:savedOnly ? new URLSearchParams({view:"saved"}) : undefined});
+    return settingsOperation.request({params:{agent_id:agentId},query:savedOnly ? {view:"saved"} : undefined});
   }},
   nodeApproval:{...approvalOperation, request(nodeId:string, workspaceRoot:string) {
-    return approvalOperation.request({params:{node_id:nodeId},query:new URLSearchParams({workspace_root:workspaceRoot})});
+    return approvalOperation.request({params:{node_id:nodeId},query:{workspace_root:workspaceRoot}});
   }},
   nodeCatalog:imJsonOperation(`${node}/capabilities`,'GET',catalog),
   agentCatalog:imJsonOperation(`${agent}/capabilities`,'GET',catalog),

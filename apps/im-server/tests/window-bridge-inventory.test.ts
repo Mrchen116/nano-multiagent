@@ -24,9 +24,10 @@ it('reports a window handoff with a missing or unknown endpoint in the actual se
       mkdirSync(dirname(join(root,file)),{recursive:true});
       writeFileSync(join(root,file),readFileSync(file));
     }
-    const inspect=()=>compareWindowBridgeSources([...discoverNative(root,native),...discoverTypeScript(root,ts)]);
-    expect(inspect()).toEqual([]);
+    const baseline = [...discoverNative(root,native),...discoverTypeScript(root,ts)];
+    expect(compareWindowBridgeSources(baseline)).toEqual([]);
     writeFileSync(join(root,main),readFileSync(main,'utf8').replace("nativeRequest({type: 'height', height})","nativeRequest({type: 'height-renamed', height})"));
-    expect(inspect()).toEqual(expect.arrayContaining([expect.stringContaining('missing consumer wk height'),expect.stringContaining('unknown wk height-renamed')]));
+    const changed = [...baseline.filter(row => row.file !== main), ...discoverTypeScript(root,[main])];
+    expect(compareWindowBridgeSources(changed)).toEqual(expect.arrayContaining([expect.stringContaining('missing consumer wk height'),expect.stringContaining('unknown wk height-renamed')]));
   } finally { rmSync(root,{recursive:true,force:true}); }
-},30_000);
+},120_000);

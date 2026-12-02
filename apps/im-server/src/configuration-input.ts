@@ -1,7 +1,7 @@
 import {settingsHttp} from '@nano/product-contracts/im-settings-http';
 import {controlHttp} from '@nano/product-contracts/im-control-http';
 import {normalizeAgentWorkerPolicy, parseAgentConfigurationFields, type AgentConfigurationFields} from '@nano/product-contracts';
-import {fail} from './context.js';
+import {fail,query} from './context.js';
 import {isRecord} from './node-rpc-values.js';
 
 /** Business candidate: no SQL columns, transport IDs, or arbitrary field indexing. */
@@ -116,7 +116,7 @@ export function controlRouteId(request: {params: unknown}, name: string): string
 
 /** Preserve the existing live/mirror default; authorization still distinguishes humans and devices. */
 export function configurationSource(request: {query: unknown}): unknown {
-  return isRecord(request.query) ? request.query.source ?? 'live' : 'live';
+  return query(request, controlHttp.config.route).source ?? 'live';
 }
 
 /** Skill migration has a deliberately smaller write contract than profile editing. */

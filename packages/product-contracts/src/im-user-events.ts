@@ -1,3 +1,4 @@
+import {eventProposal} from './event-sources.js';
 import { z } from 'zod';
 import {replyProcessItem} from './chat-codec.js';
 import { settingsHttp } from './im-settings-http.js';
@@ -11,6 +12,7 @@ const presence = z.object({node_id:id, status:id});
 const stateEvents: Readonly<Record<string,z.ZodType>> = {
   'agent.work.updated':z.object({agent_id:id,revision:z.int().nonnegative(),readiness_changed:z.boolean().optional()}),
   'agent.lifecycle.changed':settingsHttp.lifecycle.response,
+  'agent.event_source.status_changed':z.object({agent_id:id,source_id:id}),
   'agent.channel.status_changed':z.object({agent_id:id,channel_id:id}),
   'agent.status_changed':presence.extend({agent_id:id}),
   'node.status_changed':presence,
@@ -51,8 +53,11 @@ const CHAT_STREAM_EVENT_TYPES = new Set([
   "permission.request",
   "permission.resolved",
   "permission.submitted",
+  "event_source.proposal.resolved",
   "agent.config.changed"
 ]);
+
+export const userEventNames: ReadonlySet<string> = new Set([...Object.keys(stateEvents), ...CHAT_STREAM_EVENT_TYPES, 'task_graph.changed']);
 
 export function isCanonicalChatStreamEventType(eventType: string): boolean {
   return CHAT_STREAM_EVENT_TYPES.has(eventType);
@@ -228,6 +233,9 @@ export function validateCanonicalUserStreamEvent(
       ) malformed(eventType);
       return;
     }
+    case "event_source.proposal.resolved":
+      if (!eventProposal.safeParse(payload.proposal).success) malformed(eventType);
+      return;
     case "permission.submitted":
     case "permission.resolved":
       if (!isText(payload.request_id) || !isText(payload.decision)) malformed(eventType);

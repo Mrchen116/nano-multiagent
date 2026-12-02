@@ -14,7 +14,7 @@ export function closeEvaluationControl({ peer, socket }: EvaluationControl) {
 export function listenForEvaluationControl(ctx: Context, path: string, bind: (peer: RpcPeer) => void) {
   const connections = new Map<Socket, RpcPeer>();
   const server = createServer(socket => {
-    const peer = new RpcPeer(socket, socket);
+    const peer = RpcPeer.open('evaluation', socket, socket);
     connections.set(socket, peer);
     socket.once('close', () => connections.delete(socket));
     bind(peer);
@@ -35,7 +35,7 @@ export async function connectEvaluationControl(path: string, timeoutMs: number):
     const socket = createConnection(path);
     try {
       await once(socket, 'connect');
-      return { socket, peer: new RpcPeer(socket, socket) };
+      return { socket, peer: RpcPeer.open('evaluation', socket, socket) };
     } catch (error) {
       socket.destroy();
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || Date.now() >= deadline) throw error;

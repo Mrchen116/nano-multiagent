@@ -16,7 +16,7 @@ final class SessionTests: XCTestCase {
         AuthUser(id: id, username: id, display_name: id, owner_id: id, locale: "en", membership_status: "active", is_company_admin: false, default_entry_node_id: nil, owned_node_ids: [], created_at: "2026-01-01")
     }
     private func pair(_ user: AuthUser, token: String = "rotated") throws -> Data {
-        try JSONEncoder().encode(TokenPair(access_token: "access-" + token, refresh_token: token, user: user))
+        try TokenPair(access_token: "access-" + token, refresh_token: token, user: user).responseFixture()
     }
     func testPersonalAccountRemainsUsableIndependentlyOfTeamMembership() throws {
         var value = user()
@@ -101,7 +101,8 @@ final class SessionTests: XCTestCase {
         let binary = Data([0, 255, 10])
         let client = IMClient(baseURL: origin, session: session)
         _ = try await client.protectedResource("/im/v1/conversations/a%2Fb/attachments/id%20with%20spaces?filename=a%26b")
-        _ = try await session.request(path: "/im/v1/uploads", method: "POST", body: .binary(binary, contentType: "application/json"))
+        _ = try await session.request(path: "/im/v1/uploads", method: "POST", body: .binary(binary, contentType: "application/json"),
+                                      query: IMQuery.mediaUpload(file_name: "test.json", conversation_id: "a/b").items)
         _ = try await session.request(path: "/im/v1/auth/ws-ticket", method: "POST")
         let requests = await transport.recorded()
         let read = try XCTUnwrap(requests.first { $0.url?.path(percentEncoded: true).hasSuffix("/attachments/id%20with%20spaces") == true })

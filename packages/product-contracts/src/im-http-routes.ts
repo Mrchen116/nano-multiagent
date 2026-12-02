@@ -42,6 +42,16 @@ const routes = {
   '/im/v1/agents/:agent_id/cron/jobs/:job_id': route({ DELETE: 'none' }),
   '/im/v1/agents/:agent_id/deletion': route({ ...get, POST: 'json' }),
   '/im/v1/agents/:agent_id/deletion/retry': route({ POST: 'json' }),
+  '/im/v1/agents/:agent_id/event-sources': route({ ...get, POST: 'json' }),
+  '/im/v1/agents/:agent_id/event-sources/:source_id': route({ PUT: 'json', DELETE: 'none' }),
+  '/im/v1/agents/:agent_id/event-sources/:source_id/rotate-token': route({ POST: 'optional-json' }),
+  '/im/v1/agents/:agent_id/event-sources/:source_id/retry': route({ POST: 'optional-json' }),
+  '/im/v1/agents/:agent_id/event-sources/:source_id/recent': read,
+  '/im/v1/agents/:agent_id/event-sources/:source_id/oauth/gmail/start': route({ POST: 'optional-json' }),
+  '/im/v1/event-source-proposals/:proposal_id/confirm': route({ POST: 'optional-json' }),
+  '/im/v1/event-source-proposals/:proposal_id/cancel': route({ POST: 'optional-json' }),
+  '/hooks/events/:source_id': route({ POST: 'json' }),
+  '/oauth/gmail/callback': read,
   '/im/v1/agents/:agent_id/heartbeat-md': read,
   '/im/v1/agents/:agent_id/lifecycle': route({ ...get, PUT: 'json' }),
   '/im/v1/agents/:agent_id/lifecycle/retry': route({ POST: 'json' }),
@@ -253,3 +263,6 @@ export function matchImHttpRoute(method: string, pathname: string): ImHttpRouteT
     throw error;
   }
 }
+
+export {getImQueryFields, imHttpQueries, readImQuery, validateHttpQuery, validateImQuery} from './im-http-query.js';
+export type {HttpQueryFields, ImQueryArgs, ImQueryValue} from './im-http-query.js';

@@ -193,3 +193,15 @@ async fn desktop_node_cli_pipe_and_web_boot_roundtrip() {
     let response = checked_json_response(invalid, desktop_http::valid_updater_reply).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+#[tokio::test]
+async fn desktop_error_envelope_is_checked_before_delivery() {
+    for (body, expected) in [
+        (json!({"detail": "busy"}), StatusCode::CONFLICT),
+        (json!({"renamed_error_key": "busy"}), StatusCode::INTERNAL_SERVER_ERROR),
+    ] {
+        let response = (StatusCode::CONFLICT, Json(body)).into_response();
+        let checked = checked_json_response(response, desktop_http::valid_updater_reply).await;
+        assert_eq!(checked.status(), expected);
+    }
+}

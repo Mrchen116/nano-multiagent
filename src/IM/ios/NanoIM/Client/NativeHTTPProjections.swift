@@ -93,7 +93,7 @@ extension Conversation: IMHTTPReply {
     static let imReplies: Set<IMNativeOperation> = [.chatAddParticipants, .chatCreateConversation, .chatForkConversation, .chatGetConversation, .chatJoinConversation, .chatMarkConversationRead, .chatUpdateConversation]
 }
 
-extension EmptyResponse: IMHTTPBody, IMHTTPCheckedReply {
+extension EmptyResponse: IMHTTPBody, IMHTTPReply {
     static let imRequests: Set<IMNativeOperation> = [.chatJoinConversation, .chatRelayWsTicket, .controlRefreshWorkers]
     static let imReplies: Set<IMNativeOperation> = [.chatDeleteConversation, .chatDiscardInteractionBackground, .chatRemoveParticipant, .controlDeleteJob, .nodeUpdateBegin, .nodeUpdateCancel]
 }
@@ -102,8 +102,8 @@ extension InteractionDraft: IMHTTPReply {
     static let imReplies: Set<IMNativeOperation> = [.chatReadInteractionDraft, .chatSaveInteractionDraft]
 }
 
-extension JSONValue: IMHTTPCheckedReply {
-    static let imReplies: Set<IMNativeOperation> = [.chatRelayPermission, .controlNodeApproval, .personalUnblock, .resourcesImages, .resourcesStreet, .resourcesWiki, .tasksApply, .tasksCreate, .tasksDelete]
+extension JSONValue: IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.eventsUpdate, .eventsRetry, .eventsRemove, .eventsCancel, .chatRelayPermission, .controlNodeApproval, .personalUnblock, .resourcesImages, .resourcesStreet, .resourcesWiki, .tasksApply, .tasksCreate, .tasksDelete]
 }
 
 extension MessagePage: IMHTTPReply {
@@ -238,8 +238,8 @@ extension Dictionary: IMHTTPBody where Key == String, Value: IMHTTPDictionaryVal
     static var imRequests: Set<IMNativeOperation> {
         switch Value.self {
         case is Bool.Type: return [.chatUpdateConversation]
-        case is JSONValue.Type: return [.channelsCreate, .channelsEdit, .chatCreateConversation, .chatUpdateConversation, .controlAgentPreview, .controlConfigure, .controlCreate, .controlManagePlugins, .controlNodePreview, .controlSaveRole, .personalCreate, .personalPolicy, .tasksApply, .tasksCreate, .tasksDelete]
-        case is String.Type: return [.channelsReconnect, .channelsRetryRemoval, .chatDiscardInteractionBackground, .chatForkConversation, .chatMarkConversationRead, .nodeUpdateBegin, .nodeUpdateCancel, .personalDecide, .personalRename, .settingsRetryDeletion, .settingsRetryLifecycle, .settingsTimezone]
+        case is JSONValue.Type: return [.eventsUpdate, .channelsCreate, .channelsEdit, .chatCreateConversation, .chatUpdateConversation, .controlAgentPreview, .controlConfigure, .controlCreate, .controlManagePlugins, .controlNodePreview, .controlSaveRole, .personalCreate, .personalPolicy, .tasksApply, .tasksCreate, .tasksDelete]
+        case is String.Type: return [.eventsRetry, .eventsCancel, .channelsReconnect, .channelsRetryRemoval, .chatDiscardInteractionBackground, .chatForkConversation, .chatMarkConversationRead, .nodeUpdateBegin, .nodeUpdateCancel, .personalDecide, .personalRename, .settingsRetryDeletion, .settingsRetryLifecycle, .settingsTimezone]
         case is [String].Type: return [.chatRelayReceipts]
         default: return []
         }
@@ -262,4 +262,11 @@ extension Optional: IMHTTPReply where Wrapped: IMHTTPReply {
     static var imReplies: Set<IMNativeOperation> { Wrapped.imReplies }
 }
 
-extension Optional: IMHTTPCheckedReply where Wrapped: IMHTTPCheckedReply {}
+
+extension AgentEventSourceListResponse: IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.eventsList]
+}
+
+extension AgentEventRecentResponse: IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.eventsRecent]
+}

@@ -1,3 +1,4 @@
+import {validateHttpQuery, type HttpQueryFields} from './im-http-query.js';
 import { nodeUpdateHttp } from './im-node-update-http.js';
 import {z} from 'zod';
 import {desktopUpdaterSnapshot} from './desktop-local.js';
@@ -72,6 +73,25 @@ export const desktopHttp = {
   imHttpProxy: route('ANY', '/im/*path', 'proxy'),
   staticFallback: route('GET', '<fallback>', 'none'),
 } as const;
+
+/** All local query consumers; wildcard proxies forward the IM request unchanged. */
+export const desktopQueries = {
+  bootstrap: {required:['nonce'], optional:['next','_cb']},
+  localInspect: {required:[], optional:['log_query']},
+  trajectorySocket: {required:['ticket','agent_id','session_id'], optional:[]},
+} as const satisfies Partial<Record<keyof typeof desktopHttp, HttpQueryFields>>;
+
+type QueryOperation = keyof typeof desktopQueries;
+type LocalQuery<K extends QueryOperation> = Record<(typeof desktopQueries)[K]['required'][number], string>
+  & Partial<Record<(typeof desktopQueries)[K]['optional'][number], string>>;
+
+export function desktopQueryPath<K extends QueryOperation>(operation: K, fields: LocalQuery<NoInfer<K>>): string {
+  const path = desktopHttp[operation].path;
+  const query = new URLSearchParams();
+  for (const [key,value] of Object.entries<string | undefined>(fields)) if (value !== undefined) query.set(key,value);
+  validateHttpQuery(desktopQueries[operation], query, path);
+  return query.size ? path + '?' + query : path;
+}
 
 function upstream<P extends ImHttpRouteTemplate, M extends (typeof imHttpRoutes)[NoInfer<P>]['methods'][number]>(path: P, method: M) {
   return {path, method, body: imHttpRequestBody(method, path)};

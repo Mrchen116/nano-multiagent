@@ -73,7 +73,7 @@ if (values.help) {
       if (!reconnect) return;
       const url = new URL("/onboarding", config.value.im_service.url);
       url.searchParams.set("node", config.value.node.node_id);
-      await windowsHost("open-browser", url.href);
+      await windowsHost("open-browser", {url:url.href});
     };
     if (command === "setup") {
       process.stdout.write(`Nano connection: ${config.value.im_service.url}\nConfiguration: ${configPath}\n`);
@@ -133,7 +133,7 @@ if (values.help) {
         report: (text) => process.stdout.write(text + "\n"),
         open: async (url) => {
           if (process.platform === "win32") {
-            await windowsHost("open-browser", url);
+            await windowsHost("open-browser", {url});
             return;
           }
           const child = spawn(
@@ -145,7 +145,7 @@ if (values.help) {
           child.unref();
         },
         confirm: async (text) => {
-          if (process.platform === "win32") return await windowsHost("confirm-transfer", text) === "yes";
+          if (process.platform === "win32") return await windowsHost("confirm-transfer", {message:text}) === "yes";
           const terminal = createInterface({
             input: process.stdin,
             output: process.stdout,

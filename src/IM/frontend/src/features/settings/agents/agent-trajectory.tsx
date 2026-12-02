@@ -1,7 +1,7 @@
 import {bindViewerPort, sendViewerResponse} from './trajectory-frame-port';
 import {postViewerHost, viewerFrameMessage, viewerInitialCatalog} from '@nano/product-contracts/window-bridge';
 import {trajectoryHttp} from '@nano/product-contracts/im-trajectory-http';
-import { desktopHttp, desktopRequest } from '@nano/product-contracts/desktop-http';
+import { desktopQueryPath, desktopRequest } from '@nano/product-contracts/desktop-http';
 import { readHttpError } from "../../auth/http-error";
 import { AgentExecutionDeletedError } from "./agent-work-api";
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -116,9 +116,8 @@ function TrajectoryFrame({ agentId, target, active, positions, onBack, onNavigat
           const desktopPrepared = prepare.response.parse(await localRes.json());
           if (desktopPrepared.mode === 'local') {
             localDirect = true;
-            url = new URL(desktopHttp.trajectorySocket.path, location.href);
+            url = new URL(desktopQueryPath("trajectorySocket", {ticket:desktopPrepared.ticket, agent_id:agentId, session_id:sessionId}), location.href);
             url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-            url.search = new URLSearchParams({ ticket: desktopPrepared.ticket, agent_id: agentId, session_id: sessionId }).toString();
           }
         }
       }

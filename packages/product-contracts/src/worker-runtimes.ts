@@ -31,14 +31,11 @@ export const agentWorkerPolicySchema = z.object({
 });
 export type AgentWorkerPolicy = z.output<typeof agentWorkerPolicySchema>;
 
-export interface RegisteredDshModelDescriptor {
-  name: string;
-  provider: string;
-  model: string;
-  display_name?: string;
-  reasoningEffort?: string;
-  reasoningEfforts?: string[];
-}
+export const registeredDshModelSchema = z.object({
+  name:z.string(), provider:z.string(), model:z.string(), display_name:z.string().optional(),
+  reasoningEffort:z.string().optional(), reasoningEfforts:z.array(z.string()).optional(),
+});
+export type RegisteredDshModelDescriptor = z.output<typeof registeredDshModelSchema>;
 
 const RUNTIME_INDEX = new Map<string, number>(workerRuntimes.map((rt, idx) => [rt, idx]));
 

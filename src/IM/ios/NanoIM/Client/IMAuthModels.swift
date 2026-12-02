@@ -31,7 +31,7 @@ extension AuthUser: IMHTTPReply {
     static let imReplies: Set<IMNativeOperation> = [.identityChangeMember, .identityJoin, .identityMe]
 }
 
-extension TokenPair: IMHTTPCheckedReply {
+extension TokenPair: IMHTTPReply {
     static let imReplies: Set<IMNativeOperation> = [.identityLogin, .identityRefresh, .identityRegister]
 
     static func decode(_ data: Data, for operation: IMNativeOperation) throws -> Self {
@@ -56,6 +56,6 @@ struct IMRefreshCredential: IMHTTPBody {
 }
 
 struct IMLogoutReceipt: Decodable, Sendable { let ok: Bool }
-extension IMLogoutReceipt: IMHTTPCheckedReply {
+extension IMLogoutReceipt: IMHTTPReply {
     static let imReplies: Set<IMNativeOperation> = [.identityLogout]
 }

@@ -1,3 +1,4 @@
+import {query} from './context.js';
 import { taskHttp } from '@nano/product-contracts/im-task-http';
 import { jsonRouteOptions } from './json-response.js';
 import {
@@ -1601,7 +1602,7 @@ export function registerTaskGraphRoutes(app: FastifyInstance, ctx: ImContext) {
     app.route({...jsonRouteOptions(operation),handler:async (req, reply) => {
       const principal = await ctx.identity.authenticateRequest(req);
       try {
-        const args: Obj = { ...(req.query as Obj), ...(req.body as Obj), ...(req.params as Obj) };
+        const args: Obj = { ...query(req, operation.route), ...(req.body as Obj), ...(req.params as Obj) };
         if (args.limit !== undefined) args.limit = Number(args.limit);
         if(action==="runtime")return await service.runtimeState({kind:"user",id:principal.id},args);
         return attachHumanAvatars(ctx.db, await service.executeChecked({ kind: "user", id: principal.id }, action!, args));

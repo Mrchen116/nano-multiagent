@@ -281,20 +281,11 @@ impl TauriUiCoordinator {
     ) -> Option<url::Url> {
         let (port, ref nonce) = (*self.bootstrap_base.lock().unwrap()).clone()?;
         let mut u = url::Url::parse(&format!("http://127.0.0.1:{}{}", port, desktop_http::BOOTSTRAP.path)).ok()?;
-        {
-            let mut pairs = u.query_pairs_mut();
-            pairs.append_pair("nonce", nonce).append_pair(
-                "next",
-                if next_route.starts_with('/') {
-                    next_route
-                } else {
-                    "/chat"
-                },
-            );
-            if let Some(cb) = cache_bust.filter(|s| !s.is_empty()) {
-                pairs.append_pair("_cb", cb);
-            }
-        }
+        desktop_http::BootstrapQuery {
+            nonce: nonce.clone(),
+            next: Some(if next_route.starts_with('/') { next_route } else { "/chat" }.into()),
+            _cb: cache_bust.filter(|value| !value.is_empty()).map(str::to_owned),
+        }.append_to(&mut u);
         Some(u)
     }
 

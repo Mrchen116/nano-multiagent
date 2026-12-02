@@ -5,8 +5,13 @@ import { GET as wiki } from './open-intelligent-resources/wiki.js';
 import { GET as imageSearch } from './open-intelligent-resources/image-search.js';
 import { GET as streetRoute } from './open-intelligent-resources/street-route.js';
 
+type ResourceContext = Pick<ImContext, 'publicUrl'> & {
+  messaging: Pick<ImContext['messaging'], 'principal'>;
+  identity: Pick<ImContext['identity'], 'rateLimit'>;
+};
+
 /** Mount upstream public-resource lookups behind the existing Nano identity. */
-export function registerIntelligentUIResources(app: FastifyInstance, ctx: ImContext): void {
+export function registerIntelligentUIResources(app: FastifyInstance, ctx: ResourceContext): void {
   for (const [operation, handler] of [[resourceHttp.wiki,wiki], [resourceHttp.images,imageSearch], [resourceHttp.street,streetRoute]] as const) {
     app.get(operation.route.url, async (req, reply) => {
       const principal = ctx.messaging.principal(req);

@@ -1,3 +1,4 @@
+import {imRequestPath} from './im-json-operation.js';
 import { z } from 'zod';
 import type { imHttpRoutes } from './im-http-routes.js';
 
@@ -113,7 +114,7 @@ export const identityRequests = {
   },
   members(cursor: string) {
     const op = identityHttp.members;
-    return request(op.route, op.response, {path:op.route.url + '?cursor=' + encodeURIComponent(cursor)});
+    return request(op.route, op.response, {path:imRequestPath(op.route.url, op.route.method, {query:{cursor}})});
   },
   changeMember(userId: string, action: MemberAction) {
     const op = identityHttp.changeMember;

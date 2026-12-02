@@ -2,8 +2,7 @@ import Foundation
 
 extension IMClient {
     func messages(_ id: String, before: String? = nil) async throws -> MessagePage {
-        var query = [URLQueryItem(name: "limit", value: "60")]
-        if let before { query.append(.init(name: "before_message_id", value: before)) }
+        let query = IMQuery.chatListMessages(limit: "60", before_message_id: before)
         return try await get("/im/v1/conversations/\(id.pathComponent)/messages", query: query)
     }
     func createConversation(title: String, type: String, participants: [ActorRef], userID: String, visibility: String = "public", confirmProjectContextShare: Bool = false) async throws -> Conversation {
@@ -73,6 +72,6 @@ extension IMClient {
     }
     func upload(_ data: Data, fileName: String, contentType: String, conversationID: String) async throws -> ChatAttachment {
         try await encodedRequest(.mediaUpload, "/im/v1/uploads", body: .binary(data, contentType: contentType),
-                          query: [.init(name: "file_name", value: fileName), .init(name: "conversation_id", value: conversationID)])
+                          query: IMQuery.mediaUpload(file_name: fileName, conversation_id: conversationID))
     }
 }

@@ -118,8 +118,8 @@ private struct AgentEventSourceRecentView: View {
 
     private func load() async {
         do {
-            let path = agentPath(agentID) + "/event-sources/" + agentSegment(sourceID) + "/recent?limit=20"
-            let response: AgentEventRecentResponse = try await client.get(path)
+            let path = agentPath(agentID) + "/event-sources/" + agentSegment(sourceID) + "/recent"
+            let response: AgentEventRecentResponse = try await client.get(path, query: IMQuery.eventsRecent(limit: "20"))
             events = response.events
             loaded = true
         } catch {

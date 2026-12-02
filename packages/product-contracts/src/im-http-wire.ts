@@ -1,4 +1,4 @@
-import { imHttpRequestBody, matchImHttpRoute } from './im-http-routes.js';
+import { imHttpRequestBody, matchImHttpRoute, validateImQuery } from './im-http-routes.js';
 
 /** Send an IM request after checking the actual method, destination and body encoding.
  *
@@ -11,12 +11,14 @@ import { imHttpRequestBody, matchImHttpRoute } from './im-http-routes.js';
  *   The original HTTP response, including non-success statuses.
  */
 export async function fetchImHttp(url: string | URL, init: RequestInit = {}, operationPath?: string): Promise<Response> {
-  const pathname = new URL(url, 'http://im.invalid').pathname;
+  const target = new URL(url, 'http://im.invalid');
+  const pathname = target.pathname;
   const path = operationPath === undefined ? pathname : new URL(operationPath, 'http://im.invalid').pathname;
   if (!pathname.endsWith(path)) throw new TypeError('IM request path differs from its network target');
   const method = (init.method ?? 'GET').toUpperCase();
   const template = matchImHttpRoute(method, path);
   if (!template) throw new TypeError(`Undeclared IM route: ${method} ${path}`);
+  validateImQuery(method, template, target.searchParams);
   const mode = imHttpRequestBody(method, template);
   const operation = `${method} ${template}`;
   const mediaType = new Headers(init.headers).get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();

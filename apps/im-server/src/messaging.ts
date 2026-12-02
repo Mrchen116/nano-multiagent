@@ -172,7 +172,8 @@ export class Messaging {
     const gateway = this.ctx.gateway.authenticate(token);
     return gateway ? { ...gateway, kind: "gateway" } : this.ctx.identity.authenticateRequest(req);
   }
-  agentUser(agentId: string): Row {
+  agentUser(agentId: string | undefined): Row {
+    if (!agentId) fail(404, "agent not found");
     const a = one(this.db, "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0", agentId);
     if (!a) fail(404, "agent not found");
     let u = one(this.db, "SELECT * FROM users WHERE username=?", `agent:${agentId}`);
@@ -626,8 +627,8 @@ export class Messaging {
   }
   /** Mirror authenticated provider input only into its private owner/Agent shadow. */
   incomingExternal(req:FastifyRequest):ChatMessage {
-    const p=this.principal(req),id=params(req).conversation_id,b=messageInput(req.body),agentId=query(req).agent_id;
-    const c=this.incomingExternalSource(p,id,agentId);
+    const p=this.principal(req),id=params(req).conversation_id,b=messageInput(req.body),agentId=query(req, chatRelayHttp.externalIncoming.route).agent_id;
+    const c=this.incomingExternalSource(p,id,agentId ?? fail(400, 'agent_id required'));
     if(typeof b.sender_source_id!=='string'||!b.sender_source_id||typeof b.content!=='string')fail(422,'incoming_source_required');
     if(c.type==='direct'&&!c.external_chat_id.endsWith(`:dm:${b.sender_source_id}`))fail(403,'incoming_actor_mismatch');
     const attachments=b.attachments??[];
@@ -770,7 +771,7 @@ export class Messaging {
   }
   /** Decode an authenticated HTTP send and run its transactional business command. */
   async sendMessage(req:FastifyRequest, actor=this.principal(req)):Promise<ChatMessage> {
-    const q=query(req),id=params(req).conversation_id;
+    const q=query(req, chatHttp.createMessage.route),id=params(req).conversation_id;
     const principal=sendPrincipal(actor);
     const key=req.headers['idempotency-key'];
     if(typeof id!=='string'||q.agent_id!==undefined&&typeof q.agent_id!=='string'||key!==undefined&&typeof key!=='string')fail(422,'invalid message route');
@@ -1169,7 +1170,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
   const s = ctx.messaging,
     db = ctx.db;
   app.route({ ...chatRoute('searchMessages'), handler: req => {
-    const user = ctx.identity.authenticateRequest(req), q = query(req);
+    const user = ctx.identity.authenticateRequest(req), q = query(req, chatHttp.searchMessages.route);
     if (typeof q.q !== 'string' || !q.q.trim()) fail(400, 'search_query_required');
     const kind = q.kind ?? 'all', limit = q.limit === undefined ? 20 : Number(q.limit);
     if (!chatHttp.searchMessages.query.shape.kind.safeParse(kind).success || !Number.isInteger(limit) || limit < 1 || limit > 50) fail(400, 'invalid_arguments');
@@ -1205,7 +1206,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     return {messages, ...(matches.length > limit && last ? {next_cursor:Buffer.from(JSON.stringify({created_at:last.created_at,id:last.id})).toString('base64url')} : {})};
   } });
   app.route({ ...chatRoute('listContacts'), handler: (req) => {
-    const viewer = ctx.identity.authenticateRequest(req), q = query(req);
+    const viewer = ctx.identity.authenticateRequest(req), q = query(req, chatHttp.listContacts.route);
     if (q.kind && !chatHttp.listContacts.query.shape.kind.safeParse(q.kind).success) fail(400, "invalid kind");
     return contactPage(db, viewer, q);
   } });
@@ -1222,17 +1223,17 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
   } });
   app.route({ ...chatRoute('listConversations'), handler: (req) => {
     const p = s.principal(req);
-    const uid = p.kind === "gateway" ? s.agentUser(query(req).agent_id).id : p.id;
+    const uid = p.kind === "gateway" ? s.agentUser(query(req, chatHttp.listConversations.route).agent_id).id : p.id;
     if (p.kind === "gateway") {
-      const a = one(db, "SELECT node_id FROM agent_profiles WHERE agent_id=?", query(req).agent_id);
+      const a = one(db, "SELECT node_id FROM agent_profiles WHERE agent_id=?", query(req, chatHttp.listConversations.route).agent_id);
       if (a?.node_id !== p.node_id) fail(404, "agent not found");
     }
-    const res = { items: s.conversations(uid,query(req).scope ?? "joined") };
+    const res = { items: s.conversations(uid,query(req, chatHttp.listConversations.route).scope ?? "joined") };
     return p.kind === "gateway" ? res : attachHumanAvatars(db, res);
   } });
   app.route({ ...chatRelayHttp.sync.route, handler: (req) => {
     const p = ctx.identity.authenticateRequest(req);
-    const cursorOnly = query(req).view === "cursor";
+    const cursorOnly = query(req, chatRelayHttp.sync.route).view === "cursor";
     if (cursorOnly && !qualifiedUser(db, p.id)) fail(403, "account access required");
     const max_event_id = one(db, "SELECT COALESCE(MAX(event_id),0) AS n FROM conversation_events")!.n;
     const cleanup = all(db,'SELECT * FROM conversation_execution_cleanup').filter(row=>conversationAccess(db,row.conversation_id,p.id));
@@ -1242,8 +1243,8 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
   app.route({ ...chatRoute('getConversation'), handler: (req) => {
     const p = s.principal(req),
       id = params(req).conversation_id;
-    s.access(p, id, query(req).agent_id);
-    const conv = s.conversation(id, p.id ?? s.agentUser(query(req).agent_id).id);
+    s.access(p, id, query(req, chatHttp.getConversation.route).agent_id);
+    const conv = s.conversation(id, p.id ?? s.agentUser(query(req, chatHttp.getConversation.route).agent_id).id);
     return p.kind === "gateway" ? conv : attachHumanAvatars(db, conv);
   } });
   app.route({ ...chatRoute('joinConversation'), handler: req=>{
@@ -1506,15 +1507,15 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
   app.route({ ...chatRoute('getMessageDetail'), handler: req => {
     const {conversation_id, message_id}=params(req);
     const principal = s.principal(req);
-    s.access(principal,conversation_id,query(req).agent_id);
+    s.access(principal,conversation_id,query(req, chatHttp.getMessageDetail.route).agent_id);
     const res = {message:s.records.senderView(s.records.conversationMessage(conversation_id,message_id),principal.id),execution_cleanup_revision:executionCleanupRevision(ctx,conversation_id)};
     return principal.kind === 'gateway' ? res : attachHumanAvatars(db, res);
   } });
   app.route({ ...chatRelayHttp.thread.route, handler: (req) => {
     const p = s.principal(req), id = params(req).conversation_id, root = params(req).root_id;
-    s.access(p, id, query(req).agent_id);
+    s.access(p, id, query(req, chatRelayHttp.thread.route).agent_id);
     threadRootOrFail(db, id, root);
-    const reader = p.kind==='gateway' ? s.agentUser(query(req).agent_id).id : p.id;
+    const reader = p.kind==='gateway' ? s.agentUser(query(req, chatRelayHttp.thread.route).agent_id).id : p.id;
     const rows = all(db, 'SELECT id FROM messages WHERE conversation_id=? AND thread_root_id=? ORDER BY rowid', id, root);
     const follow = one(db, 'SELECT following FROM thread_follows WHERE conversation_id=? AND root_message_id=? AND user_id=?', id, root, reader);
     const res = {root:s.records.senderView(s.message(root),reader), following:follow?.following===1, items: rows.map(row => ({type:'message', message:s.records.senderView(s.message(row.id),reader)}))};
@@ -1557,14 +1558,14 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
   } });
   app.route({ ...chatRelayHttp.unreadThreads.route, handler: req => {
     const p = s.principal(req), id = params(req).conversation_id;
-    s.access(p, id, query(req).agent_id);
-    const reader = p.kind === 'gateway' ? s.agentUser(query(req).agent_id).id : p.id;
+    s.access(p, id, query(req, chatRelayHttp.unreadThreads.route).agent_id);
+    const reader = p.kind === 'gateway' ? s.agentUser(query(req, chatRelayHttp.unreadThreads.route).agent_id).id : p.id;
     return chatRelayHttp.unreadThreads.response.parse({unread_threads:listUnreadThreads(db,id,reader)});
   } });
   app.route({ ...chatRoute('listMessages'), handler: (req) => {
     const p = s.principal(req),
       id = params(req).conversation_id,
-      q = query(req);
+      q = query(req, chatHttp.listMessages.route);
     s.access(p, id, q.agent_id);
     const directReadThrough = !q.before_message_id && one(db,
       "SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.id=? AND c.type='direct' AND m.thread_root_id IS NULL ORDER BY m.rowid DESC LIMIT 1",id)?.id;

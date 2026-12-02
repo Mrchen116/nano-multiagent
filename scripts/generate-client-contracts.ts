@@ -2,8 +2,9 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { globSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { domains } from './contract-inventory/im-domains.js';
-import { swiftPacketFields, type NativePacketOperation } from './render-swift-http-fields.js';
-import { imHttpRoutes, imHttpRequestBody, imHttpMaxParamLength } from '../packages/product-contracts/src/im-http-routes.ts';
+import { build } from 'esbuild';
+import { renderWindowsHostContract, renderWindowsInstallerArguments } from './render-windows-host-contract.js';
+import { getImQueryFields, imHttpQueries, imHttpRoutes, imHttpRequestBody, imHttpMaxParamLength } from '../packages/product-contracts/src/im-http-routes.ts';
 import ts from 'typescript';
 import {
   CLIENT_CONTRACT_ENUM_SPECS,
@@ -79,16 +80,14 @@ ${cases}
 }`;
 }
 
+const swiftDirectory = resolve(ROOT, 'src/IM/ios/NanoIM');
+const nativeSource = globSync('**/*.swift', {cwd:swiftDirectory})
+  .filter(file => resolve(swiftDirectory,file) !== SWIFT_OUT)
+  .map(file => readFileSync(resolve(swiftDirectory,file),'utf8')).join('\n');
+
 function renderSwiftHttpOperations(): string {
   const declarations: string[] = [];
-  const shapes: Record<string, unknown> = {};
-  const directory = resolve(ROOT, 'src/IM/ios/NanoIM');
-  const nativeSource = globSync('**/*.swift', {cwd:directory})
-    .filter(file => resolve(directory,file) !== SWIFT_OUT)
-    .map(file => readFileSync(resolve(directory,file),'utf8')).join('\n');
   const used = new Set([...nativeSource.matchAll(/\.([A-Za-z]\w*)/g)].map(match => match[1]));
-  const checkedReplies = new Set([...nativeSource.matchAll(/extension [^:{]+:[^{]*?\bIMHTTPCheckedReply[^{}]*\{[^{}]*?imReplies:[^=]*=\s*\[([^\]]*)\]/g)]
-    .flatMap(match => [...match[1].matchAll(/\.(\w+)/g)].map(op => op[1])));
   for (const [domain, group] of Object.entries(domains)) {
     for (const [name, operation] of Object.entries(group)) {
       const route = 'route' in operation ? operation.route : operation;
@@ -97,16 +96,10 @@ function renderSwiftHttpOperations(): string {
       if (!used.has(key)) continue;
       // The section selector is an actual path parameter with a different response for each value.
       const section = domain === 'sections' ? ', section: "' + name + '"' : '';
-      const packet = swiftPacketFields(operation as NativePacketOperation, checkedReplies.has(key));
-      if (checkedReplies.has(key) && !packet.reply) throw new Error(`Missing native success shape for ${domain}.${name}`);
-      if (packet.body || packet.reply) shapes[domain + '.' + name] = packet;
       declarations.push(`    static let ${key} = Self("${domain}.${name}", "${route.method}", "${route.url}"${section})`);
     }
   }
-  return 'extension IMNativeOperation {\n' + declarations.join('\n') + '\n' +
-    '    static let packetFields = try! JSONDecoder().decode([String: IMNativePacket].self, from: Data(#"""\n' +
-    Object.entries(shapes).map(([k,v]) => JSON.stringify(k) + ':' + JSON.stringify(v)).join(',\n').replace(/^/,'{') +
-    '}\n"""#.utf8))\n}';
+  return 'extension IMNativeOperation {\n' + declarations.join('\n') + '\n}';
 }
 
 function renderSwiftHttpRoutes(): string {
@@ -121,11 +114,44 @@ function renderSwiftHttpRoutes(): string {
     });
     return `        .init("${path}", [${methods.join(', ')}]),`;
   });
+  const queries = Object.entries(imHttpQueries).filter(([operation]) => operation.includes(' /im/')).map(([operation, rule]) => {
+    const list = (values: readonly string[]) => '[' + values.map(value => JSON.stringify(value)).join(', ') + ']';
+    return `        "${operation}": .init(required: ${list(rule.required)}, optional: ${list(rule.optional)}),`;
+  });
+  const builders: string[] = [];
+  for (const [domain, group] of Object.entries(domains)) {
+    for (const [name, operation] of Object.entries(group)) {
+      const route = 'route' in operation ? operation.route : operation;
+      const key = domain + name[0].toUpperCase() + name.slice(1);
+      if (!nativeSource.includes('IMQuery.' + key + '(')) continue;
+      const fields = getImQueryFields(route.method,route.url);
+      const all = [...fields.required,...fields.optional];
+      const args = all.map(key => key + (fields.required.includes(key) ? ': String' : ': String? = nil'));
+      const pairs = all.map(key => '("' + key + '", ' + key + ')');
+      builders.push(`    static func ${key}(${args.join(', ')}) -> Self {
+        Self([${pairs.join(', ')}])
+    }`);
+    }
+  }
   return `extension IMHTTPRoute {
+    static let queries: [String: QueryFields] = [
+${queries.join('\n')}
+    ]
     static let maxParamLength = ${imHttpMaxParamLength}
     static let generated: [IMHTTPRoute] = [
 ${entries.join('\n')}
     ]
+}
+
+struct IMQuery: Sendable {
+    let items: [URLQueryItem]
+    static let empty = Self([])
+
+    private init(_ pairs: [(String, String?)]) {
+        items = pairs.compactMap { key, value in value.map { URLQueryItem(name: key, value: $0) } }
+    }
+
+${builders.join('\n')}
 }`;
 }
 
@@ -258,7 +284,17 @@ ${hintFields.map(({name, rust, optional}) => optional
 `;
 }
 
+// JavaScriptCore evaluates only this bundled function; no network APIs or application code are loaded.
+const nativeValidator = await build({
+  absWorkingDir: ROOT, entryPoints: ['packages/product-contracts/src/native-http-validation.ts'],
+  bundle: true, write: false, platform: 'browser', target: 'safari17', format: 'iife',
+  globalName: 'IMWire', minify: true, legalComments: 'eof',
+});
+
 const outputs: ReadonlyArray<readonly [string, string]> = [
+  [resolve(ROOT, 'packaging/desktop/windows/WindowsHostArgs.generated.iss'), renderWindowsInstallerArguments()],
+  [resolve(ROOT, 'packaging/windows-host/WindowsHostContract.generated.cs'), renderWindowsHostContract()],
+  [resolve(ROOT,'src/IM/ios/NanoIM/Resources/NativeHTTPValidation.js'), nativeValidator.outputFiles[0]!.text],
   [SWIFT_OUT, renderSwift()],
   [RUST_OUT, renderRust()],
 ];

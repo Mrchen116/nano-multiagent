@@ -20,7 +20,7 @@ it('does not produce or serialize a second Work page before drain; controls disp
     input.write(frame(1,'work')+frame(2,'work'));
     await expect.poll(()=>output.writableNeedDrain).toBe(true);
     const before=output.writableLength;
-    peer.notify('hint',{toJSON(){serialized++;return {changed:true};}});
+    peer.notify('knowledge.changed',{toJSON(){serialized++;return {changed:true};}});
     input.write(frame(3,'control')+frame(4,'root'));
     await expect.poll(()=>controls).toBe(1);
     await expect.poll(()=>rootPages).toBe(1);

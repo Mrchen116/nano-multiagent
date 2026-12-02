@@ -54,7 +54,7 @@ export const channelHttp = {
   edit:imJsonOperation(`${channels}/:channel_id`,'PATCH',channel,edit),
   remove:{...remove, request(agentId:string, channelId:string, channelRevision:number) {
     return remove.request({params:{agent_id:agentId,channel_id:channelId},
-      query:new URLSearchParams({channel_revision:String(channelRevision)})});
+      query:{channel_revision:String(channelRevision)}});
   }},
   reconnect:imJsonOperation(`${channels}/:channel_id/actions/reconnect`,'POST',channel),
   retryRemoval:imJsonOperation(`${agent}/channel-removals/:channel_id/actions/retry`,'POST',removal),

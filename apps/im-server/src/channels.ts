@@ -1,3 +1,4 @@
+import { gatewayChannelManifest, type GatewayChannelManifest } from '@nano/product-contracts/im-chat-http';
 import { channelHttp, wechatInput } from '@nano/product-contracts/im-control-http';
 import { jsonRouteOptions } from './json-response.js';
 import { requireSettingsNodeOnline } from "./agent-settings.js";
@@ -220,6 +221,8 @@ function view(r: Row): Row {
   };
 }
 /** Own the desired manifest, secret-free projections and runtime receipt CAS. */
+const storedChannelManifest = gatewayChannelManifest.omit({request_id: true});
+
 export class ChannelService {
   constructor(private db: DatabaseSync) {}
   private agent(owner: string, agent: string) {
@@ -284,10 +287,10 @@ export class ChannelService {
       ).map(removalView),
     ];
   }
-  manifest(node: string): Row | null {
+  manifest(node: string) {
     const h = one(this.db, "SELECT * FROM channel_manifest_heads WHERE node_id=?", node);
     if (!h) return null;
-    return {
+    return storedChannelManifest.parse({
       owner_id: h.owner_id,
       node_id: node,
       manifest_revision: h.manifest_revision,
@@ -321,7 +324,7 @@ export class ChannelService {
         node,
         h.owner_id,
       ),
-    };
+    });
   }
   private changedChannel(owner: string, agent: string, node: string, id: string) {
     this.advance(owner, node);
@@ -865,7 +868,7 @@ export class ChannelService {
 }
 export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
   const service = new ChannelService(ctx.db),
-    push = (manifest: Row) =>
+    push = (manifest: Omit<GatewayChannelManifest, 'request_id'>) =>
       ctx.gateway.send(manifest.node_id, {
         type: "channel.reconcile",
         payload: { ...manifest, request_id: randomUUID().replaceAll("-", "") },
@@ -903,7 +906,7 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
   }});
   app.route({...jsonRouteOptions(channelHttp.remove), handler: async (req) => {
     const p = params(req),
-      revision = Number(query(req).channel_revision);
+      revision = Number(query(req, channelHttp.remove.route).channel_revision);
     if (!Number.isInteger(revision) || revision < 1) channelError("channel_revision_invalid");
     const result = service.delete(
       writable(req),

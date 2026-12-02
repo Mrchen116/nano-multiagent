@@ -14,49 +14,5 @@ enum WKBridgeOperation: String, CaseIterable {
     case attachmentVisible = "attachment-visible"
     static let handler = "intelligentUI"
     static let statusFunction = "nanoSetStatus"
-    static let resourceReplies: [String: WKBridgeSchema] = [
-        "/im/v1/intelligent-ui/api/wiki": .fields(required: ["photos": .list(.text)], optional: ["lat": .number, "lng": .number]),
-        "/im/v1/intelligent-ui/api/image-search": .fields(required: ["images": .list(.text)], optional: [:]),
-        "/im/v1/intelligent-ui/api/street-route": .fields(required: ["points": .list(.tuple([.number, .number]))], optional: [:]),
-    ]
-    var input: WKBridgeSchema {
-        switch self {
-        case .ready: return .fields(required: ["type": .same(.string("ready"))], optional: [:])
-        case .height: return .fields(required: ["type": .same(.string("height")), "height": .number], optional: [:])
-        case .error: return .fields(required: ["type": .same(.string("error")), "message": .text], optional: [:])
-        case .state: return .fields(required: ["type": .same(.string("state")), "state": .dictionary(.json), "sequence": .integer], optional: ["touched": .boolean])
-        case .resource: return .fields(required: ["type": .same(.string("resource")), "path": .text], optional: [:])
-        case .tool: return .fields(required: ["type": .same(.string("tool")), "name": .texts(["conversation_messages", "continue_conversation"]), "args": .dictionary(.json)], optional: ["state": .dictionary(.json), "sequence": .integer, "touched": .boolean, "label": .text])
-        case .action: return .fields(required: ["type": .same(.string("action")), "event": .fields(required: ["type": .text], optional: ["params": .dictionary(.json), "humanFriendlyMessage": .text])], optional: ["state": .dictionary(.json), "sequence": .integer, "touched": .boolean, "label": .text])
-        case .attachmentImage: return .fields(required: ["type": .same(.string("attachment-image")), "index": .integer], optional: [:])
-        case .attachmentOpen: return .fields(required: ["type": .same(.string("attachment-open")), "index": .integer], optional: [:])
-        case .attachmentVisible: return .fields(required: ["type": .same(.string("attachment-visible")), "index": .integer, "visible": .boolean], optional: [:])
-        }
-    }
-    var reply: WKBridgeSchema {
-        switch self {
-        case .ready: return .fields(required: ["source": .text, "state": .dictionary(.json), "disabled": .boolean], optional: [:])
-        case .height: return .null
-        case .error: return .null
-        case .state: return .null
-        case .resource: return .dictionary(.json)
-        case .tool: return .either([.list(.fields(required: ["id": .text, "sender": .text, "content": .text, "delivery_status": .text], optional: [:])), .fields(required: ["message_id": .text, "delivery_status": .text], optional: [:])])
-        case .action: return .either([.null, .same(.bool(true)), .fields(required: ["message_id": .text, "delivery_status": .text], optional: [:])])
-        case .attachmentImage: return .fields(required: ["data": .text, "mime": .texts(["image/png", "image/jpeg", "image/webp", "image/gif"])], optional: [:])
-        case .attachmentOpen: return .null
-        case .attachmentVisible: return .null
-        }
-    }
-    func acceptsReply(_ value: JSONValue, for request: JSONValue) -> Bool {
-        if self == .resource {
-            guard let path = request["path"].stringValue.flatMap({ URLComponents(string: $0)?.path }),
-                  let schema = Self.resourceReplies[path] else { return false }
-            return schema.accepts(value)
-        }
-        if self == .tool {
-            if request["name"].stringValue == "conversation_messages", value.arrayValue == nil { return false }
-            if request["name"].stringValue == "continue_conversation", value.objectValue == nil { return false }
-        }
-        return reply.accepts(value)
-    }
+    static let resourcePaths: Set<String> = ["/im/v1/intelligent-ui/api/wiki", "/im/v1/intelligent-ui/api/image-search", "/im/v1/intelligent-ui/api/street-route"]
 }

@@ -77,7 +77,7 @@ export interface RuntimeEvent {
 }
 export interface RuntimePort {
   request: import('./runtime-rpc.js').RuntimeRequest;
-  onNotification(listener: (method: string, params: unknown) => void): () => void;
+  onNotification(listener: import('./runtime-notification.js').NotificationListener): () => void;
   /** Capture the current host generation for one asynchronous reconciliation. */
   capture?(): RuntimePort;
 }

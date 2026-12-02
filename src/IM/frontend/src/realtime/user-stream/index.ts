@@ -28,9 +28,8 @@ async function resolveUserStreamUrl(_accessToken: string): Promise<string> {
   const {ticket} = op.decode(await response.json());
   const configuredBase = (import.meta.env.VITE_IM_API_BASE_URL ?? "").replace(/\/$/, "");
   const httpOrigin = configuredBase ? new URL(configuredBase, window.location.origin).origin : window.location.origin;
-  const url = new URL(chatRelayHttp.userSocket.route.url,httpOrigin);
+  const url = new URL(chatRelayHttp.userSocket.request({query:{ticket}}).path,httpOrigin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  url.searchParams.set("ticket", ticket);
   return url.toString();
 }
 
@@ -51,7 +50,7 @@ const runtime = createUserStreamRuntime({
   },
   writeCursor: (userId, cursor) => window.sessionStorage.setItem(desktopScopedKey(`${CURSOR_PREFIX}${userId}`), String(cursor)),
   sync: async () => {
-    const op = chatRelayHttp.syncCursor.request({query:new URLSearchParams({view:"cursor"})});
+    const op = chatRelayHttp.syncCursor.request({query:{view:"cursor"}});
     const result = op.decode(await authFetchJson(op.path,op.init));
     if (!Number.isFinite(result.max_event_id) || result.max_event_id < 0) {
       throw new Error("GET /im/v1/sync returned an invalid max_event_id");

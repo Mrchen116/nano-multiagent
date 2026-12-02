@@ -168,7 +168,7 @@ extension IMClient {
         try await send("/im/v1/company/join", body: SettingsActionBody())
     }
     func settingsMembers(cursor: String = "") async throws -> SettingsMemberPage {
-        try await get("/im/v1/company/members", query: [URLQueryItem(name: "cursor", value: cursor)])
+        try await get("/im/v1/company/members", query: IMQuery.identityMembers(cursor: cursor))
     }
     func changeSettingsMember(_ id: String, approve: Bool) async throws -> AuthUser {
         try await send("/im/v1/company/members/\(settingsPathComponent(id))/\(approve ? "approve" : "suspend")", body: SettingsActionBody())

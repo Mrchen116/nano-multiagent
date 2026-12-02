@@ -1,11 +1,12 @@
+import {eventRequests} from '@nano/product-contracts/event-sources';
 import {chatRequest} from '@nano/product-contracts/im-chat-http';
 import {controlHttp} from '@nano/product-contracts/im-control-http';
 import {settingsHttp} from '@nano/product-contracts/im-settings-http';
 import {workReads} from '@nano/product-contracts/im-work-http';
-import { imHttpRoutes, imHttpRequestBody, type ImHttpRouteTemplate } from '@nano/product-contracts/im-http-routes';
+import { imHttpRoutes, imHttpRequestBody, validateImQuery, type ImHttpRouteTemplate } from '@nano/product-contracts/im-http-routes';
 import {trajectoryHttp} from '@nano/product-contracts/im-trajectory-http';
 import { serviceHttp } from '@nano/product-contracts/im-service-http';
-import { jsonRouteOptions } from './json-response.js';
+import { checkErrorResponse, jsonRouteOptions } from './json-response.js';
 import { agentPage as agentPageBootstrap, publicInstall, renderBootstrap } from '@nano/product-contracts/im-bootstrap';
 import { identityHttp } from '@nano/product-contracts/im-identity-http';
 import { registerIntelligentUIResources } from './intelligent-ui-resources.js';
@@ -36,7 +37,7 @@ import { ChannelService, registerChannelRoutes } from "./channels.js";
 import { EventDeliveryLoop } from "./event-delivery.js";
 import { EventSourceService, registerEventSourceRoutes } from "./event-sources.js";
 import { EventSourceProposals, registerEventSourceProposalRoutes } from "./event-source-proposals.js";
-import { fail, one, all, type Row, type ImContext } from "./context.js";
+import { fail, one, all, query, type Row, type ImContext } from "./context.js";
 export interface ServerOptions {
   dbPath?: string;
   publicUrl?: string;
@@ -148,6 +149,8 @@ export async function createServer(options: ServerOptions = {}) {
     }
     const template = req.routeOptions.url;
     if (template && Object.hasOwn(imHttpRoutes, template)) {
+      try { validateImQuery(req.method, template, req.query as Record<string,unknown>); }
+      catch (error) { return reply.code(400).send({detail: (error as Error).message}); }
       const mode = imHttpRequestBody(req.method, template as ImHttpRouteTemplate);
       const media = req.headers['content-type']?.split(';',1)[0]?.trim().toLowerCase();
       if (mode === 'json' || mode === 'optional-json' && (req.body !== undefined || media)) {
@@ -158,6 +161,7 @@ export async function createServer(options: ServerOptions = {}) {
     }
   });
   app.addHook("onSend", async (req, reply, payload) => {
+    checkErrorResponse(req,reply,payload);
     const viewerAsset = req.url.split('?')[0]!.startsWith('/trajectory/');
     reply
       .header("X-Frame-Options", viewerAsset ? "SAMEORIGIN" : "DENY")
@@ -334,35 +338,35 @@ export async function createServer(options: ServerOptions = {}) {
   };
   ctx.gateway.eventSourceHandler = (conn, type, p) => {
     if (type === "event_source.reconcile.result") {
-      const result = eventSources.recordReconcile(conn.node_id, p as any);
+      const result = eventSources.recordReconcile(conn.node_id, eventRequests[type].parse(p));
       return {
         type: "event_source.reconcile.result.ack",
         payload: { request_id: p.request_id, ...result },
       };
     }
     if (type === "event_source.status") {
-      const result = eventSources.recordStatus(conn.node_id, p as any);
+      const result = eventSources.recordStatus(conn.node_id, eventRequests[type].parse(p));
       return {
         type: "event_source.status.result",
         payload: { request_id: p.request_id, ...result },
       };
     }
     if (type === "event.delivery.ack") {
-      const result = eventDeliveries.handleAck(conn.node_id, p as any);
+      const result = eventDeliveries.handleAck(conn.node_id, eventRequests[type].parse(p));
       return {
         type: "event.delivery.ack.result",
         payload: { request_id: p.request_id, ...result },
       };
     }
     if (type === "event.recent_report") {
-      const result = eventSources.recordRecent(conn.node_id, p as any);
+      const result = eventSources.recordRecent(conn.node_id, eventRequests[type].parse(p));
       return {
         type: "event.recent_report.result",
         payload: { request_id: p.request_id, ...result },
       };
     }
     if (type === "event_source.proposal.create") {
-      const result = eventSourceProposals.create(conn, p as any);
+      const result = eventSourceProposals.create(conn, eventRequests[type].parse(p));
       return {
         type: "event_source.proposal.create.result",
         payload: { request_id: p.request_id, ...result },
@@ -399,7 +403,7 @@ export async function createServer(options: ServerOptions = {}) {
     if (!file.startsWith(trajectoryDist + '/') || !existsSync(file) || !extname(file)) return reply.code(404).send({ detail: 'viewer asset not found' });
     // Published DSH client bundles carry their package revision in the URL.
     // The viewer shell and our own unversioned modules must always revalidate.
-    const rev = (req.query as Row).rev;
+    const rev = query(req, trajectoryHttp.assets.route).rev;
     if (relative.startsWith('plugins/@deepseek-ai/') && typeof rev === 'string') {
       if (rev !== trajectoryRevision) return reply.code(404).send({detail: 'viewer version unavailable'});
       reply.header('Cache-Control', 'public, max-age=31536000, immutable');

@@ -20,7 +20,7 @@ export function useStreetRoute(routingKey: string, enabled: boolean): LatLng[] |
     const debounce = setTimeout(async () => {
       timeout = setTimeout(() => controller.abort(), 10000);
       try {
-        const request = resourceHttp.street.request({query:new URLSearchParams({coords:routingKey})});
+        const request = resourceHttp.street.request({query:{coords:routingKey}});
         const response = await resourceFetch(request.path, { signal: controller.signal });
         if (!response.ok) throw new Error("Route service unavailable");
         const data = request.decode(await response.json());

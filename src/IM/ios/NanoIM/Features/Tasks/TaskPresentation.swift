@@ -135,7 +135,7 @@ struct TaskAgentRuntimeView: View {
                 state = "unknown"
                 while !Task.isCancelled {
                     do {
-                        let observed: TaskRuntimeState = try await client.get("/im/v1/task-graphs/\(graphID.pathComponent)/runtime?node_id=\(nodeID.pathComponent)")
+                        let observed: TaskRuntimeState = try await client.get("/im/v1/task-graphs/\(graphID.pathComponent)/runtime", query: IMQuery.tasksRuntime(node_id: nodeID))
                         guard !Task.isCancelled else { return }
                         state = ["running", "idle", "offline"].contains(observed.state) ? observed.state : "unknown"
                     } catch { state = "unknown" }

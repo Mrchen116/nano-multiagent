@@ -484,8 +484,8 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
         kind: "permission_response",
         message_id: m.id,
         request_id: r.request_id,
-        decision: card.decision,
-        reason: card.reason ?? "",
+        decision: b.decision,
+        reason: b.reason?.trim() ?? "",
       },
     });
     return chatRelayHttp.permission.response.parse({

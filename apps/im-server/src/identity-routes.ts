@@ -217,7 +217,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
   } });
   app.route({ ...identityHttp.members.route, handler: async (request) => {
     admin(request);
-    const options = identityHttp.members.query.safeParse(query(request));
+    const options = identityHttp.members.query.safeParse(query(request, identityHttp.members.route));
     if (!options.success) throw new IdentityError(422, "invalid cursor");
     const cursor = options.data.cursor ?? "";
     const rows = identity.all(

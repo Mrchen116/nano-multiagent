@@ -1,4 +1,5 @@
 /** Preload in an owned Windows inspection to report completed reads of distinct installed modules. */
+import type { RuntimeNotificationFrame } from '@nano/product-contracts/runtime-rpc';
 import {writeSync} from 'node:fs';
 import {registerHooks} from 'node:module';
 import {isMainThread} from 'node:worker_threads';
@@ -14,7 +15,7 @@ function report() {
   lastReport = performance.now();
   // Existing stdio peer receives one notification without opening a second reader on stdin.
   try {
-    writeSync(1, JSON.stringify({jsonrpc:'2.0',method:'configuration.startup.progress',params:{modules:reported}})+'\n');
+    writeSync(1, JSON.stringify({jsonrpc:'2.0',method:'configuration.startup.progress',params:{modules:reported}} satisfies RuntimeNotificationFrame)+'\n');
   } catch {
     // Observing startup must not turn an already closed owner pipe into a module load failure.
     finishStartupProgress();

@@ -1,4 +1,4 @@
-import { desktopRequest, type DesktopReply } from '@nano/product-contracts/desktop-http';
+import { desktopQueryPath, desktopRequest, type DesktopReply } from '@nano/product-contracts/desktop-http';
 import type {
   DesktopBrowserActionInput,
   DesktopLocalConfigInput,
@@ -48,7 +48,7 @@ async function hostFetchJson<Result>({path, init, response}: HostRequest<Result>
   });
   if (!res.ok) {
     const err = await readHttpError(res);
-    throw new DesktopApiError(res.status, err.detail || `Request failed (${res.status})`, err.code);
+    throw new DesktopApiError(res.status, err.detail || `Request failed (${res.status})`, err.code ?? undefined);
   }
   return response.parse(await res.json());
 }
@@ -60,7 +60,7 @@ async function authedDesktopJson<Result>({path, init, response}: HostRequest<Res
     if (res.status === 409 && (err.code === "transfer_confirmation_required" || err.detail.includes("transfer_confirmation_required"))) {
       throw new DesktopTransferRequiredError(err.detail || "Transfer confirmation required");
     }
-    throw new DesktopApiError(res.status, err.detail || `Request failed (${res.status})`, err.code);
+    throw new DesktopApiError(res.status, err.detail || `Request failed (${res.status})`, err.code ?? undefined);
   }
   return response.parse(await res.json());
 }
@@ -87,9 +87,8 @@ export async function openDesktopExternal(url: string): Promise<void> {
 
 /** Inspect local node ownership, live status, proxy/env config, workers, and logs. */
 export function inspectDesktopLocalNode(logQuery?: string) {
-  const suffix = logQuery?.trim() ? `?log_query=${encodeURIComponent(logQuery.trim())}` : "";
   const request = desktopRequest('localInspect');
-  return authedDesktopJson({ ...request, path: request.path + suffix });
+  return authedDesktopJson({ ...request, path: desktopQueryPath("localInspect", {log_query: logQuery?.trim() || undefined}) });
 }
 
 /** Probe DSH / Codex CLI / Claude Code / Antigravity CLI availability against candidate `PATH`. */
@@ -146,7 +145,7 @@ async function optionalAuthDesktopJson<Result>(request: HostRequest<Result>): Pr
     const res = await authFetch(path, init);
     if (!res.ok) {
       const err = await readHttpError(res);
-      throw new DesktopApiError(res.status, err.detail || `Request failed (${res.status})`, err.code);
+      throw new DesktopApiError(res.status, err.detail || `Request failed (${res.status})`, err.code ?? undefined);
     }
     return response.parse(await res.json());
   }

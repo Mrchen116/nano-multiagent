@@ -305,9 +305,13 @@ actor Session {
     private static func perform(_ request: URLRequest, transport: any HTTPTransport) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await transport.data(for: request)
         guard (200..<300).contains(response.statusCode) else {
+            guard IMNativeValidator.shared.acceptsError(data, path: request.url?.path ?? "") else {
+                throw APIError(status: response.statusCode, detail: HTTPURLResponse.localizedString(forStatusCode: response.statusCode),
+                               retryAfter: Double(response.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 0)
+            }
             let payload = try? JSONDecoder().decode(JSONValue.self, from: data)
             let detail = payload?["detail"].stringValue ?? payload?["detail"]["message"].stringValue
-                ?? HTTPURLResponse.localizedString(forStatusCode: response.statusCode)
+                ?? payload?["error"]["message"].stringValue ?? HTTPURLResponse.localizedString(forStatusCode: response.statusCode)
             throw APIError(status: response.statusCode, detail: detail,
                            retryAfter: Double(response.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 0,
                            code: payload?["code"].stringValue ?? payload?["detail"]["code"].stringValue,

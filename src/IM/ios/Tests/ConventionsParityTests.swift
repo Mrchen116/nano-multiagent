@@ -234,7 +234,7 @@ final class ConventionsParityTests: XCTestCase {
     }
 
     func testPendingThreadTargetScopesToConversationAndDecodesMessageDetailEnvelope() async throws {
-        let pair = try JSONEncoder().encode(TokenPair(access_token: "tok", refresh_token: "ref", user: user))
+        let pair = try TokenPair(access_token: "tok", refresh_token: "ref", user: user).responseFixture()
         let transport = ThreadDetailMockTransport(pair: pair)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -373,7 +373,7 @@ final class ConventionsParityTests: XCTestCase {
         try await repo.close()
 
         // Verify conversation.read immediately updates split counts, open timeline root unread_count, and unreadThreads.
-        let pair = try JSONEncoder().encode(TokenPair(access_token: "tok", refresh_token: "ref", user: user))
+        let pair = try TokenPair(access_token: "tok", refresh_token: "ref", user: user).responseFixture()
         let transport = ThreadDetailMockTransport(pair: pair)
         let session = Session(
             baseURL: URL(string: "https://im.example.test")!,
@@ -422,7 +422,7 @@ final class ConventionsParityTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let pair = try JSONEncoder().encode(TokenPair(access_token: "tok", refresh_token: "ref", user: user))
+        let pair = try TokenPair(access_token: "tok", refresh_token: "ref", user: user).responseFixture()
         let transport = ThreadDetailMockTransport(pair: pair)
         let session = Session(
             baseURL: URL(string: "https://im.example.test")!,
@@ -455,7 +455,7 @@ private actor ThreadDetailMockTransport: HTTPTransport {
         }
         requestedPaths.append(url.path)
         let envelope = Data(#"""
-        {"message":{"id":"root-88","conversation_id":"chat-muted","sender_type":"user","sender_user_id":"bob","sender":{"type":"user","id":"bob","display_name":"Bob"},"content":"Older thread root outside latest 50","attachments":[],"delivery_status":"completed","created_at":"2026-04-17T08:00:00.000Z","thread":{"reply_count":2,"unread_count":1}},"execution_cleanup_revision":3}
+        {"message":{"permission_requests":[],"id":"root-88","conversation_id":"chat-muted","sender_type":"user","sender_user_id":"bob","sender":{"type":"user","id":"bob","display_name":"Bob"},"content":"Older thread root outside latest 50","attachments":[],"delivery_status":"completed","created_at":"2026-04-17T08:00:00.000Z","thread":{"reply_count":2,"unread_count":1}},"execution_cleanup_revision":3}
         """#.utf8)
         return (envelope, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [:])!)
     }

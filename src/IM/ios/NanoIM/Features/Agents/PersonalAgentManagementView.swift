@@ -306,7 +306,7 @@ struct PersonalAgentManagementView: View {
             async let conversationList: ItemsPage<Conversation> = client.get("/im/v1/conversations")
             async let incidentList: ItemsPage<PersonalIncident> = client.get(base + "/incidents")
             async let blockedList: ItemsPage<PersonalBlockedContact> = client.get(base + "/blocked-contacts")
-            async let runtimeSnapshot: PersonalSavedRuntimeSettings? = try? client.get(agentPath(agentID) + "/settings", query: [.init(name: "view", value: "saved")])
+            async let runtimeSnapshot: PersonalSavedRuntimeSettings? = try? client.get(agentPath(agentID) + "/settings", query: IMQuery.controlSettings(view: "saved"))
             let lists = try await (conversationList, incidentList, blockedList)
             let savedSettings = await runtimeSnapshot
             try Task.checkCancellation()

@@ -338,7 +338,7 @@ async function readLogTail(configPath: string, query?: string, maxLines = 200): 
 async function disableStandaloneWindowsTaskIfPresent(configPath: string): Promise<void> {
   if (process.platform !== 'win32' || process.env.NANO_TEST_AUTOSTART_DIR) return;
   try {
-    await windowsHost('retire-standalone', configPath, '0', '');
+    await windowsHost('retire-standalone', {config:configPath});
   } catch {
     // Best-effort cleanup when taking over a feat-781 lightweight node.
   }

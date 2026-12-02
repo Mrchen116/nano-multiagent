@@ -28,15 +28,33 @@ protocol IMHTTPReply: Decodable, Sendable {
     static var imReplies: Set<IMNativeOperation> { get }
 }
 
-/// These two projections can decode anything, so the declared reply fields are checked first.
-protocol IMHTTPCheckedReply: IMHTTPReply {}
-
 protocol IMHTTPBody: Encodable, Sendable {
     static var imRequests: Set<IMNativeOperation> { get }
 }
 
 struct IMHTTPRoute: Sendable {
     enum BodyMode: String, Sendable { case none, json, optionalJSON, binary }
+
+    struct QueryFields: Sendable {
+        let required: Set<String>
+        let optional: Set<String>
+    }
+
+    /// Validate the final native URL, including pre-encoded query strings from persisted request bytes.
+    static func validateQuery(url: URL, method: String, template: String) throws {
+        let operation = method + " " + template
+        let rule = queries[operation]
+        var seen = Set<String>()
+        for item in URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [] {
+            guard rule?.required.contains(item.name) == true || rule?.optional.contains(item.name) == true,
+                  seen.insert(item.name).inserted else {
+                throw IMHTTPContractError(operation: operation, problem: "unexpected or duplicate query field " + item.name)
+            }
+        }
+        if let missing = rule?.required.subtracting(seen).sorted().first {
+            throw IMHTTPContractError(operation: operation, problem: "missing query field " + missing)
+        }
+    }
 
     let template: String
     private let segments: [Substring]
@@ -75,8 +93,7 @@ struct IMHTTPRoute: Sendable {
 
     static func validateReply(_ data: Data, path: String, method: String, operations: Set<IMNativeOperation>, status: Int = 200) throws {
         let (route, projections) = try resolve(path: String(path.prefix { $0 != "?" }), method: method, operations: operations)
-        let json = data.isEmpty ? nil : try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
-        guard projections.contains(where: { IMNativeOperation.packetFields[$0.name]?.acceptsReply(json, status: status) == true }) else {
+        guard projections.contains(where: { IMNativeValidator.shared.accepts(data, operation: $0, reply: true, status: status) }) else {
             throw IMHTTPContractError(operation: method + " " + route.template, problem: "invalid native success payload")
         }
     }
@@ -84,15 +101,13 @@ struct IMHTTPRoute: Sendable {
     static func encode(_ payload: IMHTTPPayload, into request: inout URLRequest, operations: Set<IMNativeOperation>? = nil) throws {
         guard let path = request.url?.path(percentEncoded: true), let method = request.httpMethod else { throw URLError(.badURL) }
         let (route, projections) = try resolve(path: path, method: method, operations: operations)
+        try validateQuery(url: request.url!, method: method, template: route.template)
         let mode = route.methods[method]!
         switch (mode, payload) {
         case (.none, .none), (.optionalJSON, .none):
             return
         case (.json, .json(let data)), (.optionalJSON, .json(let data)):
-            guard let json = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) else {
-                throw IMHTTPContractError(operation: method + " " + route.template, problem: "invalid JSON bytes")
-            }
-            if !projections.isEmpty && !projections.contains(where: { IMNativeOperation.packetFields[$0.name]?.body?.accepts(json) ?? true }) {
+            if !projections.contains(where: { IMNativeValidator.shared.accepts(data, operation: $0, reply: false, status: 0) }) {
                 throw IMHTTPContractError(operation: method + " " + route.template, problem: "invalid native request fields")
             }
             request.httpBody = data

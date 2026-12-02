@@ -1,6 +1,10 @@
 import { desktopHttp, desktopUpstreamHttp } from '../../packages/product-contracts/src/desktop-http.js';
 import type { SourceFinding } from './source.js';
 
+export function rustQueryTypeName(operation:string) {
+  return operation[0].toUpperCase() + operation.slice(1) + 'Query';
+}
+
 const clientBindings = new Map(Object.entries({...desktopHttp, ...desktopUpstreamHttp}).map(([name, binding]) => [
   name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase(), binding,
 ]));

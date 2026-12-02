@@ -1,3 +1,8 @@
+import {unknownTransports} from './transport-owners.js';
+import { compareHttpQuerySources } from './http-query.js';
+import { compareRuntimeWireSources } from './runtime-wire.js';
+import { compareRelayWire } from './relay-wire.js';
+import { compareWindowsHostSources } from './windows-host.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -19,10 +24,12 @@ const paths = execFileSync('git', ['ls-files', '--cached', '--others', '--exclud
   cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
 }).split('\0');
 const sources = [...new Set(paths)].filter(file =>
-  /\.(?:[cm]?[jt]sx?|swift|rs|py|sh|bash|ps1)$/.test(file)
+  /\.(?:[cm]?[jt]sx?|swift|rs|cs|iss|py|sh|bash|ps1)$/.test(file)
   && !/^(?:tests|docs)\//.test(file)
   && !/(?:^|\/)(?:__tests__|__mocks__|tests|test|type-tests|Tests|UITests)(?:\/|$)/.test(file)
   && !/(?:\.test\.|\.spec\.|\/test_[^/]+\.py$)/.test(file)
+  // This iOS bundle is regenerated and byte-compared by check:client-contracts.
+  && file !== 'src/IM/ios/NanoIM/Resources/NativeHTTPValidation.js'
   && !file.startsWith('scripts/contract-inventory/')
   && existsSync(resolve(root, file))
 ).sort();
@@ -63,6 +70,12 @@ const summary = {
   imDomainOperations: compareImDomains(routes),
   desktopRegistration,
   externalBoundaries:compareExternalBoundaries(root,sources,findings),
+  unownedTransports: unknownTransports(findings),
+  httpErrorEnvelopes: findings.filter(row => row.boundary === 'http-error-envelope'),
+  relayWireErrors: compareRelayWire(findings),
+  runtimeWireErrors: compareRuntimeWireSources(findings),
+  httpQueryErrors: compareHttpQuerySources(findings),
+  windowsHostErrors:compareWindowsHostSources(root,sources,findings),
   windowBridgeErrors:compareWindowBridgeSources(findings),
   publicExportErrors: unresolvedPublicImports(findings),
   desktopLocalErrors: compareDesktopLocalSources(findings),
@@ -84,7 +97,7 @@ const failures = [
   desktopRegistration.missingFromHost, desktopRegistration.unexpectedInHost,
   summary.imDomainOperations.missing, summary.imDomainOperations.unmounted,
   summary.externalBoundaries.unmapped, summary.externalBoundaries.missing,
-  summary.windowBridgeErrors, summary.publicExportErrors, summary.desktopLocalErrors,
+  summary.unownedTransports, summary.httpErrorEnvelopes, summary.runtimeWireErrors, summary.httpQueryErrors, summary.relayWireErrors, summary.windowsHostErrors, summary.windowBridgeErrors, summary.publicExportErrors, summary.desktopLocalErrors,
   summary.unboundImRequests, fetchBypasses, missingJsonBodies, summary.unmountedConcreteImRequests,
 ];
 if (failures.some(group => group.length > 0)) process.exitCode = 1;

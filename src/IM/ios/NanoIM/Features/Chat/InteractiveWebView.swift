@@ -82,7 +82,7 @@ struct InteractiveWebContent: UIViewRepresentable {
                     }
                     let request = try JSONValue(foundationObject: message.body)
                     guard let name = request["type"].stringValue, let operation = WKBridgeOperation(rawValue: name),
-                          operation.input.accepts(request) else { throw URLError(.cannotParseResponse) }
+                          IMNativeValidator.shared.acceptsWindowCall(operation.rawValue, request: request) else { throw URLError(.cannotParseResponse) }
                     isAttachment = request["type"].stringValue?.hasPrefix("attachment-") == true
                     if operation == .height, generation == runtime.webID,
                        let value = request["height"].doubleValue, value.isFinite, value > 0 {
@@ -99,7 +99,7 @@ struct InteractiveWebContent: UIViewRepresentable {
                         if imageLoad { interruptedImageLoad = true }
                         replyHandler(nil, "This card is no longer active"); return
                     }
-                    guard operation.acceptsReply(result, for: request) else { throw URLError(.cannotParseResponse) }
+                    guard IMNativeValidator.shared.acceptsWindowCall(operation.rawValue, request: request, reply: result) else { throw URLError(.cannotParseResponse) }
                     replyHandler(result.foundationObject, nil)
                 } catch {
                     if imageLoad, runtime.presentationLease != lease { interruptedImageLoad = true }

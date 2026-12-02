@@ -644,7 +644,7 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     return profile(req).agent_id;
   }
   app.route({ ...workHttp.view.route, handler: (req) => {
-    const q = query(req), agentId = params(req).agent_id;
+    const q = query(req, workHttp.view.route), agentId = params(req).agent_id;
     rejectDeletedExecution(ctx,ctx.identity.authenticateRequest(req),agentId,q.message_id ? 'message' : 'agent',q.message_id ?? agentId);
     const p = profile(req);
     const combined = q.timeline === 'combined';
@@ -653,13 +653,13 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     return workHttp.view.response.parse(w.view(p.agent_id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.message_id, q.catalog === 'separate', before));
   } });
   app.route({ ...workHttp.activity.route, handler: (req) => {
-    const q = query(req), root = readable(req);
+    const q = query(req, workHttp.activity.route), root = readable(req);
     if (q.after_session !== undefined && typeof q.after_session !== 'string') fail(400, 'invalid_arguments');
     const node = one(db, 'SELECT node_id FROM agent_profiles WHERE agent_id=?', root)!.node_id;
     return workHttp.activity.response.parse(w.activity(root, node, q.after_session ?? '', boundedLimit(q.limit, 12, 24)));
   } });
   app.route({ ...workHttp.delegation.route, handler: (req) => {
-    const q = query(req), root = readable(req);
+    const q = query(req, workHttp.delegation.route), root = readable(req);
     const window = q.window ?? '3d';
     const now = Date.now();
     if ((window !== '3d' && window !== '2h') ||
@@ -670,15 +670,15 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     return workHttp.delegation.response.parse(w.delegation(root, node, window, new Date(time).toISOString(), q.after_session ?? '', boundedLimit(q.limit, 24, 24)));
   } });
   app.route({ ...workHttp.focus.route, handler: (req) => {
-    const messageId = query(req).message_id, agentId = params(req).agent_id;
+    const messageId = query(req, workHttp.focus.route).message_id, agentId = params(req).agent_id;
     const user = ctx.identity.authenticateRequest(req);
     if (typeof messageId !== "string" || !messageId) fail(400, "invalid_arguments");
     rejectDeletedExecution(ctx, user, agentId, 'message', messageId);
-    return workHttp.focus.response.parse({focus: w.focus(profile(req).agent_id, messageId, query(req).catalog === 'separate')});
+    return workHttp.focus.response.parse({focus: w.focus(profile(req).agent_id, messageId, query(req, workHttp.focus.route).catalog === 'separate')});
   } });
   app.route({ ...workHttp.catalog.route, handler: (req) => {
-    const q = query(req), root = readable(req);
-    for (const field of ['after_session', 'parent_session_id', 'tool_call_id', 'child_agent_id'])
+    const q = query(req, workHttp.catalog.route), root = readable(req);
+    for (const field of ['after_session', 'parent_session_id', 'tool_call_id', 'child_agent_id'] as const)
       if (q[field] !== undefined && (typeof q[field] !== 'string' || !q[field])) fail(400, 'invalid_arguments');
     if (q.historical !== undefined && (q.historical !== '1' || q.parent_session_id || q.tool_call_id || q.child_agent_id)) fail(400, 'invalid_arguments');
     if ((q.tool_call_id && !q.parent_session_id) || (q.parent_session_id && !q.tool_call_id && !q.child_agent_id)) fail(400, 'invalid_arguments');
@@ -690,7 +690,7 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     return workHttp.session.response.parse(w.session(readable(req, id), id));
   } });
   app.route({ ...workHttp.turns.route, handler: (req) => {
-    const id = params(req).session_id, q = query(req);
+    const id = params(req).session_id, q = query(req, workHttp.turns.route);
     return workHttp.turns.response.parse(w.turns(readable(req, id), id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.catalog === 'separate'));
   } });
   app.route({ ...workHttp.turn.route, handler: req => {
@@ -698,11 +698,11 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     return workHttp.turn.response.parse(w.executionFocus(readable(req, session_id), session_id, turn_id));
   } });
   app.route({ ...workHttp.controls.route, handler: (req) => {
-    const id = params(req).session_id, q = query(req);
+    const id = params(req).session_id, q = query(req, workHttp.controls.route);
     return workHttp.controls.response.parse(w.items(readable(req, id), id, '', integer(q.after_seq, 0), boundedLimit(q.limit, 20, 100)));
   } });
   app.route({ ...workHttp.items.route, handler: (req) => {
-    const p = params(req), q = query(req);
+    const p = params(req), q = query(req, workHttp.items.route);
     const preview = q.view === 'preview';
     const watermarked = preview || q.catalog === 'separate';
     return workHttp.items.response.parse(w.items(readable(req, p.session_id), p.session_id, p.turn_id, integer(q.after_seq, 0),

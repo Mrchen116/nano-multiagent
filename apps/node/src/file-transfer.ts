@@ -1,4 +1,4 @@
-import { mediaHttp } from '@nano/product-contracts/im-media-http';
+import { mediaHttp, setMediaDownloadAgent } from '@nano/product-contracts/im-media-http';
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, createWriteStream, existsSync, unlinkSync } from 'node:fs';
@@ -116,20 +116,17 @@ async function uploadLocalMedia(
   const params = { conversation_id: input.conversationId };
   const receiptOperation = screenshot ? mediaHttp.imageReceipt : mediaHttp.fileReceipt;
   const uploadOperation = screenshot ? mediaHttp.uploadImage : mediaHttp.uploadFile;
-  const query = new URLSearchParams({ agent_id: input.agentId, lifecycle_revision: String(input.lifecycleRevision) });
+  const source = {agent_id:input.agentId, lifecycle_revision:input.lifecycleRevision};
   const key = screenshot ? `${input.operationId}:${input.index}` : `${input.operationId}:file:${input.index}`;
   const recover = async () => {
-    const receiptQuery = new URLSearchParams(query);
-    receiptQuery.set('upload_key', key);
-    const request = receiptOperation.request({ params, query: receiptQuery });
+    const request = receiptOperation.request({params, query:{...source, upload_key:key}});
     return request.decode(await im(request.path, { ...request.init, signal:input.signal })).attachment ?? undefined;
   };
   const existing = await recover();
   if (existing) return existing;
 
   const { name, mime, bytes } = await read();
-  query.set('file_name', name);
-  query.set(kind, '1');
+  const query = {...source, file_name:name, ...(screenshot ? {screenshot:'1'} : {file:'1'})};
   try {
     const request = uploadOperation.request({ params, query, body:bytes, contentType:mime, idempotencyKey:key });
     return request.decode(await im(request.path, { ...request.init, signal:input.signal, timeoutMs:TRANSFER_TIMEOUT_MS }));
@@ -262,7 +259,7 @@ export async function downloadAttachment(config: {
   if (target.origin !== base.origin || !NATIVE_ATTACHMENT_URL_RE.test(target.pathname)) {
     throw new Error('Attachment must come from the authenticated IM media service');
   }
-  target.searchParams.set('agent_id', input.agentId);
+  setMediaDownloadAgent(target, input.agentId);
 
   const signal = AbortSignal.any([AbortSignal.timeout(TRANSFER_TIMEOUT_MS), input.signal]);
   const response = await fetchImHttp(target, {

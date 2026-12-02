@@ -6,7 +6,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type WebSocket from 'ws';
 import { TRAJECTORY_MAX_BYTES, encodeTrajectoryValue, TrajectoryValueDecoder, type TrajectoryRequest, type TrajectoryScope } from '@nano/product-contracts';
-import { one, body, params, fail, type ImContext, type Row } from './context.js';
+import { one, body, params, fail, query, type ImContext, type Row } from './context.js';
 import type { Connection } from './gateway.js';
 
 interface Observer {
@@ -313,13 +313,11 @@ export function registerTrajectorySockets(app: FastifyInstance, ctx: ImContext):
   app.get(trajectoryHttp.browser.route.url, { websocket: true }, (socket, request) => {
     const allowed = [new URL(ctx.publicUrl).origin, ...(process.env.IM_BROWSER_ORIGINS ?? '').split(',').map(value => value.trim())];
     if (!allowed.includes(request.headers.origin ?? '')) { socket.close(1008); return; }
-    const query = trajectoryHttp.browser.query.safeParse(request.query);
-    if (!query.success) {socket.close(1008); return;}
-    ctx.gateway.trajectory.browser(socket, query.data.ticket, query.data.agent_id, query.data.session_id);
+    const input = query(request, trajectoryHttp.browser.route);
+    ctx.gateway.trajectory.browser(socket, input.ticket, input.agent_id, input.session_id);
   });
   app.get(trajectoryHttp.node.route.url, { websocket: true }, (socket, request) => {
-    const query = trajectoryHttp.node.query.safeParse(request.query);
-    if (!query.success) {socket.close(1008); return;}
-    ctx.gateway.trajectory.node(socket, query.data.ticket);
+    const input = query(request, trajectoryHttp.node.route);
+    ctx.gateway.trajectory.node(socket, input.ticket);
   });
 }

@@ -1,3 +1,4 @@
+import type { ImHttpErrorDetail } from "@nano/product-contracts/im-http-error";
 import { identityHttp, identityUser, type AuthUser } from '@nano/product-contracts/im-identity-http';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import type { ChatMessage } from '@nano/product-contracts';
@@ -45,7 +46,7 @@ export type RuntimeIdentity = {
 export class IdentityError extends Error {
   constructor(
     public statusCode: number,
-    public detail: unknown,
+    public detail: ImHttpErrorDetail,
     public retry_after?: number,
   ) {
     super(typeof detail === "string" ? detail : JSON.stringify(detail));

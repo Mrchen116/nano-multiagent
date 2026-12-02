@@ -24,7 +24,7 @@ it('round-trips the user socket, replay cursor, threads and correlated gateway c
     heartbeatIntervalMs:60000,ackTimeoutMs:5000,onFrame:()=>{}});
   try {
     await once(socket,'open');
-    const cursor=await read(chatRelayHttp.syncCursor.request({query:new URLSearchParams({view:'cursor'})}));
+    const cursor=await read(chatRelayHttp.syncCursor.request({query:{view:'cursor'}}));
     socket.send(JSON.stringify(userResume(cursor.max_event_id)));
     socket.send(JSON.stringify(userPing));
     expect(await browser.next(f=>f.op==='pong')).toEqual({op:'pong'});
@@ -103,7 +103,7 @@ it('round-trips the user socket, replay cursor, threads and correlated gateway c
     } finally {db.close();}
     socket.send(JSON.stringify(userResume(before)));
     expect(await browser.next(f=>f.op==='resync_required')).toMatchObject({reason:'invalid_event'});
-    expect((await read(chatRelayHttp.syncCursor.request({query:new URLSearchParams({view:'cursor'})}))).max_event_id).toBeGreaterThan(before);
+    expect((await read(chatRelayHttp.syncCursor.request({query:{view:'cursor'}}))).max_event_id).toBeGreaterThan(before);
   } finally {
     await relay.stop();socket.terminate();
   }

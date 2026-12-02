@@ -85,7 +85,7 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
   const read = (req: FastifyRequest, reply: FastifyReply) => {
     const p = ctx.messaging.principal(req),
       r = params(req);
-    ctx.messaging.access(p, r.conversation_id, query(req).agent_id);
+    ctx.messaging.access(p, r.conversation_id, query(req, mediaHttp.readImage, mediaHttp.readFile).agent_id);
     const resource = one(
       db,
       "SELECT * FROM message_images WHERE conversation_id=? AND image_id=?",
@@ -161,7 +161,7 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
     };
   } });
   app.route({ ...jsonRouteOptions(mediaHttp.imageReceipt), handler: (req) => {
-    const principal = ctx.messaging.principal(req), q = query(req), id = params(req).conversation_id;
+    const principal = ctx.messaging.principal(req), q = query(req, mediaHttp.imageReceipt.route), id = params(req).conversation_id;
     if (principal.kind !== "gateway") fail(401, "gateway credential required");
     ctx.messaging.access(principal, id, q.agent_id, "write");
     requireLifecycle(db, q.agent_id, Number(q.lifecycle_revision));
@@ -174,7 +174,7 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
     } : null};
   } });
   app.route({ ...jsonRouteOptions(mediaHttp.fileReceipt), handler: (req) => {
-    const principal = ctx.messaging.principal(req), q = query(req), id = params(req).conversation_id;
+    const principal = ctx.messaging.principal(req), q = query(req, mediaHttp.fileReceipt.route), id = params(req).conversation_id;
     if (principal.kind !== "gateway") fail(401, "gateway credential required");
     ctx.messaging.access(principal, id, q.agent_id, "write");
     requireLifecycle(db, q.agent_id, Number(q.lifecycle_revision));
@@ -191,13 +191,14 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
     uploads.addContentTypeParser("*", (req, payload, done) => done(null, payload));
     const upload = async (req: FastifyRequest, reply: FastifyReply) => {
       const p = ctx.messaging.principal(req),
-        q = query(req),
+        q = query(req, mediaHttp.upload.route, mediaHttp.uploadImage.route, mediaHttp.uploadFile.route),
         cId = params(req)?.conversation_id ?? q.conversation_id,
         routePath = req.url.split("?")[0]!,
         isImage = routePath.endsWith("/images"),
         isFileRoute = routePath.endsWith("/attachments");
-      if(q.external_incoming==='1')ctx.messaging.incomingExternalSource(p,cId,q.agent_id);
-      else {ctx.messaging.access(p, cId, q.agent_id, "write");if(p.kind==='gateway')requireLifecycle(db,q.agent_id,q.lifecycle_revision==null?undefined:Number(q.lifecycle_revision));}
+      const gatewayAgent = () => q.agent_id || fail(400, "agent_id required");
+      if(q.external_incoming==='1')ctx.messaging.incomingExternalSource(p,cId,gatewayAgent());
+      else {ctx.messaging.access(p, cId, q.agent_id, "write");if(p.kind==='gateway')requireLifecycle(db,gatewayAgent(),q.lifecycle_revision==null?undefined:Number(q.lifecycle_revision));}
       let fileName = basename(String(q.file_name ?? "").trim());
       const screenshot = q.screenshot === "1";
       const gatewayFile = q.file === "1";
@@ -210,7 +211,7 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
       if (!fileName || !suppliedKey) fail(400, "file_name and Idempotency-Key required");
       if (!screenshot && suppliedKey.startsWith("screenshot:")) fail(400, "reserved upload key");
       if (!gatewayFile && suppliedKey.startsWith("file:")) fail(400, "reserved upload key");
-      const key = screenshot ? screenshotKey(q.agent_id, suppliedKey) : gatewayFile ? fileKey(q.agent_id, suppliedKey) : suppliedKey;
+      const key = screenshot ? screenshotKey(gatewayAgent(), suppliedKey) : gatewayFile ? fileKey(gatewayAgent(), suppliedKey) : suppliedKey;
       let mime = isImage
         ? (req.headers["content-type"] ?? "application/octet-stream").split(";")[0]!.trim().toLowerCase()
         : normalizeUploadedMime(fileName, req.headers["content-type"]);
@@ -277,8 +278,8 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
           await decodePersonalImages([{bytes: await readFile(temporary), byte_size: size, content_type: mime}]);
         }
         const fresh = ctx.messaging.principal(req);
-        if(q.external_incoming==='1')ctx.messaging.incomingExternalSource(fresh,cId,q.agent_id);
-        else {ctx.messaging.access(fresh, cId, q.agent_id, "write");if(fresh.kind==='gateway')requireLifecycle(db,q.agent_id,q.lifecycle_revision==null?undefined:Number(q.lifecycle_revision));}
+        if(q.external_incoming==='1')ctx.messaging.incomingExternalSource(fresh,cId,gatewayAgent());
+        else {ctx.messaging.access(fresh, cId, q.agent_id, "write");if(fresh.kind==='gateway')requireLifecycle(db,gatewayAgent(),q.lifecycle_revision==null?undefined:Number(q.lifecycle_revision));}
         const digest = hash.digest("hex"),
           old = one(
             db,

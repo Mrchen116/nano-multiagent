@@ -148,9 +148,7 @@ impl RunningHostServer {
         };
         let mut u = url::Url::parse(&format!("http://127.0.0.1:{}{}", self.port, desktop_http::BOOTSTRAP.path))
             .expect("valid loopback url");
-        u.query_pairs_mut()
-            .append_pair("nonce", &self.state.boot_nonce)
-            .append_pair("next", next);
+        desktop_http::BootstrapQuery { nonce: self.state.boot_nonce.clone(), next: Some(next.into()), _cb: None }.append_to(&mut u);
         u.to_string()
     }
 
@@ -476,10 +474,10 @@ pub async fn start_host_server_full(
         let _ = axum::serve(listener, router).await;
     });
 
-    let bootstrap_url = format!(
-        "http://127.0.0.1:{}{}?nonce={}&next=%2Fchat",
-        port, desktop_http::BOOTSTRAP.path, boot_nonce
-    );
+    let mut url = url::Url::parse(&format!("http://127.0.0.1:{}{}", port, desktop_http::BOOTSTRAP.path))
+        .expect("valid loopback URL");
+    desktop_http::BootstrapQuery { nonce: boot_nonce, next: Some("/chat".into()), _cb: None }.append_to(&mut url);
+    let bootstrap_url = url.to_string();
     Ok(RunningHostServer {
         state,
         port,
@@ -496,12 +494,22 @@ fn build_router(state: Arc<HostSharedState>) -> Router {
 
 // The declared JSON routes already return buffered payloads. Check the exact serialized bytes before the WebView receives them.
 async fn checked_json_response(response: Response, valid: fn(&Value) -> bool) -> Response {
-    if !response.status().is_success() {
+    let status = response.status();
+    let failure = status.is_client_error() || status.is_server_error();
+    if !status.is_success() && !failure {
         return response;
     }
     let (parts, body) = response.into_parts();
     if let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await {
-        if serde_json::from_slice::<Value>(&bytes).is_ok_and(|value| valid(&value)) {
+        if failure {
+            // Axum extractors reject invalid input before entering the handler, sometimes with plain text.
+            if parts.headers.get("content-type").and_then(|h| h.to_str().ok()).is_none_or(|h| !h.starts_with("application/json")) {
+                return json_error(status, status.canonical_reason().unwrap_or("Desktop request failed"));
+            }
+            if serde_json::from_slice::<Value>(&bytes).is_ok_and(|value| desktop_http::valid_http_error(&value)) {
+                return Response::from_parts(parts, Body::from(bytes));
+            }
+        } else if serde_json::from_slice::<Value>(&bytes).is_ok_and(|value| valid(&value)) {
             return Response::from_parts(parts, Body::from(bytes));
         }
     }
@@ -622,17 +630,11 @@ async fn authenticate_caller(
     Ok((token, verified))
 }
 
-#[derive(Deserialize)]
-struct BootstrapQuery {
-    nonce: Option<String>,
-    next: Option<String>,
-}
-
 async fn handle_bootstrap(
     State(state): State<Arc<HostSharedState>>,
-    Query(query): Query<BootstrapQuery>,
+    Query(query): Query<desktop_http::BootstrapQuery>,
 ) -> Response {
-    if query.nonce.as_deref() != Some(state.boot_nonce.as_str()) {
+    if query.nonce != state.boot_nonce {
         return json_error(StatusCode::FORBIDDEN, "Invalid bootstrap nonce");
     }
     let next = query
@@ -1063,11 +1065,6 @@ async fn handle_open_external(
     }
 }
 
-#[derive(Deserialize)]
-struct InspectQuery {
-    log_query: Option<String>,
-}
-
 fn require_seed_ready(state: &HostSharedState) -> Result<(), Response> {
     if !state.is_seed_ready() {
         return Err((
@@ -1201,7 +1198,7 @@ async fn invoke_local_admin(
 async fn handle_local_inspect(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
-    Query(query): Query<InspectQuery>,
+    Query(query): Query<desktop_http::LocalInspectQuery>,
 ) -> Result<Response, Response> {
     let (_, caller) = local_node_caller(&state, &headers).await?;
     let result = invoke_local_admin(
@@ -1652,17 +1649,10 @@ pub(crate) async fn ping_local_bridge(endpoint: &str) -> Option<Value> {
     }
 }
 
-#[derive(Deserialize)]
-struct TrajectoryWsQuery {
-    ticket: String,
-    agent_id: String,
-    session_id: String,
-}
-
 async fn handle_local_trajectory_ws(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
-    Query(query): Query<TrajectoryWsQuery>,
+    Query(query): Query<desktop_http::TrajectorySocketQuery>,
     ws: WebSocketUpgrade,
 ) -> Response {
     if let Err(err) = verify_capability_guard(&state, &headers) {
@@ -2108,10 +2098,8 @@ fn im_proxy_request(
         // inspect skills and apply the new selection through the same receipt path.
         ("POST", ["agents", _, "skills", "migrate"]) => 5,
         ("GET", ["agents", _, "settings"]) => {
-            let saved = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
-                .filter(|(key, _)| key == "view")
-                .map(|(_, value)| value)
-                .eq(["saved"]);
+            let saved = Query::<desktop_http::SettingsQuery>::try_from_uri(uri)
+                .is_ok_and(|query| query.view.as_deref() == Some("saved"));
             if saved {
                 return request;
             }
@@ -2842,6 +2830,16 @@ mod tests {
                 assert_eq!(res.headers()["x-matched-route"], path, "{m} {target}");
                 assert_ne!(res.status(), StatusCode::METHOD_NOT_ALLOWED, "{m} {target}");
             }
+        }
+        for path in [
+            "/desktop/bootstrap",
+            "/desktop/bootstrap?nonc=x",
+            "/desktop/bootstrap?nonce=x&nonce=y",
+            "/desktop/v1/context?debug=1",
+            "/desktop/v1/local-node/inspect?log_qurey=x",
+        ] {
+            let response = client.get(format!("http://{address}{path}")).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
         }
         server.abort();
     }

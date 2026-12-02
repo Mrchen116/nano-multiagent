@@ -1,3 +1,4 @@
+import { eventHttp } from "@nano/product-contracts/im-event-source-http";
 import type {
   ChatEventSourceProposal,
   EventDeliveryMode,
@@ -16,80 +17,31 @@ export type {
   EventSourceView,
 };
 
-export interface EventSourceListResponse {
-  agent_id: string;
-  node_id: string;
-  node_online: boolean;
-  capabilities?: {
-    gmail_oauth_configured: boolean;
-  };
-  sources: EventSourceView[];
-}
+export type EventSourceListResponse = ReturnType<typeof eventHttp.list.response.parse>;
+export type CreateEventSourceInput = Parameters<typeof eventHttp.create.request>[0]["body"];
+export type UpdateEventSourceInput = Parameters<typeof eventHttp.update.request>[0]["body"];
+export type CreateEventSourceResponse = ReturnType<typeof eventHttp.create.response.parse>;
+export type RotateWebhookTokenResponse = ReturnType<typeof eventHttp.rotate.response.parse>;
+export type ConfirmProposalResponse = ReturnType<typeof eventHttp.confirm.response.parse>;
 
-export interface CreateEventSourceInput {
-  source_type: EventSourceType;
-  display_name: string;
-  enabled?: boolean;
-  config: Record<string, unknown>;
-  secret?: Record<string, string>;
-}
-
-export interface UpdateEventSourceInput {
-  display_name?: string;
-  enabled?: boolean;
-  config?: Record<string, unknown>;
-  secret_mode?: "keep" | "replace";
-  secret?: Record<string, string>;
-  expected_revision?: number;
-}
-
-export interface CreateEventSourceResponse {
-  source: EventSourceView;
-  webhook_token?: string;
-}
-
-export interface RotateWebhookTokenResponse {
-  source: EventSourceView;
-  webhook_token: string;
-}
-
-export interface ConfirmProposalResponse {
-  proposal: ChatEventSourceProposal;
-  source?: EventSourceView;
-  webhook_token?: string;
-  oauth_start_url?: string;
-  oauth_not_configured?: boolean;
-}
-
-async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await authFetch(url, {
-    ...init,
-    headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
+async function jsonRequest<T>(request: {path: string; init: RequestInit; decode(value: unknown): T}): Promise<T> {
+  const response = await authFetch(request.path, request.init);
   if (!response.ok) {
     const err = await readHttpError(response);
-    throw new Error(err.detail || `${init?.method ?? "GET"} ${url} failed (${response.status})`);
+    throw new Error(err.detail || `${request.init.method} ${request.path} failed (${response.status})`);
   }
-  return (await response.json()) as T;
+  return request.decode(await response.json());
 }
 
 export function listAgentEventSources(agentId: string): Promise<EventSourceListResponse> {
-  return jsonRequest<EventSourceListResponse>(
-    `/im/v1/agents/${encodeURIComponent(agentId)}/event-sources`,
-  );
+  return jsonRequest(eventHttp.list.request({params: {agent_id: agentId}}));
 }
 
 export function createAgentEventSource(
   agentId: string,
   input: CreateEventSourceInput,
 ): Promise<CreateEventSourceResponse> {
-  return jsonRequest<CreateEventSourceResponse>(
-    `/im/v1/agents/${encodeURIComponent(agentId)}/event-sources`,
-    { method: "POST", body: JSON.stringify(input) },
-  );
+  return jsonRequest(eventHttp.create.request({params: {agent_id: agentId}, body: input}));
 }
 
 export function updateAgentEventSource(
@@ -97,40 +49,28 @@ export function updateAgentEventSource(
   sourceId: string,
   input: UpdateEventSourceInput,
 ): Promise<{ source: EventSourceView }> {
-  return jsonRequest<{ source: EventSourceView }>(
-    `/im/v1/agents/${encodeURIComponent(agentId)}/event-sources/${encodeURIComponent(sourceId)}`,
-    { method: "PUT", body: JSON.stringify(input) },
-  );
+  return jsonRequest(eventHttp.update.request({params: {agent_id: agentId, source_id: sourceId}, body: input}));
 }
 
 export function deleteAgentEventSource(
   agentId: string,
   sourceId: string,
 ): Promise<{ deleted: true; source_id: string }> {
-  return jsonRequest<{ deleted: true; source_id: string }>(
-    `/im/v1/agents/${encodeURIComponent(agentId)}/event-sources/${encodeURIComponent(sourceId)}`,
-    { method: "DELETE" },
-  );
+  return jsonRequest(eventHttp.remove.request({params: {agent_id: agentId, source_id: sourceId}}));
 }
 
 export function rotateWebhookToken(
   agentId: string,
   sourceId: string,
 ): Promise<RotateWebhookTokenResponse> {
-  return jsonRequest<RotateWebhookTokenResponse>(
-    `/im/v1/agents/${encodeURIComponent(agentId)}/event-sources/${encodeURIComponent(sourceId)}/rotate-token`,
-    { method: "POST" },
-  );
+  return jsonRequest(eventHttp.rotate.request({params: {agent_id: agentId, source_id: sourceId}}));
 }
 
 export function retryAgentEventSource(
   agentId: string,
   sourceId: string,
 ): Promise<{ ok: boolean; error?: string }> {
-  return jsonRequest<{ ok: boolean; error?: string }>(
-    `/im/v1/agents/${encodeURIComponent(agentId)}/event-sources/${encodeURIComponent(sourceId)}/retry`,
-    { method: "POST" },
-  );
+  return jsonRequest(eventHttp.retry.request({params: {agent_id: agentId, source_id: sourceId}}));
 }
 
 export function listEventSourceRecent(
@@ -138,35 +78,24 @@ export function listEventSourceRecent(
   sourceId: string,
   limit = 20,
 ): Promise<{ source_id: string; events: EventSourceRecentItem[] }> {
-  return jsonRequest<{ source_id: string; events: EventSourceRecentItem[] }>(
-    `/im/v1/agents/${encodeURIComponent(agentId)}/event-sources/${encodeURIComponent(sourceId)}/recent?limit=${limit}`,
-  );
+  return jsonRequest(eventHttp.recent.request({params: {agent_id: agentId, source_id: sourceId}, query: {limit}}));
 }
 
 export function startGmailOAuth(
   agentId: string,
   sourceId: string,
 ): Promise<{ authorize_url: string; state: string }> {
-  return jsonRequest<{ authorize_url: string; state: string }>(
-    `/im/v1/agents/${encodeURIComponent(agentId)}/event-sources/${encodeURIComponent(sourceId)}/oauth/gmail/start`,
-    { method: "POST" },
-  );
+  return jsonRequest(eventHttp.oauthStart.request({params: {agent_id: agentId, source_id: sourceId}}));
 }
 
 export function confirmEventSourceProposal(
   proposalId: string,
 ): Promise<ConfirmProposalResponse> {
-  return jsonRequest<ConfirmProposalResponse>(
-    `/im/v1/event-source-proposals/${encodeURIComponent(proposalId)}/confirm`,
-    { method: "POST" },
-  );
+  return jsonRequest(eventHttp.confirm.request({params: {proposal_id: proposalId}}));
 }
 
 export function cancelEventSourceProposal(
   proposalId: string,
 ): Promise<{ proposal: ChatEventSourceProposal }> {
-  return jsonRequest<{ proposal: ChatEventSourceProposal }>(
-    `/im/v1/event-source-proposals/${encodeURIComponent(proposalId)}/cancel`,
-    { method: "POST" },
-  );
+  return jsonRequest(eventHttp.cancel.request({params: {proposal_id: proposalId}}));
 }

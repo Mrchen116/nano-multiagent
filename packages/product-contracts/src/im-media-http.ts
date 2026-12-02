@@ -1,6 +1,7 @@
+import {encodeImQuery, readImQuery, type ImQueryArgs} from './im-http-query.js';
 import { z } from 'zod';
 import { accountProfile } from './im-settings-http.js';
-import type { imHttpRoutes, ImHttpRouteTemplate } from './im-http-routes.js';
+import {matchImHttpRoute, type imHttpRoutes, type ImHttpRouteTemplate} from './im-http-routes.js';
 import { imJsonOperation, imRequestPath, type PathArgs } from './im-json-operation.js';
 
 type Routes = typeof imHttpRoutes;
@@ -12,10 +13,10 @@ export function imUpload<P extends BinaryPath, M extends BinaryMethod<NoInfer<P>
 ) {
   return {
     route: { method, url }, response,
-    request(options: PathArgs<P> & { body: Blob | Uint8Array<ArrayBuffer>; contentType: string; query?: URLSearchParams; idempotencyKey?: string }) {
+    request(options: PathArgs<P> & ImQueryArgs<M,P> & { body: Blob | Uint8Array<ArrayBuffer>; contentType: string; idempotencyKey?: string }) {
       const headers: Record<string,string> = { 'Content-Type': options.contentType };
       if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
-      return { path: imRequestPath(url, options), init: { method, headers, body: options.body }, decode: (value: unknown) => response.parse(value) };
+      return { path: imRequestPath(url, method, options), init: { method, headers, body: options.body }, decode: (value: unknown) => response.parse(value) };
     },
   };
 }
@@ -47,5 +48,14 @@ export const mediaHttp = {
 } as const;
 
 export function userAvatarPath(userId: string, version: string) {
-  return imRequestPath(avatar,{params:{user_id:userId},query:new URLSearchParams({v:version})});
+  return imRequestPath(avatar,'GET',{params:{user_id:userId},query:{v:version}});
+}
+
+/** Carry the gateway identity on a protected media URL supplied by IM. */
+export function setMediaDownloadAgent(target: URL, agentId: string) {
+  const template = matchImHttpRoute('GET',target.pathname);
+  const route = [mediaHttp.readFile, mediaHttp.readImage].find(op => op.url === template);
+  if (!route) throw new TypeError('Expected an IM attachment or image URL');
+  const query = readImQuery(route, target.searchParams);
+  target.search = encodeImQuery(route.method, route.url, {...query, agent_id:agentId}).toString();
 }

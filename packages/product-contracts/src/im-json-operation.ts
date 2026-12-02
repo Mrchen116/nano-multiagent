@@ -1,3 +1,4 @@
+import { encodeImQuery, type ImQueryArgs } from './im-http-query.js';
 import type { z } from 'zod';
 import type { imHttpRoutes, ImHttpRouteTemplate } from './im-http-routes.js';
 
@@ -9,10 +10,10 @@ type Bodies<P extends ImHttpRouteTemplate> = (typeof imHttpRoutes)[P]['requestBo
 type SchemaArgs<Mode, B> = Mode extends 'json' ? [bodySchema: B & z.ZodType]
   : Mode extends 'none' ? [] : Mode extends 'optional-json' ? [bodySchema?: B] : [unsupported: never];
 
-export function imRequestPath<P extends ImHttpRouteTemplate>(url: P, options: PathArgs<P> & { query?: URLSearchParams }): string {
+export function imRequestPath<const P extends ImHttpRouteTemplate, const M extends string>(url: P, method: M, options: PathArgs<P> & ImQueryArgs<NoInfer<M>,NoInfer<P>>): string {
   const params: Record<string, string> = options.params ?? {};
   const path = url.replace(/:([A-Za-z_][A-Za-z_0-9]*)/g, (_, name: string) => encodeURIComponent(params[name]));
-  const query = options.query?.toString();
+  const query = encodeImQuery(method, url, options.query).toString();
   return query ? path + '?' + query : path;
 }
 
@@ -24,13 +25,13 @@ export function imJsonOperation<
   const bodySchema = schemas[0] as B;
   return {
     route: { method, url }, response, bodySchema,
-    request(options: PathArgs<P> & BodyArgs<B> & { query?: URLSearchParams }) {
+    request(options: PathArgs<P> & BodyArgs<B> & ImQueryArgs<M,P>) {
       const init: RequestInit = { method };
       if (bodySchema) {
         init.body = JSON.stringify(bodySchema.parse(options.body));
         init.headers = { 'Content-Type': 'application/json' };
       }
-      return { path: imRequestPath(url, options), init, decode: (value: unknown): z.output<R> => response.parse(value) };
+      return { path: imRequestPath(url, method, options), init, decode: (value: unknown): z.output<R> => response.parse(value) };
     },
   };
 }

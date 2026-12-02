@@ -1,3 +1,4 @@
+import {eventDelivery,eventRequests,eventSourceManifest,EVENT_SOURCE_PROPOSAL_STATUSES} from './event-sources.js';
 import { z } from 'zod';
 import {gatewayBusinessResult,gatewayChannelManifest} from './im-gateway-results.js';
 import {decodeChatStream,decodeAgentPublication} from './chat-codec.js';
@@ -6,6 +7,7 @@ import {decodeWorkBatch} from './work-event-codec.js';
 import {workSyncCursor} from './work-sync.js';
 import {settingsHttp} from './im-settings-http.js';
 import {nodeCommands} from './node-rpc.js';
+import type {TrajectoryScope} from './trajectory.js';
 import type {AgentDeletionIntent} from './agent-deletion.js';
 import { USER_NOTIFICATION_KINDS, type UserStreamNotificationHint } from './client-parity.js';
 import { UserStreamRecoveryError,validateCanonicalUserStreamEvent } from './im-user-events.js';
@@ -24,6 +26,13 @@ const publication=z.object({conversation_id:id,message_id:id,target_kind:id,targ
 const status=z.discriminatedUnion('found',[z.object({found:z.literal(false)}),publication.extend({found:z.literal(true)})]);
 
 export const nodeNotices = {
+  'channels.bootstrap.request':z.object({request_id:id,node_id:id,owner_id:id}),
+  'channel.reconnect':z.object({channel_id:id,channel_revision:z.int()}),
+  'trajectory.prepare':z.object({ticket:id,scope:z.object({observerId:id,rootAgentId:id,rootSessionId:id,sessionId:id,
+    ownerId:id,nodeId:id,nodeEpoch:z.int()}) satisfies z.ZodType<TrajectoryScope>}),
+  'trajectory.close':z.object({observer_id:id}),
+  'event_source.reconcile':eventSourceManifest,
+  'event.delivery':eventDelivery,
   'channel.reconcile':z.lazy(()=>gatewayChannelManifest),
   'agent.lifecycle.apply':settingsHttp.lifecycle.response,
   'agent.deletion.apply':agent.extend({operation_id:id,revision:z.int(),workspace:nodeCommands['agent.deletion.preview'].result.shape.workspace}) satisfies z.ZodType<AgentDeletionIntent>,
@@ -34,9 +43,12 @@ export const nodeNotices = {
   'user.timezone':z.object({timezone:id}),
   'node.update.request':operationId,
   'task.execution.changed':agent,
-  'heartbeat.trigger':agent,
   'node.streaming_delta':z.object({kind:z.literal('permission_response'),message_id:id,request_id:id,decision:id,reason:text.optional(),lifecycle_revision:z.int().nullish()}),
 };
+export type ToNodeRequest =
+  | {[K in keyof typeof nodeNotices]: {type:K; payload:z.input<typeof nodeNotices[K]>}}[keyof typeof nodeNotices]
+  | {type:keyof typeof nodeCommands | 'relay.message'; payload:object};
+
 export function checkNodeNotice(type:string,payload:Record<string,unknown>) {
   if (Object.hasOwn(nodeNotices,type)) nodeNotices[type as keyof typeof nodeNotices].parse(payload);
 }
@@ -58,6 +70,7 @@ export function checkNodeChatOperation(type:string,payload:Record<string,unknown
 }
 
 const gatewayInputs = {
+  ...eventRequests,
   'node.heartbeat':nodeId.extend({status:text.optional(),last_error:text.nullish(),agent_count:z.int().nonnegative().optional()}),
   'agent.session.ensure':agent.extend(session.shape),
   'agent.message.status':agent.extend(operationId.shape),
@@ -76,6 +89,11 @@ const correlations: Record<string, [string, string]> = {
   'channel.runtime_metadata': ['channel.runtime_metadata.result', 'request_id'],
   'channel.reconcile.result': ['channels.reconcile.result.ack', 'request_id'],
   'channels.bootstrap': ['channels.bootstrap.result', 'request_id'],
+  'event_source.reconcile.result': ['event_source.reconcile.result.ack', 'request_id'],
+  'event_source.status': ['event_source.status.result', 'request_id'],
+  'event.delivery.ack': ['event.delivery.ack.result', 'request_id'],
+  'event.recent_report': ['event.recent_report.result', 'request_id'],
+  'event_source.proposal.create': ['event_source.proposal.create.result', 'request_id'],
 };
 
 export function gatewayReplyCorrelation(operation:string): readonly [type:string,key:string] | undefined {
@@ -92,6 +110,11 @@ const streamStartAck=z.discriminatedUnion('kind',[
 ]);
 const terminalAck=z.object({kind:z.literal('run_terminal_reconcile'),run_id:text.optional()});
 const gatewayResults = {
+  'event_source.reconcile.result':z.object({ok:z.literal(true)}),
+  'event_source.status':z.object({outcome:z.enum(['accepted','ignored'])}),
+  'event.recent_report':z.object({outcome:z.enum(['accepted','ignored'])}),
+  'event.delivery.ack':z.object({outcome:id}),
+  'event_source.proposal.create':z.object({proposal_id:id,message_id:id,conversation_id:id,status:z.enum(EVENT_SOURCE_PROPOSAL_STATUSES)}),
   'agent.message':publication,
   'agent.message.status':status,
   'agent.session.ensure':session,

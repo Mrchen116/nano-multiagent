@@ -121,7 +121,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const owner = (await user(req)).owner_id;
     const nodes: Row[] = all(ctx.db, "SELECT * FROM nodes WHERE owner_id=? ORDER BY node_id", owner)
       .map(node => ({...nodeResponse(node), ...(ctx.updates ? {update: ctx.updates.view(node)} : {})}));
-    if (query(req).include === "creation_capabilities") {
+    if (query(req, controlHttp.nodes.route).include === "creation_capabilities") {
       reply.header("Cache-Control", "private, no-store");
       const target = nodes.find(node => node.status !== "offline");
       if (target?.status === "online") {
@@ -148,12 +148,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         b.reporting_enabled == null ? n.reporting_enabled : +b.reporting_enabled,
         p.node_id,
       );
-    const updated = nodeResponse(requireNode(ctx, p.node_id, u.owner_id));
-    ctx.gateway.send(p.node_id, {
-      type: "config.sync",
-      payload: { node: updated },
-    });
-    return updated;
+    return nodeResponse(requireNode(ctx, p.node_id, u.owner_id));
   }});
   app.route({ ...jsonRouteOptions(controlHttp.refreshWorkers), handler: async (req, reply) => {
     reply.header("Cache-Control", "private, no-store");
@@ -256,7 +251,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
   app.route({...jsonRouteOptions(controlHttp.nodeApproval), handler: async (req) => {
     const u = await user(req), id = controlRouteId(req, 'node_id');
     requireNode(ctx, id, u.owner_id);
-    const workspace = optionalText(query(req).workspace_root);
+    const workspace = optionalText(query(req, controlHttp.nodeApproval.route).workspace_root);
     if (!workspace) fail(422, "workspace_root is required");
     const result = await rpc(id, "node.approval.resolve", {workspace_root: workspace});
     return {inherited_approval_rules: result.inherited_approval_rules ?? null};
@@ -353,7 +348,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     let display = readSettingsSnapshot(ctx,profile,'configuration');
     // A saved read must never wait for a node inspection. The full read still
     // owns live capability confirmation and the existing mutation gates.
-    if (connection && !pendingOperation && (req.query as Row).view !== 'saved') {
+    if (connection && !pendingOperation && query(req, controlHttp.settings.route).view !== 'saved') {
       const before = profile;
       let catalog: CatalogRead | undefined;
       try {

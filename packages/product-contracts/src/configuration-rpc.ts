@@ -1,3 +1,4 @@
+import type {CapabilityBlock} from './capabilities.js';
 import { isCollaborationScope, type CollaborationScope } from './collaboration.js';
 import type { PersonalAgentIdentity } from './personal-agent.js';
 import { normalizeAgentWorkerPolicy, type AgentWorkerPolicy } from './worker-runtimes.js';
@@ -48,7 +49,7 @@ export interface ConfigurationResult {
   agent?: AgentConfigurationFields | null;
   error_code?: string;
   message?: string;
-  blocks?: unknown[];
+  blocks?: CapabilityBlock[];
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);

@@ -30,7 +30,7 @@ export class AttachmentUploadError extends Error {
 export async function uploadOneAttachment(file: File, conversationId: string): Promise<Attachment> {
   const request = mediaHttp.upload.request({
     body: file, contentType: file.type || 'application/octet-stream',
-    query: new URLSearchParams({ file_name:file.name, conversation_id:conversationId }),
+    query: { file_name:file.name, conversation_id:conversationId },
   });
   const res = await authFetch(request.path, request.init);
   if (!res.ok) {

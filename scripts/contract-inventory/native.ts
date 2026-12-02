@@ -1,3 +1,4 @@
+import {scriptQueryError} from './http-query.js';
 import { domains } from './im-domains.js';
 import {nativeWindowRows} from './window-bridge.js';
 import {wkHandler} from '../../packages/product-contracts/src/window-bridge.js';
@@ -101,8 +102,15 @@ function discoverSwift(doc: Document, add: RecordSite) {
     const args = argumentsAt(doc, call.index + call[0].length - 1);
     if (!args[0]) continue;
     const name = call[1];
+    if (args[0].includes('?') && /\?[A-Za-z_]+=/u.test(args[0])) {
+      add(call.index, 'http-query-error', 'consumer', 'Pass generated IMQuery fields separately from the path', name);
+    }
     if (name === 'authRequest' || name === 'encodedRequest') {
       const route = nativeOperations.get(args[0].replace(/^\./, ''));
+      if (route && !args.some(arg => /^query\s*:/.test(arg))) {
+        const error = scriptQueryError(route.method, route.url);
+        if (error) add(call.index, 'http-query-error', 'consumer', error, name);
+      }
       add(call.index, 'im-http', 'consumer', route ? route.method + ' ' + route.url : dynamic(args[0]), name);
       continue;
     }
@@ -110,6 +118,10 @@ function discoverSwift(doc: Document, add: RecordSite) {
     const defaultMethod = name === 'send' ? 'POST' : name === 'delete' ? 'DELETE' : 'GET';
     const method = methodArg ? literal(methodArg) ?? dynamic(methodArg) : defaultMethod;
     for (const path of swiftPaths(args[0].replace(/^path\s*:\s*/, ''), before)) {
+      if (!args[0].includes('?') && !args.some(arg => /^query\s*:/.test(arg))) {
+        const error = scriptQueryError(method,path);
+        if (error) add(call.index, 'http-query-error', 'consumer', error, name);
+      }
       add(call.index, 'im-http', 'consumer', method + ' ' + path, name);
     }
   }
@@ -149,6 +161,13 @@ function rustPath(arg: string, before: string): string {
 function discoverRust(doc: Document, add: RecordSite) {
   const { source, syntax } = doc;
   for (const r of nativeWindowRows(syntax,false)) add(r.index,'window-protocol',r.role,r.operation,r.symbol);
+  for (const fn of syntax.matchAll(/\bfn\s+(\w+)\s*\(([^{}]*?)\)\s*(?:->[^{}]*?)?\{/g)) {
+    const extractor = /\bQuery\s*<\s*desktop_http::(\w+)\s*>/.exec(fn[2]);
+    if (extractor) add(fn.index, 'desktop-query-extractor', 'provider', fn[1], extractor[1]);
+  }
+  for (const query of syntax.matchAll(/\bQuery\s*(?:::\s*)?<\s*([\w:]+)/g)) {
+    if (!query[1].startsWith('desktop_http::')) add(query.index,'http-query-error','provider','Use the generated Rust query for the mounted operation',query[1]);
+  }
   for (const row of desktopRustCalls(syntax)) add(row.index, row.boundary, 'consumer', row.operation, row.symbol);
   for (const call of syntax.matchAll(/\.(route|fallback)\s*\(/g)) {
     const args = argumentsAt(doc, call.index + call[0].length - 1);
@@ -227,10 +246,14 @@ function scriptTarget(arg: string) {
 
 function discoverScript(source: string, file: string, add: RecordSite) {
   const emit = (index: number, method: string, arg: string, symbol: string) => {
+    const error = scriptQueryError(method,arg);
+    if (error) add(index, 'http-query-error', 'consumer', error, symbol);
     const path = scriptTarget(arg);
     add(index, httpBoundary(path, 'script-http'), 'consumer', method + ' ' + path, symbol);
   };
   if (file.endsWith('.py')) {
+    for (const call of source.matchAll(/\b(?:socket\.socket|asyncio\.open_unix_connection)\(/g))
+      add(call.index, 'ipc', 'consumer', dynamic('Python socket'), call[0].slice(0,-1));
     for (const call of source.matchAll(/\b(httpx|requests|urllib\.request|opener)\.(get|post|put|patch|delete|urlopen|open)\(\s*([^,\n)]+)/g)) {
       if (source.slice(source.lastIndexOf('\n', call.index) + 1, call.index).trimStart().startsWith('#')) continue;
       emit(call.index, ['open', 'urlopen'].includes(call[2]) ? dynamic('Request.method') : call[2].toUpperCase(), call[3].trim(), call[1] + '.' + call[2]);

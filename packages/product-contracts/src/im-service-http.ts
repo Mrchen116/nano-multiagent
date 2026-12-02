@@ -4,8 +4,7 @@ import type { ImHttpRouteTemplate } from './im-http-routes.js';
 import { parseReleaseManifest, type ParseReleaseManifestOptions } from './node-update.js';
 
 const ok = z.object({status:z.literal('ok')});
-const message = z.object({message:z.string()});
-export const resourceFailure = z.object({error:message});
+export {imResourceError as resourceFailure} from './im-http-error.js';
 export const resourceHttp = {
   wiki: imJsonOperation('/im/v1/intelligent-ui/api/wiki','GET',z.object({
     photos:z.array(z.string()), lat:z.number().optional(), lng:z.number().optional(),

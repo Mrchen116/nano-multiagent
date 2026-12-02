@@ -120,16 +120,13 @@ export class ExternalChannels {
         const identity = options.store.lifecycle.current();
         if (!identity) return im(path, request);
         const revision = options.store.lifecycle.assert(identity.agentId, identity.revision);
-        const url = new URL(path, 'http://local');
         const headers = new Headers(request?.headers);
         headers.set('x-agent-lifecycle-revision', String(revision));
         let body = request?.body;
         if (typeof body === 'string' && headers.get('content-type') === 'application/json') {
           body = JSON.stringify({ ...JSON.parse(body), lifecycle_revision: revision });
-        } else {
-          url.searchParams.set('lifecycle_revision', String(revision));
         }
-        return im(url.pathname + url.search, { ...request, headers, body });
+        return im(path, { ...request, headers, body });
       },
     };
   }
@@ -1154,7 +1151,7 @@ export class ExternalChannels {
                       const fileName = att.file_name || blob.fileName || 'image.png';
                       const upload = mediaHttp.uploadImage.request({
                         params:{conversation_id:chat.shadowId!}, contentType:blob.mediaType, body:new Uint8Array(blob.data),
-                        query:new URLSearchParams({agent_id:chat.agentId, file_name:fileName, screenshot:'1'}), idempotencyKey:`shadow-out:${attUrl}`,
+                        query:{agent_id:chat.agentId, file_name:fileName, screenshot:'1', lifecycle_revision:this.options.store.lifecycle.current()?.revision}, idempotencyKey:`shadow-out:${attUrl}`,
                       });
                       const uploaded = upload.decode(await this.options.im(upload.path,upload.init));
                       this.state.uploaded(attUrl, uploaded);
@@ -1214,8 +1211,8 @@ export class ExternalChannels {
         attachments.push(JSON.parse(blob.uploaded));
       } else {
         const fileName = attachment.file_name || (blob.mediaType.startsWith('image/') ? 'image.png' : 'attachment.bin');
-        const query = new URLSearchParams({ conversation_id:chat.shadowId!, agent_id:chat.agentId, file_name:fileName });
-        if (this.options.personalAgent?.(chat.agentId)) query.set('external_incoming','1');
+        const query = {conversation_id:chat.shadowId!, agent_id:chat.agentId, file_name:fileName, lifecycle_revision:this.options.store.lifecycle.current()?.revision,
+          external_incoming:this.options.personalAgent?.(chat.agentId) ? '1' : undefined};
         const upload = mediaHttp.upload.request({ query, contentType:blob.mediaType, body:new Uint8Array(blob.data) });
         const uploaded = upload.decode(await this.options.im(upload.path,upload.init));
         this.state.uploaded(attachment.url, uploaded);
@@ -1228,7 +1225,7 @@ export class ExternalChannels {
         ? row.message.parts.map(part => part.type === 'text' ? part.text : '[图片]').join('')
         : row.input.message.content);
     const route = this.options.personalAgent?.(chat.agentId) ? chatRelayHttp.externalIncoming : chatRelayHttp.gatewayMessage;
-    const op = route.request({params:{conversation_id:chat.shadowId!},query:new URLSearchParams({agent_id:chat.agentId}),body:{
+    const op = route.request({params:{conversation_id:chat.shadowId!},query:{agent_id:chat.agentId},body:{
         sender_user_id: this.options.ownerId,
         sender_type: 'user',
         sender_source_id: row.message.senderId,

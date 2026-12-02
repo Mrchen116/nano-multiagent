@@ -47,8 +47,8 @@ function searchImages(query: string): Promise<string[]> {
   let request = searches.get(query);
   if (!request) {
     request = Promise.all([
-      getJson(resourceHttp.wiki.request({query:new URLSearchParams({title:query})})).then(result => result.photos).catch(() => []),
-      getJson(resourceHttp.images.request({query:new URLSearchParams({q:query})})).then(result => result.images).catch(() => []),
+      getJson(resourceHttp.wiki.request({query:{title:query}})).then(result => result.photos).catch(() => []),
+      getJson(resourceHttp.images.request({query:{q:query}})).then(result => result.images).catch(() => []),
     ]).then(([wiki, found]) => {
       const all = [...urls(wiki), ...urls(found)];
       if (!all.length) searches.delete(query);
