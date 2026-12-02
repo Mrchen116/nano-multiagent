@@ -171,6 +171,8 @@ jobs:
         with:
           version: 11.7.0
       - run: pnpm install --frozen-lockfile
+      - name: Install Web dependencies for client to IM wire tests
+        run: npm --prefix src/IM/frontend ci
       - name: Build candidate exactly once
         run: pnpm build
       - name: Verify runtime and installer
