@@ -9,7 +9,7 @@
 
 - **真实的部分**：隔离 E2E 服务栈由仓库脚本 `./scripts/e2e-up.sh` 拉起（IM 服务 :39073、Gateway、Node 节点进程、DSH 运行时均为仓库真实构建）；意图引擎、审批策略、事件投递、SQLite 持久化全部是被测的真实代码；主人消息经 IM 真实 REST API 进入，外部事件经真实 webhook 钩子（`POST /hooks/events/:source_id`，Bearer token）进入；全部状态以引擎自己的 `intentions.sqlite3` 账本与审计日志为准。
 - **模拟的部分**：本 VM 无真实模型入口（`scripts/dev_host.py check` 显示 host 未配置，e2e 配置里的模型端点为占位）。按任务书的降级规则，用仓内既有 fixture 模式（`scripts/fixtures/anthropic_sse*.py`）写了一个 scripted-LLM stub（`~/workspace/真实验证/stub/intentions_stub.py`）冒充模型端点：它按确定性脚本把主人消息中的 DEMO_* 标记翻译成 `intentions` 工具调用、在唤醒轮次调用 `complete`、对话术请求返回固定摘要。**被测的引擎/审批/投递/持久化行为全部是真的；只有"模型如何决策"这一步是脚本，不是真实模型联调。**
-- 浏览器截图/视频（收尾轮补齐，手段如实记录）：Playwright 的 Chromium 二进制下载在本环境需要人工批准而未获批准（审批超时）。最终使用系统受管 Chromium（/opt/meta-chromium/chrome，Xvfb 有头模式 + CDP 连接驱动）。该构建的 Local Network Access 检查拦截一切向回环地址的导航（CLI 参数导航、CDP navigate、权限授予、LAN 转发均无效；非回环 TCP 又被本机平台拦截），最终入口是 **file:// 本地页 meta-refresh 跳转到 IM 地址**（本地上下文 → 回环被放行），此后同源操作正常。唤醒轮次的完成文本（“已按浮现的意图完成处理。”）在本构建中**不渲染为 DM 消息**（它只存在于 agent 工作轨迹记录 agent_work_items 中），故“意图浮现”一帧采用引擎账本可视化页截图（见截图一节说明），不冒充 DM 画面。
+- 浏览器取证（原过程记录，相关媒体已于 2026-12-02 撤下）：Playwright 的 Chromium 二进制下载在本环境需要人工批准而未获批准（审批超时）。最终使用系统受管 Chromium（/opt/meta-chromium/chrome，Xvfb 有头模式 + CDP 连接驱动）。该构建的 Local Network Access 检查拦截一切向回环地址的导航（CLI 参数导航、CDP navigate、权限授予、LAN 转发均无效；非回环 TCP 又被本机平台拦截），最终入口是 **file:// 本地页 meta-refresh 跳转到 IM 地址**（本地上下文 → 回环被放行），此后同源操作正常。唤醒轮次的完成文本（“已按浮现的意图完成处理。”）在本构建中**不渲染为 DM 消息**（它只存在于 agent 工作轨迹记录 agent_work_items 中），故“意图浮现”一帧采用引擎账本可视化页截图（见截图一节说明），不冒充 DM 画面。
 
 ## PR 本体验证（PR #619）
 
@@ -53,15 +53,4 @@
 
 ## 截图与视频
 
-拍摄于 run3 隔离栈的真实 Web IM（受管 Chromium + Xvfb + CDP 驱动，入口手段见环境一节），与同轮 phase 日志、账本快照对应：
-
-| 文件 | 内容 | 对应证据 |
-|---|---|---|
-| `截图/01-立意图.png` | DM 会话：主人立意图消息（DEMO_CREATE_EVENT）+ Agent 工具执行摘要（含 intention_id/goal/cue） | phase-update-run3.log、账本快照 |
-| `截图/02-意图浮现.png` | **引擎账本可视化页**（`证据/ledger-run3.html`，数据全部取自 run3 账本快照）：第一条意图 created → updated → ready（触发事件 Invoice INV-2026-001 issued）→ issued（wake_accepted_at 落盘）→ retired 的完整浮现链，及第二条意图的 duplicate_suppressed、第三条的 quiet_deferred 时间线。本构建中唤醒完成文本不渲染为 DM 消息（见环境一节），故以此页作为浮现环节的可视证据，不冒充 DM 画面 | intentions-feat852-run3.sqlite3 |
-| `截图/03-修订生效.png` | DM 会话：主人修订消息（DEMO_UPDATE:…:invoice） | phase-update-run3.log |
-| `截图/04-重复事件去重.png` | DM 会话：主人重复型意图消息（DEMO_CREATE_EVENT_REPEAT，与 05 同一视口，两个目标消息同框） | phase-dedup-run3.log |
-| `截图/05-安静时段顺延.png` | DM 会话：主人摘要意图消息（DEMO_CREATE_DIGEST，与紧急工单消息同框） | phase-quiet-run3.log、phase-afterwindow-run3.log |
-| `视频/feat852-演示.mp4` | 50.4 秒：前段依次滚动回看立意图 → 修订 → 重复意图 → 摘要意图四个里程碑消息；后段为**实时**新建告警意图并投递匹配 webhook 事件，该意图在录制期间完成浮现并 retired（int_84810fae404a，见 final 账本）。录制方式如实说明：CDP screencast 在 Xvfb 下被合成器节流（43 秒仅 8 帧），改用每 1.5 秒一张 `page.screenshot` 静帧（32 张 / 48.9 秒）按真实时长 ffmpeg 组装，非连续录屏；修订/去重/安静时段需切换 owner 时区、无法在同一连续录制内完成，其动态过程以 phase 日志 + 账本时间线为据 | stub-requests-feat852.jsonl、intentions-feat852-final.sqlite3 |
-
-环境回收：验证结束后隔离栈已 down、stub/转发/Chromium/Xvfb 进程全部停止、端口（36997/18099/9222）释放、tmux 会话清空；仓库 muse-dev 工作区 git status 干净，未改任何产品代码。
+已撤下（2026-12-02，作者决定）：原附截图与视频中，"意图浮现"帧为账本可视化页、视频为静帧组装，呈现不达如实记录标准，全部撤下。本报告的结论依据账本快照与 phase 日志（见各步骤的证据对应），不依赖影像材料。
