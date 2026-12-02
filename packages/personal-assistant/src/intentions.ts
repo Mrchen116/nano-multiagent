@@ -60,6 +60,8 @@ export interface StoredIntention {
   evidence: IntentionEvidenceRef[];
   /** False (default) retires the intention after its first issued wake is completed. */
   repeat: boolean;
+  /** Owner explicitly marked this intention urgent: it may surface during quiet hours. Never inferred. */
+  urgent: boolean;
   state: IntentionState;
   sourceSessionId: string | null;
   createdAt: number;
@@ -70,6 +72,16 @@ export interface StoredIntention {
   closedAt: number | null;
   /** Number of completed firings for a repeating intention. */
   cycles: number;
+}
+
+/** Fields an owner revision may change on a pending or ready intention. At least one must be present. */
+export interface IntentionUpdatePatch {
+  goal?: string;
+  cue?: IntentionCue;
+  /** Deadline in epoch ms; null clears the deadline. */
+  expiresAt?: number | null;
+  repeat?: boolean;
+  urgent?: boolean;
 }
 
 export interface IntentionFiring {
@@ -97,6 +109,7 @@ interface IntentionRow {
   cue_json: string;
   evidence_json: string;
   repeat: number;
+  urgent: number;
   state: IntentionState;
   source_session_id: string | null;
   created_at: number;
@@ -129,6 +142,7 @@ function hydrateIntention(row: IntentionRow): StoredIntention {
     cue: JSON.parse(row.cue_json) as IntentionCue,
     evidence: JSON.parse(row.evidence_json) as IntentionEvidenceRef[],
     repeat: row.repeat === 1,
+    urgent: row.urgent === 1,
     state: row.state,
     sourceSessionId: row.source_session_id,
     createdAt: row.created_at,
@@ -216,6 +230,31 @@ export function cueMatchesExternalEvent(
   return true;
 }
 
+/**
+ * Normalize an event title for cross-source occurrence identity.
+ *
+ * Only surface variation is folded (case, whitespace, punctuation): two
+ * reports of the same story from different sources usually keep the same
+ * wording, while genuinely different stories keep different words. No
+ * semantic similarity is attempted — a reworded title is a known miss.
+ */
+export function normalizeOccurrenceTitle(title: string): string {
+  return title.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Deterministic fingerprint of one external occurrence (a story at a moment).
+ *
+ * The moment is compared as a parsed epoch value, so the same instant
+ * written with different offsets or precision still matches. When the
+ * timestamp cannot be parsed, the raw string is used as-is.
+ */
+export function occurrenceFingerprint(input: { title: string; occurred_at: string }): string {
+  const ms = Date.parse(input.occurred_at);
+  const moment = Number.isFinite(ms) ? String(ms) : input.occurred_at;
+  return `${normalizeOccurrenceTitle(input.title)}|${moment}`;
+}
+
 /** Human-readable one-line description of why an intention is actionable now. */
 export function describeTrigger(trigger: IntentionTrigger): string {
   if (trigger.kind === 'time') return `Scheduled time reached (due ${trigger.due_at}).`;
@@ -269,6 +308,7 @@ export class IntentionStore {
         cue_json TEXT NOT NULL,
         evidence_json TEXT NOT NULL,
         repeat INTEGER NOT NULL DEFAULT 0,
+        urgent INTEGER NOT NULL DEFAULT 0,
         state TEXT NOT NULL DEFAULT 'pending',
         source_session_id TEXT,
         created_at INTEGER NOT NULL,
@@ -298,7 +338,21 @@ export class IntentionStore {
         detail_json TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_intention_log_agent ON intention_log(agent_id, seq);
+      CREATE TABLE IF NOT EXISTS intention_occurrences (
+        agent_id TEXT NOT NULL,
+        intention_id TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        first_event_ref TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (agent_id, intention_id, fingerprint)
+      );
     `);
+    // In-place schema evolution for stores created before feat-852: the
+    // urgent flag did not exist. Older code ignores the new column/table.
+    const columns = this.db.prepare('PRAGMA table_info(intentions)').all() as unknown as { name: string }[];
+    if (!columns.some(column => column.name === 'urgent')) {
+      this.db.exec('ALTER TABLE intentions ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0');
+    }
   }
 
   /** Persist a new pending intention. The goal and cue are validated before anything is written. */
@@ -308,6 +362,7 @@ export class IntentionStore {
     cue: IntentionCue;
     evidence?: IntentionEvidenceRef[];
     repeat?: boolean;
+    urgent?: boolean;
     expiresAt?: number | null;
     sourceSessionId?: string | null;
     now?: number;
@@ -324,6 +379,7 @@ export class IntentionStore {
       cue: input.cue,
       evidence: input.evidence ?? [],
       repeat: input.repeat === true,
+      urgent: input.urgent === true,
       state: 'pending',
       sourceSessionId: input.sourceSessionId ?? null,
       createdAt: now,
@@ -336,18 +392,81 @@ export class IntentionStore {
     };
     writeTransaction(this.db, () => {
       this.db.prepare(`
-        INSERT INTO intentions (id, agent_id, goal, cue_json, evidence_json, repeat, state, source_session_id,
+        INSERT INTO intentions (id, agent_id, goal, cue_json, evidence_json, repeat, urgent, state, source_session_id,
           created_at, updated_at, expires_at, ready_at, issued_at, closed_at, cycles)
-        VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, NULL, NULL, NULL, 0)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, NULL, NULL, NULL, 0)
       `).run(
         intention.id, intention.agentId, intention.goal,
         JSON.stringify(intention.cue), JSON.stringify(intention.evidence),
-        intention.repeat ? 1 : 0, intention.sourceSessionId,
+        intention.repeat ? 1 : 0, intention.urgent ? 1 : 0, intention.sourceSessionId,
         intention.createdAt, intention.updatedAt, intention.expiresAt,
       );
-      this.appendLog(intention, now, 'created', { cue: intention.cue, repeat: intention.repeat });
+      this.appendLog(intention, now, 'created', { cue: intention.cue, repeat: intention.repeat, urgent: intention.urgent });
     });
     return intention;
+  }
+
+  /**
+   * Revise a pending or ready intention in place, with a before/after audit record.
+   *
+   * Only intentions that have not surfaced yet may change: an issued wake is
+   * already the owner's attention, and terminal states are historical fact.
+   * Revising a ready intention voids its unaccepted firing and returns it to
+   * pending under the new cue, so the old condition can never surface it.
+   * Returns undefined when the intention is missing or not updatable.
+   */
+  update(agentId: string, id: string, patch: IntentionUpdatePatch, now = Date.now()): StoredIntention | undefined {
+    if (patch.goal === undefined && patch.cue === undefined && patch.expiresAt === undefined
+      && patch.repeat === undefined && patch.urgent === undefined) {
+      throw new Error('Intention update requires at least one of goal, cue, expires_at, repeat, or urgent');
+    }
+    let goal: string | undefined;
+    if (patch.goal !== undefined) {
+      goal = patch.goal.trim();
+      if (!goal) throw new Error('Intention goal must not be empty');
+      if (goal.length > MAX_GOAL_CHARS) throw new Error(`Intention goal exceeds ${MAX_GOAL_CHARS} characters`);
+    }
+    if (patch.expiresAt !== undefined && patch.expiresAt !== null && patch.expiresAt <= now) {
+      throw new Error('Intention expires_at must be in the future');
+    }
+    return writeTransaction(this.db, () => {
+      const current = this.get(agentId, id);
+      if (!current || (current.state !== 'pending' && current.state !== 'ready')) return undefined;
+      const before = {
+        goal: current.goal, cue: current.cue, expires_at: current.expiresAt, repeat: current.repeat, urgent: current.urgent,
+      };
+      const next: StoredIntention = {
+        ...current,
+        goal: goal ?? current.goal,
+        cue: patch.cue ?? current.cue,
+        expiresAt: patch.expiresAt !== undefined ? patch.expiresAt : current.expiresAt,
+        repeat: patch.repeat !== undefined ? patch.repeat === true : current.repeat,
+        urgent: patch.urgent !== undefined ? patch.urgent === true : current.urgent,
+        updatedAt: now,
+      };
+      if (current.state === 'ready') {
+        // Void the unaccepted firing: the wake it would have carried refers
+        // to the old condition and must never be issued against the new one.
+        this.db.prepare('DELETE FROM intention_firings WHERE intention_id=? AND wake_accepted_at IS NULL').run(id);
+        next.state = 'pending';
+        next.readyAt = null;
+      }
+      this.db.prepare(`
+        UPDATE intentions SET goal=?, cue_json=?, expires_at=?, repeat=?, urgent=?, state=?, ready_at=?, updated_at=? WHERE id=?
+      `).run(
+        next.goal, JSON.stringify(next.cue), next.expiresAt, next.repeat ? 1 : 0, next.urgent ? 1 : 0,
+        next.state, next.readyAt, now, id,
+      );
+      const intention = this.get(agentId, id)!;
+      this.appendLog(intention, now, 'updated', {
+        from_state: current.state,
+        before,
+        after: {
+          goal: intention.goal, cue: intention.cue, expires_at: intention.expiresAt, repeat: intention.repeat, urgent: intention.urgent,
+        },
+      });
+      return intention;
+    });
   }
 
   /** Read one intention owned by the given Agent. */
@@ -404,10 +523,36 @@ export class IntentionStore {
   }
 
   /** Transition pending -> ready and record the firing evidence. Returns undefined when no longer pending. */
-  markReady(agentId: string, id: string, trigger: IntentionTrigger, now = Date.now()): { intention: StoredIntention; firing: IntentionFiring } | undefined {
+  markReady(
+    agentId: string, id: string, trigger: IntentionTrigger, now?: number,
+  ): { intention: StoredIntention; firing: IntentionFiring } | undefined;
+  /**
+   * Occurrence-checked variant: the fingerprint is recorded in the same
+   * transaction, and a repeat of an already-fired occurrence is suppressed
+   * (with a duplicate_suppressed audit entry) instead of firing again.
+   */
+  markReady(
+    agentId: string, id: string, trigger: IntentionTrigger, now: number,
+    occurrence: { fingerprint: string; eventRef: string },
+  ): { intention: StoredIntention; firing: IntentionFiring } | { intention: StoredIntention; firing: null; duplicate: true } | undefined;
+  markReady(
+    agentId: string, id: string, trigger: IntentionTrigger, now = Date.now(),
+    occurrence?: { fingerprint: string; eventRef: string },
+  ): { intention: StoredIntention; firing: IntentionFiring } | { intention: StoredIntention; firing: null; duplicate: true } | undefined {
     return writeTransaction(this.db, () => {
       const current = this.get(agentId, id);
       if (!current || current.state !== 'pending') return undefined;
+      if (occurrence) {
+        const inserted = this.db.prepare(
+          'INSERT OR IGNORE INTO intention_occurrences (agent_id, intention_id, fingerprint, first_event_ref, created_at) VALUES (?, ?, ?, ?, ?)',
+        ).run(agentId, id, occurrence.fingerprint, occurrence.eventRef, now);
+        if (Number(inserted.changes) === 0) {
+          this.appendLog(current, now, 'duplicate_suppressed', {
+            fingerprint: occurrence.fingerprint, event_ref: occurrence.eventRef, title: trigger.kind === 'external_event' ? trigger.title : '',
+          });
+          return { intention: current, firing: null, duplicate: true as const };
+        }
+      }
       const firing: IntentionFiring = {
         id: `fire_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
         intentionId: id,
@@ -430,6 +575,12 @@ export class IntentionStore {
     return writeTransaction(this.db, () => {
       const current = this.get(agentId, id);
       if (!current || current.state !== 'ready') return undefined;
+      // Revalidate the firing at issue time: a revision may have voided it
+      // while the wake submission was in flight, and a voided firing must
+      // never be recorded as issued under the intention's new condition.
+      const firing = this.db.prepare('SELECT wake_accepted_at FROM intention_firings WHERE id=? AND intention_id=?')
+        .get(firingId, id) as { wake_accepted_at: number | null } | undefined;
+      if (!firing || firing.wake_accepted_at !== null) return undefined;
       this.db.prepare("UPDATE intentions SET state='issued', issued_at=?, updated_at=? WHERE id=?").run(now, now, id);
       this.db.prepare('UPDATE intention_firings SET wake_input_id=?, wake_accepted_at=? WHERE id=? AND intention_id=?')
         .run(wakeInputId, now, firingId, id);
@@ -491,6 +642,20 @@ export class IntentionStore {
     });
   }
 
+  /**
+   * Audit that a ready intention's surfacing was deferred by quiet hours.
+   *
+   * The engine calls this once per firing (it de-duplicates in memory), so a
+   * whole night of 5-second ticks leaves a single entry, not thousands.
+   */
+  logQuietDeferred(agentId: string, id: string, firingId: string, now = Date.now()): void {
+    writeTransaction(this.db, () => {
+      const intention = this.get(agentId, id);
+      if (!intention || intention.state !== 'ready') return;
+      this.appendLog(intention, now, 'quiet_deferred', { firing_id: firingId });
+    });
+  }
+
   /** Recent lifecycle audit entries for observability, newest first. */
   log(agentId: string, opts: { intentionId?: string; limit?: number } = {}): IntentionLogEntry[] {
     const limit = Math.max(1, Math.min(100, opts.limit ?? 50));
@@ -512,6 +677,7 @@ export class IntentionStore {
     writeTransaction(this.db, () => {
       const ids = this.db.prepare('SELECT id FROM intentions WHERE agent_id=?').all(agentId) as { id: string }[];
       for (const { id } of ids) this.db.prepare('DELETE FROM intention_firings WHERE intention_id=?').run(id);
+      this.db.prepare('DELETE FROM intention_occurrences WHERE agent_id=?').run(agentId);
       this.db.prepare('DELETE FROM intentions WHERE agent_id=?').run(agentId);
       this.db.prepare('DELETE FROM intention_log WHERE agent_id=?').run(agentId);
     });
