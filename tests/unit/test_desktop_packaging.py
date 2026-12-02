@@ -108,7 +108,12 @@ def test_inno_setup_manifest_defines_default_checked_desktop_shortcut_and_close_
     assert "CloseApplications=yes" in iss_text
     assert "AppMutex=" not in iss_text
     assert "function PrepareToInstall" in iss_text
-    assert "prepare-overwrite" in iss_text
+    assert '#include "WindowsHostArgs.generated.iss"' in iss_text
+    assert "PrepareOverwriteHostArgs(InstalledExe, DesktopHome(''))" in iss_text
+    host_args = (
+        ROOT / "packaging/desktop/windows/WindowsHostArgs.generated.iss"
+    ).read_text()
+    assert "Result := 'prepare-overwrite'" in host_args
     assert 'Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"' in iss_text
     # Must be checked by default (no `unchecked` flag on desktopicon task).
     task_lines = [
