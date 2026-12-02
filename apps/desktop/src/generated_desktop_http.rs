@@ -623,6 +623,11 @@ pub(super) struct ProgramSessionUser {
     pub(super) account_status: Option<ProgramSessionUserAccountStatus>,
     pub(super) is_company_admin: bool,
     pub(super) avatar_version: Option<String>,
+    pub(super) email: Option<String>,
+    #[serde(default, deserialize_with = "optional_value")]
+    pub(super) email_verified: Option<bool>,
+    #[serde(default, deserialize_with = "optional_value")]
+    pub(super) has_password: Option<bool>,
 }
 
 #[allow(dead_code)]
