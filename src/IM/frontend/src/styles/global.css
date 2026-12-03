@@ -1897,6 +1897,11 @@ body {
   font-size: 0.76rem;
 }
 
+.chat-history-status .im-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .chat-configuration-boundary {
   align-self: stretch;
   display: flex;
