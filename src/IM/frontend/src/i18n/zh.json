@@ -158,6 +158,8 @@
     "home": "Crewden 工作空间"
   },
   "people": {
+    "loadedCount": "已显示 {{count}} 人",
+    "loadMore": "加载更多",
     "title": "同事",
     "subtitle": "查看团队成员、公开个人助手与负责的数字员工，直接发起沟通。",
     "search": "按姓名或 @用户名搜索同事…",
@@ -1612,6 +1614,9 @@
       "forkToastSub": "已带入起点 → 分支点的完整历史，agent 记得这段对话。",
       "loading": "正在加载消息…",
       "historyError": "消息加载失败",
+      "earlierContext": "加载更早消息",
+      "laterContext": "加载后续消息",
+      "latestContext": "回到最新消息",
       "historyLoading": "正在加载更早消息…",
       "historyEnd": "没有更早消息了",
       "toolCall": "次工具调用",

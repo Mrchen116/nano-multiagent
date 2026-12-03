@@ -1,12 +1,13 @@
 import { useMembershipCache } from "../features/chat/use-membership-cache";
 import { useEffect, useRef } from "react";
-import { Outlet, useMatch } from "react-router-dom";
+import { Outlet, useLocation, useMatch } from "react-router-dom";
 import { discardOnLeave } from "../features/chat/interaction-background";
 
 import { InAppToast } from "../features/chat/components/in-app-toast";
 import { useGlobalMessageToast } from "../features/chat/hooks/use-global-message-toast";
 import { AgentCompletionNotifier } from "../features/notifications/agent-completion-notifier";
 import { UserStreamConnectionNotice } from "../realtime/user-stream/connection-notice";
+import { ContactAvatarSource } from "./providers";
 import { AppShell } from "./shell/app-shell";
 import { useUserTimezone } from "../features/auth/user-timezone";
 
@@ -15,6 +16,8 @@ export function App() {
   useMembershipCache();
   const conversationId = useMatch("/chat/:conversationId")?.params.conversationId;
   const inChat = Boolean(useMatch("/chat/*"));
+  const { pathname } = useLocation();
+  const needsContactAvatars = /^\/(chat|tasks|settings\/(agents|nodes))(\/|$)/.test(pathname);
   const previousConversation = useRef(conversationId);
   useEffect(() => {
     // Chat handles switches inside its workspace. The app stays mounted when
@@ -26,6 +29,7 @@ export function App() {
 
   return (
     <AppShell>
+      {needsContactAvatars && <ContactAvatarSource />}
       <UserStreamConnectionNotice />
       <AgentCompletionNotifier candidate={agentCompletionCandidate} />
       {toast && (

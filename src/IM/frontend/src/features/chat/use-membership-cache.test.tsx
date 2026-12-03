@@ -189,3 +189,15 @@ it("processes user.profile_updated across routes and refreshes contacts on strea
   });
   expect(client.getQueryState(["contacts", "owner"])?.isInvalidated).toBe(true);
 });
+
+it("withdraws loaded directory pages and chat candidates after a team-wide visibility change", () => {
+  const {client} = fixture();
+  const people = ["people-directory", "owner", ""];
+  const contacts = ["contacts", "owner"];
+  const other = ["people-directory", "someone-else", ""];
+  for (const key of [people, contacts, other]) client.setQueryData(key, ["previously visible"]);
+  act(() => subscriber.onEvent({eventType: "contacts.changed", payload: {}}));
+  expect(client.getQueryData(people)).toBeUndefined();
+  expect(client.getQueryData(contacts)).toBeUndefined();
+  expect(client.getQueryData(other)).toEqual(["previously visible"]);
+});

@@ -16,7 +16,10 @@ export function NewChatModal({ onClose, onSelect }: { onClose(): void; onSelect(
   const [kindFilter, setKindFilter] = useState<ContactFilter>("all");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  const query = useQuery({ queryKey: ["contacts", self, q], queryFn: () => listContacts(q), refetchInterval: 3000 });
+  const query = useQuery({
+    queryKey: q ? ["contacts", self, "search", q] : ["contacts", self],
+    queryFn: ({signal}) => listContacts(q, undefined, signal),
+  });
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {

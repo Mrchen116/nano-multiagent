@@ -12,12 +12,32 @@ export function contactActor(contact: Contact): Actor {
   };
 }
 
-export async function listContacts(q = "", kind?: Contact["kind"]): Promise<Contact[]> {
+/** Project an authorized directory entry for the shared avatar renderer. */
+export function contactAvatarActor(contact: Contact): Actor {
+  return {
+    ...contactActor(contact), user_id:contact.user_id, display_name:contact.display_name,
+    role:contact.role, avatar_variant:contact.avatar_variant, avatar_version:contact.avatar_version,
+  };
+}
+
+/** Fetch one page of people and their visible assistants.
+ *
+ * Args:
+ *   q: Name, username or assistant name to match.
+ *   cursor: Server continuation for the selected query.
+ *   signal: Active query's cancellation signal.
+ */
+export async function listPeople(q: string, cursor: string | undefined, signal: AbortSignal): Promise<ChatResult<'listPeople'>> {
+  const request = chatRequest('listPeople', {query:{q, cursor}});
+  return request.decode(await authFetchJson(request.path, {...request.init, signal}));
+}
+
+export async function listContacts(q = "", kind?: Contact["kind"], signal?: AbortSignal): Promise<Contact[]> {
   const items: Contact[] = [];
   let cursor: string | null = null;
   do {
     const request = chatRequest('listContacts',{query:{q,kind,cursor:cursor ?? undefined}});
-    const page: ChatResult<'listContacts'> = request.decode(await authFetchJson(request.path,request.init));
+    const page: ChatResult<'listContacts'> = request.decode(await authFetchJson(request.path,{...request.init, signal}));
     items.push(...page.items);
     cursor = page.next_cursor;
   } while (cursor);

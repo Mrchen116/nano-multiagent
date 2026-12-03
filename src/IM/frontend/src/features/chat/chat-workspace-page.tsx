@@ -9,7 +9,7 @@ import { getPersonalAgent, renamePersonalAgent } from '../personal-agent/persona
 import { GroupTaskPanel } from "../tasks/group-task-panel";
 import { listNodes as fetchNodes, type NodeUpdateView } from '../settings/im-settings-api';
 import { nodeUpdateActive } from '../settings/nodes/node-update-panel';
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useNavigate, useParams, useLocation, Link } from "react-router-dom";
 
@@ -21,6 +21,7 @@ import { AvatarIdentities } from "./components/avatar";
 import {
   getConversation,
   getMessageDetail,
+  getMessageContext,
   joinConversation,
   listPublicConversations,
   addParticipants,
@@ -46,7 +47,7 @@ import {
   toChatWsEvent,
   type ConversationState
 } from "./chat-stream-reducer";
-import { pruneDiscardedHistory, retireChatReadCache } from "./chat-read-cache";
+import { pruneContextMessage, pruneDiscardedHistory, retireChatReadCache } from "./chat-read-cache";
 import { listAgentSummaries } from "../settings/agents/im-agent-config-api";
 import { useAuthStore } from "../auth/auth-store";
 import { discardOnLeave, forgetInteractionBackground, loadWatermarks, resumeConversation, retryPendingDiscards, retryPrivateDrafts } from "./interaction-background";
@@ -520,7 +521,7 @@ export function ChatWorkspacePage() {
     refetchInterval: query => query.state.data?.some(n=>nodeUpdateActive(n.update)) ? 2000 : 60000
   });
 
-  const contactsQuery = useQuery({ queryKey: ["contacts", selfUserId], queryFn: () => listContacts(), refetchInterval: 3000 });
+  const contactsQuery = useQuery({ queryKey: ["contacts", selfUserId], queryFn: ({signal}) => listContacts("", undefined, signal) });
   const publicAgents = (contactsQuery.data ?? []).filter(c => c.kind === "agent");
   const visibleHumansById = useMemo(
     () => new Map((contactsQuery.data ?? []).filter(c => c.kind === "human").map(c => [c.user_id, c])),
@@ -746,7 +747,6 @@ export function ChatWorkspacePage() {
       }
     }
   }
-  const visibleLocatorNotice = workSourceNotice || locatorNotice;
   const locatorMessageId = threadLocator || (needsWorkSource && !(workSource.isSuccess && workSource.data === null))
     ? null
     : explicitLocator ??
@@ -820,6 +820,51 @@ export function ChatWorkspacePage() {
     (messagesQuery.data?.execution_cleanup_revision ?? 0) <= cleanupRevision
     ? streamState.timeline ?? []
     : [];
+
+  // The latest page continues receiving stream events while an older, disjoint
+  // interval is displayed. Never splice these intervals across an unread gap.
+  const contextTarget = explicitLocator && locatorMessageId === explicitLocator ? explicitLocator : null;
+  const contextKey = ["chat", "message-context", conversationId, cleanupRevision, selfUserId, contextTarget, location.key];
+  const contextDiscarded = !!contextTarget && visitDiscards.current.has(contextTarget);
+  const showContext = !!(contextTarget && activeConversation && !contextDiscarded && hasMoreHistory !== null &&
+    streamState.conversation_id === conversationId && !messagesQuery.isError &&
+    (queryClient.getQueryData(contextKey) || !visibleTimeline.some(item => item.type === "message" && item.message.id === contextTarget)));
+  type ContextCursor = {id: string; direction: "around" | "before" | "after"};
+  const context = useInfiniteQuery({
+    queryKey: contextKey,
+    enabled: showContext,
+    initialPageParam: {id: contextTarget ?? "", direction: "around"} as ContextCursor,
+    queryFn: async ({pageParam, signal}) => {
+      try {
+        const page = await getMessageContext(conversationId!, pageParam.id, pageParam.direction, signal);
+        signal.throwIfAborted();
+        observeExecutionCleanup(conversationId!, page.execution_cleanup_revision);
+        return page;
+      } catch (error) {
+        if (!signal.aborted && isAccessDenied(error)) {
+          void queryClient.invalidateQueries({queryKey: ["chat", "conversation-detail", conversationId, selfUserId]});
+        }
+        throw error;
+      }
+    },
+    getPreviousPageParam: (page): ContextCursor | undefined => page.previous_cursor ? {id:page.previous_cursor, direction:"before"} : undefined,
+    getNextPageParam: (page): ContextCursor | undefined => page.next_cursor ? {id:page.next_cursor, direction:"after"} : undefined,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const contextTimeline = useMemo(() => {
+    if (!showContext || !context.data || isAccessDenied(context.error) || context.data.pages.some(page => page.execution_cleanup_revision !== cleanupRevision)) return [];
+    const live = new Map(visibleTimeline.flatMap(item => item.type === "message" ? [[item.message.id, item] as const] : []));
+    return context.data.pages.flatMap(page => page.items)
+      .filter(item => !visitDiscards.current.has(item.type === "message" ? item.message.id : item.before_message_id))
+      .map(item => item.type === "message" ? live.get(item.message.id) ?? item : item);
+  }, [showContext, context.data, context.error, cleanupRevision, visibleTimeline]);
+  const displayedTimeline = showContext ? contextTimeline : visibleTimeline;
+  const contextMissing = contextDiscarded || (showContext && (context.error as {status?:number} | null)?.status === 404 && !context.data);
+  const visibleLocatorNotice = workSourceNotice || (contextMissing ? "聊天已打开，但原消息已不可定位"
+    : showContext && context.isError ? "无法定位原消息，请重试"
+    : showContext && context.isPending ? "正在加载原消息所在历史…" : locatorNotice);
 
   useEffect(() => {
     historyRequestRef.current?.controller.abort();
@@ -1032,7 +1077,7 @@ export function ChatWorkspacePage() {
     chatRootRef.current?.querySelectorAll(".im-work-message-target").forEach(element => {
       element.classList.remove("im-work-message-target");
     });
-  }, [conversationId, locatorMessageId]);
+  }, [conversationId, locatorMessageId, cleanupRevision, membershipReady, location.key]);
 
   useEffect(() => {
     if (!locatorMessageId || !conversationId || locatedRef.current === `${conversationId}:${locatorMessageId}`) return;
@@ -1040,8 +1085,9 @@ export function ChatWorkspacePage() {
       setLocatorNotice("无法读取此聊天"); return;
     }
     if (!activeConversation || messagesQuery.isLoading || hasMoreHistory === null || isLoadingHistory) return;
-    const messageExists = streamState.messages.some(message => message.id === locatorMessageId);
+    const messageExists = displayedTimeline.some(item => item.type === "message" && item.message.id === locatorMessageId);
     if (!messageExists) {
+      if (contextTarget) return;
       if (hasMoreHistory) {
         setLocatorNotice("正在加载原消息所在历史…");
         void loadOlderMessages().catch(() => { setLocatorNotice("历史读取失败，请重新打开链接重试"); locatedRef.current = `${conversationId}:${locatorMessageId}`; });
@@ -1073,7 +1119,7 @@ export function ChatWorkspacePage() {
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [locatorMessageId, explicitLocator, conversationId, messagesQuery.isError, messagesQuery.isLoading, messagesQuery.data, conversationDetailQuery.isError, activeConversation, hasMoreHistory, isLoadingHistory, streamState.messages, loadOlderMessages]);
+  }, [locatorMessageId, explicitLocator, conversationId, messagesQuery.isError, messagesQuery.isLoading, messagesQuery.data, conversationDetailQuery.isError, activeConversation, hasMoreHistory, isLoadingHistory, displayedTimeline, contextTarget, loadOlderMessages, location.key]);
 
   // Captures the latest sendersById via a ref so a fresh agents fetch becomes
   // visible to in-flight reducer dispatches without recreating the user stream.
@@ -1186,6 +1232,7 @@ export function ChatWorkspacePage() {
         }
         // The selected chat is reauthorized independently before stream replay.
         void refreshSidebarMembership(priorAnchor).catch(() => {});
+        queryClient.removeQueries({queryKey: ["chat", "message-context", conversationIdRef.current]});
         await recheckActiveMembership();
         void queryClient.invalidateQueries({ queryKey: ["chat", "thread", conversationIdRef.current] });
         await queryClient.invalidateQueries({ queryKey: ["contacts"] });
@@ -1280,6 +1327,7 @@ export function ChatWorkspacePage() {
         if (chatEvent?.type === "message.discarded") {
           if (chatEvent.conversation_id === conversationIdRef.current) visitDiscards.current.add(chatEvent.message_id);
           else pruneDiscardedHistory(queryClient, chatEvent.conversation_id, new Set([chatEvent.message_id]));
+          pruneContextMessage(queryClient, chatEvent.conversation_id, chatEvent.message_id);
         }
         if (chatEvent && chatEvent.conversation_id === conversationIdRef.current) {
           if (messagesQueryFetchingRef.current && chatEvent.type !== "agent.config.changed") {
@@ -1728,9 +1776,19 @@ export function ChatWorkspacePage() {
   return (
     <AvatarIdentities actors={workspaceActors} source="members">
     <div className="chat-workspace" ref={chatRootRef}>
-      {(workReturnUrl || visibleLocatorNotice) && <div className="im-work-chat-navigation" role="status">
+      {(workReturnUrl || visibleLocatorNotice || showContext) && <div className="im-work-chat-navigation" role="status">
         {workReturnUrl && <button type="button" onClick={() => navigate(workReturnUrl)}>{t("agents.work.← 返回工作")}</button>}
         {visibleLocatorNotice && <span>{t(`agents.work.${visibleLocatorNotice}`, {defaultValue:visibleLocatorNotice})}</span>}
+        {showContext && <>
+          {context.hasPreviousPage && <button type="button" disabled={context.isFetching} onClick={() => void context.fetchPreviousPage()}>{t("chat.messagePane.earlierContext")}</button>}
+          {context.hasNextPage && <button type="button" disabled={context.isFetching} onClick={() => void context.fetchNextPage()}>{t("chat.messagePane.laterContext")}</button>}
+          {context.isError && !contextMissing && <button type="button" onClick={() => {
+            if (context.isFetchPreviousPageError) void context.fetchPreviousPage();
+            else if (context.isFetchNextPageError) void context.fetchNextPage();
+            else void context.refetch();
+          }}>{t("common.retry")}</button>}
+          <button type="button" onClick={() => navigate(location.pathname, {replace: true, state: location.state})}>{t("chat.messagePane.latestContext")}</button>
+        </>}
         {retryWorkSource && <button type="button" onClick={() => void workSource.refetch()}>{t("common.retry")}</button>}
       </div>}
       {forkToast && (
@@ -1817,8 +1875,8 @@ export function ChatWorkspacePage() {
         activeConversation ? (
           <MessagePane
             key={`messages:${activeConversation.id}`}
-            readingPositions={readingPositions}
-            initialHistoryStatus={!historyReady || historyError ? <>{historyStatus}</> : undefined}
+            readingPositions={contextTarget ? undefined : readingPositions}
+            initialHistoryStatus={showContext || !historyReady || historyError ? <>{historyStatus}</> : undefined}
             lifecycleNotice={activeConversation.write_blocked_reason === 'agent_private' || activeConversation.write_blocked_reason === 'agent_project_restricted'
               ? undefined
               : activeConversation.participants.filter(actor => actor.type === 'agent').map(actor => <AgentLifecycleChatNotice key={actor.id} agentId={actor.id} name={actor.display_name || actor.id} deleted={actor.is_deleted} />)}
@@ -1847,12 +1905,12 @@ export function ChatWorkspacePage() {
                 }
               }
             } : undefined}
-            timeline={visibleTimeline}
+            timeline={displayedTimeline}
             directReadThroughId={activeConversation.type === "direct" ? streamState.readThroughMessageId : undefined}
             focusMessageId={locatorMessageId}
             initialThreadId={threadLocator}
             threadMessageId={explicitLocator}
-            unreadThreads={unreadThreads}
+            unreadThreads={showContext ? undefined : unreadThreads}
             onJumpToUnreadThread={handleJumpToUnreadThread}
             onOpenThread={id => {
               if (id === threadLocator) return;
@@ -1870,7 +1928,7 @@ export function ChatWorkspacePage() {
                 ? <button type="button" onClick={()=>navigate(location.state.sourceReturnUrl)}>{t('pa.returnSource','← 返回刚才的聊天')}</button>
                 : undefined}
             collaborationContent={isPersonalConversation && personalAgent.data ? <PersonalAgentCollaboration state={personalAgent.data} pendingOwnerInput={streamState.messages.some(m=>m.sender_type==='user'&&m.sender_user_id===selfUserId&&m.delivery_status==='pending')}/> : undefined}
-            onReadMessage={(messageId) => {
+            onReadMessage={contextTarget ? undefined : (messageId) => {
               if (activeConversation.is_member === false) return;
               void markConversationRead(activeConversation.id, messageId).then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] })).catch(() => undefined);
             }}
@@ -1921,10 +1979,12 @@ export function ChatWorkspacePage() {
               messageId
             })}
             forkPending={forkMutation.isPending}
-            hasMoreHistory={hasMoreHistory}
-            isLoadingHistory={isLoadingHistory}
+            hasMoreHistory={showContext ? (context.data ? context.hasPreviousPage : null) : hasMoreHistory}
+            isLoadingHistory={showContext ? context.isFetchingPreviousPage : isLoadingHistory}
             onLoadOlder={() => {
-              void loadOlderMessages();
+              if (showContext) {
+                if (context.hasPreviousPage && !context.isFetching) void context.fetchPreviousPage();
+              } else void loadOlderMessages();
             }}
             isMobile={isMobile}
             onRename={activeConversation.can_write === false ? undefined : isPersonalConversation ? async title=>{await renamePersonalAgent(title);await Promise.all([queryClient.invalidateQueries({queryKey:['personal-agent']}),queryClient.invalidateQueries({queryKey:['chat']})]);} : title=>renameMutation.mutateAsync(title)}

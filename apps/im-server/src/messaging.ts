@@ -21,7 +21,7 @@ import { chatTaskCards, interactiveResponse, modelInteractiveContent, type Agent
 import { messageInput, messageMetadata, sendPrincipal, type MessageInput, type SendPrincipal, type SendMessageCommand } from './message-input.js';
 import { MessageRecords, type MessageMetadata, type MessageEventFrame, type MessageRelayRecord } from './message-records.js';
 import type { ChatAttachment, ChatMessage } from '@nano/product-contracts';
-import { contactDetail, contactPage } from './contacts.js';
+import { contactDetail, contactPage, peoplePage } from './contacts.js';
 import { lifecycle, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
 import { captureTaskContextAccess, revokeLostTaskContextAccess, taskContextEligible, taskContextEntryAllowed, taskContextRevocation } from './task-context-access.js';
 import {RelayDelivery} from './relay-delivery.js';
@@ -1205,6 +1205,10 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const last = matches[limit-1];
     return {messages, ...(matches.length > limit && last ? {next_cursor:Buffer.from(JSON.stringify({created_at:last.created_at,id:last.id})).toString('base64url')} : {})};
   } });
+  app.route({ ...chatRoute('listPeople'), handler: req => {
+    const viewer = ctx.identity.authenticateRequest(req);
+    return peoplePage(db, viewer, query(req, chatHttp.listPeople.route));
+  } });
   app.route({ ...chatRoute('listContacts'), handler: (req) => {
     const viewer = ctx.identity.authenticateRequest(req), q = query(req, chatHttp.listContacts.route);
     if (q.kind && !chatHttp.listContacts.query.shape.kind.safeParse(q.kind).success) fail(400, "invalid kind");
@@ -1562,6 +1566,55 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const reader = p.kind === 'gateway' ? s.agentUser(query(req, chatRelayHttp.unreadThreads.route).agent_id).id : p.id;
     return chatRelayHttp.unreadThreads.response.parse({unread_threads:listUnreadThreads(db,id,reader)});
   } });
+  function historyItems(id: string, rows: Row[], viewerId: string, summary: boolean): Row[] {
+    const items: Row[] = [];
+    for (const row of rows) {
+      for (const b of all(
+        db,
+        "SELECT * FROM agent_config_boundaries WHERE conversation_id=? AND before_message_id=?",
+        id,
+        row.id,
+      ))
+        items.push({
+          type: "agent_config_changed",
+          id: b.boundary_id,
+          conversation_id: id,
+          agent_id: b.agent_id,
+          before_message_id: row.id,
+          applied_at: b.applied_at,
+        });
+      const message = summary ? s.records.historySummary(id,row.id) : s.message(row.id);
+      items.push({ type: "message", message: s.records.senderView(message,viewerId) });
+    }
+    return items;
+  }
+
+  app.route({ ...chatRoute('messageContext'), handler: req => {
+    const viewer = ctx.identity.authenticateRequest(req);
+    const {conversation_id: id, message_id: messageId} = params(req);
+    s.access(viewer, id);
+    const {direction} = query(req, chatHttp.messageContext.route);
+    if (!chatHttp.messageContext.query.shape.direction.safeParse(direction).success) fail(400, "invalid direction");
+    const anchor = one(db, "SELECT id,rowid FROM messages WHERE conversation_id=? AND id=? AND thread_root_id IS NULL", id, messageId);
+    if (!anchor) fail(404, "message not found");
+
+    const radius = 25;
+    const beforeLimit = direction === "before" ? radius * 2 : radius;
+    const afterLimit = direction === "after" ? radius * 2 : radius;
+    const before = direction === "after" ? [] : all(db,
+      "SELECT id FROM messages WHERE conversation_id=? AND thread_root_id IS NULL AND rowid<? ORDER BY rowid DESC LIMIT ?",
+      id, anchor.rowid, beforeLimit + 1);
+    const after = direction === "before" ? [] : all(db,
+      "SELECT id FROM messages WHERE conversation_id=? AND thread_root_id IS NULL AND rowid>? ORDER BY rowid LIMIT ?",
+      id, anchor.rowid, afterLimit + 1);
+    const page = [...before.slice(0, beforeLimit).reverse(), ...(direction === "around" ? [anchor] : []), ...after.slice(0, afterLimit)];
+    return attachHumanAvatars(db, {
+      items: historyItems(id, page, viewer.id, true),
+      previous_cursor: (direction === "after" || before.length > beforeLimit) ? page[0]?.id ?? null : null,
+      next_cursor: (direction === "before" || after.length > afterLimit) ? page.at(-1)?.id ?? null : null,
+      execution_cleanup_revision: executionCleanupRevision(ctx, id),
+    });
+  } });
   app.route({ ...chatRoute('listMessages'), handler: (req) => {
     const p = s.principal(req),
       id = params(req).conversation_id,
@@ -1587,25 +1640,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     );
     const more = rows.length > limit;
     const page = rows.slice(0, limit).reverse();
-    const items: Row[] = [];
-    for (const row of page) {
-      for (const b of all(
-        db,
-        "SELECT * FROM agent_config_boundaries WHERE conversation_id=? AND before_message_id=?",
-        id,
-        row.id,
-      ))
-        items.push({
-          type: "agent_config_changed",
-          id: b.boundary_id,
-          conversation_id: id,
-          agent_id: b.agent_id,
-          before_message_id: row.id,
-          applied_at: b.applied_at,
-        });
-      const message = q.view === "summary" ? s.records.historySummary(id,row.id) : s.message(row.id);
-      items.push({ type: "message", message: s.records.senderView(message,p.id) });
-    }
+    const items = historyItems(id, page, p.id, q.view === "summary");
     const unreadThreads = !q.before_message_id && p.kind !== "gateway" ? listUnreadThreads(db, id, p.id) : undefined;
     const res = {
       items,

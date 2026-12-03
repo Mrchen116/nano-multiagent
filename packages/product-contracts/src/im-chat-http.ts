@@ -150,9 +150,13 @@ const contactBase = z.object({
   status:z.enum(['online','offline']).optional(),work_mode:z.enum(['global','single_thread']).optional(),
   collaboration_scope:z.enum(['team','project','owner_only']).optional(),
 });
-const contact = z.discriminatedUnion('kind',[
-  contactBase.extend({kind:z.literal('human'),username:string}), contactBase.extend({kind:z.literal('agent'),agent_id:string}),
-]);
+const humanContact = contactBase.extend({kind:z.literal('human'),username:string});
+const agentContact = contactBase.extend({kind:z.literal('agent'),agent_id:string});
+const contact = z.discriminatedUnion('kind',[humanContact,agentContact]);
+const peoplePage = z.object({
+  items: z.array(z.object({person:humanContact, agents:z.array(agentContact)})),
+  next_cursor: string.nullable(),
+});
 const conversations = '/im/v1/conversations';
 const details = '/im/v1/conversations/:conversation_id';
 const messages = '/im/v1/conversations/:conversation_id/messages';
@@ -160,6 +164,7 @@ const state = '/im/v1/conversations/:conversation_id/messages/:message_id/intera
 
 /** Chat operations used by the Web client and mounted by IM. Other principals retain their domain-specific authorization paths. */
 export const chatHttp = {
+  listPeople:endpoint('/im/v1/people','GET',peoplePage,none,z.object({q:string.optional(),cursor:string.optional()})),
   listContacts:endpoint('/im/v1/contacts','GET',z.object({items:z.array(contact),next_cursor:string.nullable()}),none,z.object({q:string,kind:contactKind.optional(),cursor:string.optional()})),
   getContact:endpoint('/im/v1/contacts/:user_id','GET',contact,none,none),
   listConversations:endpoint(conversations,'GET',z.object({items:z.array(conversation)}),none,z.object({scope:z.enum(['joined','public']).optional()})),
@@ -179,6 +184,9 @@ export const chatHttp = {
   }),none),
   getConversationCommands:endpoint('/im/v1/conversations/:conversation_id/commands','GET',z.object({items:z.array(commands)}),none,none),
   searchMessages:endpoint('/im/v1/messages/search','GET',searchPage,none,z.object({q:string,kind,cursor:string.optional()})),
+  messageContext:endpoint('/im/v1/conversations/:conversation_id/messages/:message_id/context','GET',
+    z.object({items:z.array(timeline),previous_cursor:string.nullable(),next_cursor:string.nullable(),execution_cleanup_revision:number}),
+    none,z.object({direction:z.enum(['around','before','after'])})),
   listMessages:endpoint(messages,'GET',historyPage,none,z.object({limit:number.optional(),before_message_id:string.optional(),view:z.literal('summary').optional()})),
   getMessageDetail:endpoint('/im/v1/conversations/:conversation_id/messages/:message_id','GET',z.object({message,execution_cleanup_revision:number}),none,none),
   createMessage:endpoint(messages,'POST',message,z.object({
