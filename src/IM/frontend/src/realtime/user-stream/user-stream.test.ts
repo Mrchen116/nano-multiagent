@@ -55,6 +55,8 @@ interface MutableSession {
   accessToken: string | null;
 }
 
+const activeDisposers: Array<() => void> = [];
+
 function setup(overrides: Partial<UserStreamRuntimeDependencies> = {}) {
   // Isolate the runtime-owned queue from timers the Vitest/jsdom worker already carries.
   vi.clearAllTimers();
@@ -78,7 +80,15 @@ function setup(overrides: Partial<UserStreamRuntimeDependencies> = {}) {
     resolveUrl: (token) => `ws://im.test/im/ws/user?token=${token}`,
     ...overrides
   };
-  const runtime = createUserStreamRuntime(dependencies);
+  const rawRuntime = createUserStreamRuntime(dependencies);
+  const runtime: typeof rawRuntime = {
+    retryNow: () => rawRuntime.retryNow(),
+    subscribe: (subscriber) => {
+      const dispose = rawRuntime.subscribe(subscriber);
+      activeDisposers.push(dispose);
+      return dispose;
+    },
+  };
   return {
     runtime,
     session,
@@ -105,6 +115,9 @@ describe("user stream runtime", () => {
   });
 
   afterEach(() => {
+    while (activeDisposers.length > 0) {
+      activeDisposers.pop()?.();
+    }
     vi.useRealTimers();
     sessionStorage.clear();
   });
@@ -488,5 +501,125 @@ describe("user stream runtime", () => {
     expect(recovered).toHaveBeenCalledTimes(2);
     expect(errors).toHaveLength(1);
     expect(errors[0]).toBeInstanceOf(UserStreamRecoveryError);
+  });
+
+  it("keeps disconnects silent within the 5s grace window when reconnect succeeds quickly", async () => {
+    const onConnectionStatus = vi.fn();
+    const { runtime } = setup();
+    const dispose = runtime.subscribe({ onEvent: vi.fn(), onConnectionStatus });
+    await settle();
+    FakeSocket.instances[0]!.open();
+    onConnectionStatus.mockClear();
+
+    FakeSocket.instances[0]!.disconnect();
+    expect(onConnectionStatus).not.toHaveBeenCalled();
+
+    // Reconnect attempt fires at 1s and opens cleanly well within the 5s grace period.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(2);
+    FakeSocket.instances[1]!.open();
+
+    // Advance well past 5s to confirm the grace timer was cleared on open.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onConnectionStatus.mock.calls.every(([status]) => status === null)).toBe(true);
+    dispose();
+  });
+
+  it("surfaces reconnecting status at 5s even when beginConnection hangs in ensureSession/sync", async () => {
+    const onConnectionStatus = vi.fn();
+    let releaseSync!: () => void;
+    const sync = vi
+      .fn()
+      .mockResolvedValueOnce({ maxEventId: 0 })
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ maxEventId: number }>((resolve) => {
+            releaseSync = () => resolve({ maxEventId: 1 });
+          }),
+      );
+    const { runtime } = setup({ sync });
+    const dispose = runtime.subscribe({ onEvent: vi.fn(), onConnectionStatus });
+    await settle();
+    FakeSocket.instances[0]!.open();
+    onConnectionStatus.mockClear();
+
+    // Disconnect starts 1s retryTimer + 5s graceTimer.
+    FakeSocket.instances[0]!.disconnect();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settle();
+    // Now beginConnection() is hung inside sync() with retryTimer === null.
+    expect(onConnectionStatus).not.toHaveBeenCalled();
+
+    // 4s later (5s total since disconnect), graceTimer must survive beginConnection() and fire.
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(onConnectionStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: "reconnecting", retryAt: expect.any(Number) }),
+    );
+
+    releaseSync();
+    await settle();
+    FakeSocket.instances[1]!.open();
+    expect(onConnectionStatus).toHaveBeenLastCalledWith(null);
+    dispose();
+  });
+
+  it("retries immediately on retryNow, window online, and foreground visibilitychange, and cleans up listeners", async () => {
+    const sync = vi
+      .fn()
+      .mockResolvedValueOnce({ maxEventId: 0 })
+      .mockRejectedValueOnce(new Error("offline-1"))
+      .mockRejectedValueOnce(new Error("offline-2"))
+      .mockRejectedValueOnce(new Error("offline-3"))
+      .mockResolvedValue({ maxEventId: 2 });
+    const { runtime } = setup({ sync });
+    const dispose = runtime.subscribe({ onEvent: vi.fn() });
+    await settle();
+    FakeSocket.instances[0]!.open();
+
+    // Disconnect -> 1s backoff -> fails sync (schedules 2s backoff) -> online triggers immediately.
+    FakeSocket.instances[0]!.disconnect();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settle();
+    expect(sync).toHaveBeenCalledTimes(2);
+
+    // Waiting on 2s timer: window online cuts the wait immediately.
+    window.dispatchEvent(new Event("online"));
+    await settle();
+    expect(sync).toHaveBeenCalledTimes(3);
+
+    // Waiting on next timer: visibilitychange -> visible cuts the wait immediately.
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    expect(sync).toHaveBeenCalledTimes(4);
+
+    // Waiting on next timer: manual retryNow succeeds.
+    runtime.retryNow();
+    await settle();
+    expect(sync).toHaveBeenCalledTimes(5);
+    expect(FakeSocket.instances).toHaveLength(2);
+
+    // Dispose unbinds window/document listeners so subsequent online events do nothing.
+    dispose();
+    const callsAfterDispose = sync.mock.calls.length;
+    window.dispatchEvent(new Event("online"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    expect(sync).toHaveBeenCalledTimes(callsAfterDispose);
+  });
+
+  it("does not allow retryNow or online events to bypass an active server cooldown", async () => {
+    const resolveUrl = vi.fn().mockRejectedValueOnce(new UserStreamCooldownError(20)).mockResolvedValue("ws://im.test/s");
+    const { runtime } = setup({ resolveUrl });
+    const dispose = runtime.subscribe({ onEvent: vi.fn() });
+    await settle();
+    expect(resolveUrl).toHaveBeenCalledTimes(1);
+
+    runtime.retryNow();
+    window.dispatchEvent(new Event("online"));
+    await settle();
+    expect(resolveUrl).toHaveBeenCalledTimes(1);
+    dispose();
   });
 });

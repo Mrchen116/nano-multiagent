@@ -59,5 +59,16 @@ export function useAuthConfig(enabled = true) {
     void load();
   }, [enabled, load]);
 
+  useEffect(() => {
+    if (!enabled || !error) return;
+    const handleOnline = () => {
+      void load();
+    };
+    window.addEventListener("online", handleOnline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+    };
+  }, [enabled, error, load]);
+
   return { config, loading, error, retry: load };
 }

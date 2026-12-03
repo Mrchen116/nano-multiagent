@@ -8,7 +8,7 @@ import { desktopScopedKey } from '../../desktop/desktop-context';
  */
 export function openChatDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(desktopScopedKey('im-message-attempts'), 2);
+    const request = indexedDB.open(desktopScopedKey('im-message-attempts'), 3);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains('attempts')) {
@@ -19,6 +19,10 @@ export function openChatDatabase(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains('watermarks')) {
         const watermarks = db.createObjectStore('watermarks', {keyPath: ['userId', 'conversationId']});
         watermarks.createIndex('user', 'userId');
+      }
+      if (!db.objectStoreNames.contains('chat_snapshots')) {
+        const snapshots = db.createObjectStore('chat_snapshots', {keyPath: ['userId', 'kind']});
+        snapshots.createIndex('user', 'userId');
       }
     };
     request.onsuccess = () => resolve(request.result);

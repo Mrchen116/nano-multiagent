@@ -1854,6 +1854,12 @@ fn persist_auth_session_from_im(
     let owner_id = session.user.owner_id;
     let username = session.user.username;
     let user = &upstream_json["user"];
+    // Strip any token keys defensively so cached_user only persists non-sensitive profile data.
+    let mut cached_user_value = user.clone();
+    if let Some(obj) = cached_user_value.as_object_mut() {
+        obj.remove("access_token");
+        obj.remove("refresh_token");
+    }
 
     let entry = StoredSessionEntry {
         user_id: user_id.clone(),
@@ -1861,6 +1867,7 @@ fn persist_auth_session_from_im(
         username,
         refresh_token,
         updated_at: now_secs(),
+        cached_user: cached_user_value.is_object().then_some(cached_user_value),
     };
 
     let config = state.host_config.read().unwrap();
@@ -2344,7 +2351,14 @@ fn mime_for_path(path: &Path) -> &'static str {
 }
 
 fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cfg: &PersistedHostConfig, bundle_sha: Option<&str>) -> String {
-    let payload = json!({
+    let (has_stored_session, cached_user) = {
+        let sessions = state.sessions.read().unwrap();
+        match sessions.by_origin.get(&cfg.im_origin) {
+            Some(entry) => (true, entry.cached_user.clone()),
+            None => (false, None),
+        }
+    };
+    let mut payload = json!({
         "bundleSha": bundle_sha,
         "imOrigin": cfg.im_origin,
         "contextEpoch": cfg.context_epoch,
@@ -2354,7 +2368,13 @@ fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cfg: &Persist
         "hostLogPath": state.paths.host_log_path().to_string_lossy(),
         "pendingServerSwitch": state.pending_server_switch.lock().unwrap().clone(),
         "deepLinkError": state.deep_link_error.lock().unwrap().clone(),
+        "hasStoredSession": has_stored_session,
+        "cachedUser": cached_user,
     });
+    // Legacy or hand-edited sessions.json may contain a partial/corrupt cached_user; drop it cleanly instead of panicking.
+    if !generated_desktop_local::valid_desktop_boot(&payload) {
+        payload["cachedUser"] = Value::Null;
+    }
     assert!(generated_desktop_local::valid_desktop_boot(&payload), "Invalid Desktop boot context");
     let tag = format!(
         "<script>window.{}={};document.documentElement.dataset.crewdenDesktop='true';</script>",
@@ -3455,5 +3475,108 @@ mod tests {
             .await
             .unwrap();
         assert!(!acl_html.contains("磁盘空间"), "Permission-denied error page must not blame disk space: {acl_html}");
+    }
+
+    #[tokio::test]
+    async fn boot_script_injects_cached_user_on_session_and_degrades_cleanly_on_corrupt_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        let ui = Arc::new(NoopUiBridge::default());
+        let origin = "http://127.0.0.1:9911";
+        let host = start_host_server(paths.clone(), Some(origin), None, ui).await.unwrap();
+        let cfg = host.state.host_config.read().unwrap().clone();
+
+        let extract_boot = |html: &str| -> Value {
+            let prefix = format!("window.{}=", generated_desktop_local::DESKTOP_BOOT_GLOBAL);
+            let start = html.find(&prefix).expect("boot global missing") + prefix.len();
+            let rest = &html[start..];
+            let end = rest.find(";document.documentElement").expect("boot terminator missing");
+            serde_json::from_str(&rest[..end]).expect("boot payload should be valid json")
+        };
+
+        // 1. No stored session -> hasStoredSession: false, cachedUser: null
+        let empty_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let empty_boot = extract_boot(&empty_html);
+        assert_eq!(empty_boot["hasStoredSession"], json!(false));
+        assert_eq!(empty_boot["cachedUser"], Value::Null);
+
+        // 2. Persisting a valid session stores cached_user without any token fields and injects it.
+        let upstream = json!({
+            "user": {
+                "id": "u-1",
+                "username": "alice",
+                "owner_id": "owner-1",
+                "display_name": "Alice",
+                "locale": "zh",
+                "default_entry_node_id": null,
+                "owned_node_ids": [],
+                "created_at": "2026-12-01T00:00:00Z",
+                "membership_status": "active",
+                "is_company_admin": false,
+                "access_token": "must-not-leak",
+                "refresh_token": "must-not-leak-rt"
+            },
+            "access_token": "at-secret",
+            "refresh_token": "rt-secret"
+        });
+        persist_auth_session_from_im(&host.state, origin, &upstream, None).unwrap();
+        let stored_on_disk: StoredSessionsFile =
+            serde_json::from_str(&fs::read_to_string(paths.sessions_path()).unwrap()).unwrap();
+        let stored_entry = stored_on_disk.by_origin.get(origin).expect("session persisted");
+        let persisted_user = stored_entry.cached_user.as_ref().expect("cached_user persisted");
+        assert_eq!(persisted_user["id"], json!("u-1"));
+        assert!(persisted_user.get("access_token").is_none());
+        assert!(persisted_user.get("refresh_token").is_none());
+
+        let authed_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let authed_boot = extract_boot(&authed_html);
+        assert_eq!(authed_boot["hasStoredSession"], json!(true));
+        assert_eq!(authed_boot["cachedUser"]["id"], json!("u-1"));
+        assert_eq!(authed_boot["cachedUser"]["display_name"], json!("Alice"));
+
+        // 3. Legacy sessions.json without cached_user deserializes cleanly and injects cachedUser: null.
+        let legacy_json = json!({
+            "by_origin": {
+                origin: {
+                    "user_id": "u-1",
+                    "owner_id": "owner-1",
+                    "username": "alice",
+                    "refresh_token": "rt-legacy",
+                    "updated_at": 100
+                }
+            }
+        });
+        let legacy_file: StoredSessionsFile = serde_json::from_value(legacy_json).unwrap();
+        assert!(legacy_file.by_origin.get(origin).unwrap().cached_user.is_none());
+        *host.state.sessions.write().unwrap() = legacy_file;
+        let legacy_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let legacy_boot = extract_boot(&legacy_html);
+        assert_eq!(legacy_boot["hasStoredSession"], json!(true));
+        assert_eq!(legacy_boot["cachedUser"], Value::Null);
+
+        // 4. Corrupt cached_user on disk degrades cachedUser to null without panicking.
+        host.state
+            .sessions
+            .write()
+            .unwrap()
+            .by_origin
+            .get_mut(origin)
+            .unwrap()
+            .cached_user = Some(json!({ "id": 12345, "broken": true }));
+        let corrupt_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let corrupt_boot = extract_boot(&corrupt_html);
+        assert_eq!(corrupt_boot["hasStoredSession"], json!(true));
+        assert_eq!(corrupt_boot["cachedUser"], Value::Null);
+
+        // 5. Clearing the session removes cached_user and injects hasStoredSession: false.
+        clear_auth_session_for_origin(&host.state, origin, None);
+        let cleared_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let cleared_boot = extract_boot(&cleared_html);
+        assert_eq!(cleared_boot["hasStoredSession"], json!(false));
+        assert_eq!(cleared_boot["cachedUser"], Value::Null);
     }
 }

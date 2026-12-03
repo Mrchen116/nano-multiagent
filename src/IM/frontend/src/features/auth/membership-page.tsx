@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "../../i18n";
 import { AuthAlert, AuthPageFrame } from "./auth-page-frame";
+import { AuthRecoveryScreen } from "./auth-recovery-screen";
 import { currentUser, joinTeam } from "./member-api";
 import { accountEnabled, useAuthStore } from "./auth-store";
 
@@ -14,12 +15,15 @@ export function MembershipPage() {
   const user = useAuthStore(s => s.user);
   const hydrated = useAuthStore(s => s.hydrated);
   const hydrationError = useAuthStore(s => s.hydrationError);
+  const retryHydrate = useCallback(() => {
+    void useAuthStore.getState().hydrate();
+  }, []);
   useEffect(() => { if (!hydrated) useAuthStore.getState().hydrate(); }, [hydrated]);
   const location = useLocation();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  if (!hydrated && hydrationError) return <div role="alert">{t("auth.feedback.serviceUnavailable")} <button onClick={() => void useAuthStore.getState().hydrate()}>{t("company.refresh")}</button></div>;
+  if (!hydrated && hydrationError) return <AuthRecoveryScreen onRetry={retryHydrate} />;
   if (!hydrated) return null;
   if (!user) return <Navigate to="/login" replace />;
   const from = safeReturnPath((location.state as { from?: string } | null)?.from);

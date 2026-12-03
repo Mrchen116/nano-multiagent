@@ -1,7 +1,11 @@
 import { create } from "zustand";
 import type { AuthUser, BrowserSession } from '@nano/product-contracts/im-identity-http';
+import { forgetAllOriginChatListCaches, forgetChatListCache } from "../chat/chat-list-cache";
+import { clearCachedProfile, peekCachedProfileUserId, saveCachedProfile } from "./cached-profile";
 
 export type { AuthUser, BrowserSession } from '@nano/product-contracts/im-identity-http';
+
+export type AuthSessionMode = "unknown" | "offline_cached" | "online" | "signed_out";
 
 export const AUTH_STORAGE_KEY = "im_auth_v1";
 
@@ -20,18 +24,25 @@ export function accountEnabled(user: AuthUser | null | undefined): boolean {
   return !!user && (user.account_status === "active" || !!user.personal_space_enabled || user.membership_status === "active");
 }
 
+interface AuthClearOptions {
+  preservePersistence?: boolean;
+}
+
 interface AuthState {
   accessToken: string | null;
   user: AuthUser | null;
   hydrated: boolean;
   hydrationError: boolean;
+  sessionMode: AuthSessionMode;
+  offlineRecovering: boolean;
+  offlineRetryAt: number | null;
   revision: number;
   verifiedAt: number | null;
   isAuthenticated(): boolean;
   setSession(session: BrowserSession, serverVerified?: boolean): void;
   setTokens(tokens: { access_token: string }): void;
   replaceUser(user: AuthUser): boolean;
-  clear(): void;
+  clear(options?: AuthClearOptions): void;
   hydrate(): Promise<void>;
 }
 
@@ -40,28 +51,83 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   hydrated: false,
   hydrationError: false,
+  sessionMode: "unknown",
+  offlineRecovering: false,
+  offlineRetryAt: null,
   revision: 0,
   verifiedAt: null,
   isAuthenticated() { return Boolean(get().accessToken && get().user); },
   setSession(session, serverVerified = false) {
-    set({ accessToken: session.access_token, user: session.user, hydrated: true,
-      hydrationError: false, revision: get().revision + 1, verifiedAt: serverVerified ? Date.now() : null });
+    if (accountEnabled(session.user)) {
+      saveCachedProfile(session.user);
+    } else {
+      clearCachedProfile();
+      void forgetChatListCache(session.user.id);
+    }
+    set({
+      accessToken: session.access_token,
+      user: session.user,
+      hydrated: true,
+      hydrationError: false,
+      sessionMode: "online",
+      offlineRecovering: false,
+      offlineRetryAt: null,
+      revision: get().revision + 1,
+      verifiedAt: serverVerified ? Date.now() : null,
+    });
   },
   setTokens(tokens) {
-    if (get().user) set({ accessToken: tokens.access_token });
+    if (get().user) {
+      set({
+        accessToken: tokens.access_token,
+        sessionMode: "online",
+        offlineRecovering: false,
+        offlineRetryAt: null,
+      });
+    }
   },
   replaceUser(user) {
     if (get().user?.id !== user.id || !get().accessToken) return false;
+    if (accountEnabled(user)) {
+      saveCachedProfile(user);
+    } else {
+      clearCachedProfile();
+      void forgetChatListCache(user.id);
+    }
     set({ user });
     return true;
   },
-  clear() {
+  clear(options) {
     discardLegacyStoredAuth();
-    set({ accessToken: null, user: null, hydrated: true, hydrationError: false, revision: get().revision + 1, verifiedAt: null });
+    if (!options?.preservePersistence) {
+      const previousUserId = get().user?.id ?? peekCachedProfileUserId();
+      clearCachedProfile();
+      if (previousUserId) {
+        void forgetChatListCache(previousUserId);
+      } else {
+        void forgetAllOriginChatListCaches();
+      }
+    }
+    set({
+      accessToken: null,
+      user: null,
+      hydrated: true,
+      hydrationError: false,
+      sessionMode: "signed_out",
+      offlineRecovering: false,
+      offlineRetryAt: null,
+      revision: get().revision + 1,
+      verifiedAt: null,
+    });
   },
   async hydrate() {
     // Old script-readable credentials are deliberately discarded, never exchanged.
     discardLegacyStoredAuth();
+    if (get().sessionMode === "offline_cached") {
+      const { retryOfflineSessionNow } = await import("./auth-session");
+      retryOfflineSessionNow();
+      return;
+    }
     const revision = get().revision;
     if (!get().hydrated && get().hydrationError) {
       set({ hydrationError: false });

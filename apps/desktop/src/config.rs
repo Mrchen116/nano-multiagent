@@ -596,6 +596,8 @@ pub struct StoredSessionEntry {
     pub username: String,
     pub refresh_token: String,
     pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_user: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

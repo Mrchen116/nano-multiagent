@@ -61,10 +61,13 @@ export interface UserStreamRuntimeDependencies {
 
 export interface UserStreamRuntime {
   subscribe(subscriber: UserStreamSubscriber): () => void;
+  /** Immediately attempt reconnection when waiting on backoff (no-op during server cooldown). */
+  retryNow(): void;
 }
 
 const SOCKET_OPEN = 1;
 const MAX_BACKOFF_EXPONENT = 5;
+export const SILENT_RECONNECT_GRACE_MS = 5_000;
 
 export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependencies): UserStreamRuntime {
   const subscribers = new Set<UserStreamSubscriber>();
@@ -78,6 +81,10 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   let sessionUnsubscribe: (() => void) | null = null;
   let retryTimer: number | null = null;
   let pingTimer: number | null = null;
+  let graceTimer: number | null = null;
+  let disconnectedSince: number | null = null;
+  let pendingRetryAt: number | null = null;
+  let pendingStatusKind: "reconnecting" | "cooldown" | null = null;
   let generation = 0;
   let reconnectAttempt = 0;
   let activeUserId: string | null = null;
@@ -97,6 +104,16 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     for (const subscriber of subscribers) subscriber.onConnectionStatus?.(status);
   }
 
+  function clearGraceState(): void {
+    if (graceTimer !== null) {
+      window.clearTimeout(graceTimer);
+      graceTimer = null;
+    }
+    disconnectedSince = null;
+    pendingRetryAt = null;
+    pendingStatusKind = null;
+  }
+
   function clearTimers(): void {
     if (retryTimer !== null) {
       window.clearTimeout(retryTimer);
@@ -110,6 +127,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
 
   function invalidateConnection(): void {
     setReadContinuity(null);
+    clearGraceState();
     setConnectionStatus(null);
     generation += 1;
     clearTimers();
@@ -296,13 +314,72 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     setReadContinuity(null);
     clearTimers();
     const delay = Math.max(minimumDelay, Math.min(30_000, 1000 * 2 ** Math.min(reconnectAttempt, MAX_BACKOFF_EXPONENT)));
-    setConnectionStatus({ kind, retryAt: Date.now() + delay });
+    const retryAt = Date.now() + delay;
+    pendingRetryAt = retryAt;
+    pendingStatusKind = kind;
+    if (kind === "cooldown") {
+      if (graceTimer !== null) {
+        window.clearTimeout(graceTimer);
+        graceTimer = null;
+      }
+      disconnectedSince = null;
+      setConnectionStatus({ kind: "cooldown", retryAt });
+    } else {
+      const now = Date.now();
+      if (disconnectedSince === null) {
+        disconnectedSince = now;
+      }
+      const elapsed = now - disconnectedSince;
+      if (elapsed >= SILENT_RECONNECT_GRACE_MS || connectionStatus !== null) {
+        if (graceTimer !== null) {
+          window.clearTimeout(graceTimer);
+          graceTimer = null;
+        }
+        setConnectionStatus({ kind: "reconnecting", retryAt });
+      } else if (graceTimer === null) {
+        // Keep the grace timer independent of beginConnection()'s clearTimers() so a hung
+        // ensureSession()/sync() still surfaces the banner once 5s have elapsed.
+        const remaining = Math.max(0, SILENT_RECONNECT_GRACE_MS - elapsed);
+        graceTimer = window.setTimeout(() => {
+          graceTimer = null;
+          if (subscribers.size === 0 || socket?.readyState === SOCKET_OPEN) return;
+          setConnectionStatus({
+            kind: pendingStatusKind ?? "reconnecting",
+            retryAt: pendingRetryAt ?? Date.now(),
+          });
+        }, remaining);
+      }
+    }
     reconnectAttempt += 1;
     retryTimer = window.setTimeout(() => {
       retryTimer = null;
       void beginConnection();
     }, delay);
   }
+
+  function retryNow(): void {
+    if (subscribers.size === 0) return;
+    if (socket?.readyState === SOCKET_OPEN) return;
+    if (pendingStatusKind === "cooldown" || connectionStatus?.kind === "cooldown") return;
+    if (retryTimer === null) return;
+    clearTimers();
+    reconnectAttempt = 0;
+    pendingRetryAt = Date.now();
+    if (connectionStatus !== null) {
+      setConnectionStatus({ kind: "reconnecting", retryAt: pendingRetryAt });
+    }
+    void beginConnection();
+  }
+
+  const handleOnline = () => {
+    retryNow();
+  };
+
+  const handleVisibilityChange = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "visible") {
+      retryNow();
+    }
+  };
 
   async function beginConnection(): Promise<void> {
     if (subscribers.size === 0) return;
@@ -372,6 +449,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     nextSocket.onopen = () => {
       if (currentGeneration !== generation || socket !== nextSocket) return;
       reconnectAttempt = 0;
+      clearGraceState();
       setConnectionStatus(null);
       setReadContinuity(readiness.userId);
       nextSocket.send(
@@ -405,12 +483,19 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   }
 
   return {
+    retryNow,
     subscribe(subscriber) {
       subscribers.add(subscriber);
       subscriber.onReadContinuity?.(continuousAccount);
       subscriber.onConnectionStatus?.(connectionStatus);
       if (subscribers.size === 1) {
         sessionUnsubscribe = dependencies.subscribeSession(reconcileSession);
+        if (typeof window !== "undefined") {
+          window.addEventListener("online", handleOnline);
+        }
+        if (typeof document !== "undefined") {
+          document.addEventListener("visibilitychange", handleVisibilityChange);
+        }
         void beginConnection();
       }
       let disposed = false;
@@ -421,6 +506,12 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
         if (subscribers.size > 0) return;
         sessionUnsubscribe?.();
         sessionUnsubscribe = null;
+        if (typeof window !== "undefined") {
+          window.removeEventListener("online", handleOnline);
+        }
+        if (typeof document !== "undefined") {
+          document.removeEventListener("visibilitychange", handleVisibilityChange);
+        }
         invalidateConnection();
       };
     }

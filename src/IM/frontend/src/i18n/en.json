@@ -30,6 +30,8 @@
       "usernameTaken": "That username is already taken.",
       "invalidCredentials": "The username or password is incorrect.",
       "serviceUnavailable": "The authentication service is temporarily unavailable. Try again shortly.",
+      "recoveryTitle": "Unable to reach Crewden",
+      "recoverySubtitle": "Check your network connection and retry to continue.",
       "identifierTooLong": "Use no more than 254 characters.",
       "emailRequired": "Enter your email address.",
       "emailInvalid": "Enter a valid email address.",
@@ -1426,6 +1428,7 @@
       "search": "Search…",
       "searchTitle": "Search",
       "exitSearch": "Back to conversations",
+      "offlineEmpty": "You're offline. Chats will load once connected.",
       "clearSearch": "Clear search",
       "searchHint": "Search conversations and messages",
       "noSearchResults": "No results found",
@@ -1637,6 +1640,7 @@
       "forkToastSub": "Brought in the full history up to the fork point — the agent remembers it.",
       "loading": "Loading messages…",
       "historyError": "Couldn’t load messages",
+      "offlineHistory": "You're offline. Message history will load once connected.",
       "earlierContext": "Load earlier messages",
       "laterContext": "Load later messages",
       "latestContext": "Back to latest",
@@ -2269,9 +2273,12 @@
     }
   },
   "realtime": {
-    "reconnecting": "Real-time updates disconnected. Check your network; retrying in {{seconds}}s.",
+    "reconnecting": "Connection interrupted. Retrying in {{seconds}}s.",
     "cooldown": "Real-time updates are busy. Retrying automatically in {{seconds}}s.",
-    "retrying": "Reconnecting real-time updates… Check your network if this continues.",
+    "retrying": "Reconnecting…",
+    "offlineCached": "Offline — viewing cached chats. Reconnecting in {{seconds}}s.",
+    "offlineRetrying": "Offline — trying to reconnect…",
+    "retryNow": "Retry now",
     "signInAgain": "Sign in again"
   },
   "onboarding": {

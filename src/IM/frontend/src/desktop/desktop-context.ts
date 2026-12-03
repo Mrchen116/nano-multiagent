@@ -134,6 +134,8 @@ export function getDesktopBootContext(): DesktopWindowBootContext | null {
     hostLogPath: raw.hostLogPath,
     pendingServerSwitch: raw.pendingServerSwitch ?? null,
     deepLinkError: raw.deepLinkError ?? null,
+    hasStoredSession: raw.hasStoredSession,
+    cachedUser: raw.cachedUser ?? null,
   };
 }
 

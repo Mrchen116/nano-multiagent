@@ -87,12 +87,15 @@ export function DesktopServerSwitchModal() {
     setActionError(null);
     try {
       const updated = await switchDesktopServer(pendingSwitch.target_origin);
-      useAuthStore.getState().clear();
+      // Preserve the outgoing server's origin-scoped offline caches when switching servers.
+      useAuthStore.getState().clear({ preservePersistence: true });
       updateDesktopBootContext({
         imOrigin: updated.im_origin,
         contextEpoch: updated.context_epoch,
         pendingServerSwitch: null,
         deepLinkError: null,
+        hasStoredSession: undefined,
+        cachedUser: null,
       });
       setPendingSwitch(null);
       window.location.assign("/login");

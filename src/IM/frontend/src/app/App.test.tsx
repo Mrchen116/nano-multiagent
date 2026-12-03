@@ -66,7 +66,12 @@ describe("App shell", () => {
       for (const [subscriber] of spy.mock.calls) subscriber.onConnectionStatus?.({ kind: "cooldown", retryAt: Date.now() + 30000 });
     });
     expect(screen.getByRole("status")).toHaveTextContent("30");
-    expect(screen.getByRole("link", { name: /sign in again/i })).toHaveAttribute("href", "/login");
+    expect(screen.queryByRole("link", { name: /sign in again/i })).not.toBeInTheDocument();
+    act(() => {
+      for (const [subscriber] of spy.mock.calls) subscriber.onConnectionStatus?.({ kind: "reconnecting", retryAt: Date.now() + 8000 });
+    });
+    expect(screen.getByRole("button", { name: /retry now|立即重试/i })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /sign in again/i })).not.toBeInTheDocument();
     act(() => {
       for (const [subscriber] of spy.mock.calls) subscriber.onConnectionStatus?.(null);
     });

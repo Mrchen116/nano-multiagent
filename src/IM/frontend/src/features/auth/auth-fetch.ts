@@ -36,6 +36,14 @@ export async function authFetch(path: string, init?: RequestInit): Promise<Respo
   const initialSession = useAuthStore.getState();
   const initialToken = initialSession.accessToken;
   const initialUserId = initialSession.user?.id;
+  if (initialSession.sessionMode === "offline_cached" && !initialToken) {
+    // Keep offline_cached requests single-flight on the background refresh loop instead of
+    // firing unauthenticated requests that return 401 and trigger parallel refreshes.
+    return new Response(JSON.stringify({ detail: "Offline session awaiting reconnection" }), {
+      status: 503,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
   if ((!init?.method || init.method === 'GET') && !init?.signal?.aborted) {
     const saved = takePageRead(path,initialToken);
     if (saved) return saved;

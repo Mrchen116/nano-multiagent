@@ -68,3 +68,8 @@ const runtime = createUserStreamRuntime({
 export function subscribeUserStream(subscriber: UserStreamSubscriber): () => void {
   return runtime.subscribe(subscriber);
 }
+
+/** Immediately retry the shared user stream if it is waiting on reconnect backoff. */
+export function retryUserStreamNow(): void {
+  runtime.retryNow();
+}
