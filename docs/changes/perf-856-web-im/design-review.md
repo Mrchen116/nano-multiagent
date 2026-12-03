@@ -23,3 +23,14 @@
 #### Author Resolutions
 
 R1-W1 accepted。设计增加已提交协作范围变化的无身份目录失效通知，覆盖未参加相关会话的团队浏览器，并明确分页撤项及断线恢复验证。
+
+## Round 2
+
+- Reviewer target 为独立 Gate 2 reviewer（Codex，design_review），复核设计版本 `4d4d99969`。
+- Review mode 为 closure。变更只补充 M2 的联系人缓存失效与验证路径。其余设计、增量契约及 M1 性能验收判断沿用 Round 1。
+- Started at `2026-12-03T13:24:02+09:00`。Completed at `2026-12-03T13:24:25+09:00`。Duration 为 23 秒。
+- Verdict 为 **Approved，0 CRITICAL / 0 WARNING**。
+
+### 历史问题闭环
+
+**R1-W1 · closed。** Author Resolution 新增由中心向在线有效团队成员发送的不含身份信息的失效通知。复核 `apps/im-server/src/control.ts` 的实际提交流程，协作范围变化在数据库事务完成后交给 `publishScopeTransition`。现有 `gateway.broadcast` 支持按账号推送给在线浏览器，已有 `broadcastUserProfileUpdated` 演示了服务端按当前资格筛选可见受众，故中心具备覆盖从未与助手聊天的观看者的落点。Web 在全局 `useMembershipCache` 已订阅事件与连接恢复；`user-stream-runtime.ts` 每次连接均调用恢复订阅者。设计已明确按账号撤下旧页、从第一页重新授权读取，以及同一浏览者常驻时的撤项、再搜索和静置请求验收。该路径能关闭 Round 1 指出的持续陈旧窗口；产品运行结果由 M2 验证。
