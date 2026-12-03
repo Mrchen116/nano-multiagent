@@ -44,10 +44,11 @@
   - [auth-form-fields.tsx](../../../../src/IM/frontend/src/features/auth/auth-form-fields.tsx) & [auth-page-frame.tsx](../../../../src/IM/frontend/src/features/auth/auth-page-frame.tsx)：支持 `AuthTextField.labelAction`/`inputMode`/`placeholder` 与 `AuthPageFrame.subtitle: ReactNode`。
   - [auth-page.css](../../../../src/IM/frontend/src/features/auth/auth-page.css)：保留左右分栏并收紧认证卡片垂直节奏（44px 输入框/按钮与协调插画比例），同步补充 Desktop 紧凑模式下的 OAuth 按钮样式。
   - [en.json](../../../../src/IM/frontend/src/i18n/en.json)、[zh.json](../../../../src/IM/frontend/src/i18n/zh.json) & [auth-phase1-flows.test.tsx](../../../../src/IM/frontend/src/features/auth/auth-phase1-flows.test.tsx)：补齐中英文两步文案、清理未使用的 `emailCodeHint` 键，并补齐两步注册正常/复用/纠错/429/服务端回跳回归测试。
+  - [server.ts](../../../../apps/im-server/src/server.ts) & [server.test.ts](../../../../apps/im-server/tests/e2e/server.test.ts)（用户明确要求顺手带上）：将 Fastify `keepAliveTimeout` 从 `5000` 提升至 `95000` 并设置 `app.server.headersTimeout = 100000`，严格大于 `cloudflared` 默认 90s 源站空闲连接池超时，消除反向代理复用临界空闲连接转发 `POST /im/v1/auth/login` 等请求时触发 `connection reset by peer` / 502 的竞态。
 
 ## 验证
 
-- 自动化测试：`npx vitest run src/features/auth/ src/i18n/i18n.test.ts`（10 组测试、86 个用例全过）、`npx tsc --noEmit` 与 `npm --prefix src/IM/frontend run build` 通过。
+- 自动化测试：`npx vitest run src/features/auth/ src/i18n/i18n.test.ts`（10 组测试、86 个用例全过）、`pnpm exec vitest run apps/im-server/tests/e2e/server.test.ts apps/im-server/tests/auth-email-recovery.test.ts`、`npx tsc --noEmit`、`pnpm --filter @nano/im-server build` 与 `npm --prefix src/IM/frontend run build` 通过。
 - 真实浏览器渲染与用户验收（Playwright Chromium）：
   - `1280×800` 下 `/login`（564px）、`/register` Step 1（564px）、`/register` Step 2 英文/简体中文（564px）全部零滚动完整一屏呈现且切步零高度跳动；
   - `390×844` 移动端 Step 1 / Step 2 均零溢出；

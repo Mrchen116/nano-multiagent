@@ -102,9 +102,13 @@ export async function createServer(options: ServerOptions = {}) {
     // A received request may wait through multiple bounded node RPCs. Destroying
     // its socket early turns a recoverable configuration receipt into a proxy 502.
     connectionTimeout: 0,
-    keepAliveTimeout: 5000,
+    // Stay strictly above cloudflared's 90s default origin keep-alive pool so the
+    // reverse proxy closes idle loopback sockets first and never hits RST/502 on POST.
+    keepAliveTimeout: 95000,
     trustProxy: false,
   });
+  // Node requires headersTimeout > keepAliveTimeout to avoid cutting off reused connections.
+  app.server.headersTimeout = 100000;
   const allowPrivateHttp = options.allowPrivateHttp ?? (process.env.IM_ALLOW_PRIVATE_HTTP === "1");
   const releaseBaseUrl = options.releaseBaseUrl ?? process.env.IM_RELEASE_BASE_URL?.trim();
   const authConfig = resolveAuthConfig(process.env, options.authConfig);

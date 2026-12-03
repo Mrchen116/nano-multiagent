@@ -8,7 +8,7 @@
 - Head: `85f7a92d3`（含代码实现与 review 修复提交）
 - Commits: `391e12b96`, `85f7a92d3`
 - Included dirty files: 无（全部改动在独立 worktree 中提交）
-- 受影响模块：`src/IM/frontend/src/features/auth/`、`src/IM/frontend/src/i18n/`
+- 受影响模块：`src/IM/frontend/src/features/auth/`、`src/IM/frontend/src/i18n/`、`apps/im-server/src/server.ts`（按用户指示顺手带上生产 502 keep-alive 超时修复）
 
 ## 最终结构
 

@@ -30,6 +30,6 @@
 - 重要目标和关键设计覆盖：两步注册流、保留左右分栏与显示名、副标题内联邮箱与修改入口、OAuth 并排双列与无障碍标签、桌面紧凑视口零溢出全部覆盖。
 - 开放问题 / pending / inconclusive：无。
 - 最终 delta 校对（适用时）：`no spec delta`，已由独立审查者确认 `aligned`。
-- 版本变化后保留 / 补验的判断与依据：`85f7a92d3` 仅修改 `register-page.tsx` 状态机逻辑、单测与未用 i18n 键，未改动任何 CSS 或组件布局结构，前期 Playwright 渲染与紧凑视口证据继续有效。
+- 版本变化后保留 / 补验的判断与依据：`85f7a92d3` 仅修改 `register-page.tsx` 状态机逻辑、单测与未用 i18n 键，未改动任何 CSS 或组件布局结构，前期 Playwright 渲染与紧凑视口证据继续有效；按用户明确指示顺手带上的 `apps/im-server/src/server.ts`（`keepAliveTimeout: 95000` / `headersTimeout = 100000`）仅调整 HTTP Keep-Alive 超时常数并附带 `server.test.ts` 自动化断言验证，不影响前期前端审查结论。
 - 测试资源回收结果 / 例外保留项、owner 与回收触发（适用时）：所有临时 Playwright 静态服务与浏览器进程已在脚本 `finally` 中关闭；截图保存在会话 scratch 目录，未进入仓内。
 - 交付范围与剩余事项：提交 PR 至 `develop`，待 CI 通过后合入并部署至 Mini 生产环境，合入后清理开发 worktree。
