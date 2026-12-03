@@ -1,5 +1,6 @@
 import {viewerRequest, viewerFragment} from './window-bridge.js';
 import { z } from 'zod';
+import { identityUser } from './im-identity-http.js';
 import { workerRuntimes, workerRuntimeCatalogItemSchema } from './worker-runtimes.js';
 
 const str = z.string(), bool = z.boolean(), int = z.number().int();
@@ -95,6 +96,7 @@ export const desktopBootPayload = z.object({
   bundleSha:str.nullable().optional(), imOrigin:str.min(1), contextEpoch:int, platform:z.enum(['darwin-arm64','win32-x64']),
   seedReady:bool.optional(), seedError:str.nullable().optional(), hostLogPath:str.optional(),
   pendingServerSwitch:z.object({target_origin:str, is_cleartext_http:bool}).nullable().optional(), deepLinkError:str.nullable().optional(),
+  hasStoredSession:bool.optional(), cachedUser:identityUser.nullable().optional(),
 });
 export type DesktopBootPayload = z.output<typeof desktopBootPayload>;
 

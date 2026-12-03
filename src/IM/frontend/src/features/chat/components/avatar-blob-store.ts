@@ -9,6 +9,7 @@ const blobUrls = new Map<string, string>();
 const inFlight = new Map<string, { promise: Promise<void>; controller: AbortController }>();
 const failedKeys = new Set<string>();
 const listeners = new Set<() => void>();
+let retryRevision = 0;
 
 function notifyListeners(): void {
   listeners.forEach((listener) => listener());
@@ -39,6 +40,8 @@ function storeBlobUrl(key: string, objectUrl: string): void {
 }
 
 function ensureAvatarBlobLoaded(userId: string, avatarVersion: string): void {
+  const auth = useAuthStore.getState();
+  if (auth.sessionMode === "offline_cached" && !auth.accessToken) return;
   const viewerScope = currentViewerScope();
   const key = cacheKeyFor(viewerScope, userId, avatarVersion);
   if (blobUrls.has(key)) {
@@ -108,16 +111,22 @@ function getAvatarBlobSnapshot(userId?: string, avatarVersion?: string | null): 
 
 /** Subscribe to an account-scoped, single-flight in-memory `ObjectURL` for a human user's custom avatar. */
 export function useUserAvatarUrl(userId?: string, avatarVersion?: string | null): string | null {
+  const offlineCached = useAuthStore((s) => s.sessionMode === "offline_cached" && !s.accessToken);
   const url = useSyncExternalStore(
     subscribeAvatarBlob,
     () => getAvatarBlobSnapshot(userId, avatarVersion),
     () => null,
   );
+  const retry = useSyncExternalStore(
+    subscribeAvatarBlob,
+    () => retryRevision,
+    () => 0,
+  );
 
   useEffect(() => {
-    if (!userId || typeof avatarVersion !== "string" || !avatarVersion) return;
+    if (offlineCached || !userId || typeof avatarVersion !== "string" || !avatarVersion) return;
     ensureAvatarBlobLoaded(userId, avatarVersion);
-  }, [userId, avatarVersion]);
+  }, [userId, avatarVersion, offlineCached, retry]);
 
   return url;
 }
@@ -167,6 +176,7 @@ export function evictUserAvatarBlobs(userId: string, keepVersion?: string | null
 export function resetFailedAvatarBlobs(): void {
   if (!failedKeys.size) return;
   failedKeys.clear();
+  retryRevision += 1;
   notifyListeners();
 }
 

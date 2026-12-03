@@ -235,6 +235,14 @@ describe("stale-while-error preservation across secondary settings and chat PA v
     await act(async () => {
       await client.invalidateQueries({ queryKey: ["personal-agent", TEST_AUTH_USER.id] });
     });
+    // Single transient poll failure keeps the sidebar quiet while preserving Pocket PA.
+    expect(screen.queryByRole("button", { name: /Retry|重试/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Pocket PA/i })).toBeVisible();
+
+    // A second consecutive poll failure surfaces the retry notice while keeping Pocket PA reachable.
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["personal-agent", TEST_AUTH_USER.id] });
+    });
 
     expect(await screen.findByRole("button", { name: /Retry|重试/i })).toBeVisible();
     expect(screen.getByRole("button", { name: /Pocket PA/i })).toBeVisible();
