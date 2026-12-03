@@ -165,6 +165,103 @@ function readJsonl(path: string): Record<string, unknown>[] {
     .map(l => JSON.parse(l) as Record<string, unknown>);
 }
 
+async function exportSandboxArchive(params: {
+  archiveDir: string;
+  sandboxDir: string;
+  actionsLogPath: string;
+  identity: {
+    agentId: string;
+    ownerId: string;
+    conversationId: string;
+    rootSessionId: string;
+  };
+  stage: string;
+  timezone: string;
+  taskId?: string;
+}): Promise<string> {
+  const { archiveDir, sandboxDir, actionsLogPath, identity, stage, timezone, taskId } = params;
+  await rm(archiveDir, { recursive: true, force: true });
+  await mkdir(archiveDir, { recursive: true });
+
+  const dshHome = join(sandboxDir, 'dsh-home');
+  if (existsSync(dshHome)) {
+    await cp(dshHome, join(archiveDir, 'runtime'), {
+      recursive: true,
+      filter: src => !src.endsWith('/runtime.json') && !src.endsWith('.sock'),
+    });
+  }
+  const imPath = join(sandboxDir, 'im.sqlite');
+  if (existsSync(imPath)) {
+    await cp(imPath, join(archiveDir, 'im.sqlite'));
+  }
+  const nanoDir = join(sandboxDir, 'workspace', '.nanoassistant');
+  if (existsSync(nanoDir)) {
+    await cp(nanoDir, join(archiveDir, 'workspace', '.nanoassistant'), { recursive: true });
+  }
+  if (existsSync(actionsLogPath)) {
+    await cp(actionsLogPath, join(archiveDir, 'halo_actions.jsonl'));
+  }
+
+  const sessionMap = new Map<string, { sessionId: string; isDream: boolean; modelCalls: number }>();
+  sessionMap.set(identity.rootSessionId, { sessionId: identity.rootSessionId, isDream: false, modelCalls: 0 });
+  const reqLog = join(sandboxDir, 'audit', 'requests.jsonl');
+  if (existsSync(reqLog)) {
+    for (const row of readJsonl(reqLog)) {
+      const sid = String(row.sessionId ?? '').trim();
+      if (!sid) continue;
+      const isDream = Boolean(row.isDream) || sid.startsWith('dreaming-');
+      const existing = sessionMap.get(sid);
+      if (existing) {
+        existing.modelCalls++;
+        if (isDream) existing.isDream = true;
+      } else {
+        sessionMap.set(sid, { sessionId: sid, isDream, modelCalls: 1 });
+      }
+    }
+  }
+  let dreamIdx = 0;
+  let subIdx = 0;
+  const sessions = [...sessionMap.values()].map(item => {
+    const isRoot = item.sessionId === identity.rootSessionId;
+    const kind = isRoot ? 'root' : item.isDream ? 'dreaming' : 'subagent';
+    const title = isRoot
+      ? '主会话（PA Root）'
+      : item.isDream
+        ? `Dreaming #${++dreamIdx}`
+        : `子会话 #${++subIdx}`;
+    return {
+      sessionId: item.sessionId,
+      rootSessionId: identity.rootSessionId,
+      agentId: identity.agentId,
+      stage,
+      kind,
+      title,
+      modelCalls: item.modelCalls,
+    };
+  });
+
+  await writeFile(
+    join(archiveDir, 'archive.json'),
+    JSON.stringify(
+      {
+        version: 1,
+        taskId: taskId ?? '',
+        stage,
+        agentId: identity.agentId,
+        ownerId: identity.ownerId,
+        conversationId: identity.conversationId,
+        rootSessionId: identity.rootSessionId,
+        timezone,
+        sessions,
+      },
+      null,
+      2,
+    ) + '\n',
+    'utf8',
+  );
+  return archiveDir;
+}
+
 function stripEvalLinksDeep(value: unknown): unknown {
   if (typeof value === 'string') {
     return value
@@ -1007,6 +1104,18 @@ async function handleRunCheckpoint(payload: Record<string, unknown>) {
     };
   } finally {
     await rig?.close();
+    const archiveDir = typeof payload.archiveDir === 'string' && payload.archiveDir.trim() ? payload.archiveDir.trim() : '';
+    if (archiveDir) {
+      await exportSandboxArchive({
+        archiveDir,
+        sandboxDir,
+        actionsLogPath: join(sandboxDir, 'halo_actions.jsonl'),
+        identity,
+        stage: 'checkpoint',
+        timezone,
+        taskId: typeof payload.taskId === 'string' ? payload.taskId : undefined,
+      }).catch(err => console.error('[halo-archive-export-error]', err));
+    }
     await rm(sandboxDir, { recursive: true, force: true });
   }
 }
@@ -1366,6 +1475,18 @@ async function handleRunEpisode(payload: Record<string, unknown>) {
     };
   } finally {
     await rig?.close();
+    const archiveDir = typeof payload.archiveDir === 'string' && payload.archiveDir.trim() ? payload.archiveDir.trim() : '';
+    if (archiveDir) {
+      await exportSandboxArchive({
+        archiveDir,
+        sandboxDir,
+        actionsLogPath: join(sandboxDir, 'halo_actions.jsonl'),
+        identity,
+        stage: 'episode',
+        timezone,
+        taskId: typeof payload.taskId === 'string' ? payload.taskId : undefined,
+      }).catch(err => console.error('[halo-archive-export-error]', err));
+    }
     await rm(sandboxDir, { recursive: true, force: true });
   }
 }
@@ -1742,6 +1863,18 @@ async function handleRunLifecycle(payload: Record<string, unknown>) {
     };
   } finally {
     await rig?.close();
+    const archiveDir = typeof payload.archiveDir === 'string' && payload.archiveDir.trim() ? payload.archiveDir.trim() : '';
+    if (archiveDir) {
+      await exportSandboxArchive({
+        archiveDir,
+        sandboxDir,
+        actionsLogPath: join(sandboxDir, 'halo_actions.jsonl'),
+        identity,
+        stage: 'lifecycle',
+        timezone,
+        taskId: typeof payload.taskId === 'string' ? payload.taskId : undefined,
+      }).catch(err => console.error('[halo-archive-export-error]', err));
+    }
     await rm(sandboxDir, { recursive: true, force: true });
   }
 }

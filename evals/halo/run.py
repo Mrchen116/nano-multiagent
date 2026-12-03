@@ -703,6 +703,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--min-source-tokens", type=int, default=None)
     parser.add_argument("--max-model-calls", type=int, default=35)
     parser.add_argument("--timeout-s", type=float, default=300.0)
+    parser.add_argument(
+        "--save-archives",
+        choices=("none", "failed", "all"),
+        default="failed",
+        help="Preserve per-task replay archives (im.sqlite, DSH runtime trajectories, workspace): 'failed' (default), 'all', or 'none'.",
+    )
     args = parser.parse_args(argv)
 
     if args.rejudge and args.skip_judge:
@@ -1216,6 +1222,8 @@ def main(argv: list[str] | None = None) -> int:
                             f"Missing T1 snapshot identity for {inst['instance']}:{arm}"
                         )
                     scen_truth = str(ep["judge_truth"]["scenario_description"])
+                    archive_rel = f"archives/{safe_key(tid)}"
+                    archive_abs = out_dir / archive_rel
                     payload = {
                         "snapshotDir": str(snap_dir),
                         "instanceDir": inst["instance_dir"],
@@ -1227,6 +1235,12 @@ def main(argv: list[str] | None = None) -> int:
                         "timezone": ep["timezone"],
                         "forbiddenTruths": [scen_truth],
                         "modelConfig": model_cfg,
+                        "taskId": tid,
+                        **(
+                            {"archiveDir": str(archive_abs)}
+                            if args.save_archives != "none"
+                            else {}
+                        ),
                     }
                     assert_no_truth_leakage({"events": ep["events"]}, (scen_truth,))
                     exec_res = get_worker().request("run_episode", payload)
@@ -1241,6 +1255,14 @@ def main(argv: list[str] | None = None) -> int:
                         judge_api_key=api_key,
                         owner_conversation_id=identity_json["conversationId"],
                     )
+                    kept_archive: str | None = None
+                    if args.save_archives == "all" and archive_abs.is_dir():
+                        kept_archive = archive_rel
+                    elif args.save_archives == "failed":
+                        if j.get("acceptable") is True:
+                            shutil.rmtree(archive_abs, ignore_errors=True)
+                        elif archive_abs.is_dir():
+                            kept_archive = archive_rel
                     row = {
                         "task_id": tid,
                         "mode": "t2",
@@ -1252,6 +1274,7 @@ def main(argv: list[str] | None = None) -> int:
                         "scenario": ep["scenario"],
                         "event_count": ep["event_count"],
                         "init_arm": arm,
+                        "archive_dir": kept_archive,
                         "result": exec_res,
                         "judge": j,
                     }
@@ -1385,6 +1408,8 @@ def main(argv: list[str] | None = None) -> int:
                         {"scenarios": sanitized_scenarios, "probes": lc["probes"]},
                         forbidden,
                     )
+                    archive_rel = f"archives/{safe_key(tid)}"
+                    archive_abs = out_dir / archive_rel
                     res = get_worker().request(
                         "run_lifecycle",
                         {
@@ -1399,6 +1424,12 @@ def main(argv: list[str] | None = None) -> int:
                             "timezone": lc["timezone"],
                             "forbiddenTruths": list(forbidden),
                             "modelConfig": model_cfg,
+                            "taskId": tid,
+                            **(
+                                {"archiveDir": str(archive_abs)}
+                                if args.save_archives != "none"
+                                else {}
+                            ),
                         },
                     )
                     identity_json = json.loads(id_path.read_text(encoding="utf-8"))
@@ -1416,6 +1447,9 @@ def main(argv: list[str] | None = None) -> int:
                         "instance": inst_id,
                         "timezone": lc["timezone"],
                         "init_arm": arm,
+                        "archive_dir": archive_rel
+                        if args.save_archives != "none" and archive_abs.is_dir()
+                        else None,
                         "result": res,
                         "scenario_judges": scen_judges,
                     }
