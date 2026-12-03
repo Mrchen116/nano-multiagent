@@ -51,11 +51,15 @@ describe("PeopleDirectoryPage", () => {
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
-        if (url.includes("/im/v1/contacts")) {
-          return jsonResponse({
-            items: [
-              { user_id: "u-self", kind: "human", display_name: "Alex Chen", username: "alex" },
-              { user_id: "u-lin", kind: "human", display_name: "Lin Xia", username: "linxia" },
+        if (url.includes("/im/v1/people")) {
+          const q = new URL(url, "http://im.test").searchParams.get("q");
+          const self = {
+            person: {user_id:"u-self", kind:"human", display_name:"Alex Chen", username:"alex"},
+            agents: [],
+          };
+          const lin = {
+            person: {user_id:"u-lin", kind:"human", display_name:"Lin Xia", username:"linxia"},
+            agents: [
               {
                 user_id: "pa-lin",
                 kind: "agent",
@@ -64,7 +68,7 @@ describe("PeopleDirectoryPage", () => {
                 owner_id: "o-lin",
                 owner_user_id: "u-lin",
                 display_name: "Lin Assistant",
-                status: "online"
+                status: "online",
               },
               {
                 user_id: "ag-qa",
@@ -73,11 +77,11 @@ describe("PeopleDirectoryPage", () => {
                 owner_id: "o-lin",
                 owner_user_id: "u-lin",
                 display_name: "QA Inspector",
-                status: "online"
-              }
+                status: "online",
+              },
             ],
-            next_cursor: null
-          });
+          };
+          return jsonResponse({items:q ? [lin] : [self, lin], next_cursor:null});
         }
         if (url.endsWith("/im/v1/conversations") && init?.method === "POST") {
           postBodies.push(JSON.parse(String(init.body)));
@@ -106,7 +110,7 @@ describe("PeopleDirectoryPage", () => {
 
     await user.type(screen.getByRole("searchbox"), "@linxia");
     expect(screen.queryByTestId("person-row-u-self")).toBeNull();
-    expect(screen.getByTestId("person-row-u-lin")).toBeVisible();
+    expect(await screen.findByTestId("person-row-u-lin")).toBeVisible();
 
     await user.click(within(screen.getByTestId("person-row-u-lin")).getByRole("button", { name: /Lin Assistant/ }));
     expect(await screen.findByText("Opened DM")).toBeVisible();
@@ -119,6 +123,36 @@ describe("PeopleDirectoryPage", () => {
     ]);
   });
 
+  it("requests the next page only on demand, and searches the entire directory with a fresh cursor", async () => {
+    const user = userEvent.setup();
+    const paths: URL[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "http://im.test");
+      paths.push(path);
+      const search = path.searchParams.get("q") || "";
+      const cursor = path.searchParams.get("cursor");
+      const id = search ? "found" : cursor ? "second" : "first";
+      return jsonResponse({
+        items:[{person:{user_id:id,kind:"human",display_name:id,username:id},agents:[]}],
+        next_cursor:!search && !cursor ? "after-first" : null,
+      });
+    }));
+
+    renderPeoplePage();
+    const first = await screen.findByTestId("person-row-first");
+    expect(within(first).getByRole("button", {name:"Message"})).toBeEnabled();
+    expect(paths).toHaveLength(1);
+    expect(await screen.findByText("1 shown")).toBeVisible();
+    await user.click(screen.getByRole("button",{name:"Load more"}));
+    expect(await screen.findByTestId("person-row-second")).toBeVisible();
+    expect(paths[1]?.searchParams.get("cursor")).toBe("after-first");
+    await user.type(screen.getByRole("searchbox"), "remote");
+    expect(await screen.findByTestId("person-row-found")).toBeVisible();
+    expect(screen.queryByTestId("person-row-second")).toBeNull();
+    expect(paths.at(-1)?.searchParams.get("q")).toBe("remote");
+    expect(paths.at(-1)?.searchParams.has("cursor")).toBe(false);
+  });
+
   it("shows a retryable error state instead of masquerading as empty when contacts fail to load", async () => {
     const user = userEvent.setup();
     let failed = true;
@@ -127,7 +161,7 @@ describe("PeopleDirectoryPage", () => {
       vi.fn(async () => {
         if (failed) return new Response("boom", { status: 503 });
         return jsonResponse({
-          items: [{ user_id: "u-self", kind: "human", display_name: "Alex Chen", username: "alex" }],
+          items: [{person:{ user_id: "u-self", kind: "human", display_name: "Alex Chen", username: "alex" }, agents:[]}],
           next_cursor: null
         });
       })

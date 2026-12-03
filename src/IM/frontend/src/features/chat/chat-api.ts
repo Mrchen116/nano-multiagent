@@ -57,6 +57,24 @@ export async function listMessages(
   return page;
 }
 
+/** Read a bounded interval of main-timeline summaries without advancing the read boundary.
+ *
+ * Args:
+ *   conversationId: Authorized conversation containing the anchor.
+ *   messageId: Main message at the center or edge of the interval.
+ *   direction: Select the surrounding, preceding, or following messages.
+ *   signal: Cancels a read when the reader leaves this context.
+ * Returns:
+ *   Chronological items, continuation cursors and the execution cleanup revision.
+ */
+export function getMessageContext(
+  conversationId: string, messageId: string, direction: ChatQuery<'messageContext'>['direction'], signal: AbortSignal
+) {
+  return readChat(chatRequest('messageContext', {
+    params: {conversation_id: conversationId, message_id: messageId}, query: {direction}
+  }), 'messageContext', signal);
+}
+
 export function getMessageDetail(conversationId: string, messageId: string, signal: AbortSignal) {
   return readChat(chatRequest('getMessageDetail',{params:{conversation_id:conversationId,message_id:messageId}},{signal}), 'getMessageDetail');
 }

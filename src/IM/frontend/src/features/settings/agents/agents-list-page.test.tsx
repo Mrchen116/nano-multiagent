@@ -110,6 +110,9 @@ describe("agents list page", () => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.split("?")[0].endsWith("/im/v1/nodes")) return jsonResponse(SAMPLE_NODES);
       if (url.includes("/im/v1/contacts?")) {
+        if (new URL(url, "http://im.test").searchParams.get("kind") !== "agent") {
+          return jsonResponse({items: [], next_cursor: null});
+        }
         attempts += 1;
         return attempts === 1
           ? jsonResponse({ detail: "upstream unavailable" }, 503)

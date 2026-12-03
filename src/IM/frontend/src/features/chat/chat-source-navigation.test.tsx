@@ -60,7 +60,9 @@ async function openWorkSource(reply: string, getSource: () => Response | Promise
     const path = String(input);
     if (path.endsWith(`/room/messages/${reply}`)) return getSource();
     if (path.endsWith("/room/threads/root")) return response({root, following:false, items:timeline(message("other",root.id), message(reply,root.id)).items});
-    if (path.includes("before_message_id=")) return response(timeline(message(reply)));
+    if (path.includes(`/messages/${reply}/context?`)) return response({
+      ...timeline(message(reply)), previous_cursor:null, next_cursor:null, execution_cleanup_revision:0,
+    });
     if (path.includes("/room/messages?")) return response({...timeline(message("main")), next_before_message_id:pastMainPage ? "main" : null});
     if (path.endsWith("/conversations")) return response({items:[conversation]});
     if (path.endsWith("/conversations/room")) return response(conversation);
@@ -126,12 +128,83 @@ it("opens a Work thread link from its href without router return state", async (
   client.clear();
 });
 
-it("still pages to an older mainline source and returns to Work", async () => {
+it("reads the centered context of an older mainline source and returns to Work", async () => {
   const {view, client} = await openWorkSource("earlier", () => response({execution_cleanup_revision:0,message:message("earlier")}), {pastMainPage:true});
   await waitFor(() => expect(view.container.querySelector(".im-work-message-target")).toHaveAttribute("data-message-id", "earlier"), {timeout:5000});
   expect(screen.queryByRole("complementary", {name:"Thread"})).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", {name:/back to work/i}));
   expect(await screen.findByRole("link", {name:"Open original"})).toBeVisible();
+  view.unmount();
+  client.clear();
+});
+
+it("reads adjacent context on demand and returns to the live tail without joining across the gap", async () => {
+  await signIn();
+  const pages: string[] = [];
+  const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), "http://im.test");
+    if (url.pathname.endsWith("/context")) {
+      const direction = url.searchParams.get("direction")!;
+      pages.push(direction);
+      const ids = direction === "around" ? ["left", "target", "right"] : [direction];
+      return response({items:timeline(...ids.map(id=>message(id))).items, execution_cleanup_revision:0,
+        previous_cursor: direction === "before" ? null : ids[0],
+        next_cursor: direction === "after" ? null : ids.at(-1)});
+    }
+    if (url.pathname.endsWith("/messages")) return response({...timeline(message("latest")), next_before_message_id:"latest"});
+    if (url.pathname.endsWith("/conversations")) return response({items:[conversation]});
+    if (url.pathname.endsWith("/conversations/room")) return response(conversation);
+    return response([]);
+  });
+  vi.stubGlobal("fetch",fetcher);
+  const router = createMemoryRouter([{path:"/chat/:conversationId",element:<ChatWorkspacePage/>}], {initialEntries:["/chat/room?message_id=target"]});
+  const client = createTestQueryClient();
+  const view = render(withDataRouter(client,router));
+  await waitFor(()=>expect(view.container.querySelector(".im-work-message-target")).toHaveAttribute("data-message-id","target"));
+  expect(screen.queryByText("Message latest")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button",{name:"Load earlier messages"}));
+  expect(await screen.findByText("Message before")).toBeVisible();
+  fireEvent.click(screen.getByRole("button",{name:"Load later messages"}));
+  expect(await screen.findByText("Message after")).toBeVisible();
+  expect(pages).toEqual(["around","before","after"]);
+  act(()=>{ for (const listener of userStream) listener.onEvent?.({
+    eventType:"message.discarded", eventId:21, payload:{conversation_id:"room",message_id:"left",reason:"empty_visible_reply"}
+  }); });
+  await waitFor(()=>expect(screen.queryByText("Message left")).not.toBeInTheDocument());
+  expect(fetcher.mock.calls.some(([url])=>String(url).endsWith("/read"))).toBe(false);
+  fireEvent.click(screen.getByRole("button",{name:"Back to latest"}));
+  expect(await screen.findByText("Message latest")).toBeVisible();
+  expect(screen.queryByText("Message target")).not.toBeInTheDocument();
+  view.unmount();
+  client.clear();
+});
+
+it("cancels old context when its chat is revoked and ignores the late page", async () => {
+  await signIn();
+  let revoked = false;
+  let finish!: (value: Response) => void;
+  let signal: AbortSignal | null | undefined;
+  vi.stubGlobal("fetch",vi.fn(async(input: RequestInfo | URL, init?:RequestInit) => {
+    const url = new URL(String(input), "http://im.test");
+    if (url.pathname.endsWith("/context")) {
+      signal = init?.signal;
+      return new Promise<Response>(done=>{finish=done;});
+    }
+    if (url.pathname.endsWith("/messages")) return response({...timeline(message("latest")),next_before_message_id:"latest"});
+    if (url.pathname.endsWith("/conversations")) return response({items:revoked ? [] : [conversation]});
+    if (url.pathname.endsWith("/conversations/room")) return revoked ? response({detail:"unavailable"},404) : response(conversation);
+    return response([]);
+  }));
+  const client = createTestQueryClient();
+  const router = createMemoryRouter([{path:"/chat/:conversationId",element:<ChatWorkspacePage/>},{path:"/chat",element:<div>Chats</div>}],{initialEntries:["/chat/room?message_id=target"]});
+  const view = render(withDataRouter(client,router));
+  await waitFor(()=>expect(finish).toBeDefined());
+  revoked = true;
+  act(()=>{ for(const listener of userStream) listener.onEvent?.({eventType:"conversation.membership_changed",payload:{conversation_id:"room"}}); });
+  await waitFor(()=>expect(signal?.aborted).toBe(true));
+  await act(async()=>finish(response({items:timeline(message("target")).items,execution_cleanup_revision:0,previous_cursor:null,next_cursor:null})));
+  expect(await screen.findByText("Chats")).toBeVisible();
+  expect(screen.queryByText("Message target")).not.toBeInTheDocument();
   view.unmount();
   client.clear();
 });
@@ -180,4 +253,29 @@ it('keeps source visits in the app and offers an explicit return to the originat
  expect(router.state.location.pathname).toBe('/chat/history');
  expect(router.state.location.search).toBe('?message_id=old');
  expect(await screen.findByText('/chat/pa')).toBeInTheDocument();
+});
+
+it("tracks the ordinary read boundary when a search result is already on the live timeline", async () => {
+  await signIn();
+  const reads: string[] = [];
+  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(input), "http://im.test").pathname;
+    if (path.endsWith("/read")) {
+      reads.push(JSON.parse(String(init?.body)).last_read_message_id);
+      return response({});
+    }
+    if (path.endsWith("/messages")) return response(timeline(message("near"), {...message("latest"),created_at:"2026-09-09T00:01:00Z"}));
+    if (path.endsWith("/conversations")) return response({items:[conversation]});
+    if (path.endsWith("/conversations/room")) return response(conversation);
+    return response([]);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const router = createMemoryRouter([{path:"/chat/:conversationId",element:<ChatWorkspacePage/>}], {initialEntries:["/chat/room?message_id=near"]});
+  const client = createTestQueryClient();
+  const view = render(withDataRouter(client,router));
+  await waitFor(() => expect(view.container.querySelector(".im-work-message-target")).toHaveAttribute("data-message-id","near"));
+  fireEvent.scroll(view.container.querySelector(".chat-pane-messages")!);
+  await waitFor(() => expect(reads).toContain("latest"));
+  expect(fetcher.mock.calls.some(([url]) => String(url).includes("/context?"))).toBe(false);
+  view.unmount();client.clear();
 });

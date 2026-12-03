@@ -165,6 +165,8 @@
     "home": "Crewden workspace"
   },
   "people": {
+    "loadedCount": "{{count}} shown",
+    "loadMore": "Load more",
     "title": "People",
     "subtitle": "Browse teammates, their public personal assistants, and managed Agents.",
     "search": "Search teammates by name or @username…",
@@ -1635,6 +1637,9 @@
       "forkToastSub": "Brought in the full history up to the fork point — the agent remembers it.",
       "loading": "Loading messages…",
       "historyError": "Couldn’t load messages",
+      "earlierContext": "Load earlier messages",
+      "laterContext": "Load later messages",
+      "latestContext": "Back to latest",
       "historyLoading": "Loading earlier messages…",
       "historyEnd": "No earlier messages",
       "toolCall": "tool call",

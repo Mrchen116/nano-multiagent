@@ -81,17 +81,17 @@ describe("stale-while-error preservation across polled and settings views", () =
     useAuthStore.getState().clear();
   });
 
-  it("keeps PeopleDirectoryPage list and search input when background contacts poll fails", async () => {
+  it("keeps PeopleDirectoryPage list and search input when a background directory refresh fails", async () => {
     let fail = false;
     vi.stubGlobal(
       "fetch",
       httpFixture(async (url) => {
-        if (url.includes("/contacts")) {
+        if (url.includes("/people")) {
           if (fail) return new Response(null, { status: 503 });
           return jsonResponse({
             items: [
-              { user_id: TEST_AUTH_USER.id, kind: "human", display_name: "Me", username: "me" },
-              { user_id: "u-2", kind: "human", display_name: "Lin Xia", username: "linxia" },
+              {person:{ user_id: TEST_AUTH_USER.id, kind: "human", display_name: "Me", username: "me" },agents:[]},
+              {person:{ user_id: "u-2", kind: "human", display_name: "Lin Xia", username: "linxia" },agents:[]},
             ],
             next_cursor: null,
           });
@@ -107,10 +107,11 @@ describe("stale-while-error preservation across polled and settings views", () =
     const search = screen.getByRole("searchbox");
     await userEvent.type(search, "Lin");
     expect(search).toHaveValue("Lin");
+    expect(await screen.findByText("Lin Xia")).toBeVisible();
 
     fail = true;
     await act(async () => {
-      await client.invalidateQueries({ queryKey: ["contacts", TEST_AUTH_USER.id] });
+      await client.invalidateQueries({ queryKey: ["people-directory", TEST_AUTH_USER.id] });
     });
 
     expect(await screen.findByText(/Could not refresh/i)).toBeVisible();

@@ -6003,7 +6003,7 @@ body {
 }
 
 .im-work-message-target { outline: 2px solid var(--im-accent); outline-offset: 4px; border-radius: 12px; }
-.im-work-chat-navigation { position:absolute; top:8px; left:50%; transform:translateX(-50%); z-index:25; display:flex; gap:12px; align-items:center; padding:8px 14px; background:var(--im-surface); border:1px solid var(--im-border); border-radius:10px; box-shadow:0 3px 10px #0001; font-size:12px; }
+.im-work-chat-navigation { width:max-content; max-width:calc(100% - 16px); flex-wrap:wrap; justify-content:center; position:absolute; top:8px; left:50%; transform:translateX(-50%); z-index:25; display:flex; gap:12px; align-items:center; padding:8px 14px; background:var(--im-surface); border:1px solid var(--im-border); border-radius:10px; box-shadow:0 3px 10px #0001; font-size:12px; }
 
 .chat-conversation-menu { position: relative; flex-shrink: 0; }
 .chat-conversation-menu-items {

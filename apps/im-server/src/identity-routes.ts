@@ -1,3 +1,4 @@
+import { broadcastContactDirectoryChange } from './contacts.js';
 import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { serviceHttp } from '@nano/product-contracts/im-service-http';
 import { settingsHttp } from '@nano/product-contracts/im-settings-http';
@@ -788,6 +789,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         await ctx.gateway.closeUser(user_id);
         if (!user.personal_space_enabled) await ctx.gateway.revokeOwner(user_id);
       }
+      broadcastContactDirectoryChange(ctx);
       return identityHttp.changeMember.response.parse(user);
     },
   });

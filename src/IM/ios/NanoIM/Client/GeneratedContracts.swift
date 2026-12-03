@@ -118,6 +118,7 @@ enum UserNotificationKindContract: String, Codable, CaseIterable, Sendable, Hash
 extension IMHTTPRoute {
     static let queries: [String: QueryFields] = [
         "GET /im/v1/company/members": .init(required: [], optional: ["cursor"]),
+        "GET /im/v1/people": .init(required: [], optional: ["q", "cursor"]),
         "GET /im/v1/contacts": .init(required: [], optional: ["q", "kind", "cursor"]),
         "GET /im/v1/messages/search": .init(required: ["q"], optional: ["kind", "limit", "cursor"]),
         "GET /im/v1/conversations": .init(required: [], optional: ["scope", "agent_id"]),
@@ -125,6 +126,7 @@ extension IMHTTPRoute {
         "GET /im/v1/conversations/:conversation_id/messages": .init(required: [], optional: ["limit", "before_message_id", "view", "agent_id"]),
         "POST /im/v1/conversations/:conversation_id/messages": .init(required: [], optional: ["agent_id"]),
         "GET /im/v1/conversations/:conversation_id/commands": .init(required: [], optional: ["agent_id"]),
+        "GET /im/v1/conversations/:conversation_id/messages/:message_id/context": .init(required: ["direction"], optional: []),
         "GET /im/v1/conversations/:conversation_id/messages/:message_id": .init(required: [], optional: ["agent_id"]),
         "GET /im/v1/conversations/:conversation_id/threads/:root_id": .init(required: [], optional: ["agent_id"]),
         "GET /im/v1/conversations/:conversation_id/unread-threads": .init(required: [], optional: ["agent_id"]),
@@ -170,6 +172,7 @@ extension IMHTTPRoute {
     static let generated: [IMHTTPRoute] = [
         .init("/im/v1/agents", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/bind", ["POST": .json]),
+        .init("/im/v1/people", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/contacts", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations", ["GET": .none, "HEAD": .none, "POST": .json]),
         .init("/im/v1/me", ["GET": .none, "HEAD": .none, "PATCH": .json]),
@@ -321,6 +324,7 @@ extension IMHTTPRoute {
         .init("/im/v1/agents/:agent_id/event-sources/:source_id/rotate-token", ["POST": .optionalJSON]),
         .init("/im/v1/agents/:agent_id/event-sources/:source_id/retry", ["POST": .optionalJSON]),
         .init("/im/v1/agents/:agent_id/event-sources/:source_id/recent", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/:conversation_id/messages/:message_id/context", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state", ["GET": .none, "HEAD": .none, "PUT": .json]),
         .init("/im/v1/conversations/:conversation_id/threads/:root_id/follow", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/channel-removals/:channel_id/actions/retry", ["POST": .optionalJSON]),

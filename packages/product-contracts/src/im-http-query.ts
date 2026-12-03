@@ -25,6 +25,7 @@ type Operations = { [P in ImHttpRouteTemplate]: `${(typeof imHttpRoutes)[P]['met
 
 export const imHttpQueries = {
   'GET /im/v1/company/members': fields([], ['cursor']),
+  'GET /im/v1/people': fields([], ['q', 'cursor']),
   'GET /im/v1/contacts': fields([], ['q', 'kind', 'cursor']),
   'GET /im/v1/messages/search': fields(['q'], ['kind', 'limit', 'cursor']),
   'GET /im/v1/conversations': fields([], ['scope','agent_id']),
@@ -32,6 +33,7 @@ export const imHttpQueries = {
   [`GET ${conversation}/messages`]: fields([], ['limit','before_message_id','view','agent_id']),
   [`POST ${conversation}/messages`]: agent,
   [`GET ${conversation}/commands`]: agent,
+  [`GET ${conversation}/messages/:message_id/context`]: fields(['direction'], []),
   [`GET ${conversation}/messages/:message_id`]: agent,
   [`GET ${conversation}/threads/:root_id`]: agent,
   [`GET ${conversation}/unread-threads`]: agent,
