@@ -90,7 +90,15 @@
       "closedDescription": "当前实例暂不开放新账号公开注册。",
       "continueGoogle": "使用 Google 继续",
       "continueGithub": "使用 GitHub 继续",
-      "displayHintEmail": "留空时默认使用邮箱前缀。"
+      "displayHintEmail": "留空时默认使用邮箱前缀。",
+      "continueEmail": "继续",
+      "sendingCode": "发送验证码中…",
+      "verifyTitle": "验证你的邮箱",
+      "verifySubtitlePrefix": "我们已向 ",
+      "verifySubtitleSuffix": " 发送了 6 位验证码。",
+      "changeEmail": "修改",
+      "resendCode": "重新发送",
+      "emailCodePlaceholder": "6 位验证码"
     },
     "logout": "退出登录",
     "scene": {

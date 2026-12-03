@@ -4,9 +4,12 @@ type AuthTextFieldProps = {
   id: string;
   label: string;
   optionalLabel?: string;
+  labelAction?: ReactNode;
   value: string;
   onValueChange: (value: string) => void;
   autoComplete: string;
+  inputMode?: "text" | "email" | "numeric";
+  placeholder?: string;
   hint?: string;
   error?: string;
   inputRef?: Ref<HTMLInputElement>;
@@ -18,9 +21,12 @@ export function AuthTextField({
   id,
   label,
   optionalLabel,
+  labelAction,
   value,
   onValueChange,
   autoComplete,
+  inputMode,
+  placeholder,
   hint,
   error,
   inputRef,
@@ -32,14 +38,16 @@ export function AuthTextField({
   const describedBy = [hintId, errorId].filter(Boolean).join(" ") || undefined;
   return (
     <div className="im-auth-field">
-      <label className="im-auth-label-row" htmlFor={id}>
-        <span>{label}</span>
-        {optionalLabel && <span className="im-auth-optional">{optionalLabel}</span>}
-      </label>
+      <div className="im-auth-label-row">
+        <label htmlFor={id}>{label}</label>
+        {labelAction ?? (optionalLabel && <span className="im-auth-optional">{optionalLabel}</span>)}
+      </div>
       <input
         id={id}
         ref={inputRef}
         type="text"
+        inputMode={inputMode}
+        placeholder={placeholder}
         autoComplete={autoComplete}
         value={value}
         onChange={(event) => onValueChange(event.target.value)}

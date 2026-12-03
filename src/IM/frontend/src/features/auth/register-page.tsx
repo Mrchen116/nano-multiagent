@@ -22,6 +22,7 @@ import { DEFAULT_AUTH_CONFIG, useAuthConfig } from "./use-auth-config";
 import { useAuthCooldown } from "./use-auth-cooldown";
 
 type RegistrationField = "inviteCode" | "username" | "email" | "emailCode" | "displayName" | "password";
+type RegistrationStep = "email" | "details";
 
 export function RegisterPage() {
   const { t } = useTranslation();
@@ -37,6 +38,8 @@ export function RegisterPage() {
   const { config: loadedConfig, error: configError, retry: retryConfig } = useAuthConfig();
   const config = loadedConfig ?? DEFAULT_AUTH_CONFIG;
 
+  const [step, setStep] = useState<RegistrationStep>("email");
+  const [lastSentEmail, setLastSentEmail] = useState<string>("");
   const [inviteCode, setInviteCode] = useState(initialInvite);
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
@@ -47,7 +50,6 @@ export function RegisterPage() {
   const [formError, setFormError] = useState<AuthFeedbackCode | null>(
     state?.oauthError ? oauthErrorToFeedbackCode(state.oauthError) : null,
   );
-  const [codeSentNotice, setCodeSentNotice] = useState(false);
   const [sendingCode, setSendingCode] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [responseErrorField, setResponseErrorField] = useState<RegistrationField | null>(null);
@@ -61,6 +63,7 @@ export function RegisterPage() {
 
   const emailRequired = config.email_verification_required;
   const inviteRequired = config.registration_mode === "invite";
+  const inEmailDetailsStep = emailRequired && step === "details";
 
   function feedback(code?: AuthFeedbackCode) {
     return code ? t(`auth.feedback.${code}`) : undefined;
@@ -93,7 +96,13 @@ export function RegisterPage() {
       focusField(responseErrorField);
       setResponseErrorField(null);
     }
-  }, [responseErrorField, submitting]);
+  }, [responseErrorField, submitting, step]);
+
+  useEffect(() => {
+    if (inEmailDetailsStep && !responseErrorField) {
+      emailCodeRef.current?.focus();
+    }
+  }, [inEmailDetailsStep]);
 
   function handleOAuth(provider: OAuthProviderName) {
     if (inviteRequired && !inviteCode.trim()) {
@@ -110,30 +119,45 @@ export function RegisterPage() {
     );
   }
 
-  async function handleSendCode() {
-    if (sendingCode || codeCooldown.remaining > 0) return;
+  async function requestEmailCode(advanceStep: boolean) {
+    if (sendingCode) return;
+    const normalizedEmail = email.trim();
     const errors: FieldErrors<RegistrationField> = {};
     if (inviteRequired && !inviteCode.trim()) errors.inviteCode = "inviteCodeRequired";
-    if (!email.trim()) errors.email = "emailRequired";
-    else if (!isValidEmail(email)) errors.email = "emailInvalid";
+    if (!normalizedEmail) errors.email = "emailRequired";
+    else if (!isValidEmail(normalizedEmail)) errors.email = "emailInvalid";
     if (Object.keys(errors).length > 0) {
       setFieldErrors((prev) => ({ ...prev, ...errors }));
       focusField(errors.inviteCode ? "inviteCode" : "email");
       return;
     }
+
+    // Reuse an already-sent active code when the user goes back and continues with the same email.
+    if (advanceStep && normalizedEmail === lastSentEmail && codeCooldown.remaining > 0) {
+      setFieldErrors({});
+      setFormError(null);
+      setStep("details");
+      return;
+    }
+    if (codeCooldown.remaining > 0) return;
+
     setSendingCode(true);
+    setFieldErrors({});
     setFormError(null);
-    setCodeSentNotice(false);
     try {
       const res = await sendEmailCode({
         purpose: "register",
-        email: email.trim(),
+        email: normalizedEmail,
         invite_code: inviteRequired ? inviteCode.trim() : undefined,
         locale: getCurrentLanguage(),
       });
-      setCodeSentNotice(true);
+      setLastSentEmail(normalizedEmail);
       codeCooldown.start(res.cooldown_seconds || 60);
-      emailCodeRef.current?.focus();
+      if (advanceStep) {
+        setStep("details");
+      } else {
+        emailCodeRef.current?.focus();
+      }
     } catch (error) {
       if (error instanceof AuthApiError && error.status === 429) {
         codeCooldown.start(error.retryAfter || 60);
@@ -141,8 +165,11 @@ export function RegisterPage() {
       }
       const mapped = registrationFeedbackForApiError(error);
       if (mapped) {
+        if (mapped.field === "email" || mapped.field === "inviteCode") {
+          setStep("email");
+        }
         setFieldErrors((prev) => ({ ...prev, [mapped.field]: mapped.code }));
-        focusField(mapped.field);
+        setResponseErrorField(mapped.field);
       } else if (error instanceof AuthApiError && error.code === "registration_closed") {
         setFormError("registrationClosed");
       } else {
@@ -151,6 +178,19 @@ export function RegisterPage() {
     } finally {
       setSendingCode(false);
     }
+  }
+
+  function handleContinueEmail(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void requestEmailCode(true);
+  }
+
+  function handleChangeEmail() {
+    if (submitting || sendingCode) return;
+    setStep("email");
+    setFieldErrors({});
+    setFormError(null);
+    setResponseErrorField("email");
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -168,6 +208,11 @@ export function RegisterPage() {
     });
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
+      if (emailRequired && (errors.inviteCode || errors.email)) {
+        setStep("email");
+        setResponseErrorField(errors.inviteCode ? "inviteCode" : "email");
+        return;
+      }
       const order: RegistrationField[] = ["inviteCode", "email", "emailCode", "username", "displayName", "password"];
       const first = order.find((field) => errors[field]);
       if (first) focusField(first);
@@ -202,6 +247,9 @@ export function RegisterPage() {
       }
       const fieldFeedback = registrationFeedbackForApiError(error);
       if (fieldFeedback) {
+        if (emailRequired && (fieldFeedback.field === "email" || fieldFeedback.field === "inviteCode")) {
+          setStep("email");
+        }
         setFieldErrors({ [fieldFeedback.field]: fieldFeedback.code });
         setResponseErrorField(fieldFeedback.field);
       } else if (error instanceof AuthApiError && error.code === "registration_closed") {
@@ -219,9 +267,9 @@ export function RegisterPage() {
       <span>{t("auth.register.haveAccount")}</span>
       <Link
         className="im-auth-link"
-        aria-disabled={submitting}
-        tabIndex={submitting ? -1 : undefined}
-        onClick={(event) => submitting && event.preventDefault()}
+        aria-disabled={submitting || sendingCode}
+        tabIndex={submitting || sendingCode ? -1 : undefined}
+        onClick={(event) => (submitting || sendingCode) && event.preventDefault()}
         to="/login"
         state={{ from }}
       >
@@ -247,11 +295,94 @@ export function RegisterPage() {
     );
   }
 
+  if (emailRequired && !inEmailDetailsStep) {
+    return (
+      <AuthPageFrame
+        intent="register"
+        title={t("auth.register.title")}
+        subtitle={t("auth.register.subtitle")}
+        footer={footer}
+      >
+        <DesktopServerBar />
+        {configError && (
+          <div className="im-auth-config-retry">
+            <AuthAlert>{t("auth.login.configError")}</AuthAlert>
+            <button type="button" className="im-auth-inline-btn" onClick={() => void retryConfig()}>
+              {t("auth.common.retry")}
+            </button>
+          </div>
+        )}
+        {inviteRequired && (
+          <div className="im-auth-invite-banner">
+            <AuthTextField
+              id="inviteCode"
+              label={t("auth.register.inviteCode")}
+              value={inviteCode}
+              onValueChange={(value) => updateField("inviteCode", value)}
+              autoComplete="off"
+              hint={t("auth.register.inviteCodeHint")}
+              error={feedback(fieldErrors.inviteCode)}
+              inputRef={inviteRef}
+              disabled={sendingCode}
+            />
+          </div>
+        )}
+        <OAuthButtons
+          providers={config.oauth_providers}
+          mode="register"
+          disabled={sendingCode}
+          onSelect={handleOAuth}
+        />
+        <form
+          className="im-auth-form"
+          onSubmit={handleContinueEmail}
+          noValidate
+          aria-describedby={formError || codeCooldown.remaining > 0 ? "auth-feedback" : undefined}
+        >
+          <AuthTextField
+            id="email"
+            label={t("auth.register.email")}
+            value={email}
+            onValueChange={(value) => updateField("email", value)}
+            autoComplete="email"
+            inputMode="email"
+            error={feedback(fieldErrors.email)}
+            inputRef={emailRef}
+            disabled={sendingCode}
+          />
+          {codeCooldown.remaining > 0 && email.trim() !== lastSentEmail && (
+            <AuthAlert id="auth-feedback">{t("company.cooldown", { seconds: codeCooldown.remaining })}</AuthAlert>
+          )}
+          {formError && <AuthAlert id="auth-feedback">{feedback(formError)}</AuthAlert>}
+          <button type="submit" className="im-auth-submit" disabled={sendingCode}>
+            <span>{sendingCode ? t("auth.register.sendingCode") : t("auth.register.continueEmail")}</span>
+          </button>
+        </form>
+      </AuthPageFrame>
+    );
+  }
+
+  const step2Subtitle = (
+    <span role="status">
+      {t("auth.register.verifySubtitlePrefix")}
+      <strong className="im-auth-inline-email">{email.trim()}</strong>
+      {t("auth.register.verifySubtitleSuffix")}{" "}
+      <button
+        type="button"
+        className="im-auth-inline-link"
+        disabled={submitting || sendingCode}
+        onClick={handleChangeEmail}
+      >
+        {t("auth.register.changeEmail")}
+      </button>
+    </span>
+  );
+
   return (
     <AuthPageFrame
       intent="register"
-      title={t("auth.register.title")}
-      subtitle={t("auth.register.subtitle")}
+      title={inEmailDetailsStep ? t("auth.register.verifyTitle") : t("auth.register.title")}
+      subtitle={inEmailDetailsStep ? step2Subtitle : t("auth.register.subtitle")}
       footer={footer}
     >
       <DesktopServerBar />
@@ -263,7 +394,7 @@ export function RegisterPage() {
           </button>
         </div>
       )}
-      {inviteRequired && (
+      {!inEmailDetailsStep && inviteRequired && (
         <div className="im-auth-invite-banner">
           <AuthTextField
             id="inviteCode"
@@ -278,59 +409,45 @@ export function RegisterPage() {
           />
         </div>
       )}
-      <OAuthButtons
-        providers={config.oauth_providers}
-        mode="register"
-        disabled={submitting}
-        onSelect={handleOAuth}
-      />
+      {!inEmailDetailsStep && (
+        <OAuthButtons
+          providers={config.oauth_providers}
+          mode="register"
+          disabled={submitting}
+          onSelect={handleOAuth}
+        />
+      )}
       <form
         className="im-auth-form"
         onSubmit={handleSubmit}
         noValidate
         aria-describedby={cooldown.remaining > 0 || formError ? "auth-feedback" : undefined}
       >
-        {emailRequired ? (
-          <>
-            <div className="im-auth-email-row">
-              <AuthTextField
-                id="email"
-                label={t("auth.register.email")}
-                value={email}
-                onValueChange={(value) => updateField("email", value)}
-                autoComplete="email"
-                error={feedback(fieldErrors.email)}
-                inputRef={emailRef}
-                disabled={submitting}
-              />
+        {inEmailDetailsStep ? (
+          <AuthTextField
+            id="emailCode"
+            label={t("auth.register.emailCode")}
+            labelAction={
               <button
                 type="button"
-                className="im-auth-code-btn"
+                className="im-auth-resend-link"
                 disabled={submitting || sendingCode || codeCooldown.remaining > 0}
-                onClick={() => void handleSendCode()}
+                onClick={() => void requestEmailCode(false)}
               >
                 {codeCooldown.remaining > 0
                   ? t("auth.register.resendIn", { seconds: codeCooldown.remaining })
-                  : t("auth.register.sendCode")}
+                  : t("auth.register.resendCode")}
               </button>
-            </div>
-            {codeSentNotice && (
-              <p role="status" className="im-auth-status">
-                {t("auth.register.codeSent")}
-              </p>
-            )}
-            <AuthTextField
-              id="emailCode"
-              label={t("auth.register.emailCode")}
-              value={emailCode}
-              onValueChange={(value) => updateField("emailCode", value)}
-              autoComplete="one-time-code"
-              hint={t("auth.register.emailCodeHint")}
-              error={feedback(fieldErrors.emailCode)}
-              inputRef={emailCodeRef}
-              disabled={submitting}
-            />
-          </>
+            }
+            value={emailCode}
+            onValueChange={(value) => updateField("emailCode", value)}
+            autoComplete="one-time-code"
+            inputMode="numeric"
+            placeholder={t("auth.register.emailCodePlaceholder")}
+            error={feedback(fieldErrors.emailCode)}
+            inputRef={emailCodeRef}
+            disabled={submitting}
+          />
         ) : (
           <AuthTextField
             id="username"

@@ -39,9 +39,10 @@ describe("auth phase 1 Web flows", () => {
     window.location.hash = "";
   });
 
-  it("renders Google/GitHub buttons and email+code registration in full hosted mode", async () => {
+  it("renders side-by-side Google/GitHub buttons and two-step email+code registration in full hosted mode", async () => {
     const user = userEvent.setup({ delay: null });
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    let lastRegisterBody: Record<string, unknown> | null = null;
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       if (url.endsWith("/im/v1/auth/config")) {
         return jsonRes(200, {
@@ -56,6 +57,7 @@ describe("auth phase 1 Web flows", () => {
         return jsonRes(200, { ok: true, cooldown_seconds: 60 });
       }
       if (url.endsWith("/im/v1/auth/register")) {
+        lastRegisterBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
         return jsonRes(201, { access_token: "tok", user: testAuthUser("u_1", "alice", "Alice") });
       }
       return jsonRes(404, { detail: "not found" });
@@ -70,18 +72,36 @@ describe("auth phase 1 Web flows", () => {
       </MemoryRouter>,
     );
 
+    // Step 1 shows OAuth buttons and only the Email input (not code/display name/password yet).
     expect(await screen.findByRole("button", { name: /continue with google/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /continue with github/i })).toBeInTheDocument();
+    expect(screen.queryByLabelText(/verification code/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/^password/i)).not.toBeInTheDocument();
 
     await user.type(screen.getByLabelText(/^email/i), "alice@example.com");
-    await user.click(screen.getByRole("button", { name: /send code/i }));
-    expect(await screen.findByText(/verification code sent/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+
+    // Step 2 reveals the sent-to summary, verification code, display name, and password.
+    expect(await screen.findByText("alice@example.com")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /continue with google/i })).not.toBeInTheDocument();
+
+    // User can go back to change email and continue again without losing progress.
+    await user.click(screen.getByRole("button", { name: /^change$/i }));
+    expect(await screen.findByLabelText(/^email/i)).toHaveValue("alice@example.com");
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+    expect(await screen.findByText("alice@example.com")).toBeInTheDocument();
 
     await user.type(screen.getByLabelText(/verification code/i), "123456");
+    await user.type(screen.getByLabelText(/display name/i), "Alice Chen");
     await user.type(screen.getByLabelText(/^password/i), "strongpass123");
     await user.click(screen.getByRole("button", { name: "Create account" }));
 
     expect(await screen.findByText("Onboarding Ready")).toBeInTheDocument();
+    expect(lastRegisterBody).toMatchObject({
+      email: "alice@example.com",
+      email_code: "123456",
+      display_name: "Alice Chen",
+    });
     expect(fetchMock).toHaveBeenCalled();
   }, 15_000);
 
