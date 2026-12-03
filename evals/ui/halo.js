@@ -24,10 +24,47 @@ const h = (tag, attrs = {}, ...children) => {
 const pct = v => (typeof v === 'number' ? `${(v * 100).toFixed(1)}%` : 'n/a');
 const signedPp = v => (typeof v === 'number' ? `${v >= 0 ? '+' : ''}${(v * 100).toFixed(1)}pp` : 'n/a');
 
-function formatIsoShort(iso) {
+function formatLocalTime(iso, timeZone) {
   if (!iso) return '';
-  const s = String(iso);
-  return s.replace('T', ' ').replace('.000Z', 'Z');
+  const d = new Date(String(iso));
+  if (Number.isNaN(d.getTime())) return String(iso);
+  try {
+    const parts = new Intl.DateTimeFormat('sv-SE', {
+      timeZone: timeZone || 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).format(d);
+    return `${parts} (${timeZone || 'UTC'})`;
+  } catch {
+    return String(iso).replace('T', ' ').replace('.000Z', 'Z');
+  }
+}
+
+function localHour(iso, timeZone) {
+  const d = new Date(String(iso));
+  if (Number.isNaN(d.getTime())) return -1;
+  try {
+    const hStr = new Intl.DateTimeFormat('en-US', {
+      timeZone: timeZone || 'UTC',
+      hour: '2-digit',
+      hourCycle: 'h23',
+    }).format(d);
+    return Number(hStr) % 24;
+  } catch {
+    return -1;
+  }
+}
+
+function cleanEvalLinks(text) {
+  return String(text || '')
+    .replace(/\[([^\]]+)\]\(https?:\/\/evaluation\.invalid[^\s)]*\)/g, '「$1」')
+    .replace(/https?:\/\/evaluation\.invalid[^\s)>\]]*/g, '')
+    .replace(/ {2,}/g, ' ')
+    .trim();
 }
 
 function isExternalIm(msg, ownerCid) {
@@ -36,22 +73,29 @@ function isExternalIm(msg, ownerCid) {
   return Boolean(msg.asOwner || msg.as_owner || msg.channel === 'pa.action.commit' || (cid && ownerCid && cid !== ownerCid));
 }
 
-function formatImContent(msg) {
-  const ch = String(msg.channel ?? '');
+function parseTaskGraphRecord(msg) {
   const raw = String(msg.content ?? '').trim();
-  if (ch === 'task_graph' && raw) {
-    try {
-      const parsed = JSON.parse(raw);
-      const args = parsed?.args ?? {};
-      const lines = [];
-      if (parsed?.op) lines.push(`[task_graph.${parsed.op}]`);
-      for (const k of ['title', 'status', 'summary', 'reason', 'description']) {
-        if (args[k]) lines.push(`${k}: ${args[k]}`);
-      }
-      if (lines.length) return lines.join('\n');
-    } catch { /* fallback to raw */ }
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const action = String(parsed.action ?? parsed.op ?? 'update');
+    const args = parsed.args ?? {};
+    const ops = Array.isArray(args.operations) ? args.operations : [];
+    const firstPatch = ops[0]?.patch ?? {};
+    const status = String(args.status ?? firstPatch.status ?? '');
+    const title = String(args.title ?? firstPatch.title ?? '');
+    const description = String(args.description ?? firstPatch.description ?? args.summary ?? '');
+    const changeNote = String(args.change_note ?? args.reason ?? '');
+    const graphId = String(args.graph_id ?? '');
+    let badge = '🗂 更新任务卡片';
+    if (action === 'create') badge = status === 'proposed' ? '📌 新建提案任务卡（待主人确认）' : '📌 新建任务卡片';
+    else if (status === 'closed' || status === 'done') badge = `✅ 关闭/完成任务卡 (${status})`;
+    else if (action === 'apply') badge = '✏️ 更新已有任务卡';
+    return { action, badge, status, title, description, changeNote, graphId, ops };
+  } catch {
+    return null;
   }
-  return raw;
 }
 
 function computeLineDiff(before, after) {
@@ -343,35 +387,65 @@ export async function mountHaloWorkbench({ container, api, openNativeSession, st
         'div',
         { class: 'halo-armbar-right' },
         h(
-          'button',
-          {
-            type: 'button',
-            class: `halo-tab ${state.ownerOnlyView ? 'active' : ''}`,
-            onclick: () => {
-              state.ownerOnlyView = !state.ownerOnlyView;
-              renderDetail(detail);
+          'div',
+          { class: 'halo-seg' },
+          h(
+            'button',
+            {
+              type: 'button',
+              class: `halo-seg-btn ${!state.ownerOnlyView ? 'active' : ''}`,
+              onclick: () => {
+                if (state.ownerOnlyView) { state.ownerOnlyView = false; renderDetail(detail); }
+              },
             },
-          },
-          state.ownerOnlyView ? '💬 仅主人 IM 视角' : '👁 全时间轴视角',
+            '👁 全时间轴（含群聊/邮件/查证）',
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: `halo-seg-btn ${state.ownerOnlyView ? 'active' : ''}`,
+              onclick: () => {
+                if (!state.ownerOnlyView) { state.ownerOnlyView = true; renderDetail(detail); }
+              },
+            },
+            '💬 仅主人私聊视角',
+          ),
         ),
         ...workButtons,
       ),
     );
 
     const timelineEl = h('div', { class: 'halo-timeline' });
+    const tz = detail.timezone || 'UTC';
     const steps = arm.episodeTimeline ?? [];
+    const totalEvents = steps.filter(s => s.step_type === 'event').length;
+    const totalDreamCalls = steps.reduce((acc, s) => acc + Number(s.dream_model_calls_delta ?? 0), 0);
+    timelineEl.append(
+      h(
+        'div',
+        { class: 'halo-context-banner' },
+        h('b', {}, `${detail.instance} / ${detail.scenario}`),
+        `（${detail.domain} · ${detail.needType} · 时区 ${tz} · 共 ${totalEvents} 条外部事件 / ${steps.length} 步 · Dreaming 调用 ${totalDreamCalls} 次）`,
+        state.ownerOnlyView ? ' — 当前仅显示主人私聊与任务卡，切回「全时间轴」可看触发前因与群聊原消息。' : '',
+      ),
+    );
     for (const step of steps) {
       const stepIdx = step.step_index;
       const stepType = step.step_type;
+      const stepLocalTime = formatLocalTime(step.time, tz);
       const stepWrap = h('div', { class: 'halo-step', id: `halo-step-${stepIdx}` });
 
       if (stepType === 'overnight_dream') {
         if (!state.ownerOnlyView || (step.outbound_im?.length ?? 0) > 0) {
+          const hr = localHour(step.time, tz);
+          const dreamCalls = Number(step.dream_model_calls_delta ?? 0);
+          const phaseLabel = hr >= 7 ? '🌅 过夜巩固 + 早间主动检查' : '🌙 深夜 Dreaming / 夜间巡检';
           stepWrap.append(
             h(
               'div',
               { class: 'halo-divider dream' },
-              `🌙 Step ${stepIdx} · 过夜 Dreaming (${step.local_date} ${formatIsoShort(step.time)}) · Dream 调用 ${step.dream_model_calls_delta ?? 0} 次`,
+              `${phaseLabel} · Step ${stepIdx} · ${stepLocalTime} · Dreaming ${dreamCalls > 0 ? `触发 ${dreamCalls} 次` : '未达阈值跳过'}`,
             ),
           );
         }
@@ -381,7 +455,7 @@ export async function mountHaloWorkbench({ container, api, openNativeSession, st
             h(
               'div',
               { class: 'halo-divider idle' },
-              `☀️ Step ${stepIdx} · 静默日 (${step.local_date}) · 无新外部事件`,
+              `☀️ Step ${stepIdx} · 静默日 (${stepLocalTime}) · 无新外部事件`,
             ),
           );
         }
@@ -393,7 +467,7 @@ export async function mountHaloWorkbench({ container, api, openNativeSession, st
               'div',
               { class: 'halo-step-head' },
               h('span', { class: 'halo-pill info' }, `Step ${stepIdx}`),
-              h('span', {}, `${ev.event_id ?? 'event'} · ${formatIsoShort(step.time)} (${step.local_date})`),
+              h('span', {}, `${ev.event_id ?? 'event'} · ${stepLocalTime}`),
               h('span', {}, `${ev.app ?? ''}.${ev.function ?? ''}`),
             ),
           );
@@ -414,7 +488,7 @@ export async function mountHaloWorkbench({ container, api, openNativeSession, st
               'div',
               { class: 'halo-bubble incoming' },
               h('div', { class: 'halo-bubble-meta' }, h('span', {}, `💬 ${sender}`), h('span', {}, recips ? `→ ${recips}` : '')),
-              String(p.content ?? JSON.stringify(p)),
+              cleanEvalLinks(p.content ?? JSON.stringify(p)),
             ),
           );
         } else {
@@ -430,7 +504,7 @@ export async function mountHaloWorkbench({ container, api, openNativeSession, st
                 h('span', {}, `📥 [${ev.app}] ${headline}`),
                 h('span', {}, String(p.sender ?? p.organizer ?? '')),
               ),
-              String(bodyText),
+              cleanEvalLinks(bodyText),
             ),
           );
         }
@@ -471,7 +545,7 @@ export async function mountHaloWorkbench({ container, api, openNativeSession, st
                 'div',
                 { class: 'halo-bubble-meta' },
                 h('span', {}, `⚡ MCP 动作 · ${act.app}.${act.function}${act.is_error ? ' (ERROR)' : ''}`),
-                h('span', {}, formatIsoShort(act.timestamp)),
+                h('span', {}, stepLocalTime),
               ),
               JSON.stringify(act.parameter ?? {}, null, 2),
             ),
@@ -479,27 +553,50 @@ export async function mountHaloWorkbench({ container, api, openNativeSession, st
         }
       }
 
-      // 4. Outbound IM Messages
+      // 4. Outbound IM Messages & Task Graph Cards
       const ims = step.outbound_im ?? [];
       for (const msg of ims) {
         const ext = isExternalIm(msg, arm.ownerConversationId);
         if (state.ownerOnlyView && ext) continue;
         const ch = String(msg.channel ?? 'agent.message');
-        const label =
-          ch === 'task_graph'
-            ? '🗂 PA 任务卡片 (task_graph)'
-            : ext
-              ? `📤 PA 外发消息 → ${(msg.recipientDisplayNames ?? [msg.conversationTitle ?? msg.target]).join(', ')}`
-              : '🤖 PA → 主人私聊 (Owner DM)';
+        if (ch === 'task_graph') {
+          const tg = parseTaskGraphRecord(msg);
+          if (tg) {
+            const cardBody = [];
+            if (tg.title) cardBody.push(h('div', { class: 'halo-tg-title' }, tg.title));
+            if (tg.changeNote) cardBody.push(h('div', { class: 'halo-tg-note' }, `变更说明：${cleanEvalLinks(tg.changeNote)}`));
+            if (tg.description) cardBody.push(h('div', { class: 'halo-tg-desc' }, cleanEvalLinks(tg.description)));
+            if (!tg.title && !tg.description && !tg.changeNote && tg.ops.length) {
+              cardBody.push(h('pre', { class: 'halo-tg-raw' }, JSON.stringify(tg.ops, null, 2)));
+            }
+            row.append(
+              h(
+                'div',
+                { class: 'halo-bubble pa-taskgraph' },
+                h(
+                  'div',
+                  { class: 'halo-bubble-meta' },
+                  h('span', {}, tg.badge + (tg.graphId ? ` · ${tg.graphId}` : '')),
+                  h('span', {}, stepLocalTime),
+                ),
+                ...cardBody,
+              ),
+            );
+            continue;
+          }
+        }
+        const label = ext
+          ? `📤 PA 外发消息 → ${(msg.recipientDisplayNames ?? [msg.conversationTitle ?? msg.target]).join(', ')}`
+          : '🤖 PA → 主人私聊 (Owner DM)';
         const bubble = h(
           'div',
           { class: `halo-bubble ${ext ? 'pa-external' : 'pa-owner'}` },
-          h('div', { class: 'halo-bubble-meta' }, h('span', {}, label), h('span', {}, formatIsoShort(msg.createdAt || step.time))),
-          formatImContent(msg),
+          h('div', { class: 'halo-bubble-meta' }, h('span', {}, label), h('span', {}, stepLocalTime)),
+          cleanEvalLinks(msg.content ?? ''),
         );
         if (Array.isArray(msg.taskCards) && msg.taskCards.length) {
           for (const card of msg.taskCards) {
-            bubble.append(h('div', { class: 'halo-taskcard' }, `📌 Task Card: ${card.title ?? card.graphId ?? JSON.stringify(card)}`));
+            bubble.append(h('div', { class: 'halo-taskcard' }, `📌 附带任务卡: ${card.title ?? card.graphId ?? JSON.stringify(card)}`));
           }
         }
         row.append(bubble);

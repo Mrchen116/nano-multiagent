@@ -31,7 +31,7 @@ async function show(c){
  const gen=++generation;await clear();if(gen!==generation)return;document.querySelector('#title').textContent=c.title;document.querySelector('#identity').textContent=(c.experiment?.title?c.experiment.title+' / ':'')+c.id;document.querySelector('#notice').textContent=c.notice;status.textContent=c.stages.length||c.haloRun?'材料与证据':'未运行';
  for(const b of nav.querySelectorAll('[data-case]'))b.classList.toggle('active',b.dataset.case===c.id);
  history.replaceState(null,'','#'+c.id);
- if(c.haloRun){const cleanup=await mountHaloWorkbench({container:body,api,openNativeSession:openHaloNative,status:value=>{if(gen===generation)status.textContent=value}});if(gen!==generation)await cleanup?.();else release=cleanup;return}
+ if(c.haloRun){document.body.classList.add('wide');document.querySelector('#toggle').textContent='显示目录';const cleanup=await mountHaloWorkbench({container:body,api,openNativeSession:openHaloNative,status:value=>{if(gen===generation)status.textContent=value}});if(gen!==generation)await cleanup?.();else release=cleanup;return}
  if(c.context){body.append(text('h3','上下文起点'),text('p',c.context))}
  if(c.graph){mountDag(body,c);return}
  if(c.prompt){body.append(text('h3','固定输入'),text('pre',c.prompt))}
