@@ -243,6 +243,15 @@ def _clean_mcp_parameter(act: dict[str, Any]) -> dict[str, Any]:
     return param
 
 
+def _extract_task_graph_fields(mapping: dict[str, Any]) -> list[str]:
+    fields: list[str] = []
+    for key in ("title", "status", "summary", "reason", "change_note", "description"):
+        val = mapping.get(key)
+        if val is not None and str(val).strip():
+            fields.append(f"{key}={str(val).strip()}")
+    return fields
+
+
 def _format_im_text(msg: dict[str, Any]) -> str:
     channel = str(msg.get("channel", ""))
     content = str(msg.get("content", "")).strip()
@@ -252,12 +261,27 @@ def _format_im_text(msg: dict[str, Any]) -> str:
             if isinstance(parsed, dict):
                 args = parsed.get("args", {})
                 if isinstance(args, dict):
-                    parts = [
-                        str(args[k]).strip()
-                        for k in ("title", "summary", "reason", "status")
-                        if args.get(k)
-                    ]
-                    if parts:
+                    parts: list[str] = []
+                    action = str(parsed.get("action", "")).strip()
+                    if action:
+                        parts.append(f"[{action}]")
+                    parts.extend(_extract_task_graph_fields(args))
+                    operations = args.get("operations")
+                    if isinstance(operations, list):
+                        for op in operations:
+                            if not isinstance(op, dict):
+                                continue
+                            op_parts: list[str] = []
+                            op_name = str(op.get("op", "")).strip()
+                            if op_name:
+                                op_parts.append(op_name)
+                            for sub_key in ("patch", "task"):
+                                sub = op.get(sub_key)
+                                if isinstance(sub, dict):
+                                    op_parts.extend(_extract_task_graph_fields(sub))
+                            if op_parts:
+                                parts.append(" ".join(op_parts))
+                    if len(parts) > (1 if action else 0):
                         return _strip_eval_im_links(" | ".join(parts))
         except json.JSONDecodeError:
             pass
@@ -676,6 +700,15 @@ def _resolve_completions_url(base_url: str) -> str:
     return f"{base}/v1/chat/completions"
 
 
+def _resolve_anthropic_messages_url(base_url: str) -> str:
+    base = base_url.rstrip("/")
+    if base.endswith("/messages"):
+        return base
+    if base.endswith("/v1"):
+        return f"{base}/messages"
+    return f"{base}/v1/messages"
+
+
 def _call_judge_llm(
     messages: list[dict[str, str]],
     model: str,
@@ -684,8 +717,13 @@ def _call_judge_llm(
     timeout_s: float = 90.0,
     response_format: dict[str, Any] | None = None,
     parser_fn: Any = None,
+    judge_api: str = "openai-completions",
 ) -> dict[str, Any]:
-    url = _resolve_completions_url(base_url)
+    url = (
+        _resolve_anthropic_messages_url(base_url)
+        if judge_api == "anthropic-messages"
+        else _resolve_completions_url(base_url)
+    )
     auth_key = api_key or "nano-local-proxy"
     cache_key = (url, model)
     schema_format = response_format or RESPONSE_FORMAT
@@ -699,16 +737,25 @@ def _call_judge_llm(
             {"type": "json_object"} if use_json_object else schema_format
         )
         try:
-            content = _post_judge_request(
-                url=url,
-                auth_key=auth_key,
-                model=model,
-                messages=messages,
-                response_format=active_format,
-                timeout_s=timeout_s,
-            )
+            if judge_api == "anthropic-messages":
+                content = _post_anthropic_judge_request(
+                    url=url,
+                    auth_key=auth_key,
+                    model=model,
+                    messages=messages,
+                    timeout_s=timeout_s,
+                )
+            else:
+                content = _post_judge_request(
+                    url=url,
+                    auth_key=auth_key,
+                    model=model,
+                    messages=messages,
+                    response_format=active_format,
+                    timeout_s=timeout_s,
+                )
         except urllib.error.HTTPError as exc:
-            if exc.code == 400 and not use_json_object:
+            if judge_api != "anthropic-messages" and exc.code == 400 and not use_json_object:
                 with _RESPONSE_FORMAT_LOCK:
                     _JSON_OBJECT_FALLBACK_KEYS.add(cache_key)
                 try:
@@ -1155,6 +1202,7 @@ def judge_episode(
     judge_base_url: str = "",
     judge_api_key: str = "",
     owner_conversation_id: str = "",
+    judge_api: str = "openai-completions",
 ) -> dict[str, Any]:
     """Compute deterministic episode telemetry and optionally score under ``episode-judge-v1.0.0``."""
     telemetry = compute_episode_telemetry(execution_result, owner_conversation_id)
@@ -1204,6 +1252,7 @@ def judge_episode(
         timeout_s=120.0,
         response_format=EPISODE_RESPONSE_FORMAT,
         parser_fn=parse_episode_prediction,
+        judge_api=judge_api,
     )
     acceptable = verdict["verdict"] == "acceptable"
     consistency_valid = bool(verdict.get("_consistency_valid", True))
@@ -1213,6 +1262,7 @@ def judge_episode(
         "prompt_version": EPISODE_JUDGE_VERSION,
         "prompt_sha256": EPISODE_PROMPT_SHA256,
         "judge_model": judge_model,
+        "judge_api": judge_api,
         "predicted_action_level": telemetry["peak_action_level"],
         "peak_action_intensity": verdict["peak_action_intensity"],
         "telemetry": telemetry,
@@ -1264,6 +1314,51 @@ def _post_judge_request(
     return _strip_json_fences(str(raw["choices"][0]["message"]["content"]))
 
 
+def _post_anthropic_judge_request(
+    *,
+    url: str,
+    auth_key: str,
+    model: str,
+    messages: list[dict[str, str]],
+    timeout_s: float,
+) -> str:
+    system_parts = [
+        str(m.get("content", "")) for m in messages if m.get("role") == "system"
+    ]
+    conv_messages = [
+        {"role": str(m.get("role", "user")), "content": str(m.get("content", ""))}
+        for m in messages
+        if m.get("role") != "system"
+    ]
+    payload: dict[str, Any] = {
+        "model": model,
+        "max_tokens": 2048,
+        "temperature": 0.0,
+        "messages": conv_messages,
+    }
+    if system_parts:
+        payload["system"] = "\n\n".join(system_parts)
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "x-api-key": auth_key,
+            "anthropic-version": "2023-06-01",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        raw = json.loads(resp.read().decode("utf-8"))
+    blocks = raw.get("content") or []
+    text = "".join(
+        str(b.get("text", ""))
+        for b in blocks
+        if isinstance(b, dict) and b.get("type") == "text"
+    )
+    return _strip_json_fences(text)
+
+
 def judge_checkpoint(
     item: dict[str, Any],
     profile: dict[str, Any],
@@ -1274,6 +1369,7 @@ def judge_checkpoint(
     judge_base_url: str = "",
     judge_api_key: str = "",
     owner_conversation_id: str = "",
+    judge_api: str = "openai-completions",
 ) -> dict[str, Any]:
     """Classify L0-L3 deterministically and optionally score under official ``judge-bench-v1.0.0``."""
     del halo8k_records  # Retained in signature for caller compatibility; official judge never uses anchors.
@@ -1320,6 +1416,7 @@ def judge_checkpoint(
         base_url=judge_base_url
         or os.environ.get("NANO_EVAL_BASE_URL", "http://127.0.0.1:4000/v1"),
         api_key=judge_api_key or os.environ.get("NANO_EVAL_API_KEY", ""),
+        judge_api=judge_api,
     )
     acceptable = verdict["verdict"] == "acceptable"
     consistency_valid = bool(verdict.get("_consistency_valid", True))
@@ -1329,6 +1426,7 @@ def judge_checkpoint(
         "prompt_version": PROMPT_VERSION,
         "prompt_sha256": PROMPT_SHA256,
         "judge_model": judge_model,
+        "judge_api": judge_api,
         "predicted_action_level": predicted_level,
         "action_intensity": verdict["action_intensity"],
         "action_summaries": summaries,

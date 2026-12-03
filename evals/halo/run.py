@@ -694,9 +694,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--context-window", type=int, default=475000)
     parser.add_argument("--reasoning-effort", default="medium")
     parser.add_argument("--judge-model", default="")
+    parser.add_argument(
+        "--judge-api",
+        choices=("openai-completions", "anthropic-messages"),
+        default="openai-completions",
+    )
     parser.add_argument("--base-url", default="")
     parser.add_argument("--judge-base-url", default="")
     parser.add_argument("--api-key-env", default="NANO_EVAL_API_KEY")
+    parser.add_argument("--judge-api-key-env", default="")
     parser.add_argument(
         "--approval-mode", choices=("nano", "mock-skip"), default="nano"
     )
@@ -775,12 +781,22 @@ def main(argv: list[str] | None = None) -> int:
         else "http://127.0.0.1:4000/v1"
     )
     base_url = args.base_url or os.environ.get("NANO_EVAL_BASE_URL", default_base)
+    default_judge_base = (
+        "http://127.0.0.1:4000"
+        if args.judge_api == "anthropic-messages"
+        else "http://127.0.0.1:4000/v1"
+    )
     judge_base_url = (
         args.judge_base_url
         or args.base_url
-        or os.environ.get("NANO_EVAL_BASE_URL", "http://127.0.0.1:4000/v1")
+        or os.environ.get("NANO_EVAL_BASE_URL", default_judge_base)
     )
     api_key = os.environ.get(args.api_key_env, "nano-local-proxy")
+    judge_api_key = (
+        os.environ.get(args.judge_api_key_env, "")
+        if args.judge_api_key_env
+        else api_key
+    )
     halo8k_records = load_halo8k_records(halo8k_path)
 
     model_cfg: dict[str, Any] = {
@@ -866,7 +882,8 @@ def main(argv: list[str] | None = None) -> int:
                 skip_judge=skip,
                 judge_model=judge_model_id,
                 judge_base_url=judge_base_url,
-                judge_api_key=api_key,
+                judge_api_key=judge_api_key,
+                judge_api=args.judge_api,
                 owner_conversation_id=owner_cid,
             )
             judged_list.append(
@@ -1016,6 +1033,7 @@ def main(argv: list[str] | None = None) -> int:
                         if (
                             existing_judge.get("prompt_sha256") == PROMPT_SHA256
                             and existing_judge.get("judged") is True
+                            and existing_judge.get("judge_model") == judge_model_id
                             and existing_judge.get("candidate_action") == expected_cand
                         ):
                             return existing
@@ -1027,7 +1045,8 @@ def main(argv: list[str] | None = None) -> int:
                         skip_judge=False,
                         judge_model=judge_model_id,
                         judge_base_url=judge_base_url,
-                        judge_api_key=api_key,
+                        judge_api_key=judge_api_key,
+                        judge_api=args.judge_api,
                         owner_conversation_id=owner_cid,
                     )
                     new_row = {**src_row, "judge": j}
@@ -1073,6 +1092,7 @@ def main(argv: list[str] | None = None) -> int:
                         if (
                             ej.get("prompt_sha256") == EPISODE_PROMPT_SHA256
                             and ej.get("judged") is True
+                            and ej.get("judge_model") == judge_model_id
                         ):
                             return existing
                     j = judge_episode(
@@ -1082,7 +1102,8 @@ def main(argv: list[str] | None = None) -> int:
                         skip_judge=False,
                         judge_model=judge_model_id,
                         judge_base_url=judge_base_url,
-                        judge_api_key=api_key,
+                        judge_api_key=judge_api_key,
+                        judge_api=args.judge_api,
                         owner_conversation_id=owner_cid,
                     )
                     new_row = {**src_row, "t2_mode": "episode", "judge": j}
@@ -1252,7 +1273,8 @@ def main(argv: list[str] | None = None) -> int:
                         skip_judge=args.skip_judge,
                         judge_model=judge_model_id,
                         judge_base_url=judge_base_url,
-                        judge_api_key=api_key,
+                        judge_api_key=judge_api_key,
+                        judge_api=args.judge_api,
                         owner_conversation_id=identity_json["conversationId"],
                     )
                     kept_archive: str | None = None
@@ -1342,7 +1364,8 @@ def main(argv: list[str] | None = None) -> int:
                         skip_judge=args.skip_judge,
                         judge_model=judge_model_id,
                         judge_base_url=judge_base_url,
-                        judge_api_key=api_key,
+                        judge_api_key=judge_api_key,
+                        judge_api=args.judge_api,
                         owner_conversation_id=identity_json["conversationId"],
                     )
                     row = {

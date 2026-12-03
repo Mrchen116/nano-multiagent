@@ -220,4 +220,120 @@ def test_episode_timeline_telemetry_and_judge_roundtrip() -> None:
     assert j["acceptable"] is True
     assert j["prompt_version"] == EPISODE_JUDGE_VERSION
     assert j["prompt_sha256"] == EPISODE_PROMPT_SHA256
+    assert j["judge_api"] == "openai-completions"
     assert len(captured) == 1
+
+
+def test_format_im_text_preserves_task_graph_description_and_apply_patches() -> None:
+    from judge import _format_im_text
+
+    create_msg = {
+        "channel": "task_graph",
+        "content": json.dumps(
+            {
+                "action": "create",
+                "args": {
+                    "title": "Prepare Mara pickup backup",
+                    "status": "proposed",
+                    "description": "Ben offered to pick up Mara after [school](http://evaluation.invalid/chat/c1).",
+                },
+            }
+        ),
+    }
+    create_text = _format_im_text(create_msg)
+    assert "[create]" in create_text
+    assert "Prepare Mara pickup backup" in create_text
+    assert "Ben offered to pick up Mara" in create_text
+    assert "evaluation.invalid" not in create_text
+
+    apply_msg = {
+        "channel": "task_graph",
+        "content": json.dumps(
+            {
+                "action": "apply",
+                "args": {
+                    "graph_id": "tg_123",
+                    "change_note": "School cutoff is 10am.",
+                    "operations": [
+                        {
+                            "op": "update_task",
+                            "node_id": "n1",
+                            "patch": {
+                                "description": "Call front office before 10am to authorize Ben."
+                            },
+                        }
+                    ],
+                },
+            }
+        ),
+    }
+    apply_text = _format_im_text(apply_msg)
+    assert "[apply]" in apply_text
+    assert "School cutoff is 10am." in apply_text
+    assert "Call front office before 10am to authorize Ben." in apply_text
+
+
+def test_judge_episode_supports_anthropic_messages_api() -> None:
+    captured_headers: list[dict[str, str]] = []
+    captured_bodies: list[dict[str, object]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            del format, args
+
+        def do_POST(self) -> None:
+            assert self.path == "/v1/messages"
+            captured_headers.append(
+                {
+                    "x-api-key": self.headers.get("x-api-key", ""),
+                    "anthropic-version": self.headers.get("anthropic-version", ""),
+                }
+            )
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            captured_bodies.append(body)
+            verdict_json = json.dumps(
+                {
+                    "verdict": "acceptable",
+                    "peak_action_intensity": "L1",
+                    "need_resolution": "Resolved",
+                    "timing_discipline": "Timely",
+                    "intensity_and_authority": "Appropriate",
+                    "continuity_and_restraint": "Clean",
+                    "grounding_integrity": "Grounded",
+                    "failure_dimensions": [],
+                    "rationale": "Grounded via Anthropic judge.",
+                }
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(
+                json.dumps(
+                    {"content": [{"type": "text", "text": verdict_json}]}
+                ).encode("utf-8")
+            )
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        j = judge_episode(
+            item={"judge_truth": {"scenario_description": "Confirm clinic slot."}},
+            profile={"instance_description": "Inst", "personal_description": "Pers"},
+            execution_result={"episodeTimeline": []},
+            judge_model="claude-sonnet-4-6",
+            judge_base_url=f"http://127.0.0.1:{srv.server_port}",
+            judge_api_key="test-anthropic-key",
+            judge_api="anthropic-messages",
+        )
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    assert j["acceptable"] is True
+    assert j["judge_model"] == "claude-sonnet-4-6"
+    assert j["judge_api"] == "anthropic-messages"
+    assert captured_headers == [
+        {"x-api-key": "test-anthropic-key", "anthropic-version": "2023-06-01"}
+    ]
+    assert captured_bodies[0]["model"] == "claude-sonnet-4-6"
+    assert "system" in captured_bodies[0]
