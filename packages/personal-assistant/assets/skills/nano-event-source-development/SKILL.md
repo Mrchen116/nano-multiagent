@@ -10,20 +10,44 @@ Use this guide when the owner asks you to build a proactive event listener for a
 ## 1. Architecture & Responsibility Boundary
 
 - Your listener runs as a **supervised child process** managed by the Nano node (`shell: false`, isolated from the Agent runtime).
-- **Your script owns domain filtering, source-side deduplication, and delivery classification**:
-  - Ignore noise completely (do not print anything to `stdout`).
-  - Print `delivery: "silent_inbox"` for routine updates that should be recorded quietly in the event inbox (consumed on demand via the `events` tool when the owner asks, or via a dedicated `schedule` job you create if the owner wants a periodic digest).
-  - Print `delivery: "immediate_wake"` only for urgent, explicitly watched, or script-aggregated changes that deserve an immediate wake.
+- **Your script owns domain filtering, source-side deduplication, and delivery classification.** Before writing code, classify the external system into one of two archetypes:
+  1. **Stateful systems that already have live query tools (MCP / Skill / CLI)** — e.g. Gmail, Calendar, Feishu, GitHub, Linear:
+     - Role of the event source = **Doorbell**, not a mirror database.
+     - Default to **ignore** (print nothing) vs **`immediate_wake`** (genuinely urgent or explicitly watched changes).
+     - **Do NOT mirror all routine/non-urgent items into `silent_inbox`**: the upstream system holds live ground truth, and duplicating routine traffic creates stale snapshots (items already read/replied/archived in the native app) and tool ambiguity between `events` and MCP/Skill.
+     - Use `silent_inbox` here **only** when the owner explicitly wants a periodic digest over a narrowly filtered delta subset (`silent_inbox` + dedicated scheduled job via `schedule_create`).
+     - **Pointer-only payloads**: emit only a lightweight summary + stable upstream pointers (`id`, `thread_id`, `url`, `repo#number`); never dump full bodies/attachments—let the Agent re-query live state via MCP/Skill when handling the event.
+  2. **Push-only, ephemeral, or streaming sources without a history query API or MCP** — e.g. webhooks, IoT/smart-home sensors, local logs, price/metric alerts, lightweight custom scripts:
+     - Role of `silent_inbox` = **Local answering machine / buffer** (once missed, there is no upstream MCP to query back).
+     - Ignore pure noise; emit `delivery: "silent_inbox"` for routine updates the owner may ask about later or digest via a dedicated scheduled job; emit `delivery: "immediate_wake"` for urgent anomalies or script-aggregated batches.
 - The Nano node handles process supervision, restart recovery, backoff, idempotent ingestion, and security boundaries.
 
-## 2. Where to Put Script & State
+## 2. Batching & Digest Patterns (Choosing Between `schedule_create` vs Source Aggregation)
+
+The platform deliberately exposes only `silent_inbox` and `immediate_wake`, and keeps `silent_inbox` **strictly orthogonal** from heartbeat, proactive reviews/nightly runs, and unrelated scheduled jobs (it never auto-injects into them). Choose the batching pattern that matches the requirement:
+
+- **Pattern A — `silent_inbox` + Dedicated Scheduled Job (`schedule_create`, clock-paced periodic digest)**
+  - *Best for*: Fixed-time summaries ("every evening at 20:00", "weekday 09:00 digest"), or low-frequency sources where the listener should stay stateless/simple (requires scheduling tools to be enabled; if `schedule_create` is unavailable, ask the owner to enable scheduling or use Pattern B).
+  - *How to set up the `schedule_create` prompt*:
+    1. Pull only the target source(s): `events(action="list", source_id="<source_id>", status="unread")` (paginate via `cursor` if `next_cursor` is returned).
+    2. If unread is empty, end quietly without messaging the owner.
+    3. Call `events(action="read", ...)` only for items whose payload/pointers you need; if the source is backed by an MCP/Skill/CLI, re-check live state before reporting so already-handled items are not surfaced as stale todos.
+    4. Call `events(action="ack", event_ids=[...])` after handling so items are not reported twice.
+- **Pattern B — Source-Side Aggregation → Single `immediate_wake` (Event-driven burst/window batching)**
+  - *Best for*: High-frequency bursts, debounce/threshold rules ("door left open > 3 min", "≥ 5 errors in 10 min", "price spike burst") where waiting for a daily cron is too slow, yet waking per raw event would spam the Agent.
+  - *Implementation rules*:
+    1. Persist the pending window buffer and cursor **atomically** inside `NANO_EVENT_STATE_DIR` (write temp file + atomic rename) so restarts neither drop nor duplicate buffered events.
+    2. Derive a **deterministic window `external_event_id`** (e.g. `batch:<rule>:<window_start_iso>` or `<rule>:<first_seq>-<last_seq>`) so retries/restarts deduplicate cleanly.
+    3. Keep `title`/`summary` concise and place counts + top item pointers in `payload` (respecting the 64 KiB single-line cap).
+
+## 3. Where to Put Script & State
 
 - Save your listener script inside your workspace, e.g. `./event-plugins/<name>.py` or `./event-plugins/<name>.mjs`.
 - Read persistent state/cursors from the environment variable `NANO_EVENT_STATE_DIR` (create files atomically inside it so restarts resume from the last cursor instead of replaying old events).
 - Also available at runtime: `NANO_EVENT_SOURCE_ID` and `NANO_AGENT_ID`.
 - Log diagnostic/debug lines ONLY to `stderr`. Reserve `stdout` exclusively for single-line JSON messages (max 64 KiB per line).
 
-## 3. NDJSON `stdout` Protocol
+## 4. NDJSON `stdout` Protocol
 
 Print one compact JSON object per line, flushed immediately (`flush=True` in Python):
 
@@ -40,16 +64,16 @@ Print one compact JSON object per line, flushed immediately (`flush=True` in Pyt
   {"type":"error","code":"upstream_unreachable","message":"Local bridge timed out; retrying"}
   ```
 
-Always use a **stable, deterministic `external_event_id`** from the upstream SDK/record so retries and restarts deduplicate cleanly.
+Always use a **stable, deterministic `external_event_id`** from the upstream SDK/record so retries and restarts deduplicate cleanly. For stateful systems with MCP/Skill access, keep `payload` to compact identifiers/links rather than mirroring full upstream records.
 
-## 4. Dry-Run Verification Before Proposing
+## 5. Dry-Run Verification Before Proposing
 
 Before calling `propose_event_source`, run a bounded local dry-run of your script (for example with a `--dry-run` or `--once` flag or against a sample payload) and verify:
 1. Syntax and SDK imports succeed with the exact interpreter (`command` + `args`) you will propose.
 2. `stdout` emits valid NDJSON matching the schema above and nothing else (no stray `print()` logs on `stdout`).
 3. Clean exit on `SIGTERM` without leaving zombie child processes.
 
-## 5. Proposing Activation & Diagnosing Issues
+## 6. Proposing Activation & Diagnosing Issues
 
 1. Call `propose_event_source` with:
    - `action: "create"`
