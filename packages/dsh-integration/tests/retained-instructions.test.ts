@@ -105,6 +105,34 @@ it('reassembles conversation search results with their original source and no im
   expect(retainedEnvelope(retained, [], 8192)).not.toContain('UNRELATED_PROPOSAL');
 });
 
+it('ignores snippet_truncated search_messages previews without caching or triggering instructions_incomplete', () => {
+  const source = { conversation_id: 'group', delivery: 'observer', conversation_type: 'group' };
+  const modelProjected = {
+    search_messages_result: {
+      messages: [
+        { message_id: 'long-preview', sender: { kind: 'user', is_owner: true }, source, snippet_truncated: true, content: [{ type: 'text', text: '…truncated owner preview…' }] },
+        { message_id: 'short-complete', sender: { kind: 'user', is_owner: true }, source, content: [{ type: 'text', text: 'Complete owner instruction.' }] },
+      ],
+    },
+  };
+  const wireProjected = {
+    search_messages_result: {
+      messages: [
+        { message_id: 'wire-preview', sender: { kind: 'user', is_owner: true }, source, complete_message: false, snippet_truncated: true, content: [{ type: 'text', text: '…wire truncated preview…' }] },
+      ],
+    },
+  };
+  const retained = retainInstructions(parent([]), [modelProjected, wireProjected], 'owner');
+  expect(retained.incomplete).toBe(false);
+  expect(retained.units).toHaveLength(1);
+  expect(retained.units[0]).toMatchObject({ id: 'group:short-complete' });
+  const envelope = retainedEnvelope(retained, [], 8192);
+  expect(envelope).toContain('Complete owner instruction.');
+  expect(envelope).not.toContain('truncated owner preview');
+  expect(envelope).not.toContain('wire truncated preview');
+  expect(envelope).not.toContain('instructions_incomplete');
+});
+
 it('retains owner evidence after native item IDs annotate a narrowed Inbox result',()=>{
   const result=(seq:number, text:string, target?:number)=>({
     seq,type:'tool/result',

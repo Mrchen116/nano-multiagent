@@ -28,7 +28,7 @@ export const productCalls = {
   conversations:rpc(z.object({action:z.enum(['list','info','create','join']),scope:text.optional(),target:text.optional(),
     query:text.optional(),title:text.optional(),visibility:text.optional(),participant_ids:ids.optional(),...page}),dataObject),
   read_messages:rpc(z.object({...history,message_id:id.optional(),around_message_id:id.optional()}),dataObject),
-  search_messages:rpc(z.object({...history,query:text.optional(),keywords:ids.optional(),sort:text.optional()}),dataObject),
+  search_messages:rpc(z.object({...history,query:text.optional(),alternates:ids.optional(),keywords:ids.optional(),sort:text.optional()}),dataObject),
   threads:rpc(z.object({action:z.enum(['list','follow','unfollow']),target:text.optional(),reason:text.optional(),...page}),dataObject),
   download_attachment:rpc(z.object({attachment_id:id,attachment_url:id.optional()}),
     z.object({attachment_id:id,local_path:id,file_name:text,content_type:text,byte_size:count,sha256:id})),

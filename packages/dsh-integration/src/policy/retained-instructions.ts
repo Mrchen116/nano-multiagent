@@ -64,6 +64,12 @@ export function retainInstructions(agent: Agent, inherited: Row[] = [], ownerId?
       const conversation = source?.conversation_id ?? page.conversation_id ?? page.target;
       const id = String(message.message_id ?? message.id ?? '');
       const key = `${conversation ?? ''}:${id}`;
+      // Intentionally truncated search_messages previews are not complete instructions
+      // and must neither pollute the complete-message cache nor trigger incomplete warnings.
+      if (message.snippet_truncated === true) {
+        preceding = undefined;
+        continue;
+      }
       const partial = message.partial || message.complete_message === false;
       if (id && !partial) messages.set(key, message);
       // A search page can contain non-adjacent hits from different conversations.

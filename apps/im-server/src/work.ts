@@ -6,6 +6,7 @@ import { canCollaborateWithAgent, canViewAgentWork, agentAvailable, humanUserSql
 import { isOwnerInternalConversation } from "./collaboration.js";
 import { createHash, randomUUID } from "node:crypto";
 import { searchMessages } from "./message-search.js";
+import { extractSnippetWindow, SEARCH_SNIPPET_LIMIT } from "./lexical-search.js";
 import type { FastifyInstance } from "fastify";
 import {
   all,
@@ -198,6 +199,26 @@ export class Work {
     if (p.keywords !== undefined && (!Array.isArray(p.keywords) || p.keywords.some((v: unknown) => typeof v !== 'string'))) fail(400, 'invalid_arguments');
     const keywords: string[] | undefined = p.keywords === undefined ? undefined : [...new Set<string>(p.keywords.map((v: string) => v.trim().replace(/[A-Z]/g, letter => letter.toLowerCase())).filter(Boolean))];
     p={...p,query:p.keyword??p.query};
+    let alternates: string[] | undefined;
+    if (p.alternates !== undefined) {
+      if (p.action !== 'search' || typeof p.query !== 'string' || !p.query.trim() || p.keywords !== undefined || p.around_message_id) {
+        fail(400, 'invalid_arguments');
+      }
+      if (!Array.isArray(p.alternates) || p.alternates.some((v: unknown) => typeof v !== 'string' || !v.trim())) {
+        fail(400, 'invalid_arguments');
+      }
+      const seenAlt = new Set<string>();
+      const deduped: string[] = [];
+      for (const raw of p.alternates as string[]) {
+        const trimmed = raw.trim();
+        const key = trimmed.toLowerCase();
+        if (seenAlt.has(key)) continue;
+        seenAlt.add(key);
+        deduped.push(trimmed);
+      }
+      if (deduped.length > 6) fail(400, 'invalid_arguments');
+      alternates = deduped;
+    }
     const memory = p.memory_cutoff !== undefined;
     if (memory && (!['info', 'read', 'search'].includes(p.action) || typeof p.target !== 'string' || !p.target ||
       typeof p.memory_cutoff !== 'number' || !Number.isFinite(p.memory_cutoff) || typeof p.memory_after !== 'number' ||
@@ -390,9 +411,10 @@ export class Work {
       scope: p.scope ?? "joined",
       ...(memory ? {memory_cutoff:p.memory_cutoff,memory_after:p.memory_after} : {}),
     };
-    const newIdentity: Row = { ...identity, keywords: keywords ?? null, sort: p.action === 'search' ? p.sort ?? 'relevance' : null,
+    const v2Identity: Row = { ...identity, keywords: keywords ?? null, sort: p.action === 'search' ? p.sort ?? 'relevance' : null,
       sender_source_id: p.sender_source_id ?? null, around_message_id: p.around_message_id ?? null,
       thread_root_message_id: effectiveThreadRoot ?? null };
+    const v3Identity: Row = { ...v2Identity, alternates: alternates ?? null };
     let cursor: Row | undefined, snapshot: Row | undefined;
     if (p.cursor) {
       try {
@@ -405,13 +427,16 @@ export class Work {
         if (!r) throw Error();
         snapshot = JSON.parse(r.data);
         if (!memory && snapshot!.memory_cutoff !== undefined) throw Error();
-        if (snapshot!.version !== 2 && (p.keywords !== undefined || p.sort !== undefined || p.sender_source_id !== undefined || p.around_message_id !== undefined)) throw Error();
+        const snapVersion = snapshot!.version;
+        if (snapVersion !== 2 && snapVersion !== 3 && (p.keywords !== undefined || p.sort !== undefined || p.sender_source_id !== undefined || p.around_message_id !== undefined || p.alternates !== undefined)) throw Error();
+        if (snapVersion === 2 && p.alternates !== undefined) throw Error();
+        const expectedIdentity = snapVersion === 3 ? v3Identity : snapVersion === 2 ? v2Identity : identity;
         if (
           !Number.isInteger(cursor!.offset) ||
           cursor!.offset < 0 ||
           !Number.isInteger(cursor!.part) ||
           cursor!.part < 0 ||
-          Object.keys(snapshot!.version === 2 ? newIdentity : identity).some((k) => JSON.stringify(snapshot![k]) !== JSON.stringify((snapshot!.version === 2 ? newIdentity : identity)[k]))
+          Object.keys(expectedIdentity).some((k) => JSON.stringify(snapshot![k]) !== JSON.stringify(expectedIdentity[k]))
         )
           throw Error();
       } catch {
@@ -423,7 +448,7 @@ export class Work {
       if (!cursor)
         this.db
           .prepare("INSERT INTO agent_work_query_snapshots VALUES(?,?)")
-          .run(id, JSON.stringify({ ...newIdentity, version: 2, ids }));
+          .run(id, JSON.stringify({ ...v3Identity, version: 3, ids }));
       return Buffer.from(JSON.stringify({ snapshot: id, offset, part })).toString("base64url");
     };
     if (p.action === "thread_list") {
@@ -488,8 +513,9 @@ export class Work {
     if (effectiveThreadRoot && target) threadRootOrFail(this.db, target.id, effectiveThreadRoot);
     if (p.before_message_id && cursor) fail(400, "invalid_arguments");
     const targets = p.action === 'search' ? (target ? [target.id] : conversations().map(r=>r.id)) : [baseTarget!];
-    const terms = keywords ?? (typeof p.query === 'string' && p.query.trim() ? [p.query] : []);
-    const matches = searchMessages(this.db, { targets, terms, action:p.action, sort:p.sort, around:p.around_message_id,
+    const queryTrimmed = typeof p.query === 'string' && p.query.trim() ? p.query.trim() : undefined;
+    const terms = keywords ?? (queryTrimmed ? [queryTrimmed, ...(alternates ?? []).filter(a => a.toLowerCase() !== queryTrimmed.toLowerCase())] : []);
+    const matches = searchMessages(this.db, { targets, terms, action:p.action, sort:p.sort, mode: p.action === 'search' ? 'lexical' : 'literal', around:p.around_message_id,
       messageId:p.message_id, before:p.before, after:p.after, participantId:p.participant_id, senderSourceId:p.sender_source_id,
       threadRoot: effectiveThreadRoot,
       ...(memory ? {memoryRange:{after:new Date(p.memory_after).toISOString(),cutoff:new Date(p.memory_cutoff).toISOString()}} : {}) });
@@ -507,7 +533,7 @@ export class Work {
     }
     const ids: string[] = snapshot?.ids ?? currentIds,
       available = new Set(currentIds);
-    const projectItem = (m: ReturnType<typeof s.message>, content: Row | undefined, partIndex: number, partCount: number) => {
+    const projectItem = (m: ReturnType<typeof s.message>, content: Row | undefined, partIndex: number, partCount: number, snippetTruncated = false) => {
       const messageConversation = one(this.db,"SELECT * FROM conversations WHERE id=?",m.conversation_id)!;
       const personalFacts=personal?this.ctx.personal!.sourceFacts(personal,m):undefined;
       const externalHuman = !!messageConversation.external_source && m.sender_type === 'user' && !!m.sender_source_id;
@@ -549,7 +575,8 @@ export class Work {
         part_key: String(partIndex),
         total_parts: partCount,
         content: content ? [content] : [],
-        complete_message: partCount === 1,
+        complete_message: !snippetTruncated && partCount === 1,
+        ...(snippetTruncated ? { snippet_truncated: true } : {}),
       };
     };
     let offset = cursor?.offset ?? 0,
@@ -567,8 +594,15 @@ export class Work {
       const m = s.message(id);
       if (!m.content && !m.attachments.length && !m.interactive) { offset++; part=0; continue; }
       const parts: Row[] = [];
-      for (let i = 0; i < m.content.length; i += 24000)
-        parts.push({ type: "text", text: m.content.slice(i, i + 24000) });
+      let snippetTruncated = false;
+      if (p.action === 'search' && m.content.length > SEARCH_SNIPPET_LIMIT) {
+        const snippet = extractSnippetWindow(m.content, terms, SEARCH_SNIPPET_LIMIT);
+        parts.push({ type: "text", text: snippet.text });
+        snippetTruncated = snippet.truncated;
+      } else {
+        for (let i = 0; i < m.content.length; i += 24000)
+          parts.push({ type: "text", text: m.content.slice(i, i + 24000) });
+      }
       parts.push(
         ...m.attachments.map((a: Row) => ({
           type: isRasterImageMime(a.content_type) ? "image" : "attachment",
@@ -584,7 +618,7 @@ export class Work {
         budget -= cost;
         if (content?.type === "image") images++;
         if(personal && !memory) this.db.prepare("INSERT OR REPLACE INTO pa_source_reads VALUES(?,?,?,?)").run(personal.binding_id,m.id,m.conversation_id,this.ctx.personal!.policy(personal.binding_id).revision);
-        page.push(projectItem(m, content, part, partCount));
+        page.push(projectItem(m, content, part, partCount, snippetTruncated));
         part++;
       }
       if (part < partCount) break;

@@ -23,6 +23,7 @@ import { defaultReleaseDirectory, installMaterials, registerInstallRoutes } from
 import { registerDesktopDownloads } from "./desktop-downloads.js";
 import { registerNodeUpdateRoutes } from './node-updates.js';
 import { resolveAuthConfig, type AuthServerConfig } from "./auth-config.js";
+import { syncMessageFts } from "./lexical-search.js";
 import { createMailer, type Mailer } from "./mailer.js";
 import { createArcticOAuthClient, type OAuthClient } from "./oauth.js";
 import { openDatabase } from "./db.js";
@@ -521,6 +522,7 @@ export async function createServer(options: ServerOptions = {}) {
         db.prepare(
           "UPDATE messages SET delivery_status='failed',content=CASE WHEN content='' THEN ? ELSE content||char(10)||char(10)||? END WHERE id=?",
         ).run(detail, detail, m.id);
+        syncMessageFts(db, m.id);
         ctx.messaging.event(
           m.conversation_id,
           m.id,
