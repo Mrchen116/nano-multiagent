@@ -42,6 +42,7 @@ describe("auth phase 1 Web flows", () => {
   it("renders side-by-side Google/GitHub buttons and two-step email+code registration in full hosted mode", async () => {
     const user = userEvent.setup({ delay: null });
     let lastRegisterBody: Record<string, unknown> | null = null;
+    let sendCodeCalls = 0;
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       if (url.endsWith("/im/v1/auth/config")) {
@@ -54,6 +55,7 @@ describe("auth phase 1 Web flows", () => {
         });
       }
       if (url.endsWith("/im/v1/auth/email-code/send")) {
+        sendCodeCalls += 1;
         return jsonRes(200, { ok: true, cooldown_seconds: 60 });
       }
       if (url.endsWith("/im/v1/auth/register")) {
@@ -84,12 +86,17 @@ describe("auth phase 1 Web flows", () => {
     // Step 2 reveals the sent-to summary, verification code, display name, and password.
     expect(await screen.findByText("alice@example.com")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /continue with google/i })).not.toBeInTheDocument();
+    expect(sendCodeCalls).toBe(1);
 
-    // User can go back to change email and continue again without losing progress.
+    // User can go back to change email and continue with the same email (case-insensitive) without re-sending.
     await user.click(screen.getByRole("button", { name: /^change$/i }));
-    expect(await screen.findByLabelText(/^email/i)).toHaveValue("alice@example.com");
+    const emailInput = await screen.findByLabelText(/^email/i);
+    expect(emailInput).toHaveValue("alice@example.com");
+    await user.clear(emailInput);
+    await user.type(emailInput, "Alice@example.com");
     await user.click(screen.getByRole("button", { name: /^continue$/i }));
-    expect(await screen.findByText("alice@example.com")).toBeInTheDocument();
+    expect(await screen.findByText("Alice@example.com")).toBeInTheDocument();
+    expect(sendCodeCalls).toBe(1);
 
     await user.type(screen.getByLabelText(/verification code/i), "123456");
     await user.type(screen.getByLabelText(/display name/i), "Alice Chen");
@@ -98,11 +105,98 @@ describe("auth phase 1 Web flows", () => {
 
     expect(await screen.findByText("Onboarding Ready")).toBeInTheDocument();
     expect(lastRegisterBody).toMatchObject({
-      email: "alice@example.com",
+      email: "Alice@example.com",
       email_code: "123456",
       display_name: "Alice Chen",
     });
     expect(fetchMock).toHaveBeenCalled();
+  }, 15_000);
+
+  it("handles two-step email correction, Step 1 429 cooldown, and Step 2 server bounce-back", async () => {
+    const user = userEvent.setup({ delay: null });
+    const sentEmails: string[] = [];
+    let registerCalls = 0;
+    let trigger429 = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/im/v1/auth/config")) {
+        return jsonRes(200, {
+          registration_mode: "invite",
+          email_enabled: true,
+          email_verification_required: true,
+          password_reset_mode: "email",
+          oauth_providers: ["google", "github"],
+        });
+      }
+      if (url.endsWith("/im/v1/auth/email-code/send")) {
+        if (trigger429) {
+          return new Response(JSON.stringify({ detail: "temporarily rate limited", retry_after: 45 }), {
+            status: 429,
+            headers: { "content-type": "application/json", "Retry-After": "45" },
+          });
+        }
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as { email?: string };
+        sentEmails.push(parsed.email ?? "");
+        return jsonRes(200, { ok: true, cooldown_seconds: 60 });
+      }
+      if (url.endsWith("/im/v1/auth/register")) {
+        registerCalls += 1;
+        if (registerCalls === 1) {
+          return jsonRes(409, { detail: { code: "email_already_exists", message: "email already exists" } });
+        }
+        return jsonRes(400, { detail: { code: "invite_code_invalid", message: "invite code invalid" } });
+      }
+      return jsonRes(404, { detail: "not found" });
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/register?invite=INV-01"]}>
+        <Routes>
+          <Route path="/register" element={<RegisterPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    // Send code to mistyped email, type a code, then click Change and fix typo immediately without false 429.
+    const inviteInput = await screen.findByLabelText(/invite code/i);
+    expect(inviteInput).toHaveValue("INV-01");
+    await user.type(screen.getByLabelText(/^email/i), "alcie@example.com");
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+    await user.type(await screen.findByLabelText(/verification code/i), "999999");
+
+    await user.click(screen.getByRole("button", { name: /^change$/i }));
+    const emailInput = await screen.findByLabelText(/^email/i);
+    await user.clear(emailInput);
+    await user.type(emailInput, "alice@example.com");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+
+    // Fresh code sent for corrected email and stale verification code cleared.
+    expect(await screen.findByText("alice@example.com")).toBeInTheDocument();
+    expect(sentEmails).toEqual(["alcie@example.com", "alice@example.com"]);
+    expect(screen.getByLabelText(/verification code/i)).toHaveValue("");
+
+    // Step 2 submit returning 409 email_already_exists bounces back to Step 1, focuses email, preserves details.
+    await user.type(screen.getByLabelText(/verification code/i), "123456");
+    await user.type(screen.getByLabelText(/display name/i), "Alice");
+    await user.type(screen.getByLabelText(/^password/i), "strongpass123");
+    await user.click(screen.getByRole("button", { name: "Create account" }));
+
+    const bouncedEmail = await screen.findByLabelText(/^email/i);
+    expect(bouncedEmail).toHaveAttribute("aria-invalid", "true");
+    await waitFor(() => expect(bouncedEmail).toHaveFocus());
+    expect(screen.getByText(/already registered/i)).toBeInTheDocument();
+
+    // Edit email and hit 429 on Step 1: shows cooldown alert, disables Continue, stays on Step 1.
+    trigger429 = true;
+    await user.clear(bouncedEmail);
+    await user.type(bouncedEmail, "alice2@example.com");
+    await user.click(screen.getByRole("button", { name: /^continue$/i }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/45/);
+    expect(screen.getByRole("button", { name: /^continue$/i })).toBeDisabled();
+    expect(screen.queryByLabelText(/verification code/i)).not.toBeInTheDocument();
   }, 15_000);
 
   it("shows contact-administrator notice without CLI text when mail is disabled, and supports email reset when enabled", async () => {

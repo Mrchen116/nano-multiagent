@@ -80,7 +80,6 @@
       "loginLink": "去登录",
       "email": "邮箱",
       "emailCode": "邮箱验证码",
-      "emailCodeHint": "请输入发往你邮箱的 6 位验证码。",
       "sendCode": "发送验证码",
       "resendIn": "{{seconds}} 秒后重发",
       "codeSent": "验证码已发送到你的邮箱。",

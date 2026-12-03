@@ -35,6 +35,7 @@ export function RegisterPage() {
 
   const cooldown = useAuthCooldown();
   const codeCooldown = useAuthCooldown();
+  const codeRateLimit = useAuthCooldown();
   const { config: loadedConfig, error: configError, retry: retryConfig } = useAuthConfig();
   const config = loadedConfig ?? DEFAULT_AUTH_CONFIG;
 
@@ -120,12 +121,13 @@ export function RegisterPage() {
   }
 
   async function requestEmailCode(advanceStep: boolean) {
-    if (sendingCode) return;
-    const normalizedEmail = email.trim();
+    if (sendingCode || codeRateLimit.remaining > 0) return;
+    const trimmedEmail = email.trim();
+    const normalizedEmail = trimmedEmail.toLowerCase();
     const errors: FieldErrors<RegistrationField> = {};
     if (inviteRequired && !inviteCode.trim()) errors.inviteCode = "inviteCodeRequired";
-    if (!normalizedEmail) errors.email = "emailRequired";
-    else if (!isValidEmail(normalizedEmail)) errors.email = "emailInvalid";
+    if (!trimmedEmail) errors.email = "emailRequired";
+    else if (!isValidEmail(trimmedEmail)) errors.email = "emailInvalid";
     if (Object.keys(errors).length > 0) {
       setFieldErrors((prev) => ({ ...prev, ...errors }));
       focusField(errors.inviteCode ? "inviteCode" : "email");
@@ -133,13 +135,14 @@ export function RegisterPage() {
     }
 
     // Reuse an already-sent active code when the user goes back and continues with the same email.
-    if (advanceStep && normalizedEmail === lastSentEmail && codeCooldown.remaining > 0) {
-      setFieldErrors({});
-      setFormError(null);
-      setStep("details");
+    if (normalizedEmail === lastSentEmail && codeCooldown.remaining > 0) {
+      if (advanceStep) {
+        setFieldErrors({});
+        setFormError(null);
+        setStep("details");
+      }
       return;
     }
-    if (codeCooldown.remaining > 0) return;
 
     setSendingCode(true);
     setFieldErrors({});
@@ -147,10 +150,13 @@ export function RegisterPage() {
     try {
       const res = await sendEmailCode({
         purpose: "register",
-        email: normalizedEmail,
+        email: trimmedEmail,
         invite_code: inviteRequired ? inviteCode.trim() : undefined,
         locale: getCurrentLanguage(),
       });
+      if (lastSentEmail && lastSentEmail !== normalizedEmail) {
+        setEmailCode("");
+      }
       setLastSentEmail(normalizedEmail);
       codeCooldown.start(res.cooldown_seconds || 60);
       if (advanceStep) {
@@ -160,7 +166,8 @@ export function RegisterPage() {
       }
     } catch (error) {
       if (error instanceof AuthApiError && error.status === 429) {
-        codeCooldown.start(error.retryAfter || 60);
+        setLastSentEmail("");
+        codeRateLimit.start(error.retryAfter || 60);
         return;
       }
       const mapped = registrationFeedbackForApiError(error);
@@ -337,7 +344,7 @@ export function RegisterPage() {
           className="im-auth-form"
           onSubmit={handleContinueEmail}
           noValidate
-          aria-describedby={formError || codeCooldown.remaining > 0 ? "auth-feedback" : undefined}
+          aria-describedby={formError || codeRateLimit.remaining > 0 ? "auth-feedback" : undefined}
         >
           <AuthTextField
             id="email"
@@ -350,11 +357,11 @@ export function RegisterPage() {
             inputRef={emailRef}
             disabled={sendingCode}
           />
-          {codeCooldown.remaining > 0 && email.trim() !== lastSentEmail && (
-            <AuthAlert id="auth-feedback">{t("company.cooldown", { seconds: codeCooldown.remaining })}</AuthAlert>
+          {codeRateLimit.remaining > 0 && (
+            <AuthAlert id="auth-feedback">{t("company.cooldown", { seconds: codeRateLimit.remaining })}</AuthAlert>
           )}
           {formError && <AuthAlert id="auth-feedback">{feedback(formError)}</AuthAlert>}
-          <button type="submit" className="im-auth-submit" disabled={sendingCode}>
+          <button type="submit" className="im-auth-submit" disabled={sendingCode || codeRateLimit.remaining > 0}>
             <span>{sendingCode ? t("auth.register.sendingCode") : t("auth.register.continueEmail")}</span>
           </button>
         </form>
@@ -377,6 +384,13 @@ export function RegisterPage() {
       </button>
     </span>
   );
+
+  const normalizedCurrentEmail = email.trim().toLowerCase();
+  const resendWait = Math.max(
+    codeRateLimit.remaining,
+    normalizedCurrentEmail === lastSentEmail ? codeCooldown.remaining : 0,
+  );
+  const step2Cooldown = Math.max(cooldown.remaining, codeRateLimit.remaining);
 
   return (
     <AuthPageFrame
@@ -421,7 +435,7 @@ export function RegisterPage() {
         className="im-auth-form"
         onSubmit={handleSubmit}
         noValidate
-        aria-describedby={cooldown.remaining > 0 || formError ? "auth-feedback" : undefined}
+        aria-describedby={step2Cooldown > 0 || formError ? "auth-feedback" : undefined}
       >
         {inEmailDetailsStep ? (
           <AuthTextField
@@ -431,11 +445,11 @@ export function RegisterPage() {
               <button
                 type="button"
                 className="im-auth-resend-link"
-                disabled={submitting || sendingCode || codeCooldown.remaining > 0}
+                disabled={submitting || sendingCode || resendWait > 0}
                 onClick={() => void requestEmailCode(false)}
               >
-                {codeCooldown.remaining > 0
-                  ? t("auth.register.resendIn", { seconds: codeCooldown.remaining })
+                {resendWait > 0
+                  ? t("auth.register.resendIn", { seconds: resendWait })
                   : t("auth.register.resendCode")}
               </button>
             }
@@ -486,8 +500,8 @@ export function RegisterPage() {
           showLabel={t("auth.common.showPassword")}
           hideLabel={t("auth.common.hidePassword")}
         />
-        {cooldown.remaining > 0 && (
-          <AuthAlert id="auth-feedback">{t("company.cooldown", { seconds: cooldown.remaining })}</AuthAlert>
+        {step2Cooldown > 0 && (
+          <AuthAlert id="auth-feedback">{t("company.cooldown", { seconds: step2Cooldown })}</AuthAlert>
         )}
         {formError && <AuthAlert id="auth-feedback">{feedback(formError)}</AuthAlert>}
         <button type="submit" className="im-auth-submit" disabled={submitting || cooldown.remaining > 0}>
