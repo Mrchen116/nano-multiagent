@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -129,9 +129,17 @@ describe('local-admin worker refresh & LocalNodeBridge delegation', () => {
   it('refuses to persist worker-models-cache.json into real ~/.nanoassistant during Vitest even through WorkerModelCatalogManager.persist()', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'nano-guard-unisolated-'));
     tempDirs.push(dir);
+    const binDir = join(dir, 'bin');
+    await mkdir(binDir, { recursive: true });
+    const fakeCodex = join(binDir, process.platform === 'win32' ? 'codex.cmd' : 'codex');
+    await writeFile(fakeCodex, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\nexit 0\n', 'utf8');
+    if (process.platform !== 'win32') await chmod(fakeCodex, 0o755);
+
     const configPath = join(dir, 'config.yaml');
     const unisolated = baseNodeConfig(dir);
-    delete unisolated.gateway?.environment;
+    // Keep PATH pointing to the stub CLI so persist() is always triggered on clean CI runners without host CLIs,
+    // while intentionally omitting NANO_OWNER_CONFIG_ROOT so ownerRoot resolves to real ~/.nanoassistant.
+    unisolated.gateway = { ...unisolated.gateway, environment: { PATH: binDir } };
     await writeFile(configPath, JSON.stringify(unisolated, null, 2), 'utf8');
 
     const prevOwnerRoot = process.env.NANO_OWNER_CONFIG_ROOT;
