@@ -23,9 +23,9 @@ export function accepts(operation: string, direction: 'request' | 'reply', json:
   const schema = direction === 'reply' ? op.session?.program ?? op.response : op.programBody ?? op.bodySchema ?? op.body;
   const value: unknown = json === null ? undefined : JSON.parse(json);
   if (schema) return schema.safeParse(value).success;
-  // Operations allowing an optional JSON marker carry no business input.
-  return direction === 'request' && (value === undefined || (value !== null && typeof value === 'object'
-    && !Array.isArray(value) && !Object.keys(value).length));
+  // Action endpoints without an explicit body schema accept only an empty JSON object marker.
+  return direction === 'request' && value !== null && typeof value === 'object'
+    && !Array.isArray(value) && !Object.keys(value).length;
 }
 
 /** Decode only IM-owned failure envelopes. Proxies may send HTML or their own JSON. */

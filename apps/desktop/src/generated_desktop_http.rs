@@ -350,7 +350,8 @@ pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
-        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
         && obj.get("browser").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("supported").is_some_and(|v| v.is_boolean())
         && obj.get("state").is_some_and(|v| matches!(v.as_str(), Some("unsupported" | "not_paired" | "paired" | "verified" | "reconnect")))
@@ -397,7 +398,8 @@ pub(super) fn valid_local_probe_workers_reply(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
-        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null()))))))
+        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("restart_required").is_none_or(|v| v.is_boolean()))))))
 }
 
 pub(super) fn valid_local_refresh_workers_reply(v: &Value) -> bool {
@@ -415,7 +417,8 @@ pub(super) fn valid_local_refresh_workers_reply(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
-        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
         && obj.get("worker_runtimes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
@@ -493,7 +496,8 @@ pub(super) fn valid_local_config_reply(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
-        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
         && obj.get("browser").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("supported").is_some_and(|v| v.is_boolean())
         && obj.get("state").is_some_and(|v| matches!(v.as_str(), Some("unsupported" | "not_paired" | "paired" | "verified" | "reconnect")))

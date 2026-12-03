@@ -3,7 +3,7 @@ import { access, constants, lstat, readFile, realpath } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import {
   extractDesktopProxySettings,
   isBlockedDesktopOpenPath,
@@ -26,6 +26,7 @@ import { NodeConfiguration, type NodeConfigurationFile } from './configuration.j
 import { bindDevice } from './device-binding.js';
 import { applyGatewayEnvironment, atomicPrivate, browserPairingFile, gatewayState, manageGateway, processBirth } from './lifecycle.js';
 import { isPathWithinRoot, localNodeBridgeEndpoint } from './platform-io.js';
+import { buildServicePath, buildWorkerProbeEnv, configuredWorkerPath, splitServicePath } from './service-path.js';
 import { windowsHost } from './windows-platform.js';
 import {
   buildWorkerRuntimeCatalog,
@@ -40,18 +41,14 @@ export {connectionConfigPathForOrigin, inspectLocalNode, LocalAdminHttpError} fr
 
 export const desktopActiveFilePath = (configPath: string) => join(dirname(configPath), '.desktop-active.json');
 
-const DEFAULT_SERVICE_PATH = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
-
-/** Probe local CLI worker runtimes using the configured worker search path. */
+/** Probe local CLI worker runtimes using the unified service search path. */
 export async function probeDesktopWorkers(candidatePath?: string): Promise<DesktopWorkerProbeItem[]> {
-  const mergedSegments = [
-    ...(candidatePath ? candidatePath.split(delimiter) : []),
-    ...DEFAULT_SERVICE_PATH.split(delimiter),
-    ...(process.env.PATH ? process.env.PATH.split(delimiter) : []),
-  ]
-    .map(segment => segment.trim())
-    .filter(Boolean);
-  const uniqueDirs = [...new Set(mergedSegments)];
+  const uniqueDirs = splitServicePath(
+    buildServicePath({
+      configuredPath: candidatePath,
+      basePath: process.env.PATH,
+    }),
+  );
 
   const findBinary = async (binary: string): Promise<string | null> => {
     if (process.platform === 'win32') {
@@ -133,6 +130,43 @@ async function pingBridgeActiveTasks(configPath: string): Promise<number> {
     socket.on('error', () => {
       clearTimeout(timer);
       resolvePromise(0);
+    });
+  });
+}
+
+async function requestBridgeWorkerSnapshot(
+  configPath: string,
+  ownerId: string,
+  timeoutMs = 1_000,
+): Promise<WorkerRuntimeCatalogItem[] | null> {
+  const endpoint = localNodeBridgeEndpoint(configPath);
+  return new Promise<WorkerRuntimeCatalogItem[] | null>(resolvePromise => {
+    const socket = net.connect(endpoint);
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolvePromise(null);
+    }, timeoutMs);
+    let buf = '';
+    socket.once('connect', () => {
+      socket.write(JSON.stringify({ id: 'worker-snapshot', method: localBridgeRequests.workerSnapshot.shape.method.value, ownerId }) + '\n');
+    });
+    socket.on('data', chunk => {
+      buf += chunk.toString('utf8');
+      const nl = buf.indexOf('\n');
+      if (nl !== -1) {
+        clearTimeout(timer);
+        try {
+          const reply = localBridgeReplies.workerSnapshot.parse(JSON.parse(buf.slice(0, nl)));
+          resolvePromise(reply.id === 'worker-snapshot' ? reply.result.worker_runtimes : null);
+        } catch {
+          resolvePromise(null);
+        }
+        socket.end();
+      }
+    });
+    socket.on('error', () => {
+      clearTimeout(timer);
+      resolvePromise(null);
     });
   });
 }
@@ -272,6 +306,27 @@ function catalogToDesktopProbeItems(catalog: readonly WorkerRuntimeCatalogItem[]
   }));
 }
 
+/** Annotate live Gateway worker catalog items when a CLI exists locally on disk but is missing from the running Gateway's PATH. */
+export function annotateRestartRequiredWorkers(
+  liveCatalog: readonly WorkerRuntimeCatalogItem[],
+  localProbes: readonly DesktopWorkerProbeItem[],
+): DesktopWorkerProbeItem[] {
+  return catalogToDesktopProbeItems(liveCatalog).map(item => {
+    if (item.runtime === 'dsh' || item.available) return item;
+    const local = localProbes.find(probe => probe.runtime === item.runtime);
+    if (local?.available && local.resolved_path) {
+      return {
+        ...item,
+        available: false,
+        resolved_path: local.resolved_path,
+        restart_required: true,
+        detail: `已检测到 · ${local.resolved_path}（当前运行中的节点进程尚未加载该路径，重启节点后生效）`,
+      };
+    }
+    return item;
+  });
+}
+
 /** Refresh local worker model catalogs via the running daemon bridge, falling back to local probing when stopped. */
 export async function refreshLocalNodeWorkers(input: {
   origin: string;
@@ -287,27 +342,28 @@ export async function refreshLocalNodeWorkers(input: {
   if (!input.ownerId || config.value.node.user_id !== input.ownerId) {
     throw new LocalAdminHttpError(403, 'foreign_owner', 'This computer belongs to another account');
   }
+  const environment = config.value.gateway?.environment;
+  const workerPath = configuredWorkerPath(environment);
   const beforeState = await gatewayState(config.path);
   const live = Boolean(beforeState && (await processBirth(beforeState.pid)) === beforeState.process_start);
   if (live) {
-    const delegated = await requestBridgeRefreshWorkers(config.path, input.ownerId);
+    const [delegated, localProbes] = await Promise.all([
+      requestBridgeRefreshWorkers(config.path, input.ownerId),
+      probeDesktopWorkers(workerPath),
+    ]);
     if (delegated) {
       return {
         worker_runtimes: delegated,
-        workers: catalogToDesktopProbeItems(delegated),
+        workers: annotateRestartRequiredWorkers(delegated, localProbes),
         delegated_to_daemon: true,
       };
     }
   }
-  const environment = config.value.gateway?.environment;
-  const workerPath = process.platform === 'win32'
-    ? Object.entries(environment ?? {}).findLast(([key]) => key.toUpperCase() === 'PATH')?.[1]
-    : environment?.PATH;
   const manager = new WorkerModelCatalogManager(
     () => config.ownerRoot,
     () => config.value,
     () => probeDesktopWorkers(workerPath),
-    () => ({ ...process.env, ...(environment ?? {}) }),
+    () => buildWorkerProbeEnv(environment),
     input.proberDeps,
   );
   const refreshed = await manager.refresh();
@@ -349,9 +405,7 @@ export async function inspectConfiguredLocalNode(input: LocalInspectInput, confi
   const config = await NodeConfiguration.read(configPath);
   const value = config.value;
   const environment = value.gateway?.environment;
-  const workerPath = process.platform === 'win32'
-    ? Object.entries(environment ?? {}).findLast(([key]) => key.toUpperCase() === 'PATH')?.[1]
-    : environment?.PATH;
+  const workerPath = configuredWorkerPath(environment);
   const nodeName = value.node.node_name ?? value.node.node_id ?? hostname();
   if (input.supervisionOnly && (!value.node.user_id || !value.im_service.token)) {
     return { ownership: 'unbound', node_name: nodeName };
@@ -407,14 +461,17 @@ export async function inspectConfiguredLocalNode(input: LocalInspectInput, confi
   if (input.supervisionOnly) return loginStatus;
   const activeTasks = live ? await pingBridgeActiveTasks(configPath) : 0;
   const { proxy, userEnvironment } = extractDesktopProxySettings(value.gateway?.environment);
-  const [rawWorkers, cache, browser, logs] = await Promise.all([
+  const [liveCatalog, rawWorkers, cache, browser, logs] = await Promise.all([
+    live ? requestBridgeWorkerSnapshot(configPath, input.ownerId) : Promise.resolve(null),
     probeDesktopWorkers(workerPath),
     readWorkerModelsCache(config.ownerRoot),
     inspectDailyBrowserStatus(browserPairingFile(configPath, value.node), undefined, input.browserDeps),
     readLogTail(configPath, input.logQuery),
   ]);
   const workerRuntimesList = config.enabledWorkerRuntimes();
-  const workers = catalogToDesktopProbeItems(buildWorkerRuntimeCatalog(value, rawWorkers, cache));
+  const workers = liveCatalog
+    ? annotateRestartRequiredWorkers(liveCatalog, rawWorkers)
+    : catalogToDesktopProbeItems(buildWorkerRuntimeCatalog(value, rawWorkers, cache));
   return {
     ...loginStatus,
     node_id: value.node.node_id,

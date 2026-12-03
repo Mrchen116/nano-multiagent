@@ -25,7 +25,7 @@ export async function fetchImHttp(url: string | URL, init: RequestInit = {}, ope
   const hasBody = init.body != null;
   if (mode === 'none' && hasBody) throw new TypeError(`${operation} expects no body`);
   if (mode === 'binary' && !hasBody) throw new TypeError(`${operation} requires a binary body`);
-  if (mode === 'json' || (mode === 'optional-json' && (hasBody || mediaType))) {
+  if (mode === 'json') {
     if (typeof init.body !== 'string' || !init.body.length) throw new TypeError(`${operation} requires a JSON body`);
     if (mediaType !== 'application/json') throw new TypeError(`${operation} requires application/json`);
     try { JSON.parse(init.body); }

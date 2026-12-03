@@ -103,7 +103,7 @@ final class SessionTests: XCTestCase {
         _ = try await client.protectedResource("/im/v1/conversations/a%2Fb/attachments/id%20with%20spaces?filename=a%26b")
         _ = try await session.request(path: "/im/v1/uploads", method: "POST", body: .binary(binary, contentType: "application/json"),
                                       query: IMQuery.mediaUpload(file_name: "test.json", conversation_id: "a/b").items)
-        _ = try await session.request(path: "/im/v1/auth/ws-ticket", method: "POST")
+        _ = try await session.request(path: "/im/v1/auth/ws-ticket", method: "POST", body: .json(Data("{}".utf8)), operations: [.chatRelayWsTicket])
         let requests = await transport.recorded()
         let read = try XCTUnwrap(requests.first { $0.url?.path(percentEncoded: true).hasSuffix("/attachments/id%20with%20spaces") == true })
         XCTAssertEqual(read.url?.path(percentEncoded: true), "/im/v1/conversations/a%2Fb/attachments/id%20with%20spaces")
@@ -112,8 +112,8 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(upload.value(forHTTPHeaderField: "Content-Type"), "application/json")
         XCTAssertEqual(upload.httpBody, binary)
         let ticket = try XCTUnwrap(requests.first { $0.url?.path == "/im/v1/auth/ws-ticket" })
-        XCTAssertNil(ticket.httpBody)
-        XCTAssertNil(ticket.value(forHTTPHeaderField: "Content-Type"))
+        XCTAssertEqual(ticket.httpBody, Data("{}".utf8))
+        XCTAssertEqual(ticket.value(forHTTPHeaderField: "Content-Type"), "application/json")
     }
 
     /// A same-revision IM test listener owns these disposable users. All calls use the live URLSession.

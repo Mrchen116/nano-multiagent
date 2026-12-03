@@ -176,7 +176,7 @@ export async function createServer(options: ServerOptions = {}) {
       validateImQuery(req.method, template, req.query as Record<string,unknown>);
       const mode = imHttpRequestBody(req.method, template as ImHttpRouteTemplate);
       const media = req.headers['content-type']?.split(';',1)[0]?.trim().toLowerCase();
-      if (mode === 'json' || mode === 'optional-json' && (req.body !== undefined || media)) {
+      if (mode === 'json') {
         if (media !== 'application/json') return reply.code(415).send({detail:'application/json body required'});
         if (req.body === undefined) return reply.code(400).send({detail:'JSON body required'});
       }

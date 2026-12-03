@@ -33,7 +33,7 @@ protocol IMHTTPBody: Encodable, Sendable {
 }
 
 struct IMHTTPRoute: Sendable {
-    enum BodyMode: String, Sendable { case none, json, optionalJSON, binary }
+    enum BodyMode: String, Sendable { case none, json, binary }
 
     struct QueryFields: Sendable {
         let required: Set<String>
@@ -104,9 +104,9 @@ struct IMHTTPRoute: Sendable {
         try validateQuery(url: request.url!, method: method, template: route.template)
         let mode = route.methods[method]!
         switch (mode, payload) {
-        case (.none, .none), (.optionalJSON, .none):
+        case (.none, .none):
             return
-        case (.json, .json(let data)), (.optionalJSON, .json(let data)):
+        case (.json, .json(let data)):
             if !projections.contains(where: { IMNativeValidator.shared.accepts(data, operation: $0, reply: false, status: 0) }) {
                 throw IMHTTPContractError(operation: method + " " + route.template, problem: "invalid native request fields")
             }

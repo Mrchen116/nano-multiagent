@@ -2,8 +2,8 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   cliWorkerRuntimes,
@@ -53,6 +53,25 @@ export interface WorkerModelProberDeps {
 
 export function workerModelsCachePath(ownerRoot: string): string {
   return join(ownerRoot, 'worker-models-cache.json');
+}
+
+/** Guard error thrown when a Vitest run attempts to write worker-models-cache.json into real ~/.nanoassistant. */
+export class TestHomeWriteGuardError extends Error {
+  constructor(ownerRoot: string) {
+    super(
+      `Refusing to write worker-models-cache.json into real user home (${ownerRoot}) during Vitest; isolate gateway.environment.NANO_OWNER_CONFIG_ROOT`,
+    );
+    this.name = 'TestHomeWriteGuardError';
+  }
+}
+
+/** Refuse writes into the real ~/.nanoassistant directory while running under Vitest. */
+export function assertSafeWorkerCacheOwnerRoot(ownerRoot: string): void {
+  if (!process.env.VITEST) return;
+  const realDefaultRoot = resolve(join(homedir(), '.nanoassistant'));
+  if (resolve(ownerRoot) === realDefaultRoot) {
+    throw new TestHomeWriteGuardError(ownerRoot);
+  }
 }
 
 function cleanReasoningEfforts(raw: unknown): string[] | undefined {
@@ -122,6 +141,7 @@ export async function readWorkerModelsCache(ownerRoot: string): Promise<WorkerMo
 
 /** Atomically write the node-owned worker models cache file. */
 export async function writeWorkerModelsCache(ownerRoot: string, cache: WorkerModelsCacheFile): Promise<void> {
+  assertSafeWorkerCacheOwnerRoot(ownerRoot);
   await atomicPrivate(workerModelsCachePath(ownerRoot), JSON.stringify(cache, null, 2) + '\n');
 }
 
@@ -722,13 +742,18 @@ export class WorkerModelCatalogManager {
   }
 
   private persist(): Promise<void> {
+    const ownerRoot = this.ownerRoot();
+    // Enforce test isolation before attaching the non-fatal I/O catch so unisolated tests fail loudly.
+    assertSafeWorkerCacheOwnerRoot(ownerRoot);
     const snapshot: WorkerModelsCacheFile = {
       version: 1,
       runtimes: { ...this.cache.runtimes },
     };
     this.writeChain = this.writeChain
-      .then(() => writeWorkerModelsCache(this.ownerRoot(), snapshot))
-      .catch(() => {});
+      .then(() => writeWorkerModelsCache(ownerRoot, snapshot))
+      .catch(error => {
+        if (error instanceof TestHomeWriteGuardError) throw error;
+      });
     return this.writeChain;
   }
 

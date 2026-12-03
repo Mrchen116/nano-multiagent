@@ -211,7 +211,7 @@ struct AgentDraft: Equatable, Sendable {
             let effectiveDefault = mp.default_model ?? entryDefault
             if let whitelist = mp.allowed_models {
                 if whitelist.isEmpty {
-                    return L("\(WorkerRuntimeOrder.displayName(rt)) 已开启模型白名单，请至少选择或添加 1 个允许模型。", "\(WorkerRuntimeOrder.displayName(rt)) uses an allowlist; add at least one allowed model.")
+                    return L("\(WorkerRuntimeOrder.displayName(rt)) 已开启模型白名单，请至少选择 1 个允许模型。", "\(WorkerRuntimeOrder.displayName(rt)) uses an allowlist; select at least one allowed model.")
                 }
                 if let explicit = mp.default_model, !whitelist.contains(explicit) {
                     return L("\(WorkerRuntimeOrder.displayName(rt)) 的默认模型不在允许白名单内。", "\(WorkerRuntimeOrder.displayName(rt)) default model must be in the allowlist.")

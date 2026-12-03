@@ -23,6 +23,7 @@ import lockfile from "proper-lockfile";
 import { windowsHost } from "./windows-platform.js";
 import { syncDirectoryIfSupported } from "./platform-io.js";
 import { loadNodeRelease } from "./release.js";
+import { buildServicePath, configuredWorkerPath } from "./service-path.js";
 import type { NodeRelease } from "@nano/product-contracts";
 import type { NodeConfigurationFile } from "./configuration.js";
 const exec = promisify(execFile);
@@ -463,7 +464,8 @@ export function launchDefinition(
     config,
     ...args,
   ];
-  return `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>${xml(gatewayLabel(config))}</string><key>ProgramArguments</key><array>${argv.map((arg) => `<string>${xml(arg)}</string>`).join("")}</array><key>WorkingDirectory</key><string>${xml(root)}</string><key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict><key>StandardOutPath</key><string>${xml(join(dirname(config), "gateway.log"))}</string><key>StandardErrorPath</key><string>${xml(join(dirname(config), "gateway.log"))}</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ExitTimeOut</key><integer>${Math.ceil(grace)}</integer></dict></plist>`;
+  const servicePath = buildServicePath({ platform: "darwin" });
+  return `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>${xml(gatewayLabel(config))}</string><key>ProgramArguments</key><array>${argv.map((arg) => `<string>${xml(arg)}</string>`).join("")}</array><key>WorkingDirectory</key><string>${xml(root)}</string><key>EnvironmentVariables</key><dict><key>PATH</key><string>${xml(servicePath)}</string></dict><key>StandardOutPath</key><string>${xml(join(dirname(config), "gateway.log"))}</string><key>StandardErrorPath</key><string>${xml(join(dirname(config), "gateway.log"))}</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ExitTimeOut</key><integer>${Math.ceil(grace)}</integer></dict></plist>`;
 }
 /** Keep Chrome pairing local to this configuration, physical node and bound owner. */
 export function browserPairingFile(configPath: string, node: NodeConfigurationFile['node']) {
@@ -523,6 +525,7 @@ export async function claimGateway(config: string) {
  */
 export function applyGatewayEnvironment(config: NodeConfigurationFile, configPath?: string) {
   const environment = config.gateway?.environment ?? {};
+  const ambientPath = process.env.PATH;
   for (const [key, value] of Object.entries(environment)) {
     if (
       !key ||
@@ -535,6 +538,13 @@ export function applyGatewayEnvironment(config: NodeConfigurationFile, configPat
         "gateway.environment requires valid string environment values",
       );
     process.env[key] = value;
+  }
+  if (process.platform !== "win32") {
+    // Keep configured PATH highest priority while ensuring launchd/systemd Gateways still see standard & user CLI dirs.
+    process.env.PATH = buildServicePath({
+      configuredPath: configuredWorkerPath(environment),
+      basePath: ambientPath,
+    });
   }
   if (configPath) process.env.NANO_BROWSER_PAIRING_FILE = browserPairingFile(configPath, config.node);
   // The official bundle is also available to a launchd Gateway without shell dotfiles.

@@ -92,7 +92,7 @@ it('supports same-owner mixed-space internal groups and agent-agent 1:1, enforce
   expect((await request(bob.access_token, 'POST', `/im/v1/conversations/${pubGroup.id}/participants`, {
     participants: [{ type: 'agent', id: 'agent-x' }],
   })).statusCode).toBe(404);
-  await request(alice.access_token, 'POST', `/im/v1/conversations/${pubGroup.id}/join`);
+  await request(alice.access_token, 'POST', `/im/v1/conversations/${pubGroup.id}/join`, {});
   const aliceAddPrivToPub = await request(alice.access_token, 'POST', `/im/v1/conversations/${pubGroup.id}/participants`, {
     participants: [{ type: 'agent', id: 'agent-x' }],
   });

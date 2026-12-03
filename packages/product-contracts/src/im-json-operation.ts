@@ -8,7 +8,7 @@ export type PathArgs<P extends string> = [Params<P>] extends [never] ? { params?
 type BodyArgs<B> = B extends z.ZodType ? { body: z.input<B> } : { body?: never };
 type Bodies<P extends ImHttpRouteTemplate> = (typeof imHttpRoutes)[P]['requestBodies'];
 type SchemaArgs<Mode, B> = Mode extends 'json' ? [bodySchema: B & z.ZodType]
-  : Mode extends 'none' ? [] : Mode extends 'optional-json' ? [bodySchema?: B] : [unsupported: never];
+  : Mode extends 'none' ? [] : [unsupported: never];
 
 export function imRequestPath<const P extends ImHttpRouteTemplate, const M extends string>(url: P, method: M, options: PathArgs<P> & ImQueryArgs<NoInfer<M>,NoInfer<P>>): string {
   const params: Record<string, string> = options.params ?? {};

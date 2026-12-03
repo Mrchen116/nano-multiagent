@@ -41,12 +41,13 @@ export const settingsSections = {
   usage:settingsSection('usage',usage),
 };
 const creationNodes = imJsonOperation('/im/v1/nodes','GET',nodeInfo.extend({creation_capabilities:catalog.optional()}).array());
+const empty = z.object({});
 const refreshedWorkers = z.object({node_id:text,worker_runtimes:z.array(workerRuntimeCatalogItemSchema)});
 export const controlHttp = {
   creationNodes:{...creationNodes, request() {
     return creationNodes.request({query:{include:'creation_capabilities'}});
   }},
-  refreshWorkers:imJsonOperation(`${node}/workers/refresh`,'POST',refreshedWorkers),
+  refreshWorkers:imJsonOperation(`${node}/workers/refresh`,'POST',refreshedWorkers,empty),
   updateRuntimeSettings:imJsonOperation(`${node}/runtime-settings`,'PATCH',refreshedWorkers.extend({tool_approval_model:text.nullable()}),
     rpc['node.runtime_settings.update'].input),
   agents:imJsonOperation('/im/v1/agents','GET',summaries),

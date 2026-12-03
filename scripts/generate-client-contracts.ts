@@ -110,7 +110,7 @@ function renderSwiftHttpRoutes(): string {
   const entries = rows.map(([path, route]) => {
     const methods = route.methods.map(method => {
       const mode = imHttpRequestBody(method, path as keyof typeof imHttpRoutes);
-      return `"${method}": .${mode === 'optional-json' ? 'optionalJSON' : mode}`;
+      return `"${method}": .${mode}`;
     });
     return `        .init("${path}", [${methods.join(', ')}]),`;
   });

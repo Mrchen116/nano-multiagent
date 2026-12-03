@@ -215,7 +215,12 @@ struct AgentWorkerPolicyDetailView: View {
                                 platformDefaultModel: capabilities?.platform_default_model,
                                 draft: $draft,
                                 nodeEnabledRuntimes: nodeEnabledRuntimes,
-                                disabled: disabled
+                                disabled: disabled,
+                                refreshing: refreshing,
+                                refreshError: refreshError,
+                                onRefreshWorkers: (client != nil && !(nodeID ?? "").isEmpty)
+                                    ? { await refreshWorkers(client: client!, nodeID: nodeID!) }
+                                    : nil
                             )
                         } label: {
                             HStack {
@@ -343,8 +348,9 @@ struct AgentWorkerRuntimeModelsView: View {
     @Binding var draft: AgentDraft
     let nodeEnabledRuntimes: [String]
     var disabled = false
-
-    @State private var manualModelID = ""
+    var refreshing = false
+    var refreshError: String? = nil
+    var onRefreshWorkers: (() async -> Void)? = nil
 
     private var discoveredModels: [WorkerModelOption] {
         if runtime == "dsh" {
@@ -395,15 +401,31 @@ struct AgentWorkerRuntimeModelsView: View {
         currentModelPolicy?.allowed_models ?? []
     }
 
+    private var unavailableReason: String {
+        if runtime != "dsh" && !(entry?.available ?? false) {
+            return L("当前运行中的节点进程尚未检测到该引擎 CLI，安装或重启节点后刷新即可选择模型。", "The running node process has not detected this CLI yet. Install it or restart the node, then refresh.")
+        }
+        if entry?.model_probe_status == "unavailable" {
+            return L("暂无法从该引擎获取模型列表（请确认 CLI 已登录可用后重试）；常规任务仍可使用引擎默认模型。", "Unable to load models from this engine (verify the CLI is signed in and retry). Routine tasks still use the engine default.")
+        }
+        return L("尚未探测到该引擎的可用模型列表，点击刷新后即可选择模型；常规任务将继续使用引擎默认模型。", "Models have not been probed yet. Refresh to choose from available models; routine tasks still use the engine default.")
+    }
+
     var body: some View {
         Form {
             Section(L("默认模型覆盖", "Default model override")) {
+                let hasDiscovered = !discoveredModels.isEmpty
+                let staleSavedDefault: String? = {
+                    guard let saved = currentModelPolicy?.default_model, !saved.isEmpty,
+                          !discoveredModels.contains(where: { $0.id == saved }) else { return nil }
+                    return saved
+                }()
                 let options: [WorkerModelOption] = isRestricted
                     ? whitelist.map { id in discoveredModels.first(where: { $0.id == id }) ?? WorkerModelOption(id: id) }
                     : discoveredModels
                 let excludesDefault = isRestricted && (catalogDefaultModel == nil || !whitelist.contains(catalogDefaultModel!))
 
-                if !options.isEmpty {
+                if hasDiscovered && !options.isEmpty {
                     Picker(L("默认模型", "Default model"), selection: Binding(
                         get: { currentModelPolicy?.default_model ?? "" },
                         set: { nextVal in
@@ -413,25 +435,61 @@ struct AgentWorkerRuntimeModelsView: View {
                         if !excludesDefault {
                             Text(catalogDefaultModel.map { L("跟随引擎默认（\($0)）", "Follow engine default (\($0))") } ?? L("跟随引擎默认", "Follow engine default")).tag("")
                         }
+                        if let saved = currentModelPolicy?.default_model, !saved.isEmpty,
+                           !options.contains(where: { $0.id == saved }) {
+                            let outsideOnly = discoveredModels.contains(where: { $0.id == saved })
+                            Text(
+                                outsideOnly
+                                ? L("已保存：\(saved)（不在当前白名单内）", "Saved: \(saved) (outside allowlist)")
+                                : L("已保存：\(saved)（不在当前可用列表中）", "Saved: \(saved) (not in current catalog)")
+                            ).tag(saved)
+                        }
                         ForEach(options) { opt in
-                            Text(opt.displayLabel).tag(opt.id)
+                            let isStale = !discoveredModels.contains(where: { $0.id == opt.id })
+                            Text(
+                                isStale
+                                ? L("已保存：\(opt.id)（不在当前可用列表中）", "Saved: \(opt.id) (not in current catalog)")
+                                : opt.displayLabel
+                            ).tag(opt.id)
                         }
                     }
                     .disabled(disabled)
+                } else if hasDiscovered && isRestricted {
+                    Text(L("请先在下方白名单勾选至少 1 个允许模型，随后可在此指定默认模型。", "Select at least one allowed model below first to choose a default model."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 } else {
-                    TextField(
-                        L("留空跟随引擎默认，或手动输入模型 ID", "Leave empty for engine default, or enter model ID"),
-                        text: Binding(
-                            get: { currentModelPolicy?.default_model ?? "" },
-                            set: { nextVal in
-                                let trimmed = nextVal.trimmingCharacters(in: .whitespacesAndNewlines)
-                                updateModelPolicy(defaultModel: trimmed.isEmpty ? nil : nextVal, allowedModels: currentModelPolicy?.allowed_models)
+                    Text(unavailableReason)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    if let onRefreshWorkers {
+                        Button {
+                            Task { await onRefreshWorkers() }
+                        } label: {
+                            HStack {
+                                Text(refreshing ? L("正在刷新模型…", "Refreshing models…") : L("刷新可用模型", "Refresh available models"))
+                                if refreshing { Spacer(); ProgressView() }
                             }
-                        )
-                    )
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .disabled(disabled)
+                        }
+                        .disabled(disabled || refreshing)
+                    }
+
+                    if let refreshError {
+                        Text(refreshError).font(.caption).foregroundStyle(.red)
+                    }
+
+                    if let stale = staleSavedDefault {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(L("已保存默认模型：\(stale)（不在当前可用列表中）", "Saved default model: \(stale) (not in current catalog)"))
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                            Button(L("恢复跟随引擎默认", "Reset to engine default")) {
+                                updateModelPolicy(defaultModel: nil, allowedModels: currentModelPolicy?.allowed_models)
+                            }
+                            .disabled(disabled)
+                        }
+                    }
                 }
 
                 let effectiveSelectedModel = currentModelPolicy?.default_model ?? catalogDefaultModel
@@ -491,7 +549,13 @@ struct AgentWorkerRuntimeModelsView: View {
                     Text(L("开放全部可用模型（默认）", "Allow all available models")).tag("all")
                     Text(L("收紧为指定白名单", "Restrict to allowlist")).tag("whitelist")
                 }
-                .disabled(disabled)
+                .disabled(disabled || (discoveredModels.isEmpty && !isRestricted))
+
+                if discoveredModels.isEmpty && !isRestricted {
+                    Text(L("获取可用模型列表后即可收紧为指定白名单。", "Refresh available models first to restrict this engine to an allowlist."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
 
                 if isRestricted {
                     ForEach(discoveredModels) { opt in
@@ -514,7 +578,12 @@ struct AgentWorkerRuntimeModelsView: View {
 
                     ForEach(whitelist.filter { id in !discoveredModels.contains(where: { $0.id == id }) }, id: \.self) { customID in
                         HStack {
-                            Text(customID).font(.caption.monospaced())
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(customID).font(.caption.monospaced())
+                                Text(L("不在当前可用列表中", "Not in current catalog"))
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                            }
                             Spacer()
                             Button(role: .destructive) {
                                 var next = whitelist
@@ -532,26 +601,10 @@ struct AgentWorkerRuntimeModelsView: View {
                         }
                     }
 
-                    if runtime != "dsh" {
-                        HStack {
-                            TextField(L("手动添加模型 ID", "Add model ID"), text: $manualModelID)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .disabled(disabled)
-                            Button(L("添加", "Add")) {
-                                let trimmed = manualModelID.trimmingCharacters(in: .whitespacesAndNewlines)
-                                guard !trimmed.isEmpty else { return }
-                                var next = whitelist
-                                if !next.contains(trimmed) { next.append(trimmed) }
-                                var nextDefault = currentModelPolicy?.default_model
-                                if nextDefault == nil && (catalogDefaultModel == nil || !next.contains(catalogDefaultModel!)) {
-                                    nextDefault = next.first
-                                }
-                                updateModelPolicy(defaultModel: nextDefault, allowedModels: next)
-                                manualModelID = ""
-                            }
-                            .disabled(disabled || manualModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
+                    if discoveredModels.isEmpty {
+                        Text(L("当前暂无可用模型列表，可先刷新模型或切回「开放全部可用模型」。", "No discovered models available yet. Refresh models or switch back to allowing all available models."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
