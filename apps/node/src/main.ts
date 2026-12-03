@@ -113,7 +113,8 @@ async function refreshWorkerCatalogAndBroadcast(
   const catalog = await workerModelCatalog.refresh();
   await fanOutWorkerCatalog(catalog);
   if (notifyMode === 'always' || (notifyMode === 'if-changed' && beforeFingerprint !== workerCatalogChangeFingerprint(catalog))) {
-    publishCatalogChange();
+    // worker_runtimes is merged outside ConfigurationInspector; notify IM without aborting in-flight tool/skill inspections.
+    notifyImCapabilitiesChanged();
   }
   return catalog;
 }
@@ -386,7 +387,7 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
             .then(async changed => {
               if (changed) {
                 await fanOutWorkerCatalog();
-                publishCatalogChange();
+                notifyImCapabilitiesChanged();
               }
             })
             .catch(reportError);
@@ -735,11 +736,14 @@ const handlers:NodeHandlers = {
 function dispatch(command:keyof NodeHandlers,payload:Record<string,unknown>):Promise<void> {
   return dispatchNodeCommand(command,payload,handlers,config.node.node_id,(type,result)=>relay.request(type,result));
 }
-function publishCatalogChange(modelRevision?: string) {
-  inspector.invalidate();
+function notifyImCapabilitiesChanged(modelRevision?: string) {
   if (relay.ready) void relay.request('node.capabilities.changed', {
     node_id: config.node.node_id, ...(modelRevision ? {model_revision: modelRevision} : {}),
   }).catch(reportError);
+}
+function publishCatalogChange(modelRevision?: string) {
+  inspector.invalidate();
+  notifyImCapabilitiesChanged(modelRevision);
 }
 configuration.onModelsChanged = modelRevision => {
   publishCatalogChange(modelRevision);

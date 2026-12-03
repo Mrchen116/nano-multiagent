@@ -4,6 +4,8 @@
 
 ## Changelog
 
+- 2026-12-03 (M1): 后台模型目录刷新与实时握手观察仅调用 `notifyImCapabilitiesChanged()` 通知 IM 失效能力缓存，不触发 `inspector.invalidate()`，避免误取消在途 `capabilities.resolve` 工具/Skill 检视。
+
 ## 现状分析
 
 ### 涉及范围
