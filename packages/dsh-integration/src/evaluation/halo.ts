@@ -177,6 +177,7 @@ const CORE_PRODUCT_TOOLS = [
   'edit',
   'skill',
   'inbox',
+  'events',
   'conversations',
   'read_messages',
   'search_messages',

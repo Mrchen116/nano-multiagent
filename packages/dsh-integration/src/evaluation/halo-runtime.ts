@@ -216,6 +216,7 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
 
   const allowedProductTools = new Set([
     'inbox',
+    'events',
     'conversations',
     'read_messages',
     'search_messages',

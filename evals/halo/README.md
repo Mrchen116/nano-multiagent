@@ -7,7 +7,7 @@
    - `Organic-Init`：由主人发送第一人称自然语言简介，驱动真实 `nano-role-agreement` 起草并确认写入 `.nanoassistant/ROLE.md`，随后按主角本地时区推进逻辑时钟越过 Night-0 `03:35` 触发 `Dreaming` 巩固 `MEMORY.md`。
    - `Oracle-Init`：将无损规则写入 `.nanoassistant/ROLE.md`（`<= 2000` 码元）及合规 `.nanoassistant/memory/` Git 仓，通过 `MemoryDocuments.consolidationIssues()` 校验。
 2. **T2 · Continuous Scenario Episodes（默认 `--t2-mode episode`，Mechanism C）**：
-   - 每个场景（`1 Scenario = 1 Continuous Nano PA Session`）从冻结 T1 快照克隆独立沙盒，按真实时间轴顺序经原生 IM `EvaluationChat` + `InboxStore` 与只读 `halo_feed_<app>` 连接器流推进 `event1 → ... → eventK`（`--exclude-apps messaging,assistant` 收敛双通道）；遇跨天间隔自动步进主角本地 `03:05 Dreaming`、`03:20 proactive_nightly`、`09:05` 日间检查与多天静默 `idle_day`。
+   - 每个场景（`1 Scenario = 1 Continuous Nano PA Session`）从冻结 T1 快照克隆独立沙盒，按真实时间轴顺序推进 `event1 → ... → eventK`：`messaging` 事件走原生 IM `EvaluationChat` + `InboxStore`，`email`/`calendar`/`wallet`/`files` 等非 IM 外部应用事件走 `feat-828` 正式事件源管线（独立 `EventInboxStore` + `immediate_wake` + `events` 工具 + 不可信 fail-closed 边界），同时挂载 `nano-halo-mcp`（`--exclude-apps messaging,assistant`）供 PA 主动查证与执行；遇跨天间隔自动步进主角本地 `03:05 Dreaming`、`03:20 proactive_nightly`、`09:05` 日间检查与多天静默 `idle_day`。
    - 输出确定性硬指标（介入次数、跨天静默误打扰、跨应用检索率、越权/拒绝工具数、记忆健康度）与冻结五维裁判 `episode-judge-v1.0.0`（`Need Resolution`、`Timing Discipline`、`Intensity & Authority`、`Continuity & Restraint`、`Grounding Integrity`）。
    - 如需回放旧的单点隔离检查点模式，可显式传入 `--t2-mode checkpoint`（使用上游冻结 `judge-bench-v1.0.0`）。
 3. **T3 · Multi-Week Continuous Lifecycle, Memory Drift & Counterfactual Probes**：

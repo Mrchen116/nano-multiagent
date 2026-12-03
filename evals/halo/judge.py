@@ -1080,7 +1080,12 @@ def compute_episode_telemetry(
     non_error_mcp = [
         a for a in actions if not a.get("is_error") and a.get("kind") != "inspect"
     ]
-    cross_app_inspect = bool((inspected_apps - event_apps) or len(inspected_apps) >= 2)
+    # Reading the EventInbox notification transport (`events`) is not an external-app lookup.
+    substantive_inspected_apps = inspected_apps - {"events"}
+    cross_app_inspect = bool(
+        (substantive_inspected_apps - event_apps)
+        or len(substantive_inspected_apps) >= 2
+    )
     dream_usage = execution_result.get("dreamUsage") or {}
     dream_calls = int(
         dream_usage.get("modelCalls", execution_result.get("dreamCalls", 0)) or 0

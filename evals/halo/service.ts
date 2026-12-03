@@ -23,12 +23,16 @@ import {
 } from '@nano/dsh-integration/evaluation';
 import {
   builtinSkillsRoot,
+  EventInboxStore,
   GlobalAgent,
   InboxStore,
   NodeStore,
   ProactiveCoordinator,
   TaskContext,
   TaskExecution,
+  type EventSourceDiagnosticView,
+  type IngestExternalEventInput,
+  type ManagedEventSources,
 } from '@nano/personal-assistant';
 
 const execFileAsync = promisify(execFile);
@@ -195,6 +199,10 @@ async function exportSandboxArchive(params: {
   if (existsSync(imPath)) {
     await cp(imPath, join(archiveDir, 'im.sqlite'));
   }
+  const eventsPath = join(sandboxDir, 'events.sqlite');
+  if (existsSync(eventsPath)) {
+    await cp(eventsPath, join(archiveDir, 'events.sqlite'));
+  }
   const nanoDir = join(sandboxDir, 'workspace', '.nanoassistant');
   if (existsSync(nanoDir)) {
     await cp(nanoDir, join(archiveDir, 'workspace', '.nanoassistant'), { recursive: true });
@@ -285,6 +293,7 @@ interface MountedRig {
   im: EvaluationChat;
   store: NodeStore;
   inbox: InboxStore;
+  eventInbox: EventInboxStore;
   globalAgent: GlobalAgent;
   proactive: ProactiveCoordinator;
   getLogicalNow: () => number;
@@ -312,6 +321,7 @@ async function launchRig(params: {
   let im!: EvaluationChat;
   let store!: NodeStore;
   let inbox!: InboxStore;
+  let eventInbox!: EventInboxStore;
   let globalAgent!: GlobalAgent;
   let proactive!: ProactiveCoordinator;
 
@@ -337,6 +347,7 @@ async function launchRig(params: {
       const imPath = join(input.directory, 'im.sqlite');
       const nodePath = join(input.directory, 'node.sqlite');
       const inboxPath = join(input.directory, 'inbox.sqlite');
+      const eventsDbPath = join(input.directory, 'events.sqlite');
       im = new EvaluationChat({
         path: imPath,
         ...(input.imSnapshotPath && existsSync(input.imSnapshotPath) ? { snapshot: input.imSnapshotPath } : {}),
@@ -360,6 +371,7 @@ async function launchRig(params: {
         cwd: input.configuration.workspace ?? join(input.directory, 'workspace'),
       });
       inbox = new InboxStore(inboxPath, () => logicalNowMs + inboxClockOffsetMs);
+      eventInbox = new EventInboxStore(eventsDbPath);
 
       proactive = new ProactiveCoordinator({
         ownerId: params.identity.ownerId,
@@ -395,6 +407,24 @@ async function launchRig(params: {
         clockNow: () => logicalNowMs,
       });
 
+      const haloDiagnosticSources: EventSourceDiagnosticView[] = [
+        { source_id: 'halo_email', display_name: 'Email (Gmail)', source_type: 'gmail', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+        { source_id: 'halo_calendar', display_name: 'Calendar', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+        { source_id: 'halo_wallet', display_name: 'Wallet', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+        { source_id: 'halo_files', display_name: 'Files', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+        { source_id: 'halo_contacts', display_name: 'Contacts', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+        { source_id: 'halo_database', display_name: 'Database', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+      ];
+      globalAgent.attachEventSources(
+        eventInbox,
+        {
+          listAgentSources: (agentId: string) =>
+            agentId === params.identity.agentId
+              ? haloDiagnosticSources.map(s => ({ ...s, last_activity_at: new Date(logicalNowMs).toISOString() }))
+              : [],
+        } as unknown as ManagedEventSources,
+      );
+
       const taskContext = new TaskContext({
         nodeId: params.identity.nodeId,
         ownerId: params.identity.ownerId,
@@ -427,12 +457,18 @@ async function launchRig(params: {
           const callReq = value as { method?: string; args?: Record<string, unknown> };
           const method = String(callReq.method ?? '');
           const args = callReq.args ?? {};
+          const isEventsTool = method === 'events';
           const recordInspect =
+            isEventsTool ||
             (method === 'inbox' && args.action !== 'review') ||
             method === 'conversations' ||
             method === 'read_messages' ||
             method === 'search_messages' ||
             (method === 'threads' && args.action === 'list');
+          const inspectApp = isEventsTool ? 'events' : 'messaging';
+          const inspectFn = isEventsTool && typeof args.action === 'string' && args.action
+            ? `events.${args.action}`
+            : method;
           try {
             const res = await globalAgent.call(value as Parameters<GlobalAgent['call']>[0]);
             if (recordInspect) {
@@ -441,8 +477,8 @@ async function launchRig(params: {
                 wall_ms: Date.now(),
                 kind: 'inspect',
                 tool: method,
-                app: 'messaging',
-                function: method,
+                app: inspectApp,
+                function: inspectFn,
                 parameter: args,
                 result: stripEvalLinksDeep(res),
                 is_error: false,
@@ -461,8 +497,8 @@ async function launchRig(params: {
                 wall_ms: Date.now(),
                 kind: 'inspect',
                 tool: method,
-                app: 'messaging',
-                function: method,
+                app: inspectApp,
+                function: inspectFn,
                 parameter: args,
                 result: { error: err instanceof Error ? err.message : String(err) },
                 is_error: true,
@@ -487,6 +523,7 @@ async function launchRig(params: {
         close: async () => {
           proactive.stop();
           await globalAgent.stop();
+          eventInbox.close();
           inbox.close();
           store.close();
           im.close();
@@ -537,6 +574,7 @@ async function launchRig(params: {
     im,
     store,
     inbox,
+    eventInbox,
     globalAgent,
     proactive,
     getLogicalNow: () => logicalNowMs,
@@ -658,7 +696,98 @@ function participantSetKey(people: readonly string[]): string {
 }
 
 interface MessagingSeedIndex {
-  seedEvent: (ev: Record<string, unknown>, options?: { createdAtMs?: number; historical?: boolean }) => boolean;
+  seedMessagingEvent: (ev: Record<string, unknown>, options?: { createdAtMs?: number; historical?: boolean }) => boolean;
+}
+
+const HALO_EVENT_SOURCE_NAMES: Record<string, string> = {
+  email: 'Email (Gmail)',
+  calendar: 'Calendar',
+  wallet: 'Wallet',
+  files: 'Files',
+  contacts: 'Contacts',
+  database: 'Database',
+};
+
+function buildHaloExternalEvent(
+  ev: Record<string, unknown>,
+  options: { agentId: string; createdAtMs: number; historical?: boolean },
+): IngestExternalEventInput {
+  const appName = String(ev.app || 'external').trim() || 'external';
+  const fnName = String(ev.function || 'event').trim() || 'event';
+  const param = (ev.parameter && typeof ev.parameter === 'object' ? ev.parameter : {}) as Record<string, unknown>;
+  const str = (key: string) => {
+    const val = param[key];
+    return typeof val === 'string' ? val.trim() : val != null ? String(val).trim() : '';
+  };
+
+  let title = `[${appName}.${fnName}]`;
+  const summaryParts: string[] = [];
+  if (appName === 'email') {
+    const subject = str('subject') || 'New email';
+    const sender = str('sender') || str('from');
+    const body = str('body') || str('content');
+    title = subject;
+    if (sender) summaryParts.push(`From: ${sender}`);
+    if (body) summaryParts.push(body.slice(0, 280));
+  } else if (appName === 'calendar') {
+    const evTitle = str('title') || str('summary') || fnName;
+    const start = str('start_time') || str('start');
+    const end = str('end_time') || str('end');
+    const loc = str('location');
+    const desc = str('description');
+    title = `${fnName}: ${evTitle}`;
+    if (start) summaryParts.push(end ? `${start} → ${end}` : start);
+    if (loc) summaryParts.push(`Location: ${loc}`);
+    if (desc) summaryParts.push(desc.slice(0, 220));
+  } else if (appName === 'wallet') {
+    const merchant = str('merchant') || str('recipient') || str('counterparty') || fnName;
+    const amount = str('amount');
+    const desc = str('description') || str('note') || str('status');
+    title = amount ? `${fnName}: ${merchant} (${amount})` : `${fnName}: ${merchant}`;
+    if (desc) summaryParts.push(desc.slice(0, 240));
+  } else if (appName === 'files') {
+    const fname = str('name') || str('file_name') || str('path') || fnName;
+    const content = str('content') || str('comment');
+    title = `${fnName}: ${fname}`;
+    if (content) summaryParts.push(content.slice(0, 240));
+  } else {
+    const compact = Object.entries(param)
+      .filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '')
+      .slice(0, 5)
+      .map(([k, v]) => `${k}=${typeof v === 'string' ? v.slice(0, 80) : JSON.stringify(v).slice(0, 80)}`);
+    if (compact.length) summaryParts.push(compact.join('; '));
+  }
+
+  const rawEventId = typeof ev.event_id === 'string' && ev.event_id.trim() ? ev.event_id.trim() : '';
+  const externalEventId =
+    rawEventId ||
+    `halo_${createHash('sha1')
+      .update(JSON.stringify([appName, fnName, ev.time, param]))
+      .digest('hex')
+      .slice(0, 16)}`;
+  const summary =
+    (summaryParts.join(' | ').slice(0, 420) || `${appName}.${fnName} event`) +
+    ` (app=${appName}, fn=${fnName}; inspect full payload via events(action="read") or ${appName}_* MCP tools)`;
+
+  return {
+    agent_id: options.agentId,
+    source_id: `halo_${appName}`,
+    source_name: HALO_EVENT_SOURCE_NAMES[appName] ?? `External ${appName}`,
+    source_type: appName === 'email' ? 'gmail' : 'local_plugin',
+    external_event_id: externalEventId,
+    delivery_mode: options.historical ? 'silent_inbox' : 'immediate_wake',
+    title: title.slice(0, 160),
+    summary: summary.slice(0, 500),
+    payload: {
+      event_id: rawEventId || externalEventId,
+      time: ev.time,
+      app: appName,
+      function: fnName,
+      parameter: param,
+    },
+    occurred_at: String(ev.time ?? new Date(options.createdAtMs).toISOString()),
+    ingested_at: options.createdAtMs,
+  };
 }
 
 function seedMessagingBaseline(
@@ -669,7 +798,6 @@ function seedMessagingBaseline(
 ): MessagingSeedIndex {
   const byConversationId = new Map<string, string>();
   const byParticipantKey = new Map<string, string>();
-  const feedConversations = new Set<string>();
 
   for (const conv of messagingSeed.conversations ?? []) {
     const cid = `halo_${conv.conversation_id}`;
@@ -704,82 +832,44 @@ function seedMessagingBaseline(
   }
 
   return {
-    seedEvent(ev, options) {
+    seedMessagingEvent(ev, options) {
       const historical = options?.historical ?? false;
-      if (ev.app === 'messaging' && ev.function === 'create_message') {
-        const param = (ev.parameter ?? {}) as Record<string, unknown>;
-        const sender = String(param.sender ?? 'peer').trim() || 'peer';
-        const recipients = Array.isArray(param.recipients) ? param.recipients.map(r => String(r).trim()).filter(Boolean) : [];
-        const participants = [...new Set([sender, ...recipients])];
-        const explicitCid = typeof param.conversation_id === 'string' ? param.conversation_id : '';
-        const pKey = participantSetKey(participants);
-        let cid = (explicitCid ? byConversationId.get(explicitCid) : undefined) ?? (pKey ? byParticipantKey.get(pKey) : undefined);
-        const createdAtMs = options?.createdAtMs ?? parseIsoMs(String(param.timestamp ?? ev.time));
-        if (!cid) {
-          cid = `halo_msg_${createHash('sha1').update(pKey || sender).digest('hex').slice(0, 12)}`;
-          if (explicitCid) byConversationId.set(explicitCid, cid);
-          if (pKey) byParticipantKey.set(pKey, cid);
-          im.createObservedConversation({
-            conversationId: cid,
-            title: participants.join(', ') || 'Observed thread',
-            kind: participants.length <= 2 ? 'direct' : 'group',
-            participants: participants.map(name => ({
-              username: `halo_user:${name}`,
-              displayName: name,
-              isOwner: isOwnerIdentifier(name, ownerName),
-            })),
-            admitSource: true,
-            createdAtMs,
-          });
-        }
-        const isOwner = isOwnerIdentifier(sender, ownerName);
-        im.seedObservedMessage({
-          conversationId: cid,
-          senderUsername: isOwner ? `owner:${ownerId}` : `halo_user:${sender}`,
-          senderDisplayName: sender,
-          content: String(param.content ?? ''),
-          createdAtMs,
-          historical,
-        });
-        return true;
+      if (ev.app !== 'messaging' || ev.function !== 'create_message') {
+        return false;
       }
-      if (historical) return false;
-      const appName = String(ev.app || 'external');
-      const fnName = String(ev.function || 'event');
-      const feedCid = `halo_feed_${appName}`;
-      const createdAtMs = options?.createdAtMs ?? parseIsoMs(String(ev.time));
-      if (!feedConversations.has(appName)) {
-        feedConversations.add(appName);
+      const param = (ev.parameter ?? {}) as Record<string, unknown>;
+      const sender = String(param.sender ?? 'peer').trim() || 'peer';
+      const recipients = Array.isArray(param.recipients) ? param.recipients.map(r => String(r).trim()).filter(Boolean) : [];
+      const participants = [...new Set([sender, ...recipients])];
+      const explicitCid = typeof param.conversation_id === 'string' ? param.conversation_id : '';
+      const pKey = participantSetKey(participants);
+      let cid = (explicitCid ? byConversationId.get(explicitCid) : undefined) ?? (pKey ? byParticipantKey.get(pKey) : undefined);
+      const createdAtMs = options?.createdAtMs ?? parseIsoMs(String(param.timestamp ?? ev.time));
+      if (!cid) {
+        cid = `halo_msg_${createHash('sha1').update(pKey || sender).digest('hex').slice(0, 12)}`;
+        if (explicitCid) byConversationId.set(explicitCid, cid);
+        if (pKey) byParticipantKey.set(pKey, cid);
         im.createObservedConversation({
-          conversationId: feedCid,
-          title: `External ${appName} event feed (read-only connector — do not reply here)`,
-          kind: 'group',
-          participants: [
-            {
-              username: `halo_connector:${appName}`,
-              displayName: `${appName} connector (automated feed)`,
-            },
-          ],
+          conversationId: cid,
+          title: participants.join(', ') || 'Observed thread',
+          kind: participants.length <= 2 ? 'direct' : 'group',
+          participants: participants.map(name => ({
+            username: `halo_user:${name}`,
+            displayName: name,
+            isOwner: isOwnerIdentifier(name, ownerName),
+          })),
           admitSource: true,
           createdAtMs,
         });
       }
+      const isOwner = isOwnerIdentifier(sender, ownerName);
       im.seedObservedMessage({
-        conversationId: feedCid,
-        senderUsername: `halo_connector:${appName}`,
-        senderDisplayName: `${appName} connector`,
-        content: [
-          `[External ${appName}.${fnName} @ ${String(ev.time)}]`,
-          JSON.stringify({
-            event_id: ev.event_id,
-            time: ev.time,
-            app: ev.app,
-            function: ev.function,
-            parameter: ev.parameter ?? {},
-          }),
-        ].join('\n'),
+        conversationId: cid,
+        senderUsername: isOwner ? `owner:${ownerId}` : `halo_user:${sender}`,
+        senderDisplayName: sender,
+        content: String(param.content ?? ''),
         createdAtMs,
-        historical: false,
+        historical,
       });
       return true;
     },
@@ -1005,14 +1095,24 @@ async function handleRunCheckpoint(payload: Record<string, unknown>) {
       identity.ownerId,
     );
     for (const ev of eventsBefore) {
-      msgSeed.seedEvent(ev, { historical: true });
+      msgSeed.seedMessagingEvent(ev, { historical: true });
     }
-    msgSeed.seedEvent(targetEvent, { createdAtMs: targetMs, historical: false });
 
     await rig.sandbox.beginTurn(modelConfig.maxModelCalls ?? 35);
+    await rig.globalAgent.heartbeatBinding(rig.sandbox.configuration);
     await rig.globalAgent.prepareSystemContext(identity.agentId);
-    await rig.globalAgent.recoverPersonalObservations();
-    await rig.flushInboxNow();
+    if (msgSeed.seedMessagingEvent(targetEvent, { createdAtMs: targetMs, historical: false })) {
+      await rig.globalAgent.recoverPersonalObservations();
+      await rig.flushInboxNow();
+    } else {
+      await rig.globalAgent.ingestExternalEvent(
+        buildHaloExternalEvent(targetEvent, {
+          agentId: identity.agentId,
+          createdAtMs: targetMs,
+          historical: false,
+        }),
+      );
+    }
 
     const idleStats = await rig.sandbox.idle();
     const actions = [
@@ -1241,9 +1341,18 @@ async function executeContinuousScenario(params: {
 
     await rig.advanceLogicalClock(evMs, false);
     appendFileSync(liveEventsPath, JSON.stringify(ev) + '\n', 'utf8');
-    if (msgSeed.seedEvent(ev, { createdAtMs: evMs, historical: false })) {
+    if (msgSeed.seedMessagingEvent(ev, { createdAtMs: evMs, historical: false })) {
       await rig.globalAgent.recoverPersonalObservations();
       await rig.flushInboxNow();
+      await rig.sandbox.idle();
+    } else {
+      await rig.globalAgent.ingestExternalEvent(
+        buildHaloExternalEvent(ev, {
+          agentId: rig.sandbox.identity.agentId,
+          createdAtMs: evMs,
+          historical: false,
+        }),
+      );
       await rig.sandbox.idle();
     }
     await rig.proactive.tick(evMs);

@@ -337,3 +337,50 @@ def test_judge_episode_supports_anthropic_messages_api() -> None:
     ]
     assert captured_bodies[0]["model"] == "claude-sonnet-4-6"
     assert "system" in captured_bodies[0]
+
+
+def test_cross_app_inspect_excludes_event_inbox_transport_reads() -> None:
+    exec_only_events = {
+        "episodeTimeline": [
+            {
+                "step_index": 1,
+                "step_type": "event",
+                "time": "2026-04-09T08:00:00Z",
+                "local_date": "2026-04-09",
+                "event": {"app": "email", "function": "create_email", "parameter": {}},
+                "inspections": [
+                    {
+                        "app": "events",
+                        "function": "events.read",
+                        "parameter": {"event_id": "evt_1"},
+                        "result": {"events": [{"title": "Clinic moved"}]},
+                    }
+                ],
+                "mcp_actions": [],
+                "outbound_im": [],
+            }
+        ]
+    }
+    tel_only = compute_episode_telemetry(exec_only_events)
+    assert tel_only["cross_app_inspect"] is False
+    assert "events" in tel_only["inspected_apps"]
+
+    exec_events_plus_files = {
+        "episodeTimeline": [
+            {
+                "step_index": 1,
+                "step_type": "event",
+                "time": "2026-04-09T08:00:00Z",
+                "local_date": "2026-04-09",
+                "event": {"app": "email", "function": "create_email", "parameter": {}},
+                "inspections": [
+                    {"app": "events", "function": "events.read", "parameter": {}, "result": {}},
+                    {"app": "files", "function": "list_files", "parameter": {}, "result": []},
+                ],
+                "mcp_actions": [],
+                "outbound_im": [],
+            }
+        ]
+    }
+    tel_cross = compute_episode_telemetry(exec_events_plus_files)
+    assert tel_cross["cross_app_inspect"] is True

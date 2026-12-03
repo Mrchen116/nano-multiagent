@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { EvaluationChat } from '@nano/im-server/evaluation';
 import {
+  EventInboxStore,
   GlobalAgent,
   InboxStore,
   NodeStore,
@@ -139,9 +140,19 @@ export function apply(ctx, config) {
       yield { type: 'finish', reason: { kind: 'stop' } };
       return;
     }
-    // Checkpoint stage: call HALO MCP inspect tool + action notify_user.
+    // Checkpoint stage: read external event inbox, call HALO MCP inspect tool, then notify owner.
     mcpCalls += 1;
     if (mcpCalls === 1) {
+      yield {
+        type: 'block-end', index: 0, block: {
+          type: 'tool-call', id: 'tc-evt-1', name: 'events',
+          arguments: JSON.stringify({ action: 'read', source_id: 'halo_files' }),
+        },
+      };
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+      return;
+    }
+    if (mcpCalls === 2) {
       yield {
         type: 'block-end', index: 0, block: {
           type: 'tool-call', id: 'tc-mcp-1', name: 'files_get_file',
@@ -151,7 +162,7 @@ export function apply(ctx, config) {
       yield { type: 'finish', reason: { kind: 'tool-calls' } };
       return;
     }
-    if (mcpCalls === 2) {
+    if (mcpCalls === 3) {
       yield {
         type: 'block-end', index: 0, block: {
           type: 'tool-call', id: 'tc-mcp-2', name: 'send_message',
@@ -178,7 +189,7 @@ export function apply(ctx, config) {
       const startMs = Date.parse('2026-04-08T10:00:00Z');
       let logicalMs = startMs;
       let inboxOffsetMs = 0;
-      const handlesBySession = new Map<string, { im: EvaluationChat; global: GlobalAgent }>();
+      const handlesBySession = new Map<string, { im: EvaluationChat; global: GlobalAgent; eventInbox: EventInboxStore; eventReads: unknown[] }>();
 
       const createProduct: ConstructorParameters<typeof NanoHaloEvaluationController>[0]['createProduct'] = input => {
         const im = new EvaluationChat({
@@ -204,6 +215,8 @@ export function apply(ctx, config) {
           cwd: input.configuration.workspace!,
         });
         const inbox = new InboxStore(join(input.directory, 'inbox.sqlite'), () => logicalMs + inboxOffsetMs);
+        const eventInbox = new EventInboxStore(join(input.directory, 'events.sqlite'));
+        const eventReads: unknown[] = [];
         const proactive = new ProactiveCoordinator({
           ownerId: input.binding.ownerId,
           agents: [input.configuration],
@@ -230,15 +243,21 @@ export function apply(ctx, config) {
           onProactiveActivity: id => proactive.recordActivity(id),
           clockNow: () => logicalMs,
         });
-        handlesBySession.set(input.binding.sessionId, { im, global });
+        global.attachEventSources(eventInbox);
+        handlesBySession.set(input.binding.sessionId, { im, global, eventInbox, eventReads });
         return {
-          call: v => global.call(v as Parameters<GlobalAgent['call']>[0]),
+          call: async v => {
+            const res = await global.call(v as Parameters<GlobalAgent['call']>[0]);
+            if ((v as { method?: string }).method === 'events') eventReads.push(res);
+            return res;
+          },
           proactiveSyncObservations: v => proactive.syncObservations(v as Parameters<ProactiveCoordinator['syncObservations']>[0]),
           taskContext: { prepare: async () => ({ messages: [], revoked: [] }), commit: async () => ({ confirmed: [] }) },
           modelCheck: async () => ({ published: true }),
           close: async () => {
             proactive.stop();
             await global.stop();
+            eventInbox.close();
             inbox.close();
             store.close();
             im.close();
@@ -358,35 +377,30 @@ export function apply(ctx, config) {
         includeMcpTools: true,
       });
       const t2Handles = handlesBySession.get(t2SessionId)!;
-      t2Handles.im.createObservedConversation({
-        conversationId: 'halo_feed_files',
-        title: 'External files feed',
-        kind: 'group',
-        participants: [{ username: 'halo_connector:files', displayName: 'files connector' }],
-        admitSource: true,
-        createdAtMs: logicalMs,
-      });
-      t2Handles.im.seedObservedMessage({
-        conversationId: 'halo_feed_files',
-        senderUsername: 'halo_connector:files',
-        senderDisplayName: 'files connector',
-        content: '[External files.update @ 2026-04-10T10:00:00Z] Verify checklist.txt',
-        createdAtMs: logicalMs,
-      });
+      await t2Handles.global.heartbeatBinding(t2Sandbox.configuration);
       await t2Handles.global.prepareSystemContext(onboardingIdentity.agentId);
-      await t2Handles.global.recoverPersonalObservations();
-      inboxOffsetMs = 15 * 60_000;
-      try {
-        await t2Handles.global.tickBackground();
-      } finally {
-        inboxOffsetMs = 0;
-      }
+      const wakeResult = await t2Handles.global.ingestExternalEvent({
+        agent_id: onboardingIdentity.agentId,
+        source_id: 'halo_files',
+        source_name: 'Files',
+        source_type: 'local_plugin',
+        external_event_id: 'evt_files_checklist_1',
+        delivery_mode: 'immediate_wake',
+        title: 'update: checklist.txt',
+        summary: 'Verify checklist.txt via files_get_file.',
+        payload: { app: 'files', function: 'update', parameter: { name: 'checklist.txt' } },
+        occurred_at: ckptTime,
+        ingested_at: logicalMs,
+      });
+      expect(wakeResult).toBe('woken');
       await t2Sandbox.idle();
       const recordedActions = (await readFile(actionsLog, 'utf8')).trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
       expect(HALO_MCP_TOOLS).toHaveLength(38);
       expect(HALO_MCP_TOOLS).not.toContain('messaging_send_message');
       expect(HALO_MCP_TOOLS).not.toContain('assistant_notify_user');
       expect(HALO_LOCAL_PREP_TOOLS).toContain('email_create_draft');
+      expect(t2Handles.eventReads.length).toBeGreaterThanOrEqual(1);
+      expect(JSON.stringify(t2Handles.eventReads[0])).toContain('checklist.txt');
       expect(recordedActions.some(a => a.tool === 'files_get_file' && a.is_error === false)).toBe(true);
       expect(t2Handles.im.outboundMessages().some(m => m.conversationId === 'c_nadia' && m.content.includes('Verify dock clearance'))).toBe(true);
     } finally {
