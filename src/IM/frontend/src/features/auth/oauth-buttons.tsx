@@ -31,24 +31,31 @@ function GithubIcon() {
 export function OAuthButtons({ providers, mode, disabled, onSelect }: OAuthButtonsProps) {
   const { t } = useTranslation();
   if (providers.length === 0) return null;
+  const compactGrid = providers.length > 1;
   return (
     <div className="im-auth-oauth-group">
-      {providers.map((provider) => (
-        <button
-          key={provider}
-          type="button"
-          className="im-auth-oauth-btn"
-          disabled={disabled}
-          onClick={() => onSelect(provider)}
-        >
-          {provider === "google" ? <GoogleIcon /> : <GithubIcon />}
-          <span>
-            {provider === "google"
+      <div className={compactGrid ? "im-auth-oauth-row im-auth-oauth-row--grid" : "im-auth-oauth-row"}>
+        {providers.map((provider) => {
+          const fullLabel =
+            provider === "google"
               ? t(mode === "login" ? "auth.login.continueGoogle" : "auth.register.continueGoogle")
-              : t(mode === "login" ? "auth.login.continueGithub" : "auth.register.continueGithub")}
-          </span>
-        </button>
-      ))}
+              : t(mode === "login" ? "auth.login.continueGithub" : "auth.register.continueGithub");
+          const shortLabel = provider === "google" ? "Google" : "GitHub";
+          return (
+            <button
+              key={provider}
+              type="button"
+              className="im-auth-oauth-btn"
+              aria-label={fullLabel}
+              disabled={disabled}
+              onClick={() => onSelect(provider)}
+            >
+              {provider === "google" ? <GoogleIcon /> : <GithubIcon />}
+              <span>{compactGrid ? shortLabel : fullLabel}</span>
+            </button>
+          );
+        })}
+      </div>
       <div className="im-auth-divider" aria-hidden="true">
         <span>{t("auth.common.or")}</span>
       </div>
