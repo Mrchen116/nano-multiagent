@@ -333,6 +333,13 @@ export async function mountHaloWorkbench({ container, api, openNativeSession, st
       return key;
     };
 
+    const formatSessionLabel = s => {
+      const calls = s.modelCalls ? ` · ${s.modelCalls}轮` : '';
+      if (s.kind === 'root') return `PA 主会话${calls}`;
+      if (s.kind === 'dreaming') return `${s.title.replace('Dreaming #', '过夜 Dreaming #')}${calls}`;
+      return `${s.title}${calls}`;
+    };
+
     const workButtons = [];
     if (arm.archive?.sessions?.length) {
       for (const s of arm.archive.sessions.slice(0, 6)) {
@@ -346,46 +353,44 @@ export async function mountHaloWorkbench({ container, api, openNativeSession, st
                 openNativeSession({
                   sessionId: s.sessionId,
                   archiveKey: arm.archive.archiveKey,
-                  title: `${detail.instance}/${detail.scenario} (${armLabel(state.activeArm)}) · ${s.title}`,
+                  title: `${detail.instance}/${detail.scenario} (${armLabel(state.activeArm)}) · ${formatSessionLabel(s)}`,
                 }),
             },
-            `🔬 ${s.title}${s.modelCalls ? ` (${s.modelCalls})` : ''}`,
+            formatSessionLabel(s),
           ),
         );
       }
-    } else {
-      workButtons.push(
-        h(
-          'span',
-          { class: 'halo-pill', title: '重新运行该 case 时默认 --save-archives failed 或传入 --save-archives all 即可开启原生 DSH Work 轨迹钻取' },
-          '无原生 Work 归档（未开 --save-archives）',
-        ),
-      );
     }
 
-    const armbar = h(
+    const armbarRow1 = h(
       'div',
-      { class: 'halo-armbar' },
-      ...armKeys.map(k => {
-        const a = detail.arms[k];
-        const j = a.judge ?? {};
-        const mark = j.acceptable === true ? ' ✓' : j.acceptable === false ? ' ✗' : '';
-        return h(
-          'button',
-          {
-            type: 'button',
-            class: `halo-tab ${k === state.activeArm ? 'active' : ''}`,
-            onclick: () => {
-              state.activeArm = k;
-              renderDetail(detail);
-            },
-          },
-          `${armLabel(k)}${mark}`,
-        );
-      }),
+      { class: 'halo-armbar-row' },
       h(
         'div',
-        { class: 'halo-armbar-right' },
+        { class: 'halo-armbar-group' },
+        h('span', { class: 'halo-bar-label' }, '实验组：'),
+        ...armKeys.map(k => {
+          const a = detail.arms[k];
+          const j = a.judge ?? {};
+          const mark = j.acceptable === true ? ' ✓' : j.acceptable === false ? ' ✗' : '';
+          return h(
+            'button',
+            {
+              type: 'button',
+              class: `halo-tab ${k === state.activeArm ? 'active' : ''}`,
+              onclick: () => {
+                state.activeArm = k;
+                renderDetail(detail);
+              },
+            },
+            `${armLabel(k)}${mark}`,
+          );
+        }),
+      ),
+      h(
+        'div',
+        { class: 'halo-armbar-group halo-armbar-right' },
+        h('span', { class: 'halo-bar-label' }, '显示范围：'),
         h(
           'div',
           { class: 'halo-seg' },
@@ -398,7 +403,7 @@ export async function mountHaloWorkbench({ container, api, openNativeSession, st
                 if (state.ownerOnlyView) { state.ownerOnlyView = false; renderDetail(detail); }
               },
             },
-            '👁 全时间轴（含群聊/邮件/查证）',
+            '完整事件 + 对话',
           ),
           h(
             'button',
@@ -409,12 +414,24 @@ export async function mountHaloWorkbench({ container, api, openNativeSession, st
                 if (!state.ownerOnlyView) { state.ownerOnlyView = true; renderDetail(detail); }
               },
             },
-            '💬 仅主人私聊视角',
+            '仅看主人收到',
           ),
         ),
-        ...workButtons,
       ),
     );
+
+    const armbarChildren = [armbarRow1];
+    if (workButtons.length) {
+      armbarChildren.push(
+        h(
+          'div',
+          { class: 'halo-armbar-row halo-work-row' },
+          h('span', { class: 'halo-bar-label' }, '🔬 底层 Agent Work 原生轨迹（点击进入）：'),
+          ...workButtons,
+        ),
+      );
+    }
+    const armbar = h('div', { class: 'halo-armbar' }, ...armbarChildren);
 
     const timelineEl = h('div', { class: 'halo-timeline' });
     const tz = detail.timezone || 'UTC';
