@@ -190,13 +190,16 @@ it("processes user.profile_updated across routes and refreshes contacts on strea
   expect(client.getQueryState(["contacts", "owner"])?.isInvalidated).toBe(true);
 });
 
-it("withdraws loaded directory pages and chat candidates after a team-wide visibility change", () => {
+it.each([
+  {eventType:"contacts.changed", payload:{}},
+  {eventType:"conversation.membership_changed", payload:{conversation_id:"project-room"}},
+])("withdraws loaded directory pages and chat candidates after $eventType", async event => {
   const {client} = fixture();
   const people = ["people-directory", "owner", ""];
   const contacts = ["contacts", "owner"];
   const other = ["people-directory", "someone-else", ""];
   for (const key of [people, contacts, other]) client.setQueryData(key, ["previously visible"]);
-  act(() => subscriber.onEvent({eventType: "contacts.changed", payload: {}}));
+  await act(async () => { subscriber.onEvent(event); });
   expect(client.getQueryData(people)).toBeUndefined();
   expect(client.getQueryData(contacts)).toBeUndefined();
   expect(client.getQueryData(other)).toEqual(["previously visible"]);

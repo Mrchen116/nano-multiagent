@@ -826,10 +826,12 @@ export function ChatWorkspacePage() {
   const contextTarget = explicitLocator && locatorMessageId === explicitLocator ? explicitLocator : null;
   const contextKey = ["chat", "message-context", conversationId, cleanupRevision, selfUserId, contextTarget, location.key];
   const contextDiscarded = !!contextTarget && visitDiscards.current.has(contextTarget);
+  const targetInLiveTimeline = !!contextTarget && visibleTimeline.some(item => item.type === "message" && item.message.id === contextTarget);
   const showContext = !!(contextTarget && activeConversation && !contextDiscarded && hasMoreHistory !== null &&
     streamState.conversation_id === conversationId && !messagesQuery.isError &&
-    (queryClient.getQueryData(contextKey) || !visibleTimeline.some(item => item.type === "message" && item.message.id === contextTarget)));
+    (queryClient.getQueryData(contextKey) || !targetInLiveTimeline));
   type ContextCursor = {id: string; direction: "around" | "before" | "after"};
+  const canTrackLiveReading = !contextTarget || (targetInLiveTimeline && !showContext);
   const context = useInfiniteQuery({
     queryKey: contextKey,
     enabled: showContext,
@@ -1875,7 +1877,7 @@ export function ChatWorkspacePage() {
         activeConversation ? (
           <MessagePane
             key={`messages:${activeConversation.id}`}
-            readingPositions={contextTarget ? undefined : readingPositions}
+            readingPositions={canTrackLiveReading ? readingPositions : undefined}
             initialHistoryStatus={showContext || !historyReady || historyError ? <>{historyStatus}</> : undefined}
             lifecycleNotice={activeConversation.write_blocked_reason === 'agent_private' || activeConversation.write_blocked_reason === 'agent_project_restricted'
               ? undefined
@@ -1928,7 +1930,7 @@ export function ChatWorkspacePage() {
                 ? <button type="button" onClick={()=>navigate(location.state.sourceReturnUrl)}>{t('pa.returnSource','← 返回刚才的聊天')}</button>
                 : undefined}
             collaborationContent={isPersonalConversation && personalAgent.data ? <PersonalAgentCollaboration state={personalAgent.data} pendingOwnerInput={streamState.messages.some(m=>m.sender_type==='user'&&m.sender_user_id===selfUserId&&m.delivery_status==='pending')}/> : undefined}
-            onReadMessage={contextTarget ? undefined : (messageId) => {
+            onReadMessage={!canTrackLiveReading ? undefined : (messageId) => {
               if (activeConversation.is_member === false) return;
               void markConversationRead(activeConversation.id, messageId).then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] })).catch(() => undefined);
             }}

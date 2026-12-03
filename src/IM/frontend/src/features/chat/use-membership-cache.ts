@@ -17,6 +17,19 @@ export function useMembershipCache() {
     let disposed = false;
     let invalidateOnFailure = false;
     let running: Promise<void> | undefined;
+    let directoryResetQueued = false;
+    function resetVisibleContacts() {
+      // IM can announce several affected chats in the same permission transition.
+      if (directoryResetQueued) return;
+      directoryResetQueued = true;
+      queueMicrotask(() => {
+        directoryResetQueued = false;
+        const userId = useAuthStore.getState().user?.id;
+        if (disposed || !userId) return;
+        void client.resetQueries({queryKey:["contacts", userId]});
+        void client.resetQueries({queryKey:["people-directory", userId]});
+      });
+    }
     function refresh(fromEvent = false): Promise<void> {
       pending = true;
       invalidateOnFailure ||= fromEvent;
@@ -56,12 +69,7 @@ export function useMembershipCache() {
       return refresh();
     }, onEvent: event => {
       if (event.eventType === "contacts.changed") {
-        const userId = useAuthStore.getState().user?.id;
-        if (userId) {
-          // Withdraw previously visible candidates while the server checks access again.
-          void client.resetQueries({ queryKey: ["contacts", userId] });
-          void client.resetQueries({ queryKey: ["people-directory", userId] });
-        }
+        resetVisibleContacts();
         return;
       }
       if (event.eventType === "user.profile_updated") {
@@ -123,6 +131,7 @@ export function useMembershipCache() {
       if (event.eventType !== "conversation.membership_changed" && event.eventType !== "conversation.deleted") return;
       const id = event.payload.conversation_id;
       if (typeof id !== "string") return;
+      resetVisibleContacts();
       retireChatReadCache(client, id);
       void refresh(true).catch(() => {});
     } });

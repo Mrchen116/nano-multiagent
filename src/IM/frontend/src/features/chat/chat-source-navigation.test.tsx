@@ -254,3 +254,28 @@ it('keeps source visits in the app and offers an explicit return to the originat
  expect(router.state.location.search).toBe('?message_id=old');
  expect(await screen.findByText('/chat/pa')).toBeInTheDocument();
 });
+
+it("tracks the ordinary read boundary when a search result is already on the live timeline", async () => {
+  await signIn();
+  const reads: string[] = [];
+  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(input), "http://im.test").pathname;
+    if (path.endsWith("/read")) {
+      reads.push(JSON.parse(String(init?.body)).last_read_message_id);
+      return response({});
+    }
+    if (path.endsWith("/messages")) return response(timeline(message("near"), {...message("latest"),created_at:"2026-09-09T00:01:00Z"}));
+    if (path.endsWith("/conversations")) return response({items:[conversation]});
+    if (path.endsWith("/conversations/room")) return response(conversation);
+    return response([]);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const router = createMemoryRouter([{path:"/chat/:conversationId",element:<ChatWorkspacePage/>}], {initialEntries:["/chat/room?message_id=near"]});
+  const client = createTestQueryClient();
+  const view = render(withDataRouter(client,router));
+  await waitFor(() => expect(view.container.querySelector(".im-work-message-target")).toHaveAttribute("data-message-id","near"));
+  fireEvent.scroll(view.container.querySelector(".chat-pane-messages")!);
+  await waitFor(() => expect(reads).toContain("latest"));
+  expect(fetcher.mock.calls.some(([url]) => String(url).includes("/context?"))).toBe(false);
+  view.unmount();client.clear();
+});
