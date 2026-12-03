@@ -1,5 +1,5 @@
 import { AvatarIdentities } from "../features/chat/components/avatar";
-import { clearAvatarBlobStore } from "../features/chat/components/avatar-blob-store";
+import { clearAvatarBlobStore, resetFailedAvatarBlobs } from "../features/chat/components/avatar-blob-store";
 import { contactAvatarActor, listContacts } from "../features/chat/contacts-api";
 import type { Actor } from "../features/chat/chat-types";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
@@ -66,6 +66,7 @@ export function AppProviders({ children }: PropsWithChildren) {
   useEffect(() => {
     let previousUserId = useAuthStore.getState().user?.id ?? null;
     let previousMembership = useAuthStore.getState().user?.membership_status;
+    let previousSessionMode = useAuthStore.getState().sessionMode;
     return useAuthStore.subscribe((state) => {
       const nextUserId = state.user?.id ?? null;
       const switchedAccount = previousUserId !== null && nextUserId !== null && previousUserId !== nextUserId;
@@ -86,9 +87,18 @@ export function AppProviders({ children }: PropsWithChildren) {
       } else if (nextUserId === null) {
         clearAvatarBlobStore();
         clearDesktopComposerDraftStorage();
+      } else if (
+        previousUserId === nextUserId &&
+        previousSessionMode === "offline_cached" &&
+        state.sessionMode === "online"
+      ) {
+        // Reconcile any active secondary-page queries and failed avatars once an offline-cached shell reconnects.
+        resetFailedAvatarBlobs();
+        void queryClient.invalidateQueries();
       }
       previousUserId = nextUserId;
       previousMembership = state.user?.membership_status;
+      previousSessionMode = state.sessionMode;
     });
   }, [queryClient]);
 

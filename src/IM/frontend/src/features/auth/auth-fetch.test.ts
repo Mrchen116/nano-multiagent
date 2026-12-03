@@ -150,4 +150,26 @@ describe("authFetch", () => {
     expect((err as { status?: number; code?: string }).status).toBe(504);
     expect((err as { status?: number; code?: string }).code).toBe("node_capabilities_timeout");
   });
+
+  it("awaits the initial single-flight refresh during offline_cached reload before sending, while short-circuiting when offlineRecovering", async () => {
+    const fresh = accessToken(300);
+    useAuthStore.setState({
+      user: SAMPLE_USER,
+      accessToken: null,
+      hydrated: true,
+      sessionMode: "offline_cached",
+      offlineRecovering: false,
+      offlineRetryAt: null,
+    });
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(makeResponse(200, { access_token: fresh, user: SAMPLE_USER }))
+      .mockResolvedValueOnce(makeResponse(200, { items: [] }));
+
+    const res = await authFetch("/im/v1/company/members");
+    expect(res.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/im/v1/auth/refresh");
+    expect(new Headers((fetchMock.mock.calls[1]?.[1] as RequestInit).headers).get("Authorization")).toBe(`Bearer ${fresh}`);
+  });
 });

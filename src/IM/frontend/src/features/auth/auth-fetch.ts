@@ -37,12 +37,22 @@ export async function authFetch(path: string, init?: RequestInit): Promise<Respo
   const initialToken = initialSession.accessToken;
   const initialUserId = initialSession.user?.id;
   if (initialSession.sessionMode === "offline_cached" && !initialToken) {
-    // Keep offline_cached requests single-flight on the background refresh loop instead of
-    // firing unauthenticated requests that return 401 and trigger parallel refreshes.
-    return new Response(JSON.stringify({ detail: "Offline session awaiting reconnection" }), {
-      status: 503,
-      headers: { "Content-Type": "application/json" },
-    });
+    const syntheticOffline = () =>
+      new Response(JSON.stringify({ detail: "Offline session awaiting reconnection" }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      });
+    // When already in the offline backoff loop, short-circuit immediately without network calls.
+    if (initialSession.offlineRecovering) {
+      return syntheticOffline();
+    }
+    // During the initial single-flight refresh on a normal reload, wait for that shared refresh
+    // so secondary pages do not flash 503 errors before the fresh access token arrives.
+    const readiness = await forceRefreshSession();
+    if (readiness.status !== "ready" || readiness.userId !== initialUserId) {
+      return syntheticOffline();
+    }
+    return send(readiness.accessToken);
   }
   if ((!init?.method || init.method === 'GET') && !init?.signal?.aborted) {
     const saved = takePageRead(path,initialToken);
