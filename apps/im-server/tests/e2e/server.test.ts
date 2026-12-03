@@ -255,3 +255,12 @@ it('keeps quiet execution and permission waits alive only while native liveness 
   // A dead execution owner must still be recovered even if it last waited for approval.
   await expect.poll(status,{timeout:3000}).toBe('failed');
 });
+
+it('keeps origin keep-alive timeout above cloudflared 90s pool on the wire', async () => {
+  const f = await start();
+  const res = await fetch(`${f.base}/health`);
+  expect(res.status).toBe(200);
+  const keepAlive = res.headers.get('keep-alive') ?? '';
+  const match = /timeout=(\d+)/.exec(keepAlive);
+  expect(Number(match?.[1] ?? 0)).toBeGreaterThanOrEqual(95);
+});

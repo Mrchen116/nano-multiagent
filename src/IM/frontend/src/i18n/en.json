@@ -80,7 +80,6 @@
       "loginLink": "Sign in",
       "email": "Email",
       "emailCode": "Verification code",
-      "emailCodeHint": "Enter the 6-digit code sent to your email.",
       "sendCode": "Send code",
       "resendIn": "Resend in {{seconds}}s",
       "codeSent": "Verification code sent to your email.",
@@ -90,7 +89,15 @@
       "closedDescription": "This instance is not currently accepting new public registrations.",
       "continueGoogle": "Continue with Google",
       "continueGithub": "Continue with GitHub",
-      "displayHintEmail": "Uses your email name when left blank."
+      "displayHintEmail": "Uses your email name when left blank.",
+      "continueEmail": "Continue",
+      "sendingCode": "Sending code…",
+      "verifyTitle": "Verify your email",
+      "verifySubtitlePrefix": "We sent a 6-digit code to ",
+      "verifySubtitleSuffix": ".",
+      "changeEmail": "Change",
+      "resendCode": "Resend code",
+      "emailCodePlaceholder": "6-digit code"
     },
     "logout": "Sign out",
     "scene": {
