@@ -126,7 +126,7 @@ function buildProviderPatch(modelCfg: ModelConfigSpec): unknown[] {
     models.push({
       id: modelCfg.approvalReviewer.model,
       contextWindow,
-      maxTokens: 1024,
+      maxTokens: Math.max(modelCfg.maxOutputTokens ?? 4096, 10_240),
       reasoningEfforts,
       ...compat,
     });

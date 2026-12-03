@@ -708,6 +708,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--approval-mode", choices=("nano", "mock-skip"), default="nano"
     )
+    parser.add_argument(
+        "--approval-reviewer-model",
+        default="",
+        help="Optional dedicated approval/disclosure reviewer model (e.g. gpt-6-luna). Defaults to --model.",
+    )
     parser.add_argument("--min-source-tokens", type=int, default=None)
     parser.add_argument("--max-model-calls", type=int, default=35)
     parser.add_argument("--timeout-s", type=float, default=300.0)
@@ -777,6 +782,11 @@ def main(argv: list[str] | None = None) -> int:
 
     provider, model_id = _parse_model_spec(args.model)
     _, judge_model_id = _parse_model_spec(args.judge_model or args.model)
+    approval_reviewer_model_id = (
+        _parse_model_spec(args.approval_reviewer_model)[1]
+        if args.approval_reviewer_model.strip()
+        else ""
+    )
     default_base = (
         "http://127.0.0.1:4000"
         if args.api == "anthropic-messages"
@@ -810,6 +820,16 @@ def main(argv: list[str] | None = None) -> int:
         "baseUrl": base_url,
         "apiKeyEnv": args.api_key_env,
         "approvalMode": args.approval_mode,
+        **(
+            {
+                "approvalReviewer": {
+                    "provider": provider,
+                    "model": approval_reviewer_model_id,
+                }
+            }
+            if approval_reviewer_model_id
+            else {}
+        ),
         "maxModelCalls": args.max_model_calls,
         "timeoutMs": int(args.timeout_s * 1000),
         **(
