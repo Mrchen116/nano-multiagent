@@ -166,14 +166,23 @@ export function DesktopLocalComputerCard({
   )?.value;
   useEffect(() => {
     if (!dirty || !inspect || (inspect.ownership !== "managed_online" && inspect.ownership !== "managed_stopped")) return;
-    // Only re-probe when the draft PATH itself changed; toggling engines or approval model must preserve the running Gateway snapshot.
-    if (candidatePath === savedPath) return;
+    // Only re-probe when the draft PATH itself changed; reverting PATH back to savedPath restores the running Gateway snapshot.
+    if (candidatePath === savedPath) {
+      setLiveWorkers(null);
+      return;
+    }
+    let cancelled = false;
     const timer = window.setTimeout(() => {
       void probeDesktopWorkers(candidatePath)
-        .then((res) => setLiveWorkers(res.workers))
+        .then((res) => {
+          if (!cancelled) setLiveWorkers(res.workers);
+        })
         .catch(() => {});
     }, 300);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [candidatePath, savedPath, dirty, inspect]);
 
   const lifecycleMutation = useMutation({
