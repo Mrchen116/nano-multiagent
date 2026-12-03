@@ -137,3 +137,37 @@ it('adds only a confirmed catalog to the requesting owner’s opted-in node dire
     await app.close();
   }
 });
+
+it('retries GET /im/v1/agents/:agent_id/capabilities once when mid-flight node invalidation supersedes it on the same connection', async () => {
+  const f = fixture();
+  connectFixtureGateway(f);
+  const app = Fastify();
+  registerControlRoutes(app, f.ctx);
+  const firstPending = deferred<any>();
+  let enteredFirst!: () => void;
+  const startedFirst = new Promise<void>(resolve => { enteredFirst = resolve; });
+  const rpc = vi.spyOn(f.ctx.gateway, 'request')
+    .mockImplementationOnce(async () => {
+      enteredFirst();
+      return firstPending.promise;
+    })
+    .mockImplementationOnce(async () => ({
+      capabilities: { models: [{ name: 'openai:gpt-5.4' }], skills: [], tools: [] },
+    }));
+  try {
+    const responsePromise = app.inject('/im/v1/agents/a/capabilities');
+    await startedFirst;
+    catalogReads(f.ctx).invalidateNode('n');
+    const response = await responsePromise;
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toMatchObject({
+      agent_id: 'a',
+      node_id: 'n',
+      models: [{ name: 'openai:gpt-5.4' }],
+    });
+    expect(rpc).toHaveBeenCalledTimes(2);
+    firstPending.resolve({ capabilities: { models: [], skills: [], tools: [] } });
+  } finally {
+    await app.close();
+  }
+});

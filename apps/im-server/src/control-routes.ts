@@ -17,7 +17,7 @@ import {readAgentProfile, type AgentProfileRecord} from './configuration-records
 import {parseConfigurationInput, controlRouteId, configurationSource, parseSkillsMigration, type ConfigurationCandidate} from './configuration-input.js';
 import {gatewayRequest} from './node-rpc-request.js';
 import type {NodeCommand, NodeInput, NodeCapabilities} from '@nano/product-contracts/node-rpc';
-import {normalizeNodeWorkerRuntimes, type WorkerRuntime} from '@nano/product-contracts';
+import {inspectionTimeouts, normalizeNodeWorkerRuntimes, type WorkerRuntime} from '@nano/product-contracts';
 import {isRecord} from './node-rpc-values.js';
 import {catalogReads, type CatalogRead, type CatalogScope} from './catalog-reads.js';
 function requireProfile(ctx: ImContext, agent: string, owner: string): AgentProfileRecord {
@@ -528,25 +528,60 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
   }});
   app.route({...jsonRouteOptions(controlHttp.agentCatalog), handler: async (req) => {
     const u = await user(req),
-      p = requireProfile(ctx, controlRouteId(req, 'agent_id'), u.owner_id);
-    const connection = settingsConnection(ctx,p);
-    const result = await readAgentCatalog(p);
-    const after = settingsProfile(req);
-    if (!connection || !settingsReadCurrent(ctx,p,after,connection) || !result.current()) fail(503,'Catalog read superseded');
-    const r = result.capabilities;
-    return {
-      agent_id: p.agent_id,
-      node_id: p.node_id,
-      workspace_root: p.workspace_root,
-      models: modelOptions(r.models),
-      skills: allowlistOptions(r.skills),
-      tools: allowlistOptions(r.tools),
-      commands: r.commands ?? [],
-      features: featureOptions(r.features, p.work_mode === 'global' ? 'global' : 'single_thread'),
-      fixed_tools: stringList(r.fixed_tools),
-      inherited_approval_rules: r.inherited_approval_rules ?? null,
-      platform_default_model: r.platform_default_model ?? null,
-    };
+      agentId = controlRouteId(req, 'agent_id');
+    const timedOut = () => Object.assign(new Error('Catalog response timeout'), { statusCode: 504 });
+    let deadline: number | undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const p = requireProfile(ctx, agentId, u.owner_id);
+      const connection = settingsConnection(ctx, p);
+      if (!connection) fail(503, 'target_node_id is not connected');
+      deadline ??= Date.now() + inspectionTimeouts(connection.managedWindows === true).rpcMs;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw timedOut();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const pending = readAgentCatalog(p);
+        // Match readNodeCapabilitiesRaw: a mid-flight node.capabilities.changed
+        // invalidation (such as startup worker warm) retries once within the
+        // original caller deadline when the same live node connection remains bound.
+        const result = attempt === 0
+          ? await pending
+          : await Promise.race([
+              pending,
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(timedOut()), remaining);
+              }),
+            ]);
+        const after = settingsProfile(req);
+        if (!settingsReadCurrent(ctx, p, after, connection) || !result.current()) {
+          fail(503, 'Catalog read superseded');
+        }
+        const r = result.capabilities;
+        return {
+          agent_id: p.agent_id,
+          node_id: p.node_id,
+          workspace_root: p.workspace_root,
+          models: modelOptions(r.models),
+          skills: allowlistOptions(r.skills),
+          tools: allowlistOptions(r.tools),
+          commands: r.commands ?? [],
+          features: featureOptions(r.features, p.work_mode === 'global' ? 'global' : 'single_thread'),
+          fixed_tools: stringList(r.fixed_tools),
+          inherited_approval_rules: r.inherited_approval_rules ?? null,
+          platform_default_model: r.platform_default_model ?? null,
+        };
+      } catch (error) {
+        const msg = String((error as { detail?: unknown; message?: string })?.detail ?? (error as { message?: string })?.message ?? '');
+        const superseded = /Catalog (?:read superseded|request cancelled)/.test(msg);
+        if (attempt === 0 && superseded && settingsConnection(ctx, p) === connection) {
+          continue;
+        }
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    fail(503, 'Catalog read superseded');
   }});
   app.route({...jsonRouteOptions(controlHttp.capabilityUsage), handler: async req => {
     const u = await user(req), p = requireProfile(ctx, controlRouteId(req, 'agent_id'), u.owner_id);
