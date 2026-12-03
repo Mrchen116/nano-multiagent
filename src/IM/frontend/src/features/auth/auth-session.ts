@@ -21,6 +21,7 @@ const SESSION_CHANGE_KEY = 'im_session_changed_at_v1';
 interface OfflineRecoveryController {
   revision: number;
   attemptIndex: number;
+  inFlight: boolean;
   retryTimer: ReturnType<typeof setTimeout> | null;
   initialGraceTimer: ReturnType<typeof setTimeout> | null;
   unsubscribeStore: () => void;
@@ -228,12 +229,20 @@ function startRefresh(revision: number): Promise<SessionReadiness> {
 
 async function runOfflineRecoveryAttempt(revision: number): Promise<void> {
   const controller = offlineRecovery;
-  if (!controller || controller.revision !== revision) return;
+  if (!controller || controller.revision !== revision || controller.inFlight) return;
   if (controller.retryTimer !== null) {
     clearTimeout(controller.retryTimer);
     controller.retryTimer = null;
   }
-  const result = await startRefresh(revision);
+  controller.inFlight = true;
+  let result: SessionReadiness;
+  try {
+    result = await startRefresh(revision);
+  } finally {
+    if (offlineRecovery === controller) {
+      controller.inFlight = false;
+    }
+  }
   if (offlineRecovery !== controller) return;
   const latest = useAuthStore.getState();
   if (latest.revision !== revision || latest.sessionMode !== "offline_cached") {
@@ -247,6 +256,10 @@ async function runOfflineRecoveryAttempt(revision: number): Promise<void> {
   if (controller.initialGraceTimer !== null) {
     clearTimeout(controller.initialGraceTimer);
     controller.initialGraceTimer = null;
+  }
+  if (controller.retryTimer !== null) {
+    clearTimeout(controller.retryTimer);
+    controller.retryTimer = null;
   }
   const delay = OFFLINE_BACKOFF_MS[Math.min(controller.attemptIndex, OFFLINE_BACKOFF_MS.length - 1)]!;
   controller.attemptIndex += 1;
@@ -288,6 +301,7 @@ function startOfflineRecovery(revision: number): void {
   const controller: OfflineRecoveryController = {
     revision,
     attemptIndex: 0,
+    inFlight: false,
     retryTimer: null,
     initialGraceTimer: setTimeout(() => {
       if (offlineRecovery !== controller) return;

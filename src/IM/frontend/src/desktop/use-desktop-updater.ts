@@ -82,6 +82,7 @@ export function useDesktopUpdater(): MergedDesktopUpdaterView {
   const desktop = isDesktopClient();
   const boot = getDesktopBootContext();
   const userId = useAuthStore((s) => s.user?.id);
+  const hasAccessToken = useAuthStore((s) => Boolean(s.accessToken));
   const client = useQueryClient();
   const [manualCheckFeedback, setManualCheckFeedback] = useState(false);
   const feedbackTimerRef = useRef<number | null>(null);
@@ -112,17 +113,19 @@ export function useDesktopUpdater(): MergedDesktopUpdaterView {
   const localInspectQuery = useQuery({
     queryKey: ["desktop", "local-node", userId],
     queryFn: () => inspectDesktopLocalNode(),
-    enabled: desktop && Boolean(userId),
+    enabled: desktop && Boolean(userId && hasAccessToken),
     staleTime: 10_000,
   });
 
   const nodesQuery = useQuery({
     queryKey: ["settings", "nodes"],
     queryFn: listNodes,
-    enabled: desktop && Boolean(userId),
+    enabled: desktop && Boolean(userId && hasAccessToken),
     staleTime: 15_000,
     refetchInterval: (q) =>
-      (q.state.data ?? []).some((n) => nodeUpdateActive(n.update)) ? 1_500 : false,
+      desktop && Boolean(userId && hasAccessToken) && (q.state.data ?? []).some((n) => nodeUpdateActive(n.update))
+        ? 1_500
+        : false,
   });
 
   // Clean `_desktop_reload` cache-buster query param from address bar after reload without touching React Router state.

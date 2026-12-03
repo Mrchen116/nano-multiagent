@@ -261,4 +261,69 @@ describe("IndexedDB v3 chat list cache, avatar recovery, shell gating, and PA bl
     expect(paCalls).toBe(3);
     expect(await screen.findByRole("button", { name: /个人助手暂不可用|personal assistant unavailable/i })).toBeInTheDocument();
   });
+
+  it("gates Desktop updater local-node and nodes queries while offline_cached", async () => {
+    setDesktopBootContextForTest({
+      imOrigin: "https://im-desktop.test",
+      contextEpoch: 1,
+      platform: "darwin-arm64",
+      hasStoredSession: true,
+      cachedUser: ALICE,
+    });
+    useAuthStore.setState({
+      user: ALICE,
+      accessToken: null,
+      hydrated: true,
+      sessionMode: "offline_cached",
+      offlineRecovering: true,
+      offlineRetryAt: Date.now() + 5_000,
+    });
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes("/desktop/updater/status")) {
+        return new Response(
+          JSON.stringify({
+            phase: "idle",
+            mode: "none",
+            auto_update: true,
+            current_ui_version: "1.0.0",
+            target_version: null,
+            active_tasks: 0,
+            last_error: null,
+            progress: null,
+            dismissed: false,
+            just_updated: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/chat",
+          element: (
+            <QueryClientProvider client={queryClient}>
+              <AppShell>
+                <div data-testid="desktop-offline-child">ok</div>
+              </AppShell>
+            </QueryClientProvider>
+          ),
+        },
+      ],
+      { initialEntries: ["/chat"] },
+    );
+    render(<RouterProvider router={router} />);
+    expect(await screen.findByTestId("desktop-offline-child")).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Only loopback updater status may poll in Desktop offline_cached; zero IM or local-node authFetch calls.
+    expect(requestedUrls.some((url) => url.includes("/im/v1/"))).toBe(false);
+    expect(requestedUrls.some((url) => url.includes("/desktop/local-node"))).toBe(false);
+  });
 });

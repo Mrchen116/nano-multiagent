@@ -20,19 +20,21 @@ export interface ChatListCacheSnapshot {
 
 const SNAPSHOT_STORE = "chat_snapshots";
 const userGenerations = new Map<string, number>();
+let originGeneration = 0;
 
 /** Return the current monotonic cache write generation for `userId`. */
 export function getChatCacheGeneration(userId: string): number {
-  return userGenerations.get(userId) ?? 0;
+  return originGeneration + (userGenerations.get(userId) ?? 0);
 }
 
 function bumpUserGeneration(userId: string): number {
   const next = (userGenerations.get(userId) ?? 0) + 1;
   userGenerations.set(userId, next);
-  return next;
+  return originGeneration + next;
 }
 
 function bumpAllGenerations(): void {
+  originGeneration += 1;
   for (const [uid, gen] of userGenerations.entries()) {
     userGenerations.set(uid, gen + 1);
   }

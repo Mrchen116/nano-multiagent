@@ -1,4 +1,5 @@
 import { testAuthUser } from "../../test/auth-user";
+import { useEffect } from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -268,5 +269,45 @@ describe("auth gate", () => {
 
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /refresh/i })).toBeInTheDocument();
+  });
+
+  it("keeps protected children mounted without unmount/remount across offline_cached -> online recovery", async () => {
+    let mountCount = 0;
+    let unmountCount = 0;
+    function LifecycleProbe() {
+      useEffect(() => {
+        mountCount += 1;
+        return () => {
+          unmountCount += 1;
+        };
+      }, []);
+      return <div data-testid="continuous-shell">continuous</div>;
+    }
+
+    useAuthStore.setState({
+      user: SAMPLE_USER,
+      accessToken: null,
+      hydrated: true,
+      hydrationError: false,
+      sessionMode: "offline_cached",
+      verifiedAt: null,
+    });
+
+    const router = createMemoryRouter(
+      [{ path: "/chat", element: <RequireAuth><LifecycleProbe /></RequireAuth> }],
+      { initialEntries: ["/chat"] },
+    );
+    render(<RouterProvider router={router} />);
+    expect(screen.getByTestId("continuous-shell")).toBeInTheDocument();
+    expect(mountCount).toBe(1);
+    expect(unmountCount).toBe(0);
+
+    // Background refresh succeeds -> setSession(session, true) upgrades to online without unmounting.
+    act(() => {
+      useAuthStore.getState().setSession({ access_token: "fresh-online", user: SAMPLE_USER }, true);
+    });
+    expect(screen.getByTestId("continuous-shell")).toBeInTheDocument();
+    expect(mountCount).toBe(1);
+    expect(unmountCount).toBe(0);
   });
 });

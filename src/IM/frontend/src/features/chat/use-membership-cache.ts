@@ -40,6 +40,7 @@ export function useMembershipCache() {
         while (pending && !disposed) {
           pending = false;
           const userId = useAuthStore.getState().user?.id;
+          const cacheGen = userId ? getChatCacheGeneration(userId) : undefined;
           const conversations = await listConversations();
           if (disposed || useAuthStore.getState().user?.id !== userId) continue;
           if (pending) continue;
@@ -56,7 +57,7 @@ export function useMembershipCache() {
           restoreComposerMembership(composerStoreFor(userId ?? null), visible);
           client.setQueryData(["chat", "conversations"], conversations);
           if (userId) {
-            void saveConversationsCache(userId, conversations, getChatCacheGeneration(userId));
+            void saveConversationsCache(userId, conversations, cacheGen);
           }
         }
       }).catch(error => {

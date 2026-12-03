@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { authFetch } from "./auth-fetch";
 import { AuthApiError } from "./auth-api";
-import { ensureFreshSession, logout, login, adoptPageSession, restoreSession } from "./auth-session";
+import { ensureFreshSession, logout, login, adoptPageSession, restoreSession, retryOfflineSessionNow, stopOfflineRecovery } from "./auth-session";
 import { useAuthStore, type AuthUser } from "./auth-store";
+import { saveCachedProfile } from "./cached-profile";
 
 const USER_A: AuthUser = testAuthUser("user-a", "alice", "Alice");
 
@@ -347,5 +348,48 @@ describe("auth session readiness", () => {
     expect(requestSignal?.aborted).toBe(true);
     expect(useAuthStore.getState().hydrated).toBe(false);
     expect(useAuthStore.getState().hydrationError).toBe(true);
+  });
+
+  it("deduplicates concurrent online/visibilitychange/manual retries while an offline refresh is in flight", async () => {
+    vi.useFakeTimers();
+    saveCachedProfile(USER_A);
+    useAuthStore.setState({ hydrated: false, hydrationError: false, sessionMode: "unknown", user: null, accessToken: null });
+
+    let rejectFirst!: (err: unknown) => void;
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockRejectedValue(new TypeError("still offline"));
+
+    await restoreSession();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Fire back-to-back online, visibilitychange, and manual retry while the 1st refresh is in flight.
+    window.dispatchEvent(new Event("online"));
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    retryOfflineSessionNow();
+
+    rejectFirst(new TypeError("offline-1"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Only a single 2s backoff timer should exist (no double-increment to 4s and no orphaned duplicate timer).
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // Next backoff must be 4s (not skipped), with zero extra fires before 4s.
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    stopOfflineRecovery();
   });
 });

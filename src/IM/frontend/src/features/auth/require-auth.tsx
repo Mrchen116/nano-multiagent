@@ -12,6 +12,7 @@ export function RequireAuth({ children }: PropsWithChildren) {
   const hydrated = useAuthStore(s => s.hydrated);
   const hydrationError = useAuthStore(s => s.hydrationError);
   const sessionMode = useAuthStore(s => s.sessionMode);
+  const verifiedAt = useAuthStore(s => s.verifiedAt);
   const [verified, setVerified] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -58,7 +59,9 @@ export function RequireAuth({ children }: PropsWithChildren) {
   }
   if (!accessToken || !user) return <Navigate to="/login" replace state={{ from: location.pathname + location.search + location.hash }} />;
   if (failed) return <AuthRecoveryScreen onRetry={retryVerify} />;
-  if (verified !== user.id) return null;
+  // Server-verified transitions (such as offline_cached -> setSession(session, true)) already
+  // carry verifiedAt !== null and must keep <App /> mounted without a blank frame before useEffect runs.
+  if (verified !== user.id && verifiedAt === null) return null;
   if (!accountEnabled(user)) return <Navigate to="/membership" replace state={{ from: location.pathname + location.search + location.hash }} />;
   return <>{children}</>;
 }
