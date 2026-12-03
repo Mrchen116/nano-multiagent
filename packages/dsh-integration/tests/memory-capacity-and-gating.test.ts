@@ -44,8 +44,8 @@ export function apply(ctx) {
 
       if (runNo === 1) {
         // Night 1 (initial seed bypass): First attempt violates 2,000-char proactive section cap -> repair splits playbook into knowledge/proactivity-policy.md!
-        const oversizedProactive = '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n### 积极盯紧与提前备料\\n- ' + '细则'.repeat(1050) + '\\n\\n## Topics\\n\\n- Owner: 林默（偏好简洁结论先行）。\\n';
-        const validEntry = '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n### 积极盯紧与提前备料\\n- 跨天待办与晨报巡检（详见 [主动策略细则](knowledge/proactivity-policy.md)）。\\n\\n### 触达时机与汇总方式\\n- 22:00–08:30 静默，09:00 合并晨报。\\n\\n## Topics\\n\\n- Owner: 林默（偏好简洁结论先行）。\\n';
+        const oversizedProactive = '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n### 积极盯紧与提前备料\\n- ' + '细则'.repeat(1050) + '\\n\\n## 用户画像与稳定偏好\\n\\n- Owner: 林默（偏好简洁结论先行）。\\n';
+        const validEntry = '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n### 积极盯紧与提前备料\\n- 跨天待办与晨报巡检（详见 [主动策略细则](knowledge/proactivity-policy.md)）。\\n\\n### 触达时机与汇总方式\\n- 22:00–08:30 静默，09:00 合并晨报。\\n\\n## 用户画像与稳定偏好\\n\\n- Owner: 林默（偏好简洁结论先行）。\\n';
         const policyDoc = '# 主动策略细则\\n\\n- 晨报合并待拍板卡与当日最高优事项，单条不超过 5 点。\\n';
         const calls = [
           ['read', { file_path: stage + '/MEMORY.md' }],
@@ -78,7 +78,7 @@ export function apply(ctx) {
         ['read', { file_path: stage + '/MEMORY.md' }],
         ['write', {
           file_path: stage + '/MEMORY.md',
-          content: '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n### 积极盯紧与提前备料\\n- 跨天待办与晨报巡检（详见 [主动策略细则](knowledge/proactivity-policy.md)）。\\n\\n### 触达时机与汇总方式\\n- 22:00–08:30 静默，09:00 合并晨报。\\n\\n## Topics\\n\\n- Owner: 林默（偏好简洁结论先行；批次 #' + runNo + ' 已合入）。\\n',
+          content: '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n### 积极盯紧与提前备料\\n- 跨天待办与晨报巡检（详见 [主动策略细则](knowledge/proactivity-policy.md)）。\\n\\n### 触达时机与汇总方式\\n- 22:00–08:30 静默，09:00 合并晨报。\\n\\n## 用户画像与稳定偏好\\n\\n- Owner: 林默（偏好简洁结论先行；批次 #' + runNo + ' 已合入）。\\n',
         }],
         ['bash', {
           description: 'Commit consolidated update',
@@ -246,7 +246,7 @@ export function apply(ctx) {
     expect(textOf('day2-review-2')).not.toContain('<updated-formal-memory');
     expect(textOf('day2-review-2')).toContain('单条不超过 3 点');
     expect(textOf('day2-review-3')).not.toContain('<proactive-policy>');
-    expect(textOf('day2-review-4')).toContain('No topics saved yet.');
+    expect(textOf('day2-review-4')).toContain('暂无已整理的长期记忆。');
     expect(textOf('day2-review-4')).toContain('<proactive-policy>\n(none)\n</proactive-policy>');
     expect(textOf('day2-review-5')).not.toContain('<updated-formal-memory');
     expect(textOf('day2-review-5')).not.toContain('<proactive-policy>');

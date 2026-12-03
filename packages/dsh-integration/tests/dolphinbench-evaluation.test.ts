@@ -107,7 +107,7 @@ export function apply(ctx) {
       call = [
         ['read', { file_path: stage + '/MEMORY.md' }],
         ['write', { file_path: stage + '/knowledge/coffee.md', content: 'Early departure coffee: Blue Bottle small latte pickup.' }],
-        ['write', { file_path: stage + '/MEMORY.md', content: '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n暂无已确认的主动性偏好。\\n\\n## Topics\\n\\n- [Coffee preference: Blue Bottle small latte](knowledge/coffee.md)\\n' }],
+        ['write', { file_path: stage + '/MEMORY.md', content: '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n暂无已确认的主动性偏好。\\n\\n## 核心索引\\n\\n- [Coffee preference: Blue Bottle small latte](knowledge/coffee.md)\\n' }],
         ['bash', { description: 'Commit consolidated coffee preference', command: 'git add -- . && git -c user.name=Nano -c user.email=memory@localhost commit -m coffee' }],
       ][step];
     } else {

@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { canonicalAgentConfiguration, DEFAULT_DREAMING_SCHEDULE, normalizeKnowledge } from '../src/index.js';
 
 describe('KnowledgeConfiguration dreaming volume and deferral defaults', () => {
-  it('exposes minSourceTokens=600 and maxDeferDays=3 in DEFAULT_DREAMING_SCHEDULE without mutating unset configs', () => {
+  it('exposes minSourceTokens=2000 and maxDeferDays=3 in DEFAULT_DREAMING_SCHEDULE without mutating unset configs', () => {
     expect(DEFAULT_DREAMING_SCHEDULE).toEqual({
       nightlyHour: 3,
       intervalMs: 86400000,
       quietMs: 1800000,
-      minSourceTokens: 600,
+      minSourceTokens: 2000,
       maxDeferDays: 3,
     });
     const normalized = normalizeKnowledge({});

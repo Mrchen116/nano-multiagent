@@ -15,7 +15,13 @@ import type { AgentConfiguration, SessionBinding } from '../index.js';
 import type { DocumentMemory } from './document-memory.js';
 import { MemorySources, commitSourceRange, selectChildMaterial, renderSessionMaterials, type ChildMaterial, type CycleTarget, type FrozenBatch } from './memory-sources.js';
 import { dreamingDomain, dreamingStageTitles, type DreamingOwner, type DreamingPendingTaskContext, type DreamingRun, type TaskSummary } from './dreaming-state.js';
-import { proactivityPolicyLimit, type MemoryDocuments } from './memory-documents.js';
+import {
+  legacyInitialSeedMarker,
+  memoryInitialSeedMarker,
+  proactivityPolicyLimit,
+  type MemoryDocuments,
+} from './memory-documents.js';
+import { MEMORY_INDEX_FILENAME } from './memory-index.js';
 import { atomicWrite } from './files.js';
 import { runDreamingAgent, memoryDigest } from './dreaming-agent.js';
 import { dreamingInputLimit, estimateInputTokens, type DreamingInput } from './dreaming-budget.js';
@@ -151,14 +157,23 @@ function hasHumanTaskSignal(
   return false;
 }
 
-async function isInitialSeedMemory(library: MemoryDocuments): Promise<boolean> {
+/** Determine whether a memory repository still holds only its initial empty seed.
+ *
+ * Ignores `MEMORY.md`, `knowledge/proactivity-signals.md`, and host-managed `_index.md`,
+ * and recognizes both current and legacy initial seed markers.
+ */
+export async function isInitialSeedMemory(library: MemoryDocuments): Promise<boolean> {
   if (await library.entryIssue()) return true;
   const versions = await library.versions();
-  if (Object.keys(versions).some(path => path !== 'MEMORY.md' && path !== 'knowledge/proactivity-signals.md')) {
+  if (
+    Object.keys(versions).some(
+      path => path !== 'MEMORY.md' && path !== 'knowledge/proactivity-signals.md' && path !== MEMORY_INDEX_FILENAME,
+    )
+  ) {
     return false;
   }
   const entry = await readFile(join(library.root, 'MEMORY.md'), 'utf8').catch(() => '');
-  return !entry.trim() || entry.includes('No topics saved yet.');
+  return !entry.trim() || entry.includes(memoryInitialSeedMarker) || entry.includes(legacyInitialSeedMarker);
 }
 
 /** Estimate substantive conversational/reply tokens across frozen units, excluding protocol check shells. */
