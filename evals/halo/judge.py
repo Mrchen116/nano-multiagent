@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import re
 import threading
 import time
@@ -710,6 +711,22 @@ def _resolve_anthropic_messages_url(base_url: str) -> str:
     return f"{base}/v1/messages"
 
 
+def _transient_retry_delay(exc: Exception, transient_attempt: int) -> float:
+    """Compute retry sleep seconds, honoring HTTP Retry-After for 429/5xx."""
+    if isinstance(exc, urllib.error.HTTPError):
+        header_val = exc.headers.get("Retry-After") if exc.headers else None
+        if header_val:
+            try:
+                parsed = float(header_val.strip())
+                if parsed > 0:
+                    return min(parsed, 90.0) + random.uniform(0.25, 1.5)
+            except ValueError:
+                pass
+        if exc.code in (429, 500, 502, 503, 504):
+            return min(60.0, 4.0 * (2**transient_attempt)) + random.uniform(0.5, 2.5)
+    return 2.0 * (transient_attempt + 1)
+
+
 def _call_judge_llm(
     messages: list[dict[str, str]],
     model: str,
@@ -730,8 +747,15 @@ def _call_judge_llm(
     schema_format = response_format or RESPONSE_FORMAT
     parse_fn = parser_fn or parse_official_prediction
     last_err: Exception | None = None
+    max_parse_attempts = 3
+    max_transient_attempts = 7
+    parse_attempts = 0
+    transient_attempts = 0
 
-    for attempt in range(3):
+    while (
+        parse_attempts < max_parse_attempts
+        and transient_attempts < max_transient_attempts
+    ):
         with _RESPONSE_FORMAT_LOCK:
             use_json_object = cache_key in _JSON_OBJECT_FALLBACK_KEYS
             omit_temperature = cache_key in _NO_TEMPERATURE_KEYS
@@ -788,23 +812,36 @@ def _call_judge_llm(
                         json.JSONDecodeError,
                     ) as retry_exc:
                         last_err = retry_exc
-                        if attempt < 2:
-                            time.sleep(2.0 * (attempt + 1))
+                        transient_attempts += 1
+                        if transient_attempts < max_transient_attempts:
+                            time.sleep(
+                                _transient_retry_delay(
+                                    retry_exc, transient_attempts - 1
+                                )
+                            )
                         continue
                 else:
                     last_err = exc
-                    if attempt < 2:
-                        time.sleep(2.0 * (attempt + 1))
+                    parse_attempts += 1
+                    if parse_attempts < max_parse_attempts:
+                        time.sleep(2.0 * parse_attempts)
                     continue
             else:
                 last_err = exc
-                if attempt < 2:
-                    time.sleep(2.0 * (attempt + 1))
+                transient_attempts += 1
+                if exc.code not in (429, 500, 502, 503, 504):
+                    parse_attempts += 1
+                if (
+                    parse_attempts < max_parse_attempts
+                    and transient_attempts < max_transient_attempts
+                ):
+                    time.sleep(_transient_retry_delay(exc, transient_attempts - 1))
                 continue
         except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
             last_err = exc
-            if attempt < 2:
-                time.sleep(2.0 * (attempt + 1))
+            transient_attempts += 1
+            if transient_attempts < max_transient_attempts:
+                time.sleep(_transient_retry_delay(exc, transient_attempts - 1))
             continue
 
         try:
@@ -813,8 +850,9 @@ def _call_judge_llm(
             return parsed
         except ValueError as strict_exc:
             last_err = strict_exc
-            if attempt < 2:
-                time.sleep(1.0 * (attempt + 1))
+            parse_attempts += 1
+            if parse_attempts < max_parse_attempts:
+                time.sleep(1.0 * parse_attempts)
                 continue
             # On final attempt, preserve structurally valid schema output with consistency flagged.
             parsed = parse_fn(content, check_consistency=False)

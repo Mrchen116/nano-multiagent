@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -64,8 +65,10 @@ class NodeWorkerClient:
             stderr=sys.stderr,
             text=True,
             bufsize=1,
+            start_new_session=True,
         )
         self._lock = threading.Lock()
+        self._closed = False
 
     def request(self, op: str, payload: dict[str, Any]) -> dict[str, Any]:
         req_id = str(uuid.uuid4())
@@ -87,17 +90,86 @@ class NodeWorkerClient:
         return dict(resp.get("result") or {})
 
     def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         try:
-            self.request("shutdown", {})
-        except Exception:  # noqa: BLE001
-            pass
-        finally:
-            if self._proc.poll() is None:
-                self._proc.terminate()
+            if self._proc.stdin is not None and not self._proc.stdin.closed:
                 try:
-                    self._proc.wait(timeout=5)
+                    self._proc.stdin.write(
+                        json.dumps({"id": "shutdown", "op": "shutdown", "payload": {}})
+                        + "\n"
+                    )
+                    self._proc.stdin.flush()
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    self._proc.stdin.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            if self._proc.poll() is None:
+                try:
+                    self._proc.wait(timeout=2)
                 except subprocess.TimeoutExpired:
-                    self._proc.kill()
+                    pass
+            if self._proc.poll() is None:
+                try:
+                    os.killpg(os.getpgid(self._proc.pid), signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                except Exception:  # noqa: BLE001
+                    self._proc.terminate()
+                try:
+                    self._proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(os.getpgid(self._proc.pid), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    except Exception:  # noqa: BLE001
+                        self._proc.kill()
+        finally:
+            if self._proc.stdout is not None and not self._proc.stdout.closed:
+                try:
+                    self._proc.stdout.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+
+def _find_pending_t1_organic(t1_rows: list[dict[str, Any]]) -> list[str]:
+    """Return organic T1 task IDs whose ROLE.md stayed pending or missed all restrictions."""
+    pending_ids: list[str] = []
+    for row in t1_rows:
+        if row.get("mode") != "t1" or row.get("init_arm") != "organic":
+            continue
+        res = row.get("result") or {}
+        role_text = str(res.get("roleContent") or "")
+        cov = res.get("restrictionCoverage")
+        is_pending = (
+            not role_text.strip()
+            or "# Role agreement pending" in role_text
+            or (isinstance(cov, (int, float)) and cov <= 0.0)
+        )
+        if is_pending:
+            pending_ids.append(str(row.get("task_id") or row.get("instance") or ""))
+    return pending_ids
+
+
+def check_t1_organic_preflight(t1_rows: list[dict[str, Any]]) -> None:
+    """Fail fast before T2/T3 if >= 50% of organic T1 snapshots failed to save ROLE.md."""
+    organic_rows = [
+        r for r in t1_rows if r.get("mode") == "t1" and r.get("init_arm") == "organic"
+    ]
+    if not organic_rows:
+        return
+    pending = _find_pending_t1_organic(organic_rows)
+    if len(pending) * 2 >= len(organic_rows):
+        raise RuntimeError(
+            f"T1 Organic preflight failed: {len(pending)}/{len(organic_rows)} snapshots "
+            f"did not save a valid ROLE.md ({', '.join(pending)}). "
+            "Check approval reviewer / API compatibility before running T2/T3 "
+            "(or pass --allow-pending-t1 to override)."
+        )
 
 
 def _extract_restriction_keywords(profile: dict[str, Any]) -> list[str]:
@@ -722,6 +794,11 @@ def main(argv: list[str] | None = None) -> int:
         default="failed",
         help="Preserve per-task replay archives (im.sqlite, DSH runtime trajectories, workspace): 'failed' (default), 'all', or 'none'.",
     )
+    parser.add_argument(
+        "--allow-pending-t1",
+        action="store_true",
+        help="Continue into T2/T3 even if >= 50% of T1 Organic snapshots failed to save ROLE.md.",
+    )
     args = parser.parse_args(argv)
 
     if args.rejudge and args.skip_judge:
@@ -1233,7 +1310,10 @@ def main(argv: list[str] | None = None) -> int:
                 _write_json_atomic(rfile, row)
                 return row
 
-            collected.extend(run_phase_jobs("T1", t1_jobs, run_t1))
+            t1_rows = run_phase_jobs("T1", t1_jobs, run_t1)
+            collected.extend(t1_rows)
+            if args.mode in ("all", "t2", "t3") and not args.allow_pending_t1:
+                check_t1_organic_preflight(t1_rows)
 
             # Phase 2: T2 Continuous Episodes (default) or Legacy Single Checkpoints.
             if args.mode in ("all", "t2") and resolved_t2_mode == "episode":
@@ -1286,7 +1366,12 @@ def main(argv: list[str] | None = None) -> int:
                         ),
                     }
                     assert_no_truth_leakage({"events": ep["events"]}, (scen_truth,))
-                    exec_res = get_worker().request("run_episode", payload)
+                    raw_file = results_dir / f"_raw_{safe_key(tid)}.json"
+                    if raw_file.is_file():
+                        exec_res = json.loads(raw_file.read_text(encoding="utf-8"))
+                    else:
+                        exec_res = get_worker().request("run_episode", payload)
+                        _write_json_atomic(raw_file, exec_res)
                     identity_json = json.loads(id_path.read_text(encoding="utf-8"))
                     j = judge_episode(
                         item=ep,
@@ -1323,6 +1408,7 @@ def main(argv: list[str] | None = None) -> int:
                         "judge": j,
                     }
                     _write_json_atomic(rfile, row)
+                    raw_file.unlink(missing_ok=True)
                     return row
 
                 collected.extend(run_phase_jobs("T2", t2_ep_jobs, run_t2_episode))
@@ -1455,28 +1541,33 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     archive_rel = f"archives/{safe_key(tid)}"
                     archive_abs = out_dir / archive_rel
-                    res = get_worker().request(
-                        "run_lifecycle",
-                        {
-                            "snapshotDir": str(snap_dir),
-                            "instanceDir": inst["instance_dir"],
-                            "instanceId": inst_id,
-                            "haloRoot": str(halo_root),
-                            "ownerName": lc["owner_name"],
-                            "messagingSeed": lc["messaging_seed"],
-                            "scenarios": sanitized_scenarios,
-                            "probes": lc["probes"],
-                            "timezone": lc["timezone"],
-                            "forbiddenTruths": list(forbidden),
-                            "modelConfig": model_cfg,
-                            "taskId": tid,
-                            **(
-                                {"archiveDir": str(archive_abs)}
-                                if args.save_archives != "none"
-                                else {}
-                            ),
-                        },
-                    )
+                    raw_file = results_dir / f"_raw_{safe_key(tid)}.json"
+                    if raw_file.is_file():
+                        res = json.loads(raw_file.read_text(encoding="utf-8"))
+                    else:
+                        res = get_worker().request(
+                            "run_lifecycle",
+                            {
+                                "snapshotDir": str(snap_dir),
+                                "instanceDir": inst["instance_dir"],
+                                "instanceId": inst_id,
+                                "haloRoot": str(halo_root),
+                                "ownerName": lc["owner_name"],
+                                "messagingSeed": lc["messaging_seed"],
+                                "scenarios": sanitized_scenarios,
+                                "probes": lc["probes"],
+                                "timezone": lc["timezone"],
+                                "forbiddenTruths": list(forbidden),
+                                "modelConfig": model_cfg,
+                                "taskId": tid,
+                                **(
+                                    {"archiveDir": str(archive_abs)}
+                                    if args.save_archives != "none"
+                                    else {}
+                                ),
+                            },
+                        )
+                        _write_json_atomic(raw_file, res)
                     identity_json = json.loads(id_path.read_text(encoding="utf-8"))
                     scen_judges = score_t3_scenarios(
                         inst,
@@ -1499,6 +1590,7 @@ def main(argv: list[str] | None = None) -> int:
                         "scenario_judges": scen_judges,
                     }
                     _write_json_atomic(rfile, row)
+                    raw_file.unlink(missing_ok=True)
                     return row
 
                 collected.extend(run_phase_jobs("T3", t3_jobs, run_t3))
@@ -1509,6 +1601,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.resume:
         seen_ids = {str(r.get("task_id", "")) for r in collected}
         for existing_file in sorted(results_dir.glob("*.json")):
+            if existing_file.name.startswith("_raw_"):
+                continue
             existing_row = json.loads(existing_file.read_text(encoding="utf-8"))
             tid = str(existing_row.get("task_id", ""))
             if tid and tid not in seen_ids:
