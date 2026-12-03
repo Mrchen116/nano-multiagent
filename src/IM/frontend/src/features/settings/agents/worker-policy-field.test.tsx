@@ -308,4 +308,37 @@ describe("WorkerPolicyField progressive disclosure & validation", () => {
     expect(parsedAfterSwitch.runtime_models?.codex).toEqual({ default_model: "o4-mini" });
     expect(screen.getByTestId("validation-state").textContent).toBe("valid");
   });
+
+  it("shows a saved default_model outside an allowlist explicitly so switching back to follow-default fires onChange", async () => {
+    const user = userEvent.setup();
+    render(
+      <Harness
+        initial={{
+          allowed_runtimes: ["dsh", "codex"],
+          default_runtime: "dsh",
+          runtime_models: {
+            codex: {
+              default_model: "legacy-removed-default-v1",
+              allowed_models: ["gpt-5.4"],
+            },
+          },
+        }}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "自定义引擎与模型" }));
+    const codexRow = screen.getByTestId("worker-row-codex");
+    await user.click(within(codexRow).getByRole("button", { name: /配置模型/ }));
+    const codexDrawer = screen.getByTestId("worker-model-drawer-codex");
+
+    const select = within(codexDrawer).getByLabelText("该引擎默认模型覆盖") as HTMLSelectElement;
+    expect(select.value).toBe("legacy-removed-default-v1");
+    expect(select.selectedOptions[0]?.textContent).toContain("已保存：legacy-removed-default-v1");
+    expect(screen.getByTestId("validation-state").textContent).toContain("不在允许白名单内");
+
+    await user.selectOptions(select, "");
+    const parsed = JSON.parse(screen.getByTestId("policy-json").textContent ?? "null") as AgentWorkerPolicy;
+    expect(parsed.runtime_models?.codex).toEqual({ allowed_models: ["gpt-5.4"] });
+    expect(screen.getByTestId("validation-state").textContent).toBe("valid");
+  });
 });

@@ -541,8 +541,8 @@ export function WorkerPolicyField({
                             `${models.length} models available${catalogDefaultModel ? ` · default ${catalogDefaultModel}` : ""}${savedEffort ? ` · effort ${savedEffort}` : ""}${isRestricted ? ` · allowlist (${modelPolicy!.allowed_models!.length})` : ""}`,
                           )
                         : text(
-                            `暂无法列出模型（未填写模型时仍可正常使用引擎默认模型）${savedEffort ? ` · 推理强度 ${savedEffort}` : ""}`,
-                            `Model list unavailable (omitting model still uses engine default)${savedEffort ? ` · effort ${savedEffort}` : ""}`,
+                            `暂无法列出模型（常规任务仍可使用引擎默认模型）${savedEffort ? ` · 推理强度 ${savedEffort}` : ""}`,
+                            `Model list unavailable (routine tasks still use engine default)${savedEffort ? ` · effort ${savedEffort}` : ""}`,
                           );
 
               const effectiveWhitelist = modelPolicy?.allowed_models ?? [];
@@ -553,13 +553,29 @@ export function WorkerPolicyField({
                 modelPolicy?.default_model && !models.some((m) => m.id === modelPolicy.default_model)
                   ? modelPolicy.default_model
                   : null;
-              const selectableDefaultOptions: Array<{ id: string; display_name?: string; stale?: boolean }> = isRestricted
-                ? effectiveWhitelist.map((id) => {
-                    const match = models.find((m) => m.id === id);
-                    return { id, display_name: match?.display_name, stale: !match };
-                  })
+              const savedDefaultOutsideOptions =
+                modelPolicy?.default_model &&
+                (isRestricted
+                  ? !effectiveWhitelist.includes(modelPolicy.default_model)
+                  : !models.some((m) => m.id === modelPolicy.default_model))
+                  ? modelPolicy.default_model
+                  : null;
+              const selectableDefaultOptions: Array<{ id: string; display_name?: string; stale?: boolean; outsideAllowlist?: boolean }> = isRestricted
+                ? [
+                    ...(savedDefaultOutsideOptions
+                      ? [{
+                          id: savedDefaultOutsideOptions,
+                          stale: !models.some((m) => m.id === savedDefaultOutsideOptions),
+                          outsideAllowlist: models.some((m) => m.id === savedDefaultOutsideOptions),
+                        }]
+                      : []),
+                    ...effectiveWhitelist.map((id) => {
+                      const match = models.find((m) => m.id === id);
+                      return { id, display_name: match?.display_name, stale: !match };
+                    }),
+                  ]
                 : [
-                    ...(staleSavedDefault ? [{ id: staleSavedDefault, stale: true }] : []),
+                    ...(savedDefaultOutsideOptions ? [{ id: savedDefaultOutsideOptions, stale: true }] : []),
                     ...models,
                   ];
               const unavailableReason = isOfflineStale || offlineNotice
@@ -677,9 +693,11 @@ export function WorkerPolicyField({
                               <option key={opt.id} value={opt.id}>
                                 {opt.stale
                                   ? text(`已保存：${opt.id}（不在当前可用列表中）`, `Saved: ${opt.id} (not in current catalog)`)
-                                  : opt.display_name && opt.display_name !== opt.id
-                                    ? `${opt.display_name} (${opt.id})`
-                                    : opt.id}
+                                  : opt.outsideAllowlist
+                                    ? text(`已保存：${opt.id}（不在当前白名单内）`, `Saved: ${opt.id} (outside allowlist)`)
+                                    : opt.display_name && opt.display_name !== opt.id
+                                      ? `${opt.display_name} (${opt.id})`
+                                      : opt.id}
                               </option>
                             ))}
                           </select>

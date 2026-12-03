@@ -435,8 +435,14 @@ struct AgentWorkerRuntimeModelsView: View {
                         if !excludesDefault {
                             Text(catalogDefaultModel.map { L("跟随引擎默认（\($0)）", "Follow engine default (\($0))") } ?? L("跟随引擎默认", "Follow engine default")).tag("")
                         }
-                        if !isRestricted, let stale = staleSavedDefault {
-                            Text(L("已保存：\(stale)（不在当前可用列表中）", "Saved: \(stale) (not in current catalog)")).tag(stale)
+                        if let saved = currentModelPolicy?.default_model, !saved.isEmpty,
+                           !options.contains(where: { $0.id == saved }) {
+                            let outsideOnly = discoveredModels.contains(where: { $0.id == saved })
+                            Text(
+                                outsideOnly
+                                ? L("已保存：\(saved)（不在当前白名单内）", "Saved: \(saved) (outside allowlist)")
+                                : L("已保存：\(saved)（不在当前可用列表中）", "Saved: \(saved) (not in current catalog)")
+                            ).tag(saved)
                         }
                         ForEach(options) { opt in
                             let isStale = !discoveredModels.contains(where: { $0.id == opt.id })
