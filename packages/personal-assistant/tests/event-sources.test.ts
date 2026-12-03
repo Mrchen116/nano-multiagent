@@ -12,6 +12,7 @@ import type {
 } from '@nano/product-contracts';
 import {
   EventInboxStore,
+  GlobalAgent,
   GmailEventSourceDriver,
   Heartbeat,
   InboxStore,
@@ -478,5 +479,71 @@ describe('EventInboxStore orthogonality from ProactiveCoordinator and Heartbeat'
     inbox.close();
     store.close();
     await rm(dir, { recursive: true, force: true });
+  });
+
+  it('submits immediate_wake steer with snapshot and live-system re-verification guidance', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nano-wake-events-'));
+    const store = new NodeStore(':memory:', 'owner');
+    const inbox = new InboxStore(':memory:');
+    const eventInbox = new EventInboxStore(':memory:');
+    const submitted: { channel: string; text: string }[] = [];
+    const pa: AgentConfiguration = {
+      agentId: 'pa',
+      mode: 'global',
+      workspace: join(dir, 'pa'),
+      revision: '1',
+      provider: 'fixture',
+      model: 'fixture',
+      personal: { bindingId: 'b1', ownerId: 'owner', conversationId: 'dm-owner', epoch: 1 },
+    };
+    const runtime: RuntimePort = {
+      onNotification: () => () => {},
+      async request(method, value) {
+        if (method === 'session.ensure') return {};
+        if (method === 'session.submit') {
+          const input = value as { content: { text: string }[]; source: { channel: string } };
+          submitted.push({ channel: input.source.channel, text: input.content[0]?.text ?? '' });
+          return { accepted: true };
+        }
+        return {};
+      },
+    };
+    const agent = new GlobalAgent({
+      nodeId: 'node-1',
+      ownerId: 'owner',
+      agents: [pa],
+      store,
+      inbox,
+      runtime,
+      relay: { ready: true, async request() { return { type: 'ok', payload: {} }; } },
+      image: async url => url,
+      onError: err => { throw err; },
+    });
+    agent.attachEventSources(eventInbox);
+    try {
+      const outcome = await agent.ingestExternalEvent({
+        agent_id: 'pa',
+        source_id: 'es-gmail',
+        source_type: 'gmail',
+        source_name: '个人 Gmail',
+        external_event_id: 'gmail:m-99',
+        delivery_mode: 'immediate_wake',
+        title: '航班改签提醒',
+        summary: 'CA1234 改签至 18:30',
+        payload: { gmail_message_id: 'm-99', thread_id: 't-99' },
+        occurred_at: '2026-12-03T08:00:00Z',
+      });
+      expect(outcome).toBe('woken');
+      expect(submitted).toHaveLength(1);
+      expect(submitted[0]?.channel).toBe('external_event');
+      expect(submitted[0]?.text).toContain('事件仅为到达时刻快照');
+      expect(submitted[0]?.text).toContain('MCP/Skill/CLI');
+    } finally {
+      agent.stop();
+      eventInbox.close();
+      inbox.close();
+      store.close();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
