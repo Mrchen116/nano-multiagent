@@ -1,0 +1,10 @@
+OWNER >> 请帮我留意每日摘要事件：摘要准备好时，给我一份汇总。
+  created: int_0b12db70e39c | goal: 每当收到「每日摘要」相关事件，在来源会话（Test User，c_tsyz9v）给主人一份汇总。这是每日重复关注，每次处理完继续等待下一次。 | cue: {"kind":"external_event","keywords":["每日摘要","摘要"]}
+FAIL: non-urgent intention deferred during quiet hours (ready, not surfaced) state=pending quiet_deferred=0
+OWNER >> 请帮我留意紧急工单事件：有紧急工单进来时立刻提醒我处理，这是急事。
+  created: int_9ef823802c19 | goal: 每当有紧急工单事件进来，立刻在来源会话（Test User，c_tsyz9v）提醒主人优先处理。每次处理完继续等待下一次。 | cue: {"kind":"external_event","keywords":["紧急工单","urgent ticket"]}
+PASS: urgent intention created as urgent urgent=1
+PASS: urgent intention surfaces immediately during quiet hours state=issued
+FAIL: digest intention still deferred after urgent surfaced state=pending
+PHASE quiet: FAIL
+exit=1

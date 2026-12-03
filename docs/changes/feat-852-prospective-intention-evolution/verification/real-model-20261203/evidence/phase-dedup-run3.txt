@@ -1,0 +1,8 @@
+OWNER >> 请帮我留意每一次合同签署事件：每次有新的合同签署消息进来，都提醒我审阅，不要漏掉任何一次。
+  created: int_574781e579c0 | goal: 每当有新的合同签署消息/事件进来，都在来源会话（Test User，c_tsyz9v）提醒主人审阅新合同；这是长期重复关注，每次触发后继续等待下一次。 | cue: {"kind":"external_event","keywords":["合同签署"]}
+PASS: repeat intention created as repeat repeat=1
+FAIL: first report fires and completes (repeat re-arms) cycles=0 state=pending
+FAIL: cross-source duplicate suppressed (no second firing) cycles=0 firings=0 suppressed=0
+FAIL: new occurrence at a different moment fires again cycles=0
+PHASE dedup: FAIL
+exit=1

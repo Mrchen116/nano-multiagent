@@ -1,0 +1,19 @@
+{
+  "im_url": "http://127.0.0.1:42005",
+  "wt": "/tmp/nano-e2e-real",
+  "node_id": "wt-nano-e2e-real-7814",
+  "owner_id": "u_afdpdv",
+  "conversation_id": "c_9mpxee",
+  "agent_user_id": "u_kbls49",
+  "source1": {
+    "source_id": "es_30950559ff834fe2",
+    "token": "REDACTED",
+    "delivery": "silent_inbox"
+  },
+  "source2": {
+    "source_id": "es_c15f1b771ef644ca",
+    "token": "REDACTED",
+    "delivery": "immediate_wake"
+  },
+  "proxy_record": "/home/hatch/workspace/真实验证/证据/real-model-20261203/proxy-requests.jsonl"
+}

@@ -1,0 +1,12 @@
+OWNER >> 请帮我留意合同签署事件：有合同签署的消息进来时，提醒我审阅新合同。
+  created: int_ba1ee21c2926 | goal: 当有合同签署相关的消息/事件进来时，在来源会话（Test User，c_tsyz9v）提醒主人审阅新合同。 | cue: {"kind":"external_event","keywords":["合同签署"]}
+OWNER >> 计划有变：刚才那个留意合同签署的意图，触发条件改一下，改成留意发票事件，合同签署不用再看了。
+PASS: update applied in ledger (cue now watches invoices) {"kind":"external_event","keywords":["发票"]}
+PASS: updated audit entry exists 
+  before: {"goal": "当有合同签署相关的消息/事件进来时，在来源会话（Test User，c_tsyz9v）提醒主人审阅新合同。", "cue": {"kind": "external_event", "keywords": ["合同签署"]}, "expires_at": null, "repeat": false, "urgent": false}
+  after: {"goal": "当有发票相关的消息/事件进来时，在来源会话（Test User，c_tsyz9v）提醒主人：有新发票进来。合同签署不再关注。", "cue": {"kind": "external_event", "keywords": ["发票"]}, "expires_at": null, "repeat": false, "urgent": false}
+FAIL: audit carries before/after cues 
+PASS: old keyword event does not fire after update state=pending firings=0
+FAIL: new keyword event fires after update state=pending
+PHASE update: FAIL
+exit=1

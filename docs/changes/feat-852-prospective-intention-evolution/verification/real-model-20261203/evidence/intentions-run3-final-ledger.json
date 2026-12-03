@@ -1,0 +1,167 @@
+{
+ "intention_firings": [
+  {
+   "id": "fire_dbe6c1484eed",
+   "intention_id": "int_9ef823802c19",
+   "fired_at": 1796257766660,
+   "trigger_json": "{\"kind\":\"external_event\",\"event_id\":\"evt_d46217d784b4\",\"source_id\":\"es_3570788b9d984e74\",\"source_name\":\"Demo Webhook silent_inbox\",\"source_type\":\"webhook\",\"title\":\"Urgent-ticket T-1001 opened\",\"occurred_at\":\"2026-12-03T04:12:00Z\"}",
+   "wake_input_id": "intention:int_9ef823802c19:fire_dbe6c1484eed",
+   "wake_accepted_at": 1796257775348
+  }
+ ],
+ "intention_log": [
+  {
+   "seq": 1,
+   "intention_id": "int_ba1ee21c2926",
+   "agent_id": "e2e-global",
+   "at": 1796256759786,
+   "transition": "created",
+   "detail_json": "{\"cue\":{\"kind\":\"external_event\",\"keywords\":[\"合同签署\"]},\"repeat\":false,\"urgent\":false}"
+  },
+  {
+   "seq": 2,
+   "intention_id": "int_ba1ee21c2926",
+   "agent_id": "e2e-global",
+   "at": 1796256766659,
+   "transition": "updated",
+   "detail_json": "{\"from_state\":\"pending\",\"before\":{\"goal\":\"当有合同签署相关的消息/事件进来时，在来源会话（Test User，c_tsyz9v）提醒主人审阅新合同。\",\"cue\":{\"kind\":\"external_event\",\"keywords\":[\"合同签署\"]},\"expires_at\":null,\"repeat\":false,\"urgent\":false},\"after\":{\"goal\":\"当有发票相关的消息/事件进来时，在来源会话（Test User，c_tsyz9v）提醒主人：有新发票进来。合同签署不再关注。\",\"cue\":{\"kind\":\"external_event\",\"keywords\":[\"发票\"]},\"expires_at\":null,\"repeat\":false,\"urgent\":false}}"
+  },
+  {
+   "seq": 3,
+   "intention_id": "int_574781e579c0",
+   "agent_id": "e2e-global",
+   "at": 1796257097699,
+   "transition": "created",
+   "detail_json": "{\"cue\":{\"kind\":\"external_event\",\"keywords\":[\"合同签署\"]},\"repeat\":true,\"urgent\":false}"
+  },
+  {
+   "seq": 4,
+   "intention_id": "int_0b12db70e39c",
+   "agent_id": "e2e-global",
+   "at": 1796257732047,
+   "transition": "created",
+   "detail_json": "{\"cue\":{\"kind\":\"external_event\",\"keywords\":[\"每日摘要\",\"摘要\"]},\"repeat\":true,\"urgent\":false}"
+  },
+  {
+   "seq": 5,
+   "intention_id": "int_9ef823802c19",
+   "agent_id": "e2e-global",
+   "at": 1796257764151,
+   "transition": "created",
+   "detail_json": "{\"cue\":{\"kind\":\"external_event\",\"keywords\":[\"紧急工单\",\"urgent ticket\"]},\"repeat\":true,\"urgent\":true}"
+  },
+  {
+   "seq": 6,
+   "intention_id": "int_9ef823802c19",
+   "agent_id": "e2e-global",
+   "at": 1796257766660,
+   "transition": "ready",
+   "detail_json": "{\"trigger\":{\"kind\":\"external_event\",\"event_id\":\"evt_d46217d784b4\",\"source_id\":\"es_3570788b9d984e74\",\"source_name\":\"Demo Webhook silent_inbox\",\"source_type\":\"webhook\",\"title\":\"Urgent-ticket T-1001 opened\",\"occurred_at\":\"2026-12-03T04:12:00Z\"}}"
+  },
+  {
+   "seq": 7,
+   "intention_id": "int_9ef823802c19",
+   "agent_id": "e2e-global",
+   "at": 1796257775348,
+   "transition": "issued",
+   "detail_json": "{\"wake_input_id\":\"intention:int_9ef823802c19:fire_dbe6c1484eed\"}"
+  },
+  {
+   "seq": 8,
+   "intention_id": "int_9ef823802c19",
+   "agent_id": "e2e-global",
+   "at": 1796257789157,
+   "transition": "completed_repeat",
+   "detail_json": "{\"cycles\":1}"
+  }
+ ],
+ "intention_occurrences": [
+  {
+   "agent_id": "e2e-global",
+   "intention_id": "int_9ef823802c19",
+   "fingerprint": "urgent ticket t 1001 opened|1796271120000",
+   "first_event_ref": "es_3570788b9d984e74:evt_d46217d784b4",
+   "created_at": 1796257766660
+  }
+ ],
+ "intentions": [
+  {
+   "id": "int_ba1ee21c2926",
+   "agent_id": "e2e-global",
+   "goal": "当有发票相关的消息/事件进来时，在来源会话（Test User，c_tsyz9v）提醒主人：有新发票进来。合同签署不再关注。",
+   "cue_json": "{\"kind\":\"external_event\",\"keywords\":[\"发票\"]}",
+   "evidence_json": "[{\"kind\":\"message\",\"ref\":\"c_tsyz9v:88e0987b\",\"note\":\"用户要求留意合同签署事件并提醒审阅新合同\"}]",
+   "repeat": 0,
+   "urgent": 0,
+   "state": "pending",
+   "source_session_id": "053bedec-2667-4818-9ae7-c0d2cfcd9b99",
+   "created_at": 1796256759786,
+   "updated_at": 1796256766659,
+   "expires_at": null,
+   "ready_at": null,
+   "issued_at": null,
+   "closed_at": null,
+   "cycles": 0
+  },
+  {
+   "id": "int_574781e579c0",
+   "agent_id": "e2e-global",
+   "goal": "每当有新的合同签署消息/事件进来，都在来源会话（Test User，c_tsyz9v）提醒主人审阅新合同；这是长期重复关注，每次触发后继续等待下一次。",
+   "cue_json": "{\"kind\":\"external_event\",\"keywords\":[\"合同签署\"]}",
+   "evidence_json": "[{\"kind\":\"message\",\"ref\":\"c_tsyz9v:bc8de587\",\"note\":\"用户要求每一次合同签署事件都要提醒审阅，不能漏\"}]",
+   "repeat": 1,
+   "urgent": 0,
+   "state": "pending",
+   "source_session_id": "053bedec-2667-4818-9ae7-c0d2cfcd9b99",
+   "created_at": 1796257097699,
+   "updated_at": 1796257097699,
+   "expires_at": null,
+   "ready_at": null,
+   "issued_at": null,
+   "closed_at": null,
+   "cycles": 0
+  },
+  {
+   "id": "int_0b12db70e39c",
+   "agent_id": "e2e-global",
+   "goal": "每当收到「每日摘要」相关事件，在来源会话（Test User，c_tsyz9v）给主人一份汇总。这是每日重复关注，每次处理完继续等待下一次。",
+   "cue_json": "{\"kind\":\"external_event\",\"keywords\":[\"每日摘要\",\"摘要\"]}",
+   "evidence_json": "[{\"kind\":\"message\",\"ref\":\"c_tsyz9v:3a521db7\",\"note\":\"用户要求留意每日摘要事件，摘要准备好时给一份汇总\"}]",
+   "repeat": 1,
+   "urgent": 0,
+   "state": "pending",
+   "source_session_id": "053bedec-2667-4818-9ae7-c0d2cfcd9b99",
+   "created_at": 1796257732047,
+   "updated_at": 1796257732047,
+   "expires_at": null,
+   "ready_at": null,
+   "issued_at": null,
+   "closed_at": null,
+   "cycles": 0
+  },
+  {
+   "id": "int_9ef823802c19",
+   "agent_id": "e2e-global",
+   "goal": "每当有紧急工单事件进来，立刻在来源会话（Test User，c_tsyz9v）提醒主人优先处理。每次处理完继续等待下一次。",
+   "cue_json": "{\"kind\":\"external_event\",\"keywords\":[\"紧急工单\",\"urgent ticket\"]}",
+   "evidence_json": "[{\"kind\":\"message\",\"ref\":\"c_tsyz9v:045afea3\",\"note\":\"用户要求紧急工单事件立刻提醒处理，并说明这是急事\"}]",
+   "repeat": 1,
+   "urgent": 1,
+   "state": "pending",
+   "source_session_id": "053bedec-2667-4818-9ae7-c0d2cfcd9b99",
+   "created_at": 1796257764151,
+   "updated_at": 1796257789157,
+   "expires_at": null,
+   "ready_at": null,
+   "issued_at": null,
+   "closed_at": null,
+   "cycles": 1
+  }
+ ],
+ "sqlite_sequence": [
+  {
+   "name": "intention_log",
+   "seq": 8
+  }
+ ]
+}
