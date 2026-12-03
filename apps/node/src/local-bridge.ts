@@ -18,6 +18,7 @@ export interface LocalNodeBridgeOptions {
   bindings: () => readonly SessionBinding[];
   runtime: Pick<PartitionRuntime, 'request'>;
   activeTasks?: () => number;
+  workerSnapshot?: () => Promise<WorkerRuntimeCatalogItem[]>;
   refreshWorkers?: () => Promise<WorkerRuntimeCatalogItem[]>;
   updateHolding?: () => boolean;
   updateRuntimeSettings?: (patch: {
@@ -154,6 +155,29 @@ export class LocalNodeBridge {
           active_tasks: this.options.activeTasks?.() ?? 0,
         },
       }));
+      return;
+    }
+
+    if (msg.method === localBridgeRequests.workerSnapshot.shape.method.value) {
+      if (!msg.ownerId || msg.ownerId !== this.options.ownerId()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' }));
+        return;
+      }
+      if (!this.options.workerSnapshot) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'unsupported', message: 'Worker snapshot is unavailable on this node' }));
+        return;
+      }
+      try {
+        const workerRuntimes = await this.options.workerSnapshot();
+        await sendFrame(localBridgeReply('workerSnapshot', { id: rpcId, ok: true, result: { worker_runtimes: workerRuntimes } }));
+      } catch (error) {
+        await sendFrame(localBridgeReply('failure', {
+          id: rpcId,
+          ok: false,
+          code: 'worker_snapshot_failed',
+          message: error instanceof Error ? error.message : String(error),
+        }));
+      }
       return;
     }
 

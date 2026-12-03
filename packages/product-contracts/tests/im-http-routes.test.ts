@@ -6,10 +6,11 @@ it('declares the wire encodings used by membership, authentication and channel a
   expect(imHttpRequestBody('POST', '/im/v1/company/members/:user_id/:action')).toBe('json');
   expect(imHttpRequestBody('POST', '/im/v1/auth/refresh')).toBe('json');
   expect(imHttpRequestBody('POST', '/im/v1/auth/logout')).toBe('json');
-  expect(imHttpRequestBody('POST', '/im/v1/auth/ws-ticket')).toBe('optional-json');
-  expect(imHttpRequestBody('POST', '/im/v1/conversations/:conversation_id/join')).toBe('optional-json');
-  expect(imHttpRequestBody('POST', '/im/v1/agents/:agent_id/channels/:channel_id/actions/reconnect')).toBe('optional-json');
-  expect(imHttpRequestBody('POST', '/im/v1/agents/:agent_id/channel-removals/:channel_id/actions/retry')).toBe('optional-json');
+  expect(imHttpRequestBody('POST', '/im/v1/auth/ws-ticket')).toBe('json');
+  expect(imHttpRequestBody('POST', '/im/v1/conversations/:conversation_id/join')).toBe('json');
+  expect(imHttpRequestBody('POST', '/im/v1/agents/:agent_id/channels/:channel_id/actions/reconnect')).toBe('json');
+  expect(imHttpRequestBody('POST', '/im/v1/agents/:agent_id/channel-removals/:channel_id/actions/retry')).toBe('json');
+  expect(imHttpRequestBody('POST', '/im/v1/nodes/:node_id/workers/refresh')).toBe('json');
 });
 
 it('distinguishes binary uploads, JSON work-sync parts, and the two DELETE encodings', () => {
@@ -30,7 +31,7 @@ it('resolves a concrete URL and encoding for every declared method', () => {
       expect(matchImHttpRoute(method, path), method + ' ' + path).toBe(template);
       const body = imHttpRequestBody(method, template);
       if (['GET', 'HEAD', 'OPTIONS'].includes(method)) expect(body).toBe('none');
-      else expect(['json', 'binary', 'optional-json', 'none']).toContain(body);
+      else expect(['json', 'binary', 'none']).toContain(body);
     }
   }
 });

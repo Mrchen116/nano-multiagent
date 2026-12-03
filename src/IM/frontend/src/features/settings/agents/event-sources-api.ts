@@ -63,14 +63,14 @@ export function rotateWebhookToken(
   agentId: string,
   sourceId: string,
 ): Promise<RotateWebhookTokenResponse> {
-  return jsonRequest(eventHttp.rotate.request({params: {agent_id: agentId, source_id: sourceId}}));
+  return jsonRequest(eventHttp.rotate.request({params: {agent_id: agentId, source_id: sourceId}, body: {}}));
 }
 
 export function retryAgentEventSource(
   agentId: string,
   sourceId: string,
 ): Promise<{ ok: boolean; error?: string }> {
-  return jsonRequest(eventHttp.retry.request({params: {agent_id: agentId, source_id: sourceId}}));
+  return jsonRequest(eventHttp.retry.request({params: {agent_id: agentId, source_id: sourceId}, body: {}}));
 }
 
 export function listEventSourceRecent(
@@ -85,17 +85,17 @@ export function startGmailOAuth(
   agentId: string,
   sourceId: string,
 ): Promise<{ authorize_url: string; state: string }> {
-  return jsonRequest(eventHttp.oauthStart.request({params: {agent_id: agentId, source_id: sourceId}}));
+  return jsonRequest(eventHttp.oauthStart.request({params: {agent_id: agentId, source_id: sourceId}, body: {}}));
 }
 
 export function confirmEventSourceProposal(
   proposalId: string,
 ): Promise<ConfirmProposalResponse> {
-  return jsonRequest(eventHttp.confirm.request({params: {proposal_id: proposalId}}));
+  return jsonRequest(eventHttp.confirm.request({params: {proposal_id: proposalId}, body: {}}));
 }
 
 export function cancelEventSourceProposal(
   proposalId: string,
 ): Promise<{ proposal: ChatEventSourceProposal }> {
-  return jsonRequest(eventHttp.cancel.request({params: {proposal_id: proposalId}}));
+  return jsonRequest(eventHttp.cancel.request({params: {proposal_id: proposalId}, body: {}}));
 }

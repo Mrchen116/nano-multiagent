@@ -161,15 +161,20 @@ export function DesktopLocalComputerCard({
   const candidatePath = [...envVars].reverse().find(({ key }) =>
     (windows ? key.trim().toUpperCase() : key.trim()) === "PATH",
   )?.value;
+  const savedPath = [...(inspect?.environment ?? [])].reverse().find(({ key }) =>
+    (windows ? key.trim().toUpperCase() : key.trim()) === "PATH",
+  )?.value;
   useEffect(() => {
     if (!dirty || !inspect || (inspect.ownership !== "managed_online" && inspect.ownership !== "managed_stopped")) return;
+    // Only re-probe when the draft PATH itself changed; toggling engines or approval model must preserve the running Gateway snapshot.
+    if (candidatePath === savedPath) return;
     const timer = window.setTimeout(() => {
       void probeDesktopWorkers(candidatePath)
         .then((res) => setLiveWorkers(res.workers))
         .catch(() => {});
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [candidatePath, dirty, inspect]);
+  }, [candidatePath, savedPath, dirty, inspect]);
 
   const lifecycleMutation = useMutation({
     mutationFn: controlDesktopLocalNode,
@@ -496,29 +501,37 @@ export function DesktopLocalComputerCard({
               {workerRuntimes.map((rt) => {
                 const probe = workers.find((w) => w.runtime === rt);
                 const available = rt === "dsh" ? true : Boolean(probe?.available);
+                const restartRequired = rt !== "dsh" && !available && Boolean(probe?.restart_required);
                 const checked = selectedWorkerRuntimes.includes(rt);
                 const modelCount = probe?.models?.length ?? 0;
-                const modelSummary = !available
-                  ? text("安装后自动探测可用模型", "Models auto-discovered once installed")
-                  : probe?.model_probe_status === "ready" || probe?.model_probe_status === "cached"
-                    ? text(
-                        `已发现 ${modelCount} 个模型${probe.default_model ? ` · 默认 ${probe.default_model}` : ""}`,
-                        `${modelCount} models discovered${probe.default_model ? ` · default ${probe.default_model}` : ""}`,
-                      )
-                    : probe?.model_probe_status === "unavailable"
-                      ? text("暂无法列出模型（仍可使用该引擎默认模型）", "Model list unavailable (engine default still works)")
-                      : probe?.model_probe_status === "unprobed"
-                        ? text("尚未探测模型（点击右上角刷新）", "Models not probed yet (click Refresh)")
-                        : null;
+                const modelSummary = restartRequired
+                  ? text(
+                      "当前运行中的节点进程尚未加载该路径，重启节点后生效",
+                      "Running node process has not loaded this path yet; restart the node to apply",
+                    )
+                  : !available
+                    ? text("安装后自动探测可用模型", "Models auto-discovered once installed")
+                    : probe?.model_probe_status === "ready" || probe?.model_probe_status === "cached"
+                      ? text(
+                          `已发现 ${modelCount} 个模型${probe.default_model ? ` · 默认 ${probe.default_model}` : ""}`,
+                          `${modelCount} models discovered${probe.default_model ? ` · default ${probe.default_model}` : ""}`,
+                        )
+                      : probe?.model_probe_status === "unavailable"
+                        ? text("暂无法列出模型（仍可使用该引擎默认模型）", "Model list unavailable (engine default still works)")
+                        : probe?.model_probe_status === "unprobed"
+                          ? text("尚未探测模型（点击右上角刷新）", "Models not probed yet (click Refresh)")
+                          : null;
                 const detailText =
                   rt === "dsh"
                     ? text("随客户端内置 · 无需额外安装", "Built into Crewden · No extra install needed")
-                    : probe?.resolved_path
-                      ? `${text("已检测到", "Detected")} · ${probe.resolved_path}`
-                      : text(
-                          "本机暂未安装（安装后自动识别，也可在下方补充 PATH）",
-                          "Not installed yet (auto-detected once installed, or add PATH below)",
-                        );
+                    : restartRequired && probe?.resolved_path
+                      ? `${text("已检测到", "Detected")} · ${probe.resolved_path}（${text("重启节点后生效", "Restart node to apply")}）`
+                      : probe?.resolved_path
+                        ? `${text("已检测到", "Detected")} · ${probe.resolved_path}`
+                        : text(
+                            "本机暂未安装（安装后自动识别，也可在下方补充 PATH）",
+                            "Not installed yet (auto-detected once installed, or add PATH below)",
+                          );
                 return (
                   <button
                     key={rt}
@@ -545,7 +558,11 @@ export function DesktopLocalComputerCard({
                       {modelSummary && <small>{modelSummary}</small>}
                     </div>
                     <span className={`desktop-chip ${available ? "online" : "warn"}`}>
-                      {available ? text("可用", "Ready") : text("未安装", "Not found")}
+                      {available
+                        ? text("可用", "Ready")
+                        : restartRequired
+                          ? text("需重启节点", "Restart required")
+                          : text("未安装", "Not found")}
                     </span>
                   </button>
                 );

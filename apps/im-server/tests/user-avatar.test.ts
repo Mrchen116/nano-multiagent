@@ -269,7 +269,7 @@ it("isolates external shadow senders, broadcasts user.profile_updated, and keeps
 
   // Connect WebSockets for peer (visible) and outsider (not visible).
   const openWs = async (token: string) => {
-    const ticket = (await req(token, "POST", "/im/v1/auth/ws-ticket")).json().ticket;
+    const ticket = (await req(token, "POST", "/im/v1/auth/ws-ticket", {})).json().ticket;
     const wsUrl = baseUrl.replace(/^http/, "ws") + `/im/ws/user?ticket=${encodeURIComponent(ticket)}`;
     const ws = new WebSocket(wsUrl, { headers: { origin: publicUrl } });
     onTestFinished(() => ws.close());

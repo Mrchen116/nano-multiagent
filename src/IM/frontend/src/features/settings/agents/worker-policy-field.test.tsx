@@ -146,9 +146,10 @@ describe("WorkerPolicyField progressive disclosure & validation", () => {
     expect(screen.getByText("跟随节点默认")).toBeInTheDocument();
   });
 
-  it("supports Level 2 model override, whitelist + default coupling, manual model ID, and single input when unprobed", async () => {
+  it("supports Level 2 pure-selection model override, whitelist + default coupling, and unavailable state with refresh button instead of manual inputs", async () => {
     const user = userEvent.setup();
-    render(<Harness />);
+    const onRefresh = vi.fn(async () => {});
+    render(<Harness onRefreshWorkers={onRefresh} />);
 
     await user.click(screen.getByRole("button", { name: "自定义引擎与模型" }));
 
@@ -156,9 +157,10 @@ describe("WorkerPolicyField progressive disclosure & validation", () => {
     const codexRow = screen.getByTestId("worker-row-codex");
     await user.click(within(codexRow).getByRole("button", { name: /配置模型/ }));
     const codexDrawer = screen.getByTestId("worker-model-drawer-codex");
-    // Has select, not text input for default model
+    // Has select, never text input for default model or manual allowlist
     const defaultSelect = within(codexDrawer).getByLabelText("该引擎默认模型覆盖");
     expect(defaultSelect.tagName).toBe("SELECT");
+    expect(within(codexDrawer).queryByRole("textbox")).toBeNull();
 
     // Switch to whitelist mode and exclude runtime default gpt-5.4 -> auto-selects o4-mini as default_model
     await user.click(within(codexDrawer).getByLabelText("收紧为指定白名单"));
@@ -171,20 +173,23 @@ describe("WorkerPolicyField progressive disclosure & validation", () => {
       allowed_models: ["o4-mini"],
     });
     expect(screen.getByTestId("validation-state").textContent).toBe("valid");
+    // No manual model ID textbox exists anywhere in allowlist box
+    expect(within(codexDrawer).queryByRole("textbox")).toBeNull();
+    expect(within(codexDrawer).queryByLabelText("手动添加允许模型 ID")).toBeNull();
 
-    // Add manual model ID
-    await user.type(within(codexDrawer).getByLabelText("手动添加允许模型 ID"), "gpt-5.5-custom");
-    await user.click(within(codexDrawer).getByRole("button", { name: "添加" }));
-    const parsedAfterManual = JSON.parse(screen.getByTestId("policy-json").textContent ?? "null") as AgentWorkerPolicy;
-    expect(parsedAfterManual.runtime_models?.codex?.allowed_models).toEqual(["o4-mini", "gpt-5.5-custom"]);
-
-    // Open Antigravity Level 2 drawer (probe unavailable -> single text input, NO select!)
+    // Open Antigravity Level 2 drawer (probe unavailable -> explicit reason + refresh button, NO textbox!)
     const agyRow = screen.getByTestId("worker-row-antigravity");
     await user.click(within(agyRow).getByRole("button", { name: /配置模型/ }));
     const agyDrawer = screen.getByTestId("worker-model-drawer-antigravity");
-    const agyDefaultInput = within(agyDrawer).getByLabelText("该引擎默认模型覆盖");
-    expect(agyDefaultInput.tagName).toBe("INPUT");
+    expect(within(agyDrawer).queryByRole("textbox")).toBeNull();
     expect(within(agyDrawer).queryByRole("combobox")).toBeNull();
+    const unavailableBox = within(agyDrawer).getByTestId("worker-model-unavailable-antigravity");
+    expect(unavailableBox).toHaveTextContent(/暂无法从该引擎获取模型列表/);
+    // Allowlist radio is disabled when no models are discovered and not already restricted
+    expect(within(agyDrawer).getByLabelText("收紧为指定白名单")).toBeDisabled();
+    // Clicking inline refresh button invokes onRefreshWorkers
+    await user.click(within(unavailableBox).getByRole("button", { name: "刷新可用模型" }));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
   it("auto-expands revoked runtime warning, blocks save, and offers one-click cleanup", async () => {
@@ -220,40 +225,55 @@ describe("WorkerPolicyField progressive disclosure & validation", () => {
     expect(screen.getByRole("checkbox", { name: "内置默认引擎" })).toBeDisabled();
   });
 
-  it("handles Enter in manual model input without form submit, preserves custom default_model, and validates DSH against agent base model", async () => {
+  it("surfaces stale saved models for cleanup in both catalog-ready and catalog-empty states without manual inputs, and validates DSH against agent base model", async () => {
     const user = userEvent.setup();
-    const onFormSubmit = vi.fn((e: React.FormEvent) => e.preventDefault());
+    const onRefresh = vi.fn(async () => {});
     render(
-      <form onSubmit={onFormSubmit}>
-        <Harness
-          initial={{
-            allowed_runtimes: ["dsh", "codex"],
-            default_runtime: "dsh",
-            runtime_models: {
-              codex: { default_model: "gpt-6-manual-override" },
+      <Harness
+        onRefreshWorkers={onRefresh}
+        initial={{
+          allowed_runtimes: ["dsh", "codex", "antigravity"],
+          default_runtime: "dsh",
+          runtime_models: {
+            codex: {
+              default_model: "gpt-6-legacy-override",
+              allowed_models: ["gpt-5.4", "gpt-6-legacy-override"],
             },
-          }}
-        />
-      </form>,
+            antigravity: {
+              default_model: "legacy-agy-model",
+            },
+          },
+        }}
+      />,
     );
 
     await user.click(screen.getByRole("button", { name: "自定义引擎与模型" }));
+
+    // 1) Catalog-ready runtime with stale saved model in allowlist: visible, labeled, and removable via ×
     const codexRow = screen.getByTestId("worker-row-codex");
     await user.click(within(codexRow).getByRole("button", { name: /配置模型/ }));
     const codexDrawer = screen.getByTestId("worker-model-drawer-codex");
-    // Out-of-catalog saved default_model remains visible in <select> when not restricted (FE-W4)
+    expect(within(codexDrawer).queryByRole("textbox")).toBeNull();
     const select = within(codexDrawer).getByLabelText("该引擎默认模型覆盖") as HTMLSelectElement;
-    expect(select.value).toBe("gpt-6-manual-override");
+    expect(select.value).toBe("gpt-6-legacy-override");
+    expect(within(codexDrawer).getByText(/不在当前列表/)).toBeInTheDocument();
+    await user.click(within(codexDrawer).getByRole("button", { name: "移除 gpt-6-legacy-override" }));
+    const parsedCodex = JSON.parse(screen.getByTestId("policy-json").textContent ?? "null") as AgentWorkerPolicy;
+    expect(parsedCodex.runtime_models?.codex?.allowed_models).toEqual(["gpt-5.4"]);
 
-    // Switch to allowlist and press Enter in manual model input -> adds model without submitting outer form (FE-W3)
-    await user.click(within(codexDrawer).getByLabelText("收紧为指定白名单"));
-    const manualInput = within(codexDrawer).getByLabelText("手动添加允许模型 ID");
-    await user.type(manualInput, "gpt-6-enter-added{Enter}");
-    expect(onFormSubmit).not.toHaveBeenCalled();
-    const parsed = JSON.parse(screen.getByTestId("policy-json").textContent ?? "null") as AgentWorkerPolicy;
-    expect(parsed.runtime_models?.codex?.allowed_models).toContain("gpt-6-enter-added");
+    // 2) Catalog-empty runtime with stale saved default_model: still shows unavailable reason + refresh + one-click reset, NO textbox
+    const agyRow = screen.getByTestId("worker-row-antigravity");
+    await user.click(within(agyRow).getByRole("button", { name: /配置模型/ }));
+    const agyDrawer = screen.getByTestId("worker-model-drawer-antigravity");
+    expect(within(agyDrawer).queryByRole("textbox")).toBeNull();
+    expect(within(agyDrawer).getByTestId("worker-model-unavailable-antigravity")).toBeInTheDocument();
+    const staleStrip = within(agyDrawer).getByTestId("worker-stale-default-antigravity");
+    expect(staleStrip).toHaveTextContent(/legacy-agy-model/);
+    await user.click(within(staleStrip).getByRole("button", { name: "恢复跟随引擎默认" }));
+    const parsedAgy = JSON.parse(screen.getByTestId("policy-json").textContent ?? "null") as AgentWorkerPolicy;
+    expect(parsedAgy.runtime_models?.antigravity).toBeUndefined();
 
-    // DSH allowlist validation honors agent's own default_model when it differs from node platform default (F3)
+    // 3) DSH allowlist validation honors agent's own default_model when it differs from node platform default (F3)
     const policyWithAgentBaseOnly: AgentWorkerPolicy = {
       allowed_runtimes: ["dsh"],
       default_runtime: "dsh",

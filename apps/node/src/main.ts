@@ -28,6 +28,7 @@ import {CapabilityRequests} from './capability-requests.js';
 import { NodeTrajectory } from './trajectory.js';
 import { LocalNodeBridge } from './local-bridge.js';
 import { probeDesktopWorkers } from './local-admin.js';
+import { buildWorkerProbeEnv, configuredWorkerPath } from './service-path.js';
 import { registeredDshModelDescriptors, WorkerModelCatalogManager } from './worker-models.js';
 import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
@@ -63,14 +64,12 @@ if (!config.node.user_id || !config.im_service.token) throw new Error('Bind this
 const home = join(dirname(configPath), '.dsh-runtime', config.node.node_id);
 await mkdir(home, { recursive: true });
 const { providers, env } = providerProfiles(config.llm);
-const workerPath = process.platform === 'win32'
-  ? Object.entries(config.gateway?.environment ?? {}).findLast(([key]) => key.toUpperCase() === 'PATH')?.[1]
-  : config.gateway?.environment?.PATH;
+const workerPath = configuredWorkerPath(config.gateway?.environment);
 const workerModelCatalog = new WorkerModelCatalogManager(
   () => configuration.ownerRoot,
   () => config,
   () => probeDesktopWorkers(workerPath),
-  () => ({ ...process.env, ...(config.gateway?.environment ?? {}) }),
+  () => buildWorkerProbeEnv(config.gateway?.environment),
 );
 async function fanOutWorkerCatalog(
   catalog?: Awaited<ReturnType<typeof workerModelCatalog.snapshot>>,
@@ -91,10 +90,31 @@ async function fanOutWorkerCatalog(
   );
   return resolvedCatalog;
 }
-async function refreshWorkerCatalogAndBroadcast(notifyCatalogChanged = false) {
+function workerCatalogChangeFingerprint(catalog: readonly Awaited<ReturnType<typeof workerModelCatalog.snapshot>>[number][]): string {
+  return JSON.stringify(
+    catalog.map(item => ({
+      runtime: item.runtime,
+      enabled: item.enabled,
+      available: item.available,
+      resolved_path: item.resolved_path,
+      model_probe_status: item.model_probe_status,
+      default_model: item.default_model,
+      models: item.models,
+    })),
+  );
+}
+async function refreshWorkerCatalogAndBroadcast(
+  notifyMode: 'always' | 'if-changed' | 'never' = 'never',
+  previousCatalog?: Awaited<ReturnType<typeof workerModelCatalog.snapshot>>,
+) {
+  const beforeFingerprint = notifyMode === 'if-changed' && previousCatalog
+    ? workerCatalogChangeFingerprint(previousCatalog)
+    : null;
   const catalog = await workerModelCatalog.refresh();
   await fanOutWorkerCatalog(catalog);
-  if (notifyCatalogChanged) publishCatalogChange();
+  if (notifyMode === 'always' || (notifyMode === 'if-changed' && beforeFingerprint !== workerCatalogChangeFingerprint(catalog))) {
+    publishCatalogChange();
+  }
   return catalog;
 }
 async function applyNodeRuntimeSettings(patch: {
@@ -147,7 +167,7 @@ async function applyNodeRuntimeSettings(patch: {
       return Boolean(item?.available && item.model_probe_status === 'unprobed');
     });
     if (needsBackgroundProbe) {
-      void refreshWorkerCatalogAndBroadcast(true).catch(reportError);
+      void refreshWorkerCatalogAndBroadcast('always').catch(reportError);
     }
     return {
       worker_runtimes: catalog,
@@ -1182,7 +1202,8 @@ const localBridge = new LocalNodeBridge({
   connected: () => relay.ready,
   bindings: () => store.bindings(),
   runtime,
-  refreshWorkers: () => refreshWorkerCatalogAndBroadcast(true),
+  workerSnapshot: () => workerModelCatalog.snapshot(),
+  refreshWorkers: () => refreshWorkerCatalogAndBroadcast('always'),
   updateHolding: () => Boolean(updateHolding),
   updateRuntimeSettings: applyNodeRuntimeSettings,
   activeTasks: () => {
@@ -1209,8 +1230,13 @@ workSync.start();
 if (!agents.length) await runtime.start();
 if (logicalClock) await logicalClock.start();
 void workerModelCatalog.snapshot().then(items => {
-  const needsWarm = items.some(item => item.enabled && item.runtime !== 'dsh' && item.available && item.model_probe_status === 'unprobed');
-  if (needsWarm && !stopping) return refreshWorkerCatalogAndBroadcast(false);
+  const needsWarm = items.some(
+    item =>
+      item.runtime !== 'dsh' &&
+      item.available &&
+      (item.model_probe_status === 'unprobed' || item.model_probe_status === 'cached'),
+  );
+  if (needsWarm && !stopping) return refreshWorkerCatalogAndBroadcast('if-changed', items);
 }).catch(reportError);
 void relay.start().catch(reportError);
 heartbeat.start();

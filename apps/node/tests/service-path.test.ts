@@ -1,0 +1,90 @@
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { applyGatewayEnvironment } from '../src/lifecycle.js';
+import { buildServicePath, buildWorkerProbeEnv } from '../src/service-path.js';
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  for (const dir of tempDirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe('service-path unification', () => {
+  it('merges configured PATH, ambient PATH, standard POSIX system dirs, and existing user CLI dirs without duplicates', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'nano-service-path-'));
+    tempDirs.push(home);
+    const localBin = join(home, '.local/bin');
+    const cargoBin = join(home, '.cargo/bin');
+    await mkdir(localBin, { recursive: true });
+    await mkdir(cargoBin, { recursive: true });
+
+    const resolved = buildServicePath({
+      configuredPath: `/custom/bin:/usr/local/bin`,
+      basePath: `/ambient/bin:/usr/bin`,
+      homeDir: home,
+      platform: 'darwin',
+    });
+    const parts = resolved.split(':');
+    expect(parts.indexOf('/custom/bin')).toBe(0);
+    expect(parts.indexOf('/ambient/bin')).toBeGreaterThan(parts.indexOf('/custom/bin'));
+    expect(parts).toContain('/opt/homebrew/bin');
+    expect(parts).toContain(localBin);
+    expect(parts).toContain(cargoBin);
+    expect(parts).not.toContain(join(home, '.npm-global/bin'));
+    expect(new Set(parts).size).toBe(parts.length);
+  });
+
+  it('preserves Windows PATH unchanged', () => {
+    expect(
+      buildServicePath({
+        configuredPath: 'C:\\Custom\\Bin',
+        basePath: 'C:\\Windows\\System32',
+        platform: 'win32',
+      }),
+    ).toBe('C:\\Custom\\Bin');
+  });
+
+  it('keeps system and user CLI dirs in buildWorkerProbeEnv even when gateway.environment sets a narrow PATH', () => {
+    const fakeHome = '/Users/fake-home';
+    const env = buildWorkerProbeEnv(
+      { PATH: '/only/custom', EXTRA: '1' },
+      { PATH: '/usr/bin', BASE: 'yes' },
+      {
+        homeDir: fakeHome,
+        platform: 'darwin',
+        exists: dir => dir === '/Users/fake-home/.local/bin',
+      },
+    );
+    expect(env.EXTRA).toBe('1');
+    expect(env.BASE).toBe('yes');
+    const parts = (env.PATH ?? '').split(':');
+    expect(parts[0]).toBe('/only/custom');
+    expect(parts).toContain('/opt/homebrew/bin');
+    expect(parts).toContain('/Users/fake-home/.local/bin');
+  });
+
+  it('augments process.env.PATH in applyGatewayEnvironment on POSIX without dropping configured PATH', () => {
+    if (process.platform === 'win32') return;
+    const prevPath = process.env.PATH;
+    try {
+      process.env.PATH = '/usr/bin:/bin';
+      applyGatewayEnvironment({
+        node: { node_id: 'n1', node_name: 'N1', user_id: 'u1' },
+        im_service: { url: 'http://127.0.0.1:8011', token: 'tok' },
+        llm: { default_model: 'm', providers: [] },
+        gateway: { environment: { PATH: '/custom/gateway/bin' } },
+        agents: [],
+      });
+      const parts = (process.env.PATH ?? '').split(':');
+      expect(parts).toContain('/custom/gateway/bin');
+      expect(parts).toContain('/opt/homebrew/bin');
+      expect(parts).toContain('/usr/bin');
+    } finally {
+      process.env.PATH = prevPath;
+    }
+  });
+});

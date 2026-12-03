@@ -318,7 +318,8 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
     expect(proxyInput).toBeEnabled();
     await user.clear(proxyInput);
     await user.type(proxyInput, "socks5://127.0.0.1:1080");
-    await waitFor(() => expect(probePayloads).toContainEqual({}));
+    // Editing proxy (without changing PATH) must NOT trigger probeDesktopWorkers or clobber the running Gateway snapshot!
+    expect(probePayloads).toHaveLength(0);
     await user.click(within(localCard).getByRole("button", { name: "保存并重启生效" }));
     // Active tasks > 0 requires explicit confirmation before restarting the local node when proxy/env changed!
     expect(savedConfigPayloads).toHaveLength(1);
