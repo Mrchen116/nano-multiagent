@@ -30,7 +30,7 @@ export async function classify(ctx: Context, request: ApprovalReviewRequest): Pr
     }
     await withStandaloneRetry(control, async () => {
       for await (const chunk of ctx.llm.stream({ ...reviewer, system, reasoningEffort: model.reasoning?.efforts.find(value=>value.id==='low')?.id??model.reasoning?.defaultEffort??model.reasoning?.efforts[0]?.id,
-        messages: [{ role: 'user', content: [{ type: 'text', text: userText }] }], temperature: 0, maxTokens, signal: exec.signal })) assembly.push(chunk);
+        messages: [{ role: 'user', content: [{ type: 'text', text: userText }] }], maxTokens, signal: exec.signal })) assembly.push(chunk);
     });
 
     usage = assembly.usage;

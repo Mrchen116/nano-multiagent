@@ -405,7 +405,7 @@ export async function reviewPersonal(ctx: Context, config: AgentConfiguration, k
       const decisions = await withStandaloneRetry({timeoutMs:60_000,reviewBudget:{remaining:2,formatRemaining:1},decodeReview:raw=>parsePersonalBatchDecisions(raw,itemIds),purpose:'personal-input'},async()=>{
         const output = new BlockAssembler();
         for await (const chunk of ctx.llm.stream({...reviewer, system:policy, messages:[{role:'user',content:[{type:'text',text}]}],
-          reasoningEffort:model.reasoning?.efforts.find(effort => effort.id === 'low')?.id ?? model.reasoning?.defaultEffort ?? model.reasoning?.efforts[0]?.id,temperature:0,maxTokens})) output.push(chunk);
+          reasoningEffort:model.reasoning?.efforts.find(effort => effort.id === 'low')?.id ?? model.reasoning?.defaultEffort ?? model.reasoning?.efforts[0]?.id,maxTokens})) output.push(chunk);
         if (output.finish.kind === 'error' || output.finish.kind === 'aborted') throw new Error(`Reviewer did not complete: ${output.finish.failure.message}`);
         const parsed = parsePersonalBatchDecisions(output.blocks().filter(block => block.type === 'text').map(block => block.text).join(''), itemIds);
         if (!parsed) throw new Error('Invalid independent batch review result');
@@ -416,7 +416,7 @@ export async function reviewPersonal(ctx: Context, config: AgentConfiguration, k
     return await withStandaloneRetry({timeoutMs:60_000,reviewBudget:{remaining:2,formatRemaining:1},decodeReview:parsePersonalDecision,purpose:'personal-input'},async()=>{
       const output = new BlockAssembler();
       for await (const chunk of ctx.llm.stream({...reviewer, system:policy, messages:[{role:'user',content:[{type:'text',text}]}],
-        reasoningEffort:model.reasoning?.efforts.find(effort => effort.id === 'low')?.id ?? model.reasoning?.defaultEffort ?? model.reasoning?.efforts[0]?.id,temperature:0,maxTokens})) output.push(chunk);
+        reasoningEffort:model.reasoning?.efforts.find(effort => effort.id === 'low')?.id ?? model.reasoning?.defaultEffort ?? model.reasoning?.efforts[0]?.id,maxTokens})) output.push(chunk);
       if (output.finish.kind === 'error' || output.finish.kind === 'aborted') throw new Error(`Reviewer did not complete: ${output.finish.failure.message}`);
       const result = parsePersonalDecision(output.blocks().filter(block => block.type === 'text').map(block => block.text).join(''));
       if (!result) throw new Error('Invalid independent review result');

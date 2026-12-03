@@ -755,7 +755,7 @@ def _call_judge_llm(
                     messages=messages,
                     response_format=active_format,
                     timeout_s=timeout_s,
-                    include_temperature=not omit_temperature,
+                    include_temperature=False,
                 )
         except urllib.error.HTTPError as exc:
             err_body = ""
@@ -1315,7 +1315,7 @@ def _post_judge_request(
     messages: list[dict[str, str]],
     response_format: dict[str, Any],
     timeout_s: float,
-    include_temperature: bool = True,
+    include_temperature: bool = False,
 ) -> str:
     payload: dict[str, Any] = {
         "model": model,
@@ -1358,7 +1358,6 @@ def _post_anthropic_judge_request(
     payload: dict[str, Any] = {
         "model": model,
         "max_tokens": 2048,
-        "temperature": 0.0,
         "messages": conv_messages,
     }
     if system_parts:
