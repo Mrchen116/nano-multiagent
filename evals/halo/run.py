@@ -690,7 +690,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", default="codexOAuth:gpt-6.2-sol")
     parser.add_argument(
         "--api",
-        choices=("anthropic-messages", "openai-completions"),
+        choices=("anthropic-messages", "openai-completions", "openai-responses"),
         default="anthropic-messages",
     )
     parser.add_argument("--context-window", type=int, default=475000)

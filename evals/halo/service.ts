@@ -99,7 +99,7 @@ function assertNoTruthLeakage(
 
 function buildProviderPatch(modelCfg: ModelConfigSpec): unknown[] {
   const provider = modelCfg.provider || 'halo-eval';
-  const api = (modelCfg.api || 'anthropic-messages') as 'anthropic-messages' | 'openai-completions';
+  const api = (modelCfg.api || 'anthropic-messages') as 'anthropic-messages' | 'openai-completions' | 'openai-responses';
   const baseUrl =
     modelCfg.baseUrl ||
     process.env.NANO_EVAL_BASE_URL ||
