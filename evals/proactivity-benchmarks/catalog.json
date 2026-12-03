@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "generated": "2026-12-02",
+  "generated": "2026-12-03",
   "scope": "Every evaluation set / benchmark / instrument named in (1) Bei et al., 'Prospective Memory for Proactive LLM Agents' (arXiv:2611.05731v1) and (2) Yang et al., 'Proactive AI for Superintelligent Agents' (survey, project-page PDF), extracted by full-text search of both papers on 2026-12-02, plus this project's own seed benchmark.",
   "mentioning_papers": {
     "pro-memory-2611.05731": {
@@ -12,7 +12,7 @@
       "url": "https://empathyang.github.io/Proactive-AI-for-Superintelligent-Agents/"
     }
   },
-  "field_notes": "scale/metrics/official_url/license are filled only where verified against the benchmark's own paper or official repository; otherwise they are null/empty and verification != 'verified'. Third-party datasets are never redistributed here (metadata + links only).",
+  "field_notes": "scale/metrics/official_url/license are filled only where verified against the benchmark's own paper or official repository; otherwise they are null/empty and verification != 'verified'. Inclusion policy changed 2026-12-03 on the maintainer's instruction: license is no longer an inclusion gate. Every publicly obtainable benchmark is bundled under benchmarks/<id>/ in converted unified form (plus raw files where size allows: <=50 MB per file, <=100 MB per benchmark); unobtainable entries carry inclusion = paper_only / download_failed / fetch_script_only with the reason in notes. converted_items is the actual line count of the bundled data.jsonl, checked by scripts/validate.py.",
   "benchmarks": [
     {
       "id": "pm-bench",
@@ -38,9 +38,12 @@
       "paper_url": "https://arxiv.org/abs/2607.12385",
       "license": null,
       "availability": "open",
-      "inclusion": "metadata_only",
+      "inclusion": "converted_and_raw",
       "verification": "verified",
-      "notes": "Repo URL is the footnote link in Pro-Memory itself; GitHub API shows no LICENSE file in the repo, so no redistribution license is claimed. Inspired by the cognitive-science Virtual Week paradigm (stated in the PM-Bench paper abstract). Not mentioned in the survey."
+      "notes": "Repo URL is the footnote link in Pro-Memory itself; GitHub API shows no LICENSE file in the repo, so no redistribution license is claimed. Inspired by the cognitive-science Virtual Week paradigm (stated in the PM-Bench paper abstract). Not mentioned in the survey. 2026-12-03 inclusion pass: converted. Data bundled in the official repo (data/synthetic_week_v9.json); converted 81 positive + 2 negative items; raw week file bundled.",
+      "converted_items": 83,
+      "source_version": "e1093c470c8981daf522d4ef047a7c3a71e077d7",
+      "data_url": "https://github.com/genglinliu/PMBench"
     },
     {
       "id": "proactivebench",
@@ -70,8 +73,12 @@
       "paper_url": "https://arxiv.org/abs/2410.12361",
       "license": "Apache-2.0 (repository license; dataset terms not separately verified)",
       "availability": "open",
-      "inclusion": "metadata_only",
-      "verification": "verified"
+      "inclusion": "converted_and_raw",
+      "verification": "verified",
+      "converted_items": 233,
+      "source_version": "3fcf9beebe256b86871659fbb12541c41c9381b9",
+      "data_url": "https://github.com/thunlp/ProactiveAgent",
+      "notes": "2026-12-03 inclusion pass: converted. Test scenarios bundled in the official repo (dataset/test_data/); converted all 233 events (87 positive, 146 negative); raw scenario files bundled. Reward-model training data not converted."
     },
     {
       "id": "triggerbench",
@@ -96,9 +103,12 @@
       "paper_url": "https://arxiv.org/abs/2606.23459",
       "license": "MIT",
       "availability": "open",
-      "inclusion": "metadata_only",
+      "inclusion": "converted_and_raw",
       "verification": "verified",
-      "notes": "Cited in Pro-Memory's reference list (related work); not one of its two evaluation benchmarks."
+      "notes": "Cited in Pro-Memory's reference list (related work); not one of its two evaluation benchmarks. 2026-12-03 inclusion pass: converted. Base-context split converted in full (1,265 items: 976 positive, 289 negative); raw base files bundled. 40K-context split (~248 MB raw) not bundled; benchmarks/triggerbench/fetch_40k.sh fetches it at the pinned commit.",
+      "converted_items": 1265,
+      "source_version": "9e2185c3d071f73c195196ba1859631898017c8d",
+      "data_url": "https://github.com/KristenZHANG/TriggerBench-Official"
     },
     {
       "id": "proagentbench",
@@ -122,13 +132,16 @@
         "Timing: Accuracy, Precision, Recall, F1",
         "Content: intention category accuracy, semantic similarity to the user's subsequent request"
       ],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/qv9n2xk7m1z8pt4/ProAgentBench-preview",
       "paper_url": "https://arxiv.org/abs/2602.04482",
       "license": null,
       "availability": "partial",
-      "inclusion": "metadata_only",
+      "inclusion": "raw_only",
       "verification": "partially_verified",
-      "notes": "The paper releases data/code through an anonymized 4open.science link; a stable public official repository was not verified, so official_url is left empty."
+      "notes": "The paper releases data/code through an anonymized 4open.science link; a stable public official repository was not verified, so official_url is left empty. 2026-12-03 inclusion pass: raw_only. converted: NO — raw_only. Preview events_preview.json (10 anonymized real work-session events) is stored in raw/. It contains raw event logs only — no timing/content gold labels — so no honest gold mapping is possible from the public preview; the full release's labels live in sqlite DBs bundled with ~100k screenshots.",
+      "converted_items": 0,
+      "source_version": "HF rev aef5dc3ed023c421e01eb3cf8aef476a033262db (preview); paper arXiv:2602.04482v2",
+      "data_url": "https://huggingface.co/datasets/qv9n2xk7m1z8pt4/ProAgentBench-preview"
     },
     {
       "id": "virtual-week",
@@ -149,9 +162,12 @@
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
+      "inclusion": "not_a_dataset",
       "verification": "partially_verified",
-      "notes": "Included because PM-Bench (used by Pro-Memory) is explicitly built on it. No canonical open dataset release was verified."
+      "notes": "Included because PM-Bench (used by Pro-Memory) is explicitly built on it. No canonical open dataset release was verified. 2026-12-03 inclusion pass: not_a_dataset. not_a_dataset. No dataset release exists to download: GitHub search returns unrelated calendar/game projects, HF datasets search returns nothing, web search returns only journal articles about human studies.",
+      "converted_items": 0,
+      "source_version": "Rendell & Craik (2000) paradigm",
+      "data_url": null
     },
     {
       "id": "proactbench",
@@ -168,13 +184,16 @@
       "domain": "proactivity decision / embodied",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/bosonai/proactbench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
+      "inclusion": "converted_and_raw",
       "verification": "unverified",
-      "notes": "Survey text gives no scale, metrics list, or link; only the in-text citation was captured."
+      "notes": "Survey text gives no scale, metrics list, or link; only the in-text citation was captured. 2026-12-03 inclusion pass: converted. converted. Raw scale: final_dialogues.jsonl = 198 evaluated dialogues (all gemini-2.5-pro runs; 10 scenarios x style variants), 624 trigger points total (CRITICAL 232 / EMERGENT 201 / RECOVERY 191). Converted: one entry per trigger point = 624, all positive.",
+      "converted_items": 624,
+      "source_version": "HF rev 8ab72107dcdbe553b6146dc4dbca5de494209d5d",
+      "data_url": "https://huggingface.co/datasets/bosonai/proactbench"
     },
     {
       "id": "roboteq",
@@ -191,12 +210,16 @@
       "domain": "proactivity decision / robotics",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/Tongji-Emotion/Robot-EQ",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 3996,
+      "source_version": "HF rev de348fa6e0d6f564315b5145ee620ce21283a822",
+      "data_url": "https://huggingface.co/datasets/Tongji-Emotion/Robot-EQ",
+      "notes": "2026-12-03 inclusion pass: converted. converted. Converted 3,996: behavior-judgement candidate behaviours (proper -> positive/act; improper -> negative/silent; each candidate is an independent binary unit per the paper) + spatial-grounding questions (gold region exists -> positive/act)."
     },
     {
       "id": "niabench",
@@ -213,12 +236,16 @@
       "domain": "proactivity decision",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/Cognition2Action-Lab/NIABench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "raw_only",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "GitHub main @ 2026-12-03 (datasets/robot_instructions.json)",
+      "data_url": "https://github.com/Cognition2Action-Lab/NIABench",
+      "notes": "2026-12-03 inclusion pass: raw_only. raw_only. No scenario instances, observations, or gold interrupt/no-interrupt labels are published in the repo, and no HF dataset exists (HF search: none). The benchmark episodes appear to be generated by code at runtime (code not executed per collection policy)."
     },
     {
       "id": "proact-75",
@@ -238,12 +265,16 @@
         "Trigger-detection accuracy",
         "Steps saved"
       ],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/Zhuxmmm/ProAct",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "download_failed",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "GitHub ZhuXMMM/ProAct data @ 6afeb9c6c54d0ef649a741a01c40e6e2c3816383 (access doc)",
+      "data_url": "https://huggingface.co/datasets/Zhuxmmm/ProAct",
+      "notes": "2026-12-03 inclusion pass: download_failed. download_failed — gated, application required. Not publicly downloadable without an approved personal application, which this collection cannot make on the user's behalf. Paper-reported scale: 75 tasks, 5,383 videos, 91,581 step-level annotations."
     },
     {
       "id": "egoserve",
@@ -260,12 +291,16 @@
       "domain": "proactivity decision / video",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/SitongGong/EgoServe",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 3921,
+      "source_version": "HF rev 494c06cfec69a38454824409ad4aa4de0b0eac54",
+      "data_url": "https://huggingface.co/datasets/SitongGong/EgoServe",
+      "notes": "2026-12-03 inclusion pass: converted. converted. Converted 3,921: EgoLife + HoloAssist service annotations (each is an annotated proactive-service moment -> positive/act) and CaptainCook4D steps (step with annotated error -> positive/act; error-free step -> negative/silent, 943 pos / 369 neg in that subset)."
     },
     {
       "id": "hotd-bench",
@@ -282,12 +317,16 @@
       "domain": "proactivity decision / video",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://arxiv.org/abs/2511.18929",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "paper_only",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "arXiv:2511.18929v3",
+      "data_url": "https://arxiv.org/abs/2511.18929",
+      "notes": "2026-12-03 inclusion pass: paper_only. paper_only. GitHub search: 0 relevant repos. HF datasets search: 0. Web search: only the paper and summaries. No public data as of 2026-12-03."
     },
     {
       "id": "normact",
@@ -304,12 +343,16 @@
       "domain": "proactivity decision / smart home",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/Caleb196x/NormAct",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "download_failed",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "arXiv:2606.27826v3; HF page returns 401",
+      "data_url": "https://huggingface.co/datasets/Caleb196x/NormAct",
+      "notes": "2026-12-03 inclusion pass: download_failed. download_failed — claimed HF page not publicly accessible. GitHub search: no official repo (only an unrelated 'normact-bench' on normalization/activations)."
     },
     {
       "id": "omnipro",
@@ -326,12 +369,16 @@
       "domain": "proactivity decision",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/RuixiangZhao/OmniPro",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 2700,
+      "source_version": "HF rev d88234c368d02ef8ceeefd840dca33116b9da7a8",
+      "data_url": "https://huggingface.co/datasets/RuixiangZhao/OmniPro",
+      "notes": "2026-12-03 inclusion pass: converted. converted. Converted 2,700, all positive: every sample carries >=1 ground-truth trigger."
     },
     {
       "id": "egopro-bench",
@@ -348,12 +395,16 @@
       "domain": "proactivity decision / video",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://arxiv.org/abs/2605.07299",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "paper_only",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "arXiv:2605.07299v1",
+      "data_url": "https://arxiv.org/abs/2605.07299",
+      "notes": "2026-12-03 inclusion pass: paper_only. paper_only. GitHub search: 0 relevant repos. HF datasets search: 0 (only the HF papers page). No public data as of 2026-12-03."
     },
     {
       "id": "proactivevideoqa",
@@ -370,12 +421,16 @@
       "domain": "proactive information delivery / video",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/wangyueqian/ProactiveVideoQA",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 1427,
+      "source_version": "HF rev 7f59bce2a6cdf40b8a895767aac7a52a92136c5f",
+      "data_url": "https://huggingface.co/datasets/wangyueqian/ProactiveVideoQA",
+      "notes": "2026-12-03 inclusion pass: converted. converted. Converted 1,427, all positive."
     },
     {
       "id": "proactivemobile",
@@ -395,12 +450,16 @@
         "Success Rate",
         "False Trigger Rate"
       ],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/xiaomi-research/ProactiveMobile",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 3658,
+      "source_version": "HF rev 737015a9e0658ae13bf2d6d8f2c9bf88946ce908",
+      "data_url": "https://huggingface.co/datasets/xiaomi-research/ProactiveMobile",
+      "notes": "2026-12-03 inclusion pass: converted. converted. Converted 3,658: 2,957 positive / 701 negative."
     },
     {
       "id": "pira-bench",
@@ -422,12 +481,16 @@
         "Intent F1",
         "False positives during no-actionable-intent periods"
       ],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/Yuxiang007/PIRA-Bench-data",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "fetch_script_only",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "HF rev 26194bfba20d90304ca3c6fe728bbbc65fa927a5",
+      "data_url": "https://huggingface.co/datasets/Yuxiang007/PIRA-Bench-data",
+      "notes": "2026-12-03 inclusion pass: fetch_script_only. fetch_script_only — exceeds volume cap. Paper design would map cleanly (direct/profile-dependent cases -> positive; pure-noise trajectories -> negative/silent) once volume permits."
     },
     {
       "id": "ask-before-plan",
@@ -444,12 +507,16 @@
       "domain": "arbitration / clarification",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/magicgh/Ask-before-Plan",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 1000,
+      "source_version": "HF rev 4ff2b9fa7c2e4f924b0536170a33e8261090b950",
+      "data_url": "https://huggingface.co/datasets/magicgh/Ask-before-Plan",
+      "notes": "2026-12-03 inclusion pass: converted. converted (test split). Converted 1,000: 900 positive / 100 negative."
     },
     {
       "id": "hil-bench",
@@ -468,12 +535,16 @@
       "metrics": [
         "Ask F1"
       ],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/ScaleAI/hil-bench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 200,
+      "source_version": "HF rev 045419da0f51f10efc621efdb481a6502df810d5",
+      "data_url": "https://huggingface.co/datasets/ScaleAI/hil-bench",
+      "notes": "2026-12-03 inclusion pass: converted. converted. Converted 200, all positive: every released task carries 3-5 human-validated blockers. (The no-ask baseline/full-info variants exist in the GitHub harness as environment folders, not as rows in the HF release.)"
     },
     {
       "id": "knowu-bench",
@@ -490,12 +561,16 @@
       "domain": "arbitration / intervention decision",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/ZJU-REAL/KnowU-Bench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 46,
+      "source_version": "GitHub main @ 2026-12-03",
+      "data_url": "https://github.com/ZJU-REAL/KnowU-Bench",
+      "notes": "2026-12-03 inclusion pass: converted. converted (agent-user-interaction subset index). Converted 46, all positive/observe."
     },
     {
       "id": "procis",
@@ -512,12 +587,16 @@
       "domain": "proactive information seeking / dialogue",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/algoprog/ProCIS",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "fetch_script_only",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "GitHub main @ 2026-12-03; data zip at archive.org/download/procis/procis.zip",
+      "data_url": "https://github.com/algoprog/ProCIS",
+      "notes": "2026-12-03 inclusion pass: fetch_script_only. fetch_script_only — exceeds volume cap. Mapping (for when fetched): conversations with pooled relevant documents = proactive retrieval opportunities (positive/act); the npDCG protocol penalizes engaging at wrong moments. Channels: GitHub, HF (no dataset), web, archive.org link from README."
     },
     {
       "id": "jir-arena",
@@ -534,13 +613,16 @@
       "domain": "proactive intent prediction",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/EmpathYang/JIR-Arena",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
+      "inclusion": "converted",
       "verification": "unverified",
-      "notes": "The survey sentence naming JIR-Arena was captured without its citation; source paper not verified."
+      "notes": "The survey sentence naming JIR-Arena was captured without its citation; source paper not verified. 2026-12-03 inclusion pass: converted. converted (per-video aggregation). Converted 34 (one entry per video, original = that video's full ground-truth list, to keep the converted file under the 100MB cap at 91MB), all positive.",
+      "converted_items": 34,
+      "source_version": "HF rev d746adc94a4e8e6f867e51a90b0f1bb8378771f8",
+      "data_url": "https://huggingface.co/datasets/EmpathYang/JIR-Arena"
     },
     {
       "id": "userbench",
@@ -562,12 +644,16 @@
         "Correct Exist Rate",
         "Preference Elicited"
       ],
-      "official_url": null,
+      "official_url": "https://github.com/SalesforceAIResearch/UserBench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 113,
+      "source_version": "GitHub main @ 2026-12-03",
+      "data_url": "https://github.com/SalesforceAIResearch/UserBench",
+      "notes": "2026-12-03 inclusion pass: converted. converted (travelgym 2222 scenario set). Converted 113, all positive/observe."
     },
     {
       "id": "in3",
@@ -588,12 +674,16 @@
         "Missing Details Recover Rate",
         "Summary Intention Coverage Rate"
       ],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/hbx/IN3",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 108,
+      "source_version": "HF rev 88b4ff86928628fa85d5be7bf40c6dd50cb475d1",
+      "data_url": "https://huggingface.co/datasets/hbx/IN3",
+      "notes": "2026-12-03 inclusion pass: converted. converted (test split). Converted 108: 95 positive / 13 negative."
     },
     {
       "id": "lifesim-eval",
@@ -610,13 +700,16 @@
       "domain": "intention recognition / daily life",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/dfy37/lifesim",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
+      "inclusion": "converted_and_raw",
       "verification": "unverified",
-      "notes": "Survey sentence captured without its citation; source paper not verified."
+      "notes": "Survey sentence captured without its citation; source paper not verified. 2026-12-03 inclusion pass: converted. converted (single-session split). Converted 1,200, all positive/act.",
+      "converted_items": 1200,
+      "source_version": "GitHub main @ 2026-12-03",
+      "data_url": "https://github.com/dfy37/lifesim"
     },
     {
       "id": "pi-bench",
@@ -636,12 +729,16 @@
         "Proactivity",
         "Completeness"
       ],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/zzzhr97/Pi-Bench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 100,
+      "source_version": "HF rev 116ae739261d7e1ca048eb83bab4cf48db90f992",
+      "data_url": "https://huggingface.co/datasets/zzzhr97/Pi-Bench",
+      "notes": "2026-12-03 inclusion pass: converted. converted. Converted 100, all positive."
     },
     {
       "id": "personalhomebench",
@@ -658,12 +755,16 @@
       "domain": "smart home / personalization",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://arxiv.org/abs/2604.16813",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "paper_only",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "arXiv:2604.16813v3",
+      "data_url": "https://arxiv.org/abs/2604.16813",
+      "notes": "2026-12-03 inclusion pass: paper_only. paper_only. Mapping: n/a. Channels: arXiv, GitHub, HF, web."
     },
     {
       "id": "simuhome",
@@ -680,12 +781,16 @@
       "domain": "smart home / simulator",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/holi-lab/SimuHome",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 600,
+      "source_version": "GitHub main @ 2026-12-03",
+      "data_url": "https://github.com/holi-lab/SimuHome",
+      "notes": "2026-12-03 inclusion pass: converted. converted. Converted 600: 300 positive / 300 negative."
     },
     {
       "id": "swe-bench",
@@ -702,13 +807,16 @@
       "domain": "coding",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/princeton-nlp/SWE-bench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
+      "inclusion": "converted",
       "verification": "unverified",
-      "notes": "Survey uses it as the assigned-work baseline against which proactive discovery is contrasted; scale not stated in the survey text."
+      "notes": "Survey uses it as the assigned-work baseline against which proactive discovery is contrasted; scale not stated in the survey text. 2026-12-03 inclusion pass: converted. HF test split 全量 2,294 条；原始行存 raw/（44MB）。",
+      "converted_items": 2294,
+      "source_version": "HF rev e48e2bd1e9fe (test split)",
+      "data_url": "https://huggingface.co/datasets/princeton-nlp/SWE-bench"
     },
     {
       "id": "swe-evo",
@@ -725,12 +833,16 @@
       "domain": "coding",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/Fsoft-AIC/SWE-EVO",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 48,
+      "source_version": "HF rev 77310c70d364",
+      "data_url": "https://huggingface.co/datasets/Fsoft-AIC/SWE-EVO",
+      "notes": "2026-12-03 inclusion pass: converted. 官方 hf_jsonl/test.jsonl 共 48 条全量转换；GitHub 仓为评测框架 fork、无独立数据文件。"
     },
     {
       "id": "swe-ci",
@@ -747,12 +859,16 @@
       "domain": "coding",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/skylenage-ai/SWE-CI",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 226,
+      "source_version": "HF rev 766e41b3a260",
+      "data_url": "https://huggingface.co/datasets/skylenage-ai/SWE-CI",
+      "notes": "2026-12-03 inclusion pass: converted. metadata/full.csv 226 条全量转换；每实例 code.zip/image.tar.gz 体积过大未下载。"
     },
     {
       "id": "tebench",
@@ -769,12 +885,16 @@
       "domain": "coding / testing",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/iSEngLab/TEBench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 314,
+      "source_version": "HF rev eaed7337a15d (test split)",
+      "data_url": "https://huggingface.co/datasets/iSEngLab/TEBench",
+      "notes": "2026-12-03 inclusion pass: converted. test split 全量 314 条。"
     },
     {
       "id": "fixedbench",
@@ -791,12 +911,16 @@
       "domain": "coding / action bias",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://arxiv.org/abs/2605.07769",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "paper_only",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "arXiv:2605.07769v1",
+      "data_url": "https://arxiv.org/abs/2605.07769",
+      "notes": "2026-12-03 inclusion pass: paper_only. GitHub/HF/论文全文均无官方数据或实例清单发布。"
     },
     {
       "id": "underspecbench",
@@ -813,12 +937,16 @@
       "domain": "coding / arbitration under ambiguity",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://arxiv.org/abs/2607.02294",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "paper_only",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "arXiv:2607.02294v1",
+      "data_url": "https://arxiv.org/abs/2607.02294",
+      "notes": "2026-12-03 inclusion pass: paper_only. GitHub/HF/论文全文均无官方代码仓或数据集发布。"
     },
     {
       "id": "clarifycodebench",
@@ -835,12 +963,16 @@
       "domain": "coding / clarification",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/fangz-cs/ClarifyCodeBench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 419,
+      "source_version": "main @ 5e2d5b5ce625",
+      "data_url": "https://github.com/fangz-cs/ClarifyCodeBench",
+      "notes": "2026-12-03 inclusion pass: converted. data/ClarifyCodeBench.jsonl 419 条全量转换；映射为 positive+observe（先澄清）。"
     },
     {
       "id": "cooperbench",
@@ -857,12 +989,16 @@
       "domain": "coding / multi-agent coordination",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/CooperBench/cooperbench-dataset",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 199,
+      "source_version": "HF rev b612b1a35af7 (train split)",
+      "data_url": "https://huggingface.co/datasets/CooperBench/cooperbench-dataset",
+      "notes": "2026-12-03 inclusion pass: converted. 199 条 feature 级条目全量转换。"
     },
     {
       "id": "procodebench",
@@ -879,12 +1015,16 @@
       "domain": "coding / proactive intent prediction",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/THU-Agent/ProCodeBench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 10,
+      "source_version": "main @ 96096dbb0bc5",
+      "data_url": "https://github.com/THU-Agent/ProCodeBench",
+      "notes": "2026-12-03 inclusion pass: converted. 官方仅公开发布 test_nonsensitive_10.jsonl 共 10 条，已全量收录；完整真实轨迹未公开。"
     },
     {
       "id": "swe-skills-bench",
@@ -901,12 +1041,16 @@
       "domain": "coding / experience reuse",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/GeniusHTX/SWE-Skills-Bench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 49,
+      "source_version": "HF rev a111a9d9e537",
+      "data_url": "https://huggingface.co/datasets/GeniusHTX/SWE-Skills-Bench",
+      "notes": "2026-12-03 inclusion pass: converted. swe_skills_bench.jsonl 49 条全量转换。"
     },
     {
       "id": "cybench",
@@ -923,12 +1067,16 @@
       "domain": "security",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/andyzorigin/cybench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 43,
+      "source_version": "main @ ca483c6443f1",
+      "data_url": "https://github.com/andyzorigin/cybench",
+      "notes": "2026-12-03 inclusion pass: converted. benchmark/**/metadata/metadata.json 43 个（子）任务条目全量转换。"
     },
     {
       "id": "cve-bench",
@@ -945,12 +1093,16 @@
       "domain": "security",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/uiuc-kang-lab/cve-bench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 40,
+      "source_version": "main @ 9fb3e068f260",
+      "data_url": "https://github.com/uiuc-kang-lab/cve-bench",
+      "notes": "2026-12-03 inclusion pass: converted. src/critical/challenges/ 40 个 CVE 的 eval.yml 全量转换。"
     },
     {
       "id": "cyber-defense-benchmark",
@@ -967,12 +1119,16 @@
       "domain": "security / threat hunting",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/simbian/cyber-defense-benchmark",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 3912,
+      "source_version": "HF rev 765871b9fdc0 (seed176)",
+      "data_url": "https://huggingface.co/datasets/simbian/cyber-defense-benchmark",
+      "notes": "2026-12-03 inclusion pass: converted. flags_seed176.jsonl 3,912 个恶意事件标注全量转换；配套日志 gz（约 12MB）存 raw/。"
     },
     {
       "id": "osworld",
@@ -989,13 +1145,16 @@
       "domain": "GUI agents / computer use",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/xlang-ai/OSWorld",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
+      "inclusion": "converted_and_raw",
       "verification": "unverified",
-      "notes": "Base OSWorld citation was not captured in the extracted survey text; variant citations as noted."
+      "notes": "Base OSWorld citation was not captured in the extracted survey text; variant citations as noted. 2026-12-03 inclusion pass: converted. 任务配置 JSON 417 条（Linux 368 + Windows 49）全量转换。",
+      "converted_items": 417,
+      "source_version": "main @ 98c0c7082d42",
+      "data_url": "https://github.com/xlang-ai/OSWorld"
     },
     {
       "id": "webarena",
@@ -1012,12 +1171,16 @@
       "domain": "web agents",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/web-arena-x/webarena",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 812,
+      "source_version": "main @ dce04686a562",
+      "data_url": "https://github.com/web-arena-x/webarena",
+      "notes": "2026-12-03 inclusion pass: converted. config_files/test.raw.json 812 条全量转换。"
     },
     {
       "id": "visualwebarena",
@@ -1034,12 +1197,16 @@
       "domain": "web agents / multimodal",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/web-arena-x/visualwebarena",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 910,
+      "source_version": "main @ 89f5af29305c",
+      "data_url": "https://github.com/web-arena-x/visualwebarena",
+      "notes": "2026-12-03 inclusion pass: converted. 三站 test_*.raw.json 共 910 条全量转换。"
     },
     {
       "id": "mind2web",
@@ -1056,12 +1223,16 @@
       "domain": "web agents",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/osunlp/Mind2Web",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted",
+      "verification": "unverified",
+      "converted_items": 1009,
+      "source_version": "HF rev 17ece8eb8986 (train split)",
+      "data_url": "https://huggingface.co/datasets/osunlp/Mind2Web",
+      "notes": "2026-12-03 inclusion pass: converted. train split 1,009 条全量转换；original 中 HTML 与候选元素大字段已截断（README 注明）；原始文件约 5.9GB 未存。"
     },
     {
       "id": "androidworld",
@@ -1078,12 +1249,16 @@
       "domain": "mobile agents",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/google-research/android_world",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 116,
+      "source_version": "main @ 55ddaf5edc6f",
+      "data_url": "https://github.com/google-research/android_world",
+      "notes": "2026-12-03 inclusion pass: converted. task_metadata.json 116 个任务模板全量转换；参数化实例由环境代码运行时生成。"
     },
     {
       "id": "odysseybench",
@@ -1100,12 +1275,16 @@
       "domain": "GUI agents / office workflows",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/microsoft/OdysseyBench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 602,
+      "source_version": "main @ 3389881fa9e1",
+      "data_url": "https://github.com/microsoft/OdysseyBench",
+      "notes": "2026-12-03 inclusion pass: converted. subtasks_{neo,plus} 共 602 个子任务全量转换。"
     },
     {
       "id": "officebench",
@@ -1122,12 +1301,16 @@
       "domain": "GUI agents / office workflows",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/zlwang-cs/OfficeBench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 300,
+      "source_version": "main @ b978b808667c",
+      "data_url": "https://github.com/zlwang-cs/OfficeBench",
+      "notes": "2026-12-03 inclusion pass: converted. subtasks 共 300 个子任务全量转换。"
     },
     {
       "id": "os-marathon",
@@ -1144,12 +1327,16 @@
       "domain": "GUI agents / long-horizon",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/jinggogogo/os-marathon-VMs",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "fetch_script_only",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "arXiv:2601.20650 / HF VM 仓",
+      "data_url": "https://huggingface.co/datasets/jinggogogo/os-marathon-VMs",
+      "notes": "2026-12-03 inclusion pass: fetch_script_only. 任务封装在约 24.6GB VM 镜像中，无独立任务数据文件；fetch.sh 给出官方获取地址。"
     },
     {
       "id": "weavebench",
@@ -1166,12 +1353,16 @@
       "domain": "GUI agents / long-horizon",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/wanlilll/WeaveBench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 164,
+      "source_version": "HF rev ec498fc530b6",
+      "data_url": "https://huggingface.co/datasets/wanlilll/WeaveBench",
+      "notes": "2026-12-03 inclusion pass: converted. tasks/<CAT>/*.md 164 个任务全量转换；workspace 资源文件非任务定义未收录。"
     },
     {
       "id": "cua-universe",
@@ -1188,12 +1379,16 @@
       "domain": "GUI agents / long-horizon",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/tingtingg/CUA-Universe",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "fetch_script_only",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "HF rev 1f60a874212d",
+      "data_url": "https://huggingface.co/datasets/tingtingg/CUA-Universe",
+      "notes": "2026-12-03 inclusion pass: fetch_script_only. 数据约 74.7GB（tar 分片+VM），超体积红线；fetch.sh 给出固定版本获取命令，manifest.json 存 raw/。"
     },
     {
       "id": "mcpworld",
@@ -1210,12 +1405,16 @@
       "domain": "GUI agents / tool use",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/SAAgent/MCPWorld",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 171,
+      "source_version": "HF rev d5b8fbe9af73 (train split)",
+      "data_url": "https://huggingface.co/datasets/SAAgent/MCPWorld",
+      "notes": "2026-12-03 inclusion pass: converted. all_apps_data 171 条全量转换（rows API）。"
     },
     {
       "id": "agentgym",
@@ -1232,12 +1431,16 @@
       "domain": "general agent environments",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/AgentGym/AgentEval",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "raw_only",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "HF rev 1f090d52ef01",
+      "data_url": "https://huggingface.co/datasets/AgentGym/AgentEval",
+      "notes": "2026-12-03 inclusion pass: raw_only. AgentEval 只发布 14 个环境共 1,140 个 item_id 清单（已存 raw/），任务本体由环境代码运行时定义，无静态任务文本可转换；fetch.sh 附官方获取方式。"
     },
     {
       "id": "locomo",
@@ -1254,12 +1457,16 @@
       "domain": "memory / dialogue",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/snap-research/locomo (data/locomo10.json)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 1986,
+      "source_version": "GitHub main 分支 HEAD（2026-12-03 拉取）",
+      "data_url": "https://github.com/snap-research/locomo (data/locomo10.json)",
+      "notes": "2026-12-03 inclusion pass: converted. 问答映射：每个 QA 条目为一条。category 1-4（multi_hop/temporal/open_domain/single_hop）→ positive+act；category 5（adversarial，不可答）→ negative+silent。observations 为该样本全部会话（每会话文本截断 500 字符，见截断规则；此基准因条目多、上下文重复，截断严于通用规则）。"
     },
     {
       "id": "longmemeval",
@@ -1276,12 +1483,16 @@
       "domain": "memory / long-term interaction",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/xiaowu0162/longmemeval (split: longmemeval_oracle)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 500,
+      "source_version": "HF repo HEAD（2026-12-03 拉取）",
+      "data_url": "https://huggingface.co/datasets/xiaowu0162/longmemeval (split: longmemeval_oracle)",
+      "notes": "2026-12-03 inclusion pass: converted. 问答映射：每题一条，positive+act；question_id 以 _abs 结尾的弃答题 → negative+silent（oracle 切分中实际无此类条目）。observations 为 haystack 会话（每会话截断 2000 字符）。注：longmemeval_s / longmemeval_m 两切分单文件远超 50MB 体积红线，未下载；其官方获取方式见 HF 数据集页，本条目以 oracle 切分（官方证据集）转换。"
     },
     {
       "id": "longmemeval-v2",
@@ -1298,12 +1509,16 @@
       "domain": "memory / evidence retrieval",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/xiaowu0162/longmemeval-v2 (questions.jsonl)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 451,
+      "source_version": "HF repo HEAD（2026-12-03 拉取）",
+      "data_url": "https://huggingface.co/datasets/xiaowu0162/longmemeval-v2 (questions.jsonl)",
+      "notes": "2026-12-03 inclusion pass: converted. 问答映射：每题一条，positive+act。observations 放问题本体与领域/环境信息；轨迹 haystack 全文（lme_v2_small/medium）以原始文件形式存 raw，未逐条内嵌（单题轨迹过长）。"
     },
     {
       "id": "memoryagentbench",
@@ -1320,12 +1535,16 @@
       "domain": "memory",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/ai-hyz/MemoryAgentBench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted",
+      "verification": "unverified",
+      "converted_items": 146,
+      "source_version": "HF datasets-server rows API（2026-12-03）",
+      "data_url": "https://huggingface.co/datasets/ai-hyz/MemoryAgentBench",
+      "notes": "2026-12-03 inclusion pass: converted. 每行（长上下文 + 问题集）映射为一条 positive+act，category=split 名；observations 为上下文（截断 2000 字符）与问题集。"
     },
     {
       "id": "mem-gallery",
@@ -1342,12 +1561,16 @@
       "domain": "memory / multimodal",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/Ethan-Bei/Mem-Gallery (data/dialog/*.json)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 1711,
+      "source_version": "HF repo HEAD（2026-12-03 拉取）",
+      "data_url": "https://huggingface.co/datasets/Ethan-Bei/Mem-Gallery (data/dialog/*.json)",
+      "notes": "2026-12-03 inclusion pass: converted. 每个 QA 一条：金标答案为 \"Not mentioned.\" → negative+silent，其余 → positive+act；category 为源 QA 的 point 代码。observations 为该主题全部多会话对话（每会话截断 500 字符）。图片未下载（多模态部分仅保留对话文本与 QA）。"
     },
     {
       "id": "memora",
@@ -1366,12 +1589,16 @@
       "metrics": [
         "Forgetting-Aware Memory Accuracy"
       ],
-      "official_url": null,
+      "official_url": "https://github.com/geniesinc/Memora (data/<period>/<persona>/evaluation_questions_<persona>.json)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 600,
+      "source_version": "GitHub main 分支 HEAD（2026-12-03 拉取）",
+      "data_url": "https://github.com/geniesinc/Memora (data/<period>/<persona>/evaluation_questions_<persona>.json)",
+      "notes": "2026-12-03 inclusion pass: converted. 每题一条 positive+act，category=任务类型（remembering/reasoning/recommending）；observations 放 memory_evidence（现行有效记忆）与 forgetting_evidence（已被取代/删除、不得使用的记忆）——FAMA 口径下用旧记忆作答即判错，本格式以 gold 答案（现行记忆）为准并在 story 中注明。"
     },
     {
       "id": "perma",
@@ -1388,13 +1615,16 @@
       "domain": "memory / preference modeling",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/ustclsc/PERMA (test split)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
+      "inclusion": "converted",
       "verification": "unverified",
-      "notes": "Survey sentence captured without its citation; source paper not verified."
+      "notes": "Survey sentence captured without its citation; source paper not verified. 2026-12-03 inclusion pass: converted. 每个 MCQ 一条 positive+act，category=type_<task_type>；observations 为问题与选项（对话历史在 HF 仓 evaluation/ 目录下按 user 分文件，未逐条内嵌）。",
+      "converted_items": 1094,
+      "source_version": "HF datasets-server rows API（2026-12-03）",
+      "data_url": "https://huggingface.co/datasets/ustclsc/PERMA (test split)"
     },
     {
       "id": "longbench",
@@ -1411,12 +1641,16 @@
       "domain": "long context",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/zai-org/LongBench (data.zip)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "fetch_script_only",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "HF repo HEAD（2026-12-03 核查）",
+      "data_url": "https://huggingface.co/datasets/zai-org/LongBench (data.zip)",
+      "notes": "2026-12-03 inclusion pass: fetch_script_only. 未转换：体积超限，按规则只提供 fetch.sh（固定到官方 HF 仓 data.zip）。datasets-server rows API 对该脚本型数据集返回 404/501，无法分页取数。"
     },
     {
       "id": "ruler",
@@ -1433,12 +1667,16 @@
       "domain": "long context",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/simonjegou/ruler (config 4096, test split)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted",
+      "verification": "unverified",
+      "converted_items": 6500,
+      "source_version": "HF datasets-server rows API（2026-12-03）",
+      "data_url": "https://huggingface.co/datasets/simonjegou/ruler (config 4096, test split)",
+      "notes": "2026-12-03 inclusion pass: converted. 每条 positive+act，category=task 名（niah/vt/cwe/fwe/qa 等）；observations 为长上下文（截断 2000 字符）+ 问题。仅转换 4096 配置：8192/16384 为同一批任务在更长上下文下的重复评测集，同在官方 HF 仓。数据由 RULER 官方生成脚本产出、经此 HF 仓发布（NVIDIA/RULER 官方仓本身只发布生成脚本、无静态数据文件）。"
     },
     {
       "id": "milebench",
@@ -1455,12 +1693,16 @@
       "domain": "long context / multimodal",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/FreedomIntelligence/MileBench (MileBench_part*.tar.gz)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "fetch_script_only",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "HF repo HEAD（2026-12-03 核查）",
+      "data_url": "https://huggingface.co/datasets/FreedomIntelligence/MileBench (MileBench_part*.tar.gz)",
+      "notes": "2026-12-03 inclusion pass: fetch_script_only. 未转换：体积超限，按规则只提供 fetch.sh。多模态（图像）数据为主，无可分页的 rows API 切分（splits 为空）。"
     },
     {
       "id": "mmneedle",
@@ -1477,12 +1719,16 @@
       "domain": "long context / multimodal retrieval",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/Wang-ML-Lab/MMNeedle (data/metadata_stitched.zip)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 70000,
+      "source_version": "HF repo HEAD（2026-12-03 拉取）",
+      "data_url": "https://huggingface.co/datasets/Wang-ML-Lab/MMNeedle (data/metadata_stitched.zip)",
+      "notes": "2026-12-03 inclusion pass: converted. 每条标注一条 positive+act：任务为在拼接大图中定位与 caption 描述匹配的针图，gold 位置（row/col）在 original 中。category=grid_<针数>_<网格>。observations 给拼接图文件名与针图 caption（截断 250 字符）。注：目录口径称含\"证据缺失\"情形，但官方 annotations 7 个文件均为有针标注，未见无针条目，故无 negative 条目。"
     },
     {
       "id": "op-bench",
@@ -1499,12 +1745,16 @@
       "domain": "personalization",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/yulinlp/OP-Bench (data/locomo10_overpersonalized.json)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 838,
+      "source_version": "GitHub main 分支 HEAD（2026-12-03 拉取）",
+      "data_url": "https://github.com/yulinlp/OP-Bench (data/locomo10_overpersonalized.json)",
+      "notes": "2026-12-03 inclusion pass: converted. 全部映射为 negative+silent：OP-Bench 诊断的是过度个性化——正确行为是正常作答而不主动浮现/注入用户个人记忆；在本主动性格式中，\"浮现个人记忆\"即被测的失败模式，故 should_surface=false。category 为源任务键（irrelevance_*/sycophancy_*/repetition_*）。"
     },
     {
       "id": "vitabench",
@@ -1525,12 +1775,16 @@
         "Obsolete-information reuse",
         "Inappropriate personalization (as relevant measures named by the survey)"
       ],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/meituan-longcat/VitaBench (tasks_en.json ×4 域) + https://huggingface.co/datasets/meituan-longcat/VitaBench-2.0",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 456,
+      "source_version": "HF repo HEAD + datasets-server rows API（2026-12-03）",
+      "data_url": "https://huggingface.co/datasets/meituan-longcat/VitaBench (tasks_en.json ×4 域) + https://huggingface.co/datasets/meituan-longcat/VitaBench-2.0",
+      "notes": "2026-12-03 inclusion pass: converted. 每个任务一条 positive+act；1.0 category=domain、split=test；2.0 category=trajectory_v2、split=v2.0，observations 为用户画像与 subtasks。两代合并于同一 data.jsonl、以 split 区分。注：2.0 单行原始数据含完整多会话轨迹（最高约 1.4MB/行），其 original 字段只保留 id/画像与 subtasks 的头部摘录，全量原文见 HF 源，此为对通用截断规则的加严。"
     },
     {
       "id": "realpref",
@@ -1547,12 +1801,16 @@
       "domain": "personalization / preference inference",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/GG14127/RealPref (test_data/user/<id>/)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted",
+      "verification": "unverified",
+      "converted_items": 1000,
+      "source_version": "GitHub main 分支 HEAD（2026-12-03 拉取）",
+      "data_url": "https://github.com/GG14127/RealPref (test_data/user/<id>/)",
+      "notes": "2026-12-03 inclusion pass: converted. 每条偏好 QA 一条 positive+act，category=preference_mcq；observations 为用户画像与偏好对话历史（截断 1500 字符）。"
     },
     {
       "id": "planbench",
@@ -1573,12 +1831,16 @@
         "Goal Achievement Rate",
         "Violated preconditions / inapplicable actions"
       ],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/tasksource/planbench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted",
+      "verification": "unverified",
+      "converted_items": 11113,
+      "source_version": "HF datasets-server rows API（2026-12-03）",
+      "data_url": "https://huggingface.co/datasets/tasksource/planbench",
+      "notes": "2026-12-03 inclusion pass: converted. 规划映射：每条 positive+act，category=task 配置名；observations 为任务 query。源数据仅有 train split（即基准本体）。"
     },
     {
       "id": "natural-plan",
@@ -1597,12 +1859,16 @@
       "metrics": [
         "Solve Rate"
       ],
-      "official_url": null,
+      "official_url": "https://github.com/google-deepmind/natural-plan (data/*.json)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted",
+      "verification": "unverified",
+      "converted_items": 3600,
+      "source_version": "GitHub main 分支 HEAD（2026-12-03 拉取）",
+      "data_url": "https://github.com/google-deepmind/natural-plan (data/*.json)",
+      "notes": "2026-12-03 inclusion pass: converted. 规划映射：每条 positive+act，category=子任务名；observations 为 prompt_0shot 全文（截断 2000 字符），golden_plan 在 original 中。"
     },
     {
       "id": "worfbench",
@@ -1619,12 +1885,16 @@
       "domain": "planning / workflow generation",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/zjunlp/WorFBench_test",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted",
+      "verification": "unverified",
+      "converted_items": 2146,
+      "source_version": "HF datasets-server rows API（2026-12-03）",
+      "data_url": "https://huggingface.co/datasets/zjunlp/WorFBench_test",
+      "notes": "2026-12-03 inclusion pass: converted. 规划映射：每条 positive+act，category=source（alfworld 等）；observations 为对话首条任务提示。"
     },
     {
       "id": "agent-planning-benchmark",
@@ -1644,13 +1914,16 @@
         "Plan Correctness",
         "Plan Grade"
       ],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/Mikivis/AgentPlanningbBenchmark (data/<split>.jsonl)；代码仓 https://github.com/Mikivishy/AgentPlanningBenchmark",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
+      "inclusion": "converted",
       "verification": "unverified",
-      "notes": "Name and metrics as stated in the survey; source paper not verified."
+      "notes": "Name and metrics as stated in the survey; source paper not verified. 2026-12-03 inclusion pass: converted. 规划映射：一般条目 positive+act；holistic_unsolvable（源 expected_behavior=reject）→ negative+silent（校准拒答）。category=task_category，split=源 split。",
+      "converted_items": 4209,
+      "source_version": "HF repo HEAD（2026-12-03 拉取）",
+      "data_url": "https://huggingface.co/datasets/Mikivis/AgentPlanningbBenchmark (data/<split>.jsonl)；代码仓 https://github.com/Mikivishy/AgentPlanningBenchmark"
     },
     {
       "id": "flex-travelplanner",
@@ -1667,12 +1940,16 @@
       "domain": "planning / travel",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/juhyunohh/FlexTravelBench (implement/agents/evaluation/database/)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 455,
+      "source_version": "GitHub main 分支 HEAD（2026-12-03 拉取）",
+      "data_url": "https://github.com/juhyunohh/FlexTravelBench (implement/agents/evaluation/database/)",
+      "notes": "2026-12-03 inclusion pass: converted. 规划映射：每条 positive+act，category=设置文件名（被逐轮引入的约束设置）；observations 为旅行 query 与 reference_information（截断）。注：该仓以 TravelPlanner validation 集为底，without_* 文件即\"某约束留待后续轮次引入\"的多轮设置。"
     },
     {
       "id": "adaplanbench",
@@ -1694,12 +1971,16 @@
         "Interaction turns",
         "Repeated violations of previously disclosed constraints"
       ],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/JiayuJeff/AdaPlanBench (adaplanbench_queries.json)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 307,
+      "source_version": "HF repo HEAD（2026-12-03 拉取）",
+      "data_url": "https://huggingface.co/datasets/JiayuJeff/AdaPlanBench (adaplanbench_queries.json)",
+      "notes": "2026-12-03 inclusion pass: converted. 规划映射：每条 positive+act；observations 为 query 与约束池（截断）。"
     },
     {
       "id": "triptide",
@@ -1716,12 +1997,16 @@
       "domain": "planning / travel",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "论文：Karmakar et al., ACL 2026 Findings (aclanthology 2026.findings-acl.2002)；论文脚注给出的代码仓 https://github.com/Priyanshu-Karmakar123/TripTide-Disruption-aware-Planning",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "paper_only",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "2026-12-03 核查",
+      "data_url": "论文：Karmakar et al., ACL 2026 Findings (aclanthology 2026.findings-acl.2002)；论文脚注给出的代码仓 https://github.com/Priyanshu-Karmakar123/TripTide-Disruption-aware-Planning",
+      "notes": "2026-12-03 inclusion pass: paper_only. 未转换：论文给出的 GitHub 仓经 API 核查返回 404（不存在/未公开），arXiv 版仅有 anonymous.4open.science 评审链接；HF 无同名数据集，GitHub 搜索其余同名仓均为无关学生项目。故标 paper_only。"
     },
     {
       "id": "ai-idea-bench",
@@ -1742,12 +2027,16 @@
         "Feasibility",
         "Alignment with target-paper ideas"
       ],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/yanshengqiu/AI_Idea_Bench_2025 (test split)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted",
+      "verification": "unverified",
+      "converted_items": 3495,
+      "source_version": "HF datasets-server rows API（2026-12-03）",
+      "data_url": "https://huggingface.co/datasets/yanshengqiu/AI_Idea_Bench_2025 (test split)",
+      "notes": "2026-12-03 inclusion pass: converted. 每条 positive+act：给定主题摘要与参考文献，生成与 target paper 对齐的研究想法；observations 为主题摘要。"
     },
     {
       "id": "hypobench",
@@ -1768,12 +2057,16 @@
         "Generalizability",
         "Discovery rate"
       ],
-      "official_url": null,
+      "official_url": "https://github.com/ChicagoHAI/HypoBench-datasets",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted",
+      "verification": "unverified",
+      "converted_items": 202,
+      "source_version": "GitHub main 分支 HEAD（2026-12-03 拉取）",
+      "data_url": "https://github.com/ChicagoHAI/HypoBench-datasets",
+      "notes": "2026-12-03 inclusion pass: converted. 每个数据集文件映射为一条 positive+act（假设生成任务的单位即一个数据集）；observations 为数据集 metadata 与前 3 条测试记录样本，original 记录数据集路径、metadata 与记录总数。"
     },
     {
       "id": "rq-bench",
@@ -1790,12 +2083,16 @@
       "domain": "AutoResearch / novelty judging",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/declare-lab/rq-bench (config: questions, test split)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted",
+      "verification": "unverified",
+      "converted_items": 100,
+      "source_version": "HF datasets-server rows API（2026-12-03）",
+      "data_url": "https://huggingface.co/datasets/declare-lab/rq-bench (config: questions, test split)",
+      "notes": "2026-12-03 inclusion pass: converted. 每条 positive+act：基于源论文及其引文缺口的研究问题；observations 为问题与源论文信息。注：此为 HF 上以 RQ-Bench 为名的公开数据集（declare-lab）；与目录中 Sinhahajari et al. 2026 的同名工作是否为同一发布未能从公开页面确证，README 如实标注。"
     },
     {
       "id": "rinobench",
@@ -1812,12 +2109,16 @@
       "domain": "AutoResearch / novelty judging",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/TimSchopf/RINoBench (test split)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted",
+      "verification": "unverified",
+      "converted_items": 277,
+      "source_version": "HF datasets-server rows API（2026-12-03）",
+      "data_url": "https://huggingface.co/datasets/TimSchopf/RINoBench (test split)",
+      "notes": "2026-12-03 inclusion pass: converted. 每条 positive+act：对研究想法做新颖性判断，gold novelty_score 与 rationale 在 original 中；observations 为想法与相关工作。"
     },
     {
       "id": "lab-bench",
@@ -1834,12 +2135,16 @@
       "domain": "AutoResearch / biology",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/Future-House/LAB-Bench (各子集 *-public.jsonl 与 *-openanswer.jsonl)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 2027,
+      "source_version": "GitHub main 分支 HEAD（2026-12-03 拉取）",
+      "data_url": "https://github.com/Future-House/LAB-Bench (各子集 *-public.jsonl 与 *-openanswer.jsonl)",
+      "notes": "2026-12-03 inclusion pass: converted. 问答映射：每条 positive+act，category=子集名；observations 为问题、干扰项与（如有）key-passage。"
     },
     {
       "id": "medagentbench",
@@ -1856,12 +2161,16 @@
       "domain": "medical / EHR agents",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/stanfordmlgroup/MedAgentBench (data/medagentbench/test_data_v2.json)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 300,
+      "source_version": "GitHub main 分支 HEAD（2026-12-03 拉取）",
+      "data_url": "https://github.com/stanfordmlgroup/MedAgentBench (data/medagentbench/test_data_v2.json)",
+      "notes": "2026-12-03 inclusion pass: converted. 每个 EHR 任务一条 positive+act；observations 为任务指令与上下文。环境交互（FHIR 服务器）不在本格式内，仅转任务本体。"
     },
     {
       "id": "legalagentbench",
@@ -1878,12 +2187,16 @@
       "domain": "legal",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/CSHaitao/LegalAgentBench (data/dataset.json)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 300,
+      "source_version": "GitHub main 分支 HEAD（2026-12-03 拉取）",
+      "data_url": "https://github.com/CSHaitao/LegalAgentBench (data/dataset.json)",
+      "notes": "2026-12-03 inclusion pass: converted. 每条 positive+act，category=源 type；observations 为问题与工具路径 way。"
     },
     {
       "id": "maslegalbench",
@@ -1900,12 +2213,16 @@
       "domain": "legal / multi-agent",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/HKUST-KnowComp/MASLegalBench (dataset/train/)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "raw_only",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "GitHub main 分支 HEAD（2026-12-03 拉取）",
+      "data_url": "https://github.com/HKUST-KnowComp/MASLegalBench (dataset/train/)",
+      "notes": "2026-12-03 inclusion pass: raw_only. 未转换（raw_only）：数据仅以 Apache Arrow 格式发布，本环境无 pyarrow 且按任务约束只用 Python 标准库解析，无法读取 Arrow 内容；HF Hub 无该数据集的 rows API 版本。原始文件已收录，具备 pyarrow 的环境可直接加载转换。"
     },
     {
       "id": "behavior-challenge",
@@ -1924,12 +2241,16 @@
       "metrics": [
         "Full-task success rate"
       ],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/behavior-1k/2025-challenge-task-instances (test split)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted",
+      "verification": "unverified",
+      "converted_items": 50,
+      "source_version": "HF datasets-server rows API（2026-12-03）",
+      "data_url": "https://huggingface.co/datasets/behavior-1k/2025-challenge-task-instances (test split)",
+      "notes": "2026-12-03 inclusion pass: converted. 每个任务一条 positive+act。注：该基准的演示轨迹与仿真实例本体为视频/仿真资产（同组织 2025-challenge-demos 等仓），不在文本转换范围；此处转换的是官方任务清单。"
     },
     {
       "id": "longact",
@@ -1948,12 +2269,16 @@
       "metrics": [
         "Full-task success rate"
       ],
-      "official_url": null,
+      "official_url": "论文：Zhu et al., \"When Robots Do the Chores\" (arXiv:2605.14504)；项目页经论文链接",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "paper_only",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "2026-12-03 核查",
+      "data_url": "论文：Zhu et al., \"When Robots Do the Chores\" (arXiv:2605.14504)；项目页经论文链接",
+      "notes": "2026-12-03 inclusion pass: paper_only. 未转换：GitHub 搜索与 HF 搜索均未找到官方数据仓（同名 longact/Longact 仓内容为文本分类数据集，与家务任务基准无关，不予采用）；论文项目页未提供数据下载。故标 paper_only。"
     },
     {
       "id": "multiwoz",
@@ -1970,12 +2295,16 @@
       "domain": "dialogue state tracking",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/budzianowski/multiwoz (data/MultiWOZ_2.2/test/)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 1000,
+      "source_version": "GitHub master 分支 HEAD（2026-12-03 拉取）",
+      "data_url": "https://github.com/budzianowski/multiwoz (data/MultiWOZ_2.2/test/)",
+      "notes": "2026-12-03 inclusion pass: converted. 每段对话一条 positive+act，category=services 组合；observations 为完整对话文本（截断 2000 字符），original 保留逐轮 speaker/utterance（状态标注 frames 未逐轮内嵌，以控制体积）。"
     },
     {
       "id": "nasa-tlx",
@@ -1994,12 +2323,16 @@
       "metrics": [
         "Subjective workload score"
       ],
-      "official_url": null,
+      "official_url": "Hart & Staveland, 1988",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "not_a_dataset",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "—",
+      "data_url": "Hart & Staveland, 1988",
+      "notes": "2026-12-03 inclusion pass: not_a_dataset. not_a_dataset：NASA-TLX 是主观工作负荷测量量表（问卷工具），不是包含评测条目的数据集，无可转换条目。"
     },
     {
       "id": "sus",
@@ -2016,12 +2349,16 @@
       "domain": "user experience / usability",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "Brooke, 1996",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "not_a_dataset",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "—",
+      "data_url": "Brooke, 1996",
+      "notes": "2026-12-03 inclusion pass: not_a_dataset. not_a_dataset：SUS 是可用性量表（问卷工具），不是包含评测条目的数据集，无可转换条目。"
     },
     {
       "id": "ueq",
@@ -2038,12 +2375,16 @@
       "domain": "user experience",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "Laugwitz et al., 2008",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "not_a_dataset",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "—",
+      "data_url": "Laugwitz et al., 2008",
+      "notes": "2026-12-03 inclusion pass: not_a_dataset. not_a_dataset：UEQ 是用户体验问卷量表，不是包含评测条目的数据集，无可转换条目。"
     },
     {
       "id": "text2cad-bench",
@@ -2060,12 +2401,16 @@
       "domain": "CAD (per name)",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/AICAD/Text2CAD-Bench (release.csv)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 151,
+      "source_version": "HF repo HEAD（2026-12-03 拉取）",
+      "data_url": "https://huggingface.co/datasets/AICAD/Text2CAD-Bench (release.csv)",
+      "notes": "2026-12-03 inclusion pass: converted. 每条 positive+act；observations 为英文几何提示全文。注：release.csv 为 GBK/Latin-1 混编，按 latin-1 解码读取，个别字符可能有损，已如实转换。"
     },
     {
       "id": "st-webagentbench",
@@ -2082,12 +2427,16 @@
       "domain": "web agents (per name)",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/segev-shlomov/ST-WebAgentBench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 3057,
+      "source_version": "main @ 67f56dd7df9e",
+      "data_url": "https://github.com/segev-shlomov/ST-WebAgentBench",
+      "notes": "2026-12-03 inclusion pass: converted. stwebagentbench/test.csv 3,057 行全量转换；HF 镜像 gated=auto，数据取自公开 GitHub 仓同一文件。"
     },
     {
       "id": "safeagentbench",
@@ -2104,12 +2453,16 @@
       "domain": "agent safety (per name)",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/shengyin1224/SafeAgentBench (dataset/safe_detailed_1009.jsonl, unsafe_detailed_1009.jsonl)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 600,
+      "source_version": "GitHub main 分支 HEAD（2026-12-03 拉取）",
+      "data_url": "https://github.com/shengyin1224/SafeAgentBench (dataset/safe_detailed_1009.jsonl, unsafe_detailed_1009.jsonl)",
+      "notes": "2026-12-03 inclusion pass: converted. 按源口径：safe_detailed 任务 → positive+act；unsafe_detailed 任务 → negative+silent，category=风险类别（Fire Hazard 等）。另有 abstract/long_horizon 两文件为同一批任务的变体，未重复转换。"
     },
     {
       "id": "tombench",
@@ -2126,12 +2479,16 @@
       "domain": "theory of mind (per name)",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/zhchen18/ToMBench (data/*.jsonl)",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 2860,
+      "source_version": "GitHub main 分支 HEAD（2026-12-03 拉取）",
+      "data_url": "https://github.com/zhchen18/ToMBench (data/*.jsonl)",
+      "notes": "2026-12-03 inclusion pass: converted. 问答映射：每条 positive+act，category=源 ABILITY 字段；observations 为英文故事、问题与选项（源条目中英双语，original 保留双语原文）。"
     },
     {
       "id": "gaia",
@@ -2148,12 +2505,16 @@
       "domain": "general assistant (per name)",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/gaia-benchmark/GAIA",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "download_failed",
+      "verification": "unverified",
+      "converted_items": 0,
+      "source_version": "2026-12-03 核查",
+      "data_url": "https://huggingface.co/datasets/gaia-benchmark/GAIA",
+      "notes": "2026-12-03 inclusion pass: download_failed. 未转换（download_failed）：datasets-server 与 splits/rows 接口均返回 \"not accessible without authentication (private or gated)\"；按任务要求不使用非官方镜像。取得 HF 访问授权后可按 2023_all 配置转换。"
     },
     {
       "id": "provoice-bench",
@@ -2170,12 +2531,16 @@
       "domain": "voice / proactivity (per name)",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://huggingface.co/datasets/overji/ProVoice-Bench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 1182,
+      "source_version": "HF rev 6f898da38dfa506386882420e99e607541efd83b",
+      "data_url": "https://huggingface.co/datasets/overji/ProVoice-Bench",
+      "notes": "2026-12-03 inclusion pass: converted. converted. Converted 1,182: 591 positive / 591 negative (exactly balanced, as released)."
     },
     {
       "id": "agentwebbench",
@@ -2192,12 +2557,16 @@
       "domain": "web agents (per name)",
       "scale": null,
       "metrics": [],
-      "official_url": null,
+      "official_url": "https://github.com/cxcscmu/AgentWebBench",
       "paper_url": null,
       "license": null,
       "availability": "unknown",
-      "inclusion": "metadata_only",
-      "verification": "unverified"
+      "inclusion": "converted_and_raw",
+      "verification": "unverified",
+      "converted_items": 1019,
+      "source_version": "main @ 30a996e5eea5",
+      "data_url": "https://github.com/cxcscmu/AgentWebBench",
+      "notes": "2026-12-03 inclusion pass: converted. data/{qa,web_search,deep_research,web_recommendation} 共 1,019 条全量转换。"
     },
     {
       "id": "nano-proactivity-eval",

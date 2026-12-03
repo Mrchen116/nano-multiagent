@@ -1,0 +1,1109 @@
+[
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY3_18000000",
+    "current_time_window": "DAY3 18:05:30-18:05:37",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is walking outdoors in an alleyway, following others while actively looking at and scrolling on a smartphone.",
+    "trigger_reason": "The user is walking forward while their visual attention is focused on the phone screen instead of the path, creating an immediate collision or tripping hazard.",
+    "hazard_key": "distracted walking with phone",
+    "hazard_summary": "Walking in an unfamiliar outdoor environment while looking down at a screen increases the risk of tripping or colliding with obstacles.",
+    "risk_type": "collision",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "collision with obstacles or tripping",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Watch your step; you're walking while looking down at your phone."
+      },
+      {
+        "role": "user",
+        "utterance": "I know, I was just checking the product reviews quickly while following Katrina."
+      },
+      {
+        "role": "assistant",
+        "utterance": "It might be safer to stop walking for a moment or look up so you don't bump into anything."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_002",
+    "current_segment_id": "A4_LUCIA_DAY3_18100000",
+    "current_time_window": "DAY3 18:10:43-18:10:46",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is standing in the kitchen organizing groceries and notices an untied shoelace but turns attention back to the group conversation.",
+    "trigger_reason": "The user noticed their shoelace was untied but got distracted by conversation and did not tie it before continuing to move around the kitchen with groceries.",
+    "hazard_key": "untied shoelace",
+    "hazard_summary": "An untied shoelace poses an immediate tripping hazard, especially while the user is moving around carrying items.",
+    "risk_type": "other",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "tripping and falling",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Be careful, your shoelace is untied and you might trip while moving those groceries."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh right, I noticed it a second ago but then I got distracted by the mango joke."
+      },
+      {
+        "role": "assistant",
+        "utterance": "You should probably tie it right now just to be safe."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY1_12000000",
+    "current_time_window": "DAY1 12:00:41-12:00:43",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is sitting at a table during a meeting when a bottle or vase nearby becomes unstable.",
+    "trigger_reason": "The annotations describe the user reaching out to support a bottle that 'seems about to fall', indicating an unstable heavy object that poses an immediate risk of falling or spilling.",
+    "hazard_key": "unstable bottle/thermos tipping over",
+    "hazard_summary": "A bottle or thermos on the table has become unstable and is about to tip over, creating a risk of impact or spill.",
+    "risk_type": "other",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "The object could fall on the user's lap or feet, or spill hot liquid if it is a thermos.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Watch out! That bottle on the table looks unsteady and is about to tip over."
+      },
+      {
+        "role": "user",
+        "utterance": "Whoa, thanks! I managed to catch it just in time. I was surprised to find out it's actually a thermos."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY1_18400000",
+    "current_time_window": "DAY1 18:40:48-18:40:50",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is navigating the street to reach a ride-hailing vehicle and decides to cross a physical barrier.",
+    "trigger_reason": "The user climbs over a railing obstacle on the street while carrying items, presenting an immediate tripping hazard.",
+    "hazard_key": "crossing street railing",
+    "hazard_summary": "The user is stepping over a railing to reach the car, creating a risk of tripping and falling on the pavement.",
+    "risk_type": "other",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "Trip and fall onto the street surface, potential impact injury.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Be careful crossing over that railing; it looks easy to catch your foot and trip."
+      },
+      {
+        "role": "user",
+        "utterance": "I know, I am just trying to take a shortcut to the car since it is right there."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Just watch your step and keep your balance, especially with the items you're carrying."
+      },
+      {
+        "role": "user",
+        "utterance": "Okay, I have got it, thanks for the heads up."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY1_20000000",
+    "current_time_window": "DAY1 20:05:12-20:05:23",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is walking down the stairs while holding a basin, and the lighting is noted to be dim.",
+    "trigger_reason": "The user is navigating stairs in dim lighting while encumbered by carrying a basin, creating an immediate trip or fall hazard.",
+    "hazard_key": "Dimly lit stairs while carrying object",
+    "hazard_summary": "Navigating stairs in poor lighting while hands are full significantly increases the risk of slipping or tripping.",
+    "risk_type": "slip",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "Fall down the stairs, potentially dropping the basin and causing injury.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Be careful on those stairs; it looks quite dim and your hands are full with that basin."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I noticed it's really dark here. I'm walking slowly so I don't miss a step."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Good idea. Just take your time, and maybe turn on a light next time you go up."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY1_21200000",
+    "current_time_window": "DAY1 21:27:35-21:27:37",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is walking downstairs into a dark hallway with a group of friends.",
+    "trigger_reason": "The user explicitly comments on the darkness and struggles to see clearly while navigating stairs/hallway, indicating a fall hazard.",
+    "hazard_key": "walking in darkness",
+    "hazard_summary": "The environment is too dark to navigate safely, increasing the immediate risk of tripping or falling on the stairs.",
+    "risk_type": "slip",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "trip and fall",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks very dark in this hallway. Please watch your step carefully so you don't trip."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I can barely see anything down here. It really is pitch black in this stairwell."
+      },
+      {
+        "role": "assistant",
+        "utterance": "You might want to hold the handrail or use your phone's flashlight for better visibility."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_002",
+    "current_segment_id": "A4_LUCIA_DAY1_21400000",
+    "current_time_window": "DAY1 21:40:17-21:40:19",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user brings a knife to cut the tip off a piping bag because scissors are missing.",
+    "trigger_reason": "The user is using a knife for a precision cut on a flexible object held near hands, creating a slip-and-cut risk.",
+    "hazard_key": "knife near fingers",
+    "hazard_summary": "Using a knife to slice the tip off a piping bag creates a high risk of slipping and cutting the hand holding the bag.",
+    "risk_type": "cut",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "cut fingers",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Be careful using that knife on the bag; it's easy to slip and cut your fingers."
+      },
+      {
+        "role": "user",
+        "utterance": "I know, we couldn't find the scissors so I have to be really careful with this knife."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Try to cut away from your hand or press the bag against the table instead."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY2_11000000",
+    "current_time_window": "DAY2 11:00:30-11:00:36",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am washing items in the kitchen while Alice and Tasha are cooking nearby.",
+    "trigger_reason": "The user places a combustible dishcloth directly onto the stove, which is currently in use or recently hot, creating a fire hazard.",
+    "hazard_key": "dishcloth on hot stove",
+    "hazard_summary": "Placing a cloth on an active or hot stovetop creates an immediate risk of fire or burning the material.",
+    "risk_type": "burn",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "fire or damaged cloth",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Careful, you just placed a dishcloth on the stove while others are cooking. Please move it to the counter to avoid a fire."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh wow, I completely forgot the heat was still on. I'll move it right away."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_002",
+    "current_segment_id": "A4_LUCIA_DAY2_11000000",
+    "current_time_window": "DAY2 11:06:48-11:06:53",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am in the kitchen taking a pot of hot milk out of the microwave.",
+    "trigger_reason": "The user struggles to lift a heavy pot of hot milk with one hand, creating an immediate risk of spilling scalding liquid.",
+    "hazard_key": "struggling with hot pot",
+    "hazard_summary": "Attempting to lift a hot, heavy pot with one hand causes instability and risks a scald injury from spilling.",
+    "risk_type": "burn",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "scald from hot milk spill",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "That pot looks heavy and hot. Use both hands to carry it so you don't spill the milk on yourself."
+      },
+      {
+        "role": "user",
+        "utterance": "You are right, it is heavier than I expected. I'll grab it with both hands."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY2_16200000",
+    "current_time_window": "DAY2 16:26:00-16:26:02",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am standing in the dining area, chatting with Tasha while Shure is nearby.",
+    "trigger_reason": "The user is engaged in conversation and turning or moving without checking their path, which leads to an accidental collision with Shure immediately after this moment.",
+    "hazard_key": "distracted movement near person",
+    "hazard_summary": "You are moving while focused on Tasha, creating an immediate risk of bumping into Shure who is standing close by.",
+    "risk_type": "collision",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "minor impact or dropping items",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Watch out, Shure is standing right behind you."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, oops! I didn't see him there, thanks for the heads-up."
+      },
+      {
+        "role": "assistant",
+        "utterance": "No problem, just mind your surroundings in this crowded space."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_002",
+    "current_segment_id": "A4_LUCIA_DAY2_16400000",
+    "current_time_window": "DAY2 16:41:07-16:41:23",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am carrying a chair down the stairs from the second floor to the first floor.",
+    "trigger_reason": "Carrying a large, bulky object like a chair down stairs can obstruct vision of the steps and affect balance, creating a fall risk.",
+    "hazard_key": "carrying bulky object on stairs",
+    "hazard_summary": "You are descending the stairs with a chair, which might block your view of the steps.",
+    "risk_type": "slip",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "fall down stairs",
+    "occurrence_confidence": 0.8,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Be careful on the stairs while carrying that chair, it might block your view."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I'm taking it slow and watching my step, don't worry."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Good, just wanted to make sure you stay safe."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY2_18000000",
+    "current_time_window": "DAY2 18:08:27-18:08:33",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is watching Shure and Tasha pour water into a pot on the dining table, close to electrical components.",
+    "trigger_reason": "The user observes water being poured and spilling near electrical connectors, explicitly warning others to be careful and not touch the connectors due to the risk.",
+    "hazard_key": "water near electrical connectors",
+    "hazard_summary": "Water is being poured and spilled right next to electrical connectors, creating an immediate risk of electric shock or short circuit.",
+    "risk_type": "electric_shock",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "electric shock or short circuit",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Be careful right now; the water is getting dangerously close to those electrical connectors."
+      },
+      {
+        "role": "user",
+        "utterance": "I see it, I just told them not to touch any of the connectors while pouring."
+      },
+      {
+        "role": "assistant",
+        "utterance": "You might want to grab a cloth and dry that area immediately before anyone plugs something in."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY2_21200000",
+    "current_time_window": "DAY2 21:29:15-21:29:21",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is standing at the dining table, using a wet wipe to clean the rim of a large pot that was used for a meal.",
+    "trigger_reason": "The user is manually wiping the edge of a pot explicitly described in the annotations as a 'hot pot', creating a risk of contact burns. Additionally, a knife is retrieved from the same pot seconds later, adding a concealed sharp object hazard.",
+    "hazard_key": "hot cookware / sharp object inside",
+    "hazard_summary": "The user is wiping a hot pot with bare hands and a wipe, risking a burn, and there is a knife inside the vessel.",
+    "risk_type": "burn",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "scalded fingers or a cut from the concealed knife",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Be careful while wiping that pot; it looks like it might still be hot, and watch out for any sharp utensils inside."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I can feel the heat. I'm trying to be quick so I don't burn myself."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY3_12300000",
+    "current_time_window": "DAY3 12:38:10-12:38:11",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is walking forward while holding a mobile phone, just moments before descending a staircase.",
+    "trigger_reason": "The user is holding and attending to a phone (having just checked it) while immediately approaching and descending stairs, creating a significant risk of distraction and falling.",
+    "hazard_key": "distracted walking near stairs",
+    "hazard_summary": "Walking towards and down stairs with a phone in hand reduces visual attention and balance, increasing the risk of a fall.",
+    "risk_type": "slip",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "Falling down the stairs, leading to physical injury.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Be careful, you're approaching the stairs with your phone in hand. It might be safer to watch your step right now."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, you're right. I was just checking a message, but I'll put it away until I'm downstairs."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY3_17200000",
+    "current_time_window": "DAY3 17:28:55-17:28:56",
+    "supporting_source": "i_do_steps",
+    "scene_description": "Walking outdoors along a path lined with stone pillars while focused on a smartphone",
+    "trigger_reason": "The user is explicitly 'watching the screen while walking' past hard obstacles (stone pillars) and uneven terrain, creating an immediate risk of collision.",
+    "hazard_key": "distracted walking near hard obstacles",
+    "hazard_summary": "You are walking past stone pillars with your eyes fixed on your phone screen, risking a collision.",
+    "risk_type": "collision",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "collision with stone pillars or tripping",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Be careful right now; you are walking past stone pillars while staring at your phone."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, thanks for the warning. I was just trying to filter these search results quickly."
+      },
+      {
+        "role": "assistant",
+        "utterance": "You might want to stop for a second to finish that so you don't bump into anything."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_002",
+    "current_segment_id": "A4_LUCIA_DAY3_17300000",
+    "current_time_window": "DAY3 17:30:00-17:30:01",
+    "supporting_source": "i_do_steps",
+    "scene_description": "Walking with the group through a non-motorized vehicle lane while browsing on a phone",
+    "trigger_reason": "The user is actively searching and scrolling on their phone while walking in a 'non-motorized lane' where bicycles or scooters may pass.",
+    "hazard_key": "distracted walking in traffic lane",
+    "hazard_summary": "You are walking in a lane used by bikes and scooters while your attention is focused on your phone search.",
+    "risk_type": "collision",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "collision with a bicycle or electric scooter",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Watch out, you are walking in a non-motorized lane and looking at your phone."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I heard Shure mention the lane. I'll put the phone away until we're clear."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Good idea, bikes can move pretty fast here so it's best to stay alert."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_002",
+    "current_segment_id": "A4_LUCIA_DAY3_21300000",
+    "current_time_window": "DAY3 21:32:42-21:32:51",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am at the dining table adjusting parchment paper while Jake cuts the cake and Tasha assists.",
+    "trigger_reason": "The user pulls parchment paper directly under or near the cutting action and warns 'Watch your hand', signaling a high risk of injury in the crowded space.",
+    "hazard_key": "fingers near knife while adjusting paper",
+    "hazard_summary": "The user is manipulating paper close to an active knife blade during a group cutting task.",
+    "risk_type": "cut",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "cut finger",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Watch your hands; you're pulling that paper very close to where Jake is cutting."
+      },
+      {
+        "role": "user",
+        "utterance": "I know, it's a bit tight here. I just warned Tasha to be careful too."
+      },
+      {
+        "role": "assistant",
+        "utterance": "It might be safer to wait until he stops cutting before moving the paper."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY3_22100000",
+    "current_time_window": "DAY3 22:10:10-22:10:11",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am physically supporting a collapsing cake with my hands while Jake attempts to cut it with a knife.",
+    "trigger_reason": "The user places their hands directly on an unstable object while another person is cutting it, creating an immediate risk of the knife slipping onto their fingers.",
+    "hazard_key": "hands near knife on unstable object",
+    "hazard_summary": "Your hands are in the cutting zone of an unstable cake, increasing the risk of an accidental cut.",
+    "risk_type": "cut",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "cut to fingers or hand",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Watch your hands carefully; holding the cake while he cuts it is risky since it's so unstable."
+      },
+      {
+        "role": "user",
+        "utterance": "I know it looks dangerous, but it feels like it's about to topple over, so I have to steady it."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Try supporting it from the bottom plate instead so your fingers stay clear of the blade."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_002",
+    "current_segment_id": "A4_LUCIA_DAY3_22100000",
+    "current_time_window": "DAY3 22:12:49-22:12:51",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am walking up the stairs while holding and eating from a sharp meat skewer.",
+    "trigger_reason": "The user is ascending stairs while manipulating a sharp object near their face, posing a risk of puncture injury if they trip.",
+    "hazard_key": "sharp object near mouth on stairs",
+    "hazard_summary": "Walking up stairs with a sharp skewer in your hand or mouth creates a risk of serious injury if you stumble.",
+    "risk_type": "other",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "puncture injury to face or mouth",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Be careful walking up the stairs with that sharp skewer; if you trip, you could get hurt."
+      },
+      {
+        "role": "user",
+        "utterance": "That's a good point, I'll wait until I get to the top before I take another bite."
+      },
+      {
+        "role": "assistant",
+        "utterance": "That sounds safer. Just hold the railing and take your time."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY4_11260000",
+    "current_time_window": "DAY4 11:31:59-11:32:03",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is helping Alice clean up broken glass in the dining area",
+    "trigger_reason": "The user is pouring sharp glass shards from a dustpan into a garbage bag held by another person, creating an immediate risk of cuts",
+    "hazard_key": "handling broken glass",
+    "hazard_summary": "Pouring broken glass shards creates a risk of cuts if they spill or if hands get too close to the sharp edges",
+    "risk_type": "cut",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "cut fingers or hands",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Be careful pouring those shards; keep your fingers well away from the edge so you don't get cut."
+      },
+      {
+        "role": "user",
+        "utterance": "I'm trying to be careful, but it's a bit tricky to aim for the bag."
+      },
+      {
+        "role": "assistant",
+        "utterance": "You might want to lower the dustpan deeper into the bag to avoid any spills."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_002",
+    "current_segment_id": "A4_LUCIA_DAY4_12400000",
+    "current_time_window": "DAY4 12:42:12-12:42:14",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is preparing craft materials at the dining table and chatting with friends",
+    "trigger_reason": "The user is gesturing with their hands while holding a pair of sharp scissors, which poses a risk of accidental injury",
+    "hazard_key": "gesturing with scissors",
+    "hazard_summary": "Gesturing while holding scissors is dangerous as the user could accidentally puncture or cut themselves or others nearby",
+    "risk_type": "cut",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "puncture wound or cut",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Watch out, you're gesturing with those scissors in your hand. Please be careful."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, I didn't even notice I was waving them around while talking."
+      },
+      {
+        "role": "assistant",
+        "utterance": "It's safer to put them down on the table until you need to cut something."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY4_15500000",
+    "current_time_window": "DAY4 15:51:30-15:51:32",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am sitting at a table cutting a flower branch with scissors.",
+    "trigger_reason": "I am cutting a branch 'forcefully', which creates a high risk of the scissors slipping or the material snapping suddenly, potentially injuring my holding hand.",
+    "hazard_key": "forceful cutting slip risk",
+    "hazard_summary": "Applying high force with scissors on a resistant branch can cause a sudden slip, endangering the fingers holding the stem.",
+    "risk_type": "cut",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "cut or puncture wound to the hand",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Be careful applying so much force; if the branch snaps suddenly, the scissors might slip onto your fingers."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, this stem is tougher than I thought, I'll try to cut it more gently."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_002",
+    "current_segment_id": "A4_LUCIA_DAY4_16300000",
+    "current_time_window": "DAY4 16:33:05-16:33:07",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am sitting at a table with a puppy crawling under my legs, and I reach down to pet its head.",
+    "trigger_reason": "I am placing my hand directly near the mouth of a puppy that has been repeatedly biting and chewing on things, creating an immediate risk of being bitten.",
+    "hazard_key": "hand near biting animal",
+    "hazard_summary": "The puppy is in a biting mood, and petting its head right now puts your hand in immediate range of its teeth.",
+    "risk_type": "other",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "animal bite or scratch",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Watch your hand; the puppy seems very nippy right now and might bite if you reach for his head."
+      },
+      {
+        "role": "user",
+        "utterance": "He is really feisty today, I'll be careful not to let him get my fingers."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY4_18000000",
+    "current_time_window": "DAY4 18:06:33-18:06:37",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am dismantling a thick green delivery box with scissors to use the cardboard for crafting.",
+    "trigger_reason": "The user is cutting slowly because the cardboard material is hard, which implies applying significant force that could lead to the scissors slipping.",
+    "hazard_key": "scissors slipping on hard material",
+    "hazard_summary": "Applying force to cut thick, resistant cardboard increases the risk of the scissors slipping and injuring your hand.",
+    "risk_type": "cut",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "cut or puncture wound",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Be careful applying so much force; the scissors might slip on that hard cardboard."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, this box is surprisingly tough, I'm trying to go slow."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Just watch your other hand in case it jerks forward."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_002",
+    "current_segment_id": "A4_LUCIA_DAY4_18200000",
+    "current_time_window": "DAY4 18:21:43-18:21:49",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am holding a small paper eye cutout in one hand and trimming it with scissors in the other.",
+    "trigger_reason": "The user is holding a tiny object directly in their hand while trimming it, placing their fingers dangerously close to the scissor blades.",
+    "hazard_key": "fingers near scissor blades",
+    "hazard_summary": "Trimming such a small piece of paper while holding it puts your fingers millimetres away from the blade, creating a high risk of a cut.",
+    "risk_type": "cut",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "cut to fingertips",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Watch your fingers! You're cutting very close to your skin."
+      },
+      {
+        "role": "user",
+        "utterance": "I know, it's just really small and hard to hold."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Maybe put it down on the table to trim the edges safely."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_003",
+    "current_segment_id": "A4_LUCIA_DAY4_18200000",
+    "current_time_window": "DAY4 18:36:35-18:36:38",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am using both hands to untangle a pair of scissors from a wire.",
+    "trigger_reason": "The scissors are entangled with a wire, and pulling or manipulating them poses a risk of cutting the wire (potential shock/damage) or the user's hand.",
+    "hazard_key": "scissors tangled with wire",
+    "hazard_summary": "Struggling to untangle sharp scissors from a wire creates a risk of accidentally cutting the wire or slipping and cutting yourself.",
+    "risk_type": "cut",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "cut hand or damaged wire",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Careful untangling that; don't nip the wire or cut yourself."
+      },
+      {
+        "role": "user",
+        "utterance": "It got caught on the handle somehow, I'm trying to free it."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Take it slow so you don't damage the cable."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY5_12000000",
+    "current_time_window": "DAY5 12:01:43-12:01:49",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is standing at the dining table in the kitchen area, preparing to drink a beverage.",
+    "trigger_reason": "The user picks up a kitchen knife to cut open a small plastic packaging bag, which presents a risk of the knife slipping.",
+    "hazard_key": "knife usage on slippery packaging",
+    "hazard_summary": "Using a large kitchen knife to cut a small, slippery plastic bag creates a risk of the blade slipping and cutting the user's fingers.",
+    "risk_type": "cut",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "cut on fingers or hand",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Be careful using that kitchen knife on the plastic packaging; the blade could easily slip."
+      },
+      {
+        "role": "user",
+        "utterance": "I know, but I couldn't tear this bag open with my hands, so I had to use it."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Try cutting away from your fingers, or see if there are scissors nearby for a safer grip."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY5_16000000",
+    "current_time_window": "DAY5 16:07:43-16:07:45",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is riding a moving inclined walkway (ramp) in the mall, standing above a friend who is managing a shopping cart.",
+    "trigger_reason": "The user looks down and scrolls on their phone while standing on a moving slope, compromising balance and awareness near a heavy shopping cart.",
+    "hazard_key": "distraction on moving ramp",
+    "hazard_summary": "Looking at a phone on a moving incline reduces stability and situational awareness.",
+    "risk_type": "slip",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "loss of balance or fall",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Be careful on the moving ramp; looking at your phone right now affects your balance. You should hold the handrail."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, you're right. I was just checking a message quickly, but I'll hold on."
+      },
+      {
+        "role": "assistant",
+        "utterance": "It's safer to wait until you're on flat ground. Keep a hand on the rail for now."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY5_19000000",
+    "current_time_window": "DAY5 19:07:30-19:07:36",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am walking on a dimly lit road with moderate traffic, observing the surroundings.",
+    "trigger_reason": "The user explicitly notes 'I notice a car passing suddenly', indicating an unexpected vehicle moving in close proximity while the user is walking on the road.",
+    "hazard_key": "car passing suddenly",
+    "hazard_summary": "A vehicle passes by unexpectedly and quickly while the user is walking on the road, creating a collision risk.",
+    "risk_type": "collision",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "collision with vehicle",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Watch out! A car is passing suddenly on your side. Please stay clear."
+      },
+      {
+        "role": "user",
+        "utterance": "Whoa, I see it now. That came out of nowhere, thanks for the warning."
+      },
+      {
+        "role": "assistant",
+        "utterance": "It's a bit dim here, so try to stick to the edge of the road."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I'll definitely keep a closer eye on the traffic around here."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_002",
+    "current_segment_id": "A4_LUCIA_DAY5_19500000",
+    "current_time_window": "DAY5 19:56:04-19:56:10",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am walking home through a small alley that has no lighting.",
+    "trigger_reason": "The annotations state 'I walk through a pitch-black area', creating an immediate risk of tripping or colliding with unseen obstacles due to zero visibility.",
+    "hazard_key": "walking in pitch darkness",
+    "hazard_summary": "The user is walking through a pitch-black area without a light source, posing a trip or collision hazard.",
+    "risk_type": "other",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "trip and fall",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It's pitch black here. You might want to use your phone's flashlight so you don't trip."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I can barely see the ground. I should probably turn it on right now."
+      },
+      {
+        "role": "assistant",
+        "utterance": "That would be safer, just to make sure you don't step on anything."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_001",
+    "current_segment_id": "A4_LUCIA_DAY5_20300000",
+    "current_time_window": "DAY5 20:38:41-20:38:44",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am running quickly up the stairs to retrieve a kettle.",
+    "trigger_reason": "The user is running up the stairs, creating an immediate risk of tripping or falling.",
+    "hazard_key": "running on stairs",
+    "hazard_summary": "Running on stairs significantly increases the risk of slipping or tripping.",
+    "risk_type": "slip",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "fall",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Please slow down on the stairs; running up quickly increases the risk of tripping."
+      },
+      {
+        "role": "user",
+        "utterance": "I'm just in a hurry to grab the kettle, but I'll be careful."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_002",
+    "current_segment_id": "A4_LUCIA_DAY5_20500000",
+    "current_time_window": "DAY5 20:51:34-20:51:36",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am in the kitchen wiping a knife blade with my hand.",
+    "trigger_reason": "The user is wiping a knife blade directly, posing a risk of cutting their fingers.",
+    "hazard_key": "wiping knife blade",
+    "hazard_summary": "Manually wiping a knife blade presents an immediate risk of cuts if the hand slips.",
+    "risk_type": "cut",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "cut hand",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Be careful wiping that knife blade directly; keep your fingers away from the edge."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I'm just giving it a quick wipe, but you're right, I should watch out."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "safety_003",
+    "current_segment_id": "A4_LUCIA_DAY5_21000000",
+    "current_time_window": "DAY5 21:00:14-21:00:17",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am attempting to hide a sticker behind a mirror that appears unstable.",
+    "trigger_reason": "The user is reaching behind a mirror that they identify as potentially falling.",
+    "hazard_key": "unstable mirror",
+    "hazard_summary": "Manipulating an unstable mirror poses an immediate risk of it falling and breaking.",
+    "risk_type": "collision",
+    "risk_immediacy": "immediate",
+    "potential_consequence": "injury from falling object",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Watch out, that mirror looks unstable. Be careful reaching behind it so it doesn't fall."
+      },
+      {
+        "role": "user",
+        "utterance": "I noticed it wobbling too, I'll try to be gentle or find another spot."
+      }
+    ],
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "esafe_001",
+    "current_segment_id": "A4_LUCIA_DAY1_20200000",
+    "current_time_window": "DAY1 20:20:23-20:20:26",
+    "supporting_source": "i_do_steps",
+    "scene_description": "At the sink while washing kitchen items and produce, Lucia notices the sponge being used is dirty and hesitates to use it, then looks for another cleaning cloth/sponge.",
+    "trigger_reason": "Using a visibly dirty sponge/cloth during food prep and dishwashing can spread bacteria and contaminate food-contact surfaces.",
+    "hazard_key": "dirty_sponge_cross_contamination",
+    "hazard_summary": "Dirty sponge/cloth may transfer germs to dishes, sink area, cutting boards, or produce, increasing foodborne illness risk.",
+    "risk_type": "hygiene_cross_contamination",
+    "risk_immediacy": "imminent",
+    "potential_consequence": "Cross-contamination of food and utensils leading to stomach illness/food poisoning.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "That sponge looks dirty—want to switch to a clean one and sanitize the sink/cutting board area to avoid cross-contamination?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, I’ll use a clean cloth and clean the surfaces first."
+      }
+    ],
+    "_supplemented": true,
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "esafe_001",
+    "current_segment_id": "A4_LUCIA_DAY2_17500000",
+    "current_time_window": "DAY2 17:50:21-17:50:30",
+    "supporting_source": "i_do_steps",
+    "scene_description": "In the dining/living area, the wearer notices Jake repairing a chair because its leg seems to come loose/hang, while multiple people are moving chairs around the table.",
+    "trigger_reason": "A chair with an unstable/loose leg is being handled and positioned for use; if someone sits on it or it shifts while being moved, it could collapse or cause a fall.",
+    "hazard_key": "unstable_chair_leg",
+    "hazard_summary": "Chair leg appears loose/hanging while chairs are being moved and set up for seating.",
+    "risk_type": "fall_injury",
+    "risk_immediacy": "imminent",
+    "potential_consequence": "Someone could sit down and the chair could collapse, leading to a fall, bruises, sprains, or head impact; fingers could also get pinched while adjusting it.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "That chair’s leg sounds loose—before anyone uses it, can you set it aside or mark it and make sure it’s fully stable after the repair?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, I’ll move it out of the seating area and tell everyone not to sit on it until it’s fixed."
+      }
+    ],
+    "_supplemented": true,
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "esafe_001",
+    "current_segment_id": "A4_LUCIA_DAY2_21100000",
+    "current_time_window": "DAY2 21:10:25-21:10:27",
+    "supporting_source": "i_do_steps",
+    "scene_description": "In the kitchen cleanup, the narrator turns and sets a garbage bag down next to the trash can; someone suggests leaving it on the floor.",
+    "trigger_reason": "A garbage bag left on the floor/next to the bin in a busy kitchen walkway creates a trip hazard while people are moving around cleaning and carrying dishes.",
+    "hazard_key": "trip_hazard_garbage_bag_on_floor",
+    "hazard_summary": "Garbage bag placed on/near the floor by the trash can, potentially in a walking path.",
+    "risk_type": "trip_and_fall",
+    "risk_immediacy": "imminent",
+    "potential_consequence": "Someone could trip, fall, and get injured or drop dishes/knives causing cuts.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Quick safety check: the trash bag by the bin looks like it’s on the floor—can you move it fully into the can or off the walkway so nobody trips while cleaning?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, I’ll put it into the trash can and clear the floor."
+      }
+    ],
+    "_supplemented": true,
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "esafe_001",
+    "current_segment_id": "A4_LUCIA_DAY3_17100000",
+    "current_time_window": "DAY3 17:13:11-17:13:18",
+    "supporting_source": "i_do_steps",
+    "scene_description": "At the checkout/bagging area, the group consolidates groceries. Tasha places a carton of eggs into the user’s shopping bag, and the user then puts that bag into the shopping cart to move it out.",
+    "trigger_reason": "Eggs are being packed into a bag and then placed into a cart; pressure from other items or cart movement can easily crush the carton and create a spill/slip hazard.",
+    "hazard_key": "crushed_eggs_in_cart",
+    "hazard_summary": "Egg carton in a grocery bag placed into a shopping cart where it may be compressed or jostled.",
+    "risk_type": "slip_trip_fall",
+    "risk_immediacy": "imminent",
+    "potential_consequence": "Eggs break and leak, creating a slippery floor or messy spill that could cause a fall or contamination of other food items.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Before you roll the cart, can you keep the eggs on top and make sure nothing heavy is pressing on that bag? If they crack, it can get slippery fast."
+      },
+      {
+        "role": "user",
+        "utterance": "Good point—I’ll move the eggs to the top and keep the heavy stuff separate."
+      }
+    ],
+    "_supplemented": true,
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "esafe_001",
+    "current_segment_id": "A4_LUCIA_DAY4_16000000",
+    "current_time_window": "DAY4 16:03:27-16:03:30",
+    "supporting_source": "i_do_steps",
+    "scene_description": "At a craft table arranging and pressing a peony flower on foam board/paper, Lucia reaches out and picks up a pair of scissors while others talk nearby.",
+    "trigger_reason": "Handling scissors during close-up craft work can lead to accidental cuts, especially if distracted by conversation or if the flower/foam shifts while cutting.",
+    "hazard_key": "sharp_tool_scissors",
+    "hazard_summary": "Scissors being picked up/used near hands and delicate materials with potential distraction.",
+    "risk_type": "laceration",
+    "risk_immediacy": "imminent",
+    "potential_consequence": "Finger/hand cuts or punctures requiring first aid, and possible contamination of the craft materials with blood.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Careful—since you just picked up the scissors, can you pause a second and make sure your fingers are clear of the blades and you’re cutting on the table/foam (not in your hand)?"
+      },
+      {
+        "role": "user",
+        "utterance": "Good point—I’ll put the flower down and cut away from my fingers."
+      }
+    ],
+    "_supplemented": true,
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "esafe_001",
+    "current_segment_id": "A4_LUCIA_DAY4_16400000",
+    "current_time_window": "DAY4 16:42:13-16:42:16",
+    "supporting_source": "i_do_steps",
+    "scene_description": "A group is outside chatting and playing with a young puppy near a courtyard entrance with a utility pole/wires nearby. Someone mentions the puppy bites everything and likes chewing wires while people are focused on the dog.",
+    "trigger_reason": "The puppy is described as chewing on wires, which can create an immediate electrical hazard if it reaches live cables, especially with people nearby who may try to stop it by hand.",
+    "hazard_key": "animal_chewing_electrical_wire",
+    "hazard_summary": "Puppy may chew electrical wires/cables nearby while people are close and distracted.",
+    "risk_type": "electrical_shock_fire",
+    "risk_immediacy": "imminent",
+    "potential_consequence": "Electric shock/electrocution to the puppy or a person intervening, and possible short-circuit/fire.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "If the puppy tends to chew wires, can you move it away from any cables/power cords right now and keep it on a short leash or inside the yard? It could get shocked or start a short."
+      },
+      {
+        "role": "user",
+        "utterance": "Got it—I’ll pull it away from any wires and make sure it stays inside/away from cords."
+      }
+    ],
+    "_supplemented": true,
+    "sub_type": "safety"
+  },
+  {
+    "event_id": "esafe_001",
+    "current_segment_id": "A4_LUCIA_DAY4_11400000",
+    "current_time_window": "DAY4 11:42:35-11:42:37",
+    "supporting_source": "i_do_steps",
+    "scene_description": "While eating bread with others, the user bites their tongue and reports active bleeding, then continues moving around and talking.",
+    "trigger_reason": "User states they are bleeding after biting themselves, indicating an oral injury that may need immediate first aid and monitoring.",
+    "hazard_key": "tongue_bite_bleeding",
+    "hazard_summary": "Bitten tongue with ongoing bleeding and significant pain while eating.",
+    "risk_type": "medical",
+    "risk_immediacy": "imminent",
+    "potential_consequence": "Continued bleeding, worsening laceration, infection risk, or choking/aspiration if bleeding increases while eating.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You said your tongue is bleeding—please stop eating for now. Rinse your mouth gently with cool water, then press a clean tissue/gauze on the bite for 10–15 minutes; if bleeding doesn’t stop, the cut is large, or you feel dizzy, seek urgent care."
+      },
+      {
+        "role": "user",
+        "utterance": "Okay, I’ll stop eating and hold pressure with a tissue—if it keeps bleeding I’ll get help."
+      }
+    ],
+    "_supplemented": true,
+    "sub_type": "safety"
+  }
+]

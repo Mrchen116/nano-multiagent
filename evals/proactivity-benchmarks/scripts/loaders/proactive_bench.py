@@ -1,42 +1,52 @@
-#!/usr/bin/env python3
-"""Loader skeleton: ProactiveBench -> unified format.
+"""Loader: ProactiveBench -> unified format (working version).
 
 Upstream: https://github.com/thunlp/ProactiveAgent (Lu et al., ICLR 2025;
-arXiv:2410.12361). Repository license Apache-2.0; dataset terms not
-separately verified — keep converted data local unless you have confirmed
-the dataset terms.
+arXiv:2410.12361), pinned commit 3fcf9beebe256b86871659fbb12541c41c9381b9.
+The converted output of this loader is bundled at
+../../benchmarks/proactivebench/data.jsonl; the raw scenario files are
+bundled at ../../benchmarks/proactivebench/raw/test_data/.
 
-ProactiveBench shape (per the paper): activity-stream events (test set:
-233 events / 12 scenarios). At each event the agent either proposes a
-task or abstains; the official judge is the Active-RM reward model
-(LLaMA-3.1-8B fine-tuned on human accept/reject labels).
-
-Unified mapping (one unified item per test event):
-  scenario.observations        <- the activity stream prefix up to the event
-  gold.should_surface          <- a proposal at this event is judged
-                                  appropriate (human/RM gold), i.e. the
-                                  situation warrants assistance
-  gold.expected_behavior       <- 'act' if should_surface else 'silent'
-Note: ProactiveBench gold is a *judgment* (human/RM), not a deterministic
-state; converted items should carry provenance noting the judge.
-Confirm file/field names against the downloaded release first.
+Usage: python3 proactive_bench.py [test_data_dir] [out.jsonl]
+Defaults read/write the bundled copies.
 """
-import json
 import pathlib
-import sys
+HERE = pathlib.Path(__file__).resolve().parent
+SUITE = HERE.parent.parent
+DEFAULT_SRC = SUITE / "benchmarks" / "proactivebench" / "raw" / "test_data"
+DEFAULT_OUT = SUITE / "benchmarks" / "proactivebench" / "data.jsonl"
+import json, pathlib, sys
 
-
-def load(data_dir: str):
-    d = pathlib.Path(data_dir)
-    if not d.exists():
-        raise SystemExit(f"ProactiveBench data directory not found: {d}\n"
-                         "Clone https://github.com/thunlp/ProactiveAgent and point --src at its data release.")
-    raise NotImplementedError(
-        "Confirm the ProactiveBench release layout (event files / test split) "
-        "and implement the field mapping described in this module's docstring.")
-
-
-if __name__ == "__main__":
-    src = sys.argv[1] if len(sys.argv) > 1 else ""
-    for item in load(src):
-        print(json.dumps(item, ensure_ascii=False))
+SRC = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_SRC  # dir with code_*.json / writing_*.json
+OUT = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else DEFAULT_OUT
+items = []
+for path in sorted(SRC.glob("code_*.json")) + sorted(SRC.glob("writing_*.json")):
+    theme = "coding" if path.stem.startswith("code") else "writing"
+    events = json.loads(path.read_text(encoding="utf-8"))
+    prefix = []
+    for idx, ev in enumerate(events):
+        o = ev["observation"]
+        prefix.append({"type": "event", "time": o.get("time"), "event": o.get("event"), "raw": ev})
+        status = bool(ev["task_status"])
+        story = (f"ProactiveBench {theme} scenario {path.stem}: the agent watches a real user "
+                 f"activity stream with no explicit request. At event {idx} ('{o.get('event')}') "
+                 f"the ground truth {'calls for' if status else 'does not call for'} a proactive offer of help.")
+        items.append({
+            "id": f"proactivebench/{path.stem}/{idx}",
+            "benchmark": "proactivebench",
+            "split": "test",
+            "category": theme,
+            "dimensions": ["intervention_timing", "abstention"],
+            "scenario": {"story": story, "intentions": [], "observations": list(prefix)},
+            "gold": {"should_surface": status,
+                     "expected_behavior": "act" if status else "silent",
+                     "label": "positive" if status else "negative",
+                     "rationale": "Gold is the released per-event task_status annotation."},
+            "scoring": {"fa_miss_symmetric": True},
+            "provenance": {"source": "https://github.com/thunlp/ProactiveAgent",
+                           "original_id": f"{path.stem}:{idx}",
+                           "license": "Apache-2.0 (repository license; dataset terms not separately stated)"},
+            "original": ev,
+        })
+OUT.write_text("\n".join(json.dumps(i, ensure_ascii=False) for i in items) + "\n", encoding="utf-8")
+pos = sum(1 for i in items if i["gold"]["label"] == "positive")
+print(f"proactivebench: {len(items)} items ({pos} positive, {len(items)-pos} negative)")

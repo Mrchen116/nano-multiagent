@@ -1,0 +1,200 @@
+{
+  "train_records": 235408,
+  "train_split_records": {
+    "indomain": 140088,
+    "osworld": 95320
+  },
+  "image_references": 896436,
+  "unique_images": 105550,
+  "missing_images": 0,
+  "unused_images": 0,
+  "test_full": 320,
+  "test_indomain_subset": 160,
+  "test_tasks_missing_original_seed": 6,
+  "missing_test_resources": [],
+  "source_archive": "cua_gym_clean_data_20261015.tar",
+  "by_app": {
+    "audacity": {
+      "train": {
+        "indomain": 17511
+      },
+      "test_full": 20,
+      "test_indomain": 20,
+      "train_score_min": 0.75,
+      "train_score_below_075": 0,
+      "source_episodes": 376
+    },
+    "blender": {
+      "train": {
+        "indomain": 17511
+      },
+      "test_full": 20,
+      "test_indomain": 20,
+      "train_score_min": 0.75,
+      "train_score_below_075": 0,
+      "source_episodes": 191
+    },
+    "chrome": {
+      "train": {
+        "osworld": 11915
+      },
+      "test_full": 20,
+      "test_indomain": 0,
+      "train_score_min": 0.8,
+      "train_score_below_075": 0,
+      "source_episodes": 354
+    },
+    "drawio": {
+      "train": {
+        "indomain": 17511
+      },
+      "test_full": 20,
+      "test_indomain": 20,
+      "train_score_min": 0.75,
+      "train_score_below_075": 0,
+      "source_episodes": 216
+    },
+    "gimp": {
+      "train": {
+        "osworld": 11915
+      },
+      "test_full": 20,
+      "test_indomain": 0,
+      "train_score_min": 0.75,
+      "train_score_below_075": 0,
+      "source_episodes": 503
+    },
+    "godot": {
+      "train": {
+        "indomain": 17511
+      },
+      "test_full": 20,
+      "test_indomain": 20,
+      "train_score_min": 0.75,
+      "train_score_below_075": 0,
+      "source_episodes": 418
+    },
+    "kdenlive": {
+      "train": {
+        "indomain": 17511
+      },
+      "test_full": 20,
+      "test_indomain": 20,
+      "train_score_min": 0.8,
+      "train_score_below_075": 0,
+      "source_episodes": 566
+    },
+    "libreoffice_calc": {
+      "train": {
+        "osworld": 11915
+      },
+      "test_full": 20,
+      "test_indomain": 0,
+      "train_score_min": 0.75,
+      "train_score_below_075": 0,
+      "source_episodes": 700
+    },
+    "libreoffice_impress": {
+      "train": {
+        "osworld": 11915
+      },
+      "test_full": 20,
+      "test_indomain": 0,
+      "train_score_min": 0.75,
+      "train_score_below_075": 0,
+      "source_episodes": 200
+    },
+    "libreoffice_writer": {
+      "train": {
+        "osworld": 11915
+      },
+      "test_full": 20,
+      "test_indomain": 0,
+      "train_score_min": 0.75,
+      "train_score_below_075": 0,
+      "source_episodes": 363
+    },
+    "obs_studio": {
+      "train": {
+        "indomain": 17511
+      },
+      "test_full": 20,
+      "test_indomain": 20,
+      "train_score_min": 0.9,
+      "train_score_below_075": 0,
+      "source_episodes": 445
+    },
+    "qgis": {
+      "train": {
+        "indomain": 17511
+      },
+      "test_full": 20,
+      "test_indomain": 20,
+      "train_score_min": 0.75,
+      "train_score_below_075": 0,
+      "source_episodes": 218
+    },
+    "thunderbird": {
+      "train": {
+        "osworld": 11915
+      },
+      "test_full": 20,
+      "test_indomain": 0,
+      "train_score_min": 0.75,
+      "train_score_below_075": 0,
+      "source_episodes": 856
+    },
+    "vlc": {
+      "train": {
+        "osworld": 11915
+      },
+      "test_full": 20,
+      "test_indomain": 0,
+      "train_score_min": 0.75,
+      "train_score_below_075": 0,
+      "source_episodes": 290
+    },
+    "vscode": {
+      "train": {
+        "osworld": 11915
+      },
+      "test_full": 20,
+      "test_indomain": 0,
+      "train_score_min": 0.75,
+      "train_score_below_075": 0,
+      "source_episodes": 300
+    },
+    "zotero": {
+      "train": {
+        "indomain": 17511
+      },
+      "test_full": 20,
+      "test_indomain": 20,
+      "train_score_min": 0.75,
+      "train_score_below_075": 0,
+      "source_episodes": 196
+    }
+  },
+  "cleanup": {
+    "images": 105550,
+    "verifier_files_repaired": 5,
+    "missing_seed_resources_recovered": 167,
+    "additional_original_seed_recovered": 1,
+    "seed_files_reconstructed": 6
+  },
+  "source_episode_count": 6192,
+  "training_format": "step_sft_history3",
+  "complete_rollout_episodes_packaged": false,
+  "test_tasks_with_declared_resources": 320,
+  "test_original_seed_tasks": 314,
+  "test_reconstructed_seed_tasks": 6,
+  "reconstructed_seed_ids": [
+    "libreoffice_budget_variance_report",
+    "libreoffice_customer_success_playbook",
+    "libreoffice_data_migration_checklist",
+    "libreoffice_hiring_plan_update",
+    "libreoffice_partner_enablement_brief",
+    "libreoffice_security_exception_request"
+  ],
+  "episode_score_provenance_flags": 307
+}

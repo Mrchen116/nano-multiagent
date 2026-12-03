@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Validate the benchmark suite:
   1. catalog.json is well-formed and every entry carries the required fields;
-  2. every seed/*.jsonl line validates against schema/unified-entry.schema.json;
-  3. cross-checks: label == positive iff gold.should_surface; every seed
-     benchmark slug exists in the catalog.
+  2. every seed/*.jsonl and benchmarks/*/data.jsonl line validates against
+     schema/unified-entry.schema.json;
+  3. cross-checks: label == positive iff gold.should_surface; every bundled
+     benchmark slug exists in the catalog; catalog `converted_items`, when
+     present, equals the bundled data.jsonl line count.
 
 Usage: python3 validate.py [--suite-dir DIR]
 Exit code 0 iff everything passes.
@@ -48,24 +50,55 @@ def main():
 
     schema = json.loads((suite / "schema/unified-entry.schema.json").read_text(encoding="utf-8"))
     validator = jsonschema.Draft202012Validator(schema)
-    total = 0
-    for path in sorted((suite / "seed").glob("*.jsonl")):
+
+    def check_jsonl(path, label):
         n = 0
-        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        # Iterate the file object (splits on \n only). Do NOT use
+        # str.splitlines(): it also splits on \x0b/\x0c/\u2028/\u2029,
+        # which legitimately occur inside JSON string values and would
+        # corrupt otherwise valid JSONL lines.
+        lines = path.open(encoding="utf-8")
+        for lineno, line in enumerate(lines, 1):
             if not line.strip():
                 continue
             item = json.loads(line)
             n += 1
             for err in validator.iter_errors(item):
-                errors.append(f"{path.name}:{lineno}: schema: {err.message}")
+                errors.append(f"{label}:{lineno}: schema: {err.message}")
             if item.get("benchmark") not in ids:
-                errors.append(f"{path.name}:{lineno}: benchmark slug not in catalog: {item.get('benchmark')}")
+                errors.append(f"{label}:{lineno}: benchmark slug not in catalog: {item.get('benchmark')}")
             gold = item.get("gold", {})
             if (gold.get("label") == "positive") != bool(gold.get("should_surface")):
-                errors.append(f"{path.name}:{lineno}: label/should_surface mismatch")
-        print(f"seed/{path.name}: {n} items")
-        total += n
+                errors.append(f"{label}:{lineno}: label/should_surface mismatch")
+        print(f"{label}: {n} items")
+        return n
+
+    total = 0
+    for path in sorted((suite / "seed").glob("*.jsonl")):
+        total += check_jsonl(path, f"seed/{path.name}")
     print(f"seed total: {total} items")
+
+    bench_total = 0
+    bench_dir = suite / "benchmarks"
+    if bench_dir.is_dir():
+        by_id = {e["id"]: e for e in catalog["benchmarks"]}
+        per_bench = {}
+        # data.jsonl, or data-0001.jsonl, data-0002.jsonl, ... when a
+        # benchmark's converted data is split into parts (see the
+        # per-benchmark README assembly notes).
+        for path in sorted(bench_dir.glob("*/data*.jsonl")):
+            slug = path.parent.name
+            n = check_jsonl(path, f"benchmarks/{slug}/{path.name}")
+            bench_total += n
+            per_bench[slug] = per_bench.get(slug, 0) + n
+        for slug, n in sorted(per_bench.items()):
+            entry = by_id.get(slug)
+            if entry is not None and entry.get("converted_items") is not None:
+                if entry["converted_items"] != n:
+                    errors.append(
+                        f"catalog entry {slug}: converted_items={entry['converted_items']} "
+                        f"but bundled data files have {n} lines")
+        print(f"benchmarks total: {bench_total} items")
 
     if errors:
         print("\nVALIDATION FAILED:")
