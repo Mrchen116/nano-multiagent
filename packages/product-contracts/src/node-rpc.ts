@@ -1,6 +1,8 @@
+import {capabilityBlock} from './capabilities.js';
 /** Product commands initiated by IM. Transport correlation and authorization belong to their owners. */
 import {z} from 'zod';
 import {parseAgentConfigurationFields, type AgentConfigurationFields} from './configuration-rpc.js';
+import {workerRuntimes, workerRuntimeCatalogItemSchema} from './worker-runtimes.js';
 
 // A valid result must carry one of the alternatives checked by its wire decoder.
 type WithField<T, K extends keyof T> = T & {[P in K]-?: Required<Pick<T, P>>}[K];
@@ -22,11 +24,12 @@ const configuration = z.custom<AgentConfigurationFields>(value => {
 const intent = z.object({operation_id:id,candidate_fingerprint:id,expected_previous_fingerprint:text.nullable(),
   agent:configuration.and(agent),initial_role:text.optional()});
 const receipt = z.object({operation_id:text.optional(),candidate_fingerprint:text.optional(),status:text.optional(),
-  agent:configuration.nullish(),blocks:list.optional(),...failure});
+  agent:configuration.nullish(),blocks:z.array(capabilityBlock).optional(),...failure});
 const writtenReceipt = receipt.extend({operation_id:id,status:z.enum(['pending','applied','rejected'])});
 const capabilities = z.object({models:list.optional(),skills:list.optional(),tools:list.optional(),commands:list.optional(),
   features:list.optional(),fixed_tools:strings.optional(),platform_default_model:text.nullish(),
-  default_workspace_template:text.nullish(),inherited_approval_rules:z.unknown().optional()});
+  default_workspace_template:text.nullish(),inherited_approval_rules:z.unknown().optional(),
+  worker_runtimes:list.optional(),tool_approval_model:text.nullish()});
 export type NodeCapabilities = z.infer<typeof capabilities>;
 const catalogRead = capabilities.extend({capabilities:capabilities.optional(),...failure}).refine(value =>
   value.capabilities !== undefined || value.error_code !== undefined || Object.keys(capabilities.shape).some(key=>Object.hasOwn(value,key)));
@@ -150,6 +153,29 @@ export const nodeCommands = {
   'agent.config.get':command('agent.config',agent,configuration.and(z.object({agent:configuration.nullish()}))),
   'agent.capabilities.resolve':{...inspection('agent.capabilities',target,catalog),read:catalogRead},
   'node.capabilities.resolve':{...inspection('node.capabilities',z.object({workspace_root:text.optional(),agent_id_hint:text.optional()}),catalog),read:catalogRead},
+  'node.workers.refresh':command(
+    'node.workers.refresh.result',
+    z.object({}),
+    z.object({worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),...failure}).refine(
+      (p): p is WithField<typeof p, 'worker_runtimes' | 'error_code'> => p.worker_runtimes !== undefined || !!p.error_code,
+    ),
+    {error_code:'worker_refresh_unavailable',message:'Worker model refresh could not be completed.'},
+  ),
+  'node.runtime_settings.update':command(
+    'node.runtime_settings.update.result',
+    z.object({
+      worker_runtimes:z.array(z.enum(workerRuntimes)).nonempty().optional(),
+      tool_approval_model:text.nullable().optional(),
+    }).refine(value => value.worker_runtimes !== undefined || value.tool_approval_model !== undefined),
+    z.object({
+      worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
+      tool_approval_model:text.nullish(),
+      ...failure,
+    }).refine(
+      (p): p is WithField<typeof p, 'worker_runtimes' | 'error_code'> => p.worker_runtimes !== undefined || !!p.error_code,
+    ),
+    {error_code:'invalid_node_runtime_settings',message:'Invalid node runtime settings update.'},
+  ),
   'node.approval.resolve':command('node.approval.resolve.result',z.object({workspace_root:id}),z.object({inherited_approval_rules:z.unknown()})),
   'agent.prompt.preview.request':inspection('agent.prompt.preview',previewInput.extend({agent_id:id}),preview),
   'node.prompt.preview.request':inspection('node.prompt.preview',previewInput,preview),
@@ -178,6 +204,7 @@ export const nodeCommands = {
   'agent.deletion.preview':command('agent.deletion.preview.result',agent,z.object({workspace:z.object({path:text,witness:text}).optional()})),
   'task.execution.state':{...command('task.execution.state.result',agent,state),read:z.object({state:text.optional()})},
   'task.wait.validate':command('task.wait.validate.result',z.object({agent_id:id,conversation_id:id,graph_id:id,node_id:id,schedule_id:id}),proof,{error:'Invalid task wait request'}),
+  'node.event_source.retry':command('node.event_source.retry.result',agent.extend({source_id:id}),z.object({ok:z.boolean(),error:text.optional()}),{ok:false,error:'Invalid event source retry request'}),
 } as const;
 
 export type NodeCommand = keyof typeof nodeCommands;

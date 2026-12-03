@@ -8,7 +8,6 @@ from nodejs.org (never copying whatever `node` happens to be on the build host's
 from __future__ import annotations
 
 import argparse
-import hashlib
 import ipaddress
 import io
 import json
@@ -16,46 +15,37 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import urllib.parse
 import zipfile
 from pathlib import Path
+
+# Direct execution and file-based imports both need the helper next to this script.
+if __package__ == "scripts":
+    from . import desktop_archive_graph as graph
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import desktop_archive_graph as graph
+    finally:
+        sys.path.pop(0)
+
+ALTERNATE_CLI_PACKAGES = graph.ALTERNATE_CLI_PACKAGES
+encoded = graph.encoded
+dependencies = graph.dependencies
+_version_sort_key = graph._version_sort_key
+digest_file = graph.digest_file
+collect_files = graph.collect_files
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / "node_modules/.pnpm"
 NODE_VERSION = "24.22.1"
 NODE_DIST_BASE = f"https://nodejs.org/dist/v{NODE_VERSION}"
 
-ALTERNATE_CLI_PACKAGES = {
-    "@deepseek-ai/dsh-acp-app",
-    "@deepseek-ai/dsh-client-ui-agent-preset",
-    "@deepseek-ai/dsh-client-ui-cordis",
-    "@deepseek-ai/dsh-cordis-client-runner",
-    "@deepseek-ai/dsh-cua-bundle",
-    "@deepseek-ai/dsh-deepseek-chat-import",
-    "@deepseek-ai/dsh-experimental-auto-review",
-    "@deepseek-ai/dsh-experimental-badge-skill-bundle",
-    "@deepseek-ai/dsh-experimental-cot-translation-bundle",
-    "@deepseek-ai/dsh-experimental-forge-bundle",
-    "@deepseek-ai/dsh-experimental-inspector-profile",
-    "@deepseek-ai/dsh-experimental-liveshare",
-    "@deepseek-ai/dsh-experimental-plugin-market-bundle",
-    "@deepseek-ai/dsh-experimental-ralph-bundle",
-    "@deepseek-ai/dsh-experimental-session-search",
-    "@deepseek-ai/dsh-experimental-session-titles-bundle",
-    "@deepseek-ai/dsh-experimental-terminal-bundle",
-    "@deepseek-ai/dsh-experimental-tool-worktree",
-    "@deepseek-ai/dsh-experimental-voice-input-bundle",
-    "@deepseek-ai/dsh-headless",
-    "@deepseek-ai/dsh-personalized-recommendations",
-    "@deepseek-ai/dsh-sdk-app",
-    "@deepseek-ai/dsh-sdk-minimal",
-    "@deepseek-ai/dsh-skill-office",
-    "@deepseek-ai/dsh-web-app",
-}
-
 PLATFORM_CONFIG = {
     "desktop-darwin-arm64": {
+        "shell_protocol": 2,
         "node_archive": f"node-v{NODE_VERSION}-darwin-arm64.tar.gz",
         "node_subdir": f"node-v{NODE_VERSION}-darwin-arm64",
         "installer_name": "Crewden-Desktop-arm64.dmg",
@@ -74,6 +64,7 @@ PLATFORM_CONFIG = {
         },
     },
     "desktop-win32-x64": {
+        "shell_protocol": 3,
         "node_archive": f"node-v{NODE_VERSION}-win-x64.zip",
         "node_subdir": f"node-v{NODE_VERSION}-win-x64",
         "installer_name": "Crewden-Desktop-Setup-x64.exe",
@@ -81,27 +72,9 @@ PLATFORM_CONFIG = {
         "manifest_name": "manifest.desktop-win32-x64.json",
         "runtime_archive": "desktop-runtime-win32-x64.tar.gz",
         "app_archive": "desktop-app-win32-x64.tar.gz",
-        "foreign_parts": {
-            "linux-x64",
-            "linux-arm64",
-            "darwin-x64",
-            "darwin-arm64",
-            "win32-arm64",
-            "win10-arm64",
-        },
+        "foreign_parts": set(graph.WINDOWS_X64_FOREIGN_PARTS),
     },
 }
-
-
-def encoded(value: object) -> bytes:
-    return (
-        json.dumps(value, sort_keys=True, ensure_ascii=False, indent=2) + "\n"
-    ).encode("utf-8")
-
-
-def digest_file(path: Path) -> str:
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def normalize_commit_sha(raw_commit: str, repo_root: Path = ROOT) -> str:
@@ -265,16 +238,21 @@ def normalize_release_base_url(raw_base: str) -> tuple[str, str]:
     return f"{origin}{clean_path}/", kind
 
 
-def _version_sort_key(version: str) -> tuple[tuple[int, int | str], ...]:
-    tokens: list[tuple[int, int | str]] = []
-    for part in re.split(r"([0-9]+)", version):
-        if not part:
-            continue
-        if part.isdigit():
-            tokens.append((1, int(part)))
-        else:
-            tokens.append((0, part))
-    return tuple(tokens)
+def desktop_asset_base(trusted_root: str | None, tag: str, versioned: bool) -> str:
+    """Select download URLs while keeping the installed trust root stable."""
+    if versioned:
+        if trusted_root is None:
+            raise ValueError("--versioned-release-base requires --base-url")
+        if not re.fullmatch(
+            r"node-[a-f0-9]{40}|v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)",
+            tag,
+        ):
+            raise ValueError(f"Invalid release version tag: {tag}")
+        return f"{trusted_root}{tag}/"
+    return (
+        trusted_root
+        or f"https://github.com/Mrchen116/nano-multiagent/releases/download/{tag}/"
+    )
 
 
 def download_url_to_file(url: str, dest: Path) -> None:
@@ -374,112 +352,12 @@ def ensure_locked_pnpm(cache_dir: Path) -> Path:
     return pnpm_root
 
 
-def collect_files(source: Path, prefix: str, foreign_parts: set[str]):
-    symbols = (
-        ".pdb",
-        ".d.ts",
-        ".d.cts",
-        ".d.mts",
-        ".js.map",
-        ".mjs.map",
-        ".cjs.map",
-        ".ts.map",
-        ".mts.map",
-        ".cts.map",
-        ".css.map",
-    )
-    for directory, dirs, entries in os.walk(source):
-        dirs[:] = [d for d in dirs if d != ".bin"]
-        for name in entries:
-            path = Path(directory) / name
-            relative = path.relative_to(source)
-            if any(part in foreign_parts for part in relative.parts):
-                continue
-            if path.is_file() and not name.lower().endswith(symbols):
-                yield f"{prefix}/{relative.as_posix()}", path
-
-
-def dependencies(directory: Path):
-    for entry in sorted(directory.iterdir()):
-        if entry.name.startswith("."):
-            continue
-        if entry.name.startswith("@"):
-            yield from (
-                (f"{entry.name}/{child.name}", child)
-                for child in sorted(entry.iterdir())
-            )
-        else:
-            yield entry.name, entry
-
-
 def store_path(package: Path) -> str:
-    key = package.relative_to(STORE).as_posix()
-    return "p/" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+    return graph.store_path(package, STORE)
 
 
 def build_graph(foreign_parts: set[str]):
-    app, runtime, local_links, external_links, groups = {}, {}, {}, {}, {}
-    visited = set()
-    store_candidates: dict[str, list[tuple[str, str]]] = {}
-    dsh_web_prefixes: list[str] = []
-    pending = [ROOT / "apps/node"]
-    while pending:
-        package = pending.pop().resolve()
-        if package in visited:
-            continue
-        visited.add(package)
-        info = json.loads((package / "package.json").read_text(encoding="utf-8"))
-        if package.is_relative_to(STORE):
-            prefix = store_path(package)
-            pkg_name = str(info["name"])
-            pkg_ver = str(info["version"])
-            groups[prefix] = f"{pkg_name}@{pkg_ver}"
-            store_candidates.setdefault(pkg_name, []).append((pkg_ver, prefix))
-            if pkg_name == "@deepseek-ai/dsh-web":
-                dsh_web_prefixes.append(prefix)
-            runtime.update(collect_files(package, prefix, foreign_parts))
-            modules = STORE / package.relative_to(STORE).parts[0] / "node_modules"
-            for name, link in dependencies(modules):
-                target = link.resolve()
-                if pkg_name == "@deepseek-ai/dsh" and name in ALTERNATE_CLI_PACKAGES:
-                    continue
-                if target == package:
-                    continue
-                external_links[f"{prefix}/node_modules/{name}"] = store_path(target)
-                pending.append(target)
-        else:
-            prefix = package.relative_to(ROOT).as_posix()
-            app[f"{prefix}/package.json"] = package / "package.json"
-            app.update(collect_files(package / "lib", f"{prefix}/lib", foreign_parts))
-            for name in info.get("dependencies", {}):
-                target = (package / "node_modules" / name).resolve(strict=True)
-                local_links[f"{prefix}/node_modules/{name}"] = (
-                    "runtime/" + store_path(target)
-                    if target.is_relative_to(STORE)
-                    else target.relative_to(ROOT).as_posix()
-                )
-                pending.append(target)
-    for name, link in dependencies(STORE / "node_modules"):
-        target = link.resolve()
-        if target in visited and target.is_relative_to(STORE):
-            external_links["p/node_modules/" + name] = store_path(target)
-    # Multi-version lockfile packages may hoist a non-visited variant at `.pnpm/node_modules/<name>`.
-    # Provide a deterministic fallback link in `p/node_modules/<name>` for every visited package.
-    for pkg_name, candidates in sorted(store_candidates.items()):
-        hoist_key = "p/node_modules/" + pkg_name
-        if hoist_key not in external_links:
-            best_ver, best_prefix = max(
-                candidates, key=lambda item: (_version_sort_key(item[0]), item[1])
-            )
-            _ = best_ver
-            external_links[hoist_key] = best_prefix
-    zod_target = external_links.get("p/node_modules/zod")
-    if zod_target:
-        for dsh_web_prefix in dsh_web_prefixes:
-            external_links.setdefault(f"{dsh_web_prefix}/node_modules/zod", zod_target)
-    runtime["dependencies.json"] = encoded(external_links)
-    app["workspaces.json"] = encoded(local_links)
-    return app, runtime, groups
+    return graph.build_graph(ROOT, STORE, foreign_parts)
 
 
 def write_tar_gz(
@@ -557,6 +435,11 @@ def main() -> None:
         help="Trusted self-hosted release base URL prefix",
     )
     parser.add_argument(
+        "--versioned-release-base",
+        action="store_true",
+        help="Place private release URLs below a version tag under the trusted base",
+    )
+    parser.add_argument(
         "--default-im-origin",
         default=os.environ.get("CREWDEN_DEFAULT_IM_ORIGIN", ""),
         help="Optional preset default IM origin written to desktop-defaults.json",
@@ -583,6 +466,8 @@ def main() -> None:
         custom_base_url = normalized_base
         allow_private_http_base = base_kind == "private_http"
 
+    base = desktop_asset_base(custom_base_url, tag, args.versioned_release_base)
+
     preset_im_origin: str | None = None
     if args.default_im_origin.strip():
         preset_im_origin, _origin_kind = normalize_im_origin(args.default_im_origin)
@@ -591,7 +476,7 @@ def main() -> None:
         "source_commit": commit,
         "updater_protocol": 1,
         "data_epoch": 1,
-        "shell_protocol": 2,
+        "shell_protocol": cfg["shell_protocol"],
     }
     nano_release_meta: dict[str, object] = dict(metadata)
     if custom_base_url is not None:
@@ -617,24 +502,7 @@ def main() -> None:
     foreign_parts = set(cfg["foreign_parts"])
 
     app, runtime, _groups = build_graph(foreign_parts)
-    for tracked in (
-        subprocess.check_output(
-            [
-                "git",
-                "ls-files",
-                "-z",
-                "--",
-                "packages/dsh-integration/assets",
-                "packages/dsh-integration/cordis.patch.yml",
-                "packages/personal-assistant/assets",
-            ],
-            cwd=ROOT,
-        )
-        .decode("utf-8")
-        .split("\0")
-    ):
-        if tracked:
-            app[tracked] = ROOT / tracked
+    app.update(graph.tracked_release_assets(ROOT))
 
     app["package.json"] = ROOT / "package.json"
     app[".nano-release.json"] = encoded(nano_release_meta)
@@ -661,12 +529,6 @@ def main() -> None:
     runtime["layout.mjs"] = ROOT / "packaging/desktop/layout.mjs"
     runtime.update(collect_files(pnpm_root, "tooling/node_modules/pnpm", foreign_parts))
 
-    base = (
-        custom_base_url
-        if custom_base_url is not None
-        else f"https://github.com/Mrchen116/nano-multiagent/releases/download/{tag}/"
-    )
-
     runtime_info = write_tar_gz(out_dir, cfg["runtime_archive"], runtime)
     app_info = write_tar_gz(out_dir, cfg["app_archive"], app)
 
@@ -679,11 +541,9 @@ def main() -> None:
         installer_dest = out_dir / installer_name
         if args.installer.resolve() != installer_dest.resolve():
             shutil.copy2(args.installer, installer_dest)
-        installer_size = installer_dest.stat().st_size
-        installer_sha256 = digest_file(installer_dest)
+        installer_fields = graph.file_metadata(installer_dest)
     else:
-        installer_size = 1
-        installer_sha256 = "0" * 64
+        installer_fields = {"size": 1, "sha256": "0" * 64}
 
     descriptor = {
         "version": version,
@@ -694,27 +554,18 @@ def main() -> None:
     descriptor_path = out_dir / cfg["descriptor_name"]
     descriptor_path.write_bytes(encoded(descriptor))
 
-    manifest: dict[str, object] = {
-        "version": version,
-        **metadata,
-        **(
-            {"release_base_url": custom_base_url} if custom_base_url is not None else {}
-        ),
-        "package": descriptor_path.name,
-        "platform": args.platform,
-        "node_major": 24,
-        "pnpm_version": "11.7.0",
-        "size": descriptor_path.stat().st_size,
-        "sha256": digest_file(descriptor_path),
-        "download_url": base + descriptor_path.name,
-        "installer": {
-            "download_url": base + installer_name,
-            "size": installer_size,
-            "sha256": installer_sha256,
-        },
-    }
+    release = {"version": version, **metadata}
+    if custom_base_url is not None:
+        release["release_base_url"] = base
     manifest_path = out_dir / cfg["manifest_name"]
-    manifest_path.write_bytes(encoded(manifest))
+    manifest = graph.write_split_manifest(
+        manifest_path,
+        descriptor_path,
+        args.platform,
+        base,
+        release,
+        {"download_url": base + installer_name, **installer_fields},
+    )
 
     defaults_path = out_dir / "desktop-defaults.json"
     if preset_im_origin is not None or custom_base_url is not None:
@@ -736,7 +587,7 @@ def main() -> None:
                 "platform": args.platform,
                 "version": version,
                 "node_version": NODE_VERSION,
-                "installer_bytes": installer_size,
+                "installer_bytes": installer_fields["size"],
                 "runtime_bytes": runtime_info["size"],
                 "runtime_sha256": runtime_info["sha256"],
                 "app_bytes": app_info["size"],

@@ -22,9 +22,8 @@ struct ProtectedImageView: View {
         do {
             let data: Data
             if let url = URL(string: source, relativeTo: client.baseURL)?.absoluteURL, !ServerOrigin.same(url, client.baseURL) {
-                guard ["https", "http"].contains(url.scheme ?? "") else { throw URLError(.unsupportedURL) }
-                // External images never use the authenticated client.
-                data = try await URLSession.shared.data(from: url).0
+                guard let external = ExternalImageURL(url, imOrigin: client.baseURL) else { throw URLError(.unsupportedURL) }
+                data = try await external.data()
             } else { data = try await client.protectedResource(source).0 }
             try Task.checkCancellation()
             guard let decoded = UIImage(data: data) else { throw URLError(.cannotDecodeContentData) }
@@ -80,5 +79,23 @@ struct AttachmentView: View {
             if let local { try? FileManager.default.removeItem(at: local.deletingLastPathComponent()) }
             local = file; preview = file
         } catch is CancellationError {} catch { self.error = error.localizedDescription }
+    }
+}
+
+/// Public card images never receive the authenticated IM transport.
+struct InteractiveImage: View {
+    let client: IMClient
+    let source: String
+    let label: String
+    var body: some View {
+        if let url = URL(string: source), let external = ExternalImageURL(url, imOrigin: client.baseURL) {
+            AsyncImage(url: external.url) { phase in
+                switch phase {
+                case .success(let image): image.resizable().scaledToFit().frame(maxHeight: 260)
+                case .failure: Label(label.isEmpty ? L("图片暂不可用", "Image unavailable") : label, systemImage: "photo").font(.caption)
+                default: ProgressView().frame(minHeight: 44)
+                }
+            }.accessibilityLabel(label)
+        } else { ProtectedImageView(client: client, source: source, label: label) }
     }
 }

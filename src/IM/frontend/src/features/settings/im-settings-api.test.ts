@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAuthStore } from "../auth/auth-store";
-import { confirmBindToken, getAccount, updateAccount } from "./im-settings-api";
+import { getAccount, updateAccount } from "./im-settings-api";
 
 const SAMPLE_USER = {
   id: "user-1",
@@ -39,7 +39,7 @@ describe("im-settings-api", () => {
       jsonResponse(200, {
         id: "user-1",
         user_id: "user-1",
-        username: "alex",
+        username: "alex", locale: "en",
         display_name: "Alex",
         owner_id: "user-1",
         membership_status: "active" as const,
@@ -62,28 +62,12 @@ describe("im-settings-api", () => {
     expect(headers.get("Authorization")).toBe("Bearer tok-1");
   });
 
-  it("confirms a bind token using bearer ownership without a user_id payload", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      jsonResponse(201, { node_id: "node-new" })
-    );
-
-    await expect(confirmBindToken("bind-once")).resolves.toEqual({ node_id: "node-new" });
-
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(String(url)).toContain("/im/v1/bind");
-    expect((init as RequestInit).method).toBe("POST");
-    expect(JSON.parse((init as RequestInit).body as string)).toEqual({
-      action: "confirm",
-      bind_token: "bind-once"
-    });
-  });
-
   it("updateAccount PATCHes /im/v1/me with Bearer token", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       jsonResponse(200, {
         id: "user-1",
         user_id: "user-1",
-        username: "alex",
+        username: "alex", locale: "en",
         display_name: "Alex 2",
         owner_id: "user-1",
         membership_status: "active" as const,

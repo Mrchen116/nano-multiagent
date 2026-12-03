@@ -1,3 +1,4 @@
+import { agentSessionStores, createGlobalAgent } from './global-agent-fixture.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -46,7 +47,7 @@ it('keeps compact Feishu targets and frozen Inbox pages valid after restart, wit
     store = new NodeStore(join(dir, 'node.sqlite3'), 'owner'); inbox = new InboxStore(join(dir, 'inbox.sqlite3'));
     for (const [agentId, sessionId] of [['alice', 'main'], ['bob', 'other']]) store.bind({ agentId, sessionId, ownerId: 'owner', conversationId: `global:${agentId}`, cwd: dir, revision: '1' });
     store.aliasConversation('alice', 'c_shadow', external);
-    product = new GlobalAgent({ nodeId: 'node', ownerId: 'owner', store, inbox, runtime: { ...runtime,
+    product = createGlobalAgent({ store, inbox, runtime: { ...runtime,
       request: async method => method === 'session.work.children' ? {children:[]} : { events, durable: true, status: 'idle' },
     },
       agents: [{ agentId: 'alice', workspace: dir, revision: '1', provider: 'test', model: 'test', mode: 'global' }],
@@ -65,7 +66,7 @@ it('keeps compact Feishu targets and frozen Inbox pages valid after restart, wit
         }
         expect(type).toBe('agent.message'); expect(payload.to).toBe(`conversation:${external}`); sent++;
         return { type: 'ack', payload: { message_id: 'sent-1', conversation_id: external } };
-      } }, image: async () => 'image-bytes', onError: error => { throw error; },
+      } }, image: async () => 'image-bytes',
     });
   };
   const close = async () => { await product.stop(); inbox.close(); store.close(); };
@@ -81,7 +82,15 @@ it('keeps compact Feishu targets and frozen Inbox pages valid after restart, wit
     expect(first.next_cursor).toMatch(/^p_[a-f0-9]{6}$/);
     expect(inbox.commitRead('main', 'first', [{ type: 'text', text: 'truncated' }], false)).toBe(false);
     expect(inbox.commitRead('main', 'first', [{ type: 'text', text: JSON.stringify(first) }], false, 1)).toBe(true);
+    const original = 'deadbeef000000000000000000000002';
+    store.toolReferences.messageRef('alice', 'deadbeef000000000000000000000001');
+    const ref = store.toolReferences.messageRef('alice', original);
+    expect(ref).not.toBe('deadbeef');
     await close(); open();
+    const lookup = { ...base, method: 'memory.resolve_request', args: { ref } };
+    expect(await product.call(lookup)).toBe(original);
+    expect(await product.call({ ...lookup, agentId: 'bob', sessionId: 'other', rootSessionId: 'other' })).toBe(ref);
+    await expect(product.call({ ...lookup, sessionId: 'child' })).rejects.toThrow('bound root');
     expect((await call(product, 'inbox', { action: 'check' })).sources[0].target).toBe(target);
     expect(await call(product, 'inbox', { action: 'read', target, limit: 1 }, 'first')).toEqual(first);
     const page = await call(product, 'inbox', { action: 'read', target, cursor: first.next_cursor, limit: 1 }, 'photo');
@@ -128,16 +137,15 @@ it('keeps compact Feishu targets and frozen Inbox pages valid after restart, wit
 });
 
 it.each(['conversations', 'read_messages', 'search_messages', 'threads', 'task_graph'])('round-trips %s pagination without exposing its opaque state or changing native schedule IDs', async method => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
-  store.bind({ agentId: 'alice', sessionId: 'main', ownerId: 'owner', conversationId: 'global:alice', cwd: '/tmp', revision: '1' });
+  const { store, inbox } = agentSessionStores({ agentId: 'alice', sessionId: 'main', ownerId: 'owner', conversationId: 'global:alice', cwd: '/tmp', revision: '1' });
   const legacy = Buffer.from(JSON.stringify({ snapshot: '00000000-0000-4000-8000-000000000000', offset: 20 })).toString('base64url');
   const observed: Record<string, unknown>[] = [];
-  const product = new GlobalAgent({ nodeId: 'node', ownerId: 'owner', agents: [], store, inbox, runtime,
+  const product = createGlobalAgent({ agents: [], store, inbox, runtime,
     relay: { async request(type, payload) {
       const args = type === 'task_graph.command' ? payload.args as Record<string, unknown> : payload;
       observed.push(args);
       return { type: 'result', payload: { ok: true, result: { items: [{ id: 'kept', content: { target: external, next_cursor: legacy } }], next_cursor: legacy } } };
-    } }, image: async () => '', onError: error => { throw error; },
+    } },
   });
   try {
     const baseArgs = method === 'read_messages' || method === 'search_messages' ? { query: 'hello' } : { action: 'list', query: 'hello' };

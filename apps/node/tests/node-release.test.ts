@@ -34,6 +34,7 @@ async function fixture(failure = '') {
     gh: `if(args[0]==='repo') console.log('PUBLIC'); else {
       if(fs.existsSync(dir+'/uploaded')) process.exit(1);
       if(args[0]!=='release'||args[1]!=='create'||args[2]!=='v${releaseVersion}'||args[args.indexOf('--title')+1]!=='Nano Node v${releaseVersion}'||args[args.indexOf('--target')+1]!=='${version}') process.exit(2);
+      if(args.includes('--latest=false')) throw Error('Stable releases must be eligible for GitHub Latest');
       fs.writeFileSync(dir+'/notes', args[args.indexOf('--notes')+1]);
       fs.copyFileSync(args[3], dir+'/uploaded');
       fs.mkdirSync(dir+'/uploads');

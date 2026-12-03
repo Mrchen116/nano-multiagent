@@ -35,7 +35,7 @@ pnpm im init-admin --username root --password '<strong-password>' --display-name
 pnpm im serve --host 127.0.0.1 --port 8011
 ```
 
-默认数据库为 `data/im_service.sqlite3`；生产必须使用持久密钥及明确的数据路径。完整设置见 [本地启动](docs/operations/local-stack.md)。
+默认数据库为 `data/im_service.sqlite3`；生产必须使用持久密钥及明确的数据路径。若 Linux 提供 IM、用户在另一台 Windows 上安装 Desktop，请按 [内网部署与 Windows 首次连接](docs/operations/local-stack.md#内网部署与-windows-首次连接) 选择服务版本、监听地址和安装包清单。
 
 将含 `node`、`agents`、`im_service` 和 `llm` 的配置保存为 `~/.nanoassistant/config.yaml`，具体字段与模型目录见 [Gateway 配置](docs/operations/gateway.md)，然后启动：
 

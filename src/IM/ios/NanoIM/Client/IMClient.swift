@@ -35,30 +35,40 @@ actor IMClient {
     /// Report each foreground activation because another device may have updated the account.
     func syncTimeZone() async throws {
         let timezone = TimeZone.autoupdatingCurrent.identifier
-        struct Result: Decodable, Sendable { let timezone: String }
+        struct Result: Decodable, Sendable, IMHTTPReply {
+            static let imReplies: Set<IMNativeOperation> = [.settingsTimezone]
+            let timezone: String
+        }
         let _: Result = try await send("/im/v1/me/timezone", method: "PATCH", body: ["timezone": timezone])
     }
-    func get<T: Decodable & Sendable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
-        try await request(path, query: query)
+    func get<T: IMHTTPReply>(_ path: String, query: IMQuery = .empty) async throws -> T {
+        try await decode(path, query: query)
     }
-    func send<T: Decodable & Sendable, B: Encodable & Sendable>(_ path: String, method: String = "POST", body: B) async throws -> T {
-        try await request(path, method: method, body: JSONEncoder().encode(body))
+    func send<T: IMHTTPReply, B: IMHTTPBody>(_ path: String, method: String = "POST", body: B) async throws -> T {
+        try await decode(path, method: method, body: .json(try JSONEncoder().encode(body)), requests: B.imRequests)
     }
-    func delete<T: Decodable & Sendable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
-        try await request(path, method: "DELETE", query: query)
+    func delete<T: IMHTTPReply>(_ path: String, query: IMQuery = .empty) async throws -> T {
+        try await decode(path, method: "DELETE", query: query)
     }
-    func request<T: Decodable & Sendable>(_ path: String, method: String = "GET", body: Data? = nil,
-                                         query: [URLQueryItem] = [], headers: [String: String] = [:]) async throws -> T {
-        let (data, _) = try await session.request(path: path, method: method, body: body, query: query, headers: headers)
+    /// Persisted message bytes and binary uploads use their specific wire operation on replay.
+    func encodedRequest<T: IMHTTPReply>(_ operation: IMNativeOperation, _ path: String, body: IMHTTPPayload,
+                                        query: IMQuery = .empty, idempotencyKey: String? = nil) async throws -> T {
+        try await decode(path, method: operation.method, body: body, query: query,
+                         idempotencyKey: idempotencyKey, requests: [operation])
+    }
+    private func decode<T: IMHTTPReply>(_ path: String, method: String = "GET", body: IMHTTPPayload = .none,
+                                         query: IMQuery = .empty, idempotencyKey: String? = nil, requests: Set<IMNativeOperation>? = nil) async throws -> T {
+        let projections = requests.map(T.imReplies.intersection) ?? T.imReplies
+        let (data, response) = try await session.request(path: path, method: method, body: body, query: query.items,
+                                                  idempotencyKey: idempotencyKey, operations: projections)
+        try IMHTTPRoute.validateReply(data, path: path, method: method, operations: projections, status: response.statusCode)
         return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data)
     }
     func contacts(kind: String? = nil, search: String = "") async throws -> [Contact] {
         let account = await session.currentUser()?.id
         var result: [Contact] = [], cursor: String?
         repeat {
-            var query = [URLQueryItem(name: "q", value: search)]
-            if let kind { query.append(.init(name: "kind", value: kind)) }
-            if let cursor { query.append(.init(name: "cursor", value: cursor)) }
+            let query = IMQuery.chatListContacts(q: search, kind: kind, cursor: cursor)
             let page: ItemsPage<Contact> = try await get("/im/v1/contacts", query: query)
             result += page.items; cursor = page.next_cursor
         } while cursor != nil
@@ -70,9 +80,74 @@ actor IMClient {
         }
         return result
     }
-    func protectedResource(_ source: String) async throws -> (Data, String) {
+    func protectedResource(_ source: String, query: IMQuery = .empty) async throws -> (Data, String) {
         let url = try ServerOrigin.resource(source, base: baseURL)
-        let (data, response) = try await session.request(path: url.path + (url.query.map { "?" + $0 } ?? ""))
+        let path = url.path(percentEncoded: true) + (url.query(percentEncoded: true).map { "?" + $0 } ?? "")
+        let (data, response) = try await session.request(path: path, query: query.items, operations: [.mediaReadAvatar, .mediaReadImage, .mediaReadFile])
         return (data, response.mimeType ?? "application/octet-stream")
+    }
+
+    func authConfig() async throws -> IMAuthConfig {
+        try await session.fetchAuthConfig()
+    }
+
+    func sendEmailCode(purpose: String, email: String, inviteCode: String? = nil, locale: String = "zh") async throws -> IMEmailCodeReceipt {
+        try await session.sendEmailCode(purpose: purpose, email: email, inviteCode: inviteCode, locale: locale)
+    }
+
+    func confirmPasswordReset(email: String, code: String, newPassword: String) async throws {
+        try await session.confirmPasswordReset(email: email, code: code, newPassword: newPassword)
+    }
+
+    func changePassword(currentPassword: String?, newPassword: String) async throws -> AuthUser {
+        try await session.changePassword(currentPassword: currentPassword, newPassword: newPassword)
+    }
+
+    func accountSecurity() async throws -> IMAccountSecurity {
+        try await get("/im/v1/me/security")
+    }
+
+    func sendBindEmailCode(email: String, locale: String = "zh") async throws -> IMEmailCodeReceipt {
+        try await send("/im/v1/me/email/send-code", body: IMSendBindEmailCodeBody(email: email.trimmingCharacters(in: .whitespacesAndNewlines), locale: locale))
+    }
+
+    func confirmBindEmail(email: String, code: String) async throws -> IMAccountSecurity {
+        try await send("/im/v1/me/email/confirm", body: IMConfirmBindEmailBody(email: email.trimmingCharacters(in: .whitespacesAndNewlines), code: code.trimmingCharacters(in: .whitespacesAndNewlines)))
+    }
+
+    func startOAuthLink(provider: String) async throws -> URL {
+        let encodedProvider = provider.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? provider
+        let reply: IMStartOAuthLinkReply = try await send("/im/v1/me/oauth/\(encodedProvider)/start", body: IMStartOAuthLinkBody(client: "ios", return_to: nil))
+        guard let url = URL(string: reply.authorize_url) else { throw URLError(.badURL) }
+        return url
+    }
+
+    func unlinkOAuth(provider: String) async throws -> IMAccountSecurity {
+        let encodedProvider = provider.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? provider
+        return try await delete("/im/v1/me/oauth/\(encodedProvider)")
+    }
+
+    func createMemberResetLink(userID: String) async throws -> IMMemberResetLinkReply {
+        let encodedID = userID.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? userID
+        return try await send("/im/v1/company/members/\(encodedID)/password-reset-link", body: SettingsActionBody())
+    }
+
+    func companyInvites() async throws -> [IMInviteCodeItem] {
+        let reply: IMInviteListReply = try await get("/im/v1/company/invites")
+        return reply.invites
+    }
+
+    func createCompanyInvite(note: String? = nil, maxUses: Int? = nil, expiresInHours: Int? = nil) async throws -> IMInviteCodeItem {
+        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try await send("/im/v1/company/invites", body: IMCreateInviteBody(
+            note: trimmed?.isEmpty == false ? trimmed : nil,
+            max_uses: maxUses,
+            expires_in_hours: expiresInHours
+        ))
+    }
+
+    func revokeCompanyInvite(id: String) async throws -> IMInviteCodeItem {
+        let encodedID = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? id
+        return try await send("/im/v1/company/invites/\(encodedID)/revoke", body: SettingsActionBody())
     }
 }

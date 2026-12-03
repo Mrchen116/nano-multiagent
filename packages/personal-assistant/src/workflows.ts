@@ -20,7 +20,7 @@ export class WorkflowResults {
   private stopped = false;
   private readonly unsubscribe: () => void;
   constructor(private readonly options: Options) {
-    this.unsubscribe = options.runtime.onNotification((method) => {
+    this.unsubscribe = options.runtime.onNotification((method, _params) => {
       if (method === "workflow.completed")
         void this.recover().catch(options.onError);
     });

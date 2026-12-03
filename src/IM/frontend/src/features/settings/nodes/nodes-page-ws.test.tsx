@@ -5,6 +5,7 @@ import { afterEach, vi } from "vitest";
 import { appRoutes } from "../../../app/router";
 import { useAuthStore } from "../../auth/auth-store";
 import { renderRouter } from "../../../test/render-router";
+import { settingsNode } from "../../../test/agent-settings-fixtures";
 
 const fetchMock = vi.fn();
 globalThis.fetch = fetchMock as typeof fetch;
@@ -76,56 +77,44 @@ describe("nodes page — node.status_changed WS subscription", () => {
       const url = typeof input === "string" ? input : input.toString();
       if (url === "/im/v1/auth/refresh") {
         return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              access_token: `${btoa('{"alg":"HS256"}')}.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 120 }))}.sig`,
-              user: useAuthStore.getState().user
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } }
-          )
+          Response.json({
+            access_token: `${btoa('{"alg":"HS256"}')}.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 120 }))}.sig`,
+            user: useAuthStore.getState().user
+          })
         );
       }
       if (url === "/im/v1/conversations") {
         return Promise.resolve(
-          new Response(JSON.stringify({ items: [] }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" }
-          })
+          Response.json({ items: [] })
         );
+      }
+      if (url === "/im/v1/auth/ws-ticket") {
+        return Promise.resolve(Response.json({ticket:"test-socket-ticket",expires_in:30}));
       }
       if (url === "/im/v1/sync?view=cursor") {
         return Promise.resolve(
-          new Response(JSON.stringify({ max_event_id: 0, events: [] }), {
+          new Response(JSON.stringify({ max_event_id: 0, execution_cleanup_revisions: {} }), {
             status: 200,
             headers: { "Content-Type": "application/json" }
           })
         );
       }
-      if (url === "/im/v1/nodes") {
+      if (url.split("?")[0] === "/im/v1/nodes") {
         return Promise.resolve(
-          new Response(
-            JSON.stringify([
-              {
-                node_id: "node-a",
-                owner_id: "owner-1",
-                node_name: "node-a",
-                status: "online",
-                last_heartbeat_at: "2026-05-11T10:00:00Z",
-                agent_count: 1,
-                version: "1.8.2",
-                relay_enabled: true,
-                reporting_enabled: true,
-                alias: null,
-                last_error: null
-              }
-            ]),
-            { status: 200, headers: { "Content-Type": "application/json" } }
-          )
+          Response.json([
+            settingsNode({
+              node_id: "node-a",
+              node_name: "node-a",
+              last_heartbeat_at: "2026-05-11T10:00:00Z",
+              agent_count: 1,
+              version: "1.8.2",
+            })
+          ])
         );
       }
       if (url === "/im/v1/agents") {
         return Promise.resolve(
-          new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } })
+          Response.json({ items: [] })
         );
       }
       return Promise.resolve(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }));

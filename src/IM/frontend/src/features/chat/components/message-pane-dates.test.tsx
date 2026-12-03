@@ -1,3 +1,4 @@
+import { testConversation } from "../../../test/chat-records";
 import { render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -5,12 +6,7 @@ import { i18n } from "../../../i18n";
 import type { Conversation, Message, TimelineItem } from "../chat-types";
 import { MessagePane } from "./message-pane";
 
-const conversation: Conversation = {
-  id: "dates", title: "Dates", participants: [], participant_ids: [], type: "direct",
-  direct_kind: "agent", owner_id: "u1", creator_id: "u1", is_pinned: false,
-  is_muted: false, unread_count: 0, last_message_preview: null, last_message_at: null,
-  created_at: "2026-01-01T00:00:00Z",
-};
+const conversation: Conversation = testConversation("dates", "Dates", "u1");
 
 function message(id: string, date: Date, overrides: Partial<Message> = {}): Message {
   return {

@@ -1,0 +1,140 @@
+import {viewerRequest, viewerFragment} from './window-bridge.js';
+import { z } from 'zod';
+import { workerRuntimes, workerRuntimeCatalogItemSchema } from './worker-runtimes.js';
+
+const str = z.string(), bool = z.boolean(), int = z.number().int();
+const strings = z.array(str);
+const proxy = z.object({enabled:bool, url:str, no_proxy:str});
+const worker = workerRuntimeCatalogItemSchema.omit({enabled:true}).partial({
+  model_probe_status:true, default_model:true, models:true, checked_at:true,
+});
+const runtimes = z.array(z.enum(workerRuntimes));
+const catalog = z.array(workerRuntimeCatalogItemSchema);
+const ownership = z.enum(['unbound','takeover_available','managed_online','managed_stopped','foreign_owner']);
+const browserState = z.enum(['unsupported','not_paired','paired','verified','reconnect']);
+const browserProfile = z.object({profile:str, extension_installed:bool});
+const browser = z.object({
+  supported:bool, state:browserState, chrome_installed:bool, chrome_running:bool, chrome_version_ok:bool,
+  paired_profile:str.optional(), selected_profile:str, extension_installed:bool, profiles:z.array(browserProfile),
+  last_checked_at:str.optional(),
+});
+const browserInput = z.discriminatedUnion('action', [
+  z.object({action:z.literal('status'), profile:str.optional()}),
+  z.object({action:z.literal('open-guide'), profile:str.optional(), target:z.enum(['auto','store','token']).optional()}),
+  z.object({action:z.literal('pair'), profile:str.optional(), token:str}),
+  z.object({action:z.literal('disconnect')}),
+]);
+const browserResult = z.object({browser, opened:z.enum(['store','token']).optional()});
+const environment = z.array(z.object({key:str, value:str}));
+const inspect = z.object({
+  ownership, node_name:str, node_id:str.optional(), owner_id:str.optional(), desktop_managed:bool.optional(),
+  running:bool.optional(), ready:bool.optional(), connected:bool.optional(), pid:int.optional(), runtime_pid:int.optional(),
+  active_tasks:int.optional(), version:str.optional(), autostart:bool.optional(), scheduled_at_login:bool.optional(),
+  worker_runtime:z.enum(workerRuntimes).optional(), worker_runtimes:runtimes.optional(), workers:z.array(worker).optional(), browser:browser.optional(),
+  proxy:proxy.optional(), tool_approval_model:str.nullable().optional(),
+  registered_models:z.array(z.object({name:str,display_name:str})).optional(), environment:environment.optional(),
+  agents:z.array(z.object({agent_id:str,display_name:str,workspace_root:str})).optional(), logs:strings.optional(),
+});
+const config = z.object({
+  worker_runtime:z.enum(workerRuntimes).optional(), worker_runtimes:runtimes.optional(), proxy, tool_approval_model:str.nullable(), environment, confirm_restart:bool.optional(),
+});
+const empty = z.object({});
+const ok = z.literal(true);
+const lifecycleAction = z.enum(['start','stop','restart','autostart-on','autostart-off']);
+const activeMetadata = z.object({version:str.optional(), sha256:str.nullable().optional(), version_root:str.optional(), ui_root:str.optional()});
+const command = <const A extends readonly string[], I extends z.ZodType, O extends z.ZodType>(argv: A, input: I, output: O) => ({argv, input, output});
+
+/** The words passed after local-admin, JSON stdin, and successful data for each command. */
+export const localAdminCommands = {
+  inspect: command(['inspect'], empty, inspect),
+  supervise: command(['inspect','supervision'], empty, inspect),
+  'probe-workers': command(['probe-workers'], z.object({path:str.nullable().optional()}), z.object({workers:z.array(worker)})),
+  'refresh-workers': command(['refresh-workers'], empty, z.object({workers:z.array(worker), worker_runtimes:catalog, delegated_to_daemon:bool})),
+  browser: command(['browser'], browserInput, browserResult),
+  connect: command(['connect'], z.object({access_token:str, confirm_transfer:bool.optional(), active_metadata:activeMetadata.optional()}),
+    z.object({ok, node_id:str, node_name:str, ready:bool, autostart:bool, pid:int.optional()})),
+  lifecycle: command(['lifecycle'], z.object({action:lifecycleAction, preserve_user_stopped:bool.optional()}),
+    z.object({ok, autostart:bool, running:bool, active_tasks:int})),
+  config: command(['config'], config, z.object({ok, restarted:bool, running:bool})),
+  'resolve-workspace': command(['resolve-workspace'], z.object({agent_id:str, target_path:str, mode:z.enum(['open','reveal'])}),
+    z.object({ok, resolved_path:str, is_directory:bool})),
+} as const;
+
+export type LocalAdminCommand = keyof typeof localAdminCommands;
+export type LocalAdminInput<K extends LocalAdminCommand> = z.output<(typeof localAdminCommands)[K]['input']>;
+export type LocalAdminOutput<K extends LocalAdminCommand> = z.output<(typeof localAdminCommands)[K]['output']>;
+export const localAdminFailure = z.object({
+  ok:z.literal(false), status:int.min(400).max(599), error_code:str, message:str,
+  node_name:str.optional(), active_tasks:int.optional(),
+}).passthrough();
+export const localAdminSuccess = z.object({ok, status:z.literal(200), data:z.json()});
+
+export function findLocalAdminCommand(words: readonly string[]): LocalAdminCommand | undefined {
+  for (const key of Object.keys(localAdminCommands) as LocalAdminCommand[]) {
+    const {argv} = localAdminCommands[key];
+    if (argv.length === words.length && argv.every((word, i) => word === words[i])) return key;
+  }
+  return undefined;
+}
+
+export type DesktopProxySettings = z.output<typeof proxy>;
+export type DesktopLocalOwnership = z.output<typeof ownership>;
+export type DesktopWorkerProbeItem = z.output<typeof worker>;
+export type DesktopBrowserPairingState = z.output<typeof browserState>;
+export type DesktopBrowserProfileItem = z.output<typeof browserProfile>;
+export type DesktopBrowserStatus = z.output<typeof browser>;
+export type DesktopBrowserActionInput = z.output<typeof browserInput>;
+export type DesktopBrowserActionResponse = z.output<typeof browserResult>;
+export type DesktopLocalInspectResponse = z.output<typeof inspect>;
+export type DesktopLocalConfigInput = z.output<typeof config>;
+
+export const desktopBootGlobal = '__CREWDEN_DESKTOP__';
+export const desktopBootPayload = z.object({
+  bundleSha:str.nullable().optional(), imOrigin:str.min(1), contextEpoch:int, platform:z.enum(['darwin-arm64','win32-x64']),
+  seedReady:bool.optional(), seedError:str.nullable().optional(), hostLogPath:str.optional(),
+  pendingServerSwitch:z.object({target_origin:str, is_cleartext_http:bool}).nullable().optional(), deepLinkError:str.nullable().optional(),
+});
+export type DesktopBootPayload = z.output<typeof desktopBootPayload>;
+
+const id = str.optional(), observerId = str.min(1);
+const localRequest = <const M extends string, S extends z.ZodRawShape>(method:M, fields:S) => z.object({method:z.literal(method), id, ...fields});
+export const desktopBridgeRequests = {
+  ping:localRequest('local.ping', {}),
+  prepare:localRequest('local.trajectory.prepare', {observerId, agentId:str.min(1), sessionId:str.min(1), ownerId:str.min(1), nodeEpoch:int.optional()}),
+  attachmentSources:localRequest('local.trajectory.attachment_sources', {observerId, params:z.json()}),
+  request:localRequest('local.trajectory.request', {observerId, hostAttachmentAuthorized:bool.optional(), request:viewerRequest}),
+  close:localRequest('local.trajectory.close', {observerId}),
+};
+export const nodeAdminBridgeRequests = {
+  refreshWorkers:localRequest('local.workers.refresh', {ownerId:str}),
+  updateRuntimeSettings:localRequest('local.runtime_settings.update', {ownerId:str, worker_runtimes:runtimes.optional(), tool_approval_model:str.nullish()}),
+};
+export const localBridgeRequests = {...desktopBridgeRequests, ...nodeAdminBridgeRequests};
+const {ping, ...otherRequests} = localBridgeRequests;
+export const localBridgeRequest = z.discriminatedUnion('method', [ping, ...Object.values(otherRequests)]);
+export type LocalBridgeRequest = z.output<typeof localBridgeRequest>;
+export const localPing = z.object({
+  node_id:str, owner_id:str, node_epoch:int.nullable(), ready:bool, connected:bool, pid:int, active_tasks:int,
+});
+export const localPingReply = z.object({id, ok, result:localPing});
+export const desktopBridgeReplies = {
+  ping:localPingReply, closed:z.object({id,ok}), failure:z.object({id,ok:z.literal(false),code:str,message:str}),
+  sources:z.object({id,ok,sources:z.array(z.json())}),
+  ready:z.object({type:z.literal('ready'),observerId,version:str,initialCatalog:z.json().optional()}),
+  failed:z.object({type:z.literal('failed'),observerId,message:str}),
+  result:z.object({type:z.literal('result'),observerId,requestId:str,value:z.json()}),
+  error:z.object({type:z.literal('error'),observerId,requestId:str,code:str,message:str}),
+  transportError:z.object({type:z.literal('bridge_error'),message:str}),
+  fragment:viewerFragment,
+};
+
+export const localBridgeReplies = {
+  ...desktopBridgeReplies,
+  refreshWorkers:z.object({id, ok, result:z.object({worker_runtimes:catalog})}),
+  updateRuntimeSettings:z.object({id, ok, result:z.object({worker_runtimes:catalog, tool_approval_model:str.nullable()})}),
+};
+
+/** Validate the envelope before handing an opaque SDK JSON result to the trajectory fragment encoder. */
+export function localBridgeReply<K extends keyof typeof localBridgeReplies>(kind: K, value: unknown) {
+  return localBridgeReplies[kind].parse(value);
+}

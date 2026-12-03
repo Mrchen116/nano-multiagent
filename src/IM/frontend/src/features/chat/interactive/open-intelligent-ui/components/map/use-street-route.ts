@@ -1,5 +1,6 @@
+import { resourceHttp } from '@nano/product-contracts/im-service-http';
 import { useEffect, useState } from "react";
-import { withBase, resourceFetch } from "../../base-path";
+import { resourceFetch } from "../../base-path";
 import { coordinate, type LatLng } from "./map-utils";
 
 const cache = new Map<string, LatLng[]>();
@@ -19,9 +20,10 @@ export function useStreetRoute(routingKey: string, enabled: boolean): LatLng[] |
     const debounce = setTimeout(async () => {
       timeout = setTimeout(() => controller.abort(), 10000);
       try {
-        const response = await resourceFetch(withBase(`/api/street-route?coords=${encodeURIComponent(routingKey)}`), { signal: controller.signal });
+        const request = resourceHttp.street.request({query:{coords:routingKey}});
+        const response = await resourceFetch(request.path, { signal: controller.signal });
         if (!response.ok) throw new Error("Route service unavailable");
-        const data: { points?: unknown[] } = await response.json();
+        const data = request.decode(await response.json());
         const points = (data.points ?? []).flatMap((point) => {
           const result = Array.isArray(point) ? coordinate({ lat: point[0], lng: point[1] }) : null;
           return result ? [result] : [];

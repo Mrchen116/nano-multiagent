@@ -1,4 +1,7 @@
 import { encodeTrajectoryValue, TrajectoryValueDecoder, TRAJECTORY_MAX_BYTES } from '@nano/product-contracts';
+import { MessageChannel } from 'node:worker_threads';
+import { createReadonlyTransport } from '../../../../packages/dsh-trajectory-viewer/src/transport.js';
+import { bindViewerPort, sendViewerResponse } from '../../../../src/IM/frontend/src/features/settings/agents/trajectory-frame-port.js';
 import { expect, it } from 'vitest';
 import { once } from 'node:events';
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
@@ -38,6 +41,17 @@ it.each([true, false])('pairs a shared Work reader separately from device traffi
   expect((await device.frames.send('node.heartbeat', { node_id: device.node })).type).toBe('ack');
   node.send(JSON.stringify({ type: 'result', observerId: prepare.payload.scope.observerId, requestId: 'read', value: { ok: true, value: { items: [] } } }));
   expect((await browserFrames.next()).requestId).toBe('read');
+  const channel = new MessageChannel();
+  const parentPort = channel.port1 as unknown as MessagePort;
+  const viewer = createReadonlyTransport(channel.port2 as unknown as MessagePort, {onGenerationChanged:()=>{}});
+  cleanups.push(()=>{viewer.dispose(); channel.port1.close(); channel.port2.close();});
+  bindViewerPort(parentPort, ()=>browser.readyState === WebSocket.OPEN, req=>browser.send(JSON.stringify(req)));
+  const result = viewer.rpc.call('/api','session/page',{});
+  const request = await nodeFrames.next(frame=>frame.type==='call' && frame.method==='session/page');
+  node.send(JSON.stringify({type:'result',observerId:prepare.payload.scope.observerId,requestId:request.requestId,value:{ok:true,value:{items:['via-real-port']}}}));
+  sendViewerResponse(parentPort,await browserFrames.next(frame=>frame.requestId===request.requestId));
+  expect(await result).toEqual({ok:true,value:{items:['via-real-port']}});
+
   const largePage = { ok: true, value: { records: [{ text: '完整轨迹😀"\\'.repeat(150_000) }], hasMore: true } };
   browser.send(JSON.stringify({ type: 'call', requestId: 'large-page', method: 'session/page', params: {} }));
   expect(await nodeFrames.next()).toMatchObject({ requestId: 'large-page', method: 'session/page' });
@@ -148,10 +162,14 @@ it('expires an unclaimed prepared reader even when the node has already paired',
   const prepare=await device.frames.next(frame=>frame.type==='trajectory.prepare');
   const node=new WebSocket(f.base.replace('http:','ws:')+`/im/ws/node-trajectory?ticket=${prepare.payload.ticket}`);cleanups.push(()=>node.terminate());await once(node,'open');
   node.send(JSON.stringify({type:'ready',observerId:prepare.payload.scope.observerId,version:'0.2.2-rc.5'}));
-  expect((await once(node,'close'))[0]).toBe(1013);
+  // Bound the real expiry separately from process startup and password hashing in the fixture.
+  const remaining = Math.max(0,grant.body.expires_at - Date.now());
+  expect(grant.body.expires_in).toBe(15);
+  expect((await once(node,'close',{signal:AbortSignal.timeout(remaining + 3000)}))[0]).toBe(1013);
+  expect(Date.now()).toBeGreaterThanOrEqual(grant.body.expires_at);
   const browser=new WebSocket(f.base.replace('http:','ws:')+`/im/ws/agent-trajectory?ticket=${grant.body.ticket}&agent_id=global&session_id=prepared-main`,{origin:'http://127.0.0.1:8011'});cleanups.push(()=>browser.terminate());
   expect((await once(browser,'close'))[0]).toBe(1008);
-},20000);
+},30000);
 
 
 it('embeds a scoped prepared capability in authenticated HTML and starts the node before browser admission',async()=>{

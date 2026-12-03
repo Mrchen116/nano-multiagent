@@ -1,5 +1,7 @@
+import type {CapabilityBlock} from './capabilities.js';
 import { isCollaborationScope, type CollaborationScope } from './collaboration.js';
 import type { PersonalAgentIdentity } from './personal-agent.js';
+import { normalizeAgentWorkerPolicy, type AgentWorkerPolicy } from './worker-runtimes.js';
 
 /** Public configuration fields carried by the existing node configuration protocol.
  *
@@ -18,6 +20,7 @@ export type AgentConfigurationFields = {
   reasoning_effort?: string | null;
   approval_mode?: 'cc' | 'codex' | null;
   work_mode?: string;
+  worker_policy?: AgentWorkerPolicy | null;
   workspace_root?: string | null;
   features?: Record<string, boolean>;
   heartbeat_json?: string | null;
@@ -46,7 +49,7 @@ export interface ConfigurationResult {
   agent?: AgentConfigurationFields | null;
   error_code?: string;
   message?: string;
-  blocks?: unknown[];
+  blocks?: CapabilityBlock[];
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -71,6 +74,9 @@ export function parseAgentConfigurationFields(value: unknown): AgentConfiguratio
   field(p, 'collaboration_scope', isCollaborationScope);
   field(p, 'skills', value => value === null || strings(value));
   field(p, 'approval_mode', value => value === null || value === 'cc' || value === 'codex');
+  field(p, 'worker_policy', value => {
+    try { normalizeAgentWorkerPolicy(value); return true; } catch { return false; }
+  });
   field(p, 'features', value => isRecord(value) && Object.values(value).every(boolean));
   field(p, 'workspace_is_default', value => value === null || boolean(value));
   field(p, 'confirm_existing_workspace', boolean);
@@ -82,9 +88,14 @@ export function parseAgentConfigurationFields(value: unknown): AgentConfiguratio
   return p as AgentConfigurationFields;
 }
 
-/** Let cold Windows inspection workers initialize while keeping cancellation bounded. */
+// A managed Windows worker loads the installed DSH and Nano bundles before it can mount a candidate.
+const windowsInspectionStartupMs = 30 * 60_000;
+
+/** Bound managed startup, workspace inspection, cleanup and the enclosing RPC separately. */
 export function inspectionTimeouts(windows: boolean) {
-  return windows
-    ? {workerMs: 120_000, nodeMs: 125_000, rpcMs: 130_000}
-    : {workerMs: 7_000, nodeMs: 8_000, rpcMs: 9_000};
+  if (!windows) return {startupMs: 0, managedWorkerMs: 7_000, workerMs: 7_000, cleanupMs: 500, nodeMs: 8_000, rpcMs: 9_000};
+  const managedWorkerMs = 12 * 60_000, workerMs = 120_000, cleanupMs = 30_000;
+  // A retry may wait for its cancelled predecessor to release, then reclaim its own worker.
+  const nodeMs = windowsInspectionStartupMs + managedWorkerMs + 2 * cleanupMs + 5_000;
+  return {startupMs: windowsInspectionStartupMs, managedWorkerMs, workerMs, cleanupMs, nodeMs, rpcMs: nodeMs + 5_000};
 }

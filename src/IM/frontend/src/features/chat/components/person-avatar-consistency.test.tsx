@@ -10,7 +10,7 @@ import type { Actor, Conversation, Message } from "../chat-types";
 import { Avatar, AvatarIdentities, colorForAgentSeed } from "./avatar";
 import { ConversationSidebar } from "./conversation-sidebar";
 import { MentionPicker } from "./mention-picker";
-import { MessagePane } from "./message-pane";
+import { pane } from "./message-pane-test-fixture";
 
 it("matches the native avatar contract for stable IDs and palette seeds", () => {
   for (const [id, variant] of Object.entries(avatarCases.agentSeeds)) expect(avatarVariantFor(id)).toBe(variant);
@@ -92,8 +92,10 @@ describe("person avatar consistency", () => {
       const view = (group = false) => <AvatarIdentities actors={PEOPLE}>
         <ConversationSidebar conversations={[conversation]} selfUserId={self.id}
           activeConversationId="dm" onSelect={() => {}} onNewGroup={() => {}} />
-        <MessagePane conversation={group ? { ...conversation, type: "group", direct_kind: null } : conversation}
-          messages={[message]} selfUserId={self.id} mentionCandidates={[]} onSend={() => {}} />
+        {pane(group ? { ...conversation, type: "group", direct_kind: null } : conversation, {
+          messages: [message],
+          selfUserId: self.id,
+        })}
         <MentionPicker candidates={[{ user_id: peer.id, display_name: peer.display_name!,
           initials: peer.display_name!, status: "offline" }]} query="" onSelect={() => {}} onClose={() => {}} />
       </AvatarIdentities>;
@@ -137,8 +139,7 @@ it("keeps two mirrored senders distinct from the IM owner who received both mess
     sender:{...owner, display_name:name, avatar_id:`external:${name}`}, content:"hello", attachments:[],
     permission_requests:[], delivery_status:"completed", created_at:conversation.created_at,
   }));
-  render(<AvatarIdentities actors={[owner]} source="contacts"><MessagePane conversation={conversation}
-    messages={messages} mentionCandidates={[]} onSend={()=>{}} /></AvatarIdentities>);
+  render(<AvatarIdentities actors={[owner]} source="contacts">{pane(conversation, { messages })}</AvatarIdentities>);
   expect(screen.getByTestId("message-avatar-Lin")).toHaveTextContent("LI");
   expect(screen.getByTestId("message-avatar-Alex")).toHaveTextContent("AL");
 });
@@ -160,7 +161,7 @@ it('distinguishes two same-name personal assistants in a group and keeps the cho
     ...messages[0], id:'outgoing', sender:PEOPLE[0], sender_user_id:PEOPLE[0].id, sender_type:'user',
     receipts:assistants.map(actor => ({recipient_id:actor.user_id!, recipient:actor, display_name:'Milo', status:'read'})),
   });
-  const {container,rerender} = render(<MessagePane conversation={conversation} selfUserId={PEOPLE[0].id} messages={messages} mentionCandidates={[]} onSend={()=>{}} />);
+  const {container,rerender} = render(pane(conversation, { selfUserId: PEOPLE[0].id, messages }));
   expect(screen.getByTestId('message-avatar-avatar-0').querySelector('svg')).toHaveAttribute('data-avatar','personal-0');
   expect(screen.getByTestId('message-avatar-avatar-1').querySelector('svg')).toHaveAttribute('data-avatar','personal-7');
   fireEvent.click(screen.getByRole('button', {name:/Milo.*Milo/}));
@@ -168,12 +169,12 @@ it('distinguishes two same-name personal assistants in a group and keeps the cho
     face => face.getAttribute('data-avatar'));
   expect(receiptFaces).toEqual(['personal-0', 'personal-7']);
   // Reopen history after both recipients leave, with only the outgoing message loaded.
-  rerender(<MessagePane conversation={{...conversation, participants:[PEOPLE[0]]}} messages={[messages[2]]}
-    selfUserId={PEOPLE[0].id} mentionCandidates={[]} onSend={()=>{}} />);
+  rerender(pane({...conversation, participants:[PEOPLE[0]]}, { messages: [messages[2]], selfUserId: PEOPLE[0].id }));
   expect(Array.from(screen.getByRole('dialog').querySelectorAll('[data-avatar]'), face => face.getAttribute('data-avatar')))
     .toEqual(['personal-0', 'personal-7']);
-  rerender(<MessagePane conversation={{...conversation,type:'direct',direct_kind:'agent',title:'A new name',participants:[assistants[1]]}}
-    messages={[messages[1]]} mentionCandidates={[]} onSend={()=>{}} />);
+  rerender(pane({...conversation,type:'direct',direct_kind:'agent',title:'A new name',participants:[assistants[1]]}, {
+    messages: [messages[1]],
+  }));
   expect(container.querySelector('.chat-pane-header [data-avatar]')).toHaveAttribute('data-avatar','personal-7');
   expect(screen.getByTestId('message-avatar-avatar-1').querySelector('svg')).toHaveAttribute('data-avatar','personal-7');
 });
@@ -258,13 +259,7 @@ it("renders custom human photos single-flight, merges IdentityDirectory priority
         <AvatarIdentities source="members" actors={[historyStub]}>
           <AvatarIdentities source="names" actors={[nameWithPhoto]}>
             <Avatar id="u-photo" size={36} />
-            <MessagePane
-              conversation={conversation}
-              messages={[quotedReply, externalShadowMsg]}
-              selfUserId="u-other"
-              mentionCandidates={[]}
-              onSend={() => {}}
-            />
+            {pane(conversation, { messages: [quotedReply, externalShadowMsg], selfUserId: "u-other" })}
           </AvatarIdentities>
         </AvatarIdentities>
       </MemoryRouter>,

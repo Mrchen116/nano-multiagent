@@ -1,6 +1,9 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withQueryClient } from "../../../test/query-providers";
+import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
+import { Avatar } from "./avatar";
+import { composerStoreFor, threadDraftKey, writeComposerSnapshot } from "./composer-draft-store";
 import { ThreadColumn } from "./thread-column";
 import type { Conversation, Message } from "../chat-types";
 import { createMessage } from "../chat-api";
@@ -14,21 +17,25 @@ const message = (id: string): Message => ({
   sender_user_id: "peer", content: id, created_at: "2026-11-24T09:30:00Z", attachments: [], permission_requests: [], delivery_status: "completed"
 });
 const root = message("proposal");
+const renderAvatar = (item: Message) => <Avatar id={item.sender_user_id} size={30} />;
 const group: Conversation = {id: "group", type: "group", title: "Planning", participants: [],
   unread_count: 0, last_message_at: null, last_message_preview: null, participant_ids: [], direct_kind: null,
   owner_id: "me", creator_id: "me", is_pinned: false, is_muted: false, created_at: ""};
 
 it("locates the searched reply, quotes it in the same thread and keeps failed drafts for retry", async () => {
   const first = message("first reply"), second = message("second reply");
-  const page = {root, following: false, items: [{message: first}, {message: second}]};
+  const page = {root, following: false, items: [{type:"message",message:first}, {type:"message",message:second}]};
   vi.mocked(authFetchJson).mockResolvedValue(page);
   vi.mocked(createMessage).mockRejectedValueOnce(new Error("offline"))
     .mockResolvedValueOnce({...message("answer"), thread_root_message_id: root.id});
-  const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
+  const client = createTestQueryClient();
   const onRead = vi.fn();
-  render(<QueryClientProvider client={client}><ThreadColumn conversation={group} selfUserId="me" isMobile={false}
+  render(withQueryClient(
+    client,
+    <ThreadColumn conversation={group} selfUserId="me" isMobile={false}
     rootId={root.id} targetId={first.id} onRead={onRead} onSent={() => {}} onClose={() => {}} mentionCandidates={[]}
-    renderBody={item => item.content} renderQuote={item => item.content}/></QueryClientProvider>);
+    renderAvatar={renderAvatar} renderBody={item => item.content} renderQuote={item => item.content}/>,
+  ));
   await screen.findByText(first.content);
   const target = document.getElementById(`thread-message-${first.id}`)!;
   expect(target.querySelector("time")).toHaveAttribute("datetime", first.created_at);
@@ -48,27 +55,51 @@ it("locates the searched reply, quotes it in the same thread and keeps failed dr
   expect(onRead).toHaveBeenCalledWith("answer");
 });
 
+it("keeps a newer topic draft when an earlier reply is confirmed", async () => {
+  vi.mocked(authFetchJson).mockResolvedValue({root, following: false, items: []});
+  let confirm!: (created: Message) => void;
+  vi.mocked(createMessage).mockReturnValueOnce(new Promise(resolve => { confirm = resolve; }));
+  render(withQueryClient(
+    new QueryClient(),
+    <ThreadColumn conversation={group} selfUserId="me"
+    isMobile={false} rootId={root.id} onSent={() => {}} onClose={() => {}} mentionCandidates={[]}
+    renderAvatar={renderAvatar} renderBody={item => item.content} renderQuote={item => item.content}/>,
+  ));
+  const input = await screen.findByRole("textbox");
+  fireEvent.change(input, {target: {value: "original"}});
+  fireEvent.submit(input.closest("form")!);
+  const store = composerStoreFor("me"), key = threadDraftKey(group.id, root.id);
+  const newer = {...store.get(key)!, draft: "next reply", revision: "newer"};
+  act(() => writeComposerSnapshot(store, key, newer, group.id));
+  await act(async () => { confirm(message("confirmed")); });
+  expect(input).toBeEnabled();
+  expect(input).toHaveValue("next reply");
+});
+
 it("holds the reading position above the bottom and follows new replies at the bottom", async () => {
-  const first = {message: message("first")};
+  const first = {type:"message",message: message("first")};
   const page = {root, following: true, items: [first]};
   vi.mocked(authFetchJson).mockResolvedValue(page);
-  const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
+  const client = createTestQueryClient();
   const onRead = vi.fn();
-  render(<QueryClientProvider client={client}><ThreadColumn conversation={group} selfUserId="me" isMobile={false}
+  render(withQueryClient(
+    client,
+    <ThreadColumn conversation={group} selfUserId="me" isMobile={false}
     rootId={root.id} onRead={onRead} onSent={() => {}} onClose={() => {}} mentionCandidates={[]}
-    renderBody={item => item.content} renderQuote={item => item.content}/></QueryClientProvider>);
+    renderAvatar={renderAvatar} renderBody={item => item.content} renderQuote={item => item.content}/>,
+  ));
   const scroller = (await screen.findByText("first")).closest(".chat-pane-messages")!;
   Object.defineProperties(scroller, {clientHeight: {value: 200}, scrollHeight: {value: 800}});
   scroller.scrollTop = 100;
   fireEvent.scroll(scroller);
   const key = ["chat", "thread", group.id, root.id, "me"];
-  act(() => { client.setQueryData(key, {...page, items: [first, {message: message("second")}]}); });
+  act(() => { client.setQueryData(key, {...page, items: [first, {type:"message",message: message("second")}]}); });
   await screen.findByText("second");
   expect(scroller.scrollTop).toBe(100);
   expect(onRead).not.toHaveBeenCalledWith("second");
   scroller.scrollTop = 600;
   fireEvent.scroll(scroller);
-  act(() => {client.setQueryData(key, {...page, items: [first, {message: message("second")}, {message: message("third")}]});});
+  act(() => {client.setQueryData(key, {...page, items: [first, {type:"message",message: message("second")}, {type:"message",message: message("third")}]});});
   await screen.findByText("third");
   expect(scroller.scrollTop).toBe(800);
   expect(onRead).toHaveBeenCalledWith("third");
@@ -77,10 +108,13 @@ it("holds the reading position above the bottom and follows new replies at the b
 it("restores the draft and quote only in their original topic", async () => {
   const client = new QueryClient();
   vi.mocked(authFetchJson).mockResolvedValue({root, following: false, items: []});
-  const open = (id: string) => render(<QueryClientProvider client={client}><ThreadColumn
+  const open = (id: string) => render(withQueryClient(
+    client,
+    <ThreadColumn
     conversation={group} selfUserId="draft-owner" isMobile={false} rootId={id}
     onSent={() => {}} onClose={() => {}} mentionCandidates={[]}
-    renderBody={item => item.content} renderQuote={item => item.content} /></QueryClientProvider>);
+    renderAvatar={renderAvatar} renderBody={item => item.content} renderQuote={item => item.content} />,
+  ));
   const original = open(root.id);
   const input = await screen.findByRole("textbox");
   expect(input).toHaveFocus();
@@ -106,11 +140,14 @@ it("renders thread_unfollowed system notices with system styling and excludes th
     content: "@E 已取消关注此话题（任务已完成），后续不再自动接收回复；需要时可 @ 提及再次唤醒。",
     system_notice: { kind: "thread_unfollowed", agent_id: "e", reason: "任务已完成" },
   };
-  vi.mocked(authFetchJson).mockResolvedValue({ root, following: true, items: [{ message: reply }, { message: notice }] });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={client}><ThreadColumn conversation={group} selfUserId="me" isMobile={false}
+  vi.mocked(authFetchJson).mockResolvedValue({ root, following: true, items: [{ type:"message", message: reply }, { type:"message", message: notice }] });
+  const client = createTestQueryClient();
+  render(withQueryClient(
+    client,
+    <ThreadColumn conversation={group} selfUserId="me" isMobile={false}
     rootId={root.id} onSent={() => {}} onClose={() => {}} mentionCandidates={[]}
-    renderBody={item => item.content} renderQuote={item => item.content} /></QueryClientProvider>);
+    renderAvatar={renderAvatar} renderBody={item => item.content} renderQuote={item => item.content} />,
+  ));
   const noticeEl = await screen.findByText(notice.content);
   expect(noticeEl).toHaveClass("chat-bubble-system");
   expect(screen.getByRole("separator")).toHaveTextContent(/1\s*(reply|条回复)/);

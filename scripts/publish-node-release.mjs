@@ -51,88 +51,53 @@ async function checksum(path) {
   return digest.digest('hex');
 }
 
-// Windows lightweight node metadata already names the formal version because its descriptor is itself hashed.
-const windowsName = 'manifest.win32-x64.json';
-const windowsDirectory = join(directory, 'windows');
-const windowsPath = join(windowsDirectory, windowsName);
-const windows = existsSync(windowsPath) ? JSON.parse(await readFile(windowsPath, 'utf8')) : null;
-if (!windows && existsSync(join(root, 'scripts/build-windows-installer.ps1')))
-  throw new Error('The selected source requires its matching Windows build');
-const extraAssets = [];
-const promotedManifests = [];
-if (windows) {
-  if (windows.package !== 'windows-x64.json' || windows.platform !== 'win32-x64'
-      || windows.version !== version || windows.source_commit !== revision
-      || windows.updater_protocol !== 1 || windows.data_epoch !== 1
-      || windows.node_major !== 24 || windows.pnpm_version !== '11.7.0'
-      || windows.download_url !== base + windows.package || windows.installer?.download_url !== base + 'Crewden-Setup-x64.exe')
-    throw new Error('Windows candidate does not match the requested release');
-  const descriptor = JSON.parse(await readFile(join(windowsDirectory, windows.package), 'utf8'));
-  if (descriptor.version !== version || descriptor.source_commit !== revision || descriptor.launcher_protocol !== 1
-      || descriptor.updater_protocol !== 1 || descriptor.data_epoch !== 1
-      || descriptor.runtime?.name !== 'windows-runtime-x64.zip' || descriptor.app?.name !== 'windows-app-x64.zip')
-    throw new Error('Windows descriptor has an incompatible source or asset layout');
-  for (const [name, asset] of [[windows.package, windows], ['Crewden-Setup-x64.exe', windows.installer],
-      [descriptor.runtime.name, descriptor.runtime], [descriptor.app.name, descriptor.app]]) {
-    const path = join(windowsDirectory, name);
-    if ((await stat(path)).size !== asset.size || await checksum(path) !== asset.sha256)
-      throw new Error(`Windows asset failed size or SHA-256 verification: ${name}`);
-    extraAssets.push({name, path, url: base + name, sha256: asset.sha256});
-  }
-  promotedManifests.push({name: windowsName, payload: windows});
-}
-
-const desktopSpecs = [
-  {
-    platform: 'desktop-darwin-arm64',
-    subdir: 'desktop-darwin-arm64',
-    manifestName: 'manifest.desktop-darwin-arm64.json',
-    descriptorName: 'desktop-darwin-arm64.json',
-    installerName: 'Crewden-Desktop-arm64.dmg',
-    runtimeName: 'desktop-runtime-darwin-arm64.tar.gz',
-    appName: 'desktop-app-darwin-arm64.tar.gz',
-    scriptGate: 'scripts/package-macos-desktop.py',
-  },
-  {
-    platform: 'desktop-win32-x64',
-    subdir: 'desktop-win32-x64',
-    manifestName: 'manifest.desktop-win32-x64.json',
-    descriptorName: 'desktop-win32-x64.json',
-    installerName: 'Crewden-Desktop-Setup-x64.exe',
-    runtimeName: 'desktop-runtime-win32-x64.tar.gz',
-    appName: 'desktop-app-win32-x64.tar.gz',
-    scriptGate: 'scripts/build-desktop-windows.ps1',
-  },
+const splitPlatforms = [
+  {platform: 'win32-x64', installer: 'Crewden-Setup-x64.exe', sourceScript: 'scripts/build-windows-installer.ps1'},
+  {platform: 'desktop-darwin-arm64', installer: 'Crewden-Desktop-arm64.dmg', sourceScript: 'scripts/package-macos-desktop.py'},
+  {platform: 'desktop-win32-x64', installer: 'Crewden-Desktop-Setup-x64.exe', sourceScript: 'scripts/build-desktop-windows.ps1'},
 ];
 
-for (const spec of desktopSpecs) {
-  const sub = join(directory, spec.subdir);
-  const mPath = join(sub, spec.manifestName);
-  const dm = existsSync(mPath) ? JSON.parse(await readFile(mPath, 'utf8')) : null;
-  if (!dm && (existsSync(join(root, spec.scriptGate)) || (spec.platform === 'desktop-darwin-arm64' && macMode === 'developer-id-notarized')))
-    throw new Error(`The selected source requires its matching Desktop build (${spec.platform})`);
-  if (!dm) continue;
-  if (spec.platform === 'desktop-darwin-arm64' && dm.macos_distribution !== macMode)
-    throw new Error(`macOS release requires the verified ${macMode} artifact; received ${dm.macos_distribution ?? 'unmarked'}`);
-  if (dm.package !== spec.descriptorName || dm.platform !== spec.platform
-      || dm.version !== version || dm.source_commit !== revision
-      || ![dm.updater_protocol, dm.data_epoch, dm.shell_protocol].every(n => Number.isSafeInteger(n) && n >= 1)
-      || dm.node_major !== 24 || dm.pnpm_version !== '11.7.0'
-      || dm.download_url !== base + dm.package || dm.installer?.download_url !== base + spec.installerName)
-    throw new Error(`Desktop candidate (${spec.platform}) does not match the requested release`);
-  const descriptor = JSON.parse(await readFile(join(sub, dm.package), 'utf8'));
+const extraAssets = [];
+const promotedManifests = [];
+for (const {platform, installer, sourceScript} of splitPlatforms) {
+  const desktop = platform.startsWith('desktop-');
+  const mac = platform === 'desktop-darwin-arm64';
+  const family = desktop ? 'Desktop' : 'Windows';
+  const detail = desktop ? ` (${platform})` : '';
+  const sub = join(directory, desktop ? platform : 'windows');
+  const manifestName = `manifest.${platform}.json`;
+  const path = join(sub, manifestName);
+  const selected = existsSync(path) ? JSON.parse(await readFile(path, 'utf8')) : null;
+  if (!selected && (existsSync(join(root, sourceScript)) || (mac && macMode === 'developer-id-notarized')))
+    throw new Error(`The selected source requires its matching ${family} build${detail}`);
+  if (!selected) continue;
+  if (mac && selected.macos_distribution !== macMode)
+    throw new Error(`macOS release requires the verified ${macMode} artifact; received ${selected.macos_distribution ?? 'unmarked'}`);
+
+  const descriptorName = desktop ? `${platform}.json` : 'windows-x64.json';
+  const archiveName = kind => desktop ? `desktop-${kind}-${platform.slice(8)}.tar.gz` : `windows-${kind}-x64.zip`;
+  const protocols = desktop ? ['updater_protocol', 'data_epoch', 'shell_protocol'] : ['updater_protocol', 'data_epoch'];
+  const validProtocol = desktop ? n => Number.isSafeInteger(n) && n >= 1 : n => n === 1;
+  if (selected.package !== descriptorName || selected.platform !== platform
+      || selected.version !== version || selected.source_commit !== revision
+      || !protocols.every(key => validProtocol(selected[key]))
+      || selected.node_major !== 24 || selected.pnpm_version !== '11.7.0'
+      || selected.download_url !== base + descriptorName || selected.installer?.download_url !== base + installer)
+    throw new Error(`${family} candidate${detail} does not match the requested release`);
+  const descriptor = JSON.parse(await readFile(join(sub, descriptorName), 'utf8'));
   if (descriptor.version !== version || descriptor.source_commit !== revision
-      || descriptor.updater_protocol !== dm.updater_protocol || descriptor.data_epoch !== dm.data_epoch || descriptor.shell_protocol !== dm.shell_protocol
-      || descriptor.runtime?.name !== spec.runtimeName || descriptor.app?.name !== spec.appName)
-    throw new Error(`Desktop descriptor (${spec.platform}) has an incompatible source or asset layout`);
-  for (const [name, asset] of [[dm.package, dm], [spec.installerName, dm.installer],
+      || (!desktop && descriptor.launcher_protocol !== 1)
+      || !protocols.every(key => descriptor[key] === selected[key])
+      || descriptor.runtime?.name !== archiveName('runtime') || descriptor.app?.name !== archiveName('app'))
+    throw new Error(`${family} descriptor${detail} has an incompatible source or asset layout`);
+  for (const [name, asset] of [[descriptorName, selected], [installer, selected.installer],
       [descriptor.runtime.name, descriptor.runtime], [descriptor.app.name, descriptor.app]]) {
     const path = join(sub, name);
     if ((await stat(path)).size !== asset.size || await checksum(path) !== asset.sha256)
-      throw new Error(`Desktop asset failed size or SHA-256 verification: ${name}`);
+      throw new Error(`${family} asset failed size or SHA-256 verification: ${name}`);
     extraAssets.push({name, path, url: base + name, sha256: asset.sha256});
   }
-  promotedManifests.push({name: spec.manifestName, payload: {...dm, release_notes: changes.slice(0, 2000)}});
+  promotedManifests.push({name: manifestName, payload: desktop ? {...selected, release_notes: changes.slice(0, 2000)} : selected});
 }
 
 const visibility = execFileSync('gh', ['repo', 'view', repository, '--json', 'visibility', '--jq', '.visibility'], { encoding: 'utf8' }).trim();
@@ -149,7 +114,7 @@ const notes = [
 ].join('\n\n');
 // gh release create fails if this tag already has a Release; never use upload --clobber.
 execFileSync('gh', ['release', 'create', tag, archive, ...extraAssets.map(asset => asset.path), '--repo', repository, '--target', revision,
-  '--title', `Nano Node v${version}`, '--notes', notes, '--latest=false'], { stdio: 'inherit' });
+  '--title', `Nano Node v${version}`, '--notes', notes], { stdio: 'inherit' });
 const temporary = await mkdtemp(join(directory, '.verify-'));
 try {
   // Disable curl config so publisher credentials cannot mask anonymous access failures.

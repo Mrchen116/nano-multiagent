@@ -7,8 +7,8 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
   IconSearchOutlineRegular: () => React.createElement('span', { 'data-icon': 'search' }),
 }));
 
-import { TrajectoryToolbar } from '../src/client/TrajectoryToolbar';
-import { zh } from '../src/client/locales';
+import { TrajectoryToolbar } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/TrajectoryToolbar.tsx';
+import { zh } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/locales.ts';
 
 const disposals: (() => void)[] = [];
 afterEach(() => {

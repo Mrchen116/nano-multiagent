@@ -3,6 +3,7 @@ import { sourceInstant } from './attention.js';
 import { InboxReviews } from './inbox-review.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import { DatabaseSync } from 'node:sqlite';
+import { writeTransaction } from './sqlite.js';
 import type { WorkCheckpoint } from './work-projection.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { CHAT_BACKGROUND_DELAY_MS, cliWorkerRuntimes, decodeWorkEvent, workRedactedType } from '@nano/product-contracts';
@@ -139,8 +140,7 @@ export class InboxStore {
    */
   restrict(agent:string,allowed:(input:RelayInput)=>boolean,personal:boolean,timezone:string|undefined,
     render:(snapshot:ReturnType<InboxStore['check']>,notice:boolean)=>string):InboxRestriction[] {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       const rows=this.db.prepare('SELECT * FROM inbox WHERE agent_id=?').all(agent) as unknown as Entry[];
       const keep=new Map<number,Entry>();
       for(const row of rows) {
@@ -193,14 +193,12 @@ export class InboxStore {
         JOIN inbox i ON i.seq=json_extract(part.value,'$.seq')
         JOIN scope_cancelled c ON c.agent_id=i.agent_id AND c.message_id=i.message_id
         WHERE i.agent_id=?)`).run(agent);
-      this.db.exec('COMMIT');
-    } catch(error){this.db.exec('ROLLBACK');throw error;}
+    });
     return this.db.prepare('SELECT edit FROM scope_revisions WHERE agent_id=?').all(agent).map(row=>JSON.parse(String(row.edit)) as InboxRestriction);
   }
   /** Reconcile native scope edits with receipt coverage after the provider handoff is known. */
   confirmRestricted(agent:string,withdrawn:readonly {sessionId:string;inputId?:string;toolCallId?:string}[]):void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       for(const {sessionId,inputId,toolCallId} of withdrawn) {
         const key=inputId?'input:'+inputId:'tool:'+toolCallId;
         const row=this.db.prepare('SELECT edit,coverage FROM scope_revisions WHERE agent_id=? AND session_id=? AND key=? AND settled=0')
@@ -229,8 +227,7 @@ export class InboxStore {
         (SELECT i.message_id FROM inbox i JOIN scope_cancelled c USING(agent_id,message_id) WHERE i.agent_id=?
          AND NOT EXISTS(SELECT 1 FROM inbox_notifications n,json_each(n.seqs) s WHERE n.agent_id=i.agent_id AND s.value=i.seq)
          AND NOT EXISTS(SELECT 1 FROM reads r,json_each(r.fragments) f WHERE json_extract(f.value,'$.seq')=i.seq))`).run(agent,agent);
-      this.db.exec('COMMIT');
-    }catch(error){this.db.exec('ROLLBACK');throw error;}
+    });
   }
   private restrictedRead(session:string,call:string):string|undefined {
     const row=this.db.prepare('SELECT edit FROM scope_revisions WHERE session_id=? AND key=?').get(session,'tool:'+call);
@@ -238,16 +235,14 @@ export class InboxStore {
   }
   /** Retire pending execution without deleting raw inbox, journal, receipts or ACK cursors. */
   cancelAgent(agentId: string, sessionIds: string[] = []): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       this.db.prepare('UPDATE inbox SET consumed=1,review_event_delivered=1 WHERE agent_id=?').run(agentId);
       this.admitWake(agentId,this.watermark(agentId));
       this.db.prepare('DELETE FROM inbox_batch WHERE agent_id=?').run(agentId);
       this.db.prepare('UPDATE relay_controls SET done=1 WHERE agent_id=?').run(agentId);
       this.db.prepare("UPDATE publications SET state=CASE WHEN state='sending' THEN 'unknown' ELSE 'cancelled_by_disable' END WHERE agent_id=? AND state IN ('prepared','sending')").run(agentId);
       for(const session of sessionIds)this.db.prepare("UPDATE publications SET state=CASE WHEN state='sending' THEN 'unknown' ELSE 'cancelled_by_disable' END WHERE agent_id IS NULL AND substr(id,1,?)=? AND state IN ('prepared','sending')").run(session.length+1,`${session}:`);
-      this.db.exec('COMMIT');
-    } catch(error) {this.db.exec('ROLLBACK');throw error;}
+    });
   }
   /** Freeze the stopped Agent's journal contribution and return its exact positions. */
   deletionWork(agentId: string): WorkRedactionManifest {
@@ -277,8 +272,7 @@ export class InboxStore {
    */
   purgeAgent(agentId: string, sessionIds: readonly string[]): void {
     if (!this.deletedAgent(agentId)) throw new Error('Agent journal was not frozen for deletion');
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       // Preserve sequence high water even when the removed rows were the newest input.
       this.db.prepare(`INSERT INTO metadata(key,value) VALUES('inbox_sequence',max(
         coalesce((SELECT max(seq) FROM inbox),0),coalesce((SELECT max(watermark) FROM wakes),0),
@@ -307,8 +301,7 @@ export class InboxStore {
       this.db.prepare(`UPDATE journal SET event=json_object('seq',seq,'event_id',event_id,'root_agent_id',?,
         'session_id','redacted','type',?,'payload',json('{}')) WHERE json_extract(event,'$.root_agent_id')=?
         AND json_extract(event,'$.type')!=?`).run(agentId, workRedactedType, agentId, workRedactedType);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
 
   private deletedAgent(agentId: string): boolean {
@@ -324,8 +317,7 @@ export class InboxStore {
    */
   receive(input: RelayInput, attention: boolean, now = this.clockNow(), high = attention): void {
     if (this.deletedAgent(input.agent_id) || this.skipped(input)) return;
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       // Source removal must not reuse an accepted or in-flight notification identity.
       this.db.prepare(`INSERT OR IGNORE INTO inbox(seq,agent_id,target,message_id,payload,attention) VALUES((SELECT max(
         coalesce((SELECT max(seq) FROM inbox),0),coalesce((SELECT max(watermark) FROM wakes),0),
@@ -334,8 +326,7 @@ export class InboxStore {
         .run(input.agent_id, inputTarget(input), input.message.id, JSON.stringify(input), Number(attention));
       this.reviews.initialize(input);
       this.schedule(input, high, now);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
   /** Atomically accept an input, its receipt obligation, and any control intent.
    * Args:
@@ -350,8 +341,7 @@ export class InboxStore {
       agent: value.agent_id, target: value.conversation_id, id: value.message.id,
       sender_type: value.message.sender_type, content: value.message.content,
     });
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       const previous = this.db.prepare('SELECT payload FROM inbox WHERE agent_id=? AND message_id=?').get(input.agent_id,input.message.id) as {payload:string}|undefined;
       if (previous) {
         const prevInput = JSON.parse(previous.payload) as RelayInput;
@@ -391,8 +381,7 @@ export class InboxStore {
       // An identical redelivery requests the last durable receipt again.
       this.db.prepare('UPDATE relay_receipts SET confirmed=0 WHERE id=?').run(input.relay_task_id);
       if (control) this.db.prepare('INSERT OR IGNORE INTO relay_controls(agent_id,message_id,input) VALUES(?,?,?)').run(input.agent_id,input.message.id,JSON.stringify(input));
-      this.db.exec('COMMIT');
-    } catch(error) {this.db.exec('ROLLBACK');throw error;}
+    });
   }
   /** Return bounded receipt obligations without depending on runtime availability. */
   pendingRelays(channel?: 'im' | 'feishu', deferred: readonly string[] = []): {input:RelayInput;status:string}[] {
@@ -437,13 +426,11 @@ export class InboxStore {
     if (prior) return prior.summary;
     const seqs = this.entries(agentId).map(row => row.seq);
     const summary = render(this.check(agentId, personal, timezone));
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       this.db.prepare('INSERT INTO inbox_notifications(session_id,input_id,agent_id,seqs,summary) VALUES(?,?,?,?,?)')
         .run(sessionId,inputId,agentId,JSON.stringify(seqs),summary);
       if(watermark!==undefined)this.db.prepare('INSERT OR REPLACE INTO inbox_batch VALUES(?,?)').run(agentId,watermark);
-      this.db.exec('COMMIT');
-    } catch(error){this.db.exec('ROLLBACK');throw error;}
+    });
     return summary;
   }
   /** Discard a snapshot only after the runtime proves it was not admitted. */
@@ -452,8 +439,7 @@ export class InboxStore {
   }
   /** Project durable model-response evidence onto the notification's frozen inputs. */
   deliverNotifications(agentId: string, sessionId: string, inputIds: string[]): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       for (const inputId of inputIds) {
         if(this.db.prepare("SELECT 1 FROM scope_revisions WHERE agent_id=? AND session_id=? AND key=? AND settled=0")
           .get(agentId,sessionId,'input:'+inputId))throw new Error('Inbox receipt is awaiting native scope reconciliation');
@@ -469,8 +455,7 @@ export class InboxStore {
       const legacy = this.legacyReceiptWake(agentId);
       if (legacy !== undefined && !this.db.prepare(`SELECT 1 FROM inbox i JOIN relay_receipts r ON r.agent_id=i.agent_id AND r.message_id=i.message_id
         WHERE i.agent_id=? AND i.seq<=? AND i.consumed=0 AND r.status='accepted' LIMIT 1`).get(agentId,legacy)) this.confirmLegacyReceiptWake(agentId);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
   /** Enqueue a native session's receipt without adding the message to the Global Inbox. */
   queueNativeReceipt(input: RelayInput, read: boolean): void {
@@ -500,19 +485,17 @@ export class InboxStore {
   pendingControls(): RelayInput[] {return (this.db.prepare('SELECT input FROM relay_controls WHERE done=0 ORDER BY rowid').all() as {input:string}[]).map(row=>JSON.parse(row.input) as RelayInput);}
   /** Return a source-authorized ordinary PA message to the Inbox after command classification. */
   demoteControl(input:RelayInput):void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       this.db.prepare('UPDATE inbox SET consumed=0 WHERE agent_id=? AND message_id=?').run(input.agent_id,input.message.id);
-      this.finishControl(input);this.db.exec('COMMIT');
-    } catch(error) {this.db.exec('ROLLBACK');throw error;}
+      this.finishControl(input);
+    });
   }
   finishControl(input:RelayInput):void {this.db.prepare('UPDATE relay_controls SET done=1 WHERE agent_id=? AND message_id=?').run(input.agent_id,input.message.id);}
   /** Record that an authenticated owner command was executed so dual delivery neither repeats it nor leaves an unread wake. */
   markControlHandled(input: RelayInput): void {
     delete input.metadata.personal_unclassified;
     input.metadata.personal_control_handled = true;
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       const row = this.db.prepare('SELECT seq,payload FROM inbox WHERE agent_id=? AND message_id=?').get(input.agent_id, input.message.id) as { seq: number; payload: string } | undefined;
       if (row) {
         const existing = JSON.parse(row.payload) as RelayInput;
@@ -526,8 +509,7 @@ export class InboxStore {
         this.db.prepare('DELETE FROM inbox_schedule WHERE seq=?').run(row.seq);
       }
       this.db.prepare('UPDATE relay_controls SET done=1 WHERE agent_id=? AND message_id=?').run(input.agent_id, input.message.id);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
   private schedule(input:RelayInput, high:boolean, now:number):void {
     this.scheduleAt(input, high ? 0 : now + CHAT_BACKGROUND_DELAY_MS);
@@ -543,8 +525,7 @@ export class InboxStore {
   /** Persist authenticated PA facts on a pending input while preserving any non-observation relay envelope. */
   stagePersonal(input: RelayInput, attention: boolean, dueAt: number | null): RelayInput {
     delete input.metadata.personal_unclassified;
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return writeTransaction(this.db, () => {
       const existingRow = this.db.prepare('SELECT payload FROM inbox WHERE agent_id=? AND message_id=?').get(input.agent_id, input.message.id) as {payload:string}|undefined;
       let merged = input;
       if (existingRow) {
@@ -564,15 +545,13 @@ export class InboxStore {
       }
       this.db.prepare('UPDATE inbox SET target=?,payload=?,attention=?,review_due_at=coalesce(review_due_at,?) WHERE agent_id=? AND message_id=?')
         .run(inputTarget(merged), JSON.stringify(merged), Number(attention), dueAt, merged.agent_id, merged.message.id);
-      this.db.exec('COMMIT');
       return merged;
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
   /** Save authoritative PA provenance and arm its deadline after the review admits the input. */
   classify(input: RelayInput, attention: boolean, high=attention, dueAt?: number | null): void {
     delete input.metadata.personal_unclassified;
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       const existingRow = this.db.prepare('SELECT payload FROM inbox WHERE agent_id=? AND message_id=?').get(input.agent_id, input.message.id) as {payload:string}|undefined;
       let merged = input;
       if (existingRow) {
@@ -585,8 +564,7 @@ export class InboxStore {
       }
       this.db.prepare('UPDATE inbox SET target=?,payload=?,attention=? WHERE agent_id=? AND message_id=?').run(inputTarget(merged),JSON.stringify(merged),Number(attention),merged.agent_id,merged.message.id);
       this.scheduleAt(merged, high ? 0 : (dueAt ?? this.clockNow() + CHAT_BACKGROUND_DELAY_MS));
-      this.db.exec('COMMIT');
-    } catch(error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
   /** Find the oldest fixed deadline and the current batch boundary for this Agent. */
   background(agent:string):{dueAt:number;watermark:number;pending:boolean;unread:boolean}|undefined {
@@ -706,15 +684,13 @@ export class InboxStore {
     const serialized=JSON.stringify(content);
     const matches=!!prepared&&(JSON.stringify(prepared.content)===serialized||(!!legacyPrepared&&JSON.stringify(legacyPrepared.content)===serialized));
     if(!row||!matches||!Number.isSafeInteger(turn))return false;
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return writeTransaction(this.db, () => {
       this.db.prepare('UPDATE inbox SET consumed=1 WHERE seq=?').run(row.seq);
       this.db.prepare(`DELETE FROM reads WHERE EXISTS(SELECT 1 FROM json_each(reads.fragments) part WHERE json_extract(part.value,'$.seq')=?)`).run(row.seq);
       this.db.prepare(`DELETE FROM query_reads WHERE EXISTS(SELECT 1 FROM json_each(query_reads.fragments) part WHERE json_extract(part.value,'$.seq')=?)`).run(row.seq);
       this.db.prepare('INSERT OR IGNORE INTO ingestions VALUES(?,?,?)').run(row.seq,sessionId,turn);
-      this.db.exec('COMMIT');
       return true;
-    }catch(error){this.db.exec('ROLLBACK');throw error;}
+    });
   }
   /** Retire unread context while preserving its raw journal/history and consumed history. */
   revokeSystemContext(agentId:string,messageId:string):void {
@@ -791,7 +767,14 @@ export class InboxStore {
    * Returns:
    *   Saved page; only this exact content can commit its fragments as consumed.
    */
-  read(agent: string, session: string, call: string, args: { target: string; cursor?: string; limit?: number }, present: (body: Record<string, unknown>) => Record<string, unknown> = body => body): Record<string, unknown> {
+  read(
+    agent: string,
+    session: string,
+    call: string,
+    args: { target: string; cursor?: string; limit?: number },
+    present: (body: Record<string, unknown>) => Record<string, unknown> = body => body,
+    ownerAccess?: { ownerCanRead: boolean; conversationUrl?: string },
+  ): Record<string, unknown> {
     const prior = this.db.prepare('SELECT body FROM reads WHERE session_id=? AND call_id=?').get(session, call) as { body: string } | undefined;
     if (prior) return JSON.parse(this.restrictedRead(session,call)??prior.body) as Record<string, unknown>;
     let snapshot: Snapshot;
@@ -887,9 +870,25 @@ export class InboxStore {
         content: parts[fragment.part], ...(parts.length > 1 ? { partial: true, part: fragment.part + 1, parts: parts.length } : {}) };
     });
     const next = selected.length ? snapshot.fragments.indexOf(selected.at(-1)!)+1 : snapshot.fragments.length;
+    const latestInput = selectedInputs.at(-1) ?? first;
+    const resolvedOwnerCanRead = ownerAccess !== undefined
+      ? ownerAccess.ownerCanRead
+      : (typeof latestInput?.metadata.personal_owner_can_read === 'boolean' ? latestInput.metadata.personal_owner_can_read : undefined);
+    const resolvedConversationUrl = ownerAccess !== undefined
+      ? (ownerAccess.ownerCanRead ? ownerAccess.conversationUrl : undefined)
+      : (resolvedOwnerCanRead === true && typeof latestInput?.metadata.personal_conversation_url === 'string' && latestInput.metadata.personal_conversation_url
+          ? latestInput.metadata.personal_conversation_url
+          : undefined);
     const body = present({ target: args.target,
       ...(threadRoot ? { parent_target: baseTarget } : {}),
-      ...(personal ? {name:this.targetName(agent,args.target,first!),conversation_type:first!.metadata.conversation_type,delivery:first!.metadata.personal_delivery,channel:first!.metadata.channel} : {}),
+      ...(personal ? {
+        name: this.targetName(agent, args.target, first!),
+        conversation_type: first!.metadata.conversation_type,
+        delivery: first!.metadata.personal_delivery,
+        channel: first!.metadata.channel,
+        ...(typeof resolvedOwnerCanRead === 'boolean' ? { owner_can_read: resolvedOwnerCanRead } : {}),
+        ...(resolvedConversationUrl ? { conversation_url: resolvedConversationUrl } : {}),
+      } : {}),
       ...(threadContext ? { thread_context: threadContext } : {}),
       ...(reactivated ? { follow_reactivated: true, follow_reactivated_notice: 'You had unfollowed this thread; a mention or quote reactivated your follow.' } : {}),
       messages, ...(snapshot.fragments.slice(next).some(unread) ? { next_cursor: Buffer.from(JSON.stringify({ id: snapshotId, offset: next })).toString('base64url') } : {}) });
@@ -1167,8 +1166,7 @@ export class InboxStore {
    */
   commitWork(sessionId:string,checkpoint:WorkCheckpoint,events:WorkDraft[],native?: RuntimeEvent[],positioned: {seq: number; event: WorkDraft}[] = []):void {
     if (this.deletedSession(checkpoint.rootSessionId)) return;
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       for(const event of events)this.append(event);
       const waiting = sessionId === checkpoint.rootSessionId ? this.db.prepare('SELECT seq,event FROM work_waiting_facts WHERE session_id=? AND seq<=? ORDER BY seq,rowid')
         .all(sessionId, checkpoint.throughSeq) as {seq: number; event: string}[] : [];
@@ -1186,8 +1184,7 @@ export class InboxStore {
       }
       this.db.prepare('INSERT INTO work_checkpoints VALUES(?,?,?) ON CONFLICT(session_id) DO UPDATE SET root_session_id=excluded.root_session_id,checkpoint=excluded.checkpoint WHERE checkpoint!=excluded.checkpoint')
         .run(sessionId,checkpoint.rootSessionId,JSON.stringify(checkpoint));
-      this.db.exec('COMMIT');
-    }catch(error){this.db.exec('ROLLBACK');throw error;}
+    });
   }
   /** Keep incomplete reconciliation visible across a Node crash. */
   workPending(rootSessionId:string,pending:boolean,childrenOnly = false):void {
@@ -1255,12 +1252,10 @@ export class InboxStore {
   settlePublication(id: string, state: string, result?: unknown): void { this.db.prepare('UPDATE publications SET state=?,result=? WHERE id=?').run(state, result === undefined ? null : JSON.stringify(result), id); }
   /** Persist the send outcome and its future Work fact together, even when Work is still behind. */
   settlePublicationWithWork(id: string, state: string, result: unknown, event: WorkDraft, seq?: number): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       this.settlePublication(id, state, result);
       this.appendAfterWork(event, seq);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
   close(): void { this.db.close(); }
 }

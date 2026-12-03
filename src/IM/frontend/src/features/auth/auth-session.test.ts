@@ -1,3 +1,4 @@
+import { testAuthUser } from "../../test/auth-user";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { authFetch } from "./auth-fetch";
@@ -5,18 +6,7 @@ import { AuthApiError } from "./auth-api";
 import { ensureFreshSession, logout, login, adoptPageSession, restoreSession } from "./auth-session";
 import { useAuthStore, type AuthUser } from "./auth-store";
 
-const USER_A: AuthUser = {
-  id: "user-a",
-  username: "alice",
-  display_name: "Alice",
-  owner_id: "user-a",
-  locale: "en",
-  default_entry_node_id: null,
-  membership_status: "active" as const,
-  is_company_admin: true,
-  owned_node_ids: [],
-  created_at: ""
-};
+const USER_A: AuthUser = testAuthUser("user-a", "alice", "Alice");
 
 const USER_B: AuthUser = { ...USER_A, id: "user-b", username: "bob", display_name: "Bob", owner_id: "user-b" };
 
@@ -192,7 +182,8 @@ describe("auth session readiness", () => {
     const observer = new BroadcastChannel("im-session");
     const messages: unknown[] = [];
     observer.onmessage = event => messages.push(event.data);
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => response(200, { access_token: "fresh", user: USER_A }));
+    vi.spyOn(globalThis, "fetch").mockImplementation(async url => response(200,
+      String(url).endsWith('/logout') ? {ok:true} : {access_token:"fresh", user:USER_A}));
     await login({ username: "alice", password: "password" });
     await ensureFreshSession();
     expect(messages).toEqual(["login"]);

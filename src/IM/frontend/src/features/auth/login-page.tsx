@@ -1,16 +1,18 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import type { OAuthProviderName } from "@nano/product-contracts/im-identity-http";
 
 import { DesktopServerBar } from "../../desktop/desktop-server-bar";
-import { useTranslation } from "../../i18n";
-import { AuthApiError } from "./auth-api";
+import { getCurrentLanguage, useTranslation } from "../../i18n";
+import { AuthApiError, oauthStartUrl } from "./auth-api";
 import { AuthPasswordField, AuthTextField } from "./auth-form-fields";
-import { AuthFeedbackCode, FieldErrors, validateLogin } from "./auth-form-feedback";
+import { AuthFeedbackCode, FieldErrors, oauthErrorToFeedbackCode, validateLogin } from "./auth-form-feedback";
 import { AuthAlert, AuthPageFrame } from "./auth-page-frame";
 import { accountEnabled, useAuthStore } from "./auth-store";
 import { login, logout } from "./auth-session";
-
 import { safeReturnPath } from "./membership-page";
+import { OAuthButtons } from "./oauth-buttons";
+import { DEFAULT_AUTH_CONFIG, useAuthConfig } from "./use-auth-config";
 import { useAuthCooldown } from "./use-auth-cooldown";
 
 type LoginField = "username" | "password";
@@ -19,22 +21,33 @@ export function LoginPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
-  const signOut = Boolean((location.state as { signOut?: boolean } | null)?.signOut);
-  const from = safeReturnPath((location.state as { from?: string } | null)?.from);
+  const state = location.state as { signOut?: boolean; from?: string; oauthError?: string } | null;
+  const signOut = Boolean(state?.signOut);
+  const from = safeReturnPath(state?.from);
   const cooldown = useAuthCooldown();
-  const hydrated = useAuthStore(state => state.hydrated);
-  const hydrationError = useAuthStore(state => state.hydrationError);
-  const user = useAuthStore(state => state.user);
-  const accessToken = useAuthStore(state => state.accessToken);
+  const hydrated = useAuthStore((s) => s.hydrated);
+  const hydrationError = useAuthStore((s) => s.hydrationError);
+  const user = useAuthStore((s) => s.user);
+  const accessToken = useAuthStore((s) => s.accessToken);
+  const { config: loadedConfig, error: configError, retry: retryConfig } = useAuthConfig(hydrated || signOut);
+  const config = loadedConfig ?? DEFAULT_AUTH_CONFIG;
 
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [fieldErrors, setFieldErrors] = useState<FieldErrors<LoginField>>({});
-  const [formError, setFormError] = useState<AuthFeedbackCode | null>(null);
+  const [formError, setFormError] = useState<AuthFeedbackCode | null>(
+    state?.oauthError ? oauthErrorToFeedbackCode(state.oauthError) : null,
+  );
   const [submitting, setSubmitting] = useState(false);
   const loginSubmitted = useRef(false);
   const usernameRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (state?.oauthError) {
+      setFormError(oauthErrorToFeedbackCode(state.oauthError));
+    }
+  }, [state?.oauthError]);
 
   useEffect(() => {
     if (signOut) {
@@ -57,6 +70,12 @@ export function LoginPage() {
     setFormError(null);
   }
 
+  function handleOAuth(provider: OAuthProviderName) {
+    window.location.assign(
+      oauthStartUrl(provider, { returnTo: from, locale: getCurrentLanguage() }),
+    );
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting || cooldown.remaining > 0) return;
@@ -76,7 +95,10 @@ export function LoginPage() {
       navigate(accountEnabled(pair.user) ? from : "/membership", { replace: true, state: { from } });
     } catch (error) {
       loginSubmitted.current = false;
-      if (error instanceof AuthApiError && error.status === 429) { cooldown.start(error.retryAfter); return; }
+      if (error instanceof AuthApiError && error.status === 429) {
+        cooldown.start(error.retryAfter);
+        return;
+      }
       setFormError(error instanceof AuthApiError && error.status === 401 ? "invalidCredentials" : "serviceUnavailable");
     } finally {
       setSubmitting(false);
@@ -84,15 +106,28 @@ export function LoginPage() {
   }
 
   if (!signOut && !hydrated) {
-    return <AuthPageFrame intent="login" title={t('auth.login.title')} subtitle={t('auth.login.subtitle')} footer={null}>
-      <DesktopServerBar />
-      {hydrationError ? <div className="crew-account-recovery"><AuthAlert>{t('auth.feedback.serviceUnavailable')}</AuthAlert><button className="im-auth-submit" onClick={() => void useAuthStore.getState().hydrate()}>{t('company.refresh')}</button></div>
-        : <p className="crew-account-restoring" role="status">{t('auth.common.restoring')}</p>}
-    </AuthPageFrame>;
+    return (
+      <AuthPageFrame intent="login" title={t("auth.login.title")} subtitle={t("auth.login.subtitle")} footer={null}>
+        {hydrationError ? (
+          <div className="crew-account-recovery">
+            <AuthAlert>{t("auth.feedback.serviceUnavailable")}</AuthAlert>
+            <button className="im-auth-submit" onClick={() => void useAuthStore.getState().hydrate()}>
+              {t("company.refresh")}
+            </button>
+          </div>
+        ) : (
+          <p className="crew-account-restoring" role="status">
+            {t("auth.common.restoring")}
+          </p>
+        )}
+      </AuthPageFrame>
+    );
   }
   if (!signOut && !loginSubmitted.current && user && accessToken) {
     return <Navigate to={accountEnabled(user) ? "/chat" : "/membership"} replace />;
   }
+
+  const showRegisterFooter = config.registration_mode !== "closed";
 
   return (
     <AuthPageFrame
@@ -100,26 +135,47 @@ export function LoginPage() {
       title={t("auth.login.title")}
       subtitle={t("auth.login.subtitle")}
       footer={
-        <>
-          <span>{t("auth.login.noAccount")}</span>
-          <Link
-            className="im-auth-link"
-            aria-disabled={submitting}
-            tabIndex={submitting ? -1 : undefined}
-            onClick={(event) => submitting && event.preventDefault()}
-            to="/register"
-            state={{ from }}
-          >
-            {t("auth.login.registerLink")}
-          </Link>
-        </>
+        showRegisterFooter ? (
+          <>
+            <span>{t("auth.login.noAccount")}</span>
+            <Link
+              className="im-auth-link"
+              aria-disabled={submitting}
+              tabIndex={submitting ? -1 : undefined}
+              onClick={(event) => submitting && event.preventDefault()}
+              to="/register"
+              state={{ from }}
+            >
+              {t("auth.login.registerLink")}
+            </Link>
+          </>
+        ) : null
       }
     >
       <DesktopServerBar />
-      <form className="im-auth-form" onSubmit={handleSubmit} noValidate aria-describedby={cooldown.remaining > 0 || formError ? "auth-feedback" : undefined}>
+      {configError && (
+        <div className="im-auth-config-retry">
+          <AuthAlert>{t("auth.login.configError")}</AuthAlert>
+          <button type="button" className="im-auth-inline-btn" onClick={() => void retryConfig()}>
+            {t("auth.common.retry")}
+          </button>
+        </div>
+      )}
+      <OAuthButtons
+        providers={config.oauth_providers}
+        mode="login"
+        disabled={submitting}
+        onSelect={handleOAuth}
+      />
+      <form
+        className="im-auth-form"
+        onSubmit={handleSubmit}
+        noValidate
+        aria-describedby={cooldown.remaining > 0 || formError ? "auth-feedback" : undefined}
+      >
         <AuthTextField
           id="username"
-          label={t("auth.login.username")}
+          label={t(config.email_enabled ? "auth.login.emailOrUsername" : "auth.login.username")}
           value={username}
           onValueChange={(value) => updateField("username", value)}
           autoComplete="username"
@@ -130,6 +186,11 @@ export function LoginPage() {
         <AuthPasswordField
           id="password"
           label={t("auth.login.password")}
+          labelAction={
+            <Link className="im-auth-link im-auth-forgot-link" to="/forgot-password" state={{ from }}>
+              {t("auth.login.forgotPassword")}
+            </Link>
+          }
           value={password}
           onValueChange={(value) => updateField("password", value)}
           autoComplete="current-password"
@@ -139,7 +200,9 @@ export function LoginPage() {
           showLabel={t("auth.common.showPassword")}
           hideLabel={t("auth.common.hidePassword")}
         />
-        {cooldown.remaining > 0 && <AuthAlert id="auth-feedback">{t("company.cooldown", { seconds: cooldown.remaining })}</AuthAlert>}
+        {cooldown.remaining > 0 && (
+          <AuthAlert id="auth-feedback">{t("company.cooldown", { seconds: cooldown.remaining })}</AuthAlert>
+        )}
         {formError && <AuthAlert id="auth-feedback">{feedback(formError)}</AuthAlert>}
         <button type="submit" className="im-auth-submit" disabled={submitting || cooldown.remaining > 0}>
           <span>{submitting ? t("auth.login.submitting") : t("auth.login.submit")}</span>

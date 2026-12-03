@@ -6,9 +6,7 @@ import GRDB
 /// timeline reconciliation, and PA proactive-planning presentation helpers.
 extension ChatRepositoryTests {
     func testMessageTaskCardsAndSummaryCacheSurviveReopenAndMigrationBackfill() async throws {
-        let repo = try open()
-        let context = try await repo.writeContext()
-        _ = try await repo.applyConversation(conversation("a"), members: [], write: context)
+        let (repo, context) = try await openConversation("a")
 
         let cardRefs: [[String: String]] = [
             ["graph_id": "tg_kyoto", "node_id": "stage_hotel"],

@@ -66,3 +66,74 @@ it('bounds visible and changed Work item previews while keeping authorized exact
   });
   expect(changes.items.every((preview: unknown) => Buffer.byteLength(JSON.stringify(preview)) <= 4096)).toBe(true);
 });
+
+it('links each recorded launch or existing execution only once a corresponding trace is readable', async () => {
+  const f = await start();
+  const gateway = await bind(f, 'work-link-node');
+  const base = '/im/v1/agents/global/work/sessions';
+  const parent = 'origin';
+  const items = `${base}/${parent}/turns/one/items`;
+  let seq = 0;
+  const append = async (facts: Array<[string, string, object, string?]>) => {
+    const events = facts.map(([session_id, type, payload, turn_id]) => ({
+      seq:++seq, event_id:`link-${seq}`, root_agent_id:'global', session_id, type, payload, turn_id,
+    }));
+    const res = await gateway.frames.send('agent.work.append', {node_id:gateway.node, journal_id:'links', from_seq:events[0]!.seq, events});
+    expect(res.payload.through_seq).toBe(seq);
+  };
+  const result = (name: string, call_id: string, arguments_: object, extra = {}): [string,string,object,string] =>
+    [parent,'tool_end',{name,call_id,arguments:arguments_,...extra},'one'];
+  const linked = (session: string, call: string, turn: string): [string,string,object] => [parent,'session_linked',{
+    parent_session_id:parent, child_session_id:session, workflow_run_id:'flow', title:session, parent_tool_call_id:call, child_turn_id:turn,
+  }];
+  const read = async (suffix: string) => (await f.http('GET',items+suffix,undefined,f.tokens.alice)).body;
+  await append([
+    [parent,'session_registered',{scope:'global_main'}],
+    result('agent_creation','failed',{action:'create',agent_id:'step1'},{is_error:true}),
+    result('agent_creation','created',{action:'create'}, {presentation:{detail:{status:'created',agent:{agent_id:'new-agent'},urls:{settings:'/settings/agents/new-agent'},note:'A'.repeat(6000)}}}),
+    result('workflow','launch',{action:'launch'}),
+    result('workflow','resume',{action:'control',control:'resume'}),
+    result('workflow','list',{action:'list',agent_id:'step1'}),
+    result('send_message','wake',{agent:'step1'}, {related_session_ids:['step1']}),
+    result('interrupt_agent','stop',{agent:'step1'}, {related_session_ids:['step1'],presentation:{summary:'big '.repeat(2000)}}),
+    result('anything','spoof',{agent_id:'step1'}, {presentation:{detail:{child_session_id:'step1',agent_id:'step1'}}}),
+    linked('step1','launch','first'), linked('step2','launch','start'),
+  ]);
+  expect((await read('/tool:launch')).execution_links).toBeUndefined();
+  const resume = await read('/tool:resume');
+  expect(resume.execution_links_pending).toBe(true);
+  expect(resume.execution_links).toBeUndefined();
+  await append([
+    ...['step1','step2'].map((step): [string,string,object] => [step,'session_registered',{
+      scope:'workflow',parent_session_id:parent,workflow_run_id:'flow',child_agent_id:step,title:step,
+    }]),
+    ['step1','turn_started',{origin:'task'},'first'], ['step2','turn_started',{origin:'task'},'start'],
+    linked('step1','wake','second'),
+  ]);
+  // A pre-existing first turn cannot stand in for a newly recorded wake.
+  expect((await read('/tool:wake')).execution_links).toBeUndefined();
+  await append([['step1','turn_started',{origin:'followup'},'second']]);
+  const expected = {
+    'tool:launch':[{kind:'child',session_id:'step1',turn_id:'first',title:'step1'},{kind:'child',session_id:'step2',turn_id:'start',title:'step2'}],
+    'tool:wake':[{kind:'child',session_id:'step1',turn_id:'second',title:'step1'}],
+    'tool:stop':[{kind:'related',session_id:'step1',title:'step1'}],
+  };
+  for (const suffix of ['?view=preview', '']) {
+    const page = await read(suffix);
+    const actual = Object.fromEntries(page.items.filter((i: any) => i.execution_links).map((i: any) => [i.item_id,i.execution_links]));
+    expect(actual).toEqual(expected);
+    expect(page.items.find((i: any) => i.item_id === 'tool:created').payload.created_agent_id).toBe('new-agent');
+  }
+  await append([linked('step2','resume','resumed'), ['step2','turn_started',{origin:'task'},'resumed']]);
+  expect((await read('/tool:resume')).execution_links).toEqual([{kind:'child',session_id:'step2',turn_id:'resumed',title:'step2'}]);
+  const dispatch = {parent_session_id:parent, call_id:'legacy-start', title:'Legacy worker', runtime:'codex', status:'running'};
+  await append([
+    result('delegate_worker','legacy-start',{action:'start'}),
+    ['old-worker','worker_state',{...dispatch,turn_usage:{turn_id:'stats-only',total_tokens:12}}],
+    ['old-worker','turn_started',{},'later-detailed'],
+  ]);
+  expect((await read('/tool:legacy-start')).execution_links).toBeUndefined();
+  const focus = await f.http('GET',base+'/step1/turns/first',undefined,f.tokens.alice);
+  expect(focus.body).toMatchObject({turn:{turn_id:'first',items:[],items_deferred:true},newer_turn_id:'second',older_turn_id:null});
+  expect((await f.http('GET',base+'/step1/turns/missing',undefined,f.tokens.alice)).status).toBe(404);
+});

@@ -1,7 +1,10 @@
+import { desktopWindowEvents } from '@nano/product-contracts/window-bridge';
+import { randomUuid } from "../../../random-uuid";
 import { ComposerAttachmentButton, useComposerHeight } from "./composer-controls";
 import { timelineDividerMessageIds } from "@nano/product-contracts/client-parity";
 import { formatHM } from "../message-time";
 import { ThreadColumn } from "./thread-column";
+import { ThreadUnreadJumpPill, type UnreadThreadJumpOutcome } from "./thread-unread-jump-pill";
 import { CooperationGuide, type CooperationGuideAgent } from "./cooperation-guide";
 import { AgentActivityPopover, type AgentActivityAnchor } from "./agent-activity-popover";
 import { ActorProfilePopover, type ActorProfileAnchor } from "./actor-profile-popover";
@@ -14,7 +17,6 @@ import React, {
   useMemo,
   useRef,
   useState,
-  type ClipboardEvent,
   type FormEvent,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent
@@ -30,11 +32,13 @@ import { DesktopWorkspaceFileLink } from "../../../desktop/workspace-path-action
 import { useTranslation } from "../../../i18n";
 import { awaitPendingDiscard, beginSend } from "../interaction-background";
 import { TaskGraphLink } from "../../tasks/task-graph-link";
+import { EventSourceProposalCard } from "./event-source-proposal-card";
 import { MessageTaskCards } from "./message-task-cards";
 import {
   classifyChatLink,
   extractCodeText,
   isLabelJustUrl,
+  isNativeInteractiveTarget,
   resolveContextMenuModality,
   serializeMessageBody,
   shouldKeepNativeContextMenu,
@@ -46,7 +50,7 @@ import { protectedResourceUrl } from "./message-image";
 import { ComposerAttachmentCard, useUploadRetryClock } from "../attachments/composer-attachment-card";
 import { AttachmentChip, isRasterImageMime } from "../attachments/attachment-chip";
 import { AttachmentDropzone } from "../attachments/attachment-dropzone";
-import { AttachmentUploadError, pastedImages, uploadOneAttachment } from "../attachments/use-attachment-upload";
+import { AttachmentUploadError, pasteComposerImages, uploadOneAttachment } from "../attachments/use-attachment-upload";
 import {
   classifyConversationKind,
   type Actor,
@@ -58,7 +62,7 @@ import {
   type TimelineItem
 } from "../chat-types";
 import { Avatar, AvatarIdentities, directAvatarId, GroupAvatar } from "./avatar";
-import { MENTION_RE, reconstructWireContent, type DraftMention, parseMentions, mentionPlainText, mentionNameMap, mentionDisplayName } from "./mention-parser";
+import { MENTION_RE, reconstructWireContent, parseMentions, mentionPlainText, mentionNameMap, mentionDisplayName } from "./mention-parser";
 import { MentionPicker } from "./mention-picker";
 import { DirectConversationMenu } from "./direct-conversation-menu";
 import { NodeChip } from "./node-chip";
@@ -80,13 +84,10 @@ import type { Contact } from "../contacts-api";
 import { MessageImage, messageImageUrlTransform } from "./message-image";
 import { PersonPopover, type PersonPopoverAnchor } from "./person-popover";
 import {
-  cloneComposerSnapshot,
-  clearComposerSending,
+  editComposerDraft,
+  useComposerDraft,
+  persistDesktopComposerDrafts,
   EMPTY_COMPOSER_SNAPSHOT,
-  isComposerSending,
-  markComposerSending,
-  subscribeComposerStore,
-  syncLiveComposerSnapshot,
   threadDraftKey,
   writeComposerSnapshot,
   composerStoreFor,
@@ -122,6 +123,8 @@ export interface MessagePaneProps {
   directReadThroughId?: string;
   initialThreadId?: string | null;
   threadMessageId?: string | null;
+  unreadThreads?: import("../chat-types").UnreadThreadSummary[];
+  onJumpToUnreadThread?(rootId: string): Promise<UnreadThreadJumpOutcome>;
   onOpenThread?(id: string): void;
   onCloseLocatedThread?(): void;
   returnNavigation?: React.ReactNode;
@@ -246,6 +249,8 @@ export function MessagePane({
   initialThreadId,
   directReadThroughId,
   threadMessageId,
+  unreadThreads,
+  onJumpToUnreadThread,
   onOpenThread,
   onCloseLocatedThread,
   cooperationAgent,
@@ -306,57 +311,31 @@ export function MessagePane({
   const anchoredMessageIds = new Set(messages.map((message) => message.id));
   const [sendAttempts, setSendAttempts] = useState<Record<string, SendAttempt>>({});
   // The unconfirmed-send notice must survive the removal of client-side background data.
-  const pendingInteraction = sendAttempts[conversation.id];
-  function clearSendAttempt(cid: string, key?: string) {
+  const attemptScope = JSON.stringify([selfUserId, conversation.id]);
+  const pendingInteraction = sendAttempts[attemptScope];
+  function clearSendAttempt(key?: string) {
     setSendAttempts(current => {
-      if (key && current[cid]?.key !== key) return current;
-      const next={...current}; delete next[cid]; return next;
+      if (key && current[attemptScope]?.key !== key) return current;
+      const next={...current}; delete next[attemptScope]; return next;
     });
   }
   const submittedMessages = new Map(messages.filter(m => (m.sender.id === selfUserId || m.sender_user_id === selfUserId) && m.interaction_reply).map(m => [m.interaction_reply!.source_message_id, m.id]));
   const replacedIds = new Set(messages.flatMap(m => m.interactive?.supersedes_message_id ? [m.interactive.supersedes_message_id] : []));
 
-  const localComposerStoreRef = useRef<Map<string, ComposerSnapshot>>(new Map());
-  const composerSnapshots = composerStore
-    ?? (import.meta.env.MODE === "test" && !isDesktopClient() ? localComposerStoreRef.current : composerStoreFor(selfUserId));
-  // 从仓库起状态：StrictMode 会先卸再挂，cleanup 若读到空初始 state 会把已存草稿盖掉。
-  const initialSnapshot = composerSnapshots.get(conversation.id);
-  const [draft, setDraft] = useState(initialSnapshot?.draft ?? "");
-  const [replyTo, setReplyTo] = useState<ReplyReference | undefined>(initialSnapshot?.replyTo);
+  const composerSnapshots = composerStore ?? composerStoreFor(selfUserId);
+  const { snapshot, readDraft, sending, isSending: sendingNow, setSending } = useComposerDraft(composerSnapshots, conversation.id);
+  const { draft, draftMentions, replyTo, pending, uploads = [], slashDismissed } = snapshot;
+  const editDraft = useCallback((patch: Partial<ComposerSnapshot>) =>
+    editComposerDraft(composerSnapshots, conversation.id, patch), [composerSnapshots, conversation.id]);
   const [openThreadId, setOpenThreadId] = useState<string | null>(initialThreadId ?? null);
   useEffect(() => { setOpenThreadId(initialThreadId ?? null); }, [initialThreadId]);
   function openThread(id: string) {
     setOpenThreadId(id);
     onOpenThread?.(id);
   }
-  const [draftMentions, setDraftMentions] = useState<DraftMention[]>(
-    () => (initialSnapshot ? [...initialSnapshot.draftMentions] : [])
-  );
-  const [pending, setPending] = useState<Attachment[]>(
-    () => (initialSnapshot ? [...initialSnapshot.pending] : [])
-  );
-  const [uploads, setUploads] = useState(initialSnapshot?.uploads ?? []);
   const failed = uploads.filter(item => item.status === "failed");
   const uploading = uploads.filter(item => item.status === "queued" || item.status === "uploading").length;
   const retryClock = useUploadRetryClock(uploads);
-  const [composerSending, setComposerSending] = useState(() => isComposerSending(conversation.id));
-  // feat-430: Esc / click-outside hides the slash picker but keeps the `/` text;
-  // any further typing re-opens it (reset on draft change).
-  const [slashDismissed, setSlashDismissed] = useState(initialSnapshot?.slashDismissed ?? false);
-  const displayedConversationIdRef = useRef(conversation.id);
-  const sendingConversationIdRef = useRef<string | null>(null);
-  const liveComposerRef = useRef<ComposerSnapshot>({
-    replyTo: initialSnapshot?.replyTo,
-    revision: initialSnapshot?.revision,
-    draft: initialSnapshot?.draft ?? "",
-    draftMentions: initialSnapshot ? [...initialSnapshot.draftMentions] : [],
-    pending: initialSnapshot ? [...initialSnapshot.pending] : [],
-    slashDismissed: initialSnapshot?.slashDismissed ?? false
-  });
-  const previousComposer = liveComposerRef.current;
-  const sameDraft = JSON.stringify([previousComposer.replyTo?.message_id,previousComposer.draft,previousComposer.draftMentions,previousComposer.pending,previousComposer.uploads?.map(item => item.id) ?? []]) === JSON.stringify([replyTo?.message_id,draft,draftMentions,pending,uploads.map(item => item.id)]);
-  liveComposerRef.current = { draft, draftMentions, pending, uploads, slashDismissed, replyTo,
-    revision: sameDraft ? previousComposer.revision ?? crypto.randomUUID() : crypto.randomUUID() };
   const currentOwnerRef = useRef(selfUserId);
   currentOwnerRef.current = selfUserId;
   const onRecoveredRef = useRef(onRecovered);
@@ -379,15 +358,13 @@ export function MessagePane({
   const nearBottomRef = useRef(true);
   const lastReadRef = useRef<string | null>(null);
   const forceScrollToBottomRef = useRef(false);
-  const sendInFlightRef = useRef(false);
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
   const composerBusy = Boolean(
     conversation.can_write === false
     || Boolean(conversation.dissolved_at)
     || isSending
-    || composerSending
-    || isComposerSending(conversation.id)
+    || sending
   );
 
   // feat-484-M1: pane-level copy coordination.
@@ -407,15 +384,13 @@ export function MessagePane({
     conversationId: string;
     messageId: string;
     bodyElement: HTMLElement | null;
-    surface: "context-menu" | "action-sheet";
-    anchor: { x: number; y: number } | null;
+    anchor: { x: number; y: number };
     trigger: HTMLElement | null;
   };
 
   const [activeMessageAction, setActiveMessageAction] = useState<ActiveMessageAction | null>(null);
   // Mirror the latest active surface so async callbacks read current state, not a closure snapshot.
   const activeMessageActionRef = useRef<ActiveMessageAction | null>(null);
-  const lastSurfaceTriggerRef = useRef<HTMLElement | null>(null);
   const mountedRef = useRef(true);
 
   type CopyNotice = {
@@ -433,50 +408,21 @@ export function MessagePane({
   const onMentionSeedConsumedRef = useRef(onMentionSeedConsumed);
   onMentionSeedConsumedRef.current = onMentionSeedConsumed;
 
-  const insertPersonMention = useCallback((userId: string, displayName: string) => {
+  const insertPersonMention = useCallback((userId: string, displayName: string, rootId?: string) => {
+    const id = rootId ? threadDraftKey(conversation.id, rootId) : conversation.id;
+    const base = composerSnapshots.get(id) ?? EMPTY_COMPOSER_SNAPSHOT;
     const label = `@${displayName}`;
-    setDraft((prev) => {
-      const prefix = prev.length > 0 && !/\s$/.test(prev) ? `${prev} ` : prev;
-      const next = `${prefix}${label} `;
-      requestAnimationFrame(() => {
-        const el = composerRef.current;
-        if (el) {
-          el.focus();
-          el.setSelectionRange(next.length, next.length);
-        }
-      });
-      return next;
-    });
-    setDraftMentions((prev) => [...prev, { label, type: "user", target_id: userId }]);
-    setSlashDismissed(false);
-  }, []);
-
-  const insertThreadPersonMention = useCallback((rootId: string, userId: string, displayName: string) => {
-    const store = composerStoreFor(selfUserId ?? null);
-    const tKey = threadDraftKey(conversation.id, rootId);
-    const base = store.get(tKey) ?? EMPTY_COMPOSER_SNAPSHOT;
-    const label = `@${displayName}`;
-    const prefix = base.draft.length > 0 && !/\s$/.test(base.draft) ? `${base.draft} ` : base.draft;
-    const nextDraft = `${prefix}${label} `;
-    writeComposerSnapshot(
-      store,
-      tKey,
-      {
-        ...base,
-        revision: crypto.randomUUID(),
-        draft: nextDraft,
-        draftMentions: [...base.draftMentions, { label, type: "user", target_id: userId }]
-      },
-      conversation.id
-    );
+    const prefix = base.draft && !/\s$/.test(base.draft) ? `${base.draft} ` : base.draft;
+    const draft = `${prefix}${label} `;
+    const draftMentions = [...base.draftMentions, { label, type: "user" as const, target_id: userId }];
+    if (rootId) writeComposerSnapshot(composerSnapshots, id, { ...base, draft, draftMentions, revision: randomUuid() }, conversation.id);
+    else editDraft({ draft, draftMentions, slashDismissed: false });
     requestAnimationFrame(() => {
-      const el = document.querySelector<HTMLTextAreaElement>(".chat-thread-column textarea");
-      if (el) {
-        el.focus();
-        el.setSelectionRange(nextDraft.length, nextDraft.length);
-      }
+      const el = rootId ? document.querySelector<HTMLTextAreaElement>(".chat-thread-column textarea") : composerRef.current;
+      el?.focus();
+      el?.setSelectionRange(draft.length, draft.length);
     });
-  }, [conversation.id, selfUserId]);
+  }, [composerSnapshots, conversation.id, editDraft]);
 
   useEffect(() => {
     if (!mentionSeed || mentionSeed.conversationId !== conversation.id) return;
@@ -488,10 +434,7 @@ export function MessagePane({
     if (!draftSeed) return;
     if (draftSeed.conversationId && draftSeed.conversationId !== conversation.id) return;
     if (!draftSeed.focusOnly) {
-      setDraft(draftSeed.text);
-      if (draftSeed.replace) { setPending([]); setUploads([]); }
-      setDraftMentions([]);
-      setSlashDismissed(false);
+      editDraft({ draft: draftSeed.text, draftMentions: [], slashDismissed: false, ...(draftSeed.replace ? { pending: [], uploads: [] } : {}) });
     }
     const el = composerRef.current;
     if (el) {
@@ -501,18 +444,7 @@ export function MessagePane({
       });
     }
     onDraftSeedConsumedRef.current?.();
-  }, [draftSeed?.id, draftSeed?.conversationId, conversation.id]);
-
-  function applyComposerSnapshot(next: ComposerSnapshot) {
-    liveComposerRef.current = next;
-    setReplyTo(next.replyTo);
-    setDraft(next.draft);
-    setDraftMentions([...next.draftMentions]);
-    setPending([...next.pending]);
-    setUploads([...(next.uploads ?? [])]);
-    setSlashDismissed(next.slashDismissed);
-    setComposerSending(isComposerSending(conversation.id));
-  }
+  }, [draftSeed?.id, draftSeed?.conversationId, editDraft]);
 
   useLayoutEffect(() => {
     // Bump generation before new conversation paint so any in-flight copy from the
@@ -520,93 +452,47 @@ export function MessagePane({
     conversationGenerationRef.current += 1;
     setActiveMessageAction(null);
     activeMessageActionRef.current = null;
-    lastSurfaceTriggerRef.current = null;
     setCopyNotice(null);
     if (noticeTimerRef.current !== null) {
       window.clearTimeout(noticeTimerRef.current);
       noticeTimerRef.current = null;
     }
-
-    const previousId = displayedConversationIdRef.current;
-    if (previousId !== conversation.id) {
-      writeComposerSnapshot(composerSnapshots, previousId, liveComposerRef.current);
-      displayedConversationIdRef.current = conversation.id;
-    }
-    const restored = composerSnapshots.get(conversation.id);
-    if (previousId === conversation.id && !restored) {
-      setComposerSending(isComposerSending(conversation.id));
-      return;
-    }
-    applyComposerSnapshot(
-      restored ? cloneComposerSnapshot(restored) : cloneComposerSnapshot(EMPTY_COMPOSER_SNAPSHOT)
-    );
   }, [conversation.id, composerSnapshots]);
 
   useEffect(() => {
+    if (!isDesktopClient()) return;
+    const flush = () => persistDesktopComposerDrafts(composerSnapshots);
+    window.addEventListener(desktopWindowEvents.reload, flush);
+    return () => window.removeEventListener(desktopWindowEvents.reload, flush);
+  }, [composerSnapshots]);
+
+  useEffect(() => {
     mountedRef.current = true;
-    const unsubscribe = subscribeComposerStore(composerSnapshots, (changedId) => {
-      if (!mountedRef.current || changedId !== displayedConversationIdRef.current) return;
-      const restored = composerSnapshots.get(changedId);
-      applyComposerSnapshot(
-        restored ? cloneComposerSnapshot(restored) : cloneComposerSnapshot(EMPTY_COMPOSER_SNAPSHOT)
-      );
-    });
-    const flushLiveComposer = () => {
-      syncLiveComposerSnapshot(
-        composerSnapshots,
-        displayedConversationIdRef.current,
-        liveComposerRef.current
-      );
-    };
-    if (isDesktopClient()) {
-      window.addEventListener("crewden:before-hot-reload", flushLiveComposer);
-      window.addEventListener("pagehide", flushLiveComposer);
-      window.addEventListener("beforeunload", flushLiveComposer);
-    }
     return () => {
       mountedRef.current = false;
-      unsubscribe();
-      if (isDesktopClient()) {
-        window.removeEventListener("crewden:before-hot-reload", flushLiveComposer);
-        window.removeEventListener("pagehide", flushLiveComposer);
-        window.removeEventListener("beforeunload", flushLiveComposer);
-      }
-      writeComposerSnapshot(
-        composerSnapshots,
-        displayedConversationIdRef.current,
-        liveComposerRef.current
-      );
       if (noticeTimerRef.current !== null) {
         window.clearTimeout(noticeTimerRef.current);
         noticeTimerRef.current = null;
       }
     };
-  }, [composerSnapshots]);
-
-  useEffect(() => {
-    if (!isDesktopClient()) return;
-    syncLiveComposerSnapshot(
-      composerSnapshots,
-      displayedConversationIdRef.current,
-      liveComposerRef.current
-    );
-  }, [composerSnapshots, conversation.id, draft, draftMentions, replyTo, pending, uploads, slashDismissed]);
+  }, []);
 
   function clearSubmittedDraft(attempt: SendAttempt) {
     const cid = attempt.conversationId;
-    const current = mountedRef.current && displayedConversationIdRef.current === cid
-      ? liveComposerRef.current : composerSnapshots.get(cid);
+    const current = composerSnapshots.get(cid);
     if (!current || current.revision !== attempt.draft.revision) return;
     const submittedUrls = new Set(attempt.attachments.map(item => item.url));
-    const cleared = {...current,replyTo:undefined,draft:'',draftMentions:[],pending:current.pending.filter(item=>!submittedUrls.has(item.url)),uploads:current.uploads?.filter(item=>!item.attachment || !submittedUrls.has(item.attachment.url)),revision:crypto.randomUUID()};
-    writeComposerSnapshot(composerSnapshots,cid,cleared);
-    if (mountedRef.current && displayedConversationIdRef.current === cid) applyComposerSnapshot(cleared);
+    writeComposerSnapshot(composerSnapshots, cid, {
+      ...current, replyTo: undefined, draft: "", draftMentions: [], revision: randomUuid(),
+      pending: current.pending.filter(item => !submittedUrls.has(item.url)),
+      uploads: current.uploads?.filter(item => !item.attachment || !submittedUrls.has(item.attachment.url)),
+    });
   }
 
   useEffect(() => {
     if (!selfUserId || conversation.can_write === false) return;
     let cancelled = false;
-    const initialRevision = liveComposerRef.current.revision;
+    const initialRevision = readDraft().revision;
     const cid = conversation.id;
     void (async () => {
       const attempts = await listSendAttempts(selfUserId,cid);
@@ -619,15 +505,14 @@ export function MessagePane({
           onRecoveredRef.current?.(committed);
           await removeSendAttempt(attempt);
           clearSubmittedDraft(attempt);
-          clearSendAttempt(cid,attempt.key);
+          clearSendAttempt(attempt.key);
         } else if (attempt.retryable) {
-          const current = liveComposerRef.current;
+          const current = readDraft();
           if (current.revision === initialRevision && !current.draft && !current.pending.length && !current.uploads?.length) {
             writeComposerSnapshot(composerSnapshots,cid,attempt.draft);
-            applyComposerSnapshot(cloneComposerSnapshot(attempt.draft));
           }
-          if (liveComposerRef.current.revision === attempt.draft.revision) {
-            setSendAttempts(value=>({...value,[cid]:attempt}));
+          if (readDraft().revision === attempt.draft.revision) {
+            setSendAttempts(value=>({...value,[attemptScope]:attempt}));
           }
         }
       }
@@ -641,7 +526,6 @@ export function MessagePane({
     setActiveMessageAction((current) => {
       if (!current) return null;
       const trigger = current.trigger;
-      lastSurfaceTriggerRef.current = trigger;
       const shouldRestoreFocus = reason !== "copy-success" || trigger?.isConnected === true;
       if (shouldRestoreFocus && trigger?.isConnected) {
         requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
@@ -758,42 +642,17 @@ export function MessagePane({
       conversationId: conversation.id,
       messageId: payload.messageId,
       bodyElement: payload.bodyElement,
-      surface: "context-menu",
       anchor: { x: payload.x, y: payload.y },
       trigger: payload.trigger,
     };
     activeMessageActionRef.current = next;
-    lastSurfaceTriggerRef.current = payload.trigger;
     setActiveMessageAction(next);
   }
-
-  function requestActionSheet(payload: {
-    messageId: string;
-    bodyElement: HTMLElement | null;
-    trigger: HTMLElement | null;
-  }) {
-    if (payload.trigger?.isConnected !== true) return;
-    if (payload.bodyElement !== null && !payload.bodyElement.isConnected) return;
-    surfaceTokenRef.current += 1;
-    const next: ActiveMessageAction = {
-      surfaceToken: surfaceTokenRef.current,
-      conversationId: conversation.id,
-      messageId: payload.messageId,
-      bodyElement: payload.bodyElement,
-      surface: "action-sheet",
-      anchor: null,
-      trigger: payload.trigger,
-    };
-    activeMessageActionRef.current = next;
-    lastSurfaceTriggerRef.current = payload.trigger;
-    setActiveMessageAction(next);
-  }
-
 
   function replyToMessage(message:Message) {
     if (composerBusy || conversation.can_write === false) return;
     closeActionSurface("branch");
-    setReplyTo({message_id:message.id,sender:message.sender,content:message.content,attachments:message.attachments});
+    editDraft({ replyTo: {message_id:message.id,sender:message.sender,content:message.content,attachments:message.attachments} });
     requestAnimationFrame(()=>composerRef.current?.focus());
   }
 
@@ -818,41 +677,33 @@ export function MessagePane({
   useComposerHeight(composerRef, draft, conversation.can_write !== false && !(isMobile && openThreadId));
 
   function changeDraft(next: string) {
-    setSlashDismissed(false);
-    setDraft(next);
+    editDraft({ draft: next, slashDismissed: false });
   }
 
   const placeholder = isGroup
     ? t("chat.messagePane.placeholderGroup", { title: conversation.title })
     : t("chat.messagePane.placeholderDirect", { title: conversation.title });
 
-  async function commit(text: string, onlyText = false) {
-    if (conversation.can_write === false || conversation.dissolved_at) return;
-    if (uploading > 0 || (!onlyText && failed.length > 0)) return;
-    if (
-      isSending
-      || isComposerSending(conversation.id)
-      || (sendInFlightRef.current && sendingConversationIdRef.current === conversation.id)
-    ) return;
-    const trimmed = text.trim();
-    if (!trimmed && (onlyText || pending.length === 0)) return;
-    const sourceConversationId = displayedConversationIdRef.current;
-    // Capture the submitted composer before waiting for card saves: the user may type a
-    // newer draft or switch chats during that await. Confirmation belongs to this snapshot.
-    const wireContent = reconstructWireContent(trimmed, draftMentions);
-    const submittedAttachments = onlyText ? [] : pending;
-    const submittedDraft = cloneComposerSnapshot(liveComposerRef.current);
+  async function commit(onlyText = false) {
+    if (conversation.can_write === false || conversation.dissolved_at || isSending || sendingNow()) return;
+    const sourceConversationId = conversation.id;
     const sourceOwner = selfUserId;
-    // Claim the send slot before the first await: sending now starts with a flush, and two
-    // quick presses must not both pass the pending-send guard above and POST twice.
-    sendInFlightRef.current = true;
-    sendingConversationIdRef.current = sourceConversationId;
-    markComposerSending(sourceConversationId);
-    setComposerSending(true);
+    let submittedDraft = readDraft();
+    const files = submittedDraft.uploads ?? [];
+    if (files.some(file => file.status === "queued" || file.status === "uploading" || (!onlyText && file.status === "failed"))) return;
+    const wireContent = reconstructWireContent(submittedDraft.draft.trim(), submittedDraft.draftMentions);
+    const submittedAttachments = onlyText ? [] : submittedDraft.pending;
+    if (!wireContent && !submittedAttachments.length) return;
+    // Older Desktop drafts have no revision. Give this submission an identity before any await.
+    if (!submittedDraft.revision) {
+      submittedDraft = { ...submittedDraft, revision: randomUuid() };
+      writeComposerSnapshot(composerSnapshots, sourceConversationId, submittedDraft);
+    }
+    setSending(true);
     let attempt: SendAttempt | undefined;
     try {
-      const prior = sendAttempts[sourceConversationId];
-      const retry = prior?.draft.revision === submittedDraft.revision
+      const prior = pendingInteraction;
+      const retry = prior && prior.draft.revision === submittedDraft.revision
         && JSON.stringify(prior.attachments) === JSON.stringify(submittedAttachments) ? prior : undefined;
       if (!isGroup && !retry) {
         await awaitPendingDiscard(sourceConversationId);
@@ -870,61 +721,63 @@ export function MessagePane({
       // Another tab may already have confirmed and removed the durable row.
       // The restored owner must still retry its original immutable identity.
       attempt = retry ?? (sourceOwner ? await prepareSendAttempt(sourceOwner,sourceConversationId,submittedDraft,payload)
-        : {userId:'',conversationId:sourceConversationId,key:crypto.randomUUID(),draft:submittedDraft,...payload,retryable:true});
+        : {userId:'',conversationId:sourceConversationId,key:randomUuid(),draft:submittedDraft,...payload,retryable:true});
       if (currentOwnerRef.current !== sourceOwner) return;
-      setSendAttempts(current => ({...current,[sourceConversationId]:attempt!}));
+      setSendAttempts(current => ({...current,[attemptScope]:attempt!}));
       const sendArgs:Parameters<typeof onSend>=[attempt.text,attempt.attachments,undefined,attempt.key];
       if (attempt.replyToMessageId) sendArgs.push(attempt.replyToMessageId);
       await onSend(...sendArgs);
       if (sourceOwner) await removeSendAttempt(attempt).catch(()=>{});
-      clearSendAttempt(sourceConversationId,attempt.key);
+      clearSendAttempt(attempt.key);
     } catch (error) {
       if (!attempt) onSendFailure?.(error);
       if ((error as {status?:number}).status && (error as {status:number}).status < 500 || String(error).includes('createMessage failed: 4')) {
         if (attempt && sourceOwner) await removeSendAttempt(attempt).catch(()=>{});
-        clearSendAttempt(sourceConversationId,attempt?.key);
+        clearSendAttempt(attempt?.key);
       }
       forceScrollToBottomRef.current = false;
       return;
     } finally {
-      sendInFlightRef.current = false;
-      sendingConversationIdRef.current = null;
-      clearComposerSending(sourceConversationId);
-      if (displayedConversationIdRef.current === sourceConversationId) {
-        setComposerSending(false);
-      }
+      setSending(false);
     }
     if (attempt && currentOwnerRef.current === sourceOwner) clearSubmittedDraft(attempt);
   }
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    void commit(draft);
+    void commit();
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (isMobile && e.key === "Enter") {
-      // Preserve the keyboard's native newline/IME action, including with pickers open.
+    // An IME confirmation can arrive after compositionend, with isComposing false but keyCode 229.
+    if (e.key === "Enter" && (isMobile || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)) {
+      // Keep the native action without letting the app's pickers claim this Enter.
+      e.stopPropagation();
+      return;
+    }
+    if (e.key === "Enter" && !e.shiftKey && e.repeat) {
+      // A held confirmation key is not a second press after the IME finishes.
+      e.preventDefault();
       e.stopPropagation();
       return;
     }
     if (mentionQuery !== null && e.key === "Escape") {
       e.preventDefault();
-      setDraft((d) => d.replace(MENTION_RE, ""));
+      editDraft({ draft: draft.replace(MENTION_RE, "") });
       return;
     }
     // feat-430: while the slash picker is open it owns Arrow/Enter/Tab/Esc (its own
     // window keydown handler). Here we only stop Enter from sending the raw `/...` text.
     if (slashMatch !== null) {
-      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
       }
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === "Enter" && !e.shiftKey) {
       if (mentionQuery !== null) return;
       e.preventDefault();
-      void commit(draft);
+      void commit();
     }
   }
 
@@ -935,14 +788,9 @@ export function MessagePane({
       isGroup && c.kind === "command" && c.targetAgentId
         ? mentionCandidates.find((candidate) => candidate.agent_id === c.targetAgentId)
         : undefined;
-    if (target) {
-      const label = `@${target.display_name}`;
-      insert = `${label} ${insert}`;
-      setDraftMentions([{ label, type: "user", target_id: target.user_id }]);
-    } else {
-      setDraftMentions([]);
-    }
-    changeDraft(insert);
+    const draftMentions = target ? [{ label: `@${target.display_name}`, type: "user" as const, target_id: target.user_id }] : [];
+    if (target) insert = `@${target.display_name} ${insert}`;
+    editDraft({ draft: insert, draftMentions, slashDismissed: false });
     const el = composerRef.current;
     if (el) {
       el.focus();
@@ -960,85 +808,48 @@ export function MessagePane({
     // 这样 textarea 字符宽度 = 视觉宽度, IME / 光标 / 撤销栈全部自然对齐。
     const label = `@${c.display_name}`;
     const before = draft.slice(0, draft.length - mentionMatch[0].length);
-    setDraft(`${before}${label} `);
-    setDraftMentions((prev) => [...prev, { label, type: "user", target_id: c.user_id }]);
+    editDraft({ draft: `${before}${label} `, draftMentions: [...draftMentions, { label, type: "user", target_id: c.user_id }] });
     composerRef.current?.focus();
   }
 
-  function updateUploadDraft(cid: string, update: (base: ComposerSnapshot) => ComposerSnapshot) {
-    const base = mountedRef.current && displayedConversationIdRef.current === cid
-      ? liveComposerRef.current : composerSnapshots.get(cid);
-    if (!base) return;
-    const next = update(base);
-    const before = base.uploads ?? [];
-    const after = next.uploads ?? [];
-    // Store subscribers apply this snapshot before render; stamp user changes here
-    // so recovery cannot mistake a new local file for the old empty draft.
-    if (before.length !== after.length || before.some((item, index) => item.id !== after[index]?.id)) {
-      next.revision = crypto.randomUUID();
-    }
-    writeComposerSnapshot(composerSnapshots, cid, next);
-  }
-
-  async function uploadFiles(items: ComposerUpload[], cid: string) {
+  async function uploadFiles(items: ComposerUpload[]) {
     for (const item of items) {
-      const base = mountedRef.current && displayedConversationIdRef.current === cid
-        ? liveComposerRef.current : composerSnapshots.get(cid);
-      // Removing a card also cancels queued work and ignores any late result.
-      if (!base?.uploads?.some(value => value.id === item.id)) continue;
-      updateUploadDraft(cid, value => ({ ...value, uploads: value.uploads?.map(value =>
-        value.id === item.id ? { ...value, status: "uploading" } : value) }));
+      // This closure belongs to the original account and chat even after navigation.
+      const update = (patch: Partial<ComposerUpload>) => {
+        const { uploads = [], pending } = readDraft();
+        if (!uploads.some(file => file.id === item.id)) return;
+        const next = uploads.map(file => file.id === item.id ? { ...file, ...patch } : file);
+        if (!patch.attachment) return editDraft({ uploads: next });
+        // Completed batches can race; project ready attachments in visible card order.
+        const localUrls = new Set(uploads.map(file => file.attachment?.url));
+        editDraft({ uploads: next, pending: [...pending.filter(file => !localUrls.has(file.url)),
+          ...next.flatMap(file => file.attachment ? [file.attachment] : [])] });
+      };
+      if (!readDraft().uploads?.some(file => file.id === item.id)) continue;
+      update({ status: "uploading", code: undefined, retryAt: undefined });
       try {
-        const attachment = await (uploadAttachment ? uploadAttachment(item.file) : uploadOneAttachment(item.file, cid));
-        updateUploadDraft(cid, value => {
-          if (!value.uploads?.some(value => value.id === item.id)) return value;
-          const nextUploads = value.uploads.map(value => value.id === item.id
-            ? { ...value, status: "ready" as const, attachment } : value);
-          // Completed batches can race; derive ready references in visible card order.
-          const localUrls = new Set(value.uploads.flatMap(value => value.attachment ? [value.attachment.url] : []));
-          return { ...value, uploads: nextUploads, pending: [
-            ...value.pending.filter(value => !localUrls.has(value.url)),
-            ...nextUploads.flatMap(value => value.attachment ? [value.attachment] : [])
-          ] };
-        });
+        update({ status: "ready", attachment: await (uploadAttachment ? uploadAttachment(item.file) : uploadOneAttachment(item.file, conversation.id)) });
       } catch (error) {
-        updateUploadDraft(cid, value => ({ ...value, uploads: value.uploads?.map(value => value.id === item.id
-          ? { ...value, status: "failed", code: error instanceof AttachmentUploadError ? error.code : "network",
-              retryAt: error instanceof AttachmentUploadError ? error.retryAt : 0 } : value) }));
+        update({ status: "failed", code: error instanceof AttachmentUploadError ? error.code : "network",
+          retryAt: error instanceof AttachmentUploadError ? error.retryAt : 0 });
       }
     }
   }
 
   function handleAdd(files: File[]) {
-    if (composerBusy) return;
-    const cid = displayedConversationIdRef.current;
-    const items: ComposerUpload[] = files.map(file => ({ id: crypto.randomUUID(), file, status: "queued" }));
-    updateUploadDraft(cid, base => ({ ...base, uploads: [...(base.uploads ?? []), ...items] }));
-    void uploadFiles(items, cid);
+    if (composerBusy || !files.length) return;
+    const items: ComposerUpload[] = files.map(file => ({ id: randomUuid(), file, status: "queued" }));
+    editDraft({ uploads: [...(readDraft().uploads ?? []), ...items] });
+    void uploadFiles(items);
   }
 
   function removeUpload(item: ComposerUpload) {
-    if (sendInFlightRef.current) return;
-    updateUploadDraft(conversation.id, base => ({ ...base,
-      uploads: base.uploads?.filter(value => value.id !== item.id),
-      pending: base.pending.filter(value => value.url !== item.attachment?.url)
-    }));
+    if (sendingNow()) return;
+    editDraft({ uploads: uploads.filter(file => file.id !== item.id), pending: pending.filter(file => file.url !== item.attachment?.url) });
   }
 
   function retryUpload(item: ComposerUpload) {
-    updateUploadDraft(conversation.id, base => ({ ...base, uploads: base.uploads?.map(value => value.id === item.id
-      ? { ...value, status: "queued", code: undefined, retryAt: undefined } : value) }));
-    void uploadFiles([item], conversation.id);
-  }
-
-  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    if (composerBusy) return;
-
-    const images = pastedImages(event.clipboardData);
-    if (images.length === 0) return;
-
-    event.preventDefault();
-    void handleAdd(images);
+    void uploadFiles([item]);
   }
 
   function messageRows(): HTMLElement[] {
@@ -1091,11 +902,11 @@ export function MessagePane({
   }
 
   function reportReadBoundary() {
-    if (document.visibilityState === "hidden" || !nearBottomRef.current || (isMobile && openThreadId)) return;
+    if (!onReadMessage || document.visibilityState === "hidden" || !nearBottomRef.current || (isMobile && openThreadId)) return;
     const id = directReadThroughId ?? [...messages].reverse().find(message => !message.id.includes(":relay:"))?.id;
     if (!id || id === lastReadRef.current) return;
     lastReadRef.current = id;
-    onReadMessage?.(id);
+    onReadMessage(id);
   }
 
   function handleMessagesScroll() {
@@ -1253,11 +1064,11 @@ export function MessagePane({
       const target = e.target as Node;
       if (slashWrapRef.current?.contains(target)) return;
       if (composerRef.current?.contains(target)) return;
-      setSlashDismissed(true);
+      editDraft({ slashDismissed: true });
     }
     document.addEventListener("mousedown", onDocMouseDown);
     return () => document.removeEventListener("mousedown", onDocMouseDown);
-  }, [slashOpen]);
+  }, [slashOpen, editDraft]);
 
   const [activityAnchor, setActivityAnchor] = useState<AgentActivityAnchor | null>(null);
   const [actorCardAnchor, setActorCardAnchor] = useState<ActorProfileAnchor | null>(null);
@@ -1290,6 +1101,10 @@ export function MessagePane({
     setActorCardAnchor(null);
     setPersonAnchor(null);
   }, [conversation.id]);
+  useEffect(() => {
+    setActivityAnchor(current => current?.element.isConnected ? current : null);
+    setPersonAnchor(current => current?.element.isConnected ? current : null);
+  }, [openThreadId]);
   const openActivity = useCallback((next: AgentActivityAnchor) => {
     setActorCardAnchor(null);
     setPersonAnchor(null);
@@ -1378,6 +1193,38 @@ export function MessagePane({
     if (!uid || uid === selfUserId || !visibleHumansById.has(uid)) return null;
     return uid;
   }
+
+  function renderMessageAvatar(message: Message, surface: "timeline" | "thread") {
+    const { sender } = message;
+    const name = sender.display_name ?? sender.id;
+    // The same root message can be visible in both panes at once.
+    const anchorKey = `${surface}:${message.id}`;
+    const avatar = <span className="chat-bubble-avatar" data-testid={`${surface === "thread" ? "thread-" : ""}message-avatar-${message.id}`}>
+      <Avatar id={sender.avatar_id ?? message.sender_user_id} size={30} />
+    </span>;
+
+    if (sender.type === "agent" && !message.work_record_deleted && globalAgentIds.includes(sender.id)) {
+      return <button type="button" className="chat-agent-activity-trigger"
+        aria-label={t("chat.agentActivity.trigger", {name})}
+        aria-haspopup="dialog" aria-expanded={activityAnchor?.element.dataset.activityAnchor === anchorKey}
+        data-activity-anchor={anchorKey}
+        onClick={event => openActivity({agentId: sender.id, name, element: event.currentTarget})}
+      >{avatar}</button>;
+    }
+
+    const userId = eligibleHumanSenderId(message);
+    if (userId) {
+      return <button type="button" className="chat-person-popover-trigger"
+        aria-label={t("chat.personPopover.trigger", {name})}
+        aria-haspopup="dialog" aria-expanded={personAnchor?.element.dataset.personAnchor === anchorKey}
+        data-person-anchor={anchorKey}
+        onClick={event => openPersonPopover({userId, element: event.currentTarget})}
+      >{avatar}</button>;
+    }
+
+    return avatar;
+  }
+
   const directAgent = conversation.type === "direct" ? conversation.participants.find(participant =>
     participant.type === "agent" && !participant.is_deleted && globalAgentIds.includes(participant.id)) : undefined;
   const chatActors = useMemo(() => [
@@ -1413,9 +1260,29 @@ export function MessagePane({
     ? messages.find((m) => m.id === activeSurface.messageId)
     : null;
 
+  function closeThread() {
+    if (!openThreadId) return;
+    const origin = document.getElementById(`chat-message-${openThreadId}`);
+    setOpenThreadId(null);
+    if (initialThreadId) onCloseLocatedThread?.();
+    requestAnimationFrame(() => {
+      const target = origin?.querySelector<HTMLElement>(".chat-thread-entry")
+        ?? origin?.querySelector<HTMLElement>(".chat-bubble-card");
+      target?.focus({ preventScroll: true });
+      if (isMobile) target?.scrollIntoView?.({block: "nearest"});
+    });
+  }
+
   return (
     <AvatarIdentities actors={chatActors}>
-    <section className={["chat-pane", activeSurface ? "chat-pane--message-actions-open" : "", openThreadId ? "chat-pane--with-thread" : ""].filter(Boolean).join(" ")} aria-label={conversation.title}>
+    <section className={["chat-pane", activeSurface ? "chat-pane--message-actions-open" : "", openThreadId ? "chat-pane--with-thread" : ""].filter(Boolean).join(" ")} aria-label={conversation.title}
+      onKeyDown={event => {
+        if (!openThreadId || conversation.external_source || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        // The window-level slash picker handles Escape in the main composer.
+        if (slashOpen && event.target === composerRef.current) return;
+        event.preventDefault();
+        closeThread();
+      }}>
       <div className="chat-pane-main">
       <header className="chat-pane-header">
         {onBack && (
@@ -1463,11 +1330,22 @@ export function MessagePane({
 
       {conversation.can_write === false && !conversation.is_observer && <div className="tasks-notice"><span>{t(conversation.dissolved_at ? "tasks.history" : conversation.write_blocked_reason === "agent_private" ? "chat.messagePane.agentPrivateNotice" : conversation.write_blocked_reason === "agent_project_restricted" ? "chat.messagePane.agentProjectRestrictedNotice" : "tasks.readOnly")}</span>{conversation.visibility === "public" && !conversation.is_member && !conversation.dissolved_at && <button className="tasks-button" disabled={joining} onClick={() => { setJoining(true); setJoinError(null); void onJoin?.().catch(err => setJoinError(err instanceof Error ? err.message : t("tasks.writeFailed"))).finally(() => setJoining(false)); }}>{t("tasks.join")}</button>}</div>}
       {joinError && <p role="alert" className="tasks-notice">{joinError}</p>}
+      <div className="chat-pane-messages-stage">
+      {unreadThreads && unreadThreads.length > 0 && onJumpToUnreadThread && (
+        <ThreadUnreadJumpPill
+          conversationId={conversation.id}
+          unreadThreads={unreadThreads}
+          loadedRootIds={messages.map(m => m.id)}
+          scrollContainerRef={messagesContainerRef}
+          onJumpToRoot={onJumpToUnreadThread}
+          onOpenThreadFallback={openThread}
+        />
+      )}
       <div ref={messagesContainerRef} className="chat-pane-messages" onScroll={handleMessagesScroll}>
         <div ref={messageListRef} className="chat-pane-message-list">
           {messages.length === 0 && !initialHistoryStatus && cooperationAgent && <CooperationGuide key={conversation.id} agent={cooperationAgent}
             canStart={!composerBusy && !draft.trim() && pending.length === 0 && uploading === 0 && failed.length === 0}
-            onStart={text => { setDraft(text); composerRef.current?.focus(); }} />}
+            onStart={text => { editDraft({ draft: text }); composerRef.current?.focus(); }} />}
           {messages.length === 0 ? (initialHistoryStatus ?? (cooperationAgent ? null : (
             <div className="chat-pane-empty">
               <div className="chat-pane-empty-icon" aria-hidden="true">✨</div>
@@ -1511,17 +1389,12 @@ export function MessagePane({
                     historyProcess={historyProcess}
                     selfUserId={selfUserId}
                     workHref={workHrefFor(m)}
-                    onActivity={m.sender.type === "agent" && !m.work_record_deleted && globalAgentIds.includes(m.sender.id) ? openActivity : undefined}
+                    avatar={renderMessageAvatar(m, "timeline")}
                     onActorClick={openActorCard}
-                    activityExpanded={activityAnchor?.element.dataset.activityAnchor === m.id}
-                    personUserId={eligibleHumanSenderId(m)}
-                    onPerson={openPersonPopover}
-                    personExpanded={personAnchor?.element.dataset.personAnchor === m.id}
                     interactiveMentionIds={interactiveMentionIds}
                     onMentionClick={conversation.external_source || !onStartDirectChat ? undefined : handleMentionChipClick}
                     conversationId={conversation.id}
                     readOnly={conversation.can_write === false}
-                    isMobile={isMobile}
                     participants={conversation.participants}
                     isDirectChat={isDirectChat}
                     isGroup={isGroup}
@@ -1533,13 +1406,9 @@ export function MessagePane({
                     forkPending={forkPending}
                     onCopyRequest={requestCopy}
                     onMenuRequest={requestMessageMenu}
-                    onSheetRequest={requestActionSheet}
                     interactiveReadOnly={conversation.can_write === false || Boolean(m.interactive?.read_only || m.interactive?.superseded_by || replacedIds.has(m.id))}
                     interactiveSubmissionId={submittedMessages.get(m.id)}
-                    onComposeMessage={async (target, text) => {
-                      writeComposerSnapshot(composerSnapshots, conversation.id, liveComposerRef.current);
-                      await onComposeMessage?.(target, text);
-                    }}
+                    onComposeMessage={onComposeMessage}
                     onInteractionSend={(input, key) => Promise.resolve(onSend("", [], input, key))}
                   />
                   </React.Fragment>
@@ -1549,6 +1418,7 @@ export function MessagePane({
           )}
           {collaborationContent}
         </div>
+      </div>
       </div>
 
       {lifecycleNotice}
@@ -1560,7 +1430,7 @@ export function MessagePane({
         {replyTo && <div className="chat-composer-reply" data-testid="composer-reply">
           <div><strong>{zh ? `回复 ${replyTo.sender.display_name ?? replyTo.sender.id}` : `Reply to ${replyTo.sender.display_name ?? replyTo.sender.id}`}</strong>
           <span>{replyPreview(replyTo,conversation.participants,zh)}</span></div>
-          <button type="button" disabled={composerBusy} aria-label={zh?"取消回复":"Cancel reply"} onClick={()=>{setReplyTo(undefined);composerRef.current?.focus();}}>×</button>
+          <button type="button" disabled={composerBusy} aria-label={zh?"取消回复":"Cancel reply"} onClick={()=>{editDraft({ replyTo: undefined });composerRef.current?.focus();}}>×</button>
         </div>}
         {pendingInteraction && !composerBusy && <div className="interactive-selection" role="status">{t('chat.interactive.pendingRetry')}</div>}
         <AttachmentDropzone className="chat-pane-composer-dropzone" onAdd={handleAdd} disabled={composerBusy}>
@@ -1568,7 +1438,7 @@ export function MessagePane({
           {(pending.length > 0 || uploads.length > 0) && <div className="chat-pane-composer-chips">
             {pending.filter(att => !uploads.some(item => item.attachment?.url === att.url)).map(att => (
               <AttachmentChip key={att.url} attachment={att}
-                onRemove={() => { if (!sendInFlightRef.current) setPending(prev => prev.filter(value => value.url !== att.url)); }}
+                onRemove={() => { if (!sendingNow()) editDraft({ pending: pending.filter(value => value.url !== att.url) }); }}
                 removeDisabled={composerBusy} />
             ))}
             {uploads.map(item => <ComposerAttachmentCard key={item.id} item={item} busy={composerBusy}
@@ -1576,7 +1446,7 @@ export function MessagePane({
           </div>}
           {failed.length > 0 && <div className="chat-composer-attachment-hint">
             <button type="button" disabled={composerBusy || uploading > 0 || !draft.trim()}
-              onClick={() => void commit(draft, true)}>{zh ? "仅发送文字" : "Send text only"}</button>
+              onClick={() => void commit(true)}>{zh ? "仅发送文字" : "Send text only"}</button>
           </div>}
           <div className="chat-pane-composer-row">
             <ComposerAttachmentButton onAdd={handleAdd} disabled={composerBusy} />
@@ -1585,7 +1455,7 @@ export function MessagePane({
                 candidates={mentionCandidates}
                 query={mentionQuery}
                 onSelect={handleMentionSelect}
-                onClose={() => setDraft((d) => d.replace(MENTION_RE, ""))}
+                onClose={() => editDraft({ draft: draft.replace(MENTION_RE, "") })}
               />
             )}
             {slashMatch !== null && (
@@ -1597,7 +1467,7 @@ export function MessagePane({
                   skillMode={slashMatch.skillMode}
                   isGroup={isGroup}
                   onSelect={handleSlashSelect}
-                  onClose={() => setSlashDismissed(true)}
+                  onClose={() => editDraft({ slashDismissed: true })}
                 />
               </div>
             )}
@@ -1615,7 +1485,7 @@ export function MessagePane({
                 onChange={(e) => changeDraft(e.target.value)}
                 onKeyDown={handleKeyDown}
                 enterKeyHint={isMobile ? "enter" : undefined}
-                onPaste={handlePaste}
+                onPaste={event => { if (!composerBusy) pasteComposerImages(event, handleAdd); }}
                 disabled={composerBusy}
                 onScroll={() => {
                   if (mirrorRef.current && composerRef.current) {
@@ -1666,7 +1536,7 @@ export function MessagePane({
             onMessage={onStartDirectChat}
             onMention={contact =>
               fromThread && openThreadId
-                ? insertThreadPersonMention(openThreadId, contact.user_id, contact.display_name)
+                ? insertPersonMention(contact.user_id, contact.display_name, openThreadId)
                 : insertPersonMention(contact.user_id, contact.display_name)
             }
             onClose={closePersonPopover}
@@ -1685,8 +1555,8 @@ export function MessagePane({
         </div>
       )}
 
-      {/* feat-484-M1: single pane-level context menu for mouse right-clicks. */}
-      {activeSurface?.surface === "context-menu" && activeSurface.anchor && activeMessage && (
+      {/* Message actions are shared by mouse, keyboard and touch. */}
+      {activeSurface && activeMessage && (
         <ContextMenu
           anchor={activeSurface.anchor}
           onClose={dismissActionSurface}
@@ -1719,66 +1589,12 @@ export function MessagePane({
         </ContextMenu>
       )}
 
-      {/* feat-484-M1: mobile/coarse action sheet. */}
-      <Dialog.Root
-        open={activeSurface?.surface === "action-sheet" && activeMessage !== null}
-        onOpenChange={(open) => {
-          if (!open) closeActionSurface("dismiss");
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Overlay className="chat-action-sheet-overlay" />
-          <Dialog.Content
-            className="chat-action-sheet-content"
-            onCloseAutoFocus={(e) => {
-              const trigger = lastSurfaceTriggerRef.current;
-              if (trigger?.isConnected) {
-                trigger.focus({ preventScroll: true });
-              } else {
-                e.preventDefault();
-              }
-            }}
-          >
-            <Dialog.Title className="chat-action-sheet-title">
-              {t("chat.messagePane.messageActions")}
-            </Dialog.Title>
-            <Dialog.Description className="sr-only">
-              {t("chat.messagePane.messageActions")}
-            </Dialog.Description>
-            {activeMessage && activeSurface && (
-              <MessageActionList
-                message={activeMessage}
-                workHref={workHrefFor(activeMessage)}
-                onOpenWork={dismissActionSurface}
-                onReply={conversation.can_write !== false && !composerBusy && canReply(activeMessage) ? ()=>replyToMessage(activeMessage) : undefined}
-                onOpenThread={canStartThread(activeMessage) ? () => { openThread(activeMessage.id); dismissActionSurface(); } : undefined}
-                copyAvailable={activeSurface.bodyElement !== null}
-                isDirectChat={isDirectChat}
-                agentOnline={agentOnline}
-                forkPending={forkPending}
-                surface="action-sheet"
-                onCopy={() =>
-                  requestCopy({
-                    conversationId: activeSurface.conversationId,
-                    messageId: activeSurface.messageId,
-                    bodyElement: activeSurface.bodyElement ?? undefined,
-                    surfaceToken: activeSurface.surfaceToken,
-                  })
-                }
-                onFork={() => {
-                  closeActionSurface("branch");
-                  onFork?.(activeSurface.messageId);
-                }}
-              />
-            )}
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
       </div>
       {openThreadId && !conversation.external_source && (
-        <ThreadColumn key={openThreadId} conversation={conversation} rootId={openThreadId}
+        <ThreadColumn key={openThreadId} composerStore={composerSnapshots} conversation={conversation} rootId={openThreadId}
           targetId={openThreadId === initialThreadId ? threadMessageId : null} selfUserId={selfUserId}
           mentionCandidates={mentionCandidates} isMobile={isMobile} onRead={onReadMessage}
+          renderAvatar={message => renderMessageAvatar(message, "thread")}
           renderQuote={quote => replyPreview(quote, conversation.participants, zh)}
           renderBody={(message, sendCard, submittedMessageId, locate) => <MessageContents message={message}
             participants={conversation.participants} onActorClick={openActorCard} readOnly={conversation.can_write===false} isGroup={isGroup}
@@ -1789,17 +1605,7 @@ export function MessagePane({
             onMentionClick={conversation.external_source || !onStartDirectChat ? undefined : handleMentionChipClick} />}
           renderReceipt={message => message.sender_user_id === selfUserId && Boolean(message.receipts?.length) &&
               <MessageReceipt receipts={message.receipts ?? []} load={historyProcess && (signal => historyProcess.load(message.id,signal))} />}
-          onClose={() => {
-            const origin = document.getElementById(`chat-message-${openThreadId}`);
-            setOpenThreadId(null);
-            if (initialThreadId) onCloseLocatedThread?.();
-            requestAnimationFrame(() => {
-              const target = origin?.querySelector<HTMLElement>(".chat-thread-entry")
-                ?? origin?.querySelector<HTMLElement>(".chat-bubble-card");
-              target?.focus({ preventScroll: true });
-              if (isMobile) target?.scrollIntoView?.({block: "nearest"});
-            });
-          }}
+          onClose={closeThread}
           onSent={message => onRecoveredRef.current?.(message)} />
       )}
     </section>
@@ -1871,7 +1677,7 @@ function MessageActionList({
   isDirectChat?: boolean;
   agentOnline?: boolean;
   forkPending?: boolean;
-  surface?: "toolbar" | "context-menu" | "action-sheet";
+  surface?: "toolbar" | "context-menu";
   workHref?: string;
   onOpenWork?: () => void;
   onReply?: () => void;
@@ -2160,17 +1966,12 @@ function MessageBubble({
   historyProcess,
   selfUserId,
   workHref,
-  onActivity,
+  avatar,
   onActorClick,
-  activityExpanded,
-  personUserId,
-  onPerson,
-  personExpanded,
   interactiveMentionIds,
   onMentionClick,
   availableMessageIds,
   conversationId,
-  isMobile,
   participants,
   readOnly = false,
   isDirectChat = false,
@@ -2181,7 +1982,6 @@ function MessageBubble({
   forkPending = false,
   onCopyRequest,
   onMenuRequest,
-  onSheetRequest,
   interactiveReadOnly, interactiveSubmissionId, onInteractionSend, onComposeMessage, isGroup = false, showSender = true,
 }: {
   message: Message;
@@ -2196,17 +1996,12 @@ function MessageBubble({
   onInteractionSend(input: InteractionReplyInput, key: string): Promise<unknown>;
   selfUserId?: string | null;
   workHref?: string;
-  onActivity?(anchor: AgentActivityAnchor): void;
+  avatar: React.ReactNode;
   onActorClick?(actor: Actor, element: HTMLElement): void;
-  activityExpanded?: boolean;
-  personUserId?: string | null;
-  onPerson?(anchor: PersonPopoverAnchor): void;
-  personExpanded?: boolean;
   interactiveMentionIds?: ReadonlySet<string>;
   onMentionClick?(targetId: string, element: HTMLElement): void;
   availableMessageIds?: ReadonlySet<string>;
   conversationId: string;
-  isMobile?: boolean;
   participants?: Actor[];
   readOnly?: boolean;
   isDirectChat?: boolean;
@@ -2227,11 +2022,6 @@ function MessageBubble({
     bodyElement: HTMLElement | null;
     x: number;
     y: number;
-    trigger: HTMLElement | null;
-  }): void;
-  onSheetRequest(payload: {
-    messageId: string;
-    bodyElement: HTMLElement | null;
     trigger: HTMLElement | null;
   }): void;
 }) {
@@ -2258,8 +2048,6 @@ function MessageBubble({
 
   const cardRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const toolbarRef = useRef<HTMLDivElement | null>(null);
-  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const recentPointerRef = useRef<RecentPointerRecord | null>(null);
   const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdOpenedMenu = useRef(false);
@@ -2276,8 +2064,8 @@ function MessageBubble({
   function startHold(e: React.TouchEvent<HTMLDivElement>) {
     cancelHold();
     holdOpenedMenu.current = false;
-    if (!isMobile || !hasMessageActions || e.touches.length !== 1) return;
-    if ((e.target as HTMLElement).closest("button, a, input, textarea, select")) return;
+    if (!hasMessageActions || e.touches.length !== 1 || recentPointerRef.current?.pointerType === "pen") return;
+    if (isNativeInteractiveTarget(e.target)) return;
     const touch = e.touches[0];
     holdOrigin.current = { x: touch.clientX, y: touch.clientY };
     const target = e.target;
@@ -2295,6 +2083,7 @@ function MessageBubble({
 
 
   function recordPointer(e: ReactPointerEvent<HTMLElement>) {
+    holdOpenedMenu.current = false;
     const native = e.nativeEvent;
     const secondaryKind =
       native.button === 2 ? "button-2" :
@@ -2325,6 +2114,15 @@ function MessageBubble({
       timeStamp: native.timeStamp,
     };
     const modality = resolveContextMenuModality(contextFacts, recentPointerRef.current);
+    // Browsers may emit their native touch contextmenu before or after the hold timer.
+    if (modality === "touch" || (!native.pointerType && (holdOrigin.current || holdOpenedMenu.current))) {
+      if (holdOrigin.current) {
+        cancelHold();
+        holdOpenedMenu.current = openMessageMenu("mouse", native.target, native.clientX, native.clientY);
+      }
+      if (holdOpenedMenu.current) e.preventDefault();
+      return;
+    }
     if (openMessageMenu(modality, native.target, native.clientX, native.clientY)) e.preventDefault();
   }
 
@@ -2335,7 +2133,7 @@ function MessageBubble({
     y: number
   ): boolean {
     const body = bodyRef.current;
-    const interactionRoot = body ?? (hasMessageActions ? cardRef.current : null);
+    const interactionRoot = hasMessageActions ? cardRef.current : null;
     if (!interactionRoot) return false;
     // Hold and right-click share native selection/link handling and the same menu.
     if (shouldKeepNativeContextMenu(modality, interactionRoot, target, x, y, window.getSelection(), document)) {
@@ -2362,15 +2160,6 @@ function MessageBubble({
     }
   }
 
-  function handleMore() {
-    const body = bodyRef.current;
-    onSheetRequest({
-      messageId: message.id,
-      bodyElement: body,
-      trigger: moreButtonRef.current,
-    });
-  }
-
   // feat-414: running tick state.
   const [tickMs, setTickMs] = useState<number>(() => {
     if (deliveryStatus !== "running") return 0;
@@ -2390,10 +2179,6 @@ function MessageBubble({
         ? formatDuration(tickMs)
         : null
     : null;
-
-  const messageAvatar = <span className="chat-bubble-avatar" data-testid={`message-avatar-${message.id}`}>
-    <Avatar id={message.sender.avatar_id ?? message.sender_user_id} size={30} />
-  </span>;
 
   if (isSystem) {
     const noticeText = formatSystemNotice(t, message.system_notice, isDirectChat);
@@ -2442,23 +2227,7 @@ function MessageBubble({
       data-thread-selected={threadSelected || undefined}
       className={`chat-bubble chat-bubble--${isUser ? "user" : "agent"} flex ${rowFlex} gap-2 items-end`}
     >
-      {onActivity ? <button
-        type="button"
-        className="chat-agent-activity-trigger"
-        aria-label={t("chat.agentActivity.trigger", {name: message.sender.display_name ?? message.sender.id})}
-        aria-haspopup="dialog"
-        aria-expanded={Boolean(activityExpanded)}
-        data-activity-anchor={message.id}
-        onClick={event => onActivity({agentId: message.sender.id, name: message.sender.display_name ?? message.sender.id, element: event.currentTarget})}
-      >{messageAvatar}</button> : personUserId && onPerson ? <button
-        type="button"
-        className="chat-person-popover-trigger"
-        aria-label={t("chat.personPopover.trigger", {name: message.sender.display_name ?? message.sender.id})}
-        aria-haspopup="dialog"
-        aria-expanded={Boolean(personExpanded)}
-        data-person-anchor={message.id}
-        onClick={event => onPerson({userId: personUserId, element: event.currentTarget})}
-      >{messageAvatar}</button> : messageAvatar}
+      {avatar}
       <div className="chat-bubble-column flex flex-col min-w-0">
         {(!isUser || message.pa_agent_id) && (showSender || message.pa_agent_id || message.delegation) && (
           <div className="chat-bubble-meta" aria-label={message.pa_agent_id ? t('pa.senderLabel', {name:message.sender.display_name ?? message.sender.id}) : undefined}>
@@ -2482,7 +2251,15 @@ function MessageBubble({
           onTouchCancel={cancelHold}
           onPointerDownCapture={recordPointer}
           onContextMenu={handleContextMenu}
-          tabIndex={-1}
+          onKeyDown={event => {
+            if (!hasMessageActions || event.target !== event.currentTarget ||
+                !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) return;
+            event.preventDefault();
+            const rect = event.currentTarget.getBoundingClientRect();
+            onMenuRequest({messageId: message.id, bodyElement: bodyRef.current, x: rect.left, y: rect.bottom, trigger: event.currentTarget});
+          }}
+          tabIndex={hasMessageActions ? 0 : undefined}
+          aria-haspopup={hasMessageActions ? "menu" : undefined}
         >
           {message.reply_to && <Link className="chat-message-quote" to={`/chat/${encodeURIComponent(conversationId)}?message_id=${encodeURIComponent(message.reply_to.message_id)}`}
             aria-label={t('chat.messagePane.viewOriginal','查看原消息')} onClick={event=>{
@@ -2506,7 +2283,6 @@ function MessageBubble({
           {/* Desktop fine-pointer / keyboard toolbar. */}
           {hasMessageActions && (
             <div
-              ref={toolbarRef}
               className="chat-message-toolbar"
               role="toolbar"
               aria-label={t("chat.messagePane.messageActions")}
@@ -2559,20 +2335,6 @@ function MessageBubble({
             <span className="text-[oklch(0.55 0.15 25)]">{t("chat.messagePane.failed")}</span>
           )}
 
-          {/* Desktop touch devices retain an explicit action entry; mobile uses long-press. */}
-          {hasMessageActions && !isMobile && (
-            <button
-              ref={moreButtonRef}
-              type="button"
-              className="chat-message-more"
-              data-testid={`message-more-${message.id}`}
-              onClick={handleMore}
-              aria-label={t("chat.messagePane.messageActions")}
-              aria-haspopup="dialog"
-            >
-              ⋯
-            </button>
-          )}
         </div>
       </div>
     </div>
@@ -2585,14 +2347,22 @@ function ThreadEntry({message, participants, expanded, onOpen}: {
   const {t} = useTranslation();
   const thread = message.thread!;
   const names = mentionNameMap(participants);
+  const unreadCount = Math.max(0, thread.unread_count ?? 0);
+  const hasUnread = unreadCount > 0;
   return (
-    <button type="button" className="chat-thread-entry"
-      aria-expanded={expanded} data-testid={`thread-entry-${message.id}`} onClick={onOpen}>
+    <button type="button" className={`chat-thread-entry${hasUnread ? " chat-thread-entry--unread" : ""}`}
+      aria-expanded={expanded} data-testid={`thread-entry-${message.id}`} data-unread-count={hasUnread ? unreadCount : undefined} onClick={onOpen}>
       {thread.recent_replies?.map(reply => <span className="chat-thread-preview" key={reply.id}>
         <strong>{reply.display_name}</strong>
         <span>{mentionPlainText(reply.preview, names) || t("chat.messagePane.threadMessage")}</span>
       </span>)}
-      <span className="chat-thread-entry-label">{expanded && <PanelRight size={13} aria-hidden="true" />}{t(expanded ? "chat.messagePane.threadCount" : "chat.messagePane.threadViewAll", {n: thread.reply_count, count: thread.reply_count})}</span>
+      <span className="chat-thread-entry-label">
+        {expanded && <PanelRight size={13} aria-hidden="true" />}
+        {hasUnread && <span className="chat-thread-entry-dot" aria-hidden="true" />}
+        {hasUnread
+          ? t("chat.messagePane.threadUnreadNew", {n: thread.reply_count, count: thread.reply_count, unread: unreadCount})
+          : t(expanded ? "chat.messagePane.threadCount" : "chat.messagePane.threadViewAll", {n: thread.reply_count, count: thread.reply_count})}
+      </span>
     </button>
   );
 }
@@ -2660,6 +2430,33 @@ function resolveMentionActor(
   );
 }
 
+function MentionChip({ targetId, displayName, participants, onMentionClick, onActorClick }: {
+  targetId: string;
+  displayName: string;
+  participants?: Actor[];
+  onMentionClick?(targetId: string, element: HTMLElement): void;
+  onActorClick?(actor: Actor, element: HTMLElement): void;
+}) {
+  if (displayName === "unknown") {
+    return <span className="chat-mention-chip chat-mention-chip--unknown">@unknown</span>;
+  }
+  const actor = !onMentionClick && onActorClick ? resolveMentionActor(targetId, displayName, participants) : null;
+  if (!onMentionClick && actor?.type !== "agent") {
+    return <span className="chat-mention-chip" data-target-id={targetId}>@{displayName}</span>;
+  }
+  return (
+    <button type="button" className="chat-mention-chip chat-mention-chip--interactive"
+      data-target-id={targetId} aria-haspopup={onMentionClick ? undefined : "dialog"}
+      onClick={event => {
+        event.stopPropagation();
+        if (onMentionClick) onMentionClick(targetId, event.currentTarget);
+        else if (actor) onActorClick?.(actor, event.currentTarget);
+      }}>
+      @{displayName}
+    </button>
+  );
+}
+
 const MarkdownContent = React.memo(function MarkdownContent({
   content,
   participants,
@@ -2698,54 +2495,10 @@ const MarkdownContent = React.memo(function MarkdownContent({
         return <span {...rest}>{children}</span>;
       }
 
-      const displayName = mentionDisplayName(targetId, participantMap);
-      if (displayName !== "unknown") {
-        if (onMentionClick && interactiveMentionIds?.has(targetId)) {
-          return (
-            <button
-              type="button"
-              className="chat-mention-chip chat-mention-chip--interactive"
-              data-target-id={targetId}
-              onClick={(e) => {
-                e.stopPropagation();
-                onMentionClick(targetId, e.currentTarget);
-              }}
-            >
-              @{displayName}
-            </button>
-          );
-        }
-        const resolvedActor = actorClickRef.current
-          ? resolveMentionActor(targetId, displayName, participantsRef.current)
-          : null;
-        if (resolvedActor?.type === "agent" && actorClickRef.current) {
-          return (
-            <button
-              type="button"
-              className="chat-mention-chip chat-mention-chip--interactive"
-              data-target-id={targetId}
-              aria-haspopup="dialog"
-              onClick={event => {
-                event.stopPropagation();
-                actorClickRef.current?.(resolvedActor, event.currentTarget);
-              }}
-            >
-              @{displayName}
-            </button>
-          );
-        }
-        return (
-          <span className="chat-mention-chip" data-target-id={targetId}>
-            @{displayName}
-          </span>
-        );
-      }
-      // Unknown target_id: same fallback as the prior renderInlineContent path.
-      return (
-        <span className="chat-mention-chip chat-mention-chip--unknown">
-          @unknown
-        </span>
-      );
+      return <MentionChip targetId={targetId} displayName={mentionDisplayName(targetId, participantMap)}
+        participants={participantsRef.current}
+        onMentionClick={interactiveMentionIds?.has(targetId) ? onMentionClick : undefined}
+        onActorClick={actorClickRef.current && ((actor, element) => actorClickRef.current?.(actor, element))} />;
     },
     a: (props: any) => {
       const { node: _node, children, href, ...rest } = props;
@@ -2840,54 +2593,9 @@ function renderInlineContent(
 
   return segments.map((seg, idx) => {
     if (seg.kind === "mention") {
-      const displayName = mentionDisplayName(seg.target_id, participantMap);
-      if (displayName !== "unknown") {
-        if (onMentionClick && interactiveMentionIds?.has(seg.target_id)) {
-          return (
-            <button
-              key={idx}
-              type="button"
-              className="chat-mention-chip chat-mention-chip--interactive"
-              data-target-id={seg.target_id}
-              onClick={(e) => {
-                e.stopPropagation();
-                onMentionClick(seg.target_id, e.currentTarget);
-              }}
-            >
-              @{displayName}
-            </button>
-          );
-        }
-        const resolvedActor = onActorClick ? resolveMentionActor(seg.target_id, displayName, participants) : null;
-        if (resolvedActor?.type === "agent" && onActorClick) {
-          return (
-            <button
-              key={idx}
-              type="button"
-              className="chat-mention-chip chat-mention-chip--interactive"
-              data-target-id={seg.target_id}
-              aria-haspopup="dialog"
-              onClick={event => {
-                event.stopPropagation();
-                onActorClick(resolvedActor, event.currentTarget);
-              }}
-            >
-              @{displayName}
-            </button>
-          );
-        }
-        return (
-          <span key={idx} className="chat-mention-chip" data-target-id={seg.target_id}>
-            @{displayName}
-          </span>
-        );
-      }
-      // Unknown target_id: silent degradation — no raw tag shown
-      return (
-        <span key={idx} className="chat-mention-chip chat-mention-chip--unknown">
-          @unknown
-        </span>
-      );
+      return <MentionChip key={idx} targetId={seg.target_id} displayName={mentionDisplayName(seg.target_id, participantMap)}
+        participants={participants} onActorClick={onActorClick}
+        onMentionClick={interactiveMentionIds?.has(seg.target_id) ? onMentionClick : undefined} />;
     }
     // Text segment: apply inline markdown within it
     return <React.Fragment key={idx}>{renderInlineMarkdown(seg.text)}</React.Fragment>;
@@ -3086,5 +2794,12 @@ function MessageContents({message, participants, onActorClick, bodyRef, onCopyCo
           onResolved={() => {/* WS event will update the message status */}}
         />
       ))}
+    {isAgent && (message.event_source_proposals ?? []).map((proposal) => (
+      <EventSourceProposalCard
+        key={proposal.proposal_id}
+        proposal={proposal}
+        readOnly={readOnly}
+      />
+    ))}
   </WorkspaceAgentContext.Provider>;
 }

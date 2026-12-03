@@ -1,7 +1,7 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withDataRouter, withQueryClient } from "../../../test/query-providers";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createMemoryRouter, RouterProvider, useLocation } from "react-router-dom";
+import { createMemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { appRoutes } from "../../../app/router";
@@ -10,6 +10,22 @@ import { setLanguage } from "../../../i18n";
 import { renderRouter } from "../../../test/render-router";
 import { TaskGraphLink } from "../../tasks/task-graph-link";
 import { BrowserPairingSection } from "./browser-pairing-section";
+
+function pairingNode(nodeId: string, name: string) {
+  return {
+    node_id: nodeId,
+    owner_id: "user-1",
+    node_name: name,
+    alias: name,
+    status: "online",
+    last_heartbeat_at: "2026-11-27T02:00:00Z",
+    agent_count: 1,
+    version: "0.4.2",
+    relay_enabled: true,
+    reporting_enabled: true,
+    last_error: null,
+  };
+}
 
 describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout, and chat deep-link", () => {
   const originalFetch = globalThis.fetch;
@@ -48,31 +64,13 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.endsWith("/im/v1/nodes")) {
-        return new Response(
-          JSON.stringify([
-            {
-              node_id: "mac-studio",
-              owner_id: "user-1",
-              node_name: "Mac-Studio",
-              alias: "Mac-Studio",
-              status: "online",
-              last_heartbeat_at: "2026-11-27T02:00:00Z",
-              agent_count: 1,
-              version: "0.4.2",
-              relay_enabled: true,
-              reporting_enabled: true,
-              last_error: null,
-            },
-          ]),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+      if (url.split("?")[0].endsWith("/im/v1/nodes")) {
+        return Response.json([
+          pairingNode("mac-studio", "Mac-Studio"),
+        ]);
       }
       if (url.endsWith("/im/v1/onboarding")) {
-        return new Response(
-          JSON.stringify({ nodes: [], agents: [], install: { available: false, origin: "", command: "", script_url: "" } }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return Response.json({ nodes: [], agents: [], install: { available: false, origin: "", command: "", script_url: "" } });
       }
       if (url.endsWith("/im/v1/nodes/mac-studio/browser")) {
         const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
@@ -82,23 +80,14 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
           if (opened === "store") {
             extensionInstalled = true;
           }
-          return new Response(JSON.stringify({ browser: makeBrowser(), opened }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          });
+          return Response.json({ browser: makeBrowser(), opened });
         }
         if (body.action === "pair") {
           pairedState = "paired";
         }
-        return new Response(JSON.stringify({ browser: makeBrowser() }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json({ browser: makeBrowser() });
       }
-      return new Response(JSON.stringify({ items: [], max_event_id: 0 }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+      return Response.json({ items: [], max_event_id: 0 });
     }) as typeof fetch;
 
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes?pair_browser=1"] });
@@ -136,22 +125,19 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
       if (url.endsWith("/im/v1/nodes/node-1/browser")) {
         const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
         if (body.action === "pair") paired = true;
-        return new Response(
-          JSON.stringify({
-            browser: {
-              supported: true,
-              state: paired ? "paired" : "not_paired",
-              chrome_installed: true,
-              chrome_running: true,
-              chrome_version_ok: true,
-              ...(paired ? { paired_profile: "Default" } : {}),
-              selected_profile: "Default",
-              extension_installed: true,
-              profiles: [{ profile: "Default", extension_installed: true }],
-            },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return Response.json({
+          browser: {
+            supported: true,
+            state: paired ? "paired" : "not_paired",
+            chrome_installed: true,
+            chrome_running: true,
+            chrome_version_ok: true,
+            ...(paired ? { paired_profile: "Default" } : {}),
+            selected_profile: "Default",
+            extension_installed: true,
+            profiles: [{ profile: "Default", extension_installed: true }],
+          },
+        });
       }
       return new Response("{}", { status: 200 });
     }) as typeof fetch;
@@ -180,12 +166,8 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
       { initialEntries: ["/chat"] },
     );
 
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>,
-    );
+    const queryClient = createTestQueryClient();
+    render(withDataRouter(queryClient, router));
 
     const callout = await screen.findByTestId("agent-computer-use-browser-callout");
     expect(within(callout).getByText(/尚未连接日常 Chrome/)).toBeInTheDocument();
@@ -207,43 +189,13 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
   it("lands on the computer list without guessing when multiple online computers exist on /settings/nodes?pair_browser=1", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.endsWith("/im/v1/nodes")) {
-        return new Response(
-          JSON.stringify([
-            {
-              node_id: "mac-1",
-              owner_id: "user-1",
-              node_name: "Mac-1",
-              alias: "Mac-1",
-              status: "online",
-              last_heartbeat_at: "2026-11-27T02:00:00Z",
-              agent_count: 1,
-              version: "0.4.2",
-              relay_enabled: true,
-              reporting_enabled: true,
-              last_error: null,
-            },
-            {
-              node_id: "mac-2",
-              owner_id: "user-1",
-              node_name: "Mac-2",
-              alias: "Mac-2",
-              status: "online",
-              last_heartbeat_at: "2026-11-27T02:00:00Z",
-              agent_count: 1,
-              version: "0.4.2",
-              relay_enabled: true,
-              reporting_enabled: true,
-              last_error: null,
-            },
-          ]),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+      if (url.split("?")[0].endsWith("/im/v1/nodes")) {
+        return Response.json([
+          pairingNode("mac-1", "Mac-1"),
+          pairingNode("mac-2", "Mac-2"),
+        ]);
       }
-      return new Response(JSON.stringify({ items: [], max_event_id: 0 }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+      return Response.json({ items: [], max_event_id: 0 });
     }) as typeof fetch;
 
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes?pair_browser=1"] });
@@ -254,7 +206,7 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
   });
 
   it("clearly explains Chrome browser automation actions, signed-in session reuse, and isolated browser boundaries in ZH and EN", () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     const baseBrowser = {
       supported: true,
       state: "not_paired" as const,
@@ -268,9 +220,10 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
 
     setLanguage("zh");
     const zhStrip = render(
-      <QueryClientProvider client={queryClient}>
-        <BrowserPairingSection variant="desktop-strip" localDesktopTransport initialBrowser={baseBrowser} />
-      </QueryClientProvider>,
+      withQueryClient(
+        queryClient,
+        <BrowserPairingSection variant="desktop-strip" localDesktopTransport initialBrowser={baseBrowser} />,
+      ),
     );
     expect(zhStrip.getByTestId("desktop-browser-strip")).toHaveTextContent(/操作该 Chrome.*打开网页、点击、输入、读取.*截图/);
     expect(zhStrip.getByTestId("desktop-browser-strip")).toHaveTextContent(/复用.*已登录/);
@@ -279,13 +232,14 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
 
     setLanguage("en");
     const enCallout = render(
-      <QueryClientProvider client={queryClient}>
+      withQueryClient(
+        queryClient,
         <BrowserPairingSection
           variant="agent-callout"
           localDesktopTransport
           initialBrowser={{ ...baseBrowser, state: "verified", paired_profile: "Default" }}
-        />
-      </QueryClientProvider>,
+        />,
+      ),
     );
     expect(enCallout.getByTestId("agent-computer-use-browser-callout")).toHaveTextContent(
       /automate this Chrome.*open.*click.*type.*read.*screenshot/i,

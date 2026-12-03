@@ -142,6 +142,9 @@ struct ChatMessageView: View {
             ForEach(message.permission_requests ?? []) { permission in
                 ChatPermissionCard(client: client, conversationID: message.conversation_id, messageID: message.id, permission: permission, readOnly: readOnly, refreshed: refreshed)
             }
+            ForEach(message.event_source_proposals ?? []) { proposal in
+                ChatEventSourceProposalCard(client: client, proposal: proposal, readOnly: readOnly, refreshed: refreshed)
+            }
             }.padding(intelligentUI ? 0 : 10)
                 .padding(.trailing, receipts.isEmpty ? 0 : 24)
                 .background(intelligentUI ? Color.clear : mine ? Color("OutgoingBubble") : NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
@@ -238,7 +241,10 @@ private struct MessageReceiptButton: View {
             .frame(width: 252)
             .presentationCompactAdaptation(.popover)
             .task {
-                struct Detail: Decodable, Sendable { let message: ChatMessage }
+                struct Detail: Decodable, Sendable, IMHTTPReply {
+                    static let imReplies: Set<IMNativeOperation> = [.chatGetMessageDetail]
+                    let message: ChatMessage
+                }
                 let detail: Detail? = try? await client.get("/im/v1/conversations/\(conversationID.pathComponent)/messages/\(messageID.pathComponent)")
                 guard !Task.isCancelled, let detail else { return }
                 fetched = Dictionary(uniqueKeysWithValues: (detail.message.receipts ?? []).map { ($0.id, $0) })
@@ -365,11 +371,88 @@ struct ChatPermissionCard: View {
     }
     private func submit(_ option: ChatPermissionOption) async {
         guard !readOnly else { return }
-        struct Body: Encodable, Sendable { let message_id: String; let decision: String; let reason: String? }
+        struct Body: Encodable, Sendable, IMHTTPBody {
+            static let imRequests: Set<IMNativeOperation> = [.chatRelayPermission]
+            let message_id: String; let decision: String; let reason: String?
+        }
         busy = true; error = nil; defer { busy = false }
         do {
             let _: JSONValue = try await client.send("/im/v1/conversations/\(conversationID.pathComponent)/permissions/\(permission.id.pathComponent)", body: Body(message_id: messageID, decision: option.id, reason: reason.isEmpty ? nil : reason))
             submitted = true; decision = nil; refreshed()
         } catch { self.error = error.localizedDescription; if (error as? APIError)?.status == 409 { refreshed() } }
+    }
+}
+
+struct ChatEventSourceProposalCard: View {
+    let client: IMClient
+    let proposal: ChatEventSourceProposal
+    let readOnly: Bool
+    let refreshed: () -> Void
+    @State private var busy = false
+    @State private var error: String?
+
+    private var actionTitle: String {
+        switch proposal.action {
+        case "create": return L("新增外部事件源", "Add event source")
+        case "update": return L("更新外部事件源", "Update event source")
+        case "disable": return L("停用外部事件源", "Disable event source")
+        default: return L("删除外部事件源", "Delete event source")
+        }
+    }
+
+    private var statusTitle: String {
+        switch proposal.status {
+        case "confirmed": return L("已确认生效", "Confirmed")
+        case "cancelled": return L("已取消", "Cancelled")
+        case "expired": return L("已过期", "Expired")
+        default: return L("待主人确认", "Pending confirmation")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("\(actionTitle)：\(proposal.display_name)", systemImage: "bolt.horizontal.circle")
+                    .font(.headline)
+                Spacer()
+                Text(statusTitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(Array(proposal.summary_items.enumerated()), id: \.offset) { _, item in
+                HStack(alignment: .top, spacing: 8) {
+                    Text(item.label).font(.caption).foregroundStyle(.secondary).frame(width: 72, alignment: .leading)
+                    Text(item.value).font(.caption).textSelection(.enabled)
+                }
+            }
+            if let error { ErrorNotice(message: error) }
+            if proposal.status == "pending" {
+                Text(L("请在网页端或桌面端确认此变更并查看一次性凭据；也可以在下方直接取消。", "Confirm this change on Web or Desktop (required for OAuth or one-time Webhook tokens), or cancel below."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if !readOnly {
+                    Button(L("取消提案", "Cancel proposal"), role: .destructive) {
+                        Task { await cancel() }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(busy)
+                }
+            }
+        }
+        .padding(10)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func cancel() async {
+        busy = true; error = nil; defer { busy = false }
+        do {
+            let _: JSONValue = try await client.send(
+                "/im/v1/event-source-proposals/\(proposal.proposal_id.pathComponent)/cancel",
+                body: [String: String]()
+            )
+            refreshed()
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }

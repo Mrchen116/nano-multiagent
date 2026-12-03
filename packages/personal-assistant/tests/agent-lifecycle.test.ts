@@ -1,3 +1,6 @@
+import { createExternalChannels, channelConnection } from './external-channel-fixture.js';
+import { createSingleThread } from './agent-test-ports.js';
+import { agentStores } from './global-agent-fixture.js';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { typedRuntimeRequest } from '@nano/product-contracts/runtime-rpc';
@@ -46,8 +49,6 @@ it('replaces cleanup evidence on stop and the next process launch',()=>{
 
 import { NodeStore } from '../src/store.js';
 import { InboxStore } from '../src/inbox.js';
-import { SingleThread } from '../src/single-thread.js';
-import { ExternalChannels } from '../src/external.js';
 import type { RelayInput } from '@nano/product-contracts';
 const input=(id:string,agent='a'):RelayInput=>({agent_id:agent,conversation_id:'chat',relay_task_id:id,idempotency_key:id,metadata:{conversation_type:'direct'},message:{id,content:'hello',sender_type:'user',sender_user_id:'owner',attachments:[]}});
 const binding=(agent='a')=>({agentId:agent,sessionId:agent,ownerId:'owner',conversationId:'chat',cwd:'/tmp',revision:'1'});
@@ -87,9 +88,9 @@ it('retains cancelled input and journal evidence while retiring only the disable
 
 it('does not submit a single-thread input whose image wait crosses disable and enable',async()=>{
   const store=new NodeStore(':memory:','owner');let release!:()=>void,started!:()=>void;const ready=new Promise<void>(r=>started=r),gate=new Promise<void>(r=>release=r);let submits=0;
-  const product=new SingleThread({nodeId:'n',ownerId:'owner',store,agents:[{agentId:'a',revision:'1',mode:'single_thread',provider:'p',model:'m',workspace:'/tmp'}],
-    runtime:{onNotification:()=>()=>{},request:async(method)=>{if(method==='session.submit')submits++;if(method==='session.lookup')return {accepted:false};return {events:[],durable:true};}},
-    relay:{request:async()=>({type:'ack',payload:{}})},image:async()=>{started();await gate;return 'image';},onError:()=>{}});
+  const product=createSingleThread({nodeId:'n',store,agents:[{agentId:'a',revision:'1',mode:'single_thread',provider:'p',model:'m',workspace:'/tmp'}],
+    runtime:{request:async(method)=>{if(method==='session.submit')submits++;if(method==='session.lookup')return {accepted:false};return {events:[],durable:true};}},
+    image:async()=>{started();await gate;return 'image';},onError:()=>{}});
   try {
     const old=input('image');old.message.attachments=[{url:'image',content_type:'image/png',file_name:'image'}];
     const pending=product.receive(old);await ready;disableEnable(store);release();
@@ -102,9 +103,9 @@ it('does not submit a single-thread input whose image wait crosses disable and e
 
 it('keeps an external image admission in its original epoch across stop and restart',async()=>{
   const store=new NodeStore(':memory:','owner');let release!:()=>void,started!:()=>void;const ready=new Promise<void>(r=>started=r),gate=new Promise<void>(r=>release=r);let received=0,mirrored=0;
-  const external=new ExternalChannels(':memory:',{nodeId:'n',ownerId:'owner',store,relay:{ready:true,request:async()=>({type:'ack',payload:{}})},
-    im:async()=>{mirrored++;return {id:'shadow'};},receive:async()=>{received++;},permission:async()=>{},onError:()=>{}});
-  external.add('a',{config:{appId:'app'},send:async()=>'',reaction:async()=>undefined,image:async()=>{started();await gate;return {data:Buffer.alloc(1),mediaType:'image/png'};},updateCard:async()=>{}});
+  const external=createExternalChannels(':memory:',{nodeId:'n',store,relay:{ready:true,request:async()=>({type:'ack',payload:{}})},
+    im:async()=>{mirrored++;return {id:'shadow'};},receive:async()=>{received++;}});
+  external.add('a',channelConnection({config:{appId:'app'},send:async()=>'',image:async()=>{started();await gate;return {data:Buffer.alloc(1),mediaType:'image/png'};}}));
   try {
     const message={messageId:'image',chatId:'c',senderId:'owner',isGroup:false,mentioned:false,time:'1',parts:[{type:'image' as const,key:'key'}]};
     const pending=external.receive('a',message);await ready;disableEnable(store);release();
@@ -115,7 +116,7 @@ it('keeps an external image admission in its original epoch across stop and rest
 
 it('commits final stopped Work history and checkpoints without opening execution or publication',async()=>{
   const {GlobalAgent}=await import('../src/global-agent.js');
-  const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
+  const { store, inbox } = agentStores();
   store.bind(binding());store.lifecycle.save(snapshot(2,'disabled'));
   let calls=0;
   const product=new GlobalAgent({nodeId:'n',ownerId:'owner',store,inbox,agents:[{agentId:'a',revision:'1',mode:'global',provider:'p',model:'m',workspace:'/tmp'}],

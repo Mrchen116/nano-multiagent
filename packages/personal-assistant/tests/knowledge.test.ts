@@ -67,8 +67,12 @@ it('isolates a failed legacy migration and retries it without blocking other age
   const updates = new KnowledgeUpdates({ agents, runtime: { onNotification: () => () => {} }, onError: error => errors.push(error),
     im: async (path: string, init?: RequestInit) => {
       if (path.includes('/a/') && fail) throw new Error('IM 503');
-      if (!init) return { profile_version: 1 };
-      migrated.push(path); agents.find(agent => path.includes(`/${agent.agentId}/`))!.skillSelection = { mode: 'explicit_denylist', names: [] }; return {};
+      const agent = agents.find(agent => path.includes(`/${agent.agentId}/`))!;
+      const profile = {agent_id:agent.agentId,owner_id:'owner',display_name:'Agent',description:'',profile_version:1,
+        default_model:null,workspace_root:null,workspace_is_default:null,skills:[],tool_allowlist:[],collaboration_scope:'team',reasoning_effort:null};
+      if (init?.method === 'GET') return profile;
+      migrated.push(path); agent.skillSelection = {mode:'explicit_denylist',names:[]};
+      return {...profile,skills_selection_mode:'explicit_denylist'};
     },
   } as ConstructorParameters<typeof KnowledgeUpdates>[0]);
   try {

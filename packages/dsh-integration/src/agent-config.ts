@@ -11,6 +11,8 @@ import { ToolSelection } from './capabilities.js';
 import { mountExtensions } from './extensions.js';
 import * as GlobalMode from './global-mode.js';
 import * as ContextOrder from './context-order.js';
+import { defaultWorkerRuntimeFor, type WorkerRuntime } from '@nano/product-contracts';
+import { effectiveAllowedRuntimes } from './local-workers/policy.js';
 import * as TaskGraphs from './features/task-graphs.js';
 import * as Heartbeat from './features/heartbeat.js';
 import * as IntelligentUI from './features/intelligent-ui.js';
@@ -37,10 +39,12 @@ export class ConfigurationScopes extends Service {
   private readonly host: Context;
   private readonly extensions: WorkspaceExtensions;
   readonly configurations: Map<string, AgentConfiguration>;
-  constructor(ctx: Context, options: {configurations: Map<string, AgentConfiguration>; changed: (agentId: string) => void}) {
+  private readonly beforeOwnerPlugin?: () => Promise<void>;
+  constructor(ctx: Context, options: {configurations: Map<string, AgentConfiguration>; changed: (agentId: string) => void; beforeOwnerPlugin?: () => Promise<void>}) {
     super(ctx, 'nanoConfiguration'); this.host = ctx; this.configurations = options.configurations;
     trackForkCreation(ctx);
-    this.extensions = new WorkspaceExtensions(ctx, (id, catalogChanged) => {this.tools.update(id); if (catalogChanged) options.changed(id);});
+    this.beforeOwnerPlugin = options.beforeOwnerPlugin;
+    this.extensions = new WorkspaceExtensions(ctx, (id, catalogChanged) => {this.tools.update(id); if (catalogChanged) options.changed(id);}, this.beforeOwnerPlugin);
     this.tools = new ToolSelection(
       ctx,
       config => this.extensions.tools(config.agentId),
@@ -119,10 +123,10 @@ export class ConfigurationScopes extends Service {
     assertPersonalConfiguration(config);
     if (config.extensions?.global) {
       const path = config.extensions.global;
-      if (!this.sharedExtensions.has(path)) this.sharedExtensions.set(path, mountExtensions(this.host, path));
+      if (!this.sharedExtensions.has(path)) this.sharedExtensions.set(path, mountExtensions(this.host, path, this.beforeOwnerPlugin));
       await this.sharedExtensions.get(path);
     }
-    await mountExtensions(ctx, config.extensions?.workspace);
+    await mountExtensions(ctx, config.extensions?.workspace, this.beforeOwnerPlugin);
     const scope: PresetScope = { agentId, ctx, features: new Map() };
     this.presets.add(scope); ctx.effect(() => () => { this.presets.delete(scope); });
     // Product chat tools must not be inherited through the shared Global preset.
@@ -133,7 +137,14 @@ export class ConfigurationScopes extends Service {
     await ctx.plugin(Cron, { agentId }).await();
     this.host.nanoComputer.register(ctx);
     await this.features(scope);
-    await this.extensions.attach(ctx, config);
+    const freshCatalog = config.freshDefaultWorkspace === true && !!process.env.NANO_CONFIGURATION_INSPECTION_ID;
+    if (freshCatalog) {
+      // Catalogs enable the preview's native schedule owner asynchronously. Let its
+      // tools register before the workspace contributions, as in a full mount.
+      const scheduled = ctx.isolate('schedule', Cron.scheduleRealm(agentId));
+      await new Promise<void>(ready => scheduled.inject(['schedule'], () => ready()));
+    }
+    await this.extensions.attach(ctx, config, freshCatalog);
     if (config.personal) await ctx.plugin(PersonalTools, config).await();
     ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
       const assembly = await next(); const agent = context.agent ?? context.scope as Agent | undefined;
@@ -195,12 +206,17 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
   }
   private async mountDelegation(scope: AgentScope) {
     const {config, agent} = scope;
-    const computerUse = config.toolAllowlist?.includes('computer_use') === true &&
-      !!config.workerRuntime && config.workerRuntime !== 'dsh';
-    const key = JSON.stringify([config.workerRuntime,computerUse]);
+    const allowed = effectiveAllowedRuntimes(config, this.host.nanoWorkers?.getWorkerCatalog() ?? []);
+    const hasCliRuntime = allowed.some(rt => rt !== 'dsh');
+    const computerUse = config.toolAllowlist?.includes('computer_use') === true && hasCliRuntime;
+    const key = JSON.stringify([computerUse]);
     if (key === scope.delegationConfig) return;
     await scope.delegation?.dispose();
-    scope.delegation = agent.ctx.plugin(GlobalMode.delegation, {workerRuntime:config.workerRuntime,computerUse});
+    scope.delegation = agent.ctx.plugin(GlobalMode.delegation, {
+      workerRuntime: config.workerRuntime,
+      getConfig: () => scope.config,
+      computerUse,
+    });
     await scope.delegation.await();
     scope.delegationConfig = key;
   }
@@ -219,12 +235,13 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
         if (config.skillSelection?.mode === 'explicit_allowlist') config.skillSelection.names = config.skillSelection.names.filter(name => !next.skillSelection!.names.includes(name));
         else config.skillSelection = { mode: 'explicit_denylist', names: [...new Set([...(config.skillSelection?.mode === 'explicit_denylist' ? config.skillSelection.names : []), ...next.skillSelection.names])] };
       }
+      if (next.workerRuntimes !== undefined) config.workerRuntimes = [...next.workerRuntimes];
+      if (next.workerPolicy !== undefined) config.workerPolicy = next.workerPolicy;
+      if (next.workerRuntime !== undefined) config.workerRuntime = next.workerRuntime;
       Skills.invalidateSkills(config);
     }
-    if (!next.toolAllowlist?.includes('computer_use')) {
-      for (const scope of this.agents.values()) if (scope.delegation && scope.config.agentId === next.agentId)
-        await this.mountDelegation(scope);
-    }
+    for (const scope of this.agents.values()) if (scope.delegation && scope.config.agentId === next.agentId)
+      await this.mountDelegation(scope);
     this.tools.update(next.agentId);
   }
   async setConfiguration(next: AgentConfiguration): Promise<void> {
@@ -238,6 +255,29 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
       await scope.skills?.dispose(); scope.skills = scope.agent.ctx.plugin(Skills, {config: scope.config, isWorkWorker: scope.isWorkWorker, isInternalChild}); await scope.skills.await();
     }
     await this.setFeatures(next.agentId, next.features ?? {});
+  }
+  /** Hot-update node-enabled worker runtimes across all cached and live Agent scopes without restarting sessions. */
+  async updateNodeWorkerRuntimes(workerRuntimes: readonly WorkerRuntime[]): Promise<void> {
+    const nextList = [...workerRuntimes];
+    const nextDefault = defaultWorkerRuntimeFor(nextList);
+    for (const config of this.allConfigurations()) {
+      config.workerRuntimes = [...nextList];
+      config.workerRuntime = config.workerPolicy?.default_runtime ?? nextDefault;
+    }
+    for (const scope of this.agents.values()) {
+      if (scope.delegation) await this.mountDelegation(scope);
+    }
+  }
+  /** Hot-update the node approval reviewer model across all cached and live Agent scopes that enable approval. */
+  updateApprovalReviewer(reviewer: { provider: string; model: string } | null): void {
+    for (const config of this.allConfigurations()) {
+      if (!config.approval) continue;
+      if (reviewer) {
+        config.approval.reviewer = { provider: reviewer.provider, model: reviewer.model };
+      } else {
+        delete config.approval.reviewer;
+      }
+    }
   }
   private async features(scope: PresetScope) {
     // Historical branches may retain a Feature disabled in the current template.

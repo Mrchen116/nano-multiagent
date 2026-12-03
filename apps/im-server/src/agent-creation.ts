@@ -1,3 +1,4 @@
+import {inspectionTimeouts} from '@nano/product-contracts';
 import {changeCapability, definitionsForRole, effectiveFeatures, featureDependencies} from '@nano/product-contracts/capabilities';
 import {one, fail, type ImContext, type Row} from './context.js';
 import {candidateFingerprint, profileResponse, optionalText, stringList} from './control.js';
@@ -117,6 +118,8 @@ export async function readNodeCapabilitiesRaw(
     return null;
   };
   requireOwnedNode(ctx, id, owner);
+  let deadline: number | undefined;
+  const timedOut = () => Object.assign(new Error('Catalog response timeout'), { statusCode: 504 });
   for (let attempt = 0; attempt < 2; attempt++) {
     const connection = settingsConnection(ctx, { owner_id: owner, node_id: id });
     if (!connection) {
@@ -130,8 +133,12 @@ export async function readNodeCapabilitiesRaw(
     }
     const scope: CatalogScope = { owner_id: owner, node_id: id, node_epoch: connection.node_epoch, connection };
     let legacyFallback: NodeCapabilities | null = null;
+    deadline ??= Date.now() + inspectionTimeouts(connection.managedWindows === true).rpcMs;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw timedOut();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const result = await catalogReads(ctx).read(scope, async (signal, requestId) => {
+      const pending = catalogReads(ctx).read(scope, async (signal, requestId) => {
         const response = await ctx.gateway.request(id, 'node.capabilities.resolve', { request_id: requestId }, signal);
         if (isRecord(response?.capabilities)) return response.capabilities;
         if (options?.allowLegacyMockResponse) {
@@ -140,6 +147,12 @@ export async function readNodeCapabilitiesRaw(
         }
         fail(502, 'Node capabilities are unavailable');
       });
+      // The refresh already has its own deadline. After supersession, limit only
+      // this caller's remaining wait; other readers still own the shared result.
+      const result = attempt === 0 ? await pending : await Promise.race([
+        pending,
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(timedOut()), remaining); }),
+      ]);
       requireOwnedNode(ctx, id, owner);
       if (!result.current() || settingsConnection(ctx, { owner_id: owner, node_id: id }) !== scope.connection) {
         fail(503, 'Catalog read superseded');
@@ -156,6 +169,8 @@ export async function readNodeCapabilitiesRaw(
         continue;
       }
       throw error;
+    } finally {
+      clearTimeout(timer);
     }
   }
   fail(503, 'Catalog read superseded');
@@ -171,7 +186,18 @@ export async function readNodeCapabilitiesRaw(
  *   Confirmed public models, Skills, tools, Features and inherited defaults.
  */
 export async function readNodeCreationCapabilities(ctx: ImContext, id: string, owner: string): Promise<Row> {
-  const r = await readNodeCapabilitiesRaw(ctx, id, owner);
+  return creationCapabilitiesResponse(id, await readNodeCapabilitiesRaw(ctx, id, owner));
+}
+
+/** Include only an already confirmed, still-bound catalog in the owner’s initial page reads. */
+export function cachedNodeCreationCapabilities(ctx: ImContext, id: string, owner: string): Row | undefined {
+  const connection = settingsConnection(ctx, { owner_id: owner, node_id: id });
+  if (!connection) return;
+  const cached = catalogReads(ctx).peek({ owner_id: owner, node_id: id, node_epoch: connection.node_epoch, connection });
+  return cached && creationCapabilitiesResponse(id, cached.capabilities);
+}
+
+function creationCapabilitiesResponse(id: string, r: NodeCapabilities): Row {
   return {
     node_id: id,
     models: modelOptions(r.models),
@@ -181,7 +207,9 @@ export async function readNodeCreationCapabilities(ctx: ImContext, id: string, o
     fixed_tools: stringList(r.fixed_tools),
     inherited_approval_rules: r.inherited_approval_rules ?? null,
     platform_default_model: r.platform_default_model ?? null,
+    tool_approval_model: r.tool_approval_model ?? null,
     default_workspace_template: r.default_workspace_template ?? null,
+    ...(Array.isArray(r.worker_runtimes) ? { worker_runtimes: r.worker_runtimes } : {}),
   };
 }
 
@@ -244,7 +272,7 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
         ? (capabilities.skills ?? []).filter(isRecord).filter(s => s.default_on).map(s => s.name).filter((name): name is string => typeof name === 'string')
         : undefined;
       if ((b.work_mode ?? 'global') === 'single_thread' && Array.isArray(skills)) {
-        skills = skills.filter(name => name !== 'nano-proactive-care');
+        skills = skills.filter(name => name !== 'nano-proactive-care' && name !== 'nano-event-source-development');
       }
     }
     const c: ConfigurationCandidate = {
@@ -262,6 +290,7 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
       reasoning_effort: b.reasoning_effort ?? null,
       approval_mode: b.approval_mode ?? null,
       work_mode: b.work_mode ?? "global",
+      worker_policy: b.worker_policy ?? null,
       workspace_root: b.workspace_root ?? null,
       heartbeat_json: null,
       confirm_existing_workspace: b.confirm_existing_workspace === true,

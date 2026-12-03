@@ -1,9 +1,10 @@
+import type {AgentProfileSummary} from '@nano/product-contracts';
 import { applyCollaborationScopeTransitionInTx, type ScopeTransitionEffects } from './collaboration.js';
 import { captureTaskContextAccess } from './task-context-access.js';
 import { sortedJsonUtf8 } from '@nano/product-contracts/serialization';
 import {createHash, randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {parseAgentConfigurationFields, type AgentConfigurationFields, type ConfigurationResult} from '@nano/product-contracts';
+import {normalizeAgentWorkerPolicy, parseAgentConfigurationFields, type AgentConfigurationFields, type AgentWorkerPolicy, type ConfigurationResult} from '@nano/product-contracts';
 import {definitionsForRole, effectiveFeatures, validateCapabilities} from '@nano/product-contracts/capabilities';
 import {chatId, fail, now, transaction} from './context.js';
 import {defaultSpace, accountEnabled, canAccessSpace, isPersonalAgent, ownerAccount} from './identity.js';
@@ -52,6 +53,7 @@ export const gatewayKeys: (keyof AgentConfigurationFields)[] = [
   "reasoning_effort",
   "approval_mode",
   "work_mode",
+  "worker_policy",
   "workspace_root",
   "features",
   "heartbeat_json",
@@ -73,6 +75,7 @@ export function gatewayCandidate(c: AgentConfigurationFields): AgentConfiguratio
     // Normalization shared with candidate fingerprints: a candidate without a
     // mode is a pre-existing record, so keep hashes comparable across upgrades.
     work_mode: c.work_mode || "single_thread",
+    worker_policy: normalizeAgentWorkerPolicy(c.worker_policy),
     workspace_root: optionalText(c.workspace_root),
     features: Object.fromEntries(
       Object.entries(c.features ?? {}).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean" && !["memory_curation", "skill_creation"].includes(entry[0])),
@@ -93,26 +96,25 @@ export function gatewayCandidate(c: AgentConfigurationFields): AgentConfiguratio
 export function candidateFingerprint(c: AgentConfigurationFields): string {
   const p = gatewayCandidate(c);
   if (p.heartbeat_json === "{}") p.heartbeat_json = null;
-  // Null keeps pre-strategy operation receipts valid during upgrade/recovery.
-  const keys = gatewayKeys.filter(k => k !== "approval_mode" || p.approval_mode !== null);
+  // Null keeps pre-strategy and inherited-worker-policy operation receipts valid during upgrade/recovery.
+  const keys = gatewayKeys.filter(
+    k => (k !== "approval_mode" || p.approval_mode !== null) && (k !== "worker_policy" || p.worker_policy !== null),
+  );
   if(p.personal_agent) keys.push("personal_agent");
   return createHash("sha256")
     .update(serializeCandidateJson(Object.fromEntries(keys.map((k) => [k, p[k] ?? null]))))
     .digest("hex");
 }
-export interface AgentProfileView extends Omit<ConfigurationCandidate, 'initial_role'> {
-  owner_id: string;
+type ProfileFields = Pick<AgentProfileSummary, "agent_id" | "owner_id" | "display_name" | "description" |
+  "profile_version" | "default_model" | "workspace_root" | "workspace_is_default">;
+export interface AgentProfileView extends Omit<ConfigurationCandidate, 'initial_role' | keyof ProfileFields>, ProfileFields {
   space_id: string;
   node_id: string | null;
-  display_name: string;
-  description: string;
   collaboration_scope: import('@nano/product-contracts').CollaborationScope;
-  default_model: string | null;
   reasoning_effort: string | null;
   approval_mode: 'cc' | 'codex' | null;
   work_mode: string;
-  workspace_root: string | null;
-  profile_version: number;
+  worker_policy: AgentWorkerPolicy | null;
   updated_at: string;
   heartbeat_json: string | null;
   skills: string[] | null;
@@ -120,7 +122,6 @@ export interface AgentProfileView extends Omit<ConfigurationCandidate, 'initial_
   tool_allowlist: string[];
   model_fallbacks: string[];
   features: Record<string, boolean>;
-  workspace_is_default: boolean | null;
 }
 function storedStrings(json: string): string[] {
   const value: unknown = JSON.parse(json);
@@ -141,7 +142,7 @@ export function profileResponse(p: AgentProfileRecord, mirror = false): AgentPro
     ...(p.avatar_variant == null ? {} : {avatar_variant:p.avatar_variant}),
     display_name:p.display_name, description:p.description, collaboration_scope:p.collaboration_scope,
     default_model:p.default_model, reasoning_effort:p.reasoning_effort, approval_mode:p.approval_mode,
-    work_mode:p.work_mode, workspace_root:p.workspace_root, profile_version:p.profile_version,
+    work_mode:p.work_mode, worker_policy:p.worker_policy_json ? normalizeAgentWorkerPolicy(JSON.parse(p.worker_policy_json)) : null, workspace_root:p.workspace_root, profile_version:p.profile_version,
     updated_at:p.updated_at, heartbeat_json:p.heartbeat_json,
     skills:skills?.filter(name => name !== 'skill-creator') ?? null, skills_selection_mode:mirror ? skillMode : selection(skillMode, skills),
     tool_allowlist:storedStrings(p.tool_allowlist_json), model_fallbacks:storedStrings(p.model_fallbacks_json),
@@ -195,20 +196,15 @@ export class ConfigOperations {
     const profile = readAgentProfile(this.dependencies.db, agent);
     if (!accountEnabled(user) || device?.owner_id !== owner || (profile && (profile.owner_id !== owner || !canAccessSpace(user, profile.space_id)))) fail(404, "agent_id not found");
   }
-  private active(agent: string, owner: string) {
-    return activeConfigOperation(this.dependencies.db, agent, owner);
-  }
   private insert(
     candidate: ConfigurationCandidate,
     owner: string,
     node: string,
-    kind: ConfigOperationRecord['operation_kind'],
-    previous: ConfigurationCandidate | null,
-    expectedVersion: number | null,
-    root: string | null = null,
-    previousHash?: string,
-    operationId?: string,
+    write: {kind: 'create'; id?: string} | {kind: 'apply'; previous: ConfigurationCandidate; version: number}
+      | {kind: 'compensation'; applied: ConfigOperationRecord},
   ): ConfigOperationRecord {
+    let previous = write.kind === 'apply' ? write.previous : null;
+    const applied = write.kind === 'compensation' ? write.applied : null;
     this.authorize(owner, node, candidate.agent_id);
     if (this.dependencies.db.prepare('SELECT 1 FROM agent_deletions WHERE agent_id=?').get(candidate.agent_id)) fail(409,'agent_deletion_requested');
     const binding=configurationPersonalBinding(this.dependencies.db,candidate.agent_id,owner,node);
@@ -216,7 +212,7 @@ export class ConfigOperations {
       fail(422, {code:'invalid_collaboration_scope', message:'Personal Assistant supports only team or owner_only collaboration scopes.'});
     }
     if(binding) {
-      candidate={...candidate,personal_agent:{bindingId:binding.binding_id,ownerId:binding.owner_id,conversationId:binding.conversation_id,epoch:binding.node_epoch}};
+      candidate={...candidate,personal_agent:binding};
       if(previous)previous={...previous,personal_agent:candidate.personal_agent};
     } else {candidate={...candidate};delete candidate.personal_agent;}
     const candidateMode = candidate.work_mode === 'global' ? 'global' : 'single_thread';
@@ -231,7 +227,7 @@ export class ConfigOperations {
       const kind = effectiveFeatures(previous.features, prevFeatures, previous).task_graph && !effectiveFeatures(candidate.features, roleFeatures, candidate).task_graph ? 'feature' : 'tool';
       fail(409, {code:'capability_in_use', message:'Pause or finish active tasks before withdrawing Task capability', blocks:[{code:'active_tasks',target:{kind,name:'task_graph'}}]});
     }
-    const id = operationId ?? randomUUID().replaceAll("-", ""),
+    const id = (write.kind === 'create' ? write.id : undefined) ?? randomUUID().replaceAll("-", ""),
       hash = candidateFingerprint(candidate);
     if (
       this.dependencies.db.prepare("SELECT 1 FROM agent_config_operations WHERE agent_id=? AND status IN ('pending','gateway_applied')").get(candidate.agent_id)
@@ -243,16 +239,12 @@ export class ConfigOperations {
       )
       .run(
         id,
-        root,
-        candidate.agent_id,
-        owner,
-        node,
-        kind,
-        JSON.stringify(candidate),
-        hash,
+        applied?.operation_id ?? null,
+        candidate.agent_id, owner, node, write.kind,
+        JSON.stringify(candidate), hash,
         previous ? JSON.stringify(previous) : null,
-        previousHash ?? (previous ? candidateFingerprint(previous) : null),
-        expectedVersion,
+        applied?.candidate_fingerprint ?? (previous ? candidateFingerprint(previous) : null),
+        write.kind === 'apply' ? write.version : null,
         now(),
         now(),
       );
@@ -263,13 +255,14 @@ export class ConfigOperations {
     const candidate = storedConfigurationCandidate(op.candidate_json);
     const c = gatewayCandidate(candidate);
     const binding = configurationPersonalBinding(this.dependencies.db,op.agent_id,op.owner_id,op.node_id);
-    if(binding) c.personal_agent={bindingId:binding.binding_id,ownerId:binding.owner_id,conversationId:binding.conversation_id,epoch:binding.node_epoch};
+    if(binding) c.personal_agent=binding;
     else delete c.personal_agent;
-    if (["create","restore"].includes(op.operation_kind)) c.create_operation_id = op.operation_id;
+    const createsAgent = op.operation_kind === "create" || op.operation_kind === "restore";
+    if (createsAgent) c.create_operation_id = op.operation_id;
     return requestConfiguration(
       this.dependencies.request,
       op.node_id,
-      ["create","restore"].includes(op.operation_kind) ? "agent.create" : "agent.config.apply",
+      createsAgent ? "agent.create" : "agent.config.apply",
       {
         operation_id: op.operation_id,
         ...(op.operation_kind === 'create' && candidate.initial_role !== undefined ? {initial_role:candidate.initial_role} : {}),
@@ -325,14 +318,22 @@ export class ConfigOperations {
       .run(JSON.stringify(result), now(), op.operation_id);
     return result;
   }
+  // Make the write-ahead record durable before contacting the node.
+  private async submit(writeIntent: () => ConfigOperationRecord): Promise<AgentProfileView> {
+    const op = transaction(this.dependencies.db, writeIntent);
+    return this.confirm(op, await this.request(op));
+  }
+  private async confirm(op: ConfigOperationRecord, initial?: ConfigurationResult | null): Promise<AgentProfileView> {
+    return this.commit(op, await this.resolve(op, initial));
+  }
   async recover(agent: string, owner: string) {
-    const op = this.active(agent, owner);
+    const op = activeConfigOperation(this.dependencies.db, agent, owner);
     if (!op) return null;
-    return this.commit(op, await this.resolve(op));
+    return this.confirm(op);
   }
   /** Finish an interrupted edit before admitting another writer. Only its own retry inherits the outcome. */
   async recoverEdit(agent: string, owner: string, version: number | undefined, candidateFor: (profile: AgentProfileRecord) => ConfigurationCandidate) {
-    const op = this.active(agent, owner);
+    const op = activeConfigOperation(this.dependencies.db, agent, owner);
     if (!op) return null;
     const profile = readAgentProfile(this.dependencies.db, agent, owner);
     let retry = false;
@@ -345,7 +346,7 @@ export class ConfigOperations {
         (candidate.description ?? '') === (stored.description ?? '');
     }
     try {
-      const result = await this.commit(op, await this.resolve(op));
+      const result = await this.confirm(op);
       return retry ? result : null;
     } catch (error) {
       // A terminal rejection of a different edit frees its slot. Pending and authorization errors still fence writes.
@@ -356,30 +357,22 @@ export class ConfigOperations {
   async create(candidate: ConfigurationCandidate, owner: string, node: string, operationId?: string) {
     if (readAgentProfile(this.dependencies.db, candidate.agent_id))
       fail(409, "agent_id already exists");
-    const op = transaction(this.dependencies.db, () => this.insert(candidate, owner, node, "create", null, null, null, undefined, operationId));
-    return this.commit(op, await this.resolve(op, await this.request(op)));
+    return this.submit(() => this.insert(candidate, owner, node, {kind: "create", id: operationId}));
   }
   async update(profile: AgentProfileRecord, candidate: ConfigurationCandidate, owner: string) {
     if (!profile.node_id) fail(404, "agent_id not found");
     const node = profile.node_id;
-    const op = transaction(this.dependencies.db, () => this.insert(
-      candidate,
-      owner,
-      node,
-      "apply",
-      fromProfile(profile),
-      profile.profile_version,
-    ));
-    return this.commit(op, await this.resolve(op, await this.request(op)));
+    return this.submit(() => this.insert(candidate, owner, node, {
+      kind: "apply", previous: fromProfile(profile), version: profile.profile_version,
+    }));
   }
   private async commit(op: ConfigOperationRecord, result: ConfigurationResult): Promise<AgentProfileView> {
     this.authorize(op.owner_id, op.node_id, op.agent_id);
     const db = this.dependencies.db;
+    const markCommitted = () => db.prepare("UPDATE agent_config_operations SET status='committed',updated_at=? WHERE operation_id=?").run(now(), op.operation_id);
     if (op.operation_kind === "compensation") {
       transaction(db, () => {
-        db.prepare(
-          "UPDATE agent_config_operations SET status='committed',updated_at=? WHERE operation_id=?",
-        ).run(now(), op.operation_id);
+        markCommitted();
         db.prepare(
           "UPDATE agent_config_operations SET status='rejected',error_code='profile_version_conflict',updated_at=? WHERE operation_id=?",
         ).run(now(), op.root_operation_id);
@@ -414,29 +407,16 @@ export class ConfigOperations {
         candidateFingerprint(fromProfile(existing)) === candidateFingerprint(c) &&
         existing.description === c.description
       ) {
-        db.prepare(
-          "UPDATE agent_config_operations SET status='committed',updated_at=? WHERE operation_id=?",
-        ).run(now(), op.operation_id);
+        markCommitted();
         return profileResponse(existing);
       }
       if (!existing) pending();
-      const compensation = transaction(db, () => {
+      return this.submit(() => {
         db.prepare(
           "UPDATE agent_config_operations SET status='compensating',error_code='profile_version_conflict',updated_at=? WHERE operation_id=?",
         ).run(now(), op.operation_id);
-        return this.insert(
-          fromProfile(existing),
-          op.owner_id,
-          op.node_id,
-          "compensation",
-          null,
-          null,
-          op.operation_id,
-          op.candidate_fingerprint,
-        );
+        return this.insert(fromProfile(existing), op.owner_id, op.node_id, {kind: 'compensation', applied: op});
       });
-      const restored = await this.resolve(compensation, await this.request(compensation));
-      return this.commit(compensation, restored);
     }
     if (op.operation_kind === "create" && existing) {
       const matches =
@@ -453,9 +433,7 @@ export class ConfigOperations {
       )
         pending();
       if (!seed) {
-        db.prepare(
-          "UPDATE agent_config_operations SET status='committed',updated_at=? WHERE operation_id=?",
-        ).run(now(), op.operation_id);
+        markCommitted();
         return profileResponse(existing);
       }
     }
@@ -482,13 +460,14 @@ export class ConfigOperations {
         c.workspace_is_default == null ? null : +c.workspace_is_default,
         JSON.stringify(c.features ?? {}),
         c.heartbeat_json ?? null,
+        c.worker_policy ? JSON.stringify(normalizeAgentWorkerPolicy(c.worker_policy)) : null,
       ];
       if (existing) {
         const scopeChanged = (existing.collaboration_scope ?? "team") !== (c.collaboration_scope ?? "team");
         const beforeTaskAccess = scopeChanged ? captureTaskContextAccess(db, { agentIds: [op.agent_id] }) : undefined;
         const changed = db
           .prepare(
-            "UPDATE agent_profiles SET display_name=?,description=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,collaboration_scope=?,default_model=?,model_fallbacks_json=?,reasoning_effort=?,approval_mode=?,work_mode=?,workspace_root=?,workspace_is_default=?,features_json=?,heartbeat_json=?,profile_version=profile_version+1,registration_seed=0,pending_create_operation_id=NULL,updated_at=? WHERE agent_id=? AND profile_version=?",
+            "UPDATE agent_profiles SET display_name=?,description=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,collaboration_scope=?,default_model=?,model_fallbacks_json=?,reasoning_effort=?,approval_mode=?,work_mode=?,workspace_root=?,workspace_is_default=?,features_json=?,heartbeat_json=?,worker_policy_json=?,profile_version=profile_version+1,registration_seed=0,pending_create_operation_id=NULL,updated_at=? WHERE agent_id=? AND profile_version=?",
           )
           .run(...vals, now(), op.agent_id, existing.profile_version);
         if (!changed.changes) fail(409, "profile_version conflict");
@@ -505,7 +484,7 @@ export class ConfigOperations {
         }
       } else
         db.prepare(
-          "INSERT INTO agent_profiles(display_name,description,skills_json,skills_selection_mode,tool_allowlist_json,collaboration_scope,default_model,model_fallbacks_json,reasoning_effort,approval_mode,work_mode,workspace_root,workspace_is_default,features_json,heartbeat_json,agent_id,owner_id,node_id,profile_version,created_at,updated_at,space_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
+          "INSERT INTO agent_profiles(display_name,description,skills_json,skills_selection_mode,tool_allowlist_json,collaboration_scope,default_model,model_fallbacks_json,reasoning_effort,approval_mode,work_mode,workspace_root,workspace_is_default,features_json,heartbeat_json,worker_policy_json,agent_id,owner_id,node_id,profile_version,created_at,updated_at,space_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
         ).run(...vals, op.agent_id, op.owner_id, op.node_id, now(), now(), defaultSpace(ownerAccount(db, op.owner_id)!));
       db.prepare(
         "INSERT OR IGNORE INTO users(id,username,display_name,owner_id,created_at) VALUES(?,?,?,?,?)",
@@ -530,9 +509,7 @@ export class ConfigOperations {
           }
         }
       }
-      db.prepare(
-        "UPDATE agent_config_operations SET status='committed',updated_at=? WHERE operation_id=?",
-      ).run(now(), op.operation_id);
+      markCommitted();
     });
     if (scopeEffects) this.dependencies.publishScopeTransition?.(op.agent_id, op.operation_id, scopeEffects);
     this.dependencies.deliverLifecycle(op.agent_id);

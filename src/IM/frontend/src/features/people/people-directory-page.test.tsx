@@ -1,7 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
+import { testAuthUser } from "../../test/auth-user";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguage } from "../../i18n";
@@ -13,19 +14,19 @@ function jsonResponse(data: unknown, status = 200) {
 }
 
 function renderPeoplePage() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = createTestQueryClient();
   return render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={["/people"]}>
-        <Routes>
-          <Route path="/people" element={<PeopleDirectoryPage />} />
-          <Route path="/chat/:conversationId" element={<div>Opened DM</div>} />
-          <Route path="/settings/agents/:agentId" element={<div>Opened Agent Profile</div>} />
-          <Route path="/settings/company" element={<div>Company Admin</div>} />
-          <Route path="/settings/account" element={<div>Account Settings</div>} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>
+    withMemoryRouter(
+      client,
+      <Routes>
+        <Route path="/people" element={<PeopleDirectoryPage />} />
+        <Route path="/chat/:conversationId" element={<div>Opened DM</div>} />
+        <Route path="/settings/agents/:agentId" element={<div>Opened Agent Profile</div>} />
+        <Route path="/settings/company" element={<div>Company Admin</div>} />
+        <Route path="/settings/account" element={<div>Account Settings</div>} />
+      </Routes>,
+      { initialEntries: ["/people"] },
+    )
   );
 }
 
@@ -34,18 +35,7 @@ describe("PeopleDirectoryPage", () => {
     await act(async () => setLanguage("en"));
     useAuthStore.getState().setSession({
       access_token: "token",
-      user: {
-        id: "u-self",
-        username: "alex",
-        display_name: "Alex Chen",
-        owner_id: "o-self",
-        locale: "en",
-        default_entry_node_id: null,
-        membership_status: "active",
-        is_company_admin: true,
-        owned_node_ids: [],
-        created_at: ""
-      }
+      user: testAuthUser("u-self", "alex", "Alex Chen", { owner_id: "o-self" })
     });
   });
 
@@ -61,11 +51,15 @@ describe("PeopleDirectoryPage", () => {
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
-        if (url.includes("/im/v1/contacts")) {
-          return jsonResponse({
-            items: [
-              { user_id: "u-self", kind: "human", display_name: "Alex Chen", username: "alex" },
-              { user_id: "u-lin", kind: "human", display_name: "Lin Xia", username: "linxia" },
+        if (url.includes("/im/v1/people")) {
+          const q = new URL(url, "http://im.test").searchParams.get("q");
+          const self = {
+            person: {user_id:"u-self", kind:"human", display_name:"Alex Chen", username:"alex"},
+            agents: [],
+          };
+          const lin = {
+            person: {user_id:"u-lin", kind:"human", display_name:"Lin Xia", username:"linxia"},
+            agents: [
               {
                 user_id: "pa-lin",
                 kind: "agent",
@@ -74,7 +68,7 @@ describe("PeopleDirectoryPage", () => {
                 owner_id: "o-lin",
                 owner_user_id: "u-lin",
                 display_name: "Lin Assistant",
-                status: "online"
+                status: "online",
               },
               {
                 user_id: "ag-qa",
@@ -83,15 +77,19 @@ describe("PeopleDirectoryPage", () => {
                 owner_id: "o-lin",
                 owner_user_id: "u-lin",
                 display_name: "QA Inspector",
-                status: "online"
-              }
+                status: "online",
+              },
             ],
-            next_cursor: null
-          });
+          };
+          return jsonResponse({items:q ? [lin] : [self, lin], next_cursor:null});
         }
         if (url.endsWith("/im/v1/conversations") && init?.method === "POST") {
           postBodies.push(JSON.parse(String(init.body)));
-          return jsonResponse({ id: "dm-1" });
+          return jsonResponse({
+            id:"dm-1",title:"Lin Assistant",type:"direct",direct_kind:"user-agent",participants:[],participant_ids:[],
+            owner_id:"u-self",creator_id:"u-self",created_at:"2026-01-01",is_pinned:false,is_muted:false,unread_count:0,
+            last_message_preview:null,last_message_at:null,
+          });
         }
         return new Response(null, { status: 404 });
       })
@@ -112,7 +110,7 @@ describe("PeopleDirectoryPage", () => {
 
     await user.type(screen.getByRole("searchbox"), "@linxia");
     expect(screen.queryByTestId("person-row-u-self")).toBeNull();
-    expect(screen.getByTestId("person-row-u-lin")).toBeVisible();
+    expect(await screen.findByTestId("person-row-u-lin")).toBeVisible();
 
     await user.click(within(screen.getByTestId("person-row-u-lin")).getByRole("button", { name: /Lin Assistant/ }));
     expect(await screen.findByText("Opened DM")).toBeVisible();
@@ -125,6 +123,36 @@ describe("PeopleDirectoryPage", () => {
     ]);
   });
 
+  it("requests the next page only on demand, and searches the entire directory with a fresh cursor", async () => {
+    const user = userEvent.setup();
+    const paths: URL[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "http://im.test");
+      paths.push(path);
+      const search = path.searchParams.get("q") || "";
+      const cursor = path.searchParams.get("cursor");
+      const id = search ? "found" : cursor ? "second" : "first";
+      return jsonResponse({
+        items:[{person:{user_id:id,kind:"human",display_name:id,username:id},agents:[]}],
+        next_cursor:!search && !cursor ? "after-first" : null,
+      });
+    }));
+
+    renderPeoplePage();
+    const first = await screen.findByTestId("person-row-first");
+    expect(within(first).getByRole("button", {name:"Message"})).toBeEnabled();
+    expect(paths).toHaveLength(1);
+    expect(await screen.findByText("1 shown")).toBeVisible();
+    await user.click(screen.getByRole("button",{name:"Load more"}));
+    expect(await screen.findByTestId("person-row-second")).toBeVisible();
+    expect(paths[1]?.searchParams.get("cursor")).toBe("after-first");
+    await user.type(screen.getByRole("searchbox"), "remote");
+    expect(await screen.findByTestId("person-row-found")).toBeVisible();
+    expect(screen.queryByTestId("person-row-second")).toBeNull();
+    expect(paths.at(-1)?.searchParams.get("q")).toBe("remote");
+    expect(paths.at(-1)?.searchParams.has("cursor")).toBe(false);
+  });
+
   it("shows a retryable error state instead of masquerading as empty when contacts fail to load", async () => {
     const user = userEvent.setup();
     let failed = true;
@@ -133,7 +161,7 @@ describe("PeopleDirectoryPage", () => {
       vi.fn(async () => {
         if (failed) return new Response("boom", { status: 503 });
         return jsonResponse({
-          items: [{ user_id: "u-self", kind: "human", display_name: "Alex Chen", username: "alex" }],
+          items: [{person:{ user_id: "u-self", kind: "human", display_name: "Alex Chen", username: "alex" }, agents:[]}],
           next_cursor: null
         });
       })
@@ -150,18 +178,11 @@ describe("PeopleDirectoryPage", () => {
   it("shows calm team-membership guidance when the account is in personal space only", async () => {
     useAuthStore.getState().setSession({
       access_token: "token",
-      user: {
-        id: "u-solo",
-        username: "solo",
-        display_name: "Solo User",
+      user: testAuthUser("u-solo", "solo", "Solo User", {
         owner_id: "o-solo",
-        locale: "en",
-        default_entry_node_id: null,
         membership_status: "none",
         is_company_admin: false,
-        owned_node_ids: [],
-        created_at: ""
-      }
+      })
     });
     vi.stubGlobal(
       "fetch",

@@ -1,8 +1,10 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import {childProbe, nativeChildren} from './helpers/native-child-probe.js';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { fixtureCompletionModels } from './helpers/fixture-completion-models.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { approvalDefaults } from '../../product-contracts/src/approval.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
@@ -92,10 +94,7 @@ export async function apply(ctx) {
 }
 `);
     await prepareProfile(home, [
-      { id:'llm-pi-ai', config:{ providers:{ fixture:{
-        api:'openai-completions', baseURL:'http://127.0.0.1:9', apiKeyEnv:'NANO_TEST_KEY',
-        models:[{ id:'main', contextWindow:100000 }, { id:'review', contextWindow:100000 }],
-      } } } },
+      fixtureCompletionModels([{ id:'main', contextWindow:100000 }, { id:'review', contextWindow:100000 }]),
       { insert:[childProbe,{ id:'delegated-approval-fixture', name:join(home, 'fixture.mjs') }] },
     ]);
     client = new RuntimeClient({ home, cwd:home, env:{ NANO_TEST_KEY:'fixture' }, onLog:text => { logs += text; } });
@@ -104,7 +103,7 @@ export async function apply(ctx) {
     let inboxMessage = { id:'late-grant', text:'ROOT_GRANT: create only isolated fixture records.' };
     runtime.rpc.handle('product.call', value => {
       const { method } = value as { method:string };
-      if (method === 'inbox.prepare') return {};
+      if (method === 'inbox.prepare') return {prepared:true};
       if (method !== 'inbox') throw new Error('Unexpected product call '+method);
       return { target:'test-chat', messages:[{
         id:inboxMessage.id, sender:{ id:'owner', type:'user' }, content:[{ type:'text', text:inboxMessage.text }],
@@ -119,8 +118,7 @@ export async function apply(ctx) {
       await runtime.rpc.request('session.ensure', { sessionId, agentId:'a', revision:'1', ownerId:'owner', cwd:home });
     }
     const submit = async (sessionId: string, id: string, text: string) => {
-      await runtime.rpc.request('session.submit', { sessionId, inputId:id, mode:'followup', content:[{ type:'text', text }],
-        source:{ kind:'human', actorId:'owner', channel:'test', messageId:id } });
+      await submitOwnerText(runtime, sessionId, id, text);
       await expect.poll(async () => (await runtime.rpc.request('session.lookup', { sessionId, inputId:id }) as { terminal?:unknown }).terminal,
         { timeout:8000 }).toBeTruthy();
     };

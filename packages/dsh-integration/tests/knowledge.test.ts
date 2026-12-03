@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -185,7 +186,7 @@ export function apply(ctx) {
     await client!.shutdown(); client=undefined; await start();
     expect((await facts()).facts).toHaveLength(2); expect((await facts()).reviews.every(review=>review.status==='completed')).toBe(true);
     const invoke = async (inputId: string) => {
-      await client!.rpc.request('session.submit', { sessionId:'knowledge-b',inputId,mode:'followup',content:[{type:'text',text:'/skill:reviewed-workflow'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId} });
+      await submitOwnerText(client!, 'knowledge-b', inputId, '/skill:reviewed-workflow');
       await expect.poll(async () => (await client!.rpc.request('session.lookup',{sessionId:'knowledge-b',inputId}) as {terminal?:unknown}).terminal).toBeTruthy();
     };
     phase('invoke selected and excluded Skills');
@@ -225,7 +226,7 @@ it.each([false, true])('invokes live human Inbox Skills once without promoting o
     const start = async () => {
       client = new RuntimeClient({home,cwd:home,env:{NANO_TEST_KEY:'fixture'},onLog:text=>{logs+=text;}});
       registerNoopTaskHosts(client);
-      client.rpc.handle('product.call', value=>{const call=value as {method:string;args:{target:string}};return call.method==='inbox'?{messages:[{id:call.args.target+'-message',sender:{type:call.args.target==='other-agent'?'agent':'user'},partial:call.args.target==='partial-human',content:[{type:'text',text:'/skill:selected'+(prune?' '+ 'a'.repeat(12000):'')}]}]}:{};});
+      client.rpc.handle('product.call', value=>{const call=value as {method:string;args:{target:string}};if (call.method === 'inbox.prepare') return {prepared:true}; return call.method==='inbox'?{messages:[{id:call.args.target+'-message',sender:{type:call.args.target==='other-agent'?'agent':'user'},partial:call.args.target==='partial-human',content:[{type:'text',text:'/skill:selected'+(prune?' '+ 'a'.repeat(12000):'')}]}]}:{};});
       await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[binding]});await client.rpc.request('session.ensure',binding);
     };
     await start();

@@ -142,7 +142,7 @@ extension IMClient {
         try await send("/im/v1/me", method: "PATCH", body: account)
     }
     func uploadSettingsAvatar(_ data: Data, mimeType: String) async throws -> SettingsAccount {
-        try await request("/im/v1/me/avatar", method: "PUT", body: data, headers: ["Content-Type": mimeType])
+        try await encodedRequest(.mediaSetAvatar, "/im/v1/me/avatar", body: .binary(data, contentType: mimeType))
     }
     func deleteSettingsAvatar() async throws -> SettingsAccount {
         try await delete("/im/v1/me/avatar")
@@ -150,13 +150,25 @@ extension IMClient {
     func saveSettingsNode(_ id: String, update: SettingsNodeUpdate) async throws -> SettingsNode {
         try await send("/im/v1/nodes/\(settingsPathComponent(id))/config", method: "PATCH", body: update)
     }
+    func nodeCapabilities(nodeID: String) async throws -> AgentCapabilities {
+        try await get("/im/v1/nodes/\(settingsPathComponent(nodeID))/capabilities")
+    }
+    func refreshNodeWorkers(nodeID: String) async throws -> NodeWorkersRefreshResponse {
+        try await send("/im/v1/nodes/\(settingsPathComponent(nodeID))/workers/refresh", body: EmptyResponse())
+    }
+    func updateNodeRuntimeSettings(nodeID: String, draft: NodeRuntimeSettingsDraft) async throws -> NodeRuntimeSettingsResponse {
+        try await send("/im/v1/nodes/\(settingsPathComponent(nodeID))/runtime-settings", method: "PATCH", body: draft)
+    }
     func settingsPolicies() async throws -> SettingsPolicy { try await get("/im/v1/policies") }
     func saveSettingsPolicies(_ policy: SettingsPolicy) async throws -> SettingsPolicy {
         try await send("/im/v1/policies", method: "PATCH", body: policy)
     }
     func settingsCapacity() async throws -> SettingsCapacity { try await get("/im/v1/attachments/capacity") }
+    func joinCompany() async throws -> AuthUser {
+        try await send("/im/v1/company/join", body: SettingsActionBody())
+    }
     func settingsMembers(cursor: String = "") async throws -> SettingsMemberPage {
-        try await get("/im/v1/company/members", query: [URLQueryItem(name: "cursor", value: cursor)])
+        try await get("/im/v1/company/members", query: IMQuery.identityMembers(cursor: cursor))
     }
     func changeSettingsMember(_ id: String, approve: Bool) async throws -> AuthUser {
         try await send("/im/v1/company/members/\(settingsPathComponent(id))/\(approve ? "approve" : "suspend")", body: SettingsActionBody())

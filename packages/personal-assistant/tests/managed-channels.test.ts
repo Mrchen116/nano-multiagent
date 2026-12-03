@@ -1,3 +1,4 @@
+import {checkNodeChatOperation} from '@nano/product-contracts/im-chat-http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -41,6 +42,11 @@ it('validates whole generations before changing listeners and recovers encrypted
     expect(JSON.stringify(frames)).not.toContain('sensitive');
     const statuses = frames.filter(frame => frame.type === 'channel.status');
     expect(statuses[0]?.payload).toMatchObject({ status_sequence: 1, instance_started: true });
+    for (const {payload} of statuses) {
+      expect(()=>checkNodeChatOperation('channel.status',payload)).not.toThrow();
+      const {connection_state, ...other}=payload;
+      expect(()=>checkNodeChatOperation('channel.status',{...other, connection_sate:connection_state})).toThrow();
+    }
     const db = new DatabaseSync(path); expect(JSON.stringify(db.prepare('SELECT * FROM state').all())).not.toContain('sensitive'); db.close();
   } finally { await manager.stop(); await rm(directory, { recursive: true, force: true }); }
 });

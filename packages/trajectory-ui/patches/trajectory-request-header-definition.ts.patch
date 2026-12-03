@@ -1,0 +1,49 @@
+Index: trajectory-request-header-definition.ts
+===================================================================
+--- trajectory-request-header-definition.ts
++++ trajectory-request-header-definition.ts
+@@ -1,10 +1,11 @@
+ import type { Context } from '@deepseek-ai/cordis'
+ import type {
+   ConversationNodeDefinition, RequestPromptInspector, SystemPromptState, SystemPromptInspector,
+ } from '@deepseek-ai/dsh-client-ui-conversation/client'
+-import { trajectoryNode } from './trajectory-definition-common.ts'
+-import type { TrajectoryRequestHeaderState } from './trajectory-contract.ts'
++import { trajectoryNode } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-definition-common.ts'
++import type { TrajectoryConversationViewNode } from './trajectory-snapshot-builder.ts'
++import type { TrajectoryRequestHeaderState } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-contract.ts'
+ 
+ /** Loaded system surface plus the latest request facts changed by an append or compaction. */
+ export interface TrajectorySystemMessageState extends SystemPromptState {
+   /**
+@@ -74,18 +75,25 @@
+         },
+       }
+     },
+     update: context => context.state,
+-    buildViewNode: (context) => {
++    buildViewNode: (context): TrajectoryConversationViewNode => {
+       const state = context.state
+       if (state?.header !== undefined && state.header.seq === context.start?.event.seq) {
+         return trajectoryNode(context, state.header.seq, { kind: 'request-header', header: state.header })
+       }
+       const prompt = state?.introduced
+-      return prompt !== undefined && prompt.text !== ''
+-        && context.start?.event.type === 'system/message' && context.start.event.surfaceOp === 'append'
+-        ? trajectoryNode(context, prompt.seq, { kind: 'system-prompt', prompt })
+-        : null
++      if (prompt !== undefined && prompt.text !== ''
++        && context.start?.event.type === 'system/message' && context.start.event.surfaceOp === 'append') {
++        return trajectoryNode(context, prompt.seq, { kind: 'system-prompt', prompt })
++      }
++      // A prepend can hide a published node. The assembler still needs its identity and position.
++      const start = context.start!
++      return {
++        key: context.key, kind: context.kind, id: context.id, target: 'trajectory',
++        anchorSeq: start.event.seq, location: start.location ?? { kind: 'unresolved' },
++        data: { kind: 'hidden' },
++      }
+     },
+   }
+ }
+ /* jscpd:ignore-end */

@@ -19,12 +19,12 @@ description: "用户明确要求部署、更新或重启个人生产公网 IM �
 ## 不变量
 
 - 切换版本或停服务前，按 [unit 部署提示词检查](references/runbook.md#unit-部署提示词) 核对各服务实际已部署 SHA 到目标 SHA 涉及的 unit，读取 active/archive 中固定命名的 `deployment-prompt.md`。适用且未完成的一次性迁移必须纳入本次部署，按提示词的时机、步骤与验证执行并留档；不能只拉代码重启，也不能因提示词已在早先设计提交中出现而漏检。
-- 合并、部署、更新或重启不包含发包授权。只有用户明确要求发布安装包时才按 [安装包发布规范](../../../docs/operations/local-stack.md#发布首次安装包) 使用确定的版本号发布；普通部署保留当前已验证的安装清单，不自动触发发布工作流或切换安装版本。
+- 合并、部署、更新或重启不包含发包授权。只有用户明确要求发布安装包时才按 [安装包发布规范](../../../docs/operations/local-stack.md#发布首次安装包) 使用确定的版本号发布；指定已发布版本做正式升级时，同时切换官网全部安装入口，按 [官网安装入口验收](references/runbook.md#官网安装入口验收) 核对同一版本及源码提交。纯服务重启沿用已选定的整组清单。
 
 - 当前拓扑与入口以 [生产舰队](../../../docs/operations/prod-fleet.md) 为准：官网经 Cloudflare Tunnel 到 Mini 的唯一 loopback IM；MacBook Air 不运行 IM。普通部署更新这套源站即更新官网，不另建公网实例。
 - Tunnel 必须使用生产舰队记录的已验证的 HTTP2/IPv6 路径（QUIC/IPv6 仅用于明确授权的回退或对照）与健康 supervisor；涉及公网 IM 或 Tunnel 运行服务时，部署前用已安装的 `~/.nanoassistant/bin/prod-tunnel.py --ready` 检查现有路径，取得目标代码后再执行 `scripts/prod_tunnel.py --ready`，失败先修出口，不继续停 IM 或切换协议/IP 家族。系统代理设置和端口连通不算出口验收。
-- 生产部署统一由 Air 手动发起，接收已确认的精确 Git SHA；合并或两机开发不触发部署。两机开发主仓只 fetch 并保留 dirty/untracked，生产从各自固定 detached `prod-main` 运行。Mini IM 数据、安装清单与 Tunnel Python 也独立于开发主仓，实际路径以生产舰队为准。切换前停止受影响服务，再在生产 checkout 安装锁定依赖并构建；版本不编码进目录名。
-- Nano 使用生产舰队记录的固定 Node 运行时；升级时核对官方包哈希与 Brotli 补丁，更新 IM launcher、Gateway 自启及子进程 PATH，再验证 IM/Gateway/DSH 的 live executable。具体步骤见 [Node 运行时升级](references/runbook.md#node-运行时升级)。
+- 生产部署统一由 Air 手动发起，Mini 接收已确认的精确 Git SHA，Air 接收已发布的 Mac Desktop 版本及对应源码 SHA；合并或两机开发不触发部署。两机开发主仓只 fetch 并保留 dirty/untracked，Mini 从固定 detached `prod-main` 运行；Air 由 Desktop 管理唯一生产 Gateway，更新与恢复见 [Desktop 操作单](references/runbook.md#air-从源码节点迁移到-desktop)。Mini IM 数据、安装清单与 Tunnel Python 也独立于开发主仓，实际路径以生产舰队为准。切换前停止受影响服务，再在 Mini 的生产 checkout 安装锁定依赖并构建；版本不编码进目录名。
+- Mini 源码服务使用生产舰队记录的固定 Node 运行时；Air 跟随 Mac 发行包的运行时；升级时核对官方包哈希与 Brotli 补丁，更新 IM launcher、Gateway 自启及子进程 PATH，再验证 IM/Gateway/DSH 的 live executable。具体步骤见 [Node 运行时升级](references/runbook.md#node-运行时升级)。
 - 两机公网 HTTP/WS 与工具使用持久普通代理，本机/内网直连；不以 TUN 为前提，不修改用户 Clash 全局规则。验证实际链路，区分业务公网探针和独立 Tunnel 传输，见 [公网代理](references/runbook.md#公网代理)。
 - 复用现有 IM/Tunnel LaunchAgent 和公网 launcher；不退回旧 `nohup uvicorn`、内网访问入口或全网卡监听。保留 Cloudflare HTTPS 重定向，当前版本公网模式必须使用 `pnpm im public-server`；首次从旧 Python 切换先完成 `docs/operations/dsh-migration.md`。
 - 常规部署复用 mini 持久 IM signing key、数据库、附件和各 Gateway 设备密钥/运行凭据；缺失先停止，不自动换钥、重新 bind 或初始化公司。Gateway config 先 stop 再改，防运行态回写；稳定环境写 config，不靠一次启动的 inline 设置。
@@ -35,7 +35,7 @@ description: "用户明确要求部署、更新或重启个人生产公网 IM �
 - 长期保留正在使用的固定 `prod-main`；仅在首次路径迁移健康后回收干净且无进程使用的历史 `prod-main-*`，保留并报告有修改的目录，不 force、不动其他用途 worktree。签名换钥、数据清理与身份迁移不从普通部署推导授权。
 - 本轮包含 PR 合并，或接手同一任务部署时发现 PR 已合入但开发 worktree 仍在，按 [合入后清理规则](../../../docs/development/change-workflow.md#pr-合入后的-worktree-清理)在本轮结束前清理该任务的开发现场并报告结果；这与生产 worktree 的保留/迁移规则分开。
 
-完成需核实目标 SHA、live command/state/LaunchAgent 指向目标 checkout，公网 HTTPS 页面/API、HTTP→HTTPS 跳转、Tunnel、loopback 监听、两 node online、owner 一致、代理和相关真实入口健康，MacBook Air 无 IM `:8011`。局部操作验证受影响服务及其连接即可；合并不等于部署，进程存在不等于健康。
+完成需核实 Mini 的目标 SHA、live command/state/LaunchAgent；Air 的 Desktop 发行版本、登录项、受管 Gateway 与 DSH 真实路径，公网 HTTPS 页面/API、HTTP→HTTPS 跳转、Tunnel、loopback 监听、两 node online、owner 一致、代理和相关真实入口健康，MacBook Air 无 IM `:8011`。局部操作验证受影响服务及其连接即可；合并不等于部署，进程存在不等于健康。
 
 按 [Tunnel 验收分级](../../../docs/operations/prod-fleet.md#tunnel-验收分级) 选择门禁：普通公网服务部署采样 30 秒；只有 Tunnel 路径、协议、cloudflared 版本、恢复机制变更或 Tunnel 故障恢复才采样 600 秒。Gateway/LLM 局部更新只验证受影响服务与连接，纯文档不做运行验收。恢复机制变更按 runbook 演练，并核对 runtime supervisor 与本次已验证脚本一致；不保留临时 connector 掩盖生产故障。
 

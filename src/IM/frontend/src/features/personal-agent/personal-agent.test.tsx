@@ -1,7 +1,7 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
+import { QueryClient } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { setLanguage } from '../../i18n';
 import { PersonalAgentSettings } from './personal-agent-settings';
@@ -15,8 +15,8 @@ vi.mock('../chat/chat-api');
 const state:api.PersonalAgentState={binding:{binding_id:'pa1',agent_id:'a1',owner_id:'o1',owner_user_id:'u1',node_id:'n1',node_epoch:1,conversation_id:'pa-chat',display_name:'Aster',status:'active'},policy:{revision:4,excluded_conversation_ids:[]}};
 const clients:QueryClient[]=[];
 function mount(element:React.ReactNode) {
- const client=new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}});clients.push(client);
- return render(<QueryClientProvider client={client}><MemoryRouter>{element}</MemoryRouter></QueryClientProvider>);
+ const client=createTestQueryClient({ mutations:{retry:false} });clients.push(client);
+ return render(withMemoryRouter(client, element));
 }
 beforeEach(async()=>{
  vi.resetAllMocks();await act(async()=>setLanguage('en'));
@@ -72,7 +72,7 @@ it('offers source exclusions and ordinary configuration without retired observat
 });
 it('restores a pending creation from the server, never navigates on an unconfirmed pending result, and opens chat once active',async()=>{
  const done=vi.fn();
- const pending={...state,binding:{...state.binding!,status:'pending'},creation:{request_key:'original-key'}};
+ const pending={...state,binding:{...state.binding!,status:'pending'},creation:{request_key:'original-key'}} satisfies api.PersonalAgentState;
  vi.mocked(api.createPersonalAgent).mockResolvedValueOnce(pending);
  const firstMount=mount(<PersonalAgentDialog state={{binding:null,policy:null}} nodes={[{node_id:'n1',node_name:'Computer',status:'online'}]} onClose={()=>{}} onCreated={done}/>);
  await userEvent.click(screen.getByRole('button',{name:'Create personal assistant'}));

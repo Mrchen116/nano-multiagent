@@ -1,11 +1,14 @@
+use crate::generated_desktop_local::LocalAdminCommand;
+mod installer_download;
+
 use crate::config::{
     append_host_log, classify_im_origin, current_desktop_platform_id, random_hex_token,
     write_private_json, DesktopDefaultsFile, DesktopPaths, DesktopUiActiveFile,
     DesktopUiOriginPointer, ImOriginSecurity, UpdaterPrefsFile,
 };
-use crate::host_server::{refresh_stored_session_serialized, HostSharedState};
+use crate::host_server::{desktop_http, refresh_stored_session_serialized, HostSharedState};
 use crate::local_node::{
-    configure_hidden_command, extract_tar_gz, file_sha256, launch_verified_installer,
+    extract_tar_gz, file_sha256, launch_verified_installer, run_bundle_layout, RuntimeArchive,
     publish_seed_directory, resolve_active_bundle, resolve_active_ui_bundle,
     standalone_node_rel_path, verify_ready_ui_version_root,
 };
@@ -17,14 +20,14 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 use url::Url;
 
-pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = 2;
+// Changing the Windows downloader requires an installer update on older shells.
+pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 3 } else { 2 };
 pub const CURRENT_UPDATER_PROTOCOL: u64 = 1;
 pub const CURRENT_DATA_EPOCH: u64 = 1;
 const GITHUB_RELEASE_PREFIX: &str = "https://github.com/Mrchen116/nano-multiagent/releases/download/";
@@ -448,7 +451,7 @@ pub fn validate_https_redirect_hop(next_url: &Url, hop_count: usize) -> Result<(
     Ok(())
 }
 
-pub fn build_download_http_client(effective_url: &str) -> Result<reqwest::Client, String> {
+fn download_http_builder(effective_url: &str) -> Result<reqwest::ClientBuilder, String> {
     let parsed = Url::parse(effective_url).map_err(|_| "Invalid download URL".to_string())?;
     let policy = if parsed.scheme() == "https" {
         reqwest::redirect::Policy::custom(|attempt| {
@@ -461,10 +464,14 @@ pub fn build_download_http_client(effective_url: &str) -> Result<reqwest::Client
         // Cleartext trusted LAN / loopback sources strictly forbid redirects.
         reqwest::redirect::Policy::none()
     };
-    reqwest::Client::builder()
+    Ok(reqwest::Client::builder()
         .redirect(policy)
         .connect_timeout(Duration::from_secs(20))
-        .timeout(Duration::from_secs(600))
+        .timeout(Duration::from_secs(600)))
+}
+
+pub fn build_download_http_client(effective_url: &str) -> Result<reqwest::Client, String> {
+    download_http_builder(effective_url)?
         .build()
         .map_err(|e| e.to_string())
 }
@@ -487,8 +494,8 @@ fn notify_ui_updater_changed(state: &HostSharedState, im_origin: &str) {
 /// Cancel any in-flight check/download task for `im_origin` (used on cancel, auto_update=false, or server switch).
 pub fn cancel_origin_tasks(state: &HostSharedState, im_origin: &str) {
     let tx = {
-        let mut map = state.updater.by_origin.lock().unwrap();
-        map.get_mut(im_origin).and_then(|rt| rt.cancel_tx.take())
+        let map = state.updater.by_origin.lock().unwrap();
+        map.get(im_origin).and_then(|rt| rt.cancel_tx.clone())
     };
     if let Some(tx) = tx {
         let _ = tx.send(true);
@@ -693,47 +700,7 @@ fn unpack_staged_hot_bundle_blocking(
     }
 
     let final_runtime_root = runtimes_dir.join(runtime_sha);
-    if !final_runtime_root.join(".ready").is_file() {
-        let backing = tempfile::Builder::new()
-            .prefix("ota-rt-")
-            .tempdir_in(&runtimes_dir)
-            .map_err(|e| e.to_string())?;
-        let stage = backing.path();
-        extract_tar_gz(cached_rt, stage)?;
-        let node_bin = stage.join(standalone_node_rel_path());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if node_bin.is_file() {
-                let _ = fs::set_permissions(&node_bin, fs::Permissions::from_mode(0o755));
-            }
-        }
-        let layout = stage.join("layout.mjs");
-        if layout.is_file() {
-            let mut cmd = Command::new(&node_bin);
-            configure_hidden_command(&mut cmd);
-            let out = cmd
-                .arg(&layout)
-                .arg("runtime")
-                .arg(stage)
-                .arg(&final_runtime_root)
-                .output()
-                .map_err(|e| e.to_string())?;
-            if !out.status.success() {
-                return Err(format!("runtime layout.mjs failed: {}", String::from_utf8_lossy(&out.stderr)));
-            }
-        }
-        fs::write(stage.join(".ready"), b"").map_err(|e| e.to_string())?;
-        if !final_runtime_root.join(".ready").is_file() {
-            #[cfg(windows)]
-            {
-                crate::local_node::publish_seed_runtime(stage, &final_runtime_root)?;
-                let _ = backing.keep();
-            }
-            #[cfg(not(windows))]
-            publish_seed_directory(stage, &final_runtime_root)?;
-        }
-    }
+    RuntimeArchive::HotUpdate.install(cached_rt, &runtimes_dir, &final_runtime_root)?;
 
     let node_bin = final_runtime_root.join(standalone_node_rel_path());
     let layout = final_runtime_root.join("layout.mjs");
@@ -746,17 +713,10 @@ fn unpack_staged_hot_bundle_blocking(
     let unpack_res = (|| -> Result<(), String> {
         extract_tar_gz(cached_app, &app_extract)?;
         if layout.is_file() {
-            let mut cmd = Command::new(&node_bin);
-            configure_hidden_command(&mut cmd);
-            let out = cmd
-                .arg(&layout)
-                .arg("version")
-                .arg(&version_stage)
-                .arg(&final_version_root)
-                .arg(&final_runtime_root)
-                .arg(&app_extract)
-                .output()
-                .map_err(|e| e.to_string())?;
+            let out = run_bundle_layout(
+                &node_bin, &layout, "version",
+                &[&version_stage, &final_version_root, &final_runtime_root, &app_extract],
+            ).map_err(|e| e.to_string())?;
             if !out.status.success() {
                 return Err(format!("version layout.mjs failed: {}", String::from_utf8_lossy(&out.stderr)));
             }
@@ -799,13 +759,7 @@ fn unpack_staged_hot_bundle_blocking(
         }
         if !final_version_root.join(".ready").is_file() {
             if layout.is_file() && final_version_root.join("workspaces.json").is_file() {
-                let mut verify_cmd = Command::new(&node_bin);
-                configure_hidden_command(&mut verify_cmd);
-                let out = verify_cmd
-                    .arg(&layout)
-                    .arg("verify")
-                    .arg(&final_version_root)
-                    .output()
+                let out = run_bundle_layout(&node_bin, &layout, "verify", &[&final_version_root])
                     .map_err(|e| {
                         let _ = fs::remove_dir_all(&final_version_root);
                         e.to_string()
@@ -985,6 +939,16 @@ pub fn prune_stale_update_cache(paths: &DesktopPaths, extra_keep_shas: &[String]
             }
             if let Some(s) = val["runtime_sha256"].as_str() {
                 keep_shas.insert(s.to_string());
+            }
+        }
+    }
+
+    if let Ok(offers) = fs::read_dir(paths.desktop_home.join("update-offers")) {
+        for entry in offers.flatten() {
+            if let Some(offer) = fs::read(entry.path()).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()) {
+                if let Some(sha) = offer["installer"]["sha256"].as_str().filter(|s| is_hex_len(s, 64)) {
+                    keep_shas.insert(sha.to_owned());
+                }
             }
         }
     }
@@ -1441,6 +1405,48 @@ pub fn on_internal_reload_assets(state: &HostSharedState, expected_origin: &str)
     notify_ui_updater_changed(state, &im_origin);
 }
 
+fn finish_update_check(
+    state: &HostSharedState,
+    origin: &str,
+    update: impl FnOnce(&mut OriginUpdaterRuntime),
+) -> DesktopUpdaterSnapshot {
+    {
+        let mut map = state.updater.by_origin.lock().unwrap();
+        let rt = map.entry(origin.to_owned()).or_default();
+        update(rt);
+        rt.last_checked_at = Some(now_iso_string());
+    }
+    notify_ui_updater_changed(state, origin);
+    build_updater_snapshot(state)
+}
+
+fn finish_hot_bundle_stage(
+    state: &HostSharedState,
+    origin: &str,
+    result: Result<PathBuf, (String, &'static str)>,
+    source: &str,
+) -> bool {
+    let staged = result.is_ok();
+    let (phase, error) = match result {
+        Ok(_) => ("ready_to_switch", None),
+        Err((_, "cancelled")) => ("available", None),
+        Err((detail, code)) => {
+            append_host_log(Some(&state.paths), "WARN", &format!("{source} stage failed: {detail}"));
+            ("failed", Some(code))
+        }
+    };
+    if let Some(rt) = state.updater.by_origin.lock().unwrap().get_mut(origin) {
+        rt.phase = phase.to_owned();
+        rt.progress = None;
+        rt.cancel_tx = None;
+        if let Some(code) = error {
+            rt.error_code = Some(code.to_owned());
+        }
+    }
+    notify_ui_updater_changed(state, origin);
+    staged
+}
+
 pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> DesktopUpdaterSnapshot {
     if !state.is_seed_ready() || !manual && !read_updater_prefs(&state.paths).auto_update {
         return build_updater_snapshot(&state);
@@ -1453,13 +1459,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
         return build_updater_snapshot(&state);
     };
     if current_bundle.version == "source" && state.seed_archives_dir.is_none() {
-        let mut map = state.updater.by_origin.lock().unwrap();
-        let rt = map.entry(im_origin.clone()).or_default();
-        rt.phase = "source_mode".to_string();
-        rt.last_checked_at = Some(now_iso_string());
-        drop(map);
-        notify_ui_updater_changed(&state, &im_origin);
-        return build_updater_snapshot(&state);
+        return finish_update_check(&state, &im_origin, |rt| rt.phase = "source_mode".to_owned());
     }
 
     // Avoid clobbering an active download/switch unless user explicitly clicked Retry on a failed state.
@@ -1481,8 +1481,11 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
     }
 
     let expected_platform = format!("desktop-{}", current_desktop_platform_id());
-    let manifest_url = format!("{}/install/manifest.{}.json", im_origin, expected_platform);
-    let res = state.http_client.get(&manifest_url).send().await;
+    let res = if cfg!(target_os = "windows") {
+        desktop_http::WINDOWS_MANIFEST.request(&state.http_client, &im_origin)
+    } else {
+        desktop_http::MAC_MANIFEST.request(&state.http_client, &im_origin)
+    }.send().await;
 
     // Ensure server did not switch while fetching manifest.
     {
@@ -1492,116 +1495,61 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
         }
     }
 
-    let response = match res {
-        Ok(r) => r,
-        Err(err) => {
-            append_host_log(Some(&state.paths), "WARN", &format!("Update check failed ({}): {}", manifest_url, err));
-            let mut map = state.updater.by_origin.lock().unwrap();
-            let rt = map.entry(im_origin.clone()).or_default();
-            if manual || rt.phase.is_empty() || rt.phase == "checking" {
-                rt.phase = "failed".to_string();
-                rt.error_code = Some("network_unreachable".to_string());
+    let network_failure = |include_empty_phase: bool| {
+        finish_update_check(&state, &im_origin, |rt| {
+            if manual || rt.phase == "checking" || (include_empty_phase && rt.phase.is_empty()) {
+                rt.phase = "failed".to_owned();
+                rt.error_code = Some("network_unreachable".to_owned());
             }
-            rt.last_checked_at = Some(now_iso_string());
-            drop(map);
-            notify_ui_updater_changed(&state, &im_origin);
-            return build_updater_snapshot(&state);
-        }
+        })
     };
-
-    let status_code = response.status().as_u16();
-    if status_code == 404 {
-        let _ = fs::remove_file(advertised_manifest_path(&state.paths, &im_origin));
-        let mut map = state.updater.by_origin.lock().unwrap();
-        let rt = map.entry(im_origin.clone()).or_default();
-        rt.phase = "unpublished".to_string();
-        rt.mode = None;
-        rt.target = None;
-        rt.progress = None;
-        rt.error_code = None;
-        rt.last_checked_at = Some(now_iso_string());
-        drop(map);
-        notify_ui_updater_changed(&state, &im_origin);
-        return build_updater_snapshot(&state);
-    }
-
-    if status_code == 503 {
-        let body_text = response.text().await.unwrap_or_default();
-        if body_text.to_ascii_lowercase().contains("not published") {
-            let _ = fs::remove_file(advertised_manifest_path(&state.paths, &im_origin));
-            let mut map = state.updater.by_origin.lock().unwrap();
-            let rt = map.entry(im_origin.clone()).or_default();
-            rt.phase = "unpublished".to_string();
+    let no_target = |phase: &str| {
+        finish_update_check(&state, &im_origin, |rt| {
+            rt.phase = phase.to_owned();
             rt.mode = None;
             rt.target = None;
             rt.progress = None;
             rt.error_code = None;
-            rt.last_checked_at = Some(now_iso_string());
-            drop(map);
-            notify_ui_updater_changed(&state, &im_origin);
-            return build_updater_snapshot(&state);
-        }
-        let mut map = state.updater.by_origin.lock().unwrap();
-        let rt = map.entry(im_origin.clone()).or_default();
-        if manual || rt.phase.is_empty() || rt.phase == "checking" {
-            rt.phase = "failed".to_string();
-            rt.error_code = Some("network_unreachable".to_string());
-        }
-        rt.last_checked_at = Some(now_iso_string());
-        drop(map);
-        notify_ui_updater_changed(&state, &im_origin);
-        return build_updater_snapshot(&state);
-    }
-
-    if !response.status().is_success() {
-        let mut map = state.updater.by_origin.lock().unwrap();
-        let rt = map.entry(im_origin.clone()).or_default();
-        if manual || rt.phase == "checking" {
-            rt.phase = "failed".to_string();
-            rt.error_code = Some("network_unreachable".to_string());
-        }
-        rt.last_checked_at = Some(now_iso_string());
-        drop(map);
-        notify_ui_updater_changed(&state, &im_origin);
-        return build_updater_snapshot(&state);
-    }
-
-    let Ok(raw_json) = response.json::<Value>().await else {
-        let mut map = state.updater.by_origin.lock().unwrap();
-        let rt = map.entry(im_origin.clone()).or_default();
-        rt.phase = "failed".to_string();
-        rt.error_code = Some("verification_failed".to_string());
-        rt.last_checked_at = Some(now_iso_string());
-        drop(map);
-        notify_ui_updater_changed(&state, &im_origin);
-        return build_updater_snapshot(&state);
+        })
     };
+    let response = match res {
+        Ok(r) => r,
+        Err(err) => {
+            append_host_log(Some(&state.paths), "WARN", &format!("Update check failed ({} {}): {}", im_origin, expected_platform, err));
+            return network_failure(true);
+        }
+    };
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        let unpublished = match status {
+            404 => true,
+            503 => response.text().await.unwrap_or_default().to_ascii_lowercase().contains("not published"),
+            _ => false,
+        };
+        if unpublished {
+            let _ = fs::remove_file(advertised_manifest_path(&state.paths, &im_origin));
+            return no_target("unpublished");
+        }
+        return network_failure(status == 503);
+    }
 
+    let invalid_manifest = || {
+        finish_update_check(&state, &im_origin, |rt| {
+            rt.phase = "failed".to_owned();
+            rt.error_code = Some("manifest_verification_failed".to_owned());
+        })
+    };
+    let Ok(raw_json) = response.json::<Value>().await else {
+        return invalid_manifest();
+    };
     let trusted = load_trusted_release_config(&state.paths, Some(&current_bundle.version_root));
     let Some(manifest) = parse_desktop_release_manifest(&raw_json, &expected_platform, &trusted) else {
-        let mut map = state.updater.by_origin.lock().unwrap();
-        let rt = map.entry(im_origin.clone()).or_default();
-        rt.phase = "failed".to_string();
-        rt.error_code = Some("verification_failed".to_string());
-        rt.last_checked_at = Some(now_iso_string());
-        drop(map);
-        notify_ui_updater_changed(&state, &im_origin);
-        return build_updater_snapshot(&state);
+        return invalid_manifest();
     };
 
     let _ = write_private_json(&advertised_manifest_path(&state.paths, &im_origin), &raw_json);
     let Some(mode) = classify_target_release(&current_bundle.version, current_bundle.sha256.as_deref(), &manifest) else {
-        let mut map = state.updater.by_origin.lock().unwrap();
-        let rt = map.entry(im_origin.clone()).or_default();
-        rt.phase = "up_to_date".to_string();
-        rt.mode = None;
-        rt.target = None;
-        rt.progress = None;
-        rt.error_code = None;
-        rt.last_checked_at = Some(now_iso_string());
-        drop(map);
-        notify_ui_updater_changed(&state, &im_origin);
-        return build_updater_snapshot(&state);
+        return no_target("up_to_date");
     };
 
     let prefs = read_updater_prefs(&state.paths);
@@ -1653,43 +1601,9 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
                 let manifest_bg = manifest.clone();
                 tokio::spawn(async move {
                     let _guard = state_bg.updater.task_lock.lock().await;
-                    match stage_hot_bundle(state_bg.clone(), origin_bg.clone(), context_epoch, manifest_bg, cancel_rx).await {
-                        Ok(_) => {
-                            {
-                                let mut map = state_bg.updater.by_origin.lock().unwrap();
-                                if let Some(rt) = map.get_mut(&origin_bg) {
-                                    rt.phase = "ready_to_switch".to_string();
-                                    rt.progress = None;
-                                    rt.cancel_tx = None;
-                                }
-                            }
-                            notify_ui_updater_changed(&state_bg, &origin_bg);
-                            maybe_auto_apply_when_hidden(&state_bg);
-                        }
-                        Err((_, "cancelled")) => {
-                            {
-                                let mut map = state_bg.updater.by_origin.lock().unwrap();
-                                if let Some(rt) = map.get_mut(&origin_bg) {
-                                    rt.phase = "available".to_string();
-                                    rt.progress = None;
-                                    rt.cancel_tx = None;
-                                }
-                            }
-                            notify_ui_updater_changed(&state_bg, &origin_bg);
-                        }
-                        Err((detail, code)) => {
-                            append_host_log(Some(&state_bg.paths), "WARN", &format!("Background stage failed: {}", detail));
-                            {
-                                let mut map = state_bg.updater.by_origin.lock().unwrap();
-                                if let Some(rt) = map.get_mut(&origin_bg) {
-                                    rt.phase = "failed".to_string();
-                                    rt.error_code = Some(code.to_string());
-                                    rt.progress = None;
-                                    rt.cancel_tx = None;
-                                }
-                            }
-                            notify_ui_updater_changed(&state_bg, &origin_bg);
-                        }
+                    let result = stage_hot_bundle(state_bg.clone(), origin_bg.clone(), context_epoch, manifest_bg, cancel_rx).await;
+                    if finish_hot_bundle_stage(&state_bg, &origin_bg, result, "Background") {
+                        maybe_auto_apply_when_hidden(&state_bg);
                     }
                 });
             }
@@ -1775,8 +1689,7 @@ pub fn dismiss_updater_notice(state: &HostSharedState, kind: &str) -> DesktopUpd
 
 async fn obtain_im_access_token(state: &HostSharedState, im_origin: &str, bearer_override: Option<String>) -> Option<(String, String)> {
     if let Some(token) = bearer_override {
-        let me_url = format!("{}/im/v1/auth/me", im_origin);
-        if let Ok(res) = state.http_client.get(&me_url).bearer_auth(&token).send().await {
+        if let Ok(res) = desktop_http::IM_ME.request(&state.http_client, im_origin).bearer_auth(&token).send().await {
             if res.status().is_success() {
                 if let Ok(user) = res.json::<Value>().await {
                     let uid = user["id"].as_str().unwrap_or("");
@@ -1830,9 +1743,6 @@ async fn apply_desktop_update_internal(
     };
 
     if mode == UpdaterMode::Installer {
-        if current_phase == "downloading_installer" || current_phase == "installer_ready" {
-            return Ok(build_updater_snapshot(&state));
-        }
         let dest = state
             .paths
             .desktop_home
@@ -1841,84 +1751,74 @@ async fn apply_desktop_update_internal(
         let (tx, rx) = watch::channel(false);
         {
             let mut map = state.updater.by_origin.lock().unwrap();
-            let rt = map.entry(im_origin.clone()).or_default();
-            rt.phase = "downloading_installer".to_string();
+            let Some(rt) = map.get_mut(&im_origin) else {
+                drop(map);
+                return Ok(build_updater_snapshot(&state));
+            };
+            let retry_installer = rt.phase == "failed"
+                && rt.error_code.as_deref().is_some_and(|code| code.starts_with("installer_"));
+            if (rt.phase != "available" && !retry_installer)
+                || rt.target.as_ref() != Some(&target) || rt.mode != Some(UpdaterMode::Installer)
+            {
+                drop(map);
+                return Ok(build_updater_snapshot(&state));
+            }
+            rt.phase = "downloading_installer".into();
             rt.error_code = None;
             rt.progress = Some(UpdaterProgress {
                 downloaded_bytes: 0,
                 total_bytes: Some(target.installer.size),
-                stage: "downloading".to_string(),
+                stage: "downloading".into(),
             });
-            rt.cancel_tx = Some(tx);
+            rt.cancel_tx = Some(tx.clone());
         }
         notify_ui_updater_changed(&state, &im_origin);
 
         let state_bg = state.clone();
-        let origin_bg = im_origin.clone();
-        let target_bg = target.clone();
         tokio::spawn(async move {
-            let state_p = state_bg.clone();
-            let origin_p = origin_bg.clone();
-            let res = download_verified_file(
-                &target_bg.installer.download_url,
-                &dest,
-                &target_bg.installer.sha256,
-                Some(target_bg.installer.size),
-                rx,
-                &state_bg,
-                &origin_bg,
-                context_epoch,
-                move |dl, tot| {
-                    if let Some(rt) = state_p.updater.by_origin.lock().unwrap().get_mut(&origin_p) {
-                        rt.progress = Some(UpdaterProgress {
-                            downloaded_bytes: dl,
-                            total_bytes: tot,
-                            stage: "downloading".to_string(),
-                        });
+            // Shares the writer lock with cache staging. A cancelled task cannot publish over its successor.
+            let _guard = state_bg.updater.task_lock.lock().await;
+            let result = installer_download::download(
+                &target.installer, &dest, rx, &state_bg, &im_origin, context_epoch, |downloaded| {
+                    let mut map = state_bg.updater.by_origin.lock().unwrap();
+                    if let Some(rt) = map.get_mut(&im_origin) {
+                        if rt.cancel_tx.as_ref().is_some_and(|active| active.same_channel(&tx)) {
+                            rt.progress = Some(UpdaterProgress {
+                                downloaded_bytes: downloaded,
+                                total_bytes: Some(target.installer.size),
+                                stage: "downloading".into(),
+                            });
+                        }
                     }
                 },
-            )
-            .await;
-
-            match res {
-                Ok(_) => {
-                    {
-                        let mut map = state_bg.updater.by_origin.lock().unwrap();
-                        if let Some(rt) = map.get_mut(&origin_bg) {
-                            rt.phase = "installer_ready".to_string();
-                            rt.installer_path = Some(dest);
-                            rt.progress = None;
-                            rt.cancel_tx = None;
-                        }
-                    }
-                    prune_stale_update_cache(&state_bg.paths, &[target_bg.installer.sha256]);
-                    notify_ui_updater_changed(&state_bg, &origin_bg);
+            ).await;
+            let ready = {
+                let mut map = state_bg.updater.by_origin.lock().unwrap();
+                let Some(rt) = map.get_mut(&im_origin) else { return; };
+                if !rt.cancel_tx.as_ref().is_some_and(|active| active.same_channel(&tx)) {
+                    return;
                 }
-                Err((_, "cancelled")) => {
-                    {
-                        let mut map = state_bg.updater.by_origin.lock().unwrap();
-                        if let Some(rt) = map.get_mut(&origin_bg) {
-                            rt.phase = "available".to_string();
-                            rt.progress = None;
-                            rt.cancel_tx = None;
-                        }
+                let ready = result.is_ok() && !*tx.borrow();
+                rt.progress = None;
+                rt.cancel_tx = None;
+                match result {
+                    Ok(()) if ready => {
+                        rt.phase = "installer_ready".into();
+                        rt.installer_path = Some(dest);
                     }
-                    notify_ui_updater_changed(&state_bg, &origin_bg);
-                }
-                Err((detail, code)) => {
-                    append_host_log(Some(&state_bg.paths), "WARN", &format!("Installer download failed: {}", detail));
-                    {
-                        let mut map = state_bg.updater.by_origin.lock().unwrap();
-                        if let Some(rt) = map.get_mut(&origin_bg) {
-                            rt.phase = "failed".to_string();
-                            rt.error_code = Some(code.to_string());
-                            rt.progress = None;
-                            rt.cancel_tx = None;
-                        }
+                    Ok(()) | Err((_, "cancelled")) => rt.phase = "available".into(),
+                    Err((detail, code)) => {
+                        append_host_log(Some(&state_bg.paths), "WARN", &format!("Installer download failed: {detail}"));
+                        rt.phase = "failed".into();
+                        rt.error_code = Some(code.into());
                     }
-                    notify_ui_updater_changed(&state_bg, &origin_bg);
                 }
+                ready
+            };
+            if ready {
+                prune_stale_update_cache(&state_bg.paths, &[target.installer.sha256]);
             }
+            notify_ui_updater_changed(&state_bg, &im_origin);
         });
         return Ok(build_updater_snapshot(&state));
     }
@@ -1944,36 +1844,10 @@ async fn apply_desktop_update_internal(
         }
         notify_ui_updater_changed(&state, &im_origin);
         let _guard = state.updater.task_lock.lock().await;
-        if let Err((detail, code)) = stage_hot_bundle(state.clone(), im_origin.clone(), context_epoch, target.clone(), rx).await {
-            if code == "cancelled" {
-                let mut map = state.updater.by_origin.lock().unwrap();
-                if let Some(rt) = map.get_mut(&im_origin) {
-                    rt.phase = "available".to_string();
-                    rt.progress = None;
-                    rt.cancel_tx = None;
-                }
-            } else {
-                append_host_log(Some(&state.paths), "WARN", &format!("On-demand stage failed: {}", detail));
-                let mut map = state.updater.by_origin.lock().unwrap();
-                if let Some(rt) = map.get_mut(&im_origin) {
-                    rt.phase = "failed".to_string();
-                    rt.error_code = Some(code.to_string());
-                    rt.progress = None;
-                    rt.cancel_tx = None;
-                }
-            }
-            notify_ui_updater_changed(&state, &im_origin);
+        let result = stage_hot_bundle(state.clone(), im_origin.clone(), context_epoch, target.clone(), rx).await;
+        if !finish_hot_bundle_stage(&state, &im_origin, result, "On-demand") {
             return Ok(build_updater_snapshot(&state));
         }
-        {
-            let mut map = state.updater.by_origin.lock().unwrap();
-            if let Some(rt) = map.get_mut(&im_origin) {
-                rt.phase = "ready_to_switch".to_string();
-                rt.progress = None;
-                rt.cancel_tx = None;
-            }
-        }
-        notify_ui_updater_changed(&state, &im_origin);
     }
 
     // Re-verify server did not switch during staging.
@@ -2016,7 +1890,7 @@ async fn apply_desktop_update_internal(
                 &paths_cl,
                 &bundle,
                 &origin_cl,
-                "inspect",
+                LocalAdminCommand::Inspect,
                 Some(&owner_id),
                 None,
                 None,
@@ -2051,34 +1925,19 @@ async fn apply_desktop_update_internal(
         let Some(node_id) = local_node_id else {
             return Err("Local computer node_id missing".to_string());
         };
-        let update_url = format!("{}/im/v1/nodes/{}/update", im_origin, node_id);
         let req_id = format!("desktop-upd-{}", random_hex_token(8));
-        let res = state
-            .http_client
-            .post(&update_url)
-            .bearer_auth(&access_token)
-            .json(&json!({
-                "request_id": req_id,
-                "version": target.version,
-                "sha256": target.sha256,
-            }))
-            .send()
-            .await
-            .map_err(|e| format!("Failed to request node update: {e}"))?;
-
-        if !res.status().is_success() {
-            let detail = res.text().await.unwrap_or_default();
-            return Err(format!("Node update rejected: {}", detail));
-        }
-        let op: Value = res.json().await.map_err(|e| e.to_string())?;
-        let op_id = op["id"].as_str().unwrap_or("").to_string();
-        let op_state = op["state"].as_str().unwrap_or("requested");
+        let update = desktop_http::BeginNodeUpdate {
+            request_id: req_id, version:target.version.clone(), sha256:target.sha256.clone(),
+        };
+        let op = begin_node_update(&state.http_client, &im_origin, &node_id, &access_token, &update).await?;
+        let op_id = op.id;
+        let op_state = op.state.as_str();
 
         {
             let mut map = state.updater.by_origin.lock().unwrap();
             if let Some(rt) = map.get_mut(&im_origin) {
                 rt.node_id = Some(node_id.clone());
-                rt.node_operation_id = if op_id.is_empty() { None } else { Some(op_id.clone()) };
+                rt.node_operation_id = Some(op_id.clone());
                 rt.active_tasks = local_active_tasks;
                 rt.phase = if local_active_tasks > 0 || op_state == "waiting" {
                     "waiting_for_tasks".to_string()
@@ -2151,6 +2010,42 @@ async fn apply_desktop_update_internal(
     Ok(build_updater_snapshot(&state))
 }
 
+async fn begin_node_update(
+    client: &reqwest::Client, origin: &str, node_id: &str, token: &str,
+    operation: &desktop_http::BeginNodeUpdate,
+) -> Result<desktop_http::UpdateProgress, String> {
+    let response = desktop_http::NODE_UPDATE.with_id(client, origin, node_id, operation)
+        .bearer_auth(token).send().await.map_err(|e| format!("Failed to request node update: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("Node update rejected: {}", response.text().await.unwrap_or_default()));
+    }
+    response.json().await.map_err(|e| format!("Invalid node update reply: {e}"))
+}
+
+async fn request_node_cancellation(
+    client: &reqwest::Client, origin: &str, node_id: &str, token: &str, operation_id: &str,
+) -> Result<desktop_http::UpdateProgress, String> {
+    let input = desktop_http::CancelNodeUpdate { operation_id: operation_id.to_owned() };
+    let response = desktop_http::CANCEL_NODE_UPDATE.with_id(client, origin, node_id, &input)
+        .bearer_auth(token).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
+    let cancelled: desktop_http::UpdateProgress = response.json().await.map_err(|e| format!("Invalid node cancellation reply: {e}"))?;
+    if cancelled.id != operation_id {
+        return Err("Node cancellation returned another operation".into());
+    }
+    Ok(cancelled)
+}
+
+#[derive(Deserialize)]
+struct NodeUpdateRow {
+    node_id: String,
+    update: Option<NodeUpdateActivity>,
+}
+
+#[derive(Deserialize)]
+struct NodeUpdateActivity {
+    operation: Option<desktop_http::UpdateProgress>,
+}
+
 fn spawn_online_node_update_poller(
     state: Arc<HostSharedState>,
     im_origin: String,
@@ -2180,29 +2075,23 @@ fn spawn_online_node_update_poller(
                     return;
                 }
             }
-            let nodes_url = format!("{}/im/v1/nodes", im_origin);
-            let Ok(res) = state.http_client.get(&nodes_url).bearer_auth(&token).send().await else {
+            let Ok(res) = desktop_http::NODES.request(&state.http_client, &im_origin).bearer_auth(&token).send().await else {
                 continue;
             };
             if res.status() == reqwest::StatusCode::UNAUTHORIZED {
                 if let Some((renewed, _)) = obtain_im_access_token(&state, &im_origin, None).await { token = renewed; }
                 continue;
             }
-            let Ok(rows) = res.json::<Value>().await else { continue; };
+            let Ok(rows) = res.json::<Vec<NodeUpdateRow>>().await else { continue; };
             let latest = state.host_config.read().unwrap().clone();
             if latest.im_origin != im_origin || latest.context_epoch != context_epoch { return; }
-            let Some(arr) = rows.as_array() else { continue; };
-            let Some(node_row) = arr.iter().find(|n| n["node_id"].as_str() == Some(node_id.as_str())) else {
-                continue;
-            };
-            let op = &node_row["update"]["operation"];
-            if !op_id.is_empty() && op["id"].as_str().is_some_and(|id| id != op_id) {
-                continue;
-            }
-            let Some(op_state) = op["state"].as_str() else { continue; };
+            let Some(op) = rows.into_iter().find(|row| row.node_id == node_id)
+                .and_then(|row| row.update).and_then(|update| update.operation) else { continue; };
+            if op.id != op_id { continue; }
+            let op_state = op.state.as_str();
             match op_state {
                 "requested" | "downloading" | "installing" | "waiting" => {
-                    if op["cancel_requested"].as_bool() == Some(true) {
+                    if op.cancel_requested {
                         continue;
                     }
                     let mut map = state.updater.by_origin.lock().unwrap();
@@ -2312,9 +2201,7 @@ pub async fn cancel_desktop_update(
     if let (Some(node_id), Some(op_id)) = (node_id_opt, op_id_opt) {
         let (token, _) = obtain_im_access_token(&state, &im_origin, bearer_override).await
             .ok_or_else(|| "Sign in to cancel the update".to_string())?;
-        state.http_client.post(format!("{}/im/v1/nodes/{}/update/cancel", im_origin, node_id))
-            .bearer_auth(token).json(&json!({ "operation_id": op_id }))
-            .send().await.and_then(|response| response.error_for_status()).map_err(|e| e.to_string())?;
+        request_node_cancellation(&state.http_client, &im_origin, &node_id, &token, &op_id).await?;
         // Keep tracking the operation until the node confirms cancellation or a competing switch.
 
     }
@@ -2338,7 +2225,22 @@ pub fn open_downloaded_installer(state: &HostSharedState) -> Result<DesktopUpdat
         });
         (path, target.installer.sha256.clone())
     };
-    launch_verified_installer(&state.paths, &installer_path, &expected_sha)?;
+    if let Err(detail) = launch_verified_installer(&state.paths, &installer_path, &expected_sha) {
+        append_host_log(Some(&state.paths), "WARN", &format!("Installer launch failed: {detail}"));
+        let mut map = state.updater.by_origin.lock().unwrap();
+        if let Some(rt) = map.get_mut(&im_origin) {
+            if rt.mode == Some(UpdaterMode::Installer) && rt.phase == "installer_ready"
+                && rt.target.as_ref().is_some_and(|target| target.installer.sha256 == expected_sha)
+            {
+                rt.phase = "failed".into();
+                rt.error_code = Some("installer_launch_failed".into());
+                rt.installer_path = None;
+            }
+        }
+        drop(map);
+        notify_ui_updater_changed(state, &im_origin);
+        return Err(detail);
+    }
     Ok(build_updater_snapshot(state))
 }
 
@@ -2366,6 +2268,84 @@ mod tests {
     use super::*;
     use crate::config::DesktopCliOptions;
     use tempfile::tempdir;
+
+    #[tokio::test]
+    #[ignore = "requires the matching built IM listener"]
+    async fn real_im_node_update_requests() {
+        use axum::{routing::post, Json, Router};
+        use std::process::Stdio;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let root = tempdir().unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/identity-im-fixture.mjs");
+        let mut child = tokio::process::Command::new("node")
+            .arg(fixture).arg(root.path()).arg("node-update")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let line = tokio::time::timeout(Duration::from_secs(25), lines.next_line()).await.unwrap().unwrap().unwrap();
+        let peer: Value = serde_json::from_str(&line).unwrap();
+        let origin = peer["origin"].as_str().unwrap();
+        let token = peer["token"].as_str().unwrap();
+        let client = reqwest::Client::new();
+        let start = desktop_http::BeginNodeUpdate {
+            version:"1.2.3".into(), sha256:"b".repeat(64), request_id:"retry-request".into(),
+        };
+        let current = begin_node_update(&client, origin, "workstation", token, &start).await.unwrap();
+        assert_eq!(current.id, "queued-operation");
+        assert_eq!(current.state.as_str(), "waiting");
+        assert!(!current.cancel_requested);
+        let cancelled = request_node_cancellation(&client, origin, "workstation", token, &current.id).await.unwrap();
+        assert_eq!(cancelled.id, current.id);
+        assert!(cancelled.cancel_requested);
+        drop(child.stdin.take());
+        assert!(tokio::time::timeout(Duration::from_secs(10), child.wait()).await.unwrap().unwrap().success());
+
+        let app = Router::new()
+            .route("/im/v1/nodes/workstation/update", post(|| async { Json(json!({"id":"op", "cancel_requested":false})) }))
+            .route("/im/v1/nodes/workstation/update/cancel", post(|| async { Json(json!({"id":"another-operation", "state":"waiting", "cancel_requested":true})) }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let invalid = begin_node_update(&client, &origin, "workstation", "fixture", &start).await;
+        assert!(matches!(invalid, Err(error) if error.starts_with("Invalid node update reply")));
+        let wrong_id = request_node_cancellation(&client, &origin, "workstation", "fixture", "op").await;
+        assert!(matches!(wrong_id, Err(error) if error.contains("another operation")));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn updater_actions_require_a_body_before_changing_state() {
+        use crate::host_server::start_host_server;
+        use crate::notifications::NoopUiBridge;
+        let root = tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(root.path().to_owned()), ..Default::default()
+        }).unwrap();
+        let origin = "http://127.0.0.1:1";
+        let host = start_host_server(paths, Some(origin), None, Arc::new(NoopUiBridge::default())).await.unwrap();
+        let (tx, cancelled) = watch::channel(false);
+        host.state.updater.by_origin.lock().unwrap().entry(origin.to_owned()).or_default().cancel_tx = Some(tx);
+        let before = serde_json::to_value(build_updater_snapshot(&host.state)).unwrap();
+        let client = reqwest::Client::new();
+        let call = |op: &str| client.post(format!("http://127.0.0.1:{}/desktop/v1/updater/{op}", host.port))
+            .header("cookie", format!("__crewden_desktop_cap={}", host.state.cap_token));
+        for op in ["apply", "cancel", "open-installer"] {
+            let missing = call(op).send().await.unwrap();
+            assert_eq!(missing.status(), reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE, "{op}");
+            let empty_json = call(op).header("content-type", "application/json").send().await.unwrap();
+            assert_eq!(empty_json.status(), reqwest::StatusCode::BAD_REQUEST, "{op}");
+            assert_eq!(serde_json::to_value(build_updater_snapshot(&host.state)).unwrap(), before);
+            assert!(!*cancelled.borrow());
+        }
+        let installer = call("open-installer").json(&json!({})).send().await.unwrap();
+        assert_eq!(installer.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(installer.json::<Value>().await.unwrap()["detail"], "No target manifest");
+        let valid = call("cancel").json(&json!({})).send().await.unwrap();
+        assert!(valid.status().is_success());
+        assert!(*cancelled.borrow());
+        assert!(call("apply").json(&json!({})).send().await.unwrap().status().is_success());
+    }
 
     fn sample_manifest(platform: &str, pkg: &str, inst_name: &str, shell_protocol: u64) -> Value {
         let tag = "v1.4.0";
@@ -2494,7 +2474,7 @@ mod tests {
         use crate::config::sha256_hex;
         use crate::host_server::start_host_server_full;
         use crate::notifications::NoopUiBridge;
-        use axum::{routing::get, Json, Router};
+        use axum::{routing::get, Router};
         use tokio::net::TcpListener;
 
         let tmp = tempdir().unwrap();
@@ -2647,7 +2627,13 @@ mod tests {
                 &manifest_route,
                 get(move || {
                     let val = ms_clone.lock().unwrap().clone();
-                    async move { Json(val) }
+                    async move {
+                        let body = match val {
+                            Value::String(raw_body) => raw_body,
+                            manifest => manifest.to_string(),
+                        };
+                        ([(axum::http::header::CONTENT_TYPE, "application/json")], body)
+                    }
                 }),
             )
             .route(
@@ -2685,6 +2671,22 @@ mod tests {
 
         try_promote_staged_update_on_startup(&server.state, &im_origin, None);
         assert_eq!(resolve_active_ui_bundle(&paths, &im_origin, None).unwrap().version, "1.3.2");
+        let published = manifest_state.lock().unwrap().clone();
+        let mut untrusted = published.clone();
+        untrusted["version"] = json!("1.3.2");
+        untrusted["sha256"] = json!(sha_v1);
+        let mirror = format!("{im_origin}/mirror/");
+        untrusted["release_base_url"] = json!(mirror);
+        untrusted["download_url"] = json!(format!("{mirror}{pkg}"));
+        untrusted["installer"]["download_url"] = json!(format!("{mirror}{inst_name}"));
+        for rejected in [json!("{"), untrusted] {
+            *manifest_state.lock().unwrap() = rejected;
+            let failure = check_for_updates(server.state.clone(), true).await;
+            assert_eq!(failure.phase, "failed");
+            assert_eq!(failure.error_code.as_deref(), Some("manifest_verification_failed"));
+            assert_eq!(failure.current_version, "1.3.2");
+        }
+        *manifest_state.lock().unwrap() = published;
         let snap1 = check_for_updates(server.state.clone(), true).await;
         assert_eq!(snap1.phase, "ready_to_switch");
         assert_eq!(snap1.current_version, "1.3.2");
@@ -2730,10 +2732,30 @@ mod tests {
         assert_eq!(snap4.phase, "installer_ready");
 
         std::env::set_var("CREWDEN_SUPPRESS_OS_OPEN", "1");
-        open_downloaded_installer(&server.state).unwrap();
+        let client = reqwest::Client::new();
+        let open_installer = || client.post(format!("http://127.0.0.1:{}/desktop/v1/updater/open-installer", server.port))
+            .header("cookie", format!("__crewden_desktop_cap={}", server.state.cap_token));
+        let before = fs::read(paths.open_actions_log_path()).unwrap_or_default();
+        assert_eq!(open_installer().send().await.unwrap().status(), reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(fs::read(paths.open_actions_log_path()).unwrap_or_default(), before);
+        let opened = open_installer().json(&json!({})).send().await.unwrap();
+        assert!(opened.status().is_success());
         let actions_raw = fs::read_to_string(paths.open_actions_log_path()).unwrap();
         assert!(actions_raw.contains("launch_installer"));
         assert!(actions_raw.contains(&fake_installer_sha));
+
+        // The file may disappear between verification and the user's install click.
+        fs::remove_file(paths.desktop_home.join("cache/installers").join(format!("{fake_installer_sha}-{inst_name}"))).unwrap();
+        assert!(open_downloaded_installer(&server.state).is_err());
+        let failure = build_updater_snapshot(&server.state);
+        assert_eq!(failure.phase, "failed");
+        assert_eq!(failure.error_code.as_deref(), Some("installer_launch_failed"));
+        apply_desktop_update(server.state.clone(), None).await.unwrap();
+        for _ in 0..40 {
+            if build_updater_snapshot(&server.state).phase == "installer_ready" { break; }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(build_updater_snapshot(&server.state).phase, "installer_ready");
 
         // Verify startup promotion rollback restores previous bundle and blocks re-promotion of broken sha
         write_ui_active_file(&paths, &DesktopUiActiveFile::default()).unwrap();

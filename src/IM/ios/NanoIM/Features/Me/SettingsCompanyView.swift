@@ -1,17 +1,23 @@
 import SwiftUI
+import UIKit
 
 struct SettingsCompanyView: View {
     let client: IMClient
     let user: AuthUser
     let onAccountUpdated: @MainActor () -> Void
     @State private var members: [SettingsMember] = []
+    @State private var invites: [IMInviteCodeItem] = []
     @State private var cursor: String?
     @State private var loaded = false
     @State private var loading = false
     @State private var changing = false
+    @State private var invitesLoading = false
     @State private var error: String?
     @State private var feedback: String?
     @State private var suspendTarget: SettingsMember?
+    @State private var generatedReset: (member: SettingsMember, reply: IMMemberResetLinkReply)?
+    @State private var resetLinkCopied = false
+    @State private var createInvitePresented = false
 
     var body: some View {
         List {
@@ -42,6 +48,11 @@ struct SettingsCompanyView: View {
                         if member.membership_status == "pending" {
                             Button(L("批准加入", "Approve membership")) { Task { await change(member, approve: true) } }.disabled(changing)
                         }
+                        if member.membership_status == "active" || member.membership_status == "pending" {
+                            Button(L("生成一次性重置链接", "Generate one-time reset link")) {
+                                Task { await generateResetLink(for: member) }
+                            }.disabled(changing)
+                        }
                         if member.membership_status == "active" {
                             Button(L("停用成员", "Suspend member"), role: .destructive) { error = nil; suspendTarget = member }.disabled(changing)
                         }
@@ -51,19 +62,156 @@ struct SettingsCompanyView: View {
                     if cursor != nil { Button(L("加载更多", "Load more")) { Task { await load(more: true) } }.disabled(loading || changing) }
                     Button(loading ? L("刷新中…", "Refreshing…") : L("刷新成员", "Refresh members")) { Task { await load() } }.disabled(loading || changing)
                 }
+
+                Section {
+                    Button(L("创建注册邀请码", "Create registration invite")) {
+                        error = nil; feedback = nil
+                        createInvitePresented = true
+                    }
+                    .disabled(changing)
+                    if invitesLoading && invites.isEmpty {
+                        ProgressView(L("加载邀请码…", "Loading invite codes…"))
+                    } else if invites.isEmpty {
+                        Text(L("暂无邀请码。开启邀请码注册模式后，新成员可通过邀请码注册。", "No invite codes yet. When invite registration mode is enabled, new users register with an invite code."))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(invites) { invite in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(invite.code).font(.headline.monospaced())
+                                    Spacer()
+                                    Text(inviteStatusLabel(invite.status))
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(invite.status == "active" ? .green : .secondary)
+                                }
+                                if !invite.note.isEmpty {
+                                    Text(invite.note).font(.subheadline)
+                                }
+                                Text(inviteUsageText(invite))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 12) {
+                                    Button(L("复制邀请链接", "Copy link")) {
+                                        UIPasteboard.general.string = invite.invite_url
+                                        feedback = L("已复制邀请链接。", "Invite link copied.")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    if invite.status == "active" {
+                                        Button(L("撤销", "Revoke"), role: .destructive) {
+                                            Task { await revokeInvite(invite) }
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .disabled(changing)
+                                    }
+                                }
+                                .padding(.top, 2)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                } header: {
+                    Text(L("注册邀请码", "Registration invites"))
+                }
             }
         }
         .navigationTitle(L("公司成员", "Company members"))
         .navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
-        .task { if user.is_company_admin { await load() } }
-        .refreshable { if user.is_company_admin { await load() } }
+        .task {
+            if user.is_company_admin {
+                async let m: () = load()
+                async let i: () = loadInvites()
+                _ = await (m, i)
+            }
+        }
+        .refreshable {
+            if user.is_company_admin {
+                async let m: () = load()
+                async let i: () = loadInvites()
+                _ = await (m, i)
+            }
+        }
         .confirmationDialog(L("停用成员？", "Suspend member?"), isPresented: Binding(get: { suspendTarget != nil }, set: { if !$0 { suspendTarget = nil } }), titleVisibility: .visible, presenting: suspendTarget) { target in
             Button(L("确认停用", "Confirm suspension"), role: .destructive) { Task { await change(target, approve: false) } }
             Button(L("取消", "Cancel"), role: .cancel) { suspendTarget = nil }
         } message: { target in
             Text(L("停用 \(target.name) 将撤销其登录与 \(target.node_count) 台设备、\(target.agent_count) 个 Agent 的接入。历史和配置会保留；设备不会关机或转交他人。", "Suspending \(target.name) revokes account access and access for \(target.node_count) devices and \(target.agent_count) agents. History and settings are retained. Devices are not shut down or transferred."))
         }
+        .sheet(isPresented: Binding(get: { generatedReset != nil }, set: { if !$0 { generatedReset = nil } })) {
+            if let current = generatedReset {
+                NavigationStack {
+                    Form {
+                        Section {
+                            Text(L("已为 \(current.member.name)（@\(current.member.username)）生成 15 分钟内有效的一次性密码重置链接。请私密发送给本人，链接关闭后不可再次查看。", "Generated a one-time password reset link for \(current.member.name) (@\(current.member.username)), valid for 15 minutes. Share it privately; it will not be shown again once closed."))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Text(current.reply.reset_url)
+                                .font(.footnote.monospaced())
+                                .textSelection(.enabled)
+                            Button(resetLinkCopied ? L("已复制重置链接", "Reset link copied") : L("复制重置链接", "Copy reset link")) {
+                                UIPasteboard.general.string = current.reply.reset_url
+                                resetLinkCopied = true
+                                feedback = L("已复制重置链接。", "Reset link copied.")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            if resetLinkCopied {
+                                Label(L("已复制到剪贴板，可粘贴发送给成员。", "Copied to clipboard. Share it privately with the member."), systemImage: "checkmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.green)
+                            }
+                        }
+                    }
+                    .navigationTitle(L("密码重置链接", "Password reset link"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(L("完成", "Done")) {
+                                resetLinkCopied = false
+                                generatedReset = nil
+                            }
+                        }
+                    }
+                }
+                .presentationDetents([.medium, .large])
+            }
+        }
+        .sheet(isPresented: $createInvitePresented) {
+            CreateInviteSheet(client: client) { created in
+                createInvitePresented = false
+                invites.insert(created, at: 0)
+                UIPasteboard.general.string = created.invite_url
+                feedback = L("邀请码 \(created.code) 已创建，邀请链接已复制。", "Invite \(created.code) created and link copied.")
+            }
+        }
     }
+
+    private func inviteStatusLabel(_ status: String) -> String {
+        switch status {
+        case "active": return L("可用", "Active")
+        case "exhausted": return L("已用完", "Exhausted")
+        case "expired": return L("已过期", "Expired")
+        case "revoked": return L("已撤销", "Revoked")
+        default: return status
+        }
+    }
+
+    private func inviteUsageText(_ invite: IMInviteCodeItem) -> String {
+        let usage = invite.max_uses.map { "\(invite.use_count) / \($0)" } ?? "\(invite.use_count) / ∞"
+        if let exp = invite.expires_at {
+            let formatted = formatInviteExpiry(exp)
+            return L("已用 \(usage) · 过期 \(formatted)", "Used \(usage) · Expires \(formatted)")
+        }
+        return L("已用 \(usage) · 永不过期", "Used \(usage) · No expiry")
+    }
+
+    private func formatInviteExpiry(_ iso: String) -> String {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = parser.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
+        guard let date else { return iso }
+        return date.formatted(date: .abbreviated, time: .shortened)
+    }
+
     @MainActor private func load(more: Bool = false) async {
         guard user.is_company_admin, !loading else { return }
         loading = true; error = nil
@@ -78,6 +226,16 @@ struct SettingsCompanyView: View {
             cursor = result.next_cursor; loaded = true
         } catch is CancellationError {} catch { self.error = settingsError(error) }
     }
+
+    @MainActor private func loadInvites() async {
+        guard user.is_company_admin, !invitesLoading else { return }
+        invitesLoading = true
+        defer { invitesLoading = false }
+        do {
+            invites = try await client.companyInvites()
+        } catch is CancellationError {} catch { self.error = settingsError(error) }
+    }
+
     @MainActor private func change(_ member: SettingsMember, approve: Bool) async {
         guard user.is_company_admin, !changing else { return }
         changing = true; error = nil; feedback = nil
@@ -90,5 +248,85 @@ struct SettingsCompanyView: View {
             feedback = approve ? L("已批准 \(member.name) 加入公司。", "Approved \(member.name)’s membership.") : L("已停用 \(member.name)。", "Suspended \(member.name).")
             if member.id == user.id { onAccountUpdated() }
         } catch is CancellationError {} catch { self.error = settingsError(error) }
+    }
+
+    @MainActor private func generateResetLink(for member: SettingsMember) async {
+        guard user.is_company_admin, !changing else { return }
+        changing = true; error = nil; feedback = nil
+        defer { changing = false }
+        do {
+            let reply = try await client.createMemberResetLink(userID: member.id)
+            resetLinkCopied = false
+            generatedReset = (member, reply)
+        } catch is CancellationError {} catch { self.error = settingsError(error) }
+    }
+
+    @MainActor private func revokeInvite(_ invite: IMInviteCodeItem) async {
+        guard user.is_company_admin, !changing else { return }
+        changing = true; error = nil; feedback = nil
+        defer { changing = false }
+        do {
+            let updated = try await client.revokeCompanyInvite(id: invite.id)
+            if let idx = invites.firstIndex(where: { $0.id == updated.id }) { invites[idx] = updated }
+            feedback = L("已撤销邀请码 \(invite.code)。", "Revoked invite \(invite.code).")
+        } catch is CancellationError {} catch { self.error = settingsError(error) }
+    }
+}
+
+private struct CreateInviteSheet: View {
+    let client: IMClient
+    let onCreated: (IMInviteCodeItem) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var note = ""
+    @State private var maxUsesText = ""
+    @State private var expiresHoursText = "168"
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let error { Section { ErrorNotice(message: error) } }
+                Section {
+                    TextField(L("备注（可选，如：给设计团队）", "Note (optional)"), text: $note)
+                    TextField(L("最大使用次数（留空不限）", "Max uses (blank = unlimited)"), text: $maxUsesText)
+                        .keyboardType(.numberPad)
+                    TextField(L("有效期（小时，留空永不过期）", "Expires in hours (blank = never)"), text: $expiresHoursText)
+                        .keyboardType(.numberPad)
+                }
+            }
+            .navigationTitle(L("创建注册邀请码", "Create invite code"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("取消", "Cancel")) { dismiss() }.disabled(busy)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(busy ? L("创建中…", "Creating…") : L("创建", "Create")) {
+                        Task { await submit() }
+                    }
+                    .disabled(busy)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    @MainActor private func submit() async {
+        busy = true; error = nil
+        defer { busy = false }
+        let maxUses = Int(maxUsesText.trimmingCharacters(in: .whitespacesAndNewlines))
+        let expiresInHours = Int(expiresHoursText.trimmingCharacters(in: .whitespacesAndNewlines))
+        do {
+            let created = try await client.createCompanyInvite(
+                note: note,
+                maxUses: (maxUses ?? 0) > 0 ? maxUses : nil,
+                expiresInHours: (expiresInHours ?? 0) > 0 ? expiresInHours : nil
+            )
+            onCreated(created)
+        } catch {
+            self.error = settingsError(error)
+        }
     }
 }

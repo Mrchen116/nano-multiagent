@@ -1,4 +1,6 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { workDescendants } from './helpers/work-history.js';
+import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -54,20 +56,12 @@ it('retains inherited Task context and the parent system on fork wire and cold r
       ];
       else calls = [['visibility_resume', { agent_id: command.slice(7), message: 'PARENT_RESUME_DELEGATION' }]];
     }
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
-    const emit = (type: string, data: object) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n');
-    emit('message_start', { message: { id: 'fixture-' + requests.length, type: 'message', role: 'assistant', model: 'fixture', content: [], stop_reason: null, usage: { input_tokens: 20, output_tokens: 0 } } });
-    if (calls.length) for (const [index, [name, input]] of calls.entries()) {
-      emit('content_block_start', { index, content_block: { type: 'tool_use', id: 'visibility-' + requests.length + '-' + index, name, input: {} } });
-      emit('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } });
-      emit('content_block_stop', { index });
-    } else {
-      emit('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
-      emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: session === 'root' ? 'ROOT_WIRE_DONE' : 'CHILD_WIRE_DONE' } });
-      emit('content_block_stop', { index: 0 });
-    }
-    emit('message_delta', { delta: { stop_reason: calls.length ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 4 } });
-    emit('message_stop', {}); res.end();
+    const reply = beginAnthropicReply(res, 'fixture-' + requests.length);
+    if (calls.length) reply.blocks(calls.map(([name, input], index) => ({
+      type: 'tool_use', id: 'visibility-' + requests.length + '-' + index, name, input,
+    })));
+    else reply.text(session === 'root' ? 'ROOT_WIRE_DONE' : 'CHILD_WIRE_DONE', true);
+    reply.finish(calls.length ? 'tool_use' : 'end_turn', 4);
   });
   const config = { agentId: 'a', displayName: 'P · 产品与体验', revision: '1', mode: 'global', workspace: home, provider: 'wire', model: 'fixture',
     toolAllowlist: ['subagent_fork', 'visibility_continuable', 'visibility_resume', 'skill'], knowledge: { memoryMode: 'legacy' },
@@ -82,7 +76,7 @@ it('retains inherited Task context and the parent system on fork wire and cold r
     await client.rpc.request('session.ensure', binding);
   };
   const submit = async (inputId: string, value: string) => {
-    await client!.rpc.request('session.submit', { sessionId: 'root', inputId, mode: 'followup', content: [{ type: 'text', text: value }], source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: inputId } });
+    await submitOwnerText(client!, 'root', inputId, value);
     await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId }) as any).terminal, { timeout: 15_000 }).toBeTruthy();
   };
   const observe = async (): Promise<Event[]> => (await client!.rpc.request('session.observe', { sessionId: 'root' }) as any).events;

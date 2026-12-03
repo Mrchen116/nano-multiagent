@@ -540,14 +540,23 @@ def main() -> None:
                 resume_ts = max(first_ts, parse_iso_ms(last_done["date"], tz_name))
             else:
                 resume_ts = first_ts
-            bridge.call(
-                "openIngestion",
-                {
-                    "stateDir": str(state_dir),
-                    "startTimeMs": resume_ts,
-                    "limits": limits,
-                },
-            )
+
+            def open_ingestion(timestamp: int, *, restart: bool = False) -> None:
+                nonlocal bridge
+                if restart:
+                    bridge.close()
+                    bridge = ServiceBridge(repo_root, dict(os.environ))
+                    bridge.call("init", init_payload)
+                bridge.call(
+                    "openIngestion",
+                    {
+                        "stateDir": str(state_dir),
+                        "startTimeMs": timestamp,
+                        "limits": limits,
+                    },
+                )
+
+            open_ingestion(resume_ts)
             last_completed_ts = resume_ts
 
             sessions_since_recycle = 0
@@ -561,17 +570,7 @@ def main() -> None:
                         f"[recycle:{args.persona}] recycling runtime process at session={sid}...\n"
                     )
                     sys.stderr.flush()
-                    bridge.close()
-                    bridge = ServiceBridge(repo_root, dict(os.environ))
-                    bridge.call("init", init_payload)
-                    bridge.call(
-                        "openIngestion",
-                        {
-                            "stateDir": str(state_dir),
-                            "startTimeMs": last_completed_ts,
-                            "limits": limits,
-                        },
-                    )
+                    open_ingestion(last_completed_ts, restart=True)
                     sessions_since_recycle = 0
                 msg = spec["messages"][0].strip()
                 date_str = spec["narrative_date"]
@@ -609,17 +608,7 @@ def main() -> None:
                         Path(apps["env"]["DOLPHINBENCH_LOG_PATH"]).write_text(
                             "", encoding="utf-8"
                         )
-                        bridge.close()
-                        bridge = ServiceBridge(repo_root, dict(os.environ))
-                        bridge.call("init", init_payload)
-                        bridge.call(
-                            "openIngestion",
-                            {
-                                "stateDir": str(state_dir),
-                                "startTimeMs": last_completed_ts,
-                                "limits": limits,
-                            },
-                        )
+                        open_ingestion(last_completed_ts, restart=True)
                         sessions_since_recycle = 0
 
                     t0 = time.monotonic()

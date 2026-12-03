@@ -40,10 +40,10 @@
 .company-directory { overflow: hidden; background: var(--im-surface); border: 1px solid var(--im-border); border-radius: 16px; box-shadow: 0 2px 4px rgb(30 50 60 / 0.02); }
 
 /* Header and rows share column geometry; identity labels align after the avatar. */
-.company-columns { display: grid; grid-template-columns: minmax(0, 1fr) 140px 120px 92px; align-items: center; gap: 20px; padding-inline: 24px; }
+.company-columns { display: grid; grid-template-columns: minmax(0, 1fr) 120px 132px minmax(196px, auto); align-items: center; gap: 20px; padding-inline: 24px; }
 .company-column-headings { min-height: 48px; color: var(--im-text-muted); font-size: 11px; font-weight: 500; border-bottom: 1px solid var(--im-border); }
 .company-member-heading { padding-left: 52px; }
-.company-actions-heading { text-align: center; }
+.company-actions-heading { text-align: right; }
 .company-member-list { list-style: none; padding: 0; margin: 0; }
 .company-member-row { min-height: 86px; padding-block: 18px; transition: background 150ms; }
 .company-member-row + .company-member-row { border-top: 1px solid var(--im-surface-2); }
@@ -59,7 +59,7 @@
 .company-status--active::before { background: var(--im-success); }
 .company-status--pending::before { background: var(--im-warning); }
 .company-mobile-role { display: none; }
-.company-member-actions { display: flex; justify-content: center; }
+.company-member-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
 .company-action { border: 0; border-radius: 8px; padding: 7px 12px; font-size: 12px; line-height: 18px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background 150ms, color 150ms; }
 .company-action--suspend { background: transparent; color: var(--im-text-muted); }
 .company-action--suspend:hover { background: #fff1f1; color: var(--im-danger); }

@@ -1,26 +1,17 @@
+import { testAuthUser } from "../test/auth-user";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { vi } from "vitest";
 
 import { useAuthStore } from "../features/auth/auth-store";
 import { App } from "./App";
+import { PeopleDirectoryPage } from "../features/people/people-directory-page";
 import { interactionDraftRecord, noteDraftSaved, resetInteractionBackground } from "../features/chat/interaction-background";
 import { AppProviders } from "./providers";
 import * as streamModule from "../realtime/user-stream";
 
-const SAMPLE_USER = {
-  id: "user-1",
-  username: "you",
-  display_name: "You",
-  owner_id: "user-1",
-  locale: "en",
-  default_entry_node_id: null,
-  membership_status: "active" as const,
-  is_company_admin: true,
-  owned_node_ids: [],
-  created_at: ""
-};
+const SAMPLE_USER = testAuthUser("user-1", "you", "You");
 
 let capturedQueryClient: QueryClient | null = null;
 
@@ -33,10 +24,7 @@ describe("App shell", () => {
   beforeEach(() => {
     capturedQueryClient = null;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
-      new Response(JSON.stringify(String(input).endsWith("/nodes") ? [] : { items: [] }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" }
-      })
+      Response.json(String(input).endsWith("/nodes") ? [] : { items: [] })
     );
     localStorage.clear();
     useAuthStore.getState().setSession({
@@ -49,6 +37,26 @@ describe("App shell", () => {
   afterEach(() => {
     resetInteractionBackground();
     vi.restoreAllMocks();
+  });
+
+  it("opens People through the app shell without starting a full avatar-directory fetch", async () => {
+    vi.spyOn(streamModule, "subscribeUserStream").mockImplementation(() => () => undefined);
+    const fetch = vi.mocked(globalThis.fetch).mockImplementation(async input => {
+      if (String(input).includes("/im/v1/people")) {
+        return Response.json({
+          items: [{person:{user_id:"peer",kind:"human",display_name:"Teammate",username:"peer"},agents:[]}],
+          next_cursor: "page-two",
+        });
+      }
+      return Response.json({items:[]});
+    });
+    render(<AppProviders><MemoryRouter initialEntries={["/people"]}>
+      <Routes><Route element={<App />}><Route path="/people" element={<PeopleDirectoryPage />} /></Route></Routes>
+    </MemoryRouter></AppProviders>);
+    expect(await screen.findByTestId("person-row-peer")).toBeVisible();
+    const requested = fetch.mock.calls.map(([input]) => String(input));
+    expect(requested.filter(path => path.includes("/im/v1/people"))).toHaveLength(1);
+    expect(requested.some(path => path.includes("/im/v1/contacts"))).toBe(false);
   });
 
   it("shows shared-stream recovery and clears it when the connection returns", () => {

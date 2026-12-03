@@ -1,10 +1,13 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withMemoryRouter, withQueryClient } from "../../../test/query-providers";
+import { testAuthUser } from "../../../test/auth-user";
+import { QueryClient } from "@tanstack/react-query";
 import { useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuthStore } from "../../auth/auth-store";
+import type { UserStreamNotificationHint } from "@nano/product-contracts/client-parity";
 import type { Conversation } from "../chat-types";
 import {
   hasLocalUnreadFeedback,
@@ -19,13 +22,13 @@ vi.mock("../chat-api", () => ({
   listConversations: listConversationsMock, getConversation: getConversationMock
 }));
 
-let streamHandler: ((event: { eventType: string; payload: Record<string, unknown>; eventId?: number }) => void) | null = null;
+let streamHandler: ((event: { eventType: string; payload: Record<string, unknown>; eventId?: number; notificationHint?: UserStreamNotificationHint }) => void) | null = null;
 let recoveryHandler: (() => Promise<void>) | null = null;
 
 vi.mock("../../../realtime/user-stream", () => ({
   subscribeUserStream: vi.fn(
     (input: {
-      onEvent: (event: { eventType: string; payload: Record<string, unknown>; eventId?: number }) => void;
+      onEvent: (event: { eventType: string; payload: Record<string, unknown>; eventId?: number; notificationHint?: UserStreamNotificationHint }) => void;
       onRecovery?: () => Promise<void>;
     }) => {
       streamHandler = input.onEvent;
@@ -66,11 +69,7 @@ function conversation(id: string, overrides: Partial<Conversation> = {}): Conver
 
 function buildWrapper(queryClient: QueryClient, route = "/") {
   return function Wrapper(props: { children: ReactNode }) {
-    return (
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={[route]}>{props.children}</MemoryRouter>
-      </QueryClientProvider>
-    );
+    return withMemoryRouter(queryClient, props.children, { initialEntries: [route] });
   };
 }
 
@@ -85,17 +84,18 @@ function buildRefetchingWrapper(
   }
   return function Wrapper(props: { children: ReactNode }) {
     return (
-      <QueryClientProvider client={queryClient}>
+      withQueryClient(
+        queryClient,
         <MemoryRouter initialEntries={[route]}>
           <ConversationObserver />
           {props.children}
-        </MemoryRouter>
-      </QueryClientProvider>
+        </MemoryRouter>,
+      )
     );
   };
 }
 
-function emit(conversationId: string, event: { eventType: string; payload: Record<string, unknown>; eventId?: number }) {
+function emit(conversationId: string, event: { eventType: string; payload: Record<string, unknown>; eventId?: number; notificationHint?: UserStreamNotificationHint }) {
   if (!streamHandler) {
     throw new Error("stream handler not attached");
   }
@@ -104,6 +104,24 @@ function emit(conversationId: string, event: { eventType: string; payload: Recor
       ...event,
       payload: { ...event.payload, conversation_id: conversationId }
     });
+  });
+}
+
+// External ingress is attributed to the local owner and carries the remote sender separately.
+function emitNewExternalMessage(
+  eventId: number, messageId: string, senderName: string, content: string, createdAt: string,
+) {
+  emit("conv-new-external", {
+    eventType: "message.created",
+    eventId,
+    payload: {
+      message_id: messageId,
+      sender_type: "user",
+      sender_user_id: "self-user",
+      sender_display_name: senderName,
+      content,
+      created_at: createdAt,
+    },
   });
 }
 
@@ -124,22 +142,19 @@ describe("useGlobalMessageToast", () => {
     listConversationsMock.mockResolvedValue([]);
     useAuthStore.getState().setSession({
       access_token: "token",
-      user: {
-        id: "self-user", username: "self", display_name: "Self", owner_id: "self-user", locale: "en",
-        default_entry_node_id: null, membership_status: "active" as const, is_company_admin: true, owned_node_ids: [], created_at: ""
-      }
+      user: testAuthUser("self-user", "self", "Self")
     });
   });
 
   it("只建立一条用户流订阅", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     renderHook(() => useGlobalMessageToast(), { wrapper: buildWrapper(queryClient, "/") });
 
     await waitFor(() => expect(subscribeUserStreamMock).toHaveBeenCalledTimes(1));
   });
 
   it("keeps the timeline preview and only notifies the thread recipients", async () => {
-    const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
+    const client = createTestQueryClient();
     const room = {id: "group", type: "group", title: "Planning", participants: [], last_message_preview: "timeline"};
     client.setQueryData(["chat", "conversations"], [room]);
     const {result} = renderHook(() => useGlobalMessageToast(), {wrapper: buildWrapper(client, "/")});
@@ -154,7 +169,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("同一会话上重复 eventId 不重复提示", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     const { result } = renderHook(() => useGlobalMessageToast(), { wrapper: buildWrapper(queryClient, "/") });
 
     await waitFor(() => expect(subscribeUserStreamMock).toHaveBeenCalled());
@@ -182,7 +197,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("ignores retired message_created and accepts canonical message.sent", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     const { result } = renderHook(() => useGlobalMessageToast(), { wrapper: buildWrapper(queryClient, "/") });
 
     await waitFor(() => expect(subscribeUserStreamMock).toHaveBeenCalled());
@@ -204,7 +219,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("uses the external group sender and attachment filename from the canonical created event", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     queryClient.setQueryData(["chat", "conversations"], [
       conversation("conv-external", {
         title: "Feishu chat",
@@ -250,9 +265,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("forces an authoritative lookup for a new external conversation even while the list cache is fresh", async () => {
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: 60_000 } }
-    });
+    const queryClient = createTestQueryClient({ queries: { staleTime: 60_000 } });
     queryClient.setQueryData(["chat", "conversations"], [conversation("conv-existing")]);
     listConversationsMock.mockResolvedValue([
       conversation("conv-new-external", {
@@ -264,18 +277,10 @@ describe("useGlobalMessageToast", () => {
     const { result } = renderHook(() => useGlobalMessageToast(), { wrapper: buildWrapper(queryClient, "/") });
     await waitFor(() => expect(subscribeUserStreamMock).toHaveBeenCalled());
 
-    emit("conv-new-external", {
-      eventType: "message.created",
-      eventId: 1,
-      payload: {
-        message_id: "external-new-1",
-        sender_type: "user",
-        sender_user_id: "self-user",
-        sender_display_name: "New Feishu Sender",
-        content: "first external message",
-        created_at: "2026-07-13T00:00:00Z"
-      }
-    });
+    emitNewExternalMessage(
+      1, "external-new-1", "New Feishu Sender",
+      "first external message", "2026-07-13T00:00:00Z",
+    );
 
     await waitFor(() => {
       expect(listConversationsMock).toHaveBeenCalledTimes(1);
@@ -289,7 +294,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("does not reuse an older in-flight conversations request for external classification", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     let resolveOldRequest!: (value: Conversation[]) => void;
     const oldRequest = queryClient.fetchQuery({
       queryKey: ["chat", "conversations"],
@@ -331,7 +336,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("does not cancel or overwrite a newer conversations refetch when authority returns later", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     let resolveAuthority!: (value: Conversation[]) => void;
     listConversationsMock.mockReturnValue(
       new Promise<Conversation[]>((resolve) => { resolveAuthority = resolve; })
@@ -339,18 +344,10 @@ describe("useGlobalMessageToast", () => {
     const { result } = renderHook(() => useGlobalMessageToast(), { wrapper: buildWrapper(queryClient, "/") });
     await waitFor(() => expect(subscribeUserStreamMock).toHaveBeenCalled());
 
-    emit("conv-new-external", {
-      eventType: "message.created",
-      eventId: 1,
-      payload: {
-        message_id: "external-newer-cache-1",
-        sender_type: "user",
-        sender_user_id: "self-user",
-        sender_display_name: "External Sender",
-        content: "new external content",
-        created_at: "2026-07-13T00:00:00Z"
-      }
-    });
+    emitNewExternalMessage(
+      1, "external-newer-cache-1", "External Sender",
+      "new external content", "2026-07-13T00:00:00Z",
+    );
     await waitFor(() => expect(listConversationsMock).toHaveBeenCalledTimes(1));
 
     const newerConversation = conversation("conv-new-external", {
@@ -389,7 +386,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("does not let an older external authority completion replace a newer candidate", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     const resolvers: Array<(value: Conversation[]) => void> = [];
     listConversationsMock.mockImplementation(() =>
       new Promise<Conversation[]>((resolve) => { resolvers.push(resolve); })
@@ -397,31 +394,15 @@ describe("useGlobalMessageToast", () => {
     const { result } = renderHook(() => useGlobalMessageToast(), { wrapper: buildWrapper(queryClient, "/") });
     await waitFor(() => expect(subscribeUserStreamMock).toHaveBeenCalled());
 
-    emit("conv-new-external", {
-      eventType: "message.created",
-      eventId: 1,
-      payload: {
-        message_id: "external-old",
-        sender_type: "user",
-        sender_user_id: "self-user",
-        sender_display_name: "External Sender",
-        content: "older external content",
-        created_at: "2026-07-13T00:00:00Z"
-      }
-    });
+    emitNewExternalMessage(
+      1, "external-old", "External Sender",
+      "older external content", "2026-07-13T00:00:00Z",
+    );
     await waitFor(() => expect(resolvers).toHaveLength(1));
-    emit("conv-new-external", {
-      eventType: "message.created",
-      eventId: 2,
-      payload: {
-        message_id: "external-new",
-        sender_type: "user",
-        sender_user_id: "self-user",
-        sender_display_name: "External Sender",
-        content: "newer external content",
-        created_at: "2026-07-13T00:01:00Z"
-      }
-    });
+    emitNewExternalMessage(
+      2, "external-new", "External Sender",
+      "newer external content", "2026-07-13T00:01:00Z",
+    );
     await waitFor(() => expect(resolvers).toHaveLength(2));
     const authority = [conversation("conv-new-external", {
       external_source: "feishu",
@@ -448,7 +429,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("lets a cached external fast-path candidate invalidate an older pending authority", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     let resolveAuthority!: (value: Conversation[]) => void;
     listConversationsMock.mockReturnValue(
       new Promise<Conversation[]>((resolve) => { resolveAuthority = resolve; })
@@ -456,18 +437,10 @@ describe("useGlobalMessageToast", () => {
     const { result } = renderHook(() => useGlobalMessageToast(), { wrapper: buildWrapper(queryClient, "/") });
     await waitFor(() => expect(subscribeUserStreamMock).toHaveBeenCalled());
 
-    emit("conv-new-external", {
-      eventType: "message.created",
-      eventId: 1,
-      payload: {
-        message_id: "external-pending-old",
-        sender_type: "user",
-        sender_user_id: "self-user",
-        sender_display_name: "External Sender",
-        content: "older pending content",
-        created_at: "2026-07-13T00:00:00Z"
-      }
-    });
+    emitNewExternalMessage(
+      1, "external-pending-old", "External Sender",
+      "older pending content", "2026-07-13T00:00:00Z",
+    );
     await waitFor(() => expect(listConversationsMock).toHaveBeenCalledTimes(1));
 
     queryClient.setQueryData(["chat", "conversations"], [
@@ -476,18 +449,10 @@ describe("useGlobalMessageToast", () => {
         external_chat_id: "oc_new"
       })
     ]);
-    emit("conv-new-external", {
-      eventType: "message.created",
-      eventId: 2,
-      payload: {
-        message_id: "external-fast-new",
-        sender_type: "user",
-        sender_user_id: "self-user",
-        sender_display_name: "External Sender",
-        content: "newer fast-path content",
-        created_at: "2026-07-13T00:00:00Z"
-      }
-    });
+    emitNewExternalMessage(
+      2, "external-fast-new", "External Sender",
+      "newer fast-path content", "2026-07-13T00:00:00Z",
+    );
     expect(result.current.toast).toMatchObject({
       id: "message:external-fast-new",
       preview: "newer fast-path content"
@@ -508,9 +473,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("retries an unresolved external classification during stream recovery", async () => {
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: 60_000 } }
-    });
+    const queryClient = createTestQueryClient({ queries: { staleTime: 60_000 } });
     queryClient.setQueryData(["chat", "conversations"], [conversation("conv-existing")]);
     listConversationsMock
       .mockRejectedValueOnce(new Error("temporary conversations failure"))
@@ -553,7 +516,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("does not persist an unchanged completion accumulator for streaming deltas", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     const storage = {
       getItem: vi.fn(() => null),
       setItem: vi.fn(),
@@ -588,7 +551,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("treats relay.report and relay.completed as non-notifying receipts", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     const { result } = renderHook(() => useGlobalMessageToast(), { wrapper: buildWrapper(queryClient, "/") });
 
     await waitFor(() => expect(subscribeUserStreamMock).toHaveBeenCalled());
@@ -616,7 +579,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("suppresses NO_REPLY relay completions", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     const { result } = renderHook(() => useGlobalMessageToast(), { wrapper: buildWrapper(queryClient, "/") });
 
     await waitFor(() => expect(subscribeUserStreamMock).toHaveBeenCalled());
@@ -636,7 +599,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("does not toast for the currently open conversation", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     const { result } = renderHook(() => useGlobalMessageToast(), { wrapper: buildWrapper(queryClient, "/chat/conv-1") });
 
     await waitFor(() => expect(subscribeUserStreamMock).toHaveBeenCalled());
@@ -651,7 +614,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("still refreshes the cached sidebar preview for self-authored user messages", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     queryClient.setQueryData(["chat", "conversations"], [
       conversation("conv-1", {
         type: "group",
@@ -691,7 +654,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("does not let a relay receipt overwrite canonical conversation preview", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     queryClient.setQueryData(["chat", "conversations"], [
       conversation("conv-2", {
         title: "Agent chat",
@@ -727,7 +690,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("toasts a canonical agent completion and refetches authoritative unread, preview, and order", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     const initial = [
       conversation("conv-current", { title: "Current", last_message_at: "2026-03-26T00:02:00Z" }),
       conversation("conv-agent", { title: "Agent", last_message_preview: "old", unread_count: 0 })
@@ -836,7 +799,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("restores pending sender identity when reload falls between created and completed", async () => {
-    const firstClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const firstClient = createTestQueryClient();
     const first = renderHook(() => useGlobalMessageToast(), { wrapper: buildWrapper(firstClient, "/") });
     await waitFor(() => expect(subscribeUserStreamMock).toHaveBeenCalled());
     emit("conv-agent", {
@@ -853,7 +816,7 @@ describe("useGlobalMessageToast", () => {
     });
     first.unmount();
 
-    const secondClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const secondClient = createTestQueryClient();
     const second = renderHook(() => useGlobalMessageToast(), { wrapper: buildWrapper(secondClient, "/") });
     await waitFor(() => expect(subscribeUserStreamMock).toHaveBeenCalledTimes(2));
     emit("conv-agent", {
@@ -870,7 +833,7 @@ describe("useGlobalMessageToast", () => {
   });
 
   it("does not toast a canonical agent completion for the currently open conversation", async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     const { result } = renderHook(() => useGlobalMessageToast(), {
       wrapper: buildWrapper(queryClient, "/chat/conv-1")
     });
@@ -896,7 +859,7 @@ describe("useGlobalMessageToast", () => {
     expect(result.current.toast).toBeNull();
   });
   it("retains only the latest unresolved candidate per conversation on recovery", async () => {
-    const queryClient = new QueryClient({defaultOptions:{queries:{retry:false}}});
+    const queryClient = createTestQueryClient();
     listConversationsMock.mockRejectedValue(new Error("offline list"));
     const {result}=renderHook(()=>useGlobalMessageToast(),{wrapper:buildWrapper(queryClient,"/")});
     await waitFor(()=>expect(subscribeUserStreamMock).toHaveBeenCalled());
@@ -912,7 +875,7 @@ describe("useGlobalMessageToast", () => {
 });
 
 it("renders mention names in toast while preserving whole wire tags in the list cache", () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = createTestQueryClient();
   const longId = "planner-" + "x".repeat(100);
   client.setQueryData(["chat", "conversations"], [conversation("mentions", {
     participants: [{ type: "agent", id: longId, display_name: "小策" }]
@@ -925,4 +888,112 @@ it("renders mention names in toast while preserving whole wire tags in the list 
   expect(result.current.toast?.preview).toBe("@小策 请准时到");
   expect(client.getQueryData<Conversation[]>(["chat", "conversations"])?.[0].last_message_preview).toBe(wire + " 请准时到");
 
+});
+
+it("keeps observer conversations silent across hint and fallback paths while refreshing previews and cold-cache lists", async () => {
+  const client = createTestQueryClient();
+  const initial = [
+    conversation("obs-pa", {
+      title: "Bob ↔ My PA",
+      direct_kind: "user-agent",
+      is_observer: true,
+      can_write: false,
+      unread_count: 0,
+      last_message_preview: "old"
+    })
+  ];
+  const refreshed = [
+    ...initial,
+    conversation("obs-new", {
+      title: "Carol ↔ My PA",
+      direct_kind: "user-agent",
+      is_observer: true,
+      can_write: false,
+      unread_count: 0,
+      last_message_preview: "Hello PA"
+    })
+  ];
+  const queryFn = vi.fn().mockResolvedValueOnce(initial).mockResolvedValue(refreshed);
+  const { result } = renderHook(() => useGlobalMessageToast(), {
+    wrapper: buildRefetchingWrapper(client, queryFn, "/chat/owner-dm")
+  });
+  await waitFor(() => expect(client.getQueryData(["chat", "conversations"])).toEqual(initial));
+
+  // 1) Existing observer conversation with server hint.eligible=false: no toast/unread, preview updates silently
+  emit("obs-pa", {
+    eventId: 1,
+    eventType: "message.created",
+    notificationHint: {
+      eligible: false,
+      dedupe_key: "message:m-obs-1",
+      is_muted: false,
+      mentions_viewer: false,
+      conversation_id: "obs-pa",
+      conversation_unread: 0,
+      target_route: "/chat/obs-pa"
+    },
+    payload: {
+      message_id: "m-obs-1",
+      sender_type: "user",
+      sender_user_id: "bob",
+      sender_display_name: "Bob",
+      content: "Can we reschedule?",
+      created_at: "2026-03-26T00:05:00Z"
+    }
+  });
+  expect(result.current.toast).toBeNull();
+  expect(result.current.agentCompletionCandidate).toBeNull();
+  expect(hasLocalUnreadFeedback("obs-pa")).toBe(false);
+  expect(client.getQueryData<Conversation[]>(["chat", "conversations"])?.find(c => c.id === "obs-pa")).toMatchObject({
+    last_message_preview: "Can we reschedule?",
+    unread_count: 0
+  });
+
+  // 2) Cold-cache newly created observer conversation with hint.eligible=false triggers silent list refresh
+  emit("obs-new", {
+    eventId: 2,
+    eventType: "message.created",
+    notificationHint: {
+      eligible: false,
+      dedupe_key: "message:m-obs-new",
+      is_muted: false,
+      mentions_viewer: false,
+      conversation_id: "obs-new",
+      conversation_unread: 0,
+      target_route: "/chat/obs-new"
+    },
+    payload: {
+      message_id: "m-obs-new",
+      sender_type: "user",
+      sender_user_id: "carol",
+      sender_display_name: "Carol",
+      content: "Hello PA",
+      created_at: "2026-03-26T00:06:00Z"
+    }
+  });
+  expect(result.current.toast).toBeNull();
+  expect(hasLocalUnreadFeedback("obs-new")).toBe(false);
+  await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+
+  // 3) Legacy fallback without notification_hint still blocks toast, desktop completion candidate, and unread
+  emit("obs-pa", {
+    eventId: 3,
+    eventType: "message.created",
+    payload: {
+      message_id: "m-obs-agent",
+      sender_type: "agent",
+      sender_user_id: "agent:my-pa",
+      sender_display_name: "My PA",
+      content: "",
+      created_at: "2026-03-26T00:07:00Z"
+    }
+  });
+  emit("obs-pa", {
+    eventId: 4,
+    eventType: "message.completed",
+    payload: { message_id: "m-obs-agent", content: "Sure, moved to 3pm." }
+  });
+  expect(result.current.toast).toBeNull();
+  expect(result.current.agentCompletionCandidate).toBeNull();
+  expect(hasLocalUnreadFeedback("obs-pa")).toBe(false);
 });

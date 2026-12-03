@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { expect, it } from 'vitest';
 import { parseNanoDecision, parseDshDecision, buildPolicy } from '../src/policy/rules.js';
 import { approvalDefaults } from '../../product-contracts/src/approval.js';
@@ -50,7 +51,7 @@ export function apply(ctx){const steps=new Set();ctx.on('tools/pre-execute',(exe
     await client.rpc.request('initialize',{protocol:1,agents,bindings:[]});
     for(const [agentId] of cases){
       await client.rpc.request('session.ensure',{sessionId:agentId,agentId,revision:'1',ownerId:'owner',cwd:home});
-      await client.rpc.request('session.submit',{sessionId:agentId,inputId:agentId,mode:'followup',content:[{type:'text',text:agentId}],source:{kind:'human',actorId:'owner',channel:'test',messageId:agentId}});
+      await submitOwnerText(client, agentId, agentId, agentId);
       await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:agentId,inputId:agentId}) as {terminal?:unknown}).terminal).toBeTruthy();
     }
     expect(sent).toEqual(['owner-global','owner-single','owner-dsh']);
@@ -233,8 +234,10 @@ export function apply(ctx) {
     const effects: { method: string; sessionId: string }[] = [];
     client.rpc.handle('product.call', value => {
       const call = value as { method: string; sessionId: string };
-      if (call.method === 'send_message.context') return { target: 'group', recipient: { kind: 'group' }, sender: { type: 'agent' }, channel: 'web' };
-      effects.push(call); return { ok: true };
+      if (call.method === 'send_message.context') return { target: 'group', recipient: { kind: 'group' }, sender: { type: 'agent', agent_id:call.sessionId }, channel: 'web' };
+      effects.push(call);
+      if (call.method === 'download_attachment') return {attachment_id:'a_123456',local_path:'/tmp/result',file_name:'result',content_type:'text/plain',byte_size:0,sha256:'fixture-digest'};
+      return { ok: true };
     });
     await client.rpc.request('initialize', { protocol: 1, agents, bindings: [] });
     const reviewLog = async () => readFile(join(home, 'reviews.jsonl'), 'utf8').then(text => text.trim().split('\n').map(line => JSON.parse(line) as { name: string; action: string | null; arguments: any }), error => {
@@ -318,7 +321,7 @@ export function apply(ctx){
       const call = value as { method: string; sessionId: string };
       if (call.method === 'send_message.context') return { target: 'chat-A', sender: { type: 'agent', agent_id: 'test' }, recipient: { kind: 'owner' }, channel: 'web' };
       if (call.method === 'send_message') return { status: 'sent', target: 'chat-A', message_id: 'sent-1' };
-      if (call.method === 'inbox.prepare') return {};
+      if (call.method === 'inbox.prepare') return {prepared:true};
       if (call.method === 'inbox') {
         const count = reads.get(call.sessionId) ?? 0; reads.set(call.sessionId, count + 1);
         return { target: 'chat-A', messages: [{ id: 'm' + count, sender: { type: 'user', id: 'owner' }, ...(count ? { reply_to: 'sent-1' } : {}), content: [{ type: 'text', text: count ? 'Yes.' : 'Prepare the two answers.' }] }] };

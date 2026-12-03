@@ -48,9 +48,15 @@ def repository(tmp_path: Path) -> Repository:
     builder.write_text(
         f"#!{sys.executable}\n"
         "import os, pathlib, sys\n"
+        "def restore(trajectory):\n"
+        " patch = trajectory / 'patches/view.patch'\n"
+        " if patch.exists(): (trajectory / 'src/component.ts').write_bytes(patch.read_bytes())\n"
         "if pathlib.Path(sys.argv[0]).name == 'node':\n"
-        " print('v24.22.1'); sys.exit(0)\n"
+        " if sys.argv[1] == '--version': print('v24.22.1')\n"
+        " else: restore(pathlib.Path(sys.argv[1]).parent)\n"
+        " sys.exit(0)\n"
         "target = pathlib.Path(sys.argv[2])\n"
+        "if target.name == 'trajectory-ui': restore(target)\n"
         "repo = pathlib.Path(os.environ['FIXTURE_REPO'])\n"
         "with (repo / 'builds.log').open('a') as log:\n"
         " log.write(target.relative_to(repo).as_posix() + '\\n')\n"
@@ -241,3 +247,29 @@ def test_another_worktree_restores_only_verified_shared_builds(
         assert ui_builds(other) == [FRONTEND]
     else:
         assert not (other / "builds.log").exists()
+
+
+@pytest.mark.parametrize(
+    ("producer", "input_name", "output"),
+    [
+        (FRONTEND, "src/component.ts", FRONTEND),
+        (TRAJECTORY, "patches/view.patch", VIEWER),
+    ],
+)
+def test_fingerprints_component_inputs_before_build_and_reuse(
+    repository, producer, input_name, output
+):
+    repo = repository.root
+    package = repo / producer
+    component_input = package / input_name
+    component_input.parent.mkdir(exist_ok=True)
+    for version in ("initial", "changed"):
+        component_input.write_text(version)
+        result = prepare(repository)
+        assert result.returncode == 0, result.stderr
+        assert (package / "src/component.ts").read_text() == version
+        assert (
+            "reuse " + ("frontend" if output == FRONTEND else "trajectory")
+            in prepare(repository).stdout
+        )
+    assert ui_builds(repo) == [FRONTEND, VIEWER, output]

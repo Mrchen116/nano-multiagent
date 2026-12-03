@@ -1,7 +1,7 @@
+import { createTestQueryClient, withDataRouter } from "../../../test/query-providers";
 import { workerRuntimes } from '@nano/product-contracts/worker-runtimes';
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter, RouterProvider, useLocation, useNavigate } from "react-router-dom";
+import { createMemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLanguage } from "../../../i18n";
 import { AgentWorkPanel } from "./agent-work-panel";
@@ -23,9 +23,9 @@ const focusPath = (url: string) => url.includes("/work/focus?");
 const reply = (turn = view.turns[0], newer_turn_id: string | null = null): WorkFocus => ({turn, newer_turn_id});
 function ChatTarget() { const location = useLocation(); const navigate = useNavigate(); return <div><p>Real chat route</p><button onClick={() => navigate(location.state.workReturnUrl)}>Return to work</button></div>; }
 function renderWork(entry = "/settings/agents/global?view=work") {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = createTestQueryClient();
   const router = createMemoryRouter([{ path: "/settings/agents/global", element: <div className="im-agent-panel"><AgentWorkPanel agentId="global" /></div> }, { path: "/chat/:id", element: <ChatTarget /> }, { path: "/tasks/:id", element: <p>Task graph route</p> }], { initialEntries: [entry] });
-  return { ...render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>), router };
+  return { ...render(withDataRouter(client, router)), router };
 }
 beforeEach(() => {
   vi.stubGlobal("IntersectionObserver", class {
@@ -300,7 +300,7 @@ describe("Agent work view", () => {
     expect(screen.getAllByTestId("process-item")).toHaveLength(1);
     fireEvent.click(screen.getByRole("link", { name: "原消息" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/chat/group-a"));
-    expect(router.state.location.search).toBe("?message_id=m-a");
+    expect(router.state.location.search).toBe("?message_id=m-a&work_source=1");
     fireEvent.click(screen.getByRole("button", { name: "Return to work" }));
     expect(await screen.findByText("Actual message")).toBeVisible();
   });
@@ -316,6 +316,27 @@ describe("Agent work view", () => {
     fireEvent.click(screen.getByRole("button", { name: "查看关联执行 · Research child" }));
     await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith("/im/v1/agents/global/work/sessions/child-session/turns?view=summary", expect.objectContaining({signal: expect.any(AbortSignal)})));
     expect(screen.getByRole("button", { name: "关闭子轨迹" })).toBeVisible();
+  });
+
+  it("keeps readable background returns accessible while their contents are collapsed", async () => {
+    const turn = {...view.turns[0], items: [{item_id: "returns", seq: 1, kind: "injection_consumed", payload: {
+      background_returns: ["known", "empty"].map(id => ({task_type: "agent", status: "completed", child_session_id: id, description: id})),
+    }}]};
+    view = {...view, catalog: "separate", timeline: "combined", turns: [turn]};
+    mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
+      url.includes("/sessions/known/turns?") ? {turns: [turn],next_cursor:null} : url.includes("/sessions/empty/turns?") ? {turns: view.execution_links_revision ? [turn] : [],next_cursor:null}
+      : url === "/im/v1/conversations" ? {items: []} : view
+    )));
+    renderWork();
+    const known = (await screen.findByRole("button", {name: /后台结果.*known/})).closest("li")!;
+    const empty = screen.getByRole("button", {name: /后台结果.*empty/}).closest("li")!;
+    expect(await within(known).findByRole("button", {name: "查看关联执行"})).toBeVisible();
+    expect(within(empty).queryByRole("button", {name: "查看关联执行"})).toBeNull();
+    expect(within(known).getByTestId("process-background-return-toggle")).toHaveAttribute("aria-expanded", "false");
+    view = {...view, execution_links_revision: 3, revision: 3};
+    act(() => mocks.subscribe.mock.calls[0][0].onEvent({eventType: "agent.work.updated", payload: {agent_id: "global"}}));
+    expect(await within(empty).findByRole("button", {name: "查看关联执行"})).toBeVisible();
+    expect(within(empty).getByTestId("process-background-return-toggle")).toHaveAttribute("aria-expanded", "false");
   });
 
   it("opens each consecutive return and agent message from its own message card", async () => {
@@ -371,7 +392,7 @@ describe("Agent work view", () => {
     expect(screen.getByText("Actual scheduled report")).toBeVisible();
     fireEvent.click(screen.getByRole("link", { name: "投递聊天 · 原消息" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/chat/target-chat"));
-    expect(router.state.location.search).toBe("?message_id=sent-message");
+    expect(router.state.location.search).toBe("?message_id=sent-message&work_source=1");
   });
 
   it("labels a registered workflow execution using its real scope", async () => {
@@ -400,7 +421,7 @@ it("renders named targets and hides lifecycle noise", async () => {
     {item_id: "status", seq: 3, kind: "run_status", payload: {status: "completed"}},
     {item_id: "sent", seq: 4, kind: "tool", payload: {id: "sent", name: "send_message", status: "completed", input: {to: "group-a", text: "Delivery"}, detail: {target: "group-a", status: "ok", text: "Delivery"}}}
   );
-  mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(url === "/im/v1/conversations" ? {items: [{id: "group-a", title: "Project A"}]} : view)));
+  mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(url === "/im/v1/conversations" ? {items: [{id:"group-a",title:"Project A",type:"group",direct_kind:null,participants:[],participant_ids:[],owner_id:"alice",creator_id:"alice",created_at:"now",is_pinned:false,is_muted:false,unread_count:0,last_message_at:null,last_message_preview:null}]} : view)));
   renderWork();
   fireEvent.click(await screen.findByText("Inbox 唤醒"));
   fireEvent.click(await screen.findByRole("button", {name: /inbox.*Project A/}));
@@ -454,11 +475,11 @@ it("loads a newly available process page, refreshes its tools and restores it af
   expect(await screen.findByText("Later page message")).toBeVisible();
 });
 
-it("lets the online Gateway validate an unresolved permission after IM recovery", async () => {
+it("keeps historical Work permission items read-only even when the node is online", async () => {
   view = {...view,main_execution:"unknown",turns:[{...view.turns[0],status:"unknown",items:[{item_id:"permission:p",seq:1,kind:"permission",payload:{request_id:"p",tool_name:"bash",tool_input:{command:"pwd"},question:"Allow execution?",status:"pending",options:[{id:"allow_once",label:"Allow",description:""}]}}]}]};
   renderWork();
   fireEvent.click(await screen.findByText("Inbox 唤醒"));
-  expect(screen.getByRole("button",{name:"允许"})).toBeEnabled();
+  expect(screen.getByRole("button",{name:"允许"})).toBeDisabled();
 });
 
 it("shows repeated reasoning from one model output once while retaining its body and tool", async () => {
@@ -636,25 +657,39 @@ it("reads final item revisions after an older active request completes", async (
   expect(deltas).toBe(2);
 });
 
-it("finds a late exact child on demand for an already loaded tool", async () => {
-  const calls: string[] = [];
-  view = {...view, catalog: "separate", turns: [{...view.turns[0], items: [], items_deferred: true}]};
-  mocks.fetch.mockImplementation(async (url: string) => {
-    calls.push(url);
-    return new Response(JSON.stringify(url === "/im/v1/conversations" ? {items: []}
-      : url.includes("/items?") ? {items: [{item_id: "tool:read", seq: 5, kind: "tool", payload: {id:"read", name:"read", status:"completed"}}], revision: 5}
-      : url.includes("/work/sessions?") ? {sessions: [{session_id:"late-child"}], match_mode:"exact"}
-      : url.includes("/sessions/late-child/turns") ? {turns: [], next_cursor: null}
-      : url.endsWith("/sessions/late-child") ? {session_id:"late-child", scope:"subagent", description:"Late exact child"}
-      : view));
-  });
+it("shows only confirmed execution destinations and opens the recorded workflow step turn", async () => {
+  const receipt = {status: "created", agent: {agent_id: "new-agent"}, urls: {settings: "/settings/agents/new-agent"}};
+  const tools = [
+    {name: "agent_creation", status: "failed", input: {action: "create", agent_id: "requested"}},
+    {name: "list_agents", status: "completed", detail: {agent_id: "old"}},
+    {name: "workflow", status: "completed", input: {action: "save"}},
+    {name: "read", status: "completed", detail: {child_session_id: "unverified"}},
+    {name: "agent_creation", status: "completed", detail: receipt},
+    {name: "workflow", status: "completed", input: {action: "launch"}},
+  ];
+  const links = [
+    {kind: "child", session_id: "step-a", title: "Check totals", turn_id: "old-turn"},
+    {kind: "child", session_id: "step-b", title: "Audit dates"},
+  ] as const;
+  view = {...view, catalog: "separate", timeline: "combined", turns: [{...view.turns[0], items: tools.map((payload, i) => ({
+    item_id: `tool:${i}`, seq: i + 1, kind: "tool", payload, ...(i === 5 && {execution_links: [...links]}),
+  }))}]};
+  const oldTurn = {...view.turns[0], session_id: "step-a", turn_id: "old-turn", description: "Original totals check", origin: "background_task", trigger: undefined, scope: "subagent", items: []};
+  mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
+    url === "/im/v1/conversations" ? {items: []}
+    : url.endsWith("/sessions/step-a/turns/old-turn") ? {turn: oldTurn, newer_turn_id: "latest", older_turn_id: null}
+    : url.includes("/sessions/step-a/turns?") ? {turns: [], next_cursor: null}
+    : url.endsWith("/sessions/step-a") ? {session_id: "step-a", scope: "workflow"}
+    : view
+  )));
   renderWork();
-  fireEvent.click(await screen.findByText("Inbox 唤醒"));
-  fireEvent.click(await screen.findByRole("button", {name: /read.*调用完成/}));
-  expect(calls.some(url => url.includes("/work/sessions?"))).toBe(false);
-  fireEvent.click(screen.getByRole("button", {name: "查看子执行"}));
-  expect(await screen.findByText("Late exact child")).toBeVisible();
-  expect(calls.find(url => url.includes("/work/sessions?"))).toContain("tool_call_id=read");
+  await screen.findByText("list_agents");
+  expect(screen.getAllByRole("button", {name: /查看子执行/})).toHaveLength(2);
+  expect(screen.queryByRole("button", {name: /查看关联执行|选择关联执行/})).toBeNull();
+  expect(screen.getByRole("link", {name: "打开 Agent"})).toHaveAttribute("href", "/settings/agents/new-agent");
+  fireEvent.click(screen.getByRole("button", {name: /查看子执行.*Check totals/}));
+  expect(await screen.findByText("Original totals check")).toBeVisible();
+  expect(mocks.fetch.mock.calls.some(([url]) => url.includes("/work/sessions?"))).toBe(false);
 });
 
 it("reads only visible Work previews and loads the exact tool body when expanded", async () => {
@@ -690,7 +725,7 @@ it("reads only visible Work previews and loads the exact tool body when expanded
   expect(mocks.fetch.mock.calls.some(([url]) => url.includes("/items?view=preview&after_seq=0"))).toBe(true);
   expect(mocks.fetch.mock.calls.some(([url]) => url.endsWith("/items/tool%3Aread"))).toBe(false);
   const sentRow = screen.getByRole("button", {name: /send_message.*调用完成/}).closest("li")!;
-  expect(within(sentRow).getByRole("link", {name: "原消息"})).toHaveAttribute("href", "/chat/group-a?message_id=committed");
+  expect(within(sentRow).getByRole("link", {name: "原消息"})).toHaveAttribute("href", "/chat/group-a?message_id=committed&work_source=1");
   fireEvent.click(read);
   expect(await screen.findByText("actual stored report body")).toBeVisible();
   expect(screen.getByText("/report.md")).toBeVisible();
@@ -707,7 +742,7 @@ it("loads combined history at the visible boundary and offers retry after a fail
     if (!url.includes("before_seq=4")) return new Response(JSON.stringify(view));
     attempts += 1;
     return attempts === 1 ? new Response("Unavailable", {status: 503})
-      : new Response(JSON.stringify({turns: [older], next_turn_seq: null}));
+      : new Response(JSON.stringify({...view,turns: [older],next_cursor:null,next_turn_seq: null}));
   });
   renderWork();
   await screen.findByText("Inbox 唤醒");
@@ -762,7 +797,7 @@ it("opens nested delegation from its real graph node and restores the chosen win
   view = {...view, timeline: "combined", catalog: "separate", record_sync_state: "current", latest_main_usage: {turn_id: "turn", context_used: 42, output: 7}};
   mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
     url === "/im/v1/conversations" ? {items: []}
-    : url.includes("/work/delegation") ? {main_session_id: "main", record_sync_state: url.includes("window=2h") ? "catching_up" : "unknown", nodes: [
+    : url.includes("/work/delegation") ? {revision:1,node_connection_state:'online',window:new URL(url,'http://im.test').searchParams.get('window'),from:'2026-01-01',until:'2026-01-02',main_session_id: "main", record_sync_state: url.includes("window=2h") ? "catching_up" : "unknown", nodes: [
       {session_id:"worker",parent_session_id:"main",scope:"worker",runtime:"codex",title:"核对报表",status:"completed",
         usage:{total_tokens:1234,reported_turns:1,missing_turns:1}},
       {session_id:"legacy-worker",parent_session_id:"main",scope:"worker",runtime:"dsh",title:"旧事项",status:"completed"},
@@ -823,7 +858,7 @@ it("opens saved Cron delivery from the on-demand history in delegation", async (
     payload: {conversation_id: "target-chat", message_id: "sent-message", text: "Saved report"}};
   mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
     url === "/im/v1/conversations" ? {items: []}
-    : url.includes("/work/delegation") ? {record_sync_state: "current", nodes: [], next_cursor: null}
+    : url.includes("/work/delegation") ? {revision:1,node_connection_state:'online',window:'3d',from:'2026-01-01',until:'2026-01-02',main_session_id:'main',record_sync_state:"current",nodes:[],next_cursor:null}
     : url.includes("/work/sessions?historical=1") ? {sessions: [session], next_cursor: null}
     : url.includes("/sessions/cron-history/controls") ? {items: [delivery], next_cursor: null}
     : url.includes("/sessions/cron-history/turns") ? {turns: [], next_cursor: null}
@@ -839,7 +874,7 @@ it("opens saved Cron delivery from the on-demand history in delegation", async (
   deliveries.open = true;
   const receipt = within(deliveries).getAllByText("Cron 实际投递")[0].closest("details")!;
   receipt.open = true;
-  expect(within(receipt).getByRole("link", {name: "投递聊天 · 原消息"})).toHaveAttribute("href", "/chat/target-chat?message_id=sent-message");
+  expect(within(receipt).getByRole("link", {name: "投递聊天 · 原消息"})).toHaveAttribute("href", "/chat/target-chat?message_id=sent-message&work_source=1");
 });
 
 it("retains saved records through transient refresh failure and hides them when Work access is revoked", async () => {
@@ -909,7 +944,7 @@ it.each(workerRuntimes)(
     view = {...view, timeline: "combined", catalog: "separate"};
     mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
       url === "/im/v1/conversations" ? {items: []}
-      : url.includes("/work/delegation?") ? {main_session_id: "main", record_sync_state: "current", nodes: [
+      : url.includes("/work/delegation?") ? {revision:1,node_connection_state:'online',window:'3d',from:'2026-01-01',until:'2026-01-02',next_cursor:null,main_session_id: "main", record_sync_state: "current", nodes: [
         {session_id: "main", title: "Root", status: "idle"}, session,
       ]}
       : url.endsWith("/sessions/external") ? session
@@ -960,11 +995,12 @@ it.each(workerRuntimes)(
 );
 
 it("links dispatch, follow-up and report cards when worker records arrive after the parent turn ended", async () => {
-  view = {...view, timeline: "combined", catalog: "separate", worker_records_revision: 0,
+  view = {...view, timeline: "combined", catalog: "separate", worker_records_revision: 0, execution_links_revision: 0,
     turns: [{...view.turns[0], items: [], status: "completed", items_deferred: true}]};
   const session = {session_id: "external", scope: "worker", title: "审阅文稿", runtime: "claude", has_work_records: true};
   const items = () => [
-    ...["start", "send"].map((action, i) => ({item_id: `tool:${action}`, kind: "tool", seq: i + 1, payload: {
+    ...["start", "send"].map((action, i) => ({item_id: `tool:${action}`, kind: "tool", seq: i + 1,
+      ...(view.execution_links_revision ? {execution_links: [{kind: action === "start" ? "child" : "related", session_id: "external"}]} : {execution_links_pending: true}), payload: {
       name: "delegate_worker", input: {action, worker_id: "external"}, status: "completed",
       ...(view.worker_records_revision ? {child_session_id: "external"} : {worker_relation: true}),
     }})),
@@ -974,7 +1010,7 @@ it("links dispatch, follow-up and report cards when worker records arrive after 
   mocks.fetch.mockImplementation(async (url: string) => {
     const query = new URL(url, "http://nano.test").searchParams;
     return new Response(JSON.stringify(url === "/im/v1/conversations" ? {items: []}
-      : url.includes("/items?") ? {items: query.get("limit") === "1" ? [items()[Number(query.get("after_seq"))]] : items(), revision: 3}
+      : url.includes("/items?") ? {items: query.get("limit") === "1" ? [items()[Number(query.get("after_seq"))]] : items(), revision: 3,next_cursor:null}
       : url.includes("/sessions/external/turns?") ? {turns: [], next_cursor: null}
       : url.endsWith("/sessions/external") ? session : view));
   });
@@ -983,12 +1019,12 @@ it("links dispatch, follow-up and report cards when worker records arrive after 
   reachEarlierPage(article);
   expect(await within(article).findByText("已检查")).toBeVisible();
   expect(within(article).queryByRole("button", {name: /查看子执行|查看关联执行/})).toBeNull();
-  view = {...view, worker_records_revision: 5, revision: 6};
+  view = {...view, worker_records_revision: 5, execution_links_revision: 5, revision: 6};
   act(() => mocks.subscribe.mock.calls[0][0].onEvent({eventType: "agent.work.updated", payload: {agent_id: "global"}}));
-  await waitFor(() => expect(within(article).getAllByRole("button", {name: "查看子执行"})).toHaveLength(2));
-  expect(within(article).getByRole("button", {name: /查看关联执行/})).toBeVisible();
+  await waitFor(() => expect(within(article).getAllByRole("button", {name: "查看子执行"})).toHaveLength(1));
+  expect(within(article).getAllByRole("button", {name: /查看关联执行/})).toHaveLength(2);
   const followUp = within(article).getByRole("button", {name: /delegate_worker.*追加要求/}).closest("li")!;
-  fireEvent.click(within(followUp).getByRole("button", {name: "查看子执行"}));
+  fireEvent.click(within(followUp).getByRole("button", {name: "查看关联执行"}));
   expect(await screen.findByRole("heading", {name: "审阅文稿"})).toBeVisible();
   expect(screen.queryByRole("tab", {name: "原生轨迹"})).toBeNull();
   fireEvent.click(screen.getByRole("button", {name: "← 返回发起位置"}));

@@ -59,6 +59,7 @@ it('streams >16MiB subagent trajectory payloads over local IPC without 1MiB rela
 
   await bridge.start();
   try {
+    const peerConnected = new Promise<net.Socket>(resolve => bridge['server']!.once('connection', resolve));
     const socket = net.connect(bridge.address);
     await new Promise<void>((resolve, reject) => {
       socket.once('connect', resolve);
@@ -185,6 +186,9 @@ it('streams >16MiB subagent trajectory payloads over local IPC without 1MiB rela
     const attOk = await waitFor(f => f.type === 'result' && f.requestId === 'req-ok-att');
     expect(attOk).toMatchObject({ type: 'result' });
 
+    // The renderer can exit while the Gateway is writing its response.
+    const peer = await peerConnected;
+    expect(() => peer.emit('error', Object.assign(new Error('write EPIPE'), {code: 'EPIPE'}))).not.toThrow();
     socket.destroy();
     await expect.poll(() => closedObservers).toContain('obs-1');
   } finally {

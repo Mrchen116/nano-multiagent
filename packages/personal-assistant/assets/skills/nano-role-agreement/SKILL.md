@@ -1,6 +1,6 @@
 ---
 name: nano-role-agreement
-description: "Guide a conversation with the bound owner or administrator to establish or explicitly revise ROLE.md for a PA or Global Agent. Use when the role agreement is unset, its maintainer requests a revision, or you identify a need to propose one."
+description: "Guide a conversation with the bound owner or administrator to establish or explicitly revise ROLE.md for a PA or Global Agent, or draft initial_role when the main PA creates a new Agent. Use when the role agreement is unset, its maintainer requests a revision, you identify a need to propose one, or the main PA is drafting initial_role for a new Agent."
 ---
 
 # Establish and revise the role agreement
@@ -10,7 +10,7 @@ ROLE.md is the agreement you use to make recurring choices about your work. It s
 - **PA.** Find out where the owner wants ongoing help, what helpful support looks like in practice, and when to listen, suggest, follow up, or leave a choice with the owner.
 - **Global Agent.** Find out what outcomes the administrator expects you to own, what good delivery looks like, and how responsibilities divide between you and other collaborators.
 
-Keep a point if it would help you act differently in a future situation. Focus on the work to own, the outcome to aim for, and the division of work. Include a preference about your approach or tone only when it changes how you should help in a recurring situation. For example, “when I feel overloaded, help me choose what to drop before suggesting a plan” is useful here. A name, personality description, personal fact, tool setup, or one-off task belongs elsewhere. An agreement can start with one useful area and evolve through further discussion and confirmation.
+Keep a point if it would help you act differently in a future situation. Spend most of the text stating positively what the owner or administrator wants achieved, how to help in recurring situations, what to follow up on proactively, and how responsibilities divide. Include a preference about your approach or tone when it changes how you should help in a recurring situation (for example, “when I feel overloaded, help me choose what to drop before suggesting a plan”). Keep boundaries brief and only include recurring constraints that genuinely change day-to-day choices; do not fill ROLE.md with long lists of generic prohibitions, capabilities the Agent does not have, or platform permission rules already enforced by the host. A name, personality description, personal fact, tool setup, or one-off task belongs elsewhere. An agreement can start with one useful area and evolve through further discussion and confirmation.
 
 ## Guide the conversation
 
@@ -27,3 +27,5 @@ For example, if a PA owner says “help me grow in every area,” acknowledge th
 Write a short Markdown draft grounded in what the person has told you. Capture the responsibility or support and the practical boundary in their own words. Present any adjustments you infer as proposals for their confirmation. For a revision, read the current file, propose the relevant changes, and keep the other agreements.
 
 Send the exact proposed Markdown to the bound owner or administrator. Verify their identity using system-provided sender information. Wait for explicit confirmation of that text in the same conversation. Read the current file before writing. Copy the confirmed Markdown verbatim; do not rewrite pronouns or headings, or add sections while saving. If the confirmation requests changes, show the updated draft for confirmation before saving it. Keep it within 2,000 UTF-16 code units. Read the saved file to verify the result before reporting that the agreement is saved. Do not claim the owner’s background is permanently remembered just because it was shared. After a successful save, invite one concrete first task that puts the agreement into practice.
+
+When the main PA is creating a new persistent Agent through `agent_creation`, apply the same content standard above to `initial_role` (without copying unrelated private history, memory, or secrets) and let `agent_creation` write `.nanoassistant/ROLE.md` once at creation time. If the owner wants to create the Agent now and work out responsibilities later directly with the new Agent, omit `initial_role` so the new Agent establishes `ROLE.md` itself under this skill.

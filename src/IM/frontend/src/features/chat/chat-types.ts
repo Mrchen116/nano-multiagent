@@ -1,9 +1,29 @@
+import type { ChatResult, HttpPermission } from '@nano/product-contracts/im-chat-http';
+
 // New chat data contracts (M4 rewrite).
 //
 // These types model the wire shape returned by the IM HTTP API + the WS event
 // payloads emitted by `IM.api.ws.event_types`. They are intentionally narrow:
 // only fields the chat UI actually consumes are declared, so the compiler
 // catches drift if the backend renames a field we depend on.
+
+import type {
+  ChatProcessSummary as WireProcessSummary, ChatUsage,
+} from "@nano/product-contracts";
+
+export interface TaskCardRef {
+  graph_id: string;
+  node_id: string;
+}
+export interface PersonalDelegation {
+  agent_id: string; authorized_by: string; display_name: string; label: string;
+}
+export interface ChatProcessSummary extends Pick<WireProcessSummary,
+  "tool_count" | "thinking_count" | "background_return_count" |
+  "has_running_tool" | "approval_allow_count" | "approval_deny_count"
+> {
+  reply_process_counts: Partial<Record<ReplyProcessItem["kind"], number>>;
+}
 
 export type ConversationKind =
   | "direct-agent"
@@ -13,44 +33,12 @@ export type ConversationKind =
 
 export type DeliveryStatus = "pending" | "sent" | "running" | "completed" | "failed";
 
-interface MessageReceipt {
-  recipient?: Actor;
-  recipient_id: string;
-  display_name: string;
-  status: "sent" | "received" | "read";
-}
-
 export type ToolCallStatus = "running" | "completed" | "failed";
 
-export interface Actor {
-  avatar_id?: string;
-  type: "user" | "agent" | "system";
-  id: string;
-  display_name?: string | null;
-  /**
-   * feat-438 决策 5: stable IM user UUID. For agent participants `id` is the
-   * logical agent_id (used to navigate to the agent config page) while `user_id`
-   * is the UUID the remove endpoint (`DELETE /participants/{user_id}`) keys on.
-   * Absent for messages persisted before feat-438 / non-participant actors.
-   */
-  user_id?: string | null;
-  is_stale?: boolean | null;
-  is_deleted?: boolean;
-  role?: "personal";
-  avatar_variant?: number | null;
-  avatar_version?: string | null;
-}
+/** The actor's user_id is the stable IM participant UUID, distinct from an Agent's id. */
+export type Actor = ChatResult<'createMessage'>['sender'];
+export type Attachment = ChatResult<'createMessage'>['attachments'][number];
 
-export interface Attachment {
-  url: string;
-  content_type?: string | null;
-  file_name?: string | null;
-}
-
-export interface TaskCardRef {
-  graph_id: string;
-  node_id: string;
-}
 
 // bugfix-410-M2 (#97): sidecar badge classification of a non-success terminal,
 // kept separate from `status`. denied→已拒绝 / tool_timeout→执行超时 / stalled→已中断.
@@ -91,7 +79,7 @@ export interface ToolCall {
   id: string;
   name: string;
   status: ToolCallStatus;
-  input: unknown;
+  input?: unknown;
   duration_ms?: number;
   /**
    * presenter-produced人话 summary (折叠态直接渲染这一串). Historical messages
@@ -138,20 +126,7 @@ export interface ThinkingSegment {
 }
 
 export type BackgroundTaskType = "subagent" | "workflow";
-export interface ReplyProcessItem {
-  item_id: string;
-  kind: "draft" | "revalidation" | "segment_handoff";
-  run_id: string;
-  seq: number;
-  text?: string | null;
-  source?: string | null;
-  draft_id?: string | null;
-  tool_call_id?: string | null;
-  source_messages?: {message_id: string; sender: string; timestamp: string}[];
-  predecessor_message_id?: string | null;
-  successor_message_id?: string | null;
-  status?: "running" | "completed" | "failed" | "stopped" | null;
-}
+export type ReplyProcessItem = NonNullable<ChatResult<'createMessage'>['reply_process']>[number];
 
 export type BackgroundReturnStatus = "completed" | "failed" | "stopped" | "killed";
 
@@ -179,17 +154,14 @@ export interface BackgroundReturn {
   seq?: number | null;
 }
 
-export interface TokenUsage {
-  output?: number;
-  context_used?: number;
-  context_window?: number;
-  /** Per-turn prompt+completion sum (M17/R8-3); optional for back-compat with rows persisted before M17. */
-  total?: number;
-  /** feat-439-M1: 整轮命中缓存读取的 input 累计(分子)；旧行缺省。 */
-  cache_read_tokens?: number;
-  /** feat-439-M1: 整轮总 input 累计(分母)；命中率 = cache_read_tokens / cache_total_input_tokens。 */
-  cache_total_input_tokens?: number;
-}
+/**
+ * Older rows can omit the per-turn prompt + completion total.
+ * The cache hit rate divides cache_read_tokens by cache_total_input_tokens.
+ * Other provider-specific counters stay outside the client model.
+ */
+export interface TokenUsage extends Pick<ChatUsage,
+  "output" | "context_used" | "context_window" | "total" | "cache_read_tokens" | "cache_total_input_tokens"
+> {}
 
 export interface SystemNotice {
   kind: string;
@@ -207,132 +179,23 @@ export interface SystemNotice {
 
 import type { MessageInteractive, InteractionSnapshot } from "./interactive/types";
 
-export interface ChatProcessSummary {
-  tool_count: number;
-  thinking_count: number;
-  background_return_count: number;
-  reply_process_counts: Partial<Record<ReplyProcessItem["kind"], number>>;
-  has_running_tool: boolean;
-  approval_allow_count: number;
-  approval_deny_count: number;
-}
-
-export interface PersonalDelegation {
-  agent_id: string; authorized_by: string; display_name: string; label: string;
-}
-
 export interface ReplyReference {message_id:string;sender:Actor;content:string;attachments:Attachment[]}
 
-export interface MessageThreadSummary {
-  reply_count: number;
-  recent_replies?: { id: string; sender_user_id: string; display_name: string; preview: string }[];
-  latest_preview?: string;
-  latest_at?: string;
-  participants?: { id: string; display_name: string }[];
-}
+export type MessageThreadSummary = NonNullable<ChatResult<'createMessage'>['thread']>;
 
-export interface Message {
-  reply_to?: ReplyReference;
-  thread_root_message_id?: string;
-  thread?: MessageThreadSummary;
-  interactive?: MessageInteractive;
-  interaction_reply?: InteractionSnapshot;
-  id: string;
-  conversation_id: string;
-  sender: Actor;
-  work_record_deleted?: true;
-  sender_user_id: string;
-  sender_type: string;
-  content: string;
-  attachments: Attachment[];
-  task_cards?: TaskCardRef[];
-  delivery_status: DeliveryStatus;
-  update_wait?: 'updating' | 'recovery_required' | null;
-  receipts_requested?: true;
-  receipts?: MessageReceipt[];
-  created_at: string;
-  tool_calls?: ToolCall[];
-  process_summary?: ChatProcessSummary;
-  /** feat-439-M2: 整轮多段思考（过程时间线）。undefined = 无思考 / 旧行（不留空壳）。 */
-  thinking?: ThinkingSegment[];
-  /** feat-517: terminal background task returns displayed as process items. */
-  background_returns?: BackgroundReturn[]; reply_process?: ReplyProcessItem[];
-  token_usage?: TokenUsage | null;
-  /** feat-414: 本轮 agent 处理墙钟（毫秒）。用户消息及旧行为 undefined / null。 */
-  elapsed_ms?: number | null;
-  /**
-   * feat-445-M1: 产出该气泡的 kernel assistant 消息 id（fork 锚点）。仅 relay 落库的 agent
-   * 气泡有值；用户/系统消息及本特性上线前的旧气泡为 undefined/null → fork 入口对其禁用。
-   */
-  kernel_message_id?: string | null;
-  /**
-   * bugfix-367: 同一 message 上所有 ask 按时间顺序保留 (允许 / 拒绝 / 当前 pending)。
-   * 渲染时按 `request_id` 做 React key,新请求自然 mount 成新卡,旧 resolved 卡
-   * 保留在原位 —— 用户能回看"按了多少次同意"。
-   */
-  permission_requests: PermissionRequest[];
-  system_notice?: SystemNotice | null;
-  pa_agent_id?: string;
-  delegation?: PersonalDelegation | null;
-}
+export type { UnreadThreadSummary } from '@nano/product-contracts';
 
-/** One durable entry in a conversation timeline. Configuration boundaries remain
- * outside the message domain so they cannot be mistaken for model context. */
-export type TimelineItem =
-  | { type: "message"; message: Message }
-  | {
-      type: "agent_config_changed";
-      id: string;
-      conversation_id: string;
-      agent_id: string;
-      before_message_id: string;
-      applied_at: string;
-    };
+/** HTTP projections keep historical optional process fields and legacy messages without a fork anchor. */
+export type Message = ChatResult<'createMessage'>;
+/** Configuration boundaries remain outside messages so they cannot be mistaken for model context. */
+export type TimelineItem = ChatResult<'listMessages'>['items'][number];
+export type Conversation = ChatResult<'getConversation'>;
 
-export interface Conversation {
-  execution_cleanup_revision?: number;
-  visibility?: "public" | "private";
-  dissolved_at?: string | null;
-  is_member?: boolean;
-  can_write?: boolean;
-  write_blocked_reason?: string | null;
-  is_observer?: boolean;
-  can_change_visibility?: boolean;
-  id: string;
-  title: string;
-  participants: Actor[];
-  participant_ids: string[];
-  type: string;
-  direct_kind: string | null;
-  owner_id: string;
-  creator_id: string;
-  is_pinned: boolean;
-  is_muted: boolean;
-  unread_count: number;
-  last_message_preview: string | null;
-  last_message_sender_name?: string | null;
-  last_message_card?: { title: string | null } | null;
-  last_message_system_notice?: SystemNotice | null;
-  last_message_at: string | null;
-  created_at: string;
-  /** feat-446-M3: derived from active agent delivery rows; hidden unless distill selection mode is active. */
-  run_state?: "idle" | "running";
-  /** Canonical source Agent that owns the Gateway-local session binding. */
-  source_agent_id?: string | null;
-  /** Gateway that owns the source Agent's local session binding. */
-  source_node_id?: string | null;
-  /** Existing REST identity for a conversation mirrored from an external channel. */
-  external_source?: string | null;
-  external_chat_id?: string | null;
-}
-
-/**
- * Derived "kind" used purely for UI categorisation + badges. The backend stores
- * `type` ("direct"/"group") + `direct_kind` ("agent"/"user"); we collapse those
- * two fields into one tag because the chat list filter tabs and KindBadge work
- * off a single classification.
- */
-export function classifyConversationKind(c: Pick<Conversation, "type" | "direct_kind" | "participants">): ConversationKind {
+/** Classify stored conversation types for the chat list filters. */
+export function classifyConversationKind(
+  c: Pick<Conversation, "type" | "direct_kind" | "participants"> & { is_observer?: boolean }
+): ConversationKind {
+  if (c.is_observer) return "agent-network";
   if (c.type === "direct") {
     if (c.direct_kind === "agent-agent") return "agent-network";
     if (c.direct_kind === "user-user" || c.direct_kind === "user") return "direct-user";
@@ -355,16 +218,17 @@ export function classifyConversationKind(c: Pick<Conversation, "type" | "direct_
 
 export type WsEvent =
   | { type: "agent.config.changed"; seq?: number; id: string; conversation_id: string; agent_id: string; before_message_id: string; applied_at: string }
-  | { type: "message.created"; reply_to?: ReplyReference; thread_root_message_id?: string; interactive?: MessageInteractive; interaction_reply?: InteractionSnapshot; seq?: number; conversation_id: string; message_id: string; sender_user_id: string; sender_type: string; sender?: Actor | null; sender_display_name?: string | null; content: string; attachments?: Attachment[]; task_cards?: TaskCardRef[]; tool_calls: ToolCall[]; thinking?: ThinkingSegment[]; background_returns?: BackgroundReturn[]; reply_process?: ReplyProcessItem[]; token_usage: TokenUsage | null; delivery_status: DeliveryStatus; created_at: string; system_notice?: SystemNotice | null; pa_agent_id?: string; delegation?: PersonalDelegation | null }
-  | { type: "message.reconciled"; thread_root_message_id?: string; reply_to?: ReplyReference; interactive?: MessageInteractive; interaction_reply?: InteractionSnapshot; seq?: number; conversation_id: string; message_id: string; sender_user_id: string; sender_type: string; sender?: Actor | null; sender_display_name?: string | null; content: string; attachments: Attachment[]; task_cards?: TaskCardRef[]; tool_calls: ToolCall[]; thinking: ThinkingSegment[]; background_returns?: BackgroundReturn[]; reply_process?: ReplyProcessItem[]; token_usage: TokenUsage | null; delivery_status: Extract<DeliveryStatus, "completed" | "failed">; created_at: string; elapsed_ms: number | null; kernel_message_id: string | null; permission_requests?: PermissionRequest[]; system_notice?: SystemNotice | null; pa_agent_id?: string; delegation?: PersonalDelegation | null }
+  | { type: "message.created"; reply_to?: ReplyReference; thread_root_message_id?: string; interactive?: MessageInteractive; interaction_reply?: InteractionSnapshot; seq?: number; conversation_id: string; message_id: string; sender_user_id: string; sender_type: string; sender?: Actor | null; sender_display_name?: string | null; content: string; attachments?: Attachment[]; task_cards?: TaskCardRef[]; tool_calls: ToolCall[]; thinking?: ThinkingSegment[]; background_returns?: BackgroundReturn[]; reply_process?: ReplyProcessItem[]; token_usage: TokenUsage | null; delivery_status: DeliveryStatus; created_at: string; event_source_proposals?: import("@nano/product-contracts").ChatEventSourceProposal[]; system_notice?: SystemNotice | null; pa_agent_id?: string; delegation?: PersonalDelegation | null }
+  | { type: "message.reconciled"; thread_root_message_id?: string; reply_to?: ReplyReference; interactive?: MessageInteractive; interaction_reply?: InteractionSnapshot; seq?: number; conversation_id: string; message_id: string; sender_user_id: string; sender_type: string; sender?: Actor | null; sender_display_name?: string | null; content: string; attachments: Attachment[]; task_cards?: TaskCardRef[]; tool_calls: ToolCall[]; thinking: ThinkingSegment[]; background_returns?: BackgroundReturn[]; reply_process?: ReplyProcessItem[]; token_usage: TokenUsage | null; delivery_status: Extract<DeliveryStatus, "completed" | "failed">; created_at: string; elapsed_ms: number | null; kernel_message_id: string | null; permission_requests?: PermissionRequest[]; event_source_proposals?: import("@nano/product-contracts").ChatEventSourceProposal[]; system_notice?: SystemNotice | null; pa_agent_id?: string; delegation?: PersonalDelegation | null }
   | { type: "message.delta"; seq?: number; conversation_id: string; message_id: string; delta_text: string }
-  | { type: "message.completed"; seq?: number; conversation_id: string; message_id: string; content: string; task_cards?: TaskCardRef[]; token_usage: TokenUsage | null; delivery_status?: Extract<DeliveryStatus, "completed" | "failed">; elapsed_ms?: number | null; kernel_message_id?: string | null }
+  | { type: "message.completed"; seq?: number; conversation_id: string; message_id: string; content: string; task_cards?: TaskCardRef[]; event_source_proposals?: import("@nano/product-contracts").ChatEventSourceProposal[]; token_usage: TokenUsage | null; delivery_status?: Extract<DeliveryStatus, "completed" | "failed">; elapsed_ms?: number | null; kernel_message_id?: string | null }
   | { type: "message.discarded"; seq?: number; conversation_id: string; message_id: string; reason: string }
   | { type: "tool_call.upserted"; seq?: number; conversation_id: string; message_id: string; tool_call: ToolCall }
   | { type: "tool_call.completed"; seq?: number; conversation_id: string; message_id: string; tool_call: ToolCall }
   // feat-439-M2: 一段思考过程项到达当前气泡（过程时间线）。
   | { type: "reply_process.updated"; seq?: number; conversation_id: string; message_id: string; reply_process: ReplyProcessItem[] }
-  | { type: "thinking.segment"; seq?: number; conversation_id: string; message_id: string; thinking_segment: ThinkingSegment }
+  | { type: "reply_process.upserted"; conversation_id: string; message_id: string; item: ReplyProcessItem }
+  | { type: "thinking.segment"; seq?: number; conversation_id: string; message_id: string; segment: ThinkingSegment }
   // bugfix-367 (updated from feat-333-M3/R1): permission ask flow. Backend emits
   // these when auto_mode_gate triggers an `ask` decision; the frontend reducer
   // appends `permission_request` to `message.permission_requests`(按 request_id
@@ -372,7 +236,8 @@ export type WsEvent =
   // 每次 WS event 仍只承载一条,载荷形状不变。
   | { type: "permission.request"; seq?: number; conversation_id: string; message_id: string; permission_request: PermissionRequest }
   | { type: "permission.submitted"; seq?: number; conversation_id: string; message_id: string; request_id: string; decision: string; decided_by?: string }
-  | { type: "permission.resolved"; seq?: number; conversation_id: string; message_id: string; request_id: string; decision: string };
+  | { type: "permission.resolved"; seq?: number; conversation_id: string; message_id: string; request_id: string; decision: string }
+  | { type: "event_source.proposal.resolved"; seq?: number; conversation_id: string; message_id: string; proposal: import("@nano/product-contracts").ChatEventSourceProposal };
 
 export interface MentionCandidate {
   role?: "personal";
@@ -390,25 +255,9 @@ export interface MentionCandidate {
 // `agent/platform/permissions/broker.py`. The frontend only needs the subset
 // that drives the inline permission card UI.
 
-export interface PermissionOption {
-  id: string;
-  label: string;
-  description: string;
-}
+export type PermissionOption = NonNullable<HttpPermission['options']>[number];
 
-export interface PermissionRequest {
-  request_id: string;
-  tool_name: string;
-  tool_input: Record<string, unknown>;
-  question: string;
-  options: PermissionOption[];
-  /** "pending" until the user has responded; "resolved" once a decision is recorded. */
-  status: "pending" | "submitted" | "resolved";
-  decided_by?: string;
-  agent_id?: string;
-  /** Populated when status === "resolved" (from permission_resolved WS event). */
-  decision?: string;
-}
+export type PermissionRequest = HttpPermission;
 
 /** The Message type extended with the list of embedded permission requests. */
 export interface MessagePermissionData {

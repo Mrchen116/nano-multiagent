@@ -1,3 +1,4 @@
+import {desktopWindowEvents} from '@nano/product-contracts/window-bridge';
 import type { DesktopUpdaterSnapshot } from "@nano/product-contracts/desktop-local";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -68,6 +69,7 @@ export interface MergedDesktopUpdaterView {
   recoverPending: boolean;
   triggerCheck: () => Promise<void>;
   triggerApply: () => Promise<void>;
+  triggerRetry: () => Promise<void>;
   triggerCancel: () => Promise<void>;
   triggerOpenInstaller: () => Promise<void>;
   triggerToggleAutoUpdate: (enabled: boolean) => Promise<void>;
@@ -139,8 +141,8 @@ export function useDesktopUpdater(): MergedDesktopUpdaterView {
     const onChanged = () => {
       void client.invalidateQueries({ queryKey: ["desktop", "updater"] });
     };
-    window.addEventListener("crewden:updater-changed", onChanged);
-    return () => window.removeEventListener("crewden:updater-changed", onChanged);
+    window.addEventListener(desktopWindowEvents.updater, onChanged);
+    return () => window.removeEventListener(desktopWindowEvents.updater, onChanged);
   }, [client, desktop]);
 
   useEffect(
@@ -162,7 +164,7 @@ export function useDesktopUpdater(): MergedDesktopUpdaterView {
     }
     if (snap.reload_generation > baselineGenRef.current && !reloadingRef.current) {
       reloadingRef.current = true;
-      window.dispatchEvent(new Event("crewden:before-hot-reload"));
+      window.dispatchEvent(new Event(desktopWindowEvents.reload));
       const targetUrl = buildReloadTargetUrl(window.location.pathname, window.location.search);
       window.location.replace(targetUrl);
     }
@@ -227,7 +229,7 @@ export function useDesktopUpdater(): MergedDesktopUpdaterView {
 
   const applyMutation = useMutation({
     mutationFn: () => {
-      window.dispatchEvent(new Event("crewden:before-hot-reload"));
+      window.dispatchEvent(new Event(desktopWindowEvents.reload));
       return applyDesktopUpdate();
     },
     onSuccess: syncSnapshot,
@@ -289,6 +291,13 @@ export function useDesktopUpdater(): MergedDesktopUpdaterView {
     },
     triggerApply: async () => {
       await applyMutation.mutateAsync();
+    },
+    triggerRetry: async () => {
+      if (mergedSnapshot?.mode === "installer" && mergedSnapshot.error_code?.startsWith("installer_")) {
+        await applyMutation.mutateAsync();
+      } else {
+        await checkMutation.mutateAsync();
+      }
     },
     triggerCancel: async () => {
       await cancelMutation.mutateAsync();

@@ -1,3 +1,5 @@
+import type { ImHttpErrorDetail } from "@nano/product-contracts/im-http-error";
+import { readImQuery, type ImHttpMethod, type ImHttpRouteTemplate } from '@nano/product-contracts/im-http-routes';
 import { randomInt } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import type { FastifyRequest } from "fastify";
@@ -5,6 +7,9 @@ import type { Identity } from "./identity.js";
 import type { Gateway } from "./gateway.js";
 import type { Messaging } from "./messaging.js";
 import type { NodeUpdates } from './node-updates.js';
+import type { AuthServerConfig } from './auth-config.js';
+import type { Mailer } from './mailer.js';
+import type { OAuthClient } from './oauth.js';
 export type Row = Record<string, any>;
 export interface ImContext {
   db: DatabaseSync;
@@ -12,6 +17,9 @@ export interface ImContext {
   publicUrl: string;
   jwtSecret: string;
   uploadDir: string;
+  authConfig: AuthServerConfig;
+  mailer: Mailer | null;
+  oauthClient: OAuthClient;
   identity: Identity;
   gateway: Gateway;
   messaging: Messaging;
@@ -20,7 +28,7 @@ export interface ImContext {
   allowPrivateHttp?: boolean;
   releaseBaseUrl?: string;
 }
-export function fail(statusCode: number, detail: string | Row): never {
+export function fail(statusCode: number, detail: ImHttpErrorDetail): never {
   throw Object.assign(
     new Error(typeof detail === "string" ? detail : String(detail.message ?? detail.code)),
     { statusCode, detail },
@@ -29,7 +37,19 @@ export function fail(statusCode: number, detail: string | Row): never {
 export const now = () => new Date().toISOString();
 export const body = (request: FastifyRequest): Row => (request.body ?? {}) as Row;
 export const params = (request: FastifyRequest): Row => request.params as Row;
-export const query = (request: FastifyRequest): Row => request.query as Row;
+/** Decode the actual URL query with the same operation used by the caller. */
+export function query<M extends ImHttpMethod, P extends ImHttpRouteTemplate>(
+  request: Pick<FastifyRequest, 'query'> & {method?: string; routeOptions?: {url?: string}},
+  route: {method:M;url:P},
+  ...alternatives: {method:M;url:P}[]
+) {
+  const template = request.routeOptions?.url;
+  const method = request.method === 'HEAD' ? 'GET' : request.method;
+  const binding = [route,...alternatives].find(op =>
+    (!template || op.url === template) && (!method || op.method === method));
+  if (!binding) throw new Error("Query contract does not match mounted route " + template);
+  return readImQuery(binding, request.query);
+}
 export function transaction<T>(db: DatabaseSync, fn: () => T): T {
   db.exec("BEGIN IMMEDIATE");
   try {

@@ -1,6 +1,6 @@
 import { AvatarIdentities } from "../features/chat/components/avatar";
 import { clearAvatarBlobStore } from "../features/chat/components/avatar-blob-store";
-import { listContacts } from "../features/chat/contacts-api";
+import { contactAvatarActor, listContacts } from "../features/chat/contacts-api";
 import type { Actor } from "../features/chat/chat-types";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { PropsWithChildren, useEffect, useMemo, useState } from "react";
@@ -18,14 +18,8 @@ import { forgetInteractionBackground } from '../features/chat/interaction-backgr
 
 function AccountAvatarDirectory({ children }: PropsWithChildren) {
   const user = useAuthStore(state => state.user);
-  const contacts = useQuery({ queryKey: ["contacts", user?.id], queryFn: () => listContacts(),
-    enabled: !!user && accountEnabled(user) });
   const actors = useMemo(() => {
-    const rows: Actor[] = (contacts.data ?? []).map(contact => ({
-      type: contact.kind === "agent" ? "agent" : "user", id: contact.agent_id ?? contact.user_id,
-      user_id: contact.user_id, display_name: contact.display_name, role: contact.role,
-      avatar_variant: contact.avatar_variant, avatar_version: contact.avatar_version,
-    }));
+    const rows: Actor[] = [];
     if (user) {
       rows.push({
         type: "user",
@@ -36,8 +30,20 @@ function AccountAvatarDirectory({ children }: PropsWithChildren) {
       });
     }
     return rows;
-  }, [contacts.data, user]);
+  }, [user]);
   return <AvatarIdentities key={user?.id ?? ""} actors={actors} source="contacts">{children}</AvatarIdentities>;
+}
+
+/** Register the full directory only on surfaces that resolve otherwise unlabelled actors. */
+export function ContactAvatarSource() {
+  const user = useAuthStore(state => state.user);
+  const contacts = useQuery({
+    queryKey: ["contacts", user?.id],
+    queryFn: ({signal}) => listContacts("", undefined, signal),
+    enabled: !!user && accountEnabled(user),
+  });
+  const actors = useMemo(() => (contacts.data ?? []).map(contactAvatarActor), [contacts.data]);
+  return <AvatarIdentities actors={actors} source="contacts">{null}</AvatarIdentities>;
 }
 
 export function AppProviders({ children }: PropsWithChildren) {

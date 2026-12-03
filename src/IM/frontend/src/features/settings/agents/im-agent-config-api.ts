@@ -1,26 +1,43 @@
+import { channelHttp, controlHttp, settingsSections, type CreateAgentChannelInput, type UpdateAgentChannelInput, type WireAgentConfig, type ConfigurationDisplay,
+  type AgentPlugins, type CronJobSummary, type SkillsUsageResponse } from "@nano/product-contracts/im-control-http";
+export type { CreateAgentChannelInput, UpdateAgentChannelInput, ConfigurationDisplay, AgentPlugins, CronJobSummary, SkillsUsageResponse } from "@nano/product-contracts/im-control-http";
+import type { AgentProfileSummary } from "@nano/product-contracts/configuration";
 import type { CapabilityBlock } from "@nano/product-contracts/capabilities";
+import type {
+  AgentWorkerPolicy,
+  WorkerModelOption,
+  WorkerModelProbeStatus,
+  WorkerRuntime,
+  WorkerRuntimeCatalogItem,
+  WorkerRuntimeModelPolicy,
+} from "@nano/product-contracts/worker-runtimes";
 import { authFetch } from "../../auth/auth-fetch";
 import { readHttpError } from "../../auth/http-error";
+
+export type {
+  AgentWorkerPolicy,
+  WorkerModelOption,
+  WorkerModelProbeStatus,
+  WorkerRuntime,
+  WorkerRuntimeCatalogItem,
+  WorkerRuntimeModelPolicy,
+};
 
 function normalizeItemsEnvelope<T>(payload: { items: T[] } | T[]): T[] {
   return Array.isArray(payload) ? payload : payload.items;
 }
 
-export interface AgentSummary {
+type ProfileFields = Pick<AgentProfileSummary, "agent_id" | "owner_id" | "display_name" | "description" |
+  "profile_version" | "default_model" | "workspace_root" | "workspace_is_default">;
+interface AgentRow extends ProfileFields {
   avatar_variant?: number;
-  agent_id: string;
-  owner_id: string;
-  display_name: string;
-  description: string;
-  profile_version: number;
-  default_model: string | null;
-  workspace_root: string | null;
-  workspace_is_default: boolean | null;
   node_id?: string | null;
   node_name?: string | null;
   node_status?: string | null;
   updated_at?: string | null;
 }
+
+export interface AgentSummary extends AgentRow {}
 
 // feat-394 M9-E decision 5: heartbeat cadence config — enable lives in features["heartbeat"].
 export interface HeartbeatConfig {
@@ -34,12 +51,7 @@ export interface HeartbeatConfig {
 
 // feat-394 M9-E: CronConfig removed — cron has no per-agent config; enable lives in features["cron_scheduling"].
 
-export interface AgentConfig {
-  avatar_variant?: number;
-  agent_id: string;
-  owner_id: string;
-  display_name: string;
-  description: string;
+export interface AgentConfig extends AgentRow {
   // feat-379-M3: per-agent feature flags (key → bool); absent in old IM responses → treat as {}
   features?: Record<string, boolean>;
   // feat-379-M3: user custom instructions appended as pa.user_custom segment
@@ -50,18 +62,11 @@ export interface AgentConfig {
   skills_selection_mode?: "default_discovery" | "explicit_allowlist" | "explicit_denylist";
   tool_allowlist: string[];
   collaboration_scope: "team" | "project" | "owner_only";
-  default_model: string | null;
   model_fallbacks: string[];
   reasoning_effort: string | null;
   approval_mode?: "cc" | "codex" | null;
   work_mode?: "single_thread" | "global";
-  workspace_root: string | null;
-  workspace_is_default: boolean | null;
-  profile_version: number;
-  node_id?: string | null;
-  node_name?: string | null;
-  node_status?: string | null;
-  updated_at?: string | null;
+  worker_policy?: AgentWorkerPolicy | null;
 }
 
 export interface AgentAllowlistOption {
@@ -129,9 +134,11 @@ export interface CapabilitySnapshot {
   tools: AgentAllowlistOption[];
   model_options: ModelOption[];
   platform_default_model: string | null;
+  tool_approval_model?: string | null;
   default_workspace_template?: string | null;
   // feat-379-M3: feature toggle list; absent from older Gateway versions → treat as []
   features?: AgentFeature[];
+  worker_runtimes?: WorkerRuntimeCatalogItem[];
 }
 
 export interface NodeCapabilities extends CapabilitySnapshot {}
@@ -179,6 +186,7 @@ export interface NodeAgentCreateRequest {
   reasoning_effort: string | null;
   approval_mode?: "cc" | "codex" | null;
   work_mode?: "single_thread" | "global";
+  worker_policy?: AgentWorkerPolicy | null;
   workspace_root: string | null;
   confirm_existing_workspace?: boolean;
 }
@@ -206,6 +214,7 @@ export interface UpdateAgentConfigRequest {
   reasoning_effort: string | null;
   approval_mode?: "cc" | "codex" | null;
   work_mode?: "single_thread" | "global";
+  worker_policy?: AgentWorkerPolicy | null;
 }
 
 export interface AgentDetailState {
@@ -224,19 +233,6 @@ export interface SettingsRead<T> {
   captured_at: string | null;
   data: T | null;
   error: { code: string; message: string } | null;
-}
-
-export interface ConfigurationDisplay {
-  inherited_approval_rules?: "nano" | "codex" | "dsh" | null;
-  profile_version: number;
-  derived_current: boolean;
-  models: (Omit<ModelOption, "reasoning"> & {source: "explicit" | "inherited"})[];
-  reasoning: {value: string | null; source: "explicit" | "inherited"} | null;
-  features: {key: string; label_i18n: string; help_i18n: string; enabled: boolean | null; source: string}[];
-  tools: AgentAllowlistOption[];
-  skills: (Omit<AgentAllowlistOption, "enabled"> & {enabled: boolean | null})[];
-  skills_selection_mode: AgentConfig["skills_selection_mode"];
-  approval_mode: string | null;
 }
 
 export interface ChannelDiagnosticCheck {
@@ -265,7 +261,7 @@ export interface AgentChannel {
   channel_id: string;
   provider: string;
   enabled: boolean;
-  config: Record<string, unknown>;
+  config: CreateAgentChannelInput["config"] & Record<string, unknown>;
   secret_configured: boolean;
   channel_revision: number;
   sync_state: string;
@@ -298,20 +294,6 @@ export interface ChannelCredentialsInput {
   [credential: string]: string | undefined;
 }
 
-export interface CreateAgentChannelInput {
-  provider: string;
-  enabled: boolean;
-  config: Record<string, unknown>;
-  credentials: ChannelCredentialsInput;
-}
-
-export interface UpdateAgentChannelInput {
-  channel_revision: number;
-  enabled: boolean;
-  config: Record<string, unknown>;
-  credentials: ChannelCredentialsInput;
-}
-
 interface ModelOptionWire {
   display_name?: string;
   provider_display_name?: string;
@@ -335,8 +317,10 @@ interface AgentCapabilitiesWire {
   tools: Array<string | AgentAllowlistOption>;
   commands?: AgentCommandOption[];
   platform_default_model?: string | null;
+  tool_approval_model?: string | null;
   // feat-379-M3: feature toggle projection from FEATURE_REGISTRY
   features?: AgentFeature[];
+  worker_runtimes?: WorkerRuntimeCatalogItem[];
 }
 
 interface NodeCapabilitiesWire {
@@ -351,10 +335,12 @@ interface NodeCapabilitiesWire {
   skills: Array<string | AgentAllowlistOption>;
   tools: Array<string | AgentAllowlistOption>;
   platform_default_model?: string | null;
+  tool_approval_model?: string | null;
   default_workspace_template?: string | null;
   // feat-379-M7 (ISSUE-1): node capabilities now carry FEATURE_REGISTRY projection
   // so the agent-create page can render feature toggles without a per-agent context.
   features?: AgentFeature[];
+  worker_runtimes?: WorkerRuntimeCatalogItem[];
 }
 
 export function normalizeAllowlistOptions(values: Array<string | AgentAllowlistOption> | undefined): AgentAllowlistOption[] {
@@ -446,44 +432,17 @@ function toCapabilitySnapshot(
     model_options: normalizeModelOptions(raw),
     inherited_approval_rules: raw.inherited_approval_rules ?? null,
     platform_default_model: raw.platform_default_model ?? null,
+    tool_approval_model: raw.tool_approval_model ?? null,
     default_workspace_template:
       "default_workspace_template" in raw ? raw.default_workspace_template ?? null : null,
     features: "features" in raw && Array.isArray(raw.features) ? raw.features.filter(feature => !['memory_curation', 'skill_creation'].includes(feature.key)) : [],
     fixed_tools: raw.fixed_tools ?? [],
-  };
-}
-
-function toAllowlistOptions(values: string[]): AgentAllowlistOption[] {
-  return values.map((name) => ({ name, description: "" }));
-}
-
-function enrichCapabilitySnapshot(
-  raw: { node_id: string; skills: string[]; tools: string[]; models: Array<string | ModelOptionWire> },
-  node: NodeSummary | null
-): CapabilitySnapshot {
-  return {
-    node_id: raw.node_id,
-    node_name: node?.node_name ?? raw.node_id,
-    node_status: node?.status ?? "unknown",
-    capabilities_updated_at: node?.last_heartbeat_at ?? null,
-    skills: toAllowlistOptions(raw.skills ?? []),
-    tools: toAllowlistOptions(raw.tools ?? []),
-    model_options: normalizeModelOptions(raw),
-    platform_default_model: null,
+    worker_runtimes: Array.isArray(raw.worker_runtimes) ? raw.worker_runtimes : [],
   };
 }
 
 export interface NodeCreateState {
-  node: NodeSummary | null;
   capabilities: NodeCapabilities;
-}
-
-function getApiBaseUrl() {
-  return (import.meta.env.VITE_IM_API_BASE_URL ?? "").replace(/\/$/, "");
-}
-
-function withBase(path: string) {
-  return `${getApiBaseUrl()}${path}`;
 }
 
 export class AgentConfigRequestError extends Error {
@@ -531,8 +490,9 @@ export function getAgentConfigRequestDetail(error: unknown): string {
   return error instanceof Error ? error.message.split(" failed: ").at(-1) ?? error.message : "request failed";
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await authFetch(withBase(path), init);
+async function requestJson<T>(request: {path: string; init: RequestInit; decode(input: unknown): T}, signal?: AbortSignal): Promise<T> {
+  const {path, init} = request;
+  const response = await authFetch(path, signal ? {...init,signal} : init);
   if (!response.ok) {
     const method = init?.method ?? "GET";
     const { detail, code, agentId, blocks } = await readHttpError(response);
@@ -546,11 +506,11 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
       blocks,
     });
   }
-  return (await response.json()) as T;
+  return request.decode(response.status === 204 ? undefined : await response.json());
 }
 
 export async function listAgentSummaries() {
-  const payload = await requestJson<{ items: AgentSummary[] } | AgentSummary[]>("/im/v1/agents");
+  const payload = await requestJson(controlHttp.agents.request({}));
   return normalizeItemsEnvelope(payload);
 }
 
@@ -564,31 +524,14 @@ export async function listAgentSummaries() {
  *
  * Exported for unit testing only — prefer calling getAgentConfig / updateAgentConfig.
  */
-/** Response shape that includes the backend's raw heartbeat_json string field. */
-type AgentConfigRaw = Omit<AgentConfig, "skills_selection_mode"> & {
-  heartbeat_json?: string | null;
-  skills_selection_mode?: "default_discovery" | "explicit_allowlist" | "explicit_denylist" | null;
-};
-
-export function normalizeAgentConfigResponse(raw: Record<string, unknown>): AgentConfig {
-  // Two-step cast: Record<string,unknown> → unknown → target type avoids the TS2352
-  // error that a direct overlap-insufficient cast would produce (minor Issue 3 fix).
-  const config = raw as unknown as AgentConfigRaw;
-
+export function normalizeAgentConfigResponse(config: WireAgentConfig): AgentConfig {
   // Parse heartbeat_json → heartbeat cadence when present and not already set.
   // feat-394 M9-E: only extract cadence fields; enabled is not stored in heartbeat_json.
   let heartbeat: HeartbeatConfig | undefined = config.heartbeat;
   if (heartbeat === undefined && typeof config.heartbeat_json === "string" && config.heartbeat_json.trim()) {
     try {
-      const parsed = JSON.parse(config.heartbeat_json) as Record<string, unknown>;
-      // Only keep cadence fields — drop any legacy "enabled" field that may be in stored JSON.
-      const { every, active_hours } = parsed;
-      const cadence: HeartbeatConfig = {};
-      if (typeof every === "string") cadence.every = every;
-      if (active_hours && typeof active_hours === "object") {
-        cadence.active_hours = active_hours as HeartbeatConfig["active_hours"];
-      }
-      heartbeat = Object.keys(cadence).length > 0 ? cadence : undefined;
+      const parsed = controlHttp.config.response.shape.heartbeat.unwrap().safeParse(JSON.parse(config.heartbeat_json));
+      heartbeat = parsed.success && Object.keys(parsed.data).length ? parsed.data : undefined;
     } catch {
       // malformed JSON: leave as undefined
     }
@@ -596,6 +539,7 @@ export function normalizeAgentConfigResponse(raw: Record<string, unknown>): Agen
 
   return {
     ...config,
+    avatar_variant: config.avatar_variant ?? undefined,
     skills: config.skills?.filter(name => name !== 'skill-creator') ?? [],
     features: Object.fromEntries(Object.entries(config.features ?? {}).filter(([key]) => !['memory_curation', 'skill_creation'].includes(key))),
     work_mode: config.work_mode === "global" ? "global" : "single_thread",
@@ -611,6 +555,7 @@ export function normalizeAgentConfigResponse(raw: Record<string, unknown>): Agen
             : "default_discovery",
     heartbeat,
     approval_mode: config.approval_mode === "cc" || config.approval_mode === "codex" ? config.approval_mode : null,
+    worker_policy: config.worker_policy ?? null,
     model_fallbacks: Array.isArray(config.model_fallbacks)
       ? config.model_fallbacks.filter((item): item is string => typeof item === "string" && Boolean(item.trim()))
       : [],
@@ -635,29 +580,40 @@ export async function getAgentConfig(
   agentId: string,
   source: "mirror" | "live" = "mirror",
 ): Promise<AgentConfig> {
-  const raw = await requestJson<Record<string, unknown>>(
-    `/im/v1/agents/${agentId}/config?source=${source}`,
-  );
+  const raw = await requestJson(controlHttp.config.request(agentId,source));
   return normalizeAgentConfigResponse(raw);
 }
 
-export async function getAgentCapabilities(agentId: string) {
-  return requestJson<AgentCapabilitiesWire>(`/im/v1/agents/${agentId}/capabilities`);
+export function getAgentCapabilities(agentId: string) {
+  return requestJson(controlHttp.agentCatalog.request({params:{agent_id:agentId}}));
 }
 
-export async function listNodes() {
-  return requestJson<NodeSummary[]>("/im/v1/nodes");
+export async function listNodes(onCatalog: (state: NodeCreateState) => void, signal: AbortSignal) {
+  const nodes = await requestJson(controlHttp.creationNodes.request(), signal);
+  return nodes.map(({creation_capabilities, ...node}) => {
+    if (creation_capabilities && !signal.aborted) onCatalog({capabilities: toCapabilitySnapshot(creation_capabilities, node)});
+    return node;
+  });
 }
 
-export async function getNodeCapabilities(nodeId: string) {
-  return requestJson<NodeCapabilitiesWire>(`/im/v1/nodes/${nodeId}/capabilities`);
+export function getNodeCapabilities(nodeId: string) {
+  return requestJson(controlHttp.nodeCatalog.request({params:{node_id:nodeId}}));
+}
+
+/** Force zero-token worker model catalog refresh on a connected node via IM. */
+export function refreshNodeWorkers(nodeId:string) {
+  return requestJson(controlHttp.refreshWorkers.request({params:{node_id:nodeId}}));
+}
+
+/** Hot-update node-level runtime policy through the connected Node. */
+export function updateNodeRuntimeSettings(
+  nodeId:string, payload:Parameters<typeof controlHttp.updateRuntimeSettings.request>[0]['body'],
+) {
+  return requestJson(controlHttp.updateRuntimeSettings.request({params:{node_id:nodeId},body:payload}));
 }
 
 export async function createNodeAgent(nodeId: string, next: NodeAgentCreateRequest) {
-  const raw = await requestJson<Record<string, unknown>>(`/im/v1/nodes/${nodeId}/agents`, {
-    method: "POST",
-    body: JSON.stringify(next),
-  });
+  const raw = await requestJson(controlHttp.create.request({params:{node_id:nodeId},body:next}));
   return normalizeAgentConfigResponse(raw);
 }
 
@@ -666,28 +622,21 @@ export async function createNodeAgent(nodeId: string, next: NodeAgentCreateReque
  *   signal: Cancels reads superseded by a connection change.
  */
 export async function getAgentDetailState(agentId: string, signal?: AbortSignal, savedOnly = false): Promise<AgentDetailState> {
-  const result = await requestJson<{
-    config: Record<string, unknown>;
-    node: {node_id: string; state: string};
-    display: SettingsRead<ConfigurationDisplay>;
-    live_capabilities: AgentCapabilitiesWire | null;
-    pending_operation: AgentDetailState["pendingOperation"];
-    ready: boolean;
-  }>(`/im/v1/agents/${encodeURIComponent(agentId)}/settings${savedOnly ? '?view=saved' : ''}`, {signal});
+  const result = await requestJson(controlHttp.settings.request(agentId,savedOnly), signal);
   const config = normalizeAgentConfigResponse(result.config);
   const display = result.display.data;
   // Display labels may survive a disconnect; they are deliberately not a live catalogue.
   const capabilities = result.live_capabilities
     ? toCapabilitySnapshot(result.live_capabilities, null)
     : toCapabilitySnapshot({
-        node_id: result.node.node_id,
+        node_id: result.node.node_id ?? "",
         node_name: config.node_name ?? undefined,
         model_options: display?.models ?? [],
         inherited_approval_rules: display?.inherited_approval_rules ?? null,
         platform_default_model: display?.derived_current ? display.models.find(model => model.source === "inherited")?.name : null,
         tools: display?.tools ?? config.tool_allowlist.map(name => ({name, description: ""})),
-        skills: display?.skills ?? config.skills.map(name => ({name, description: ""})),
-        features: display?.features.map(feature => ({...feature, default_on: feature.enabled ?? false, available: false, requires: {features: [], tools: [], skills: []}})) ??
+        skills: display?.skills.map(skill => ({...skill,description:skill.description ?? ""})) ?? config.skills.map(name => ({name, description: ""})),
+        features: display?.features.map(feature => ({...feature, label_i18n:feature.label_i18n ?? "", help_i18n:feature.help_i18n ?? "", default_on: feature.enabled ?? false, available: false, requires: {features: [], tools: [], skills: []}})) ??
           Object.entries(config.features ?? {}).map(([key, enabled]) => ({key, label_i18n: `agents.features.${key}.label`, help_i18n: `agents.features.${key}.help`, default_on: enabled, available: false, requires: {features: [], tools: [], skills: []}})),
       }, null);
   capabilities.node_status = result.node.state;
@@ -701,27 +650,28 @@ export async function getAgentDetailState(agentId: string, signal?: AbortSignal,
 }
 
 /** Read one finite settings section without confusing an unavailable result with an empty list. */
-export function getAgentSettingsSection<T>(agentId: string, section: "plugins" | "cron" | "usage", signal?: AbortSignal): Promise<SettingsRead<T>> {
-  return requestJson(`/im/v1/agents/${encodeURIComponent(agentId)}/settings/sections/${section}`, {signal});
+export function getAgentSettingsSection(agentId: string, section: "plugins", signal?: AbortSignal): Promise<SettingsRead<AgentPlugins>>;
+export function getAgentSettingsSection(agentId: string, section: "cron", signal?: AbortSignal): Promise<SettingsRead<CronJobSummary[]>>;
+export function getAgentSettingsSection(agentId: string, section: "usage", signal?: AbortSignal): Promise<SettingsRead<SkillsUsageResponse>>;
+export function getAgentSettingsSection(agentId: string, section: keyof typeof settingsSections, signal?: AbortSignal) {
+  switch (section) {
+    case "cron": return requestJson(settingsSections.cron.request(agentId),signal);
+    case "plugins": return requestJson(settingsSections.plugins.request(agentId),signal);
+    case "usage": return requestJson(settingsSections.usage.request(agentId),signal);
+  }
 }
 
-/** Confirm workspace policy without creating a directory or resolving a model catalog. */
 export function getNodeApprovalRules(nodeId: string, workspaceRoot: string) {
-  return requestJson<{inherited_approval_rules: CapabilitySnapshot["inherited_approval_rules"]}>(
-    `/im/v1/nodes/${encodeURIComponent(nodeId)}/approval?${new URLSearchParams({workspace_root: workspaceRoot})}`,
-  );
+  return requestJson(controlHttp.nodeApproval.request(nodeId,workspaceRoot));
 }
 
 export async function getNodeCreateState(nodeId: string): Promise<NodeCreateState> {
-  const [capabilities, nodes] = await Promise.all([getNodeCapabilities(nodeId), listNodes()]);
-  const node = nodes.find((item) => item.node_id === nodeId) ?? null;
-  return { node, capabilities: toCapabilitySnapshot(capabilities, node) };
+  const capabilities = await getNodeCapabilities(nodeId);
+  return { capabilities: toCapabilitySnapshot(capabilities, null) };
 }
 
 export async function updateAgentConfig(agentId: string, next: UpdateAgentConfigRequest): Promise<AgentConfig> {
-  const raw = await requestJson<Record<string, unknown>>(`/im/v1/agents/${agentId}/config`, {
-    method: "PATCH",
-    body: JSON.stringify({
+  const raw = await requestJson(controlHttp.configure.request({params:{agent_id:agentId},body:{
       profile_version: next.profile_version,
       display_name: next.display_name,
       description: next.description,
@@ -740,65 +690,28 @@ export async function updateAgentConfig(agentId: string, next: UpdateAgentConfig
       model_fallbacks: next.model_fallbacks ?? [],
       reasoning_effort: next.reasoning_effort,
       ...(next.approval_mode !== undefined ? { approval_mode: next.approval_mode } : {}),
-    }),
-  });
+      ...(next.worker_policy !== undefined ? {worker_policy:next.worker_policy} : {}),
+  }}));
   return normalizeAgentConfigResponse(raw);
 }
 
 export async function listAgentChannels(agentId: string, signal?: AbortSignal): Promise<AgentChannelResource[]> {
-  return requestJson<AgentChannelResource[]>(`/im/v1/agents/${encodeURIComponent(agentId)}/channels`, {signal});
+  return requestJson(channelHttp.list.request({params:{agent_id:agentId}}),signal);
 }
-
-export async function createAgentChannel(
-  agentId: string,
-  next: CreateAgentChannelInput,
-): Promise<AgentChannel> {
-  return requestJson<AgentChannel>(`/im/v1/agents/${encodeURIComponent(agentId)}/channels`, {
-    method: "POST",
-    body: JSON.stringify(next),
-  });
+export function createAgentChannel(agentId: string, next: CreateAgentChannelInput): Promise<AgentChannel> {
+  return requestJson(channelHttp.create.request({params:{agent_id:agentId},body:next}));
 }
-
-export async function updateAgentChannel(
-  agentId: string,
-  channelId: string,
-  next: UpdateAgentChannelInput,
-): Promise<AgentChannel> {
-  return requestJson<AgentChannel>(
-    `/im/v1/agents/${encodeURIComponent(agentId)}/channels/${encodeURIComponent(channelId)}`,
-    { method: "PATCH", body: JSON.stringify(next) },
-  );
+export function updateAgentChannel(agentId: string, channelId: string, next: UpdateAgentChannelInput): Promise<AgentChannel> {
+  return requestJson(channelHttp.edit.request({params:{agent_id:agentId,channel_id:channelId},body:next}));
 }
-
-export async function reconnectAgentChannel(
-  agentId: string,
-  channelId: string,
-): Promise<AgentChannel> {
-  return requestJson<AgentChannel>(
-    `/im/v1/agents/${encodeURIComponent(agentId)}/channels/${encodeURIComponent(channelId)}/actions/reconnect`,
-    { method: "POST" },
-  );
+export function reconnectAgentChannel(agentId: string, channelId: string): Promise<AgentChannel> {
+  return requestJson(channelHttp.reconnect.request({params:{agent_id:agentId,channel_id:channelId}}));
 }
-
-export async function deleteAgentChannel(
-  agentId: string,
-  channelId: string,
-  channelRevision: number,
-): Promise<AgentChannelRemoval> {
-  return requestJson<AgentChannelRemoval>(
-    `/im/v1/agents/${encodeURIComponent(agentId)}/channels/${encodeURIComponent(channelId)}?channel_revision=${channelRevision}`,
-    { method: "DELETE" },
-  );
+export function deleteAgentChannel(agentId: string, channelId: string, channelRevision:number): Promise<AgentChannelRemoval> {
+  return requestJson(channelHttp.remove.request(agentId,channelId,channelRevision));
 }
-
-export async function retryAgentChannelRemoval(
-  agentId: string,
-  channelId: string,
-): Promise<AgentChannelRemoval> {
-  return requestJson<AgentChannelRemoval>(
-    `/im/v1/agents/${encodeURIComponent(agentId)}/channel-removals/${encodeURIComponent(channelId)}/actions/retry`,
-    { method: "POST" },
-  );
+export function retryAgentChannelRemoval(agentId:string,channelId:string): Promise<AgentChannelRemoval> {
+  return requestJson(channelHttp.retryRemoval.request({params:{agent_id:agentId,channel_id:channelId}}));
 }
 
 export {
@@ -808,62 +721,37 @@ export {
   type WeChatSetupState,
 } from "./wechat-channel-setup-api";
 
-// feat-379-M3: preview assembled system prompt for an agent with given feature flags and custom text.
-// Calls POST /im/v1/agents/{id}/prompt-preview (IM proxies to Gateway → agent core assembler).
-// scenario is fixed to "direct" — group/heartbeat runtime segments are excluded from previews.
-// feat-379-M6 (ISSUE-3): tool_ids must be forwarded so the assembler's has_tool() gate works.
-// Without tool_ids, features like memory_curation that require a tool are never active.
-export async function promptPreview(
-  agentId: string,
-  body: {
-    features: Record<string, boolean>;
-    tool_ids?: string[];
-    work_mode?: "single_thread" | "global";
-    skill_ids?: string[];
-    skills_selection_mode?: "default_discovery" | "explicit_allowlist" | "explicit_denylist";
-  },
-  signal?: AbortSignal,
-): Promise<string> {
-  const result = await requestJson<{ prompt: string }>(`/im/v1/agents/${agentId}/prompt-preview`, {
-    signal,
-    method: "POST",
-    body: JSON.stringify({
-      ...body,
-      scenario: "direct",
-      tool_ids: body.tool_ids ?? [],
-      skill_ids: body.skill_ids ?? [],
-      skills_selection_mode: body.skills_selection_mode ?? "explicit_allowlist",
-    }),
-  });
+interface PromptPreviewOptions {
+  features: Record<string, boolean>;
+  tool_ids?: string[];
+  work_mode?: "single_thread" | "global";
+  skill_ids?: string[];
+  skills_selection_mode?: AgentConfig["skills_selection_mode"];
+}
+
+function promptPreviewBody(options: PromptPreviewOptions) {
+  return {
+    ...options,
+    scenario: "direct" as const,
+    tool_ids: options.tool_ids ?? [],
+    skill_ids: options.skill_ids ?? [],
+    skills_selection_mode: options.skills_selection_mode ?? "explicit_allowlist",
+  };
+}
+
+/** Preview the existing Agent's direct-message prompt with its selected capabilities. */
+export async function promptPreview(agentId: string, body: PromptPreviewOptions, signal?: AbortSignal): Promise<string> {
+  const result = await requestJson(controlHttp.agentPreview.request({params:{agent_id:agentId},body:promptPreviewBody(body)}), signal);
   return result.prompt;
 }
 
-// feat-379-M9 (決策 11): node-level prompt-preview — used by agent-create page before
-// the agent exists.  No agent_id needed; Gateway uses its default kernel to assemble.
-// feat-383-M1: skill_ids and agent_id_hint added so kernel can resolve real skills and workspace.
-export async function nodePromptPreview(
-  nodeId: string,
-  body: {
-    features: Record<string, boolean>;
-    tool_ids?: string[];
-    work_mode?: "single_thread" | "global";
-    skill_ids?: string[];
-    skills_selection_mode?: "default_discovery" | "explicit_allowlist" | "explicit_denylist";
-    agent_id_hint?: string;
-    workspace_mode?: "default" | "custom";
-    workspace_root?: string | null;
-  }
-): Promise<string> {
-  const result = await requestJson<{ prompt: string }>(`/im/v1/nodes/${nodeId}/prompt-preview`, {
-    method: "POST",
-    body: JSON.stringify({
-      ...body,
-      scenario: "direct",
-      tool_ids: body.tool_ids ?? [],
-      skill_ids: body.skill_ids ?? [],
-      skills_selection_mode: body.skills_selection_mode ?? "explicit_allowlist",
-    }),
-  });
+/** Ask the selected node to preview a new Agent with the creation draft's workspace. */
+export async function nodePromptPreview(nodeId: string, body: PromptPreviewOptions & {
+  agent_id_hint?: string;
+  workspace_mode?: "default" | "custom";
+  workspace_root?: string | null;
+}): Promise<string> {
+  const result = await requestJson(controlHttp.nodePreview.request({params:{node_id:nodeId},body:promptPreviewBody(body)}));
   return result.prompt;
 }
 
@@ -872,24 +760,12 @@ export async function nodePromptPreview(
 // (spec Scenario: 配置页查看并手动删除任务)
 // ---------------------------------------------------------------------------
 
-export interface CronJobSummary {
-  id: string;
-  name: string;
-  schedule: Record<string, unknown>;
-  instruction: string;
-  enabled: boolean;
-  delete_after_run: boolean;
-}
-
-export async function listAgentCronJobs(agentId: string): Promise<CronJobSummary[]> {
-  return requestJson<CronJobSummary[]>(`/im/v1/agents/${agentId}/cron/jobs`);
+export function listAgentCronJobs(agentId: string) {
+  return requestJson(controlHttp.cron.request({params:{agent_id:agentId}}));
 }
 
 export async function deleteAgentCronJob(agentId: string, jobId: string): Promise<void> {
-  const res = await authFetch(`/im/v1/agents/${agentId}/cron/jobs/${jobId}`, { method: "DELETE" });
-  if (!res.ok && res.status !== 204) {
-    throw new Error(`delete cron job failed: ${res.status}`);
-  }
+  await requestJson(controlHttp.deleteJob.request({params:{agent_id:agentId,job_id:jobId}}));
 }
 
 export interface AgentRoleDocument {
@@ -899,16 +775,12 @@ export interface AgentRoleDocument {
 
 /** Read the Agent's current workspace role without initializing its file. */
 export function getAgentRole(agentId: string, signal?: AbortSignal): Promise<AgentRoleDocument> {
-  return requestJson<AgentRoleDocument>(`/im/v1/agents/${encodeURIComponent(agentId)}/role`, {signal});
+  return requestJson(controlHttp.role.request({params:{agent_id:agentId}}),signal);
 }
 
 /** Save only ROLE.md using the version the manager reviewed. */
 export function saveAgentRole(agentId: string, document: AgentRoleDocument): Promise<AgentRoleDocument> {
-  return requestJson<AgentRoleDocument>(`/im/v1/agents/${encodeURIComponent(agentId)}/role`, {
-    method: "PUT",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify(document),
-  });
+  return requestJson(controlHttp.saveRole.request({params:{agent_id:agentId},body:document}));
 }
 
 // ---------------------------------------------------------------------------
@@ -925,80 +797,24 @@ export interface HeartbeatMdResponse {
 
 /** Fetch the raw HEARTBEAT.md content for an agent via the WS RPC path. */
 export async function getAgentHeartbeatMd(agentId: string, signal?: AbortSignal): Promise<HeartbeatMdResponse> {
-  return requestJson<HeartbeatMdResponse>(`/im/v1/agents/${agentId}/heartbeat-md`, {signal});
+  return requestJson(controlHttp.heartbeat.request({params:{agent_id:agentId}}),signal);
 }
 
-export interface SkillUsageSessionRef {
-  session_id?: string | null;
-  tool_call_id?: string | null;
-  timestamp?: string | null;
-}
-
-export interface SkillUsageItem {
-  skill_id: string;
-  name: string;
-  source: string;
-  state: string;
-  use_count: number;
-  statistics_since: string | null;
-  last_used_at?: string | null;
-  created_at?: string | null;
-  archived_at?: string | null;
-  archive_error?: string | null;
-  session_refs: SkillUsageSessionRef[];
-  recent_call_keys: string[];
-  trend_buckets: number[];
-}
-
-export interface SkillUsageHealth {
-  created_auto_total: number;
-  active_auto_total: number;
-  used_auto_total: number;
-}
-
-export interface SkillsUsageResponse {
-  agent_id: string;
-  node_id: string | null;
-  node_online: boolean;
-  statistics_since: string | null;
-  period_start: string;
-  period_end: string;
-  skills: SkillUsageItem[];
-  heatmap_data: number[];
-  health: SkillUsageHealth;
-}
-
-export async function getAgentSkillsUsage(agentId: string): Promise<SkillsUsageResponse> {
-  return requestJson<SkillsUsageResponse>(`/im/v1/agents/${agentId}/skills/usage`);
+export type SkillUsageItem = SkillsUsageResponse["skills"][number];
+export function getAgentSkillsUsage(agentId: string) {
+  return requestJson(controlHttp.skillUsage.request({params:{agent_id:agentId}}));
 }
 
 export type PluginText = string | Record<string, string>;
-export interface AgentPlugin {
-  name: string;
-  display_name: PluginText;
-  description: PluginText;
-  version?: string;
-  enabled: boolean;
-  state: 'enabled' | 'disabled' | 'failed';
-  rows: {id: string; name: PluginText}[];
-  removable: boolean;
-  diagnostics: string[];
-}
-export interface AgentPlugins {
-  workspace: string;
-  entries: AgentPlugin[];
-  pending?: {action: string; target: string; enabled?: boolean; phase: 'waiting' | 'applying'};
-  error?: string;
-  diagnostics?: string[];
-}
+export type AgentPlugin = AgentPlugins["entries"][number];
 export type PluginCommand = {action: 'set_bundle'; target: string; enabled: boolean} | {action: 'remove_bundle'; target: string};
 export function listAgentPlugins(agentId: string): Promise<AgentPlugins> {
-  return requestJson(`/im/v1/agents/${encodeURIComponent(agentId)}/plugins`);
+  return requestJson(controlHttp.plugins.request({params:{agent_id:agentId}}));
 }
 export function manageAgentPlugin(agentId: string, command: PluginCommand): Promise<AgentPlugins> {
-  return requestJson(`/im/v1/agents/${encodeURIComponent(agentId)}/plugins`, {method: 'POST', body: JSON.stringify(command)});
+  return requestJson(controlHttp.managePlugins.request({params:{agent_id:agentId},body:command}));
 }
 
-export function getAgentCapabilityUsage(agentId: string): Promise<{ checked_at: string; active_tasks: number; active_schedules: number; busy: { kind: "feature" | "tool" | "skill"; name: string }[] }> {
-  return requestJson(`/im/v1/agents/${encodeURIComponent(agentId)}/capability-usage`);
+export function getAgentCapabilityUsage(agentId: string) {
+  return requestJson(controlHttp.capabilityUsage.request({params:{agent_id:agentId}}));
 }

@@ -1,0 +1,94 @@
+import {z} from 'zod';
+import {AGENT_LIFECYCLE_OBSERVED_STATES} from './agent-lifecycle.js';
+import {eventRequests} from './event-sources.js';
+import {taskHttp} from './im-task-http.js';
+
+const text=z.string(), id=text.min(1), number=z.int(), record=z.record(text,z.unknown());
+const agent=z.object({agent_id:id});
+const conversation={conversation_id:id};
+const source={source_message_id:id};
+const requestKey={request_key:id};
+const proposal={proposal_ref:id};
+const channel=z.object({channel_id:id,channel_revision:number});
+const deletion=agent.extend({operation_id:id});
+const personal=agent.extend({binding_id:id.optional(),epoch:number.optional()});
+
+export const personalGatewayInputs = {
+  'pa.state':personal,
+  'pa.authorization':personal,
+  'pa.incidents.pending':personal,
+  'pa.runtime.status':personal.extend({available:z.boolean()}),
+  'pa.observations.read':personal.extend({limit:number.optional()}),
+  'pa.observations.ack':personal.extend({event_ids:z.array(number),stage:z.enum(['received','processed'])}),
+  'pa.sources':z.discriminatedUnion('action',[
+    personal.extend({action:z.literal('list')}),
+    personal.extend({action:z.enum(['exclude','include']),...source,...conversation,expected_revision:number}),
+  ]),
+  'pa.agent.creation':z.discriminatedUnion('action',[
+    personal.extend({action:z.literal('options'),target_node_id:id.optional()}),
+    personal.extend({action:z.literal('status'),...requestKey}),
+    personal.extend({action:z.literal('create'),...source,...requestKey,configuration:z.object({agent_id:id,display_name:id})}),
+  ]),
+  'pa.input.context':z.union([personal.extend({...source}),personal.extend({...conversation,source_message_ids:z.array(id)})]),
+  'pa.source.admit':personal.extend({...conversation,...source}),
+  'pa.incident.report':personal.extend({...source,reason:text,category:text.optional()}),
+  'pa.incident.read':personal.extend({incident_ref:id,...conversation}),
+  'pa.incident.receipt':personal.extend({incident_ref:id,message_id:id}),
+  'pa.action.status':personal.extend({...requestKey,...conversation}),
+  'pa.action.prepare':z.union([
+    personal.extend({...requestKey,task:z.object({action:z.enum(['create','apply','delete']),arguments:record})}),
+    personal.extend({...requestKey,...conversation,content:text}),
+  ]),
+  'pa.action.review-result':personal.extend({...proposal,payload_digest:id,evidence_digest:id,
+    verdict:z.object({decision:z.enum(['allow','deny','needs_owner','unavailable']),reason:text.optional()})}),
+  'pa.action.commit':personal.extend({...proposal,verdict_ref:id}),
+  'pa.action.complete':z.discriminatedUnion('state',[personal.extend({...proposal,state:z.literal('confirmed'),provider_message_id:id}),
+    personal.extend({...proposal,state:z.literal('unknown')})]),
+};
+
+const graph=z.object({graph_id:id});
+const taskCommand=z.discriminatedUnion('action',[
+  agent.extend({action:z.enum(['list','focus','nodes']),args:record.optional()}),
+  agent.extend({action:z.literal('activity'),args:z.object(conversation)}),
+  agent.extend({action:z.literal('get'),args:graph}),
+  agent.extend({action:z.literal('create'),args:taskHttp.create.bodySchema.extend(conversation)}),
+  agent.extend({action:z.literal('apply'),args:taskHttp.apply.bodySchema.extend(graph.shape)}),
+  agent.extend({action:z.literal('delete'),args:taskHttp.delete.bodySchema.extend(graph.shape)}),
+]);
+
+/** Request selectors and business data on the Node-initiated gateway operations. */
+export const gatewayInputs = {
+  ...personalGatewayInputs,
+  ...eventRequests,
+  'node.heartbeat':z.object({status:text.optional(),last_error:text.nullish(),agent_count:number.nonnegative().optional()}),
+  'node.capabilities.changed':z.object({model_revision:text.optional()}),
+  'agent.session.ensure':agent.extend({session_id:id}),
+  'agent.message.status':agent.extend({operation_id:id}),
+  'node.system_message':z.object({...conversation,text:id,agent_id:id.optional(),system_notice:z.object({
+    kind:z.literal('self_evolution_review'),source_agent_id:id.optional(),updated_targets:z.array(z.enum(['skills','memory']))}).nullish()}),
+  'agent.lifecycle.report':agent.extend({revision:number,observed:z.enum(AGENT_LIFECYCLE_OBSERVED_STATES),process_instance_id:id.nullable(),
+    confirmed_at:text.nullish(),error_code:text.nullish(),error_detail:text.nullish()}),
+  'agent.deletion.work':deletion.extend({manifest:z.object({journal_id:id,entries:z.array(z.object({seq:number.positive(),event_id:id}))})}),
+  'agent.deletion.report':deletion.extend({state:z.enum(['deleting','failed','deleted']),error_detail:text.optional()}),
+  'agent.config.boundary':agent.extend({...conversation,before_message_id:id,runtime_fingerprint:id,fingerprint_schema:z.union([number,id])}),
+  'task.context.sync':agent.extend({after:number.optional(),through:number.nullish(),limit:number.optional(),pending:z.array(id).optional()}),
+  'task.execution.snapshot':agent.extend({conversation_id:id.nullish()}),
+  'task.execution.scopes':agent,
+  'task.execution.pause':agent.extend({...requestKey,control_message_id:id,conversation_id:id.nullish()}),
+  'task.execution.frozen_schedules':agent,
+  'task_graph.command':taskCommand,
+  'conversation.query':z.discriminatedUnion('action',[
+    agent.extend({action:z.enum(['info','read']),target:id.optional(),message_id:id.optional()}).refine(p=>p.target||p.message_id),
+    agent.extend({action:z.enum(['resolve_target','join','thread_follow','thread_unfollow']),target:id}),
+    agent.extend({action:z.literal('create'),title:id}),
+    agent.extend({action:z.enum(['list','search','describe','thread_list'])}),
+  ]),
+  'channel.status':channel.extend({runtime_incarnation:id,status_sequence:number,instance_started:z.boolean(),
+    connection_state:id,diagnostics_state:id,status_code:text,status_message:text,checks:z.array(record)}),
+  'channel.runtime_metadata':channel.extend({credential_revision:number,provider_identity_fingerprint:text,provider_identity_revision:number,
+    provider_runtime_patch:z.record(text,text)}),
+  'channels.bootstrap':z.object({items:z.array(z.object({channel_id:id,agent_id:id,provider:z.enum(['feishu','wechat']),
+    credential_key_id:id,credential_envelope:record}))}),
+  'channel.reconcile.result':z.object({manifest_revision:number,outcome:z.enum(['applied','retryable_failed','stale']),
+    removal_outcomes:z.array(z.object({channel_id:id,removal_token:id})).optional()}),
+};

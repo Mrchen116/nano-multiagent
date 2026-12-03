@@ -17,6 +17,19 @@ export function useMembershipCache() {
     let disposed = false;
     let invalidateOnFailure = false;
     let running: Promise<void> | undefined;
+    let directoryResetQueued = false;
+    function resetVisibleContacts() {
+      // IM can announce several affected chats in the same permission transition.
+      if (directoryResetQueued) return;
+      directoryResetQueued = true;
+      queueMicrotask(() => {
+        directoryResetQueued = false;
+        const userId = useAuthStore.getState().user?.id;
+        if (disposed || !userId) return;
+        void client.resetQueries({queryKey:["contacts", userId]});
+        void client.resetQueries({queryKey:["people-directory", userId]});
+      });
+    }
     function refresh(fromEvent = false): Promise<void> {
       pending = true;
       invalidateOnFailure ||= fromEvent;
@@ -51,9 +64,14 @@ export function useMembershipCache() {
     const unsubscribe = subscribeUserStream({ onRecovery: snapshot => {
       for (const [id, revision] of Object.entries(snapshot?.executionCleanupRevisions ?? {})) retireChatReadCache(client, id, revision);
       resetFailedAvatarBlobs();
+      void client.resetQueries({ queryKey: ["people-directory", useAuthStore.getState().user?.id] });
       void client.invalidateQueries({ queryKey: ["contacts"] });
       return refresh();
     }, onEvent: event => {
+      if (event.eventType === "contacts.changed") {
+        resetVisibleContacts();
+        return;
+      }
       if (event.eventType === "user.profile_updated") {
         const uid = typeof event.payload.user_id === "string" ? event.payload.user_id : null;
         const nextName = typeof event.payload.display_name === "string" ? event.payload.display_name : undefined;
@@ -74,6 +92,7 @@ export function useMembershipCache() {
           }
           for (const prefix of [
             ["contacts"],
+            ["people-directory", current?.id],
             ["chat", "conversations"],
             ["chat", "conversation-detail"],
             ["chat", "messages"],
@@ -112,6 +131,7 @@ export function useMembershipCache() {
       if (event.eventType !== "conversation.membership_changed" && event.eventType !== "conversation.deleted") return;
       const id = event.payload.conversation_id;
       if (typeof id !== "string") return;
+      resetVisibleContacts();
       retireChatReadCache(client, id);
       void refresh(true).catch(() => {});
     } });

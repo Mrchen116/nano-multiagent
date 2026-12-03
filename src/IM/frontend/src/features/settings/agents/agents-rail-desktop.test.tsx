@@ -1,7 +1,6 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
 import { afterEach, vi } from "vitest";
 
 const apiMocks = vi.hoisted(() => ({ listContacts: vi.fn() }));
@@ -15,14 +14,8 @@ const SAMPLE_AGENTS = [
 ];
 
 function renderRail(onSelectAgent = vi.fn()) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
-        <AgentsRailDesktop activeId="agent-one" onSelectAgent={onSelectAgent} />
-      </MemoryRouter>
-    </QueryClientProvider>
-  );
+  const queryClient = createTestQueryClient();
+  return render(withMemoryRouter(queryClient, <AgentsRailDesktop activeId="agent-one" onSelectAgent={onSelectAgent} />));
 }
 
 afterEach(() => apiMocks.listContacts.mockReset());

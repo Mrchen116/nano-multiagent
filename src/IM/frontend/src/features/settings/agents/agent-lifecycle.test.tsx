@@ -1,4 +1,5 @@
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { createTestQueryClient, withQueryClient } from "../../../test/query-providers";
+import { QueryClient, useQuery } from '@tanstack/react-query';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -14,7 +15,7 @@ vi.mock('../../../realtime/user-stream', () => ({
     return () => subscribers.delete(subscriber);
   }
 }));
-const snapshot = (desired = 'enabled', observed = desired, revision = 1) => ({ agent_id: 'a', desired, observed, revision, applied_revision: observed === desired ? revision : 0, error_detail: observed === 'stop_unconfirmed' ? 'Cleanup timed out' : null });
+const snapshot = (desired = 'enabled', observed = desired, revision = 1) => ({ agent_id:'a', desired, observed, revision, disabled_through_revision:0, actor_user_id:null, request_id:null, requested_at:'now', process_instance_id:null, confirmed_at:null, error_code:null, applied_revision: observed === desired ? revision : 0, error_detail: observed === 'stop_unconfirmed' ? 'Cleanup timed out' : null });
 function Surface({ owner = true, online = false }) {
   const lifecycle = useAgentLifecycle('a');
   return <><input aria-label="Draft" defaultValue="Unsaved name" /><AgentLifecycleAction lifecycle={lifecycle} canManage={owner} online={online} /><AgentLifecycleStatus lifecycle={lifecycle} online={online} /></>;
@@ -22,14 +23,14 @@ function Surface({ owner = true, online = false }) {
 function mount(owner = true, online = false) {
   setLanguage('en');
   useAuthStore.setState({ user: { id: 'u' } as never });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={client}><Surface owner={owner} online={online} /></QueryClientProvider>);
+  const client = createTestQueryClient();
+  render(withQueryClient(client, <Surface owner={owner} online={online} />));
   return client;
 }
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 it('explains that chat retains messages without processing them while stopping',async()=>{
   setLanguage('en');vi.stubGlobal('fetch',vi.fn(async()=>Response.json(snapshot('disabled','stopping',2))));
-  render(<QueryClientProvider client={new QueryClient()}><AgentLifecycleChatNotice agentId="a" name="Assistant" /></QueryClientProvider>);
+  render(withQueryClient(new QueryClient(), <AgentLifecycleChatNotice agentId="a" name="Assistant" />));
   await screen.findByText('Messages are kept, but this Agent will not process them.');
   expect(screen.queryByRole('button')).toBeNull();
 });
@@ -93,7 +94,7 @@ it('updates the mounted directory through a burst of reports and reads it once o
     useDirectoryLifecycleRefresh(query.refetch);
     return <output>{query.data[0].lifecycle_disabled ? 'Disabled' : 'Enabled'}</output>;
   }
-  render(<QueryClientProvider client={client}><Directory /></QueryClientProvider>);
+  render(withQueryClient(client, <Directory />));
   act(() => {
     for (const subscriber of subscribers) {
       for (let i=0; i<50; i++) subscriber.onEvent({eventType:'agent.lifecycle.changed',payload:snapshot('disabled','disabled',2)});

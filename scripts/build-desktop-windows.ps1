@@ -6,6 +6,7 @@ param(
     [string]$DefaultImOrigin = $env:CREWDEN_DEFAULT_IM_ORIGIN,
     [string]$OutDir = 'dist\desktop-windows-release',
     [string]$ExtraAppNote = '',
+    [switch]$VersionedReleaseBase,
     [switch]$SkipHostTests
 )
 
@@ -28,15 +29,28 @@ $build = 'dist\desktop-windows-build'
 $seedDir = Join-Path $build 'seed-archives'
 New-Item -ItemType Directory -Force $build, $seedDir, $OutDir | Out-Null
 
-if (!(Test-Path 'src\IM\frontend\dist\index.html')) {
-    if (!(Test-Path 'src\IM\frontend\node_modules')) {
+# Inno Setup 6.7.1 on the Windows builder does not install this translation.
+$zhMessages = Join-Path $build 'ChineseSimplified.isl'
+$zhHash = '7d544b9bb1d142cfa11f2e5d3cc8abe2e55f8e066c5124e3772675aa236e1278'
+if (!(Test-Path $zhMessages) -or (Get-FileHash -Algorithm SHA256 $zhMessages).Hash -ne $zhHash) {
+    Checked 'curl.exe' @('--proto', '=https', '--proto-redir', '=https', '--retry', '3',
+        '-fsSL', 'https://raw.githubusercontent.com/jrsoftware/issrc/cfdf48923178df4b4f040e038b423aa555a61ffc/Files/Languages/Unofficial/ChineseSimplified.isl',
+        '-o', $zhMessages)
+    if ((Get-FileHash -Algorithm SHA256 $zhMessages).Hash -ne $zhHash) {
+        throw 'Unexpected SHA-256 for the Simplified Chinese Inno Setup translation'
+    }
+}
+
+# The frontend imports the compiled product contracts from the workspace.
+if ($VersionedReleaseBase -or !(Test-Path 'apps\node\lib\cli.js') -or !(Test-Path 'packages\dsh-trajectory-viewer\dist\index.html')) {
+    Checked 'pnpm.cmd' @('build')
+}
+
+if ($VersionedReleaseBase -or !(Test-Path 'src\IM\frontend\dist\index.html')) {
+    if ($VersionedReleaseBase -or !(Test-Path 'src\IM\frontend\node_modules')) {
         Checked 'npm.cmd' @('--prefix', 'src/IM/frontend', 'ci')
     }
     Checked 'npm.cmd' @('--prefix', 'src/IM/frontend', 'run', 'build')
-}
-
-if (!(Test-Path 'apps\node\lib\cli.js') -or !(Test-Path 'packages\dsh-trajectory-viewer\dist\index.html')) {
-    Checked 'pnpm.cmd' @('build')
 }
 
 $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -45,13 +59,13 @@ $ref = @(
     '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll',
     '/r:Microsoft.CSharp.dll', '/r:System.Management.dll'
 )
-Checked $csc ($ref + @('/target:winexe', "/out:$build\DesktopGatewayHost.exe", 'packaging\desktop\windows\DesktopGatewayHost.cs'))
+Checked $csc ($ref + @('/target:winexe', "/out:$build\DesktopGatewayHost.exe", 'packaging\desktop\windows\DesktopGatewayHost.cs', 'packaging\windows-host\WindowsHostContract.generated.cs'))
 Copy-Item "$build\DesktopGatewayHost.exe" 'apps\node\lib\DesktopGatewayHost.exe' -Force
 
 if (!$SkipHostTests) {
     if (Test-Path 'packaging\windows-host\GatewayHost.cs') {
         New-Item -ItemType Directory -Force 'dist\windows-build' | Out-Null
-        Checked $csc ($ref + @('/target:winexe', '/out:dist\windows-build\GatewayHost.exe', 'packaging\windows-host\GatewayHost.cs'))
+        Checked $csc ($ref + @('/target:winexe', '/out:dist\windows-build\GatewayHost.exe', 'packaging\windows-host\GatewayHost.cs', 'packaging\windows-host\WindowsHostContract.generated.cs'))
     }
     Checked 'node' @('--test', 'apps/node/tests/desktop-windows-host.test.mjs')
     Checked 'cargo' @('test', '--manifest-path', 'apps/desktop/Cargo.toml')
@@ -84,6 +98,7 @@ $pyArgs = @(
 if ($Version) { $pyArgs += @('--version', $Version) }
 if ($SourceCommit) { $pyArgs += @('--source-commit', $SourceCommit) }
 if ($BaseUrl) { $pyArgs += @('--base-url', $BaseUrl) }
+if ($VersionedReleaseBase) { $pyArgs += '--versioned-release-base' }
 if ($DefaultImOrigin) { $pyArgs += @('--default-im-origin', $DefaultImOrigin) }
 if ($ExtraAppNote) { $pyArgs += @('--extra-app-note', $ExtraAppNote) }
 Checked 'python' $pyArgs

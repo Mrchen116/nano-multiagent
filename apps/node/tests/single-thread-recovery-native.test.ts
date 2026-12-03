@@ -72,8 +72,8 @@ it.each(['schedule', 'task'] as const)('discovers a durable native %s admission 
       return {marked: true};
     });
     client.rpc.handle('product.task_context.prepare', () => ({messages: [], revoked: []}));
-    client.rpc.handle('product.task_context.commit', () => null);
-    client.rpc.handle('product.task_execution.ack', () => null);
+    client.rpc.handle('product.task_context.commit', () => ({confirmed:[]}));
+    client.rpc.handle('product.task_execution.ack', () => ({ok:true}));
     client.rpc.handle('product.task_execution.snapshot', () => taskActive ? taskSnapshot : {kind: 'quiescent', tasks: []});
     client.rpc.handle('model.check', () => ({published: false}));
     await client.rpc.request('initialize', {protocol: 1, recoveryMarkers: true, agents: [agent],

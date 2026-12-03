@@ -755,7 +755,7 @@ export class NanoWorkflowEngine extends WorkflowEngine {
       this.namespaces,
     );
   }
-  async control(parent: Agent, id: string, action: string, ordinal?: number) {
+  async control(parent: Agent, id: string, action: string, ordinal?: number, target?: (id:string) => void) {
     const record = (await this.read(parent, id))[0]!;
     const live = this.live.get(id);
     if (!live) {
@@ -770,6 +770,10 @@ export class NanoWorkflowEngine extends WorkflowEngine {
         resumeFromRunId: id,
       });
       return { runId: run.id };
+    }
+    if ((action === "restart_child" || action === "stop_child") && ordinal !== undefined) {
+      const child = live.record.calls.find(call => call.ordinal === ordinal && call.state === 'running')?.attempts.at(-1)?.id;
+      if (child) target?.(child);
     }
     if (action === "pause") {
       live.control.pause();

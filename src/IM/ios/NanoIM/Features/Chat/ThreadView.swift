@@ -5,6 +5,8 @@ struct TopicEntryButton: View {
     let trailing: Bool
     let open: () -> Void
 
+    private var unreadCount: Int { max(0, summary.unread_count ?? 0) }
+
     var body: some View {
         Button(action: open) {
             HStack(spacing: 6) {
@@ -13,8 +15,27 @@ struct TopicEntryButton: View {
                         AvatarView(id: .threadParticipant(person), size: 18)
                     }
                 }.accessibilityHidden(true)
-                Text(L("\(summary.reply_count) 条回复", "\(summary.reply_count) replies"))
-                    .font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.accent).fixedSize()
+                if unreadCount > 0 {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(NanoTheme.accent)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                        Text(L(
+                            "\(summary.reply_count) 条回复 · \(unreadCount) 条新回复",
+                            "\(summary.reply_count) \(summary.reply_count == 1 ? "reply" : "replies") · \(unreadCount) new"
+                        ))
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(NanoTheme.accent)
+                        .fixedSize()
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(NanoTheme.accent.opacity(0.14), in: Capsule())
+                } else {
+                    Text(L("\(summary.reply_count) 条回复", summary.reply_count == 1 ? "1 reply" : "\(summary.reply_count) replies"))
+                        .font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.accent).fixedSize()
+                }
                 if let preview = summary.latest_preview, !preview.isEmpty {
                     Text(preview).font(.caption2).foregroundStyle(NanoTheme.muted).lineLimit(1)
                 } else if let latest = summary.latest_at {

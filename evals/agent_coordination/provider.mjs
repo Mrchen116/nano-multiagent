@@ -1,5 +1,6 @@
 /** Isolated Anthropic wire fixture. Only ordinary delegated workers are scripted. */
 import { createServer } from 'node:http';
+import { beginAnthropicReply } from '../../scripts/fixtures/anthropic-test-wire.mjs';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -25,17 +26,13 @@ function replace(value, entries) {
   return value;
 }
 
-function event(res, type, data = {}) {
-  res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n');
-}
-
 async function script(req, res, body, id, root) {
   const state = children.get(id) ?? { root, id, assignment: body.messages.find(m => m.role === 'user')?.content };
   children.set(id, state);
   record({ type: 'child_request', root, id, messages: JSON.parse(JSON.stringify(body.messages, redact)) });
-  res.writeHead(200, { 'content-type': 'text/event-stream' });
-  event(res, 'message_start', { message: { id: 'fixture-' + randomUUID(), type: 'message', role: 'assistant',
-    model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } } });
+  const reply = beginAnthropicReply(res, 'fixture-' + randomUUID(), {
+    model: body.model, inputTokens: 0, stopFields: { stop_reason: null, stop_sequence: null },
+  });
   if (state.finalCall) {
     const { id: callId, step } = state.finalCall;
     const receipt = body.messages.filter(message => Array.isArray(message.content))
@@ -43,29 +40,25 @@ async function script(req, res, body, id, root) {
     delete state.finalCall;
     if (!receipt || receipt.is_error) {
       record({ type: 'script_final_failed', root, id, step });
-      event(res, 'error', { error: { type: 'api_error', message: 'Final result was not accepted by the internal message tool' } });
+      reply.event('error', { error: { type: 'api_error', message: 'Final result was not accepted by the internal message tool' } });
       res.end();
       return;
     }
     record({ type: 'script_final_sent', root, id, step });
-    event(res, 'content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
-    event(res, 'content_block_delta', { index: 0, delta: { type: 'text_delta', text: '调查结果已发给主 Agent。' } });
-    event(res, 'content_block_stop', { index: 0 });
-    event(res, 'message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 0 } });
-    event(res, 'message_stop');
-    res.end();
+    reply.text('调查结果已发给主 Agent。', true);
+    reply.finish('end_turn', 0);
     return;
   }
   const deadline = Date.now() + 900_000;
   while (!pending.get(id)?.length && !res.destroyed && Date.now() < deadline) {
-    event(res, 'ping');
+    reply.event('ping');
     await delay(1000);
   }
   if (res.destroyed) return;
   const queued = pending.get(id)?.shift();
   if (!queued) {
     record({ type: 'script_timeout', root, id });
-    event(res, 'error', { error: { type: 'api_error', message: 'Evaluation worker timed out waiting for a scripted action' } });
+    reply.event('error', { error: { type: 'api_error', message: 'Evaluation worker timed out waiting for a scripted action' } });
     res.end();
     return;
   }
@@ -74,12 +67,8 @@ async function script(req, res, body, id, root) {
   const callId = 'fixture-' + randomUUID();
   if (queued.final) state.finalCall = { id: callId, step: queued.step };
   record({ type: 'script_emit', root, id, step: queued.step, tool, input });
-  event(res, 'content_block_start', { index: 0, content_block: { type: 'tool_use', id: callId, name: tool, input: {} } });
-  event(res, 'content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } });
-  event(res, 'content_block_stop', { index: 0 });
-  event(res, 'message_delta', { delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 0 } });
-  event(res, 'message_stop');
-  res.end();
+  reply.blocks([{ type: 'tool_use', id: callId, name: tool, input }]);
+  reply.finish('tool_use', 0);
 }
 
 function json(res, status, value) {

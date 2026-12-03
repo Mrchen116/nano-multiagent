@@ -1,7 +1,7 @@
+import { createTestQueryClient, withDataRouter } from "../../test/query-providers";
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { createMemoryRouter } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { OnboardingPage } from './onboarding-page';
 import { useAuthStore } from '../auth/auth-store';
@@ -9,18 +9,21 @@ import { TEST_AUTH_USER } from '../../test/render-router';
 import { setLanguage } from '../../i18n';
 import { getOnboarding, setupNode } from './onboarding-api';
 import { bindingTargetKey } from './binding-target';
-import { createPersonalAgent, getPersonalAgent } from '../personal-agent/personal-agent-api';
+import { createPersonalAgent, getPersonalAgent, type PersonalAgentState } from '../personal-agent/personal-agent-api';
 import { createConversation, listConversations } from '../chat/chat-api';
 vi.mock('./onboarding-api');
 vi.mock('../personal-agent/personal-agent-api');
 vi.mock('../chat/chat-api');
-const pa={binding:{binding_id:'b',agent_id:'a',owner_id:'o',owner_user_id:'u',node_id:'device',node_epoch:1,conversation_id:'existing',display_name:'Assistant',status:'active'},policy:{revision:1,excluded_conversation_ids:[]}};
+const pa={binding:{binding_id:'b',agent_id:'a',owner_id:TEST_AUTH_USER.owner_id,owner_user_id:TEST_AUTH_USER.id,node_id:'device',node_epoch:1,conversation_id:'existing',display_name:'Assistant',status:'active'},policy:{revision:1,excluded_conversation_ids:[]}} satisfies PersonalAgentState;
+const activeReceipt = async (input: {request_key: string; node_id: string}) => ({
+  ...pa, binding: {...pa.binding, request_key: input.request_key, node_id: input.node_id},
+});
 const computer = { node_id: 'device', node_name: 'My computer', alias: null, status: 'online' };
 const install = { available: true, origin: 'https://nano.example', command: 'install Nano', script_url: 'https://nano.example/install.sh' };
 const modelStatus = { revision: 'r1', services: [], models: [], catalog: [{provider: 'deepseek', display_name: 'DeepSeek', models: [{id: 'deepseek-chat'}]}], default_model: '', workspace_base: '/my-workspaces' };
-function mount(cache = new QueryClient({ defaultOptions: { queries: { retry: false } } }), path = '/onboarding') {
+function mount(cache = createTestQueryClient(), path = '/onboarding') {
  const router = createMemoryRouter([{ path: '/onboarding', element: <OnboardingPage /> }, { path: '/chat/:id', element: <p>Chat opened</p> }], { initialEntries: [path] });
- render(<QueryClientProvider client={cache}><RouterProvider router={router} /></QueryClientProvider>);
+ render(withDataRouter(cache, router));
  return router;
 }
 beforeEach(() => {
@@ -93,7 +96,7 @@ it('returns to computer recovery when an already-created assistant is offline', 
 
 it('creates an empty personal chat without sending an old setup goal', async () => {
  vi.mocked(setupNode).mockResolvedValue({...modelStatus, default_model:'m',models:[{provider:'p',model:'m'}]});
- vi.mocked(createPersonalAgent).mockResolvedValue(pa);
+ vi.mocked(createPersonalAgent).mockImplementation(activeReceipt);
  localStorage.setItem(`nano-onboarding:${TEST_AUTH_USER.id}`,JSON.stringify({goal:'Old setup draft'}));
  const router=mount();
  await screen.findByRole('heading',{name:'Name your personal assistant'});
@@ -205,7 +208,7 @@ it('offers a Windows download or handoff and waits for the specifically bound co
    }};
    const state = {nodes:[],agents:[],install:materials};
    vi.mocked(getOnboarding).mockResolvedValue(state);
-   const cache = new QueryClient({defaultOptions:{queries:{retry:false}}});
+   const cache = createTestQueryClient();
    mount(cache);
    const download = await screen.findByRole('link', {name:'Download Windows installer'});
    expect(download).toHaveAttribute('href',materials.windows_x64.download_url);
@@ -264,10 +267,10 @@ it('selects the authenticated reconnect target before resuming setup', async () 
 
 it.each([true,false])('resumes a pending assistant after refresh without mixing another draft (%s)', async (sameDraft) => {
  localStorage.setItem(`nano-onboarding:${TEST_AUTH_USER.id}`,JSON.stringify({requestKey:sameDraft?'original-key':'other-key',nodeId:'other-device',name:'',avatar:7}));
- const pending={...pa,binding:{...pa.binding,status:'pending'},creation:{request_key:'original-key'}};
+ const pending={...pa,binding:{...pa.binding,status:'pending'},creation:{request_key:'original-key'}} satisfies PersonalAgentState;
  vi.mocked(getPersonalAgent).mockResolvedValue(pending);
  vi.mocked(getOnboarding).mockResolvedValue({nodes:[{...computer,node_id:'other-device'},computer],agents:[],install});
- vi.mocked(createPersonalAgent).mockRejectedValueOnce(new Error('not ready')).mockResolvedValueOnce(pa);
+ vi.mocked(createPersonalAgent).mockRejectedValueOnce(new Error('not ready')).mockImplementationOnce(activeReceipt);
  const router=mount();
  await userEvent.click(await screen.findByRole('button',{name:'Retry setup'}));
  expect(await screen.findByRole('alert')).toHaveTextContent('Your computer has not confirmed creation');
@@ -288,7 +291,7 @@ it('retries a stranded assistant on the selected online computer and preserves i
  vi.mocked(createPersonalAgent).mockImplementationOnce(async () => {
    vi.mocked(getPersonalAgent).mockResolvedValue({binding:null,policy:null});
    throw Object.assign(new Error('timeout'),{code:'node_capabilities_timeout'});
- }).mockResolvedValueOnce(pa);
+ }).mockImplementationOnce(activeReceipt);
  const router=mount();
  await userEvent.selectOptions(await screen.findByRole('combobox',{name:'Choose computer'}), 'new');
  await userEvent.click(await screen.findByRole('button',{name:'Retry setup'}));
@@ -341,4 +344,131 @@ it('maps pre-persistence node_offline and node_capabilities_timeout errors to di
  expect(vi.mocked(createPersonalAgent).mock.calls[1]![0].request_key).toBe(
    vi.mocked(createPersonalAgent).mock.calls[0]![0].request_key,
  );
+});
+
+it.each(['active', 'rejected'])('confirms the same pending creation after one click and handles %s', async outcome => {
+  vi.mocked(setupNode).mockResolvedValue({...modelStatus, default_model:'m', models:[{provider:'p',model:'m'}]});
+  const waiting = Object.assign(new Error('awaiting receipt'), {status:503, code:'config_apply_pending'});
+  const cache = createTestQueryClient();
+  vi.mocked(createPersonalAgent).mockImplementationOnce(async input => {
+    vi.mocked(getPersonalAgent).mockResolvedValue({...pa, binding:{...pa.binding,status:'pending'}, creation:{request_key:input.request_key}});
+    throw waiting;
+  }).mockRejectedValueOnce(waiting).mockImplementationOnce(async input => {
+    if (outcome === 'rejected') throw Object.assign(new Error('rejected'), {status:409, code:'invalid_agent_config'});
+    return activeReceipt(input);
+  });
+  const router = mount(cache);
+  await userEvent.click(await screen.findByRole('button', {name:'Create personal assistant'}));
+  await waitFor(() => expect(createPersonalAgent).toHaveBeenCalledTimes(2));
+  const original = vi.mocked(createPersonalAgent).mock.calls[0][0];
+  expect(vi.mocked(createPersonalAgent).mock.calls[1][0]).toEqual({...original, confirm_binding_id:'b'});
+  expect(screen.getByRole('button', {name:'Preparing…'})).toBeDisabled();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  await act(async () => { await cache.refetchQueries({queryKey:['personal-agent', TEST_AUTH_USER.id]}); });
+  if (outcome === 'active') {
+    await screen.findByText('Chat opened');
+    expect(router.state.location.pathname).toBe('/chat/existing');
+  } else {
+    expect(await screen.findByRole('button', {name:'Retry setup'})).toBeEnabled();
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    await act(async () => { await cache.refetchQueries({queryKey:['personal-agent', TEST_AUTH_USER.id]}); });
+  }
+  expect(createPersonalAgent).toHaveBeenCalledTimes(3);
+  expect(vi.mocked(createPersonalAgent).mock.calls[2][0]).toEqual({...original, confirm_binding_id:'b'});
+});
+
+
+it.each(['leaves', 'disconnects'])('stops confirming a saved receipt when the user %s', async interruption => {
+  vi.mocked(setupNode).mockResolvedValue({...modelStatus, default_model:'m', models:[{provider:'p',model:'m'}]});
+  const waiting = Object.assign(new Error('awaiting receipt'), {status:503, code:'config_apply_pending'});
+  const cache = createTestQueryClient();
+  vi.mocked(createPersonalAgent).mockImplementationOnce(async input => {
+    vi.mocked(getPersonalAgent).mockResolvedValue({...pa, binding:{...pa.binding,status:'pending'}, creation:{request_key:input.request_key}});
+    throw waiting;
+  }).mockRejectedValue(waiting);
+  const router = mount(cache);
+  await userEvent.click(await screen.findByRole('button', {name:'Create personal assistant'}));
+  await waitFor(() => expect(createPersonalAgent).toHaveBeenCalledTimes(2));
+  if (interruption === 'leaves') {
+    await act(async () => { await router.navigate('/chat/other'); });
+    await act(async () => { await router.navigate('/onboarding'); });
+  } else {
+    const key = ['onboarding', TEST_AUTH_USER.id];
+    await act(async () => { cache.setQueryData(key, {nodes:[{...computer,status:'offline'}], agents:[], install}); });
+    await screen.findByRole('heading', {name:'Connect your computer'});
+    await act(async () => { cache.setQueryData(key, {nodes:[computer], agents:[], install}); });
+  }
+  expect(await screen.findByRole('button', {name:'Retry setup'})).toBeEnabled();
+  await act(async () => { await cache.refetchQueries({queryKey:['personal-agent', TEST_AUTH_USER.id]}); });
+  expect(createPersonalAgent).toHaveBeenCalledTimes(2);
+});
+
+it.each(['pending', 'active'])('keeps the model page when the creation receipt arrives after Back (%s)', async result => {
+  vi.mocked(setupNode).mockResolvedValue({...modelStatus, default_model:'m', models:[{provider:'p',model:'m'}]});
+  const cache = createTestQueryClient();
+  let finish!: () => void;
+  const waitForReceipt = new Promise<void>(resolve => { finish = resolve; });
+  vi.mocked(createPersonalAgent).mockImplementationOnce(async input => {
+    await waitForReceipt;
+    if (result === 'active') return activeReceipt(input);
+    vi.mocked(getPersonalAgent).mockResolvedValue({...pa,binding:{...pa.binding,status:'pending'},creation:{request_key:input.request_key}});
+    throw Object.assign(new Error('awaiting receipt'), {status:503,code:'config_apply_pending'});
+  }).mockImplementation(activeReceipt);
+  const router = mount(cache);
+  await userEvent.click(await screen.findByRole('button',{name:'Create personal assistant'}));
+  await userEvent.click(screen.getByRole('button',{name:'← Back'}));
+  await act(async () => { finish(); });
+  await waitFor(() => expect(cache.isMutating()).toBe(0));
+  await act(async () => { await cache.refetchQueries({queryKey:['personal-agent',TEST_AUTH_USER.id]}); });
+  expect(router.state.location.pathname).toBe('/onboarding');
+  expect(screen.getByRole('heading',{name:'Connect a model'})).toBeInTheDocument();
+  expect(createPersonalAgent).toHaveBeenCalledTimes(1);
+});
+
+it('stays on computer recovery when the success refresh also reports the target offline', async () => {
+  vi.mocked(setupNode).mockResolvedValue({...modelStatus, default_model:'m', models:[{provider:'p',model:'m'}]});
+  vi.mocked(createPersonalAgent).mockImplementationOnce(async input => {
+    vi.mocked(getOnboarding).mockResolvedValue({nodes:[{...computer,status:'offline'}],agents:[],install});
+    return activeReceipt(input);
+  });
+  const cache = createTestQueryClient();
+  const router = mount(cache);
+  await userEvent.click(await screen.findByRole('button',{name:'Create personal assistant'}));
+  await waitFor(() => expect(cache.isMutating()).toBe(0));
+  expect(await screen.findByRole('heading',{name:'Connect your computer'})).toBeInTheDocument();
+  expect(router.state.location.pathname).toBe('/onboarding');
+});
+
+
+it.each(['owner_id', 'node_id', 'binding_id', 'request_key'])('keeps the current page when a recovered receipt has a different %s', async field => {
+  vi.mocked(getPersonalAgent).mockResolvedValue({...pa,binding:{...pa.binding,status:'pending'},creation:{request_key:'saved'}});
+  vi.mocked(createPersonalAgent).mockImplementationOnce(async input => {
+    const receipt = await activeReceipt(input);
+    return {...receipt,binding:{...receipt.binding,[field]:'another'}};
+  });
+  const cache = createTestQueryClient();
+  const router = mount(cache);
+  await userEvent.click(await screen.findByRole('button',{name:'Retry setup'}));
+  await waitFor(() => expect(cache.isMutating()).toBe(0));
+  expect(screen.getByRole('button',{name:'Retry setup'})).toBeEnabled();
+  expect(router.state.location.pathname).toBe('/onboarding');
+  expect(createPersonalAgent).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the active onboarding form and typed assistant name mounted when background onboarding polling fails', async () => {
+  vi.mocked(setupNode).mockResolvedValue({ ...modelStatus, default_model: 'm', models: [{ provider: 'p', model: 'm' }] });
+  const cache = createTestQueryClient();
+  mount(cache);
+  const input = await screen.findByLabelText('Name your assistant');
+  await userEvent.clear(input);
+  await userEvent.type(input, 'Draft PA');
+
+  vi.mocked(getOnboarding).mockRejectedValue(new Error('network blip'));
+  await act(async () => {
+    await cache.invalidateQueries({ queryKey: ['onboarding', TEST_AUTH_USER.id] });
+  });
+
+  expect(await screen.findByText(/Could not refresh setup progress/)).toBeVisible();
+  expect(screen.queryByText(/Setup progress could not be loaded/)).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Name your assistant')).toHaveValue('Draft PA');
 });

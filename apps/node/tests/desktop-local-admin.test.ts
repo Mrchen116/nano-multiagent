@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,8 +45,45 @@ it.each(workspaceParents)('resolves workspace file URLs against real files under
   }
 });
 
+it('withholds invalid local configuration and its credentials during inspection', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'desktop-inspect-privacy-'));
+  try {
+    const configPath = join(dir, 'config.yaml');
+    const marker = 'SYNTHETIC_INSPECT_SECRET';
+    await writeFile(configPath, `im_service:\n  token: ${marker}\n  broken: [\n`);
+    const error = await inspectLocalNode({origin: 'https://im.example', ownerId: 'other-user', configPath}).catch(e => e);
+    expect(error).toMatchObject({status: 500, errorCode: 'local_inspect_failed'});
+    expect(String(error)).not.toContain(marker);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+it('inspects a fresh Desktop connection without loading Gateway configuration or runtime modules', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'desktop-unbound-imports-'));
+  try {
+    const guard = join(dir, 'observe.mjs');
+    await writeFile(guard, `import {registerHooks} from 'node:module';
+registerHooks({load(url, context, next) {
+  if (url.includes('/apps/node/lib/configuration.js') || url.includes('/packages/dsh-integration/lib/')) {
+    console.error('unneeded: ' + url);
+  }
+  return next(url, context);
+}});`);
+    const {stdout, stderr} = await promisify(execFile)(process.execPath, [
+      '--import', pathToFileURL(guard).href, 'apps/node/lib/cli.js', 'local-admin', 'inspect',
+      '--origin', 'http://192.168.1.20', '--owner-id', 'owner',
+    ], {env: {...process.env, NANO_INSTALL_ROOT: dir}});
+    expect(JSON.parse(stdout)).toMatchObject({ok: true, status: 200, data: {ownership: 'unbound'}});
+    expect(stderr).not.toContain('unneeded:');
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
 it('enforces owner_id isolation, probes workers with candidate PATH, validates empty-node approval models, toggles autostart in isolation, and blocks workspace escapes & executables', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'nano-desktop-admin-'));
+  // The gateway names its LaunchAgent using the canonical config path (macOS /var is a symlink).
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'nano-desktop-admin-')));
   const installRoot = join(root, 'nano-home');
   const autostartDir = join(root, 'autostart');
   const customBin = join(root, 'custom-bin');

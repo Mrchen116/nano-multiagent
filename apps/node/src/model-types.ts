@@ -28,7 +28,7 @@ export interface ModelConfiguration {
 }
 /** Only errors constructed by the product layer may be shown across the setup relay. */
 export class ModelSetupError extends Error {
-  constructor(readonly code: 'invalid' | 'conflict' | 'in_use' | 'busy', message: string, readonly dependencies?: {agent_id: string; display_name: string}[]) {
+  constructor(readonly code: 'invalid' | 'conflict' | 'in_use' | 'busy' | 'verifier_unavailable' | 'verifier_prepare_timeout' | 'verification_timeout', message: string, readonly dependencies?: {agent_id: string; display_name: string}[]) {
     super(message);
   }
 }

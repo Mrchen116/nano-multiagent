@@ -1,3 +1,5 @@
+import { JSDOM } from 'jsdom';
+import { agentPage, publicInstall, readBootstrap } from '@nano/product-contracts/im-bootstrap';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,12 +52,22 @@ it.each([
     expect(page.headers['set-cookie']).toBeUndefined();
     const raw=page.body.match(/<script id="nano-page-bootstrap" type="application\/json">(.*?)<\/script>/)![1]!;
     const bootstrap=JSON.parse(raw);
+    const { window } = new JSDOM(page.body);
+    try {
+      expect(readBootstrap(window.document, agentPage)?.session.user.id).toBe(registered.json().user.id);
+      expect(readBootstrap(window.document, publicInstall)?.origin).toBe(publicUrl);
+    } finally { window.close(); }
     expect(raw).not.toContain('<img');
     expect(raw).not.toContain('refresh_token');
     expect(bootstrap.session.user.id).toBe(registered.json().user.id);
     expect(bootstrap.data).not.toHaveProperty('/im/v1/agents/missing/settings?view=saved');
     expect((await app.inject({url:'/im/v1/auth/me',headers:{authorization:`Bearer ${bootstrap.session.access_token}`}})).statusCode).toBe(200);
     expect((await app.inject({url:'/settings/agents/missing'})).body).not.toContain('nano-page-bootstrap');
+    for (const url of ['/', '/chat', '/chat/example', '/settings/agents', '/settings/agents/new']) {
+      const entry = await app.inject({url, headers:{cookie}});
+      const seed = JSON.parse(entry.body.match(/<script id="nano-page-bootstrap" type="application\/json">(.*?)<\/script>/)![1]!);
+      expect(seed.data).toEqual({'/im/v1/nodes?include=creation_capabilities': []});
+    }
     const refreshed=await app.inject({method:'POST',url:'/im/v1/auth/refresh',headers:{...headers,cookie},payload:{}});
     expect(refreshed.statusCode).toBe(200);
     const refreshedCookie=String(refreshed.headers['set-cookie']).split(';')[0]!;

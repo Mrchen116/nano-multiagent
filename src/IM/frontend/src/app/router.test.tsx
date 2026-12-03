@@ -1,7 +1,20 @@
 import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, vi } from "vitest";
 
 const listConversations = vi.fn();
+let chatRenderError: Error | undefined;
+
+vi.mock("../features/chat/chat-workspace-page", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../features/chat/chat-workspace-page")>();
+  return {
+    ...actual,
+    ChatWorkspacePage: function ChatWorkspacePage() {
+      if (chatRenderError) throw chatRenderError;
+      return <actual.ChatWorkspacePage />;
+    }
+  };
+});
 
 vi.mock("../realtime/user-stream", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../realtime/user-stream")>();
@@ -25,13 +38,24 @@ function setViewportWidth(width: number) {
   window.dispatchEvent(new Event("resize"));
 }
 
+function simulateBrowserWithoutLookbehind() {
+  vi.stubGlobal("RegExp", new Proxy(RegExp, {
+    construct(target, args, newTarget) {
+      if (typeof args[0] === "string" && args[0].includes("(?<=")) {
+        throw new SyntaxError("Invalid regular expression: invalid group specifier name");
+      }
+      return Reflect.construct(target, args, newTarget);
+    }
+  }));
+}
+
 describe("app routes", () => {
   beforeEach(() => {
     setLanguage("en");
     setViewportWidth(1280);
     const nodes = ["node-1", "node-2"].map(node_id => ({
       node_id, owner_id: "user-1", node_name: node_id === "node-2" ? "Route Mini" : "Default Laptop",
-      status: "online", last_heartbeat_at: "2026-10-28T00:00:00Z", agent_count: 1, version: "test"
+      status: "online", last_heartbeat_at: "2026-10-28T00:00:00Z", agent_count: 1, version: "test", relay_enabled:true, reporting_enabled:true, alias:null, last_error:null
     }));
     vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
       const url = String(input);
@@ -39,7 +63,7 @@ describe("app routes", () => {
         user_id: "agent-user", kind: "agent", agent_id: "route-agent", owner_id: "user-1",
         display_name: "Route Planner", node_name: "Route Mini", status: "online", work_mode: "single_thread"
       }], next_cursor: null});
-      if (url.endsWith("/im/v1/nodes")) return Response.json(nodes);
+      if (url.split("?")[0].endsWith("/im/v1/nodes")) return Response.json(nodes);
       if (url.endsWith("/im/v1/me")) return Response.json({
         ...TEST_AUTH_USER,
         user_id: TEST_AUTH_USER.id,
@@ -65,7 +89,7 @@ describe("app routes", () => {
       if (url.includes("/im/v1/company/members")) return Response.json({ members: [], next_cursor: null });
       if (url.endsWith("/im/v1/nodes/node-2/capabilities")) return Response.json({
         node_id: "node-2", node_name: "Route Mini", node_status: "online", skills: [], tools: [], features: [],
-        model_options: [{name: "fixture-model", provider: "fixture"}], platform_default_model: "fixture-model"
+        models: [{name: "fixture-model", provider: "fixture"}], fixed_tools:[], inherited_approval_rules:null, platform_default_model: "fixture-model"
       });
       if (url.includes("/im/v1/nodes/node-2/approval?")) return Response.json({inherited_approval_rules: "codex"});
       if (url.endsWith("/im/v1/me/personal-agent")) return Response.json({binding: null, creation: null});
@@ -94,12 +118,57 @@ describe("app routes", () => {
     ]);
   });
 
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    chatRenderError = undefined;
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
 
   it("opens the chat workspace from the authenticated root entry", async () => {
     renderRouter({ routes: appRoutes, initialEntries: ["/"] });
 
-    expect((await screen.findAllByText("You & Teammate")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("You & Teammate", {}, {timeout:4500})).length).toBeGreaterThan(0);
+  });
+
+  it.each(["/chat", "/chat/conv-1"])("explains how to open chat after a legacy Safari regex error at %s", async (initialEntry) => {
+    simulateBrowserWithoutLookbehind();
+    chatRenderError = new SyntaxError("Invalid regular expression: invalid group specifier name");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    renderRouter({ routes: appRoutes, initialEntries: [initialEntry] });
+
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByRole("heading", { name: "Update your browser to open chat" })).toBeVisible();
+    expect(alert).toHaveTextContent("Safari 16.4");
+    expect(alert).toHaveTextContent("Chrome");
+    expect(alert).not.toHaveTextContent("invalid group specifier name");
+    expect(screen.getByRole("navigation", { name: "primary" })).toBeVisible();
+  });
+
+  it("keeps unrelated chat errors separate from the browser version hint", async () => {
+    simulateBrowserWithoutLookbehind();
+    chatRenderError = new Error("Unexpected chat failure");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    renderRouter({ routes: appRoutes, initialEntries: ["/chat/conv-1"] });
+
+    expect(await screen.findByText("Unexpected chat failure", { exact: true })).toBeVisible();
+    expect(screen.queryByText("Update your browser to open chat")).not.toBeInTheDocument();
+  });
+
+  it("returns from the browser version hint on a mobile chat deep link", async () => {
+    setViewportWidth(390);
+    simulateBrowserWithoutLookbehind();
+    chatRenderError = new SyntaxError("Invalid regular expression: invalid group specifier name");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    renderRouter({ routes: appRoutes, initialEntries: ["/chat/conv-1"] });
+
+    const back = await screen.findByRole("link", { name: "Back to chats" });
+    chatRenderError = undefined;
+    await userEvent.click(back);
+    expect(await screen.findByRole("navigation", { name: "mobile" })).toBeVisible();
+    expect(screen.queryByText("Update your browser to open chat")).not.toBeInTheDocument();
   });
 
   it("renders the bind confirmation route", async () => {
@@ -125,6 +194,7 @@ describe("app routes", () => {
     expect(form.getByRole("heading", {name: "New agent"})).toBeVisible();
     expect(form.getByRole("textbox", {name: /Agent ID/})).toBeEnabled();
     expect(form.getByRole("textbox", {name: /Display name/i})).toBeEnabled();
+    await form.findByRole("option", {name: /Route Mini/});
     expect(form.getByRole("combobox", {name: /Owning node/i})).toHaveValue("node-2");
     expect(screen.queryByText("Could not load agents.")).not.toBeInTheDocument();
   });

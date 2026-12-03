@@ -2,6 +2,7 @@ import { Pin } from 'lucide-react';
 import { useTranslation } from '../../../i18n';
 import type { Conversation } from '../chat-types';
 import { AssistantIllustration, Avatar, agentAvatarId } from './avatar';
+import { ConversationMutedIcon, ConversationUnreadBadge } from './conversation-unread-badge';
 import { conversationPreview, formatConversationDate } from './conversation-preview';
 
 /** Keep the owner's assistant pinned while showing the same live summary as other chats. */
@@ -24,11 +25,12 @@ export function PersonalAgentEntry({ name, agentId, pending = false, conversatio
         <span className="chat-sidebar-row-title-line">
           <span className="chat-sidebar-row-title">{title}</span>
           <Pin className="pa-entry-pin" aria-hidden="true" />
+          {!pending && <ConversationMutedIcon muted={conversation?.is_muted} />}
           {time && <span className="chat-sidebar-row-time">{time}</span>}
         </span>
         <span className="chat-sidebar-row-preview-line">
           <span className="chat-sidebar-row-preview">{preview || t(name && !pending ? 'pa.role' : 'firstUse.continue')}</span>
-          {!pending && (conversation?.unread_count ?? 0) > 0 && <span className="chat-sidebar-row-unread" aria-label={`${conversation!.unread_count} unread`}>{conversation!.unread_count}</span>}
+          {!pending && conversation && <ConversationUnreadBadge conversation={conversation} />}
         </span>
       </span>
     </button>

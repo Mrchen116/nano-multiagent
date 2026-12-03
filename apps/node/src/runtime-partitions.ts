@@ -1,3 +1,4 @@
+import {modelControl, type ControlResult, type NotificationListener} from '@nano/product-contracts/runtime-rpc';
 import type { AgentConfiguration, RuntimePort, SessionBinding } from '@nano/product-contracts';
 import {decodeRuntimeInput, decodeRuntimeResult, isRuntimeMethod, type RuntimeInput, type RuntimeMethod,
   type RuntimeOutput, type RuntimeRequestInput, type ScheduleAction} from '@nano/product-contracts/runtime-rpc';
@@ -8,6 +9,7 @@ export interface PartitionRuntime {
   readonly available: boolean;
   handle(method: string, handler: (params: unknown) => unknown | Promise<unknown>): void;
   start(): Promise<void>;
+  resumeAfterDependency(needed: () => boolean): Promise<void>;
   shutdown(): Promise<void>;
 }
 export interface RuntimePartition {
@@ -43,8 +45,9 @@ export class RuntimePartitions {
   private readonly sessionAgents = new Map<string, string>();
   private readonly approvals = new Map<string, {partition: RuntimePartition; agentId: string; sessionId: string}>();
   private readonly handlers = new Map<string, (params: unknown) => unknown | Promise<unknown>>();
-  private readonly listeners = new Set<(method: string, params: unknown) => void>();
+  private readonly listeners = new Set<NotificationListener>();
   private readonly starting = new Map<string, Promise<void>>();
+  private readonly awaitingModelSnapshot = new Set<RuntimePartition>();
   private started = false;
   constructor(private readonly options: Options) {
     this.create('ordinary');
@@ -84,6 +87,7 @@ export class RuntimePartitions {
     if (partition) {
       const index=partition.agents.findIndex(agent=>agent.agentId===agentId);
       if (index!==-1) partition.agents.splice(index,1);
+      if (!partition.agents.length) this.awaitingModelSnapshot.delete(partition);
     }
     this.agents.delete(agentId);
     for (const [id,owner] of this.sessionAgents) if (owner===agentId) {
@@ -103,8 +107,9 @@ export class RuntimePartitions {
     return {
       capture: () => this.scoped(partition, generation ?? partition.generation),
       request: (method, input) => this.scopedRequest(partition, current, method, input),
-      onNotification: listener => partition.runtime.onNotification((method, value) => {
-        try { if(this.validateOrigin(partition, value, true)) this.execution(object(value), () => listener(method, value)); } catch (error) { this.options.onError(error); }
+      onNotification: listener => partition.runtime.onNotification((...notice) => {
+        const [, value] = notice;
+        try { if(this.validateOrigin(partition, value, true)) this.execution(object(value), () => listener(...notice)); } catch (error) { this.options.onError(error); }
       }),
     };
   }
@@ -144,11 +149,48 @@ export class RuntimePartitions {
     for (const [id, owner] of this.approvals) if (owner.partition === partition) this.approvals.delete(id);
     return closed;
   }
-  onNotification(listener: (method: string, params: unknown) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
+  onNotification(listener: NotificationListener) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   handle(method: string, handler: (params: unknown) => unknown | Promise<unknown>) {
     this.handlers.set(method, handler);
     for (const partition of this.partitions.values()) this.attachHandler(partition, method, handler);
   }
+  /** Clear the previous attempt's snapshot dependency before any new launch can fail.
+   *
+   * Args:
+   *   partition: The runtime starting a fresh process.
+   */
+  beginLaunchAttempt(partition: RuntimePartition): void {
+    this.awaitingModelSnapshot.delete(partition);
+  }
+
+  /** Read the shared model setup for a starting personal runtime.
+   *
+   * Args:
+   *   partition: The personal binding whose initialization needs the snapshot.
+   * Returns:
+   *   The ordinary runtime's snapshot for the existing model.setup.sync RPC.
+   */
+  async personalModelSnapshot(partition: RuntimePartition): Promise<ControlResult<'model.setup.snapshot'>> {
+    this.awaitingModelSnapshot.add(partition);
+    const snapshot = await this.partitions.get('ordinary')!.runtime.request('model.setup.snapshot', {});
+    // Failures after this point belong to the personal runtime's own crash budget.
+    this.awaitingModelSnapshot.delete(partition);
+    return modelControl['model.setup.snapshot'].result.parse(snapshot);
+  }
+
+  /** Resume live personal bindings waiting on the recovered ordinary runtime.
+   *
+   * Args:
+   *   current: Whether the ordinary instance that signalled readiness still owns that generation.
+   */
+  async resumeModelDependents(current: () => boolean): Promise<void> {
+    await Promise.all(Array.from(this.awaitingModelSnapshot, async partition => {
+      const needed = () => current() && this.awaitingModelSnapshot.has(partition)
+        && partition.agents.some(({agentId}) => this.options.allowed?.(agentId) !== false && !this.options.retired?.(agentId));
+      if (needed()) await partition.runtime.resumeAfterDependency(needed).catch(this.options.onError);
+    }));
+  }
+
   async start(): Promise<void> {
     this.started = true;
     await this.startPartition(this.partitions.get('ordinary')!);
@@ -156,7 +198,12 @@ export class RuntimePartitions {
     await Promise.all([...this.partitions.values()].filter(p => p.key !== 'ordinary').map(p => this.startPartition(p).catch(this.options.onError)));
   }
   async startAgent(agentId: string) { this.started = true; await this.startPartition(this.partitions.get('ordinary')!); await this.startPartition(this.forAgent(agentId)); }
-  async shutdown() { await Promise.all([...this.partitions.values()].map(p => p.runtime.shutdown())); }
+  async shutdown() {
+    this.awaitingModelSnapshot.clear();
+    const results=await Promise.allSettled([...this.partitions.values()].map(p => p.runtime.shutdown()));
+    const failure=results.find(result=>result.status==='rejected');
+    if(failure) throw failure.reason;
+  }
   private async startPartition(partition: RuntimePartition): Promise<void> {
     if (partition.runtime.available) return;
     const prior = this.starting.get(partition.key); if (prior) return prior;
@@ -168,7 +215,8 @@ export class RuntimePartitions {
     partition.runtime = this.options.create(partition);
     this.partitions.set(key, partition);
     for (const [method, handler] of this.handlers) this.attachHandler(partition, method, handler);
-    partition.runtime.onNotification((method, value) => {
+    partition.runtime.onNotification((...notice) => {
+      const [method, value] = notice;
       try {
         if(!this.validateOrigin(partition, value, true)) return;
         const data = object(value);
@@ -180,7 +228,7 @@ export class RuntimePartitions {
           if (method === 'approval.request') this.approvals.set(data.requestId, {partition, agentId, sessionId: data.sessionId});
           else this.approvals.delete(data.requestId);
         }
-        this.execution(data, () => { for (const listener of this.listeners) listener(method, value); });
+        this.execution(data, () => { for (const listener of this.listeners) listener(...notice); });
       } catch (error) { this.options.onError(error); }
     });
     return partition;

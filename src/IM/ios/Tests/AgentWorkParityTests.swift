@@ -57,6 +57,24 @@ struct AgentWorkParityTests {
         #expect(try delivery(#"{"work_facts":[{"type":"message_sent","conversation_id":"chat","message_id":"sent"}]}"#)?.conversation == "chat")
     }
 
+    @Test func toolNavigationKeepsCreatedProfilesSeparateFromExecutionTargets() throws {
+        let failed: AgentWorkItem = try decode(#"{"item_id":"call","seq":1,"kind":"tool","has_exact_child":true,"payload":{"name":"agent_creation","status":"failed","input":{"agent_id":"intended"},"detail":{"child_session_id":"unverified"}}}"#)
+        #expect(failed.execution_links == nil)
+        #expect(failed.createdAgentID == nil)
+
+        let created: AgentWorkItem = try decode(#"{"item_id":"call","seq":2,"kind":"tool","payload":{"name":"agent_creation","status":"completed","detail":{"status":"created","agent":{"agent_id":"new-agent"},"urls":{"settings":"https://example.test/settings/agents/new-agent"}}}}"#)
+        #expect(created.createdAgentID == "new-agent")
+        #expect(created.execution_links == nil)
+
+        let steps: AgentWorkItem = try decode(#"{"item_id":"call","seq":3,"kind":"tool","payload":{"name":"workflow"},"execution_links":[{"kind":"child","session_id":"first","title":"Review","turn_id":"8"},{"kind":"child","session_id":"second","title":"Build"}]}"#)
+        #expect(steps.execution_links?.map(\.session_id) == ["first", "second"])
+        #expect(steps.execution_links?.first?.turn_id == "8")
+        #expect(steps.execution_links?.last?.kind == .child)
+
+        let existing: AgentWorkItem = try decode(#"{"item_id":"call","seq":4,"kind":"tool","payload":{"name":"wait_agent"},"execution_links":[{"kind":"related","session_id":"first"}]}"#)
+        #expect(existing.execution_links?.first?.kind == .related)
+    }
+
     @Test func emptyEventsNeverBecomeTimestampOnlyRows() {
         func event(_ seq: Int, _ kind: String, _ payload: [String: JSONValue]) -> AgentWorkItem {
             AgentWorkItem(item_id: String(seq), seq: seq, kind: kind, observed_at: "2026-11-21T02:42:44Z", payload: payload)

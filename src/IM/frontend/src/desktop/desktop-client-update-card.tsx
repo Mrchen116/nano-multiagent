@@ -1,15 +1,10 @@
-import { useTranslation } from "../i18n";
 import { isDesktopClient } from "./desktop-context";
 import "./desktop.css";
-import { localizeUpdaterError } from "./desktop-update-pill";
+import {
+  AutoUpdateSwitch, UpdateProgress, installerActionLabel, localizeUpdaterError,
+  switchActionLabel, updateCommands, updateFacts, useUpdateLanguage,
+} from "./desktop-update-presentation";
 import { useDesktopUpdater } from "./use-desktop-updater";
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024 * 1024) {
-    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  }
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 /** Top-pinned Crewden Desktop client version & seamless auto-update card on `/settings/nodes`
  * (works identically in pure-chat unbound mode and bound local-node mode).
@@ -17,14 +12,12 @@ function formatBytes(bytes: number): string {
 export function DesktopClientUpdateCard() {
   const desktop = isDesktopClient();
   const updater = useDesktopUpdater();
-  const { i18n } = useTranslation();
-  const zh = i18n.language.startsWith("zh");
-  const text = (cn: string, en: string) => (zh ? cn : en);
+  const { text, zh } = useUpdateLanguage();
 
   if (!desktop || !updater.snapshot) return null;
   const snap = updater.snapshot;
-  const isWin = snap.platform === "win32-x64";
-  const targetVer = snap.target?.version ?? "";
+  const { isWin, targetVer, hotAvailable, waiting, macInstallerReady, needsGatekeeperHint } = updateFacts(snap);
+  const actions = updateCommands(snap, updater);
 
   let badgeClass = "online";
   let badgeText = updater.manualCheckFeedback
@@ -37,16 +30,10 @@ export function DesktopClientUpdateCard() {
   let description = text("更新来自当前连接的 IM 服务。", "Updates come from your connected IM server.");
 
   let cta = (
-    <button
-      type="button"
-      className="desktop-btn"
-      disabled={updater.checkPending || snap.phase === "checking"}
-      data-testid="desktop-client-check-btn"
-      onClick={() => void updater.triggerCheck()}
-    >
-      {updater.checkPending || snap.phase === "checking"
-        ? text("正在检查…", "Checking…")
-        : text("检查更新", "Check for updates")}
+    <button {...actions.check} className="desktop-btn" data-testid="desktop-client-check-btn">
+      {actions.check.disabled
+      ? text("正在检查…", "Checking…")
+      : text("检查更新", "Check for updates")}
     </button>
   );
 
@@ -58,16 +45,10 @@ export function DesktopClientUpdateCard() {
       "A previous local update was interrupted. Your chats and workspaces are safe—click once to restart and recover.",
     );
     cta = (
-      <button
-        type="button"
-        className="desktop-btn primary"
-        disabled={updater.recoverPending}
-        data-testid="desktop-client-recover-btn"
-        onClick={() => void updater.triggerRecoverLocalNode()}
-      >
+      <button {...actions.recover} className="desktop-btn primary" data-testid="desktop-client-recover-btn">
         {updater.recoverPending
-          ? text("正在恢复…", "Recovering…")
-          : text("一键重启恢复", "Restart & recover")}
+        ? text("正在恢复…", "Recovering…")
+        : text("一键重启恢复", "Restart & recover")}
       </button>
     );
   } else if (snap.phase === "up_to_date") {
@@ -99,16 +80,11 @@ export function DesktopClientUpdateCard() {
       "Downloading and verifying the new build in the background without interrupting your work.",
     );
     cta = (
-      <button
-        type="button"
-        className="desktop-btn"
-        disabled={updater.cancelPending}
-        onClick={() => void updater.triggerCancel()}
-      >
+      <button {...actions.cancel} className="desktop-btn">
         {text("取消准备", "Cancel")}
       </button>
     );
-  } else if (snap.phase === "available" && snap.mode === "hot_bundle") {
+  } else if (hotAvailable) {
     badgeClass = "butter";
     badgeText = text(`✨ 发现新版本 v${targetVer}`, `✨ New version v${targetVer}`);
     description =
@@ -118,13 +94,7 @@ export function DesktopClientUpdateCard() {
         "Click Update now to download and switch in seconds while keeping your chats and drafts.",
       );
     cta = (
-      <button
-        type="button"
-        className="desktop-btn primary"
-        disabled={updater.applyPending}
-        data-testid="desktop-client-apply-btn"
-        onClick={() => void updater.triggerApply()}
-      >
+      <button {...actions.apply} className="desktop-btn primary" data-testid="desktop-client-apply-btn">
         {updater.applyPending ? text("正在准备…", "Preparing…") : text("立即更新", "Update now")}
       </button>
     );
@@ -138,19 +108,11 @@ export function DesktopClientUpdateCard() {
         "Verified and ready locally—switch in seconds without losing your session or drafts.",
       );
     cta = (
-      <button
-        type="button"
-        className="desktop-btn primary"
-        disabled={updater.applyPending}
-        data-testid="desktop-client-switch-btn"
-        onClick={() => void updater.triggerApply()}
-      >
-        {updater.applyPending
-          ? text("正在换新…", "Switching…")
-          : text("点一下秒换新", "Switch now")}
+      <button {...actions.apply} className="desktop-btn primary" data-testid="desktop-client-switch-btn">
+        {switchActionLabel(updater.applyPending, text)}
       </button>
     );
-  } else if (snap.phase === "waiting_for_tasks" || snap.phase === "switching") {
+  } else if (waiting) {
     badgeClass = "warn";
     badgeText =
       snap.phase === "switching"
@@ -162,19 +124,13 @@ export function DesktopClientUpdateCard() {
     );
     cta =
       snap.phase === "waiting_for_tasks" ? (
-        <button
-          type="button"
-          className="desktop-btn"
-          disabled={updater.cancelPending}
-          data-testid="desktop-client-cancel-btn"
-          onClick={() => void updater.triggerCancel()}
-        >
+        <button {...actions.cancel} className="desktop-btn" data-testid="desktop-client-cancel-btn">
           {text("取消本次换新", "Cancel update")}
         </button>
       ) : (
         <span className="desktop-chip">{text("换新中…", "Switching…")}</span>
       );
-  } else if (snap.mode === "installer") {
+  } else if (snap.mode === "installer" && snap.phase !== "failed") {
     badgeClass = "butter";
     badgeText =
       snap.phase === "installer_ready"
@@ -204,31 +160,17 @@ export function DesktopClientUpdateCard() {
             );
     cta =
       snap.phase === "downloading_installer" ? (
-        <button
-          type="button"
-          className="desktop-btn"
-          disabled={updater.cancelPending}
-          onClick={() => void updater.triggerCancel()}
-        >
+        <button {...actions.cancel} className="desktop-btn">
           {text("取消下载", "Cancel")}
         </button>
       ) : (
         <button
-          type="button"
+          {...actions.install}
           className="desktop-btn primary"
           disabled={updater.applyPending}
           data-testid="desktop-client-installer-btn"
-          onClick={() =>
-            void (snap.phase === "installer_ready"
-              ? updater.triggerOpenInstaller()
-              : updater.triggerApply())
-          }
         >
-          {snap.phase === "installer_ready"
-            ? isWin
-              ? text("立即覆盖升级", "Install & restart")
-              : text("打开新版映像", "Open disk image")
-            : text("下载并升级客户端", "Download & upgrade")}
+          {installerActionLabel(snap, text)}
         </button>
       );
   } else if (snap.phase === "failed") {
@@ -236,22 +178,11 @@ export function DesktopClientUpdateCard() {
     badgeText = text("更新未完成 · 原版本正常可用", "Update paused · Current version active");
     description = localizeUpdaterError(snap.error_code, zh);
     cta = (
-      <button
-        type="button"
-        className="desktop-btn primary"
-        disabled={updater.checkPending}
-        data-testid="desktop-client-retry-btn"
-        onClick={() => void updater.triggerCheck()}
-      >
+      <button {...actions.retry} className="desktop-btn primary" data-testid="desktop-client-retry-btn">
         {text("重试更新", "Retry update")}
       </button>
     );
   }
-
-  const progressPct =
-    snap.progress?.total_bytes && snap.progress.total_bytes > 0
-      ? Math.min(100, Math.round((snap.progress.downloaded_bytes * 100) / snap.progress.total_bytes))
-      : null;
 
   return (
     <section
@@ -268,23 +199,15 @@ export function DesktopClientUpdateCard() {
           </div>
           <p className="desktop-client-update-desc">{description}</p>
           {(snap.phase === "preparing" || snap.phase === "downloading_installer") && snap.progress && (
-            <div className="desktop-update-progress-wrap" style={{ maxWidth: 380 }}>
-              <div className="desktop-update-progress-bar">
-                <div style={{ width: `${progressPct ?? 35}%` }} />
-              </div>
-              <span className="desktop-update-progress-meta">
-                {formatBytes(snap.progress.downloaded_bytes)}
-                {snap.progress.total_bytes ? ` / ${formatBytes(snap.progress.total_bytes)}` : ""}
-              </span>
-            </div>
+            <UpdateProgress progress={snap.progress} maxWidth={380} />
           )}
-          {snap.mode === "installer" && snap.phase === "installer_ready" && !isWin && (
+          {macInstallerReady && (
             <div className="desktop-mac-dmg-steps" style={{ marginTop: 10 }}>
               {text(
                 "将弹出窗口中的 Crewden 拖入 Applications 替换后重开即可",
                 "Drag Crewden into Applications in the opened window to replace, then reopen",
               )}
-              {snap.target?.macos_distribution !== "developer-id-notarized"
+              {needsGatekeeperHint
                 ? text(
                     "；首次打开若提示未验证开发者，在「系统设置 → 隐私与安全性」点击「仍要打开」。",
                     "; if macOS prompts on first launch, click Open Anyway in System Settings → Privacy & Security.",
@@ -306,18 +229,12 @@ export function DesktopClientUpdateCard() {
             )}
           </span>
         </div>
-        <button
-          type="button"
-          className="desktop-switch"
-          role="switch"
-          aria-label={text("自动保持最新", "Keep Crewden up to date")}
-          aria-checked={snap.auto_update}
-          disabled={updater.prefsPending}
-          data-testid="desktop-client-auto-switch"
-          onClick={() => void updater.triggerToggleAutoUpdate(!snap.auto_update)}
-        >
-          <i />
-        </button>
+        <AutoUpdateSwitch
+          enabled={snap.auto_update}
+          updater={updater}
+          label={text("自动保持最新", "Keep Crewden up to date")}
+          testId="desktop-client-auto-switch"
+        />
       </div>
     </section>
   );

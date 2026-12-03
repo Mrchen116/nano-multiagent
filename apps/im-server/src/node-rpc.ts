@@ -5,7 +5,7 @@ import {decodeNodeResult, isRecord} from './node-rpc-values.js';
 
 interface Transport<Connection> {
   current(nodeId: string): Connection | undefined;
-  send(nodeId: string, frame: {type: NodeCommand | 'node.request.cancel'; payload: object}): boolean;
+  send(nodeId: string, frame: {type: NodeCommand; payload: object} | {type: 'node.request.cancel'; payload: {target_request_id: string}}): boolean;
   updating(nodeId: string): boolean;
   windows(nodeId: string): boolean;
 }

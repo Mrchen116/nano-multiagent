@@ -3,7 +3,7 @@ import { all, type Row } from './context.js';
 
 /** Query message identities with the shared literal matching and ordering rules. */
 export function searchMessages(db: DatabaseSync, options: {
-  targets: string[]; kind?: string; terms: string[]; action: string; sort?: string; around?: string;
+  targets: string[]; kind?: string; viewerId?: string; terms: string[]; action: string; sort?: string; around?: string;
   messageId?: string; before?: string; after?: string; participantId?: string; senderSourceId?: string;
   cursor?: { created_at: string; id: string }; limit?: number; threadRoot?: string;
   memoryRange?: { after: string; cutoff: string };
@@ -11,19 +11,23 @@ export function searchMessages(db: DatabaseSync, options: {
   if (!options.targets.length) return [];
   const filters = ["m.sender_type IN ('user','agent','system')"], values: unknown[] = [];
   // Classify target chats before the page limit. Empty groups are ordinary
-  // groups; legacy directs use the same exact two-Agent count as chat detail.
+  // groups; observer directs belong to agent-network alongside two-Agent directs.
   let targets = 'SELECT value FROM json_each(?)';
-  const targetParams = [JSON.stringify(options.targets)];
+  const targetParams: unknown[] = [JSON.stringify(options.targets)];
   if (options.kind && options.kind !== 'all') {
     targets = `SELECT t.id FROM conversations t
       LEFT JOIN conversation_participants cp ON cp.conversation_id=t.id
       LEFT JOIN users u ON u.id=cp.user_id
       WHERE t.id IN (${targets}) GROUP BY t.id HAVING CASE
-        WHEN t.type='direct' THEN CASE COUNT(u.id) FILTER (WHERE u.username GLOB 'agent:*')
-          WHEN 0 THEN 'direct-user' WHEN 2 THEN 'agent-network' ELSE 'direct-agent' END
+        WHEN t.type='direct' THEN CASE
+          WHEN ? IS NOT NULL AND COUNT(u.id) FILTER (WHERE u.id=?) = 0 THEN 'agent-network'
+          WHEN COUNT(u.id) FILTER (WHERE u.username GLOB 'agent:*') = 0 THEN 'direct-user'
+          WHEN COUNT(u.id) FILTER (WHERE u.username GLOB 'agent:*') = 2 THEN 'agent-network'
+          ELSE 'direct-agent' END
         WHEN COUNT(u.id)>0 AND COUNT(u.id)=COUNT(u.id) FILTER (WHERE u.username GLOB 'agent:*') THEN 'agent-network'
         ELSE 'group' END = ?`;
-    targetParams.push(options.kind);
+    const viewer = options.viewerId ?? null;
+    targetParams.push(viewer, viewer, options.kind);
   }
   if (options.memoryRange) {
     // Dreaming may consume only versions proved to exist at its frozen cutoff.

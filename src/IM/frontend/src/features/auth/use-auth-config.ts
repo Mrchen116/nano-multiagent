@@ -1,0 +1,63 @@
+import { useCallback, useEffect, useState } from "react";
+import type { AuthConfig } from "@nano/product-contracts/im-identity-http";
+import { AuthApiError, getAuthConfig } from "./auth-api";
+
+export const DEFAULT_AUTH_CONFIG: AuthConfig = {
+  registration_mode: "open",
+  email_enabled: false,
+  email_verification_required: false,
+  password_reset_mode: "admin",
+  oauth_providers: [],
+};
+
+let cachedConfig: AuthConfig | null = null;
+
+/** Reset cached auth config (used by tests to isolate scenarios). */
+export function resetAuthConfigCache() {
+  cachedConfig = null;
+}
+
+/** Prime cached auth config for focused form tests that stub only submit endpoints. */
+export function setAuthConfigCacheForTest(config: AuthConfig | null) {
+  cachedConfig = config;
+}
+
+/** Load instance authentication capabilities from GET /im/v1/auth/config with retry on transient failure. */
+export function useAuthConfig(enabled = true) {
+  const [config, setConfig] = useState<AuthConfig | null>(cachedConfig);
+  const [loading, setLoading] = useState<boolean>(enabled && cachedConfig === null);
+  const [error, setError] = useState<boolean>(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(false);
+    try {
+      const next = await getAuthConfig();
+      cachedConfig = next;
+      setConfig(next);
+    } catch (err) {
+      // Legacy pre-feat-854 IM servers return 404 for /im/v1/auth/config; adopt classic defaults quietly.
+      if (err instanceof AuthApiError && err.status === 404) {
+        cachedConfig = DEFAULT_AUTH_CONFIG;
+        setConfig(DEFAULT_AUTH_CONFIG);
+        setError(false);
+      } else {
+        setError(true);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!enabled) return;
+    if (cachedConfig) {
+      setConfig(cachedConfig);
+      setLoading(false);
+      return;
+    }
+    void load();
+  }, [enabled, load]);
+
+  return { config, loading, error, retry: load };
+}

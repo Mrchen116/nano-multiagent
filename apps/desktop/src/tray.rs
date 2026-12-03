@@ -1,9 +1,10 @@
+use crate::generated_desktop_local::LocalAdminCommand;
 use crate::autostart::get_desktop_login_autostart;
 use crate::config::{
     append_host_log, random_hex_token, show_error_dialog, show_fatal_startup_dialog_async,
     DesktopPaths,
 };
-use crate::host_server::{register_login, set_managed_login, HostSharedState};
+use crate::host_server::{desktop_http, register_login, set_managed_login, HostSharedState};
 use crate::local_node::{
     open_external_url, reconcile_webview_ui_cache, resolve_active_bundle, run_local_admin_sync,
 };
@@ -17,13 +18,62 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::NewWindowResponse;
 use tauri::{
-    AppHandle, Manager, WebviewUrl, WebviewWindow,
+    AppHandle, LogicalSize, Manager, PhysicalSize, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 
 const MAIN_WINDOW_LABEL: &str = "main";
 const TRAY_TEMPLATE_PNG: &[u8] = include_bytes!("../icons/tray.png");
 const TRAY_COLOR_PNG: &[u8] = include_bytes!("../icons/128x128.png");
+
+const MAIN_MINIMUM: LogicalSize<f64> = LogicalSize::new(900.0, 600.0);
+
+fn minimum_content_size(
+    work_area: PhysicalSize<u32>,
+    scale: f64,
+    outer: PhysicalSize<u32>,
+    inner: PhysicalSize<u32>,
+) -> PhysicalSize<u32> {
+    let preferred = MAIN_MINIMUM.to_physical::<u32>(scale);
+    let frame_width = outer.width.saturating_sub(inner.width);
+    let frame_height = outer.height.saturating_sub(inner.height);
+    PhysicalSize::new(
+        preferred.width.min(work_area.width.saturating_sub(frame_width)),
+        preferred.height.min(work_area.height.saturating_sub(frame_height)),
+    )
+}
+
+#[derive(Default)]
+struct MainWindowMinimum {
+    last_applied: Mutex<Option<PhysicalSize<u32>>>,
+}
+
+impl MainWindowMinimum {
+    fn update(&self, window: &WebviewWindow) -> tauri::Result<()> {
+        // Tao reapplies the current window size on Windows when setting a minimum.
+        // Defer across display changes until the user restores the normal window.
+        if window.is_maximized()? || window.is_minimized()? || window.is_fullscreen()? {
+            return Ok(());
+        }
+        let Some(monitor) = window.current_monitor()? else {
+            return Ok(());
+        };
+        let minimum = minimum_content_size(
+            monitor.work_area().size,
+            monitor.scale_factor(),
+            window.outer_size()?,
+            window.inner_size()?,
+        );
+        let mut applied = self.last_applied.lock().unwrap();
+        if *applied == Some(minimum) {
+            return Ok(());
+        }
+        // A native resize can re-enter this handler.
+        *applied = Some(minimum);
+        drop(applied);
+        window.set_min_size(Some(minimum))
+    }
+}
 
 #[derive(Clone)]
 struct TrayMenuItems {
@@ -230,21 +280,12 @@ impl TauriUiCoordinator {
         cache_bust: Option<&str>,
     ) -> Option<url::Url> {
         let (port, ref nonce) = (*self.bootstrap_base.lock().unwrap()).clone()?;
-        let mut u = url::Url::parse(&format!("http://127.0.0.1:{}/desktop/bootstrap", port)).ok()?;
-        {
-            let mut pairs = u.query_pairs_mut();
-            pairs.append_pair("nonce", nonce).append_pair(
-                "next",
-                if next_route.starts_with('/') {
-                    next_route
-                } else {
-                    "/chat"
-                },
-            );
-            if let Some(cb) = cache_bust.filter(|s| !s.is_empty()) {
-                pairs.append_pair("_cb", cb);
-            }
-        }
+        let mut u = url::Url::parse(&format!("http://127.0.0.1:{}{}", port, desktop_http::BOOTSTRAP.path)).ok()?;
+        desktop_http::BootstrapQuery {
+            nonce: nonce.clone(),
+            next: Some(if next_route.starts_with('/') { next_route } else { "/chat" }.into()),
+            _cb: cache_bust.filter(|value| !value.is_empty()).map(str::to_owned),
+        }.append_to(&mut u);
         Some(u)
     }
 
@@ -275,8 +316,8 @@ impl TauriUiCoordinator {
                 self.set_current_route(route.clone());
                 if let Ok(encoded) = serde_json::to_string(route) {
                     let js = format!(
-                        "if (window.__CREWDEN_SHELL_READY__) {{ window.dispatchEvent(new CustomEvent('crewden:navigate', {{ detail: {0} }})); }} else if (window.location.origin.startsWith('http://127.0.0.1:')) {{ window.location.assign({0}); }}",
-                        encoded
+                        "if (window.{ready}) {{ window.dispatchEvent(new CustomEvent('{event}', {{ detail: {0} }})); }} else if (window.location.origin.startsWith('http://127.0.0.1:')) {{ window.location.assign({0}); }}",
+                        encoded, ready = desktop_http::SHELL_READY, event = desktop_http::WINDOW_NAVIGATE
                     );
                     let _ = win.eval(&js);
                 }
@@ -306,10 +347,13 @@ impl TauriUiCoordinator {
         let paths_for_new_win = paths_for_nav.clone();
         let coord_for_new_win = app.state::<Arc<TauriUiCoordinator>>().inner().clone();
 
-        let win = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(url))
+        let window = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(url))
             .title("Crewden")
             .inner_size(1280.0, 840.0)
-            .min_inner_size(380.0, 560.0)
+            .prevent_overflow();
+        #[cfg(target_os = "windows")]
+        let window = window.center();
+        let win = window
             .visible(true)
             .focused(true)
             .on_navigation(move |nav_url| {
@@ -350,6 +394,9 @@ impl TauriUiCoordinator {
                 msg
             })?;
 
+        let minimum = MainWindowMinimum::default();
+        let _ = minimum.update(&win);
+
         // Apply any unread count accumulated while running silently in `--background` mode.
         let current_unread = *self.tray_unread.lock().unwrap();
         let _ = win.set_badge_count(if current_unread > 0 {
@@ -360,7 +407,13 @@ impl TauriUiCoordinator {
 
         let state_for_hide = app.try_state::<Arc<HostSharedState>>().map(|s| s.inner().clone());
         let coord_clone = app.state::<Arc<TauriUiCoordinator>>().inner().clone();
+        let app_for_window = app.clone();
         win.on_window_event(move |event| match event {
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(window) = app_for_window.get_webview_window(MAIN_WINDOW_LABEL) {
+                    let _ = minimum.update(&window);
+                }
+            }
             WindowEvent::CloseRequested { api, .. } => {
                 if !coord_clone.explicit_quit.load(Ordering::SeqCst) {
                     api.prevent_close();
@@ -429,7 +482,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
                 let _ = m.auto_update.set_checked(auto_update);
             }
             if let Some(win) = app_clone.get_webview_window(MAIN_WINDOW_LABEL) {
-                let _ = win.eval("window.dispatchEvent(new CustomEvent('crewden:updater-changed'));");
+                let _ = win.eval(&format!("window.dispatchEvent(new CustomEvent('{}'));", desktop_http::WINDOW_UPDATER));
             }
         });
     }
@@ -480,7 +533,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
             let _ = item.set_checked(enabled);
         }
         if let Some(win) = self.app_handle.lock().unwrap().as_ref().and_then(|app| app.get_webview_window(MAIN_WINDOW_LABEL)) {
-            let _ = win.eval("window.dispatchEvent(new Event('crewden:login-autostart-changed'))");
+            let _ = win.eval(&format!("window.dispatchEvent(new Event('{}'))", desktop_http::WINDOW_AUTOSTART));
         }
     }
 
@@ -561,9 +614,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
         let app_clone = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(win) = app_clone.get_webview_window(MAIN_WINDOW_LABEL) {
-                let _ = win.eval(
-                    "window.dispatchEvent(new CustomEvent('crewden:host-context-updated'));",
-                );
+                let _ = win.eval(&format!("window.dispatchEvent(new CustomEvent('{}'));", desktop_http::WINDOW_CONTEXT));
             }
         });
     }
@@ -594,8 +645,8 @@ impl DesktopUiBridge for TauriUiCoordinator {
                         .ok()
                         .map(|encoded| {
                             win.eval(&format!(
-                                "window.dispatchEvent(new Event('crewden:before-hot-reload')); window.location.replace({});",
-                                encoded
+                                "window.dispatchEvent(new Event('{}')); window.location.replace({});",
+                                desktop_http::WINDOW_RELOAD, encoded
                             ))
                             .is_ok()
                         })
@@ -604,7 +655,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
                         let _ = win.navigate(url);
                     }
                 } else {
-                    let _ = win.eval("window.dispatchEvent(new Event('crewden:before-hot-reload')); window.location.reload();");
+                    let _ = win.eval(&format!("window.dispatchEvent(new Event('{}')); window.location.reload();", desktop_http::WINDOW_RELOAD));
                 }
             }
         });
@@ -809,7 +860,7 @@ fn spawn_tray_lifecycle_action(
                 &paths,
                 &bundle,
                 &im_origin,
-                "lifecycle",
+                LocalAdminCommand::Lifecycle,
                 Some(&owner),
                 None,
                 Some(&json!({ "action": action })),
@@ -871,6 +922,24 @@ pub(crate) fn tray_icon_bytes_and_template(target_os: &str) -> (&'static [u8], b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_window_minimum_fits_the_usable_display_at_its_scale() {
+        let inner = PhysicalSize::new(1200, 800);
+        let outer = PhysicalSize::new(1216, 839);
+        assert_eq!(
+            minimum_content_size(PhysicalSize::new(1920, 1040), 1.0, outer, inner),
+            PhysicalSize::new(900, 600)
+        );
+        assert_eq!(
+            minimum_content_size(PhysicalSize::new(1920, 1040), 1.5, outer, inner),
+            PhysicalSize::new(1350, 900)
+        );
+        assert_eq!(
+            minimum_content_size(PhysicalSize::new(1280, 720), 1.5, outer, inner),
+            PhysicalSize::new(1264, 681)
+        );
+    }
 
     #[test]
     fn windows_tray_icon_uses_colorful_brand_rgba_while_macos_keeps_template() {

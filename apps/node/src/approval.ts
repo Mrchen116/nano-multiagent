@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
-import { approvalDefaults, type ApprovalConfiguration } from '@nano/product-contracts';
+import { approvalDefaults, type ApprovalConfiguration } from '@nano/product-contracts/approval';
 
 /** Reads existing product configuration sections; workspace fields override owner fields. */
 export function readApproval(globalRoot: string, workspace: string): ApprovalConfiguration {

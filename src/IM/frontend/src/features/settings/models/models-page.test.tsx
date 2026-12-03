@@ -1,7 +1,7 @@
+import { createTestQueryClient, withDataRouter } from "../../../test/query-providers";
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { createMemoryRouter } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { useAuthStore } from '../../auth/auth-store';
 import { TEST_AUTH_USER } from '../../../test/render-router';
@@ -17,9 +17,9 @@ const snapshot: SetupStatus = {
   revision: 'r1', services: [service], models: [{ provider: service.provider, model: 'custom-team/shared' }], default_model: 'custom-team/shared', workspace_base: '/workspaces',
   catalog: [{provider: 'deepseek', display_name: 'DeepSeek', models: [{id: 'deepseek-chat', contextWindow: 128000, maxTokens: 8192, inputModalities: ['text']}]}, {provider: 'openai-codex', display_name: 'Codex subscription', models: [{id: 'codex-model'}]}],
 };
-function mount(cache = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })) {
+function mount(cache = createTestQueryClient({ queries: { gcTime: 0 } })) {
   const router = createMemoryRouter([{path: '/settings/models', element: <ModelsPage />}], { initialEntries: ['/settings/models'] });
-  render(<QueryClientProvider client={cache}><RouterProvider router={router} /></QueryClientProvider>);
+  render(withDataRouter(cache, router));
   return cache;
 }
 beforeEach(() => {
@@ -134,4 +134,27 @@ it('updates the visible name and capabilities when another catalog model is sele
   expect(screen.getByLabelText('Context window')).toHaveValue(256000);
   expect(screen.getByLabelText('Maximum output tokens')).toHaveValue(16384);
   expect(screen.getByLabelText('Supports image input')).toBeChecked();
+});
+
+it('keeps the open model editor and unsaved draft mounted when background computer polling fails and later recovers', async () => {
+  const cache = mount();
+  await userEvent.click(await screen.findByRole('button', {name: 'Edit Team service'}));
+  await userEvent.clear(screen.getByLabelText('Service name'));
+  await userEvent.type(screen.getByLabelText('Service name'), 'Unsaved Draft');
+  await userEvent.type(screen.getByLabelText('API Key'), 'sk-unsaved-secret');
+
+  vi.mocked(getOnboarding).mockRejectedValue(new Error('network offline'));
+  await act(() => cache.invalidateQueries({queryKey: ['onboarding']}));
+
+  expect(await screen.findByRole('status')).toHaveTextContent(/Could not refresh computer status/);
+  expect(screen.queryByText('Could not load your computers.')).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Service name')).toHaveValue('Unsaved Draft');
+  expect(screen.getByLabelText('API Key')).toHaveValue('sk-unsaved-secret');
+
+  vi.mocked(getOnboarding).mockResolvedValue({ nodes: [computer], agents: [], install });
+  await act(() => cache.invalidateQueries({queryKey: ['onboarding']}));
+
+  await waitFor(() => expect(screen.queryByText(/Could not refresh computer status/)).not.toBeInTheDocument());
+  expect(screen.getByLabelText('Service name')).toHaveValue('Unsaved Draft');
+  expect(screen.getByLabelText('API Key')).toHaveValue('sk-unsaved-secret');
 });

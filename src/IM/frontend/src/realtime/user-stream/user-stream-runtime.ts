@@ -1,9 +1,6 @@
 import type { UserStreamNotificationHint } from "@nano/product-contracts/client-parity";
 import type { SessionReadiness } from "../../features/auth/auth-session";
-import {
-  UserStreamRecoveryError,
-  validateCanonicalUserStreamEvent
-} from "./canonical-event";
+import { UserStreamRecoveryError, userEventFrame, userPing, userPong, userResume, userResync } from '@nano/product-contracts/im-chat-http';
 
 export { UserStreamRecoveryError } from "./canonical-event";
 
@@ -28,6 +25,8 @@ export interface UserStreamSync {
 export interface UserStreamSubscriber {
   onEvent(event: UserStreamEvent): void;
   onRecovery?(snapshot?: UserStreamSync): void | Promise<void>;
+  /** A connected account can reuse reads confirmed since the last continuity break. */
+  onReadContinuity?(account: string | null): void;
   onConnectionStatus?(status: UserStreamConnectionStatus): void;
 }
 
@@ -73,6 +72,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   const hydratedCursorUsers = new Set<string>();
   const baselinedCursorUsers = new Set<string>();
   const storageWriteDisabledUsers = new Set<string>();
+  let continuousAccount: string | null = null;
   let socket: UserStreamSocket | null = null;
   let connectionStatus: UserStreamConnectionStatus = null;
   let sessionUnsubscribe: (() => void) | null = null;
@@ -85,6 +85,12 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   let recoveryInFlight: Promise<void> | null = null;
   let resyncInFlightGeneration: number | null = null;
   let resyncHandledGeneration: number | null = null;
+
+  function setReadContinuity(account: string | null): void {
+    if (continuousAccount === account) return;
+    continuousAccount = account;
+    for (const subscriber of subscribers) subscriber.onReadContinuity?.(account);
+  }
 
   function setConnectionStatus(status: UserStreamConnectionStatus): void {
     connectionStatus = status;
@@ -103,6 +109,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   }
 
   function invalidateConnection(): void {
+    setReadContinuity(null);
     setConnectionStatus(null);
     generation += 1;
     clearTimers();
@@ -164,6 +171,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   async function signalRecovery(currentGeneration: number, snapshot?: UserStreamSync): Promise<void> {
     if (currentGeneration !== generation) return;
     if (recoveryInFlight) return recoveryInFlight;
+    setReadContinuity(null);
     const task = (async () => {
       await Promise.all(
         [...subscribers].map(async (subscriber) => {
@@ -182,6 +190,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     } finally {
       if (recoveryInFlight === task) {
         recoveryInFlight = null;
+        if (currentGeneration === generation && socket?.readyState === SOCKET_OPEN) setReadContinuity(activeUserId);
       }
     }
   }
@@ -192,6 +201,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       || resyncHandledGeneration === currentGeneration
       || resyncInFlightGeneration === currentGeneration
     ) return;
+    setReadContinuity(null);
     resyncInFlightGeneration = currentGeneration;
     let result: UserStreamSync;
     try {
@@ -218,27 +228,6 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     await signalRecovery(currentGeneration, result);
   }
 
-  function parseEvent(frame: Record<string, unknown>): UserStreamEvent | null {
-    if (frame.op !== "event" || typeof frame.event_type !== "string" || frame.event_type.length === 0) return null;
-    const data = frame.data;
-    if (!data || typeof data !== "object" || Array.isArray(data)) return null;
-    const payload = data as Record<string, unknown>;
-    const rawEventId = typeof frame.event_id === "number" ? frame.event_id : payload.event_id;
-    const eventId =
-      typeof rawEventId === "number" && Number.isFinite(rawEventId) && rawEventId > 0 ? rawEventId : undefined;
-    const rawHint = frame.notification_hint;
-    const notificationHint =
-      rawHint && typeof rawHint === "object" && !Array.isArray(rawHint)
-        ? (rawHint as UserStreamNotificationHint)
-        : undefined;
-    return {
-      eventType: frame.event_type,
-      payload,
-      ...(eventId === undefined ? {} : { eventId }),
-      ...(notificationHint === undefined ? {} : { notificationHint })
-    };
-  }
-
   function dispatchFrame(raw: string, currentGeneration: number, userId: string): void {
     if (currentGeneration !== generation) return;
     let frame: unknown;
@@ -250,21 +239,21 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     }
     if (!frame || typeof frame !== "object" || Array.isArray(frame)) return;
     const record = frame as Record<string, unknown>;
-    if (record.op === "pong") return;
+    if (record.op === userPong.op) return;
     if (record.op === "membership_changed") {
       dependencies.onMembershipChanged?.();
       invalidateConnection();
       return;
     }
-    if (record.op === "resync_required") {
-      const reason = typeof record.reason === "string" ? record.reason : undefined;
-      void handleResync(currentGeneration, userId, reason);
+    if (record.op === userResync.schema.shape.op.value) {
+      const frame = userResync.schema.safeParse(record);
+      void handleResync(currentGeneration, userId, frame.success ? frame.data.reason : undefined);
       return;
     }
-    const event = parseEvent(record);
-    if (!event) return;
+    let event: UserStreamEvent | null;
     try {
-      validateCanonicalUserStreamEvent(event.eventType, event.payload);
+      event = userEventFrame(record);
+      if (!event) return;
     } catch (error) {
       reportSubscriberError(error);
       if (error instanceof UserStreamRecoveryError) {
@@ -304,6 +293,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
 
   function scheduleReconnect(minimumDelay = 0, kind: "reconnecting" | "cooldown" = "reconnecting"): void {
     if (subscribers.size === 0) return;
+    setReadContinuity(null);
     clearTimers();
     const delay = Math.max(minimumDelay, Math.min(30_000, 1000 * 2 ** Math.min(reconnectAttempt, MAX_BACKOFF_EXPONENT)));
     setConnectionStatus({ kind, retryAt: Date.now() + delay });
@@ -322,6 +312,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       return;
     }
 
+    setReadContinuity(null);
     generation += 1;
     const currentGeneration = generation;
     clearTimers();
@@ -382,12 +373,13 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       if (currentGeneration !== generation || socket !== nextSocket) return;
       reconnectAttempt = 0;
       setConnectionStatus(null);
+      setReadContinuity(readiness.userId);
       nextSocket.send(
-        JSON.stringify({ op: "resume", after_event_id: readCursor(readiness.userId) })
+        JSON.stringify(userResume(readCursor(readiness.userId)))
       );
       pingTimer = window.setInterval(() => {
         if (currentGeneration === generation && nextSocket.readyState === SOCKET_OPEN) {
-          nextSocket.send(JSON.stringify({ op: "ping" }));
+          nextSocket.send(JSON.stringify(userPing));
         }
       }, 25_000);
     };
@@ -415,6 +407,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   return {
     subscribe(subscriber) {
       subscribers.add(subscriber);
+      subscriber.onReadContinuity?.(continuousAccount);
       subscriber.onConnectionStatus?.(connectionStatus);
       if (subscribers.size === 1) {
         sessionUnsubscribe = dependencies.subscribeSession(reconcileSession);

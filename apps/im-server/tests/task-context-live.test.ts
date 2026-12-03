@@ -116,7 +116,7 @@ async function identityServer() {
   app.im.messaging.delivery.stop();
   app.im.identity.authenticateRequest=()=>app.im.identity.user('u2')!;
   const observed=live(app.im,'u2');
-  return {app,old,observed,ctx:app.im,request:()=>app.inject({method:'POST',url:'/im/v1/company/members/u1/suspend'})};
+  return {app,old,observed,ctx:app.im,request:()=>app.inject({method:'POST',url:'/im/v1/company/members/u1/suspend',payload:{}})};
 }
 
 it('injects the identity callback in the production root and emits only the new minimal event after company suspension',async()=>{

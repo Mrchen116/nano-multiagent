@@ -1,3 +1,4 @@
+use crate::host_server::desktop_http;
 use crate::config::{sha256_hex, DesktopPaths, StoredSessionEntry};
 use crate::generated_contracts::{
     UserNotificationKindContract, UserStreamNotificationHint, WireEnum,
@@ -150,6 +151,7 @@ impl ActiveDaemonSession {
 struct ConvSummaryEntry {
     unread: u64,
     muted: bool,
+    observer: bool,
     title: String,
 }
 
@@ -227,6 +229,7 @@ impl NotificationCenterState {
         for item in items {
             if let Some(cid) = item["id"].as_str() {
                 let muted = item["is_muted"].as_bool().unwrap_or(false);
+                let observer = item["is_observer"].as_bool().unwrap_or(false);
                 let row_unread = compute_conversation_row_unread(
                     item["unread_count"].as_i64(),
                     item["local_unseen"].as_bool().unwrap_or(false),
@@ -235,8 +238,9 @@ impl NotificationCenterState {
                 next.insert(
                     cid.to_string(),
                     ConvSummaryEntry {
-                        unread: if muted { 0 } else { row_unread },
+                        unread: if muted || observer { 0 } else { row_unread },
                         muted,
+                        observer,
                         title,
                     },
                 );
@@ -264,8 +268,14 @@ impl NotificationCenterState {
                     entry.unread = 0;
                 }
             }
+            if let Some(observer) = item["is_observer"].as_bool() {
+                entry.observer = observer;
+                if observer {
+                    entry.unread = 0;
+                }
+            }
             if let Some(unread) = item["unread_count"].as_u64() {
-                entry.unread = if entry.muted { 0 } else { unread };
+                entry.unread = if entry.muted || entry.observer { 0 } else { unread };
             }
             if let Some(title) = item["title"].as_str() {
                 if !title.is_empty() {
@@ -291,7 +301,7 @@ impl NotificationCenterState {
         let total_opt = {
             let mut guard = self.conversations.lock().unwrap();
             let entry = guard.entry(cid.to_string()).or_default();
-            if entry.muted {
+            if entry.muted || entry.observer {
                 None
             } else {
                 entry.unread = explicit_unread.unwrap_or_else(|| entry.unread.saturating_add(1));
@@ -330,7 +340,10 @@ pub fn compute_conversation_row_unread(unread_count: Option<i64>, local_unseen: 
 pub fn compute_unread_badge_total(items: &[Value]) -> u64 {
     items
         .iter()
-        .filter(|item| !item["is_muted"].as_bool().unwrap_or(false))
+        .filter(|item| {
+            !item["is_muted"].as_bool().unwrap_or(false)
+                && !item["is_observer"].as_bool().unwrap_or(false)
+        })
         .map(|item| {
             compute_conversation_row_unread(
                 item["unread_count"].as_i64(),
@@ -378,22 +391,11 @@ pub fn classify_from_notification_hint(
     };
     let cid = hint.conversation_id.as_deref().unwrap_or("");
     let is_muted = muted_conversations.get(cid).copied().unwrap_or(hint.is_muted);
-    if is_muted && !hint.mentions_viewer && *kind != UserNotificationKindContract::WorkPermission {
+    if is_muted && !hint.mentions_viewer {
         return None;
     }
 
-    if *kind == UserNotificationKindContract::WorkPermission {
-        let aid = hint.agent_id.as_deref().unwrap_or("");
-        if attention.visible_and_focused
-            && !aid.is_empty()
-            && attention
-                .current_route
-                .contains(&format!("/settings/agents/{}", aid))
-            && attention.current_route.contains("view=work")
-        {
-            return None;
-        }
-    } else if attention.visible_and_focused
+    if attention.visible_and_focused
         && !cid.is_empty()
         && is_viewing_conversation_route(&attention.current_route, cid)
     {
@@ -485,22 +487,6 @@ pub fn classify_from_notification_hint(
                         format!("会话请求授权执行 {}", tool)
                     }
                 });
-            (t, b)
-        }
-        UserNotificationKindContract::WorkPermission => {
-            let agent_name = sender
-                .or(hint.agent_id.as_deref())
-                .unwrap_or(if en { "Assistant" } else { "助手" });
-            let t = if en {
-                format!("{} · Tool approval needed", agent_name)
-            } else {
-                format!("{} · 等待工具授权", agent_name)
-            };
-            let b = if en {
-                "Click to open Agent Work and review the pending permission".to_string()
-            } else {
-                "点击打开助手 Work 视图处理待决权限请求".to_string()
-            };
             (t, b)
         }
     };
@@ -892,45 +878,6 @@ pub fn classify_user_stream_event_localized(
                 target_route,
             })
         }
-        "agent.work.updated" => {
-            let status = payload["status"]
-                .as_str()
-                .or_else(|| payload["main_execution"].as_str())
-                .unwrap_or("");
-            if status != "waiting_permission" {
-                return None;
-            }
-            let agent_id = payload["agent_id"].as_str().unwrap_or("");
-            if agent_id.is_empty() {
-                return None;
-            }
-            let target_route = format!("/settings/agents/{}?view=work", agent_id);
-            if attention.visible_and_focused
-                && attention
-                    .current_route
-                    .contains(&format!("/settings/agents/{}", agent_id))
-                && attention.current_route.contains("view=work")
-            {
-                return None;
-            }
-            let agent_name = non_empty_str(&payload["display_name"])
-                .or_else(|| non_empty_str(&payload["agent_name"]))
-                .unwrap_or(agent_id);
-            Some(DesktopNotificationRecord {
-                kind: "work_permission".to_string(),
-                title: if en {
-                    format!("{} · Tool approval needed", agent_name)
-                } else {
-                    format!("{} · 等待工具授权", agent_name)
-                },
-                body: if en {
-                    "Click to open Agent Work and review the pending permission".to_string()
-                } else {
-                    "点击打开助手 Work 视图处理待决权限请求".to_string()
-                },
-                target_route,
-            })
-        }
         _ => None,
     }
 }
@@ -1217,14 +1164,10 @@ fn deliver_os_notification(
 struct SessionCursorTracker {
     im_origin: String,
     user_id: String,
-    owner_id: String,
     locale: String,
     cursor: Option<u64>,
-    notified_work_status: HashMap<String, String>,
     notified_completed_messages: VecDeque<String>,
     notified_dedupe_keys: VecDeque<String>,
-    owned_agents: std::collections::HashSet<String>,
-    foreign_agents: std::collections::HashSet<String>,
 }
 
 /// Spawn the resident Rust background `/im/ws/user` notification & badge daemon.
@@ -1253,14 +1196,10 @@ pub fn spawn_notification_daemon(
                 tracker = Some(SessionCursorTracker {
                     im_origin: active.im_origin.clone(),
                     user_id: active.session.user_id.clone(),
-                    owner_id: active.session.owner_id.clone(),
                     locale: "zh".to_string(),
                     cursor: None,
-                    notified_work_status: HashMap::new(),
                     notified_completed_messages: VecDeque::with_capacity(64),
                     notified_dedupe_keys: VecDeque::with_capacity(128),
-                    owned_agents: std::collections::HashSet::new(),
-                    foreign_agents: std::collections::HashSet::new(),
                 });
             }
             let tracker_ref = tracker.as_mut().unwrap();
@@ -1290,9 +1229,7 @@ async fn sync_conversations_and_cursor(
     let ui = host.ui_bridge.as_ref();
     let http_client = &host.http_client;
     let im_origin = &active.im_origin;
-    let sync_url = format!("{}/im/v1/sync", im_origin);
-    if let Ok(res) = http_client
-        .get(&sync_url)
+    if let Ok(res) = desktop_http::SYNC.request(http_client, im_origin)
         .bearer_auth(access_token)
         .send()
         .await
@@ -1308,9 +1245,7 @@ async fn sync_conversations_and_cursor(
     }
 
     // Fallback to GET /im/v1/conversations if /im/v1/sync is unavailable
-    let convs_url = format!("{}/im/v1/conversations", im_origin);
-    if let Ok(conv_res) = http_client
-        .get(&convs_url)
+    if let Ok(conv_res) = desktop_http::CONVERSATIONS.request(http_client, im_origin)
         .bearer_auth(access_token)
         .send()
         .await
@@ -1327,118 +1262,6 @@ async fn sync_conversations_and_cursor(
         }
     }
     None
-}
-
-async fn enrich_work_updated_payload(
-    http_client: &reqwest::Client,
-    im_origin: &str,
-    access_token: &str,
-    payload: &Value,
-) -> Value {
-    if payload.get("status").is_some() || payload.get("main_execution").is_some() {
-        return payload.clone();
-    }
-    let Some(agent_id) = non_empty_str(&payload["agent_id"]) else {
-        return payload.clone();
-    };
-    let mut url = match url::Url::parse(im_origin) {
-        Ok(u) => u,
-        Err(_) => return payload.clone(),
-    };
-    if let Ok(mut segs) = url.path_segments_mut() {
-        segs.extend(["im", "v1", "agents", agent_id, "work"]);
-    }
-    url.query_pairs_mut()
-        .append_pair("view", "summary")
-        .append_pair("catalog", "separate")
-        .append_pair("limit", "1");
-
-    let Ok(res) = http_client
-        .get(url)
-        .bearer_auth(access_token)
-        .send()
-        .await
-    else {
-        return payload.clone();
-    };
-    if !res.status().is_success() {
-        return payload.clone();
-    }
-    let Ok(work_json) = res.json::<Value>().await else {
-        return payload.clone();
-    };
-    let mut enriched = payload.clone();
-    if let Some(obj) = enriched.as_object_mut() {
-        if let Some(main_exec) = work_json["main_execution"].as_str() {
-            obj.insert("main_execution".to_string(), json!(main_exec));
-        }
-        if let Some(title) = work_json["main_session"]["title"].as_str() {
-            if !title.is_empty() {
-                obj.insert("display_name".to_string(), json!(title));
-            }
-        }
-    }
-    enriched
-}
-
-async fn ensure_agent_owned_by_session(
-    http_client: &reqwest::Client,
-    im_origin: &str,
-    access_token: &str,
-    tracker: &mut SessionCursorTracker,
-    agent_id: &str,
-) -> bool {
-    if agent_id.is_empty() {
-        return false;
-    }
-    if tracker.owned_agents.contains(agent_id) {
-        return true;
-    }
-    if tracker.foreign_agents.contains(agent_id) {
-        return false;
-    }
-    let agents_url = format!("{}/im/v1/agents", im_origin);
-    let Ok(res) = http_client
-        .get(&agents_url)
-        .bearer_auth(access_token)
-        .send()
-        .await
-    else {
-        return false;
-    };
-    if !res.status().is_success() {
-        return false;
-    }
-    let Ok(agents_json) = res.json::<Value>().await else {
-        return false;
-    };
-    if let Some(list) = agents_json["items"]
-        .as_array()
-        .or_else(|| agents_json.as_array())
-    {
-        for item in list {
-            let Some(aid) = item["agent_id"]
-                .as_str()
-                .or_else(|| item["id"].as_str())
-            else {
-                continue;
-            };
-            let item_owner = item["owner_id"].as_str().unwrap_or("");
-            if !item_owner.is_empty() && item_owner == tracker.owner_id {
-                tracker.foreign_agents.remove(aid);
-                tracker.owned_agents.insert(aid.to_string());
-            } else {
-                tracker.owned_agents.remove(aid);
-                tracker.foreign_agents.insert(aid.to_string());
-            }
-        }
-    }
-    if tracker.owned_agents.contains(agent_id) {
-        true
-    } else {
-        tracker.foreign_agents.insert(agent_id.to_string());
-        false
-    }
 }
 
 async fn run_single_session_stream(
@@ -1464,13 +1287,6 @@ async fn run_single_session_stream(
         .as_str()
         .unwrap_or(&active.session.user_id)
         .to_string();
-    if let Some(owner_id) = refresh_json["user"]["owner_id"].as_str() {
-        if !owner_id.is_empty() && owner_id != tracker.owner_id {
-            tracker.owner_id = owner_id.to_string();
-            tracker.owned_agents.clear();
-            tracker.foreign_agents.clear();
-        }
-    }
     let user_locale = refresh_json["user"]["locale"].as_str().unwrap_or("zh");
     tracker.locale = user_locale.to_string();
     ui.set_locale(&tracker.locale);
@@ -1492,11 +1308,8 @@ async fn run_single_session_stream(
     };
 
     // 3. Mint WS ticket and connect to /im/ws/user
-    let ticket_url = format!("{}/im/v1/auth/ws-ticket", active.im_origin);
-    let Ok(ticket_res) = http_client
-        .post(&ticket_url)
+    let Ok(ticket_res) = desktop_http::WS_TICKET.request(http_client, &active.im_origin, &json!({}))
         .bearer_auth(&access_token)
-        .json(&json!({}))
         .send()
         .await
     else {
@@ -1521,8 +1334,8 @@ async fn run_single_session_stream(
         "ws"
     };
     let _ = ws_url.set_scheme(ws_scheme);
-    ws_url.set_path("/im/ws/user");
-    ws_url.query_pairs_mut().append_pair("ticket", ticket);
+    ws_url.set_path(desktop_http::USER_SOCKET.path);
+    desktop_http::UserSocketQuery { ticket: ticket.to_owned() }.append_to(&mut ws_url);
 
     let Ok(mut req) = ws_url.as_str().into_client_request() else {
         return;
@@ -1708,18 +1521,6 @@ async fn run_single_session_stream(
                     _ => {}
                 }
 
-                if matches!(
-                    event_type.as_str(),
-                    "agent.created"
-                        | "agent.updated"
-                        | "agent.deleted"
-                        | "agent.status_changed"
-                        | "agent.lifecycle.changed"
-                ) {
-                    tracker.owned_agents.clear();
-                    tracker.foreign_agents.clear();
-                }
-
                 if let Some(ref hint) = frame_hint {
                     if !hint.eligible || hint.replayed == Some(true) {
                         continue;
@@ -1769,44 +1570,6 @@ async fn run_single_session_stream(
                             tracker.notified_completed_messages.pop_front();
                         }
                         tracker.notified_completed_messages.push_back(mid);
-                    }
-                }
-
-                // Only notify `agent.work.updated` (`waiting_permission`) for Agents owned by this session's owner_id!
-                if event_type == "agent.work.updated" {
-                    let aid_initial = payload["agent_id"].as_str().unwrap_or("");
-                    if !ensure_agent_owned_by_session(
-                        http_client,
-                        &active.im_origin,
-                        &access_token,
-                        tracker,
-                        aid_initial,
-                    )
-                    .await
-                    {
-                        continue;
-                    }
-                    payload = enrich_work_updated_payload(
-                        http_client,
-                        &active.im_origin,
-                        &access_token,
-                        &payload,
-                    )
-                    .await;
-                    let aid = payload["agent_id"].as_str().unwrap_or("");
-                    let status = payload["status"]
-                        .as_str()
-                        .or_else(|| payload["main_execution"].as_str())
-                        .unwrap_or("");
-                    if !aid.is_empty() {
-                        let prev = tracker
-                            .notified_work_status
-                            .insert(aid.to_string(), status.to_string());
-                        if prev.as_deref() == Some("waiting_permission")
-                            && status == "waiting_permission"
-                        {
-                            continue;
-                        }
                     }
                 }
 
@@ -1980,8 +1743,8 @@ mod tests {
         assert_eq!(chat_perm.kind, "chat_permission");
         assert_eq!(chat_perm.target_route, "/chat/c1");
 
-        // 4. `agent.work.updated` (`main_execution == "waiting_permission"`) -> /settings/agents/<id>?view=work
-        let work_perm = classify_user_stream_event(
+        // 4. `agent.work.updated` never triggers native OS notifications (active approvals live in chat)
+        assert!(classify_user_stream_event(
             "agent.work.updated",
             &json!({ "agent_id": "eng-1", "display_name": "研发助手 E1", "main_execution": "waiting_permission" }),
             "u-self",
@@ -1989,9 +1752,7 @@ mod tests {
             &titles,
             &hidden,
         )
-        .unwrap();
-        assert_eq!(work_perm.kind, "work_permission");
-        assert_eq!(work_perm.target_route, "/settings/agents/eng-1?view=work");
+        .is_none());
 
         // 5. Muted conversation suppresses `permission.request`, and English locale formats localized copy
         assert!(classify_user_stream_event(
@@ -2369,22 +2130,8 @@ mod tests {
         assert_eq!(men_notif.kind, "mention");
         assert_eq!(men_notif.target_route, "/chat/muted-grp?thread=root-1");
 
-        // 4. Non-waiting `agent.work.updated` carries `eligible: false` (short-circuits HTTP polling!)
-        let work_idle_hint = parse_frame_notification_hint(&json!({
-            "notification_hint": {
-                "eligible": false,
-                "dedupe_key": "work:pa_main:3",
-                "is_muted": false,
-                "mentions_viewer": false,
-                "agent_id": "pa_main",
-                "target_route": "/settings/agents/pa_main?view=work"
-            }
-        }))
-        .unwrap();
-        assert!(classify_from_notification_hint(&work_idle_hint, &muted, &titles, &hidden, "en").is_none());
-
-        // 5. `waiting_permission` `agent.work.updated` fires `work_permission` without HTTP round-trips
-        let work_perm_hint = parse_frame_notification_hint(&json!({
+        // 4. Retired `work_permission` wire hint decodes as Unknown and is safely ignored
+        let retired_work_perm = parse_frame_notification_hint(&json!({
             "notification_hint": {
                 "eligible": true,
                 "kind": "work_permission",
@@ -2397,10 +2144,34 @@ mod tests {
             }
         }))
         .unwrap();
-        let work_notif =
-            classify_from_notification_hint(&work_perm_hint, &muted, &titles, &hidden, "en").unwrap();
-        assert_eq!(work_notif.kind, "work_permission");
-        assert_eq!(work_notif.title, "PA Main · Tool approval needed");
-        assert_eq!(work_notif.target_route, "/settings/agents/pa_main?view=work");
+        assert!(classify_from_notification_hint(&retired_work_perm, &muted, &titles, &hidden, "en").is_none());
+
+        // 5. Read-only observer conversations (`eligible: false` and `is_observer: true`) never notify or increment unread
+        let observer_hint = parse_frame_notification_hint(&json!({
+            "notification_hint": {
+                "eligible": false,
+                "dedupe_key": "message:m-obs",
+                "is_muted": false,
+                "mentions_viewer": false,
+                "conversation_id": "bob-pa",
+                "conversation_unread": 0,
+                "target_route": "/chat/bob-pa"
+            }
+        }))
+        .unwrap();
+        assert!(classify_from_notification_hint(&observer_hint, &muted, &titles, &hidden, "zh").is_none());
+
+        let center = NotificationCenterState::default();
+        let ui = NoopUiBridge::default();
+        center.replace_conversations(
+            &[
+                json!({ "id": "member-1", "title": "Alice", "unread_count": 2, "is_muted": false, "is_observer": false }),
+                json!({ "id": "bob-pa", "title": "Bob ↔ PA", "unread_count": 5, "is_muted": false, "is_observer": true }),
+            ],
+            &ui,
+        );
+        assert_eq!(center.unread(), 2);
+        center.on_message_created("bob-pa", false, Some(1), &ui);
+        assert_eq!(center.unread(), 2);
     }
 }

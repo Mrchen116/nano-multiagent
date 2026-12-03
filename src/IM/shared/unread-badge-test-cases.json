@@ -51,6 +51,20 @@
         "conv-negative": 0
       },
       "expected_badge_total": 0
+    },
+    {
+      "id": "observer-excluded-from-global-badge",
+      "conversations": [
+        { "id": "conv-member", "unread_count": 2, "is_muted": false, "is_observer": false, "local_unseen": false },
+        { "id": "conv-observer-pa", "unread_count": 0, "is_muted": false, "is_observer": true, "local_unseen": false },
+        { "id": "conv-observer-defensive", "unread_count": 3, "is_muted": false, "is_observer": true, "local_unseen": true }
+      ],
+      "expected_row_unread": {
+        "conv-member": 2,
+        "conv-observer-pa": 0,
+        "conv-observer-defensive": 3
+      },
+      "expected_badge_total": 2
     }
   ]
 }

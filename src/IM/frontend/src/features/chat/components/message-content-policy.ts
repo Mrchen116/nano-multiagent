@@ -244,13 +244,16 @@ function isPointInsideSelection(
   return false;
 }
 
-function isNativeInteractiveTarget(target: EventTarget | null): boolean {
+/** Preserve the control under the pointer when resolving actions for its enclosing message. */
+export function isNativeInteractiveTarget(target: EventTarget | null): boolean {
   const el = target instanceof Element
     ? target
     : target instanceof Node
       ? target.parentElement
       : null;
-  return el?.closest("a, button, input, textarea, select, code, pre") !== null;
+  return !el || Boolean(el.closest(
+    'a, button, input, textarea, select, summary, code, pre, [role="button"], [role="link"], [contenteditable]:not([contenteditable="false"])'
+  ));
 }
 
 /**

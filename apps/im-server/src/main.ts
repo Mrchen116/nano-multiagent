@@ -10,9 +10,11 @@ const { values, positionals } = parseArgs({
     db: { type: "string" },
     "db-path": { type: "string" },
     username: { type: "string" },
+    email: { type: "string" },
     password: { type: "string" },
     "display-name": { type: "string" },
     locale: { type: "string" },
+    "public-url": { type: "string" },
     "node-id": { type: "string" },
     "public-key": { type: "string" },
     "key-id": { type: "string" },
@@ -20,7 +22,7 @@ const { values, positionals } = parseArgs({
 });
 async function main() {
   const command = positionals[0] ?? "serve";
-  if (["init-admin", "init_admin", "enroll-device", "enroll_device"].includes(command)) {
+  if (["init-admin", "init_admin", "enroll-device", "enroll_device", "create-reset-link", "create_reset_link"].includes(command)) {
     const db = openDatabase(
       values.db ?? values["db-path"] ?? process.env.IM_DB_PATH ?? "data/im_service.sqlite3",
     );
@@ -37,6 +39,12 @@ async function main() {
         );
         identity.initializeCompany(pair.user.id);
         console.log(`init_admin: created user ${pair.user.id} (owner_id=${pair.user.owner_id})`);
+      } else if (command === "create-reset-link" || command === "create_reset_link") {
+        const identifier = values.username ?? values.email;
+        if (!identifier) throw Error("--username or --email required");
+        const publicUrl = values["public-url"] ?? process.env.IM_PUBLIC_URL ?? "http://127.0.0.1:8011";
+        const link = identity.createPasswordResetLinkByIdentifier(identifier, "local_operator", publicUrl);
+        console.log(`reset_link (${link.username}, expires ${link.expires_at}): ${link.reset_url}`);
       } else {
         if (!values["node-id"] || !values["public-key"] || !values["key-id"])
           throw Error("--node-id, --public-key and --key-id required");

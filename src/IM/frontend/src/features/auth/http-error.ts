@@ -1,15 +1,14 @@
+import { readWireError } from "@nano/product-contracts/im-http-error";
 import { i18n } from "../../i18n";
 
 /** Read business errors without exposing an intermediary's HTML error page. */
 export async function readHttpError(response: Response) {
   const body = await response.json().catch(() => null);
-  const detail = body?.detail;
-  const structured = detail && typeof detail === "object" ? detail : body;
-  const text = typeof detail === "string" ? detail : structured?.message;
+  const rejection = readWireError(body);
   return {
-    detail: typeof text === "string" && text.trim() ? text : i18n.t("httpErrors.responseUnavailable", { status: response.status }),
-    code: typeof structured?.code === "string" ? structured.code : null,
-    agentId: typeof structured?.agent_id === "string" ? structured.agent_id : null,
-    blocks: Array.isArray(structured?.blocks) ? structured.blocks : [],
+    detail: rejection?.message?.trim() ? rejection.message : i18n.t("httpErrors.responseUnavailable", { status: response.status }),
+    code: rejection?.code ?? null,
+    agentId: rejection?.agent_id ?? null,
+    blocks: rejection?.blocks ?? [],
   };
 }

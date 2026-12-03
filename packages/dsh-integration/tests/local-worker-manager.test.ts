@@ -47,7 +47,8 @@ it.each(cliWorkerRuntimes)('%s binds follow-ups to the original session and repl
     accepted.push(id);
   });
   const manager = new LocalWorkers(ctx as unknown as Context, report, () => true, vi.fn());
-  const send = vi.fn(async () => {}),
+  const send = vi.fn<(text:string) => Promise<string | void>>()
+    .mockResolvedValueOnce('turn-1').mockResolvedValueOnce('turn-2'),
     close = vi.fn(async () => {});
   vi.mocked(openCliWorker).mockImplementation(async (options) => ({
     sessionId: options.sessionId ?? 'original-session',
@@ -101,6 +102,9 @@ it.each(cliWorkerRuntimes)('%s binds follow-ups to the original session and repl
   expect(vi.mocked(openCliWorker).mock.calls.at(-1)![0].computer).toBeUndefined();
   expect(bindWorker).toHaveBeenCalledTimes(1);
   expect(send).toHaveBeenLastCalledWith('inspect B');
+  expect((await restored.workPage(root.id)).page.flatMap(update => update.launch ?? [])).toEqual([
+    {callId:'dispatch',turnId:'turn-1'}, {callId:'new-dispatch',turnId:'turn-2'},
+  ]);
   await restored.stopRoot(root.id);
   await restored.control(root, row.workerId, 'send', 'inspect C with computer', exec.signal, 'computer-followup', 'owner-message-C');
   expect(bindWorker).toHaveBeenCalledTimes(2);

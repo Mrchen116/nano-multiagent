@@ -108,6 +108,8 @@ jobs:
         with:
           name: unnotarized-desktop-darwin-arm64-${{ inputs.commit }}
           path: candidate
+      - name: Install Mac disk image builder
+        run: python3 -m pip install -r packaging/desktop/macos/requirements.txt
       - name: Sign native code and notarize and staple the app and disk image
         env:
           MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
@@ -169,6 +171,8 @@ jobs:
         with:
           version: 11.7.0
       - run: pnpm install --frozen-lockfile
+      - name: Install Web dependencies for client to IM wire tests
+        run: npm --prefix src/IM/frontend ci
       - name: Build candidate exactly once
         run: pnpm build
       - name: Verify runtime and installer

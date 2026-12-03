@@ -121,3 +121,121 @@ it('retains owner evidence after native item IDs annotate a narrowed Inbox resul
   expect(evidence).toContain('owner-grant');
   expect(evidence).not.toContain('withdrawn-team');
 });
+
+it('pairs host-attested sent send_message warnings with follow-up owner inbox replies and skips verbatim duplicates in currentTranscript', () => {
+  const events = [
+    {
+      seq: 1,
+      type: 'assistant/message',
+      data: {
+        message: {
+          id: 'a_blocked',
+          content: [{ type: 'tool-call', id: 'tc_blocked', name: 'send_message', arguments: { target: 'c_owner', text: 'UNSENT_DRAFT' } }],
+        },
+      },
+    },
+    {
+      seq: 2,
+      type: 'tool/result',
+      data: {
+        message: {
+          id: 'r_blocked',
+          toolCallId: 'tc_blocked',
+          role: 'tool',
+          content: [{ type: 'text', text: JSON.stringify({ status: 'needs_owner', target: 'c_owner' }) }],
+        },
+      },
+    },
+    {
+      seq: 3,
+      type: 'assistant/message',
+      data: {
+        message: {
+          id: 'a_warn',
+          content: [{ type: 'tool-call', id: 'tc_warn', name: 'send_message', arguments: { target: 'c_owner', text: '发给禅会被公司其他成员看到，请确认？' } }],
+        },
+      },
+    },
+    {
+      seq: 4,
+      type: 'tool/result',
+      data: {
+        message: {
+          id: 'r_warn',
+          toolCallId: 'tc_warn',
+          role: 'tool',
+          content: [{ type: 'text', text: JSON.stringify({ status: 'sent', target: 'c_owner', message_id: 'm_warn' }) }],
+        },
+      },
+    },
+    {
+      seq: 5,
+      type: 'assistant/message',
+      data: {
+        message: {
+          id: 'a_other',
+          content: [{ type: 'tool-call', id: 'tc_other', name: 'send_message', arguments: { target: 'c_other', text: 'OTHER_CONVO_SENT' } }],
+        },
+      },
+    },
+    {
+      seq: 6,
+      type: 'tool/result',
+      data: {
+        message: {
+          id: 'r_other',
+          toolCallId: 'tc_other',
+          role: 'tool',
+          content: [{ type: 'text', text: JSON.stringify({ status: 'sent', target: 'c_other', message_id: 'm_other' }) }],
+        },
+      },
+    },
+    {
+      seq: 7,
+      type: 'assistant/message',
+      data: { message: { id: 'a_in', content: [{ type: 'tool-call', id: 'tc_in', name: 'inbox', arguments: { action: 'read', target: 'c_owner' } }] } },
+    },
+    {
+      seq: 8,
+      type: 'tool/result',
+      data: {
+        message: {
+          id: 'r_in',
+          toolCallId: 'tc_in',
+          role: 'tool',
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                conversation_id: 'c_owner',
+                delivery: 'participant',
+                conversation_type: 'direct',
+                messages: [{ id: 'm_ok', sender: { id: 'owner', type: 'user', is_owner: true }, content: [{ type: 'text', text: '我知道，发给禅吧' }] }],
+              }),
+            },
+          ],
+        },
+      },
+    },
+  ];
+  const retained = retainInstructions(parent(events), [], 'owner');
+  expect(retained.units).toHaveLength(1);
+  expect(retained.units[0]).toMatchObject({
+    id: 'c_owner:m_ok',
+    preceding_sent_message: { target: 'c_owner', message_id: 'm_warn', assistant: '发给禅会被公司其他成员看到，请确认？' },
+  });
+  expect(JSON.stringify(retained.units[0])).not.toContain('UNSENT_DRAFT');
+  expect(JSON.stringify(retained.units[0])).not.toContain('OTHER_CONVO_SENT');
+
+  // When both owner reply (with message ID) and preceding warning are verbatim in currentTranscript (untruncated), skip redundant retained block.
+  const fullTranscript =
+    'tool send_message call -> c_owner: "发给禅会被公司其他成员看到，请确认？"\nOWNER (id=owner, is_owner=true, msg=m_ok): 我知道，发给禅吧';
+  expect(retainedEnvelope(retained, [], 8192, fullTranscript)).toBe('');
+
+  // When message ID is absent, transcript was truncated, or preceding warning was compacted out, still emit retained instructions.
+  expect(retainedEnvelope(retained, [], 8192, 'OWNER: 我知道，发给禅吧\n发给禅会被公司其他成员看到，请确认？')).toContain('我知道，发给禅吧');
+  expect(retainedEnvelope(retained, [], 8192, `${fullTranscript}\n<guardian_truncated reason="item_limit" />`)).toContain('我知道，发给禅吧');
+  expect(retainedEnvelope(retained, [], 8192, 'OWNER (id=owner, is_owner=true, msg=m_ok): 我知道，发给禅吧')).toContain(
+    '发给禅会被公司其他成员看到，请确认？',
+  );
+});

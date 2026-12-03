@@ -124,6 +124,26 @@ describe("user stream runtime", () => {
     expect(onConnectionStatus).toHaveBeenLastCalledWith(null);
   });
 
+  it("breaks cached-read continuity while resyncing and on socket loss", async () => {
+    const onReadContinuity = vi.fn();
+    const { runtime, sync } = setup();
+    runtime.subscribe({onEvent: vi.fn(), onReadContinuity});
+    await settle();
+    const socket = FakeSocket.instances[0]!;
+    expect(onReadContinuity).toHaveBeenLastCalledWith(null);
+    socket.open();
+    expect(onReadContinuity).toHaveBeenLastCalledWith("user-a");
+    let finish!: (snapshot: {maxEventId: number}) => void;
+    sync.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    socket.message({op: "resync_required"});
+    expect(onReadContinuity).toHaveBeenLastCalledWith(null);
+    finish({maxEventId: 10});
+    await settle();
+    expect(onReadContinuity).toHaveBeenLastCalledWith("user-a");
+    socket.disconnect();
+    expect(onReadContinuity).toHaveBeenLastCalledWith(null);
+  });
+
   it("announces a bounded wait when a slow consumer is disconnected", async () => {
     const onConnectionStatus = vi.fn();
     const { runtime } = setup();
@@ -230,7 +250,7 @@ describe("user stream runtime", () => {
 
     socket.message({ op: "event", event_type: "future.persisted", data: { event_id: 7, content: "hello" } });
     socket.message({ op: "event", event_type: "future.persisted", data: { event_id: 5 } });
-    socket.message({ op: "event", event_type: "node.status_changed", data: { node_id: "n-1" } });
+    socket.message({ op: "event", event_type: "node.status_changed", data: { node_id: "n-1",status:"online" } });
     socket.message({ op: "event", event_type: 42, data: { event_id: 100 } });
 
     expect(sessionStorage.getItem("cursor:user-a")).toBe("7");

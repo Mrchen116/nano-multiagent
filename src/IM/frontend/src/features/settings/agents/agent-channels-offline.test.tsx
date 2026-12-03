@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withQueryClient } from "../../../test/query-providers";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,12 +25,8 @@ function deferred<T>() {
   return { promise, resolve };
 }
 function panel() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-  const tree = (status: string, readOnly = false) => (
-    <QueryClientProvider client={queryClient}>
-      <AgentChannelsPanel agentId="agent-1" nodeStatus={status} readOnly={readOnly} />
-    </QueryClientProvider>
-  );
+  const queryClient = createTestQueryClient({ mutations: { retry: false } });
+  const tree = (status: string, readOnly = false) => withQueryClient(queryClient, <AgentChannelsPanel agentId="agent-1" nodeStatus={status} readOnly={readOnly} />);
   const view = render(tree("online"));
   return { queryClient, rerender: (status: string, readOnly = false) => view.rerender(tree(status, readOnly)) };
 }

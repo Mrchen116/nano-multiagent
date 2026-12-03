@@ -1,4 +1,5 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderAgentChannels } from "./agent-channels-test-fixture";
+import { createTestQueryClient, withQueryClient } from "../../../test/query-providers";
 import userEvent from "@testing-library/user-event";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -35,18 +36,6 @@ function failedRemoval(): AgentChannelRemoval {
   };
 }
 
-function renderPanel() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
-  render(
-    <QueryClientProvider client={queryClient}>
-      <AgentChannelsPanel agentId="agent-1" nodeStatus="online" />
-    </QueryClientProvider>,
-  );
-  return queryClient;
-}
-
 beforeEach(() => {
   setLanguage("zh");
   Object.values(apiMocks).forEach((mock) => mock.mockReset());
@@ -61,7 +50,7 @@ describe("AgentChannelsPanel removal recovery", () => {
     apiMocks.retryAgentChannelRemoval.mockRejectedValue(
       new Error("temporary gateway failure: response lost"),
     );
-    const queryClient = renderPanel();
+    const { queryClient } = renderAgentChannels();
 
     await screen.findByText("删除未完成");
     await user.click(screen.getByRole("button", { name: "重新尝试应用" }));
@@ -89,25 +78,15 @@ describe("AgentChannelsPanel removal recovery", () => {
     apiMocks.retryAgentChannelRemoval.mockRejectedValue(
       new Error("temporary gateway failure"),
     );
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-    });
-    const view = render(
-      <QueryClientProvider client={queryClient}>
-        <AgentChannelsPanel agentId="agent-1" nodeStatus="offline" />
-      </QueryClientProvider>,
-    );
+    const queryClient = createTestQueryClient({ mutations: { retry: false } });
+    const view = render(withQueryClient(queryClient, <AgentChannelsPanel agentId="agent-1" nodeStatus="offline" />));
 
     await screen.findByText("删除未完成");
     await user.click(screen.getByRole("button", { name: "重新尝试应用" }));
     expect(screen.getByRole("button", { name: "重新尝试应用" })).toBeDisabled();
     expect(apiMocks.retryAgentChannelRemoval).not.toHaveBeenCalled();
 
-    view.rerender(
-      <QueryClientProvider client={queryClient}>
-        <AgentChannelsPanel agentId="agent-1" nodeStatus="online" />
-      </QueryClientProvider>,
-    );
+    view.rerender(withQueryClient(queryClient, <AgentChannelsPanel agentId="agent-1" nodeStatus="online" />));
     await waitFor(() => expect(screen.getByRole("button", { name: "重新尝试应用" })).toBeEnabled());
     await user.click(screen.getByRole("button", { name: "重新尝试应用" }));
 

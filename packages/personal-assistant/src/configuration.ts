@@ -1,11 +1,12 @@
+import {capabilityBlock, type CapabilityBlock} from '@nano/product-contracts/capabilities';
 import { DatabaseSync } from 'node:sqlite';
 import { agentConfigurationFingerprint, canonicalAgentConfiguration, type CanonicalAgentConfiguration, type ConfigurationIntent } from '@nano/product-contracts';
 
 import type { NodeReply } from '@nano/product-contracts/node-rpc';
 type ConfigurationResult = NodeReply<'agent.config.apply'>;
 type Intent = ConfigurationIntent;
-export interface ConfigurationPreparation { ready: boolean; error_code?: string; message?: string; blocks?: unknown[] }
-interface Receipt { kind: string; intent: Intent; candidate: CanonicalAgentConfiguration; status: 'pending' | 'applied' | 'rejected'; error_code?: string; message?: string; blocks?: unknown[] }
+export interface ConfigurationPreparation { ready: boolean; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
+interface Receipt { kind: string; intent: Intent; candidate: CanonicalAgentConfiguration; status: 'pending' | 'applied' | 'rejected'; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
 interface Options {
   current(agentId: string): Record<string, unknown> | undefined;
   resolve(candidate: CanonicalAgentConfiguration, creating: boolean): Promise<CanonicalAgentConfiguration>;
@@ -57,7 +58,7 @@ export class ConfigurationOperations {
         const candidate = await this.options.resolve(canonicalAgentConfiguration(intent.agent), kind === 'create');
         receipt = { kind, intent: { ...intent, agent: canonicalAgentConfiguration(intent.agent) }, candidate, status: 'pending' };
         this.save(receipt);
-      } catch (error) { const failure = error as {error_code?: string; blocks?: unknown[]}; return {...reject(failure.error_code ?? 'invalid_agent_config', String(error)), ...(failure.blocks ? {blocks: failure.blocks} : {})}; }
+      } catch (error) { const failure = error as {error_code?: string; blocks?: unknown[]}; return {...reject(failure.error_code ?? 'invalid_agent_config', String(error)), ...(failure.blocks ? {blocks: capabilityBlock.array().parse(failure.blocks)} : {})}; }
     }
     const current = this.options.current(receipt.candidate.agent_id);
     const fingerprint = current ? agentConfigurationFingerprint(current) : null;

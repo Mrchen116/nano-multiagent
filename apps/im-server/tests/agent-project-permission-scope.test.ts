@@ -1,81 +1,14 @@
-import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
-import { createServer } from '../src/server.js';
-import type { Connection } from '../src/gateway.js';
-
-const cleanups: Array<() => unknown | Promise<unknown>> = [];
-afterEach(async () => {
-  for (const close of cleanups.splice(0).reverse()) await close();
-});
-
-async function createThreeUserEnv() {
-  const dir = mkdtempSync(join(tmpdir(), 'im-proj-scope-'));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  const app = await createServer({ dbPath: join(dir, 'im.db'), publicUrl: 'http://localhost', jwtSecret: 'proj-scope-secret' });
-  cleanups.push(() => app.close());
-
-  const alice = await app.im.identity.register('alice', 'password-123', 'Alice');
-  app.im.identity.initializeCompany(alice.user.id);
-  const bob = await app.im.identity.register('bob', 'password-123', 'Bob');
-  const charlie = await app.im.identity.register('charlie', 'password-123', 'Charlie');
-  app.im.db.prepare("UPDATE users SET membership_status='active' WHERE id IN (?,?)").run(bob.user.id, charlie.user.id);
-
-  const request = (token: string, method: any, url: string, payload?: any) =>
-    app.inject({ method, url, payload, headers: { authorization: `Bearer ${token}` } });
-
-  const attachOnlineNode = (nodeId: string, ownerId: string, epoch = 1) => {
-    const now = new Date().toISOString();
-    app.im.db.prepare(
-      "INSERT OR REPLACE INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version) VALUES(?,?,?,'online',?,2,'2.5.0')",
-    ).run(nodeId, ownerId, nodeId, now);
-    app.im.db.prepare("INSERT OR REPLACE INTO node_binding_state(node_id,owner_id,node_epoch) VALUES(?,?,?)").run(nodeId, ownerId, epoch);
-    const sentFrames: Array<{ type: string; payload: any }> = [];
-    const socket = Object.assign(new EventEmitter(), {
-      readyState: 1,
-      send: (raw: string) => { sentFrames.push(JSON.parse(raw)); },
-      close: vi.fn(),
-    });
-    const connection = { node_id: nodeId, owner_id: ownerId, node_epoch: epoch, socket: socket as any, agent_lifecycle_v1: true } as Connection;
-    app.im.gateway.nodes.set(nodeId, connection);
-    return { connection, sentFrames };
-  };
-
-  return { app, db: app.im.db, dir, alice, bob, charlie, request, attachOnlineNode };
-}
+import { seedFamilyHealthMain, setupProjectAgentNode } from './agent-scope-fixture.js';
+import { expect, it, vi } from 'vitest';
+import { createTeamFixture } from './server-fixture.js';
 
 it('enforces 3-tier ordinary/global scope vs 2-tier PA scope, group governance, cross-group confirmation, Work transparency, and 1:1 DM access', async () => {
-  const { app, db, alice, bob, charlie, request, attachOnlineNode } = await createThreeUserEnv();
+  const { app, db, alice, bob, registerMember, request, attachOnlineNode } = await createTeamFixture();
+  const charlie = await registerMember('charlie', 'Charlie');
   db.prepare("UPDATE users SET personal_space_enabled=1 WHERE id=?").run(alice.user.id);
-  attachOnlineNode('node-alice', alice.user.owner_id, 1);
+  attachOnlineNode('node-alice', alice.user.owner_id, { agent_lifecycle_v1: true });
 
-  const taskTools = ['send_message', 'task_graph', 'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history'];
-  const taskFeatures = { task_graph: true, cron_scheduling: true, dreaming: false, plugin_management: false, intelligent_ui: false };
-
-  vi.spyOn(app.im.gateway, 'request').mockImplementation(async (_node, method, payload: any) => {
-    if (method === 'node.capabilities.resolve' || method === 'agent.capabilities.resolve') {
-      return {
-        capabilities: {
-          models: [{ name: 'gpt-5.4', provider: 'openai' }],
-          tools: taskTools.map(name => ({ name, default_on: true })),
-          skills: [{ name: 'nano-ongoing-work', default_on: true }],
-          features: [],
-          commands: [],
-        },
-      };
-    }
-    if (method === 'agent.create' || method === 'agent.config.apply') {
-      return {
-        status: 'applied',
-        operation_id: payload.operation_id,
-        candidate_fingerprint: payload.candidate_fingerprint,
-        agent: { ...payload.agent, workspace_root: payload.agent.workspace_root ?? `/ws/${payload.agent.agent_id}`, workspace_is_default: true },
-      };
-    }
-    return null;
-  });
+  const { familyHealth } = setupProjectAgentNode(app.im.gateway);
 
   // 1. PA rejects 'project' at creation AND at PATCH /im/v1/agents/:id/config (422 invalid_collaboration_scope).
   const badPa = await request(alice.access_token, 'POST', '/im/v1/personal-agent', {
@@ -112,25 +45,14 @@ it('enforces 3-tier ordinary/global scope vs 2-tier PA scope, group governance, 
   expect(String(optionsRes.configuration_fields.collaboration_scope)).toContain('project');
 
   // 2. Create a personal-space Global Agent with collaboration_scope='project'.
-  const createProj = await request(alice.access_token, 'POST', '/im/v1/nodes/node-alice/agents', {
-    agent_id: 'family-health',
-    display_name: '家庭健康助手',
-    work_mode: 'global',
-    collaboration_scope: 'project',
-    skills: ['nano-ongoing-work'],
-    tool_allowlist: taskTools,
-    features: taskFeatures,
-  });
+  const createProj = await request(alice.access_token, 'POST', '/im/v1/nodes/node-alice/agents', familyHealth);
   expect(createProj.statusCode, createProj.body).toBe(201);
   expect(createProj.json()).toMatchObject({
     collaboration_scope: 'project',
     space_id: `personal:${alice.user.owner_id}`,
   });
   const now = new Date().toISOString();
-  db.prepare(
-    `INSERT INTO agent_work_sessions(session_id,root_agent_id,node_id,scope,parent_session_id,payload)
-     VALUES('root-family-health','family-health','node-alice','global_main',NULL,?)`,
-  ).run(JSON.stringify({ runtime: 'dsh', status: 'idle', title: 'Main', updated_at: now }));
+  seedFamilyHealthMain(db, now);
 
   // Before joining any private group: hidden from Bob & Charlie in contacts, 1:1 DM, lifecycle, Work, and Agent resolveTarget!
   const familyUserId = app.im.messaging.agentUser('family-health').id;

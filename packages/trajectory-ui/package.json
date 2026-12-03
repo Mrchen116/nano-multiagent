@@ -29,8 +29,9 @@
     }
   },
   "scripts": {
+    "postinstall": "node -e \"if (require('node:fs').existsSync('materialize-fork.mjs')) import('./materialize-fork.mjs')\"",
     "build": "node build.mjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "node materialize-fork.mjs && tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
     "@deepseek-ai/cordis": "~4.1.0",

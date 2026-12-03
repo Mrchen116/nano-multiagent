@@ -1,0 +1,137 @@
+import { z } from 'zod';
+import { chatHttp, decodeRelayInput } from './im-chat-http.js';
+import { personalHttp, personalPolicy } from './im-personal-http.js';
+import { controlHttp } from './im-control-http.js';
+import {deviceHttp} from './im-device-http.js';
+import { taskHttp } from './im-task-http.js';
+
+const text=z.string(), id=text.min(1), integer=z.int(), flag=z.boolean(), strings=z.array(text);
+const record=z.record(text,z.unknown());
+const page={has_more:flag,next_cursor:text.nullable()};
+const sourceFacts=z.object({is_owner:flag,delivery:z.enum(['participant','observer']),conversation_type:text,channel:text,
+  owner_direct:flag,owner_internal:flag,addressed_to_agent:flag,addressed_to_owner:flag,explicit_mentioned_agent_ids:strings});
+const actor=z.object({id:text,name:text,type:text,is_owner:flag});
+const compactEvidence=z.object({id,sender:actor,content:text,created_at:text,addressed_to_agent:flag});
+const evidence=z.object({id,conversation_id:id,sender:actor,content:text,created_at:text,attachments:z.array(z.object({url:text}))}).extend(sourceFacts.shape);
+const unavailable=z.union([z.object({message_id:id,reason:z.enum(['history_unavailable','reply_target_unavailable'])}),
+  z.object({limit:integer,reason:z.enum(['history_window','timeline_window'])})]);
+const conversationMeta=z.object({id,name:text,conversation_type:text,channel:text});
+const incident=z.object({incident_ref:id,owner_notice_message_id:text.nullable()});
+const notice=incident.extend({owner_target:id,source_message_id:id,actor_id:id,input_state:z.literal('rejected')});
+const incidentNotice=z.union([
+  notice.extend({owner_only:z.literal(true),automatic_block:z.object({threshold:integer,currently_blocked:flag})}),
+  notice.extend({peer_target:id,reason:text,original_content:text,peer_notice_message_id:text.nullable()}),
+  incident.extend({blocked_reason:text,peer_notice_message_id:text.nullable()}),
+]);
+const paResult=z.object({state:text,conversation_id:id});
+const proposal=z.object({proposal_ref:id,payload_digest:id,evidence_digest:id,policy_revision:integer,state:text,
+  evidence:z.object({owner_guard:text,policy:personalPolicy,owner_user_id:id,recipient:z.object({conversation_id:id,name:text,channel:text,members:z.array(record)}),
+    payload:z.object({attachment_snapshots:z.array(record)}),recipient_ids:strings,sources:z.array(z.object({conversation_id:id,allowed:flag}))})});
+const confirmed=paResult.extend({state:z.literal('confirmed'),message_id:text.nullish(),result:record.optional()});
+const observation=z.object({event_id:integer,kind:id,policy_revision:integer,payload:record,created_at:text,
+  conversation_id:text.nullish(),message_id:text.nullish(),lifecycle_revision:integer,channel:text,message:z.lazy(()=>chatHttp.createMessage.response).nullable()});
+const createStatus=z.discriminatedUnion('status',[
+  z.object({status:z.enum(['not_started','pending','deleted']),request_key:id}),
+  z.object({status:z.literal('rejected'),request_key:id,error:z.object({code:text,message:text})}),
+  z.object({status:z.literal('created'),request_key:id,agent:controlHttp.create.response,urls:z.object({settings:text,chat:text})}),
+]);
+const paResults = {
+  'pa.state':personalHttp.state.response,
+  'pa.sources':personalHttp.sources.response,
+  'pa.runtime.status':z.object({recorded:z.literal(true)}),
+  'pa.observations.read':z.object({items:z.array(observation),policy_revision:integer}),
+  'pa.observations.ack':z.object({acknowledged:z.array(integer),stage:z.enum(['received','processed'])}),
+  'pa.authorization':z.object({policy:personalPolicy,owner_messages:z.array(evidence),guard_messages:z.array(evidence),
+    conversations:z.array(conversationMeta.extend({messages:z.array(evidence)})),proposals:z.array(z.object({id,conversation_id:id,content:text,created_at:text,source:text,superseded_by:text.nullable()}))}),
+  'pa.source.admit':z.discriminatedUnion('allowed',[
+    z.object({allowed:z.literal(false),scope_skipped:flag.optional()}),
+    sourceFacts.extend({allowed:z.literal(true),policy_revision:integer}),
+  ]),
+  'pa.action.status':z.discriminatedUnion('found',[z.object({found:z.literal(false)}),z.object({found:z.literal(true),message_id:id,conversation_id:id})]),
+  'pa.action.prepare':z.union([z.object({owner_private:z.literal(true),conversation_id:id}),proposal,confirmed]),
+  'pa.action.review-result':z.object({state:z.enum(['confirmed','allowed','deny','needs_owner','unavailable']),verdict_ref:text.nullable()}),
+  'pa.action.commit':z.union([confirmed,paResult.extend({state:z.literal('unknown')}),paResult.extend({state:z.literal('sending'),payload:record}),
+    z.object({state:z.literal('not_sent'),changed_reason:text,proposal_ref:id})]),
+  'pa.action.complete':z.object({state:z.enum(['confirmed','unknown']),provider_message_id:text.nullable()}),
+  'pa.incident.report':z.object({id,binding_id:id,actor_id:id,conversation_id:id,source_message_id:id,category:text,reason:text,status:text}),
+  'pa.incidents.pending':z.object({items:z.array(incidentNotice)}),
+  'pa.incident.read':incidentNotice,
+  'pa.incident.receipt':incidentNotice,
+};
+
+const personSummary=z.object({id,name:text,kind:text});
+const roomSummary=z.object({target:id,name:text,kind:text,channel:text,participants:z.array(personSummary)});
+const thread=z.object({target:id,parent_target:id,parent_name:text,root_message_id:id,root_sender:text,root_excerpt:text,reply_count:integer,latest_at:text,followed_at:text});
+const queryPart=z.object({message_id:id,sender:z.object({name:text,kind:text}),source_time:text,
+  source:z.object({channel:text,conversation_id:id,target:id,name:text,url:text}),part_key:text,total_parts:integer,
+  content:z.array(z.object({type:text})),complete_message:flag});
+const readMessages=z.object({...page,channel:text,messages:z.array(queryPart),history_scope:z.literal('im_history')});
+const queryResults={
+  resolve_target:z.object({target:text.nullable()}),
+  info:z.object({target:id,name:text,type:text,channel:text,members:z.array(z.object({user_id:id,name:text,type:text,mention:text}))}),
+  describe:z.object({conversations:z.array(roomSummary)}),
+  list:z.object({...page,conversations:z.array(roomSummary)}),
+  create:z.object({target:id,name:text,conversation:z.lazy(()=>chatHttp.createConversation.response)}),
+  join:z.object({target:id,name:text,conversation:z.lazy(()=>chatHttp.joinConversation.response)}),
+  thread_follow:z.object({target:id,following:flag}),thread_unfollow:z.object({target:id,following:flag,reason:text.optional()}),
+  thread_list:z.object({...page,threads:z.array(thread)}),read:readMessages,search:readMessages,
+};
+const taskContext=z.object({through:integer,next:integer,revoked_message_ids:strings,items:z.array(z.discriminatedUnion('allowed',[
+  z.object({allowed:z.literal(false),seq:integer,message_id:id,conversation_id:id,projection_kind:text}),
+  z.object({allowed:z.literal(true),seq:integer,message_id:id,conversation_id:id,projection_kind:text,input:z.custom(value=>{
+    try {decodeRelayInput(value);return true;}catch{return false;}
+  })}),
+]))});
+const taskCard=taskHttp.nodes.response.shape.items.element;
+const summary=taskCard.pick({graph_id:true,root_node_id:true,revision:true,title:true,mode:true,status:true,updated_at:true,updated_by:true,relative_url:true});
+const graphResults={
+  list:taskHttp.list.response,get:taskHttp.get.response,activity:taskHttp.activity.response,nodes:taskHttp.nodes.response,focus:taskHttp.focus.response,
+  create:summary.extend({client_refs:z.record(text,text).optional()}),apply:summary.extend({client_refs:z.record(text,text),changed_ids:strings}),
+  delete:taskHttp.delete.response.extend({revision:integer,deleted_ids:strings,deleted:flag}),
+};
+
+const channelOutcome=z.enum(['accepted','already_current','terminal_channel_removed','terminal_stale_revision','fatal_owner_mismatch','retryable_store_busy']);
+const provider=z.enum(['feishu','wechat']);
+const channel=z.object({channel_id:id,node_id:id,agent_id:id,provider,enabled:flag,config:z.record(text,text),provider_runtime:z.record(text,text),
+  credential_key_id:id,credential_envelope:deviceHttp.commit.bodySchema.shape.envelopes.valueType,
+  credential_revision:integer,provider_identity_fingerprint:text,provider_identity_revision:integer,channel_revision:integer});
+export const gatewayChannelManifest=z.object({node_id:id,owner_id:id,manifest_revision:integer,request_id:id,channels:z.array(channel),
+  removals:z.array(z.object({removal_token:id,channel_id:id,agent_id:id.optional(),provider:provider.optional(),deletion_manifest_revision:integer}))});
+const directResults={
+  ...paResults,
+  'channel.status':z.object({outcome:channelOutcome}),
+  'channel.runtime_metadata':z.object({outcome:channelOutcome.exclude(['fatal_owner_mismatch'])}),
+  'channels.bootstrap':z.object({outcome:z.enum(['initialized','already_initialized']),manifest:gatewayChannelManifest}),
+  'channel.reconcile.result':z.object({manifest_revision:integer,head_outcome:z.enum(['already_applied','accepted','stale','already_applied_by_head']),
+    removal_token_outcomes:z.array(z.object({removal_token:id,outcome:z.enum(['fatal_unknown','already_applied_by_head','already_applied','accepted'])}))}),
+  'task.context.sync':taskContext,'task.execution.snapshot':z.object({items:z.array(taskCard.required({node_id:true,conversation:true}).extend({status:z.enum(['doing','waiting'])}))}),
+  'task.execution.scopes':z.object({conversation_ids:strings}),'task.execution.pause':z.object({paused:integer}),
+  'task.execution.frozen_schedules':z.object({schedule_ids:strings}),
+};
+const creationOptions=z.object({node_id:id,recommended_node_id:id,nodes:z.array(z.object({node_id:id,node_name:text.nullable(),alias:text.nullable(),status:text})),
+  capabilities:controlHttp.nodeCatalog.response,configuration_fields:record,defaults:z.object({work_mode:text,collaboration_scope:text,skills_selection_mode:text,
+    features:z.record(text,flag),skills:strings,tool_allowlist:strings})});
+const singleContext=z.object({current:evidence,previous:z.array(evidence),reply_target:evidence.optional(),omissions:z.array(unavailable)});
+const batchContext=z.discriminatedUnion('source_allowed',[z.object({source_allowed:z.literal(false)}),
+  z.object({source_allowed:z.literal(true),unavailable_message_ids:strings,conversation:z.object({id,type:text,channel:text,delivery:text}),previous:z.array(compactEvidence),
+    timeline:z.array(compactEvidence),reply_targets:z.array(compactEvidence).optional(),omissions:z.array(unavailable)})]);
+
+const selectedResults = {
+  'pa.agent.creation':(args:Record<string,unknown>) => args.action==='options' ? creationOptions : createStatus,
+  'pa.input.context':(args:Record<string,unknown>) => Array.isArray(args.source_message_ids) ? batchContext : singleContext,
+  'task_graph.command':(args:Record<string,unknown>) => typeof args.action==='string' && Object.hasOwn(graphResults,args.action)
+    ? graphResults[args.action as keyof typeof graphResults] : undefined,
+  'conversation.query':(args:Record<string,unknown>) => typeof args.action==='string' && Object.hasOwn(queryResults,args.action)
+    ? queryResults[args.action as keyof typeof queryResults] : undefined,
+};
+
+export type GatewayBusinessResultName = keyof typeof directResults | keyof typeof selectedResults;
+
+/** Select the actual reply projection, including methods that multiplex actions on one socket operation. */
+export function gatewayBusinessResult(operation:string,args:Record<string,unknown>):z.ZodType | undefined {
+  if (Object.hasOwn(directResults,operation)) return directResults[operation as keyof typeof directResults];
+  if (Object.hasOwn(selectedResults,operation)) return selectedResults[operation as keyof typeof selectedResults](args);
+}
+
+export type ManagedGatewayChannel=z.output<typeof channel>;
+export type GatewayChannelManifest=z.output<typeof gatewayChannelManifest>;

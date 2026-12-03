@@ -1,3 +1,5 @@
+import { onboardingHttp } from '@nano/product-contracts/im-onboarding-http';
+import { jsonRouteOptions } from './json-response.js';
 import type { FastifyInstance } from 'fastify';
 import { all, body, fail, one, params, type ImContext, type Row } from './context.js';
 import { installMaterials } from './install.js';
@@ -11,9 +13,13 @@ function setupStatus(value: Row) {
   const error = (item: Row) => ({...fields(item, ['code', 'message']), ...(Array.isArray(item.dependencies) ? {dependencies: item.dependencies.map((dep: Row) => fields(dep, ['agent_id', 'display_name']))} : {})});
   return {
     revision: value.revision ?? '', ...(value.catalog_error ? {catalog_error: value.catalog_error} : {}),
-    services: (value.services ?? []).map((p: Row) => ({...fields(p, ['provider', 'display_name', 'native', 'source', 'protocol', 'base_url', 'credential_stored']), models: (p.models ?? []).map((m: Row) => fields(m, ['name', 'id', 'display_name', 'context_window', 'max_tokens', 'input']))})),
+    services: (value.services ?? []).map((p: Row) => ({
+      ...fields(p, ['provider','protocol','base_url']), display_name:p.display_name ?? p.provider,
+      native:p.native ?? false, source:p.source ?? (p.native ? p.provider : 'custom'), credential_stored:p.credential_stored ?? false,
+      models:(p.models ?? []).map((m: Row) => fields(m,['name','id','display_name','context_window','max_tokens','input'])),
+    })),
     models: (value.models ?? []).map((m: Row) => fields(m, ['provider', 'model', 'display_name'])),
-    catalog: (value.catalog ?? []).map((p: Row) => ({...fields(p, ['provider', 'display_name']), models: (p.models ?? []).map((m: Row) => fields(m, ['id', 'name', 'contextWindow', 'maxTokens', 'inputModalities']))})),
+    catalog: (value.catalog ?? []).map((p: Row) => ({provider:p.provider, display_name:p.display_name ?? p.provider, models: (p.models ?? []).map((m: Row) => fields(m, ['id','name','contextWindow','maxTokens','inputModalities']))})),
     default_model: value.default_model ?? '', workspace_base: value.workspace_base ?? '',
     ...(value.operation ? {operation: {...fields(value.operation, ['id', 'state', 'code', 'url', 'message']), ...(value.operation.error ? {error: error(value.operation.error)} : {})}} : {}),
     ...(value.error ? {error: error(value.error)} : {}),
@@ -22,8 +28,8 @@ function setupStatus(value: Row) {
 
 /** Bridge first-run setup to the currently owned node over its existing connection. */
 export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, releaseDirectory: string, iosDownloadUrl?: string) {
-  const revisions = new WeakMap<object,string>();
-  app.get('/im/v1/onboarding', req => {
+  const catalogs = catalogReads(ctx);
+  app.route({ ...jsonRouteOptions(onboardingHttp.onboarding), handler: req => {
     const user = ctx.identity.authenticateRequest(req);
     return {
       nodes: all(ctx.db, 'SELECT node_id,node_name,alias,status FROM nodes WHERE owner_id=? ORDER BY rowid', user.owner_id),
@@ -33,8 +39,8 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
         releaseBaseUrl: ctx.releaseBaseUrl,
       }),
     };
-  });
-  app.post('/im/v1/nodes/:node_id/setup', async req => {
+  } });
+  app.route({ ...jsonRouteOptions(onboardingHttp.setup), handler: async req => {
     const user = ctx.identity.authenticateRequest(req), nodeId = params(req).node_id;
     const owned = () => {
       ctx.identity.authenticateRequest(req);
@@ -56,14 +62,14 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
       });
     }
     const connection = ctx.gateway.nodes.get(nodeId);
-    if (['save','remove','login'].includes(input.action)) catalogReads(ctx).invalidateNode(nodeId);
+    if (['save','remove','login'].includes(input.action)) catalogs.invalidateNode(nodeId);
     const result = await ctx.gateway.request(nodeId, 'node.setup.request', {...payload, action:input.action});
-    if (connection && ctx.gateway.nodes.get(nodeId) === connection && typeof result.revision === 'string') {
-      if (revisions.get(connection) !== result.revision) catalogReads(ctx).invalidateNode(nodeId);
-      revisions.set(connection,result.revision);
+    const revision = result.revision;
+    if (connection && ctx.gateway.nodes.get(nodeId) === connection && revision) {
+      catalogs.observeModelRevision(connection, revision);
     }
     if (['save','remove'].includes(input.action) && !result.error && !result.error_code) {
-      catalogReads(ctx).invalidateNode(nodeId);
+      if (!revision) catalogs.invalidateNode(nodeId);
       if (input.action === 'save' && (!result.operation || result.operation.state === 'succeeded')) {
         setImmediate(() => {
           try {
@@ -78,9 +84,9 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     owned();
     if (result.error_code) fail(503, 'Computer setup is unavailable. Reconnect your computer and retry.');
     return setupStatus(result);
-  });
+  } });
   // Transiently bridge Daily Chrome pairing to the owned online node; never persist or log the extension token.
-  app.post('/im/v1/nodes/:node_id/browser', async (req, reply) => {
+  app.route({ ...jsonRouteOptions(onboardingHttp.browser), handler: async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     const user = ctx.identity.authenticateRequest(req);
     const nodeId = params(req).node_id;
@@ -158,5 +164,5 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
       },
       ...(result.opened === 'store' || result.opened === 'token' ? { opened: result.opened } : {}),
     };
-  });
+  } });
 }

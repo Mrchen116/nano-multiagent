@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
 import hashlib
 import io
 import json
@@ -21,6 +22,7 @@ import unicodedata
 import zlib
 
 
+_COPY_FILE_FIELDS = {"source", "destination", "sha256"}
 FRESH_ROOT_BRANCH = "main"
 FRESH_ROOT_COMMIT_MESSAGE = "initial repository"
 FRESH_ROOT_IDENTITY = ("Repository Bootstrap", "repository@invalid")
@@ -150,6 +152,258 @@ def require_sha(value: object, label: str) -> str:
     return text
 
 
+def _require_strings(mapping: dict[str, Any], label: str, *fields: str) -> None:
+    for field in fields:
+        require_string(mapping.get(field), f"{label}.{field}")
+
+
+def _require_path_list(value: object, label: str) -> None:
+    for index, path in enumerate(require_string_list(value, label)):
+        canonical_relative_path(path, f"{label}[{index}]")
+
+
+def _path_mapping_items(value: object, label: str) -> Iterator[tuple[Any, str]]:
+    for path, item in require_mapping(value, label).items():
+        canonical_relative_path(path, f"{label} key {path!r}")
+        yield item, f"{label}[{path!r}]"
+
+
+def _require_nonempty_array(value: object, label: str) -> list[Any]:
+    if not isinstance(value, list) or not value:
+        raise MaterializationError(f"{label} must be a non-empty array")
+    return value
+
+
+def _recipe_entries(
+    items: list[Any], label: str
+) -> Iterator[tuple[dict[str, Any], str]]:
+    for index, item in enumerate(items):
+        entry_label = f"{label}[{index}]"
+        yield require_mapping(item, entry_label), entry_label
+
+
+def _reject_extra_fields(
+    mapping: dict[str, Any], allowed: set[str], label: str, *, list_names: bool = True
+) -> None:
+    extra = sorted(mapping.keys() - allowed)
+    if extra:
+        suffix = f": {extra}" if list_names else ""
+        raise MaterializationError(f"{label} has unsupported fields{suffix}")
+
+
+def _validate_archive_lineage(value: object) -> None:
+    label = "recipe.scrub.archive_lineage"
+    lineage = require_mapping(value, label)
+    _reject_extra_fields(lineage, {"policy", "drop_units"}, label)
+    if lineage.get("policy") != "drop_noncompleted_cross_references_v1":
+        raise MaterializationError(
+            f"{label}.policy must be 'drop_noncompleted_cross_references_v1'"
+        )
+    units_label = f"{label}.drop_units"
+    units = _require_nonempty_array(lineage.get("drop_units"), units_label)
+    paths: list[str] = []
+    for entry, entry_label in _recipe_entries(units, units_label):
+        if set(entry) != {"path", "referenced_noncompleted_unit_ids"}:
+            raise MaterializationError(
+                f"{units_label} entries must contain only path and referenced_noncompleted_unit_ids"
+            )
+        path = canonical_relative_path(entry.get("path"), f"{entry_label}.path")
+        if not path.startswith("docs/changes/archive/") or path.count("/") != 3:
+            raise MaterializationError(
+                f"{label} drop path must be one whole archive unit root"
+            )
+        unit_ids = require_string_list(
+            entry.get("referenced_noncompleted_unit_ids"),
+            f"{entry_label}.referenced_noncompleted_unit_ids",
+        )
+        if (
+            not unit_ids
+            or unit_ids != sorted(unit_ids)
+            or any(not UNIT_ID_RE.fullmatch(unit_id) for unit_id in unit_ids)
+        ):
+            raise MaterializationError(
+                f"{label} referenced unit ids must be non-empty, unique, sorted change-unit ids"
+            )
+        paths.append(path)
+    if paths != sorted(set(paths)):
+        raise MaterializationError(f"{label} drop paths must be unique and sorted")
+
+
+def _validate_destination(
+    entry: dict[str, Any], label: str, destinations: set[str], group: str
+) -> None:
+    destination = canonical_relative_path(
+        entry.get("destination"), f"{label}.destination"
+    )
+    if destination in destinations:
+        raise MaterializationError(f"duplicate {group} destination: {destination}")
+    destinations.add(destination)
+
+
+def _validate_copy_entry(
+    entry: dict[str, Any], label: str, destinations: set[str], group: str
+) -> None:
+    canonical_relative_path(entry.get("source"), f"{label}.source")
+    _validate_destination(entry, label, destinations, group)
+    require_sha(entry.get("sha256"), f"{label}.sha256")
+
+
+def _validate_create_or_replace(entry: dict[str, Any], label: str) -> None:
+    if entry.get("install") not in {"create", "replace"}:
+        raise MaterializationError(f"{label}.install must be create or replace")
+
+
+def _validate_generated_files(
+    files: list[Any], label: str, destinations: set[str], group: str
+) -> None:
+    allowed = {"destination", "mode", "content", "sha256", "install"}
+    for entry, entry_label in _recipe_entries(files, label):
+        _reject_extra_fields(entry, allowed, entry_label, list_names=False)
+        _validate_destination(entry, entry_label, destinations, group)
+        if entry.get("mode") != "100644":
+            raise MaterializationError(f"{entry_label}.mode must be 100644")
+        require_string(entry.get("content"), f"{entry_label}.content")
+        require_sha(entry.get("sha256"), f"{entry_label}.sha256")
+        _validate_create_or_replace(entry, entry_label)
+
+
+def _require_positive_count(mapping: dict[str, Any], label: str, field: str) -> None:
+    count = mapping.get(field)
+    if not isinstance(count, int) or count < 1:
+        raise MaterializationError(f"{label}.{field} is invalid")
+
+
+def _validate_dp1_file(entry: dict[str, Any], label: str) -> None:
+    require_sha(entry.get("output_sha256"), f"{label}.output_sha256")
+    if entry.get("source_clock") not in {"product_baseline", "documentation_framework"}:
+        raise MaterializationError(f"{label}.source_clock is invalid")
+    _validate_create_or_replace(entry, label)
+    transform_label = f"{label}.transform"
+    transform = require_mapping(entry.get("transform"), transform_label)
+    kind = transform.get("kind")
+    if kind == "move_exact":
+        if set(transform) != {"kind"}:
+            raise MaterializationError(f"{transform_label} move_exact has extra fields")
+    elif kind == "replace_exact":
+        if set(transform) != {"kind", "old", "new", "expected_replacements"}:
+            raise MaterializationError(
+                f"{transform_label} replace_exact fields mismatch"
+            )
+        _require_strings(transform, transform_label, "old", "new")
+        _require_positive_count(transform, transform_label, "expected_replacements")
+    else:
+        raise MaterializationError(f"{transform_label}.kind is invalid")
+
+
+def _validate_recipe_projection(value: object) -> None:
+    label = "recipe.docs_projection"
+    projection = require_mapping(value, label)
+    mode = require_string(projection.get("mode"), f"{label}.mode")
+    mode_label = f"{label} {mode}"
+    if mode == "preserve_exact":
+        _reject_extra_fields(projection, {"mode"}, mode_label)
+        return
+    if mode not in {"workflow_owned_replace", "dp1_counterfactual_latest"}:
+        raise MaterializationError(
+            f"{label}.mode must be preserve_exact, workflow_owned_replace, or dp1_counterfactual_latest"
+        )
+    dp1 = mode == "dp1_counterfactual_latest"
+    allowed = {"mode", "ref", "files"}
+    if dp1:
+        allowed.update(
+            {
+                "expected_commit",
+                "expected_tree",
+                "product_claim_source",
+                "generated_files",
+            }
+        )
+    _reject_extra_fields(projection, allowed, mode_label)
+    require_string(projection.get("ref"), f"{label}.ref")
+    file_fields = _COPY_FILE_FIELDS
+    if dp1:
+        _require_strings(projection, label, "expected_commit", "expected_tree")
+        if projection.get("product_claim_source") != "baseline_only":
+            raise MaterializationError(
+                f"{label}.product_claim_source must be 'baseline_only'"
+            )
+        file_fields = file_fields | {
+            "output_sha256",
+            "source_clock",
+            "install",
+            "transform",
+        }
+    files_label = f"{label}.files"
+    files = _require_nonempty_array(projection.get("files"), files_label)
+    generated_label = f"{label}.generated_files"
+    generated_files = (
+        _require_nonempty_array(projection.get("generated_files"), generated_label)
+        if dp1
+        else []
+    )
+    destinations: set[str] = set()
+    for entry, entry_label in _recipe_entries(files, files_label):
+        _reject_extra_fields(entry, file_fields, entry_label, list_names=not dp1)
+        _validate_copy_entry(entry, entry_label, destinations, "docs projection")
+        if dp1:
+            _validate_dp1_file(entry, entry_label)
+    _validate_generated_files(
+        generated_files, generated_label, destinations, "docs projection"
+    )
+
+
+def _validate_arm_transform(entry: dict[str, Any], label: str) -> None:
+    has_transform = "transform" in entry
+    if has_transform != ("output_sha256" in entry):
+        raise MaterializationError(f"{label} must pair transform with output_sha256")
+    if not has_transform:
+        return
+    if entry.get("install") == "preserve_exact":
+        raise MaterializationError(f"{label} cannot transform a preserve_exact entry")
+    require_sha(entry.get("output_sha256"), f"{label}.output_sha256")
+    transform_label = f"{label}.transform"
+    transform = require_mapping(entry.get("transform"), transform_label)
+    if set(transform) != {"kind", "heading", "expected_occurrences"}:
+        raise MaterializationError(f"{transform_label} fields mismatch")
+    if transform.get("kind") != "keep_before_heading":
+        raise MaterializationError(f"{transform_label}.kind is invalid")
+    heading = require_string(transform.get("heading"), f"{transform_label}.heading")
+    if "\n" in heading or "\r" in heading or not heading.startswith("## "):
+        raise MaterializationError(
+            f"{transform_label}.heading must be one level-two heading"
+        )
+    _require_positive_count(transform, transform_label, "expected_occurrences")
+
+
+def _validate_recipe_arm(value: object, schema_version: str) -> None:
+    label = "recipe.arm"
+    arm = require_mapping(value, label)
+    _require_strings(arm, label, "id", "ref")
+    files = _require_nonempty_array(arm.get("files"), f"{label}.files")
+    allowed = _COPY_FILE_FIELDS
+    if schema_version == "2.0":
+        allowed = allowed | {"install", "output_sha256", "transform"}
+    destinations: set[str] = set()
+    for entry, entry_label in _recipe_entries(files, f"{label}.files"):
+        _reject_extra_fields(entry, allowed, entry_label)
+        _validate_copy_entry(entry, entry_label, destinations, "arm")
+        if schema_version == "2.0":
+            if entry.get("install") not in {"create", "replace", "preserve_exact"}:
+                raise MaterializationError(
+                    f"{entry_label}.install must be create, replace, or preserve_exact"
+                )
+            _validate_arm_transform(entry, entry_label)
+    generated = arm.get("generated_files", [])
+    generated_label = f"{label}.generated_files"
+    if not isinstance(generated, list):
+        raise MaterializationError(f"{generated_label} must be an array")
+    if schema_version == "1.0" and generated:
+        raise MaterializationError(
+            f"{generated_label} is only supported by schema_version 2.0"
+        )
+    _validate_generated_files(generated, generated_label, destinations, "arm")
+
+
 def load_recipe(path: Path) -> tuple[dict[str, Any], bytes]:
     if not path.is_file() or path.is_symlink():
         raise MaterializationError(f"recipe must be an ordinary file: {path}")
@@ -165,15 +419,16 @@ def load_recipe(path: Path) -> tuple[dict[str, Any], bytes]:
     require_string(recipe.get("case_id"), "recipe.case_id")
     if schema_version == "2.0":
         contract = require_mapping(recipe.get("contract"), "recipe.contract")
-        if contract.get("method_id") != "counterfactual-latest-base-v1":
-            raise MaterializationError("recipe.contract.method_id mismatch")
-        if contract.get("projection_level") != "DP1-counterfactual-latest-v1":
-            raise MaterializationError("recipe.contract.projection_level mismatch")
-        if (
-            contract.get("truth_formula")
-            != "Code@B + ProductClaims@B + DocsFramework@F + Workflow@W"
+        for field, expected in (
+            ("method_id", "counterfactual-latest-base-v1"),
+            ("projection_level", "DP1-counterfactual-latest-v1"),
+            (
+                "truth_formula",
+                "Code@B + ProductClaims@B + DocsFramework@F + Workflow@W",
+            ),
         ):
-            raise MaterializationError("recipe.contract.truth_formula mismatch")
+            if contract.get(field) != expected:
+                raise MaterializationError(f"recipe.contract.{field} mismatch")
         clocks = require_mapping(contract.get("clocks"), "recipe.contract.clocks")
         if set(clocks) != {
             "product",
@@ -202,31 +457,16 @@ def load_recipe(path: Path) -> tuple[dict[str, Any], bytes]:
                 "recipe.seal.suite_status must remain draft_unsealable"
             )
     source = require_mapping(recipe.get("source"), "recipe.source")
-    require_string(source.get("ref"), "recipe.source.ref")
-    require_string(source.get("expected_commit"), "recipe.source.expected_commit")
-    require_string(source.get("expected_tree"), "recipe.source.expected_tree")
+    _require_strings(source, "recipe.source", "ref", "expected_commit", "expected_tree")
     scrub = require_mapping(recipe.get("scrub"), "recipe.scrub")
-    for index, item in enumerate(
-        require_string_list(scrub.get("remove_paths"), "recipe.scrub.remove_paths")
-    ):
-        canonical_relative_path(item, f"recipe.scrub.remove_paths[{index}]")
-    for index, item in enumerate(
-        require_string_list(
-            scrub.get("drop_proposed_control", []),
-            "recipe.scrub.drop_proposed_control",
-        )
-    ):
-        canonical_relative_path(item, f"recipe.scrub.drop_proposed_control[{index}]")
+    _require_path_list(scrub.get("remove_paths"), "recipe.scrub.remove_paths")
+    _require_path_list(
+        scrub.get("drop_proposed_control", []), "recipe.scrub.drop_proposed_control"
+    )
     require_string(scrub.get("instruction_marker"), "recipe.scrub.instruction_marker")
-    for index, item in enumerate(
-        require_string_list(
-            scrub.get("product_instruction_roots"),
-            "recipe.scrub.product_instruction_roots",
-        )
-    ):
-        canonical_relative_path(
-            item, f"recipe.scrub.product_instruction_roots[{index}]"
-        )
+    _require_path_list(
+        scrub.get("product_instruction_roots"), "recipe.scrub.product_instruction_roots"
+    )
     if (
         schema_version == "2.0"
         and scrub.get("change_unit_policy")
@@ -238,412 +478,29 @@ def load_recipe(path: Path) -> tuple[dict[str, Any], bytes]:
         )
     archive_lineage_raw = scrub.get("archive_lineage")
     if schema_version == "2.0" or archive_lineage_raw is not None:
-        archive_lineage = require_mapping(
-            archive_lineage_raw, "recipe.scrub.archive_lineage"
-        )
-        unexpected = sorted(set(archive_lineage) - {"policy", "drop_units"})
-        if unexpected:
-            raise MaterializationError(
-                f"recipe.scrub.archive_lineage has unsupported fields: {unexpected}"
-            )
-        if archive_lineage.get("policy") != "drop_noncompleted_cross_references_v1":
-            raise MaterializationError(
-                "recipe.scrub.archive_lineage.policy must be "
-                "'drop_noncompleted_cross_references_v1'"
-            )
-        drop_units = archive_lineage.get("drop_units")
-        if not isinstance(drop_units, list) or not drop_units:
-            raise MaterializationError(
-                "recipe.scrub.archive_lineage.drop_units must be a non-empty array"
-            )
-        drop_paths: list[str] = []
-        for index, raw_entry in enumerate(drop_units):
-            entry = require_mapping(
-                raw_entry,
-                f"recipe.scrub.archive_lineage.drop_units[{index}]",
-            )
-            if set(entry) != {"path", "referenced_noncompleted_unit_ids"}:
-                raise MaterializationError(
-                    "recipe.scrub.archive_lineage.drop_units entries must contain only "
-                    "path and referenced_noncompleted_unit_ids"
-                )
-            relative = canonical_relative_path(
-                entry.get("path"),
-                f"recipe.scrub.archive_lineage.drop_units[{index}].path",
-            )
-            if (
-                not relative.startswith("docs/changes/archive/")
-                or relative.count("/") != 3
-            ):
-                raise MaterializationError(
-                    "recipe.scrub.archive_lineage drop path must be one whole archive unit root"
-                )
-            referenced_ids = require_string_list(
-                entry.get("referenced_noncompleted_unit_ids"),
-                "recipe.scrub.archive_lineage.drop_units"
-                f"[{index}].referenced_noncompleted_unit_ids",
-            )
-            if (
-                not referenced_ids
-                or referenced_ids != sorted(set(referenced_ids))
-                or any(
-                    UNIT_ID_RE.fullmatch(unit_id) is None for unit_id in referenced_ids
-                )
-            ):
-                raise MaterializationError(
-                    "recipe.scrub.archive_lineage referenced unit ids must be non-empty, "
-                    "unique, sorted change-unit ids"
-                )
-            drop_paths.append(relative)
-        if drop_paths != sorted(set(drop_paths)):
-            raise MaterializationError(
-                "recipe.scrub.archive_lineage drop paths must be unique and sorted"
-            )
-
-    projection = require_mapping(
-        recipe.get("docs_projection"), "recipe.docs_projection"
-    )
-    projection_mode = require_string(
-        projection.get("mode"), "recipe.docs_projection.mode"
-    )
-    if projection_mode == "preserve_exact":
-        unexpected = sorted(set(projection) - {"mode"})
-        if unexpected:
-            raise MaterializationError(
-                f"recipe.docs_projection preserve_exact has unsupported fields: {unexpected}"
-            )
-    elif projection_mode == "workflow_owned_replace":
-        unexpected = sorted(set(projection) - {"mode", "ref", "files"})
-        if unexpected:
-            raise MaterializationError(
-                f"recipe.docs_projection workflow_owned_replace has unsupported fields: {unexpected}"
-            )
-        require_string(projection.get("ref"), "recipe.docs_projection.ref")
-        projection_files = projection.get("files")
-        if not isinstance(projection_files, list) or not projection_files:
-            raise MaterializationError(
-                "recipe.docs_projection.files must be a non-empty array"
-            )
-        projection_destinations: set[str] = set()
-        for index, raw_entry in enumerate(projection_files):
-            entry = require_mapping(raw_entry, f"recipe.docs_projection.files[{index}]")
-            unexpected_entry = sorted(set(entry) - {"source", "destination", "sha256"})
-            if unexpected_entry:
-                raise MaterializationError(
-                    f"recipe.docs_projection.files[{index}] has unsupported fields: {unexpected_entry}"
-                )
-            canonical_relative_path(
-                entry.get("source"), f"recipe.docs_projection.files[{index}].source"
-            )
-            destination = canonical_relative_path(
-                entry.get("destination"),
-                f"recipe.docs_projection.files[{index}].destination",
-            )
-            if destination in projection_destinations:
-                raise MaterializationError(
-                    f"duplicate docs projection destination: {destination}"
-                )
-            projection_destinations.add(destination)
-            require_sha(
-                entry.get("sha256"), f"recipe.docs_projection.files[{index}].sha256"
-            )
-    elif projection_mode == "dp1_counterfactual_latest":
-        unexpected = sorted(
-            set(projection)
-            - {
-                "mode",
-                "ref",
-                "expected_commit",
-                "expected_tree",
-                "product_claim_source",
-                "files",
-                "generated_files",
-            }
-        )
-        if unexpected:
-            raise MaterializationError(
-                f"recipe.docs_projection dp1_counterfactual_latest has unsupported fields: {unexpected}"
-            )
-        require_string(projection.get("ref"), "recipe.docs_projection.ref")
-        require_string(
-            projection.get("expected_commit"), "recipe.docs_projection.expected_commit"
-        )
-        require_string(
-            projection.get("expected_tree"), "recipe.docs_projection.expected_tree"
-        )
-        if projection.get("product_claim_source") != "baseline_only":
-            raise MaterializationError(
-                "recipe.docs_projection.product_claim_source must be 'baseline_only'"
-            )
-        projection_files = projection.get("files")
-        generated_files = projection.get("generated_files")
-        if not isinstance(projection_files, list) or not projection_files:
-            raise MaterializationError(
-                "recipe.docs_projection.files must be a non-empty array"
-            )
-        if not isinstance(generated_files, list) or not generated_files:
-            raise MaterializationError(
-                "recipe.docs_projection.generated_files must be a non-empty array"
-            )
-        projection_destinations: set[str] = set()
-        for index, raw_entry in enumerate(projection_files):
-            entry = require_mapping(raw_entry, f"recipe.docs_projection.files[{index}]")
-            if sorted(
-                set(entry)
-                - {
-                    "source",
-                    "source_clock",
-                    "destination",
-                    "sha256",
-                    "output_sha256",
-                    "install",
-                    "transform",
-                }
-            ):
-                raise MaterializationError(
-                    f"recipe.docs_projection.files[{index}] has unsupported fields"
-                )
-            canonical_relative_path(
-                entry.get("source"), f"recipe.docs_projection.files[{index}].source"
-            )
-            destination = canonical_relative_path(
-                entry.get("destination"),
-                f"recipe.docs_projection.files[{index}].destination",
-            )
-            if destination in projection_destinations:
-                raise MaterializationError(
-                    f"duplicate docs projection destination: {destination}"
-                )
-            projection_destinations.add(destination)
-            require_sha(
-                entry.get("sha256"), f"recipe.docs_projection.files[{index}].sha256"
-            )
-            require_sha(
-                entry.get("output_sha256"),
-                f"recipe.docs_projection.files[{index}].output_sha256",
-            )
-            if entry.get("source_clock") not in {
-                "product_baseline",
-                "documentation_framework",
-            }:
-                raise MaterializationError(
-                    f"recipe.docs_projection.files[{index}].source_clock is invalid"
-                )
-            if entry.get("install") not in {"create", "replace"}:
-                raise MaterializationError(
-                    f"recipe.docs_projection.files[{index}].install must be create or replace"
-                )
-            transform = require_mapping(
-                entry.get("transform"),
-                f"recipe.docs_projection.files[{index}].transform",
-            )
-            transform_kind = transform.get("kind")
-            if transform_kind == "move_exact":
-                if set(transform) != {"kind"}:
-                    raise MaterializationError(
-                        f"recipe.docs_projection.files[{index}].transform move_exact has extra fields"
-                    )
-            elif transform_kind == "replace_exact":
-                if set(transform) != {"kind", "old", "new", "expected_replacements"}:
-                    raise MaterializationError(
-                        f"recipe.docs_projection.files[{index}].transform replace_exact fields mismatch"
-                    )
-                require_string(
-                    transform.get("old"),
-                    f"recipe.docs_projection.files[{index}].transform.old",
-                )
-                require_string(
-                    transform.get("new"),
-                    f"recipe.docs_projection.files[{index}].transform.new",
-                )
-                if (
-                    not isinstance(transform.get("expected_replacements"), int)
-                    or transform["expected_replacements"] < 1
-                ):
-                    raise MaterializationError(
-                        f"recipe.docs_projection.files[{index}].transform.expected_replacements is invalid"
-                    )
-            else:
-                raise MaterializationError(
-                    f"recipe.docs_projection.files[{index}].transform.kind is invalid"
-                )
-        for index, raw_entry in enumerate(generated_files):
-            entry = require_mapping(
-                raw_entry, f"recipe.docs_projection.generated_files[{index}]"
-            )
-            if sorted(
-                set(entry) - {"destination", "mode", "content", "sha256", "install"}
-            ):
-                raise MaterializationError(
-                    f"recipe.docs_projection.generated_files[{index}] has unsupported fields"
-                )
-            destination = canonical_relative_path(
-                entry.get("destination"),
-                f"recipe.docs_projection.generated_files[{index}].destination",
-            )
-            if destination in projection_destinations:
-                raise MaterializationError(
-                    f"duplicate docs projection destination: {destination}"
-                )
-            projection_destinations.add(destination)
-            if entry.get("mode") != "100644":
-                raise MaterializationError(
-                    f"recipe.docs_projection.generated_files[{index}].mode must be 100644"
-                )
-            require_string(
-                entry.get("content"),
-                f"recipe.docs_projection.generated_files[{index}].content",
-            )
-            require_sha(
-                entry.get("sha256"),
-                f"recipe.docs_projection.generated_files[{index}].sha256",
-            )
-            if entry.get("install") not in {"create", "replace"}:
-                raise MaterializationError(
-                    f"recipe.docs_projection.generated_files[{index}].install must be create or replace"
-                )
-    else:
-        raise MaterializationError(
-            "recipe.docs_projection.mode must be preserve_exact, workflow_owned_replace, "
-            "or dp1_counterfactual_latest"
-        )
-
-    arm = require_mapping(recipe.get("arm"), "recipe.arm")
-    require_string(arm.get("id"), "recipe.arm.id")
-    require_string(arm.get("ref"), "recipe.arm.ref")
-    files = arm.get("files")
-    if not isinstance(files, list) or not files:
-        raise MaterializationError("recipe.arm.files must be a non-empty array")
-    destinations: set[str] = set()
-    for index, raw_entry in enumerate(files):
-        entry = require_mapping(raw_entry, f"recipe.arm.files[{index}]")
-        allowed_fields = {"source", "destination", "sha256"}
-        if schema_version == "2.0":
-            allowed_fields.update({"install", "output_sha256", "transform"})
-        unexpected_entry = sorted(set(entry) - allowed_fields)
-        if unexpected_entry:
-            raise MaterializationError(
-                f"recipe.arm.files[{index}] has unsupported fields: {unexpected_entry}"
-            )
-        canonical_relative_path(
-            entry.get("source"), f"recipe.arm.files[{index}].source"
-        )
-        destination = canonical_relative_path(
-            entry.get("destination"), f"recipe.arm.files[{index}].destination"
-        )
-        if destination in destinations:
-            raise MaterializationError(f"duplicate arm destination: {destination}")
-        destinations.add(destination)
-        require_sha(entry.get("sha256"), f"recipe.arm.files[{index}].sha256")
-        if schema_version == "2.0" and entry.get("install") not in {
-            "create",
-            "replace",
-            "preserve_exact",
-        }:
-            raise MaterializationError(
-                f"recipe.arm.files[{index}].install must be create, replace, or preserve_exact"
-            )
-        has_transform = "transform" in entry
-        if has_transform != ("output_sha256" in entry):
-            raise MaterializationError(
-                f"recipe.arm.files[{index}] must pair transform with output_sha256"
-            )
-        if has_transform:
-            if entry.get("install") == "preserve_exact":
-                raise MaterializationError(
-                    f"recipe.arm.files[{index}] cannot transform a preserve_exact entry"
-                )
-            require_sha(
-                entry.get("output_sha256"), f"recipe.arm.files[{index}].output_sha256"
-            )
-            transform = require_mapping(
-                entry.get("transform"), f"recipe.arm.files[{index}].transform"
-            )
-            if set(transform) != {"kind", "heading", "expected_occurrences"}:
-                raise MaterializationError(
-                    f"recipe.arm.files[{index}].transform fields mismatch"
-                )
-            if transform.get("kind") != "keep_before_heading":
-                raise MaterializationError(
-                    f"recipe.arm.files[{index}].transform.kind is invalid"
-                )
-            heading = require_string(
-                transform.get("heading"),
-                f"recipe.arm.files[{index}].transform.heading",
-            )
-            if "\n" in heading or "\r" in heading or not heading.startswith("## "):
-                raise MaterializationError(
-                    f"recipe.arm.files[{index}].transform.heading must be one level-two heading"
-                )
-            if (
-                not isinstance(transform.get("expected_occurrences"), int)
-                or transform["expected_occurrences"] < 1
-            ):
-                raise MaterializationError(
-                    f"recipe.arm.files[{index}].transform.expected_occurrences is invalid"
-                )
-    generated_arm_files = arm.get("generated_files", [])
-    if not isinstance(generated_arm_files, list):
-        raise MaterializationError("recipe.arm.generated_files must be an array")
-    if schema_version == "1.0" and generated_arm_files:
-        raise MaterializationError(
-            "recipe.arm.generated_files is only supported by schema_version 2.0"
-        )
-    for index, raw_entry in enumerate(generated_arm_files):
-        entry = require_mapping(raw_entry, f"recipe.arm.generated_files[{index}]")
-        if sorted(set(entry) - {"destination", "mode", "content", "sha256", "install"}):
-            raise MaterializationError(
-                f"recipe.arm.generated_files[{index}] has unsupported fields"
-            )
-        destination = canonical_relative_path(
-            entry.get("destination"), f"recipe.arm.generated_files[{index}].destination"
-        )
-        if destination in destinations:
-            raise MaterializationError(f"duplicate arm destination: {destination}")
-        destinations.add(destination)
-        if entry.get("mode") != "100644":
-            raise MaterializationError(
-                f"recipe.arm.generated_files[{index}].mode must be 100644"
-            )
-        require_string(
-            entry.get("content"), f"recipe.arm.generated_files[{index}].content"
-        )
-        require_sha(entry.get("sha256"), f"recipe.arm.generated_files[{index}].sha256")
-        if entry.get("install") not in {"create", "replace"}:
-            raise MaterializationError(
-                f"recipe.arm.generated_files[{index}].install must be create or replace"
-            )
+        _validate_archive_lineage(archive_lineage_raw)
+    _validate_recipe_projection(recipe.get("docs_projection"))
+    _validate_recipe_arm(recipe.get("arm"), schema_version)
 
     assertions = require_mapping(recipe.get("assertions"), "recipe.assertions")
     for field in ("required_paths", "forbidden_paths"):
-        for index, item in enumerate(
-            require_string_list(assertions.get(field), f"recipe.assertions.{field}")
-        ):
-            canonical_relative_path(item, f"recipe.assertions.{field}[{index}]")
+        _require_path_list(assertions.get(field), f"recipe.assertions.{field}")
     require_string_list(
         assertions.get("forbidden_text"), "recipe.assertions.forbidden_text"
     )
-    required_hashes = require_mapping(
+    for digest, label in _path_mapping_items(
         assertions.get("required_sha256"), "recipe.assertions.required_sha256"
-    )
-    for raw_path, digest in required_hashes.items():
-        canonical_relative_path(
-            raw_path, f"recipe.assertions.required_sha256 key {raw_path!r}"
-        )
-        require_sha(digest, f"recipe.assertions.required_sha256[{raw_path!r}]")
+    ):
+        require_sha(digest, label)
     for field in (
         "required_text_by_path",
         "forbidden_text_by_path",
         "required_resolved_links",
     ):
-        values_by_path = require_mapping(
+        for values, label in _path_mapping_items(
             assertions.get(field, {}), f"recipe.assertions.{field}"
-        )
-        for raw_path, raw_values in values_by_path.items():
-            canonical_relative_path(
-                raw_path, f"recipe.assertions.{field} key {raw_path!r}"
-            )
-            require_string_list(raw_values, f"recipe.assertions.{field}[{raw_path!r}]")
+        ):
+            require_string_list(values, label)
     if "expected_content_manifest_sha256" in assertions:
         require_sha(
             assertions["expected_content_manifest_sha256"],
@@ -656,10 +513,9 @@ def load_recipe(path: Path) -> tuple[dict[str, Any], bytes]:
     branch = require_string(git.get("branch"), "recipe.git.branch")
     if branch.startswith("-") or any(character.isspace() for character in branch):
         raise MaterializationError("recipe.git.branch is not a safe branch name")
-    require_string(git.get("author_name"), "recipe.git.author_name")
-    require_string(git.get("author_email"), "recipe.git.author_email")
-    require_string(git.get("timestamp"), "recipe.git.timestamp")
-    require_string(git.get("message"), "recipe.git.message")
+    _require_strings(
+        git, "recipe.git", "author_name", "author_email", "timestamp", "message"
+    )
     if schema_version == "2.0":
         expected_git = {
             "branch": FRESH_ROOT_BRANCH,

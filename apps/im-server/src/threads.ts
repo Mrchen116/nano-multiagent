@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { UnreadThreadSummary } from '@nano/product-contracts';
 import { all, fail, now, one } from './context.js';
 import { isOwnerInternalConversation } from './collaboration.js';
 import { isExternalPeerInboundMessage, resolveConversationExternalOwnerSourceId } from './notification-projector.js';
@@ -20,41 +21,50 @@ export function recordThreadDelivery(db: DatabaseSync, messageId: string): void 
       c.type, c.external_source, c.config_agent_id, c.owner_id, c.external_chat_id
     FROM messages m
     JOIN messages root ON root.id=m.thread_root_id JOIN conversations c ON c.id=m.conversation_id
-    WHERE m.id=? AND c.type='group'`, messageId);
+    WHERE m.id=? AND c.type IN ('group','direct') AND c.external_source IS NULL`, messageId);
   if (!m) return;
-  const named = new Set<string>([m.sender_user_id]);
-  for (const match of m.content.matchAll(/<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g)) named.add(match[1]);
-  const quoted = JSON.parse(m.reply_to_json ?? 'null')?.sender;
-  if (quoted?.user_id) named.add(quoted.user_id);
-  else if (quoted?.type==='user') named.add(quoted.id);
-  else if (quoted?.type==='agent') {
-    const user=one(db,'SELECT id FROM users WHERE username=?','agent:'+quoted.id);
-    if(user)named.add(user.id);
-  }
+  const noticeKind = m.system_notice_json ? (JSON.parse(m.system_notice_json) as { kind?: unknown } | null)?.kind : undefined;
+  if (m.sender_type === 'system' || noticeKind === 'thread_unfollowed') return;
   const at = now();
-  // A root author follows by default only once. Their explicit unfollow survives later replies
-  // unless explicitly re-mentioned or quoted, which reactivates follow and records the trigger message.
-  const add = db.prepare(`INSERT INTO thread_follows(conversation_id,root_message_id,user_id,following,followed_at)
-    SELECT ?,?,u.id,1,? FROM users u LEFT JOIN agent_profiles a ON u.username='agent:'||a.agent_id
-    WHERE u.id=? AND (
-      EXISTS (SELECT 1 FROM conversation_participants p WHERE p.conversation_id=? AND p.user_id=u.id)
-      OR EXISTS (SELECT 1 FROM personal_agent_bindings b JOIN conversation_participants p ON p.user_id=b.owner_user_id
-        WHERE b.agent_id=a.agent_id AND b.status='active' AND p.conversation_id=?))
-    ON CONFLICT(conversation_id,root_message_id,user_id) DO UPDATE SET
-      reactivated_by_message_id=CASE WHEN thread_follows.following=0 AND ? THEN ? ELSE thread_follows.reactivated_by_message_id END,
-      followed_at=CASE WHEN thread_follows.following=0 AND ? THEN excluded.followed_at ELSE coalesce(thread_follows.followed_at, excluded.followed_at) END,
-      following=CASE WHEN ? THEN 1 ELSE thread_follows.following END`);
-  for (const id of new Set([m.root_author, ...named])) {
-    const targetUser = one(db, 'SELECT u.id,u.username,a.agent_id,a.owner_id,a.collaboration_scope FROM users u LEFT JOIN agent_profiles a ON u.username=\'agent:\'||a.agent_id WHERE u.id=?', id);
-    if (targetUser?.agent_id && (targetUser.collaboration_scope ?? 'team') === 'owner_only') {
-      const isPaObserver = !!one(db, 'SELECT 1 FROM personal_agent_bindings b JOIN conversation_participants p ON p.user_id=b.owner_user_id WHERE b.agent_id=? AND b.status=\'active\' AND p.conversation_id=?', targetUser.agent_id, m.conversation_id);
-      if (!isOwnerInternalConversation(db, m.conversation_id, targetUser.owner_id) && !isPaObserver) continue;
+  if (m.type === 'direct') {
+    db.prepare(`INSERT OR IGNORE INTO thread_follows(conversation_id,root_message_id,user_id,following,followed_at)
+      SELECT ?,?,p.user_id,1,? FROM conversation_participants p WHERE p.conversation_id=?`).run(
+      m.conversation_id, m.thread_root_id, at, m.conversation_id,
+    );
+  } else {
+    const named = new Set<string>([m.sender_user_id]);
+    for (const match of m.content.matchAll(/<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g)) named.add(match[1]);
+    const quoted = JSON.parse(m.reply_to_json ?? 'null')?.sender;
+    if (quoted?.user_id) named.add(quoted.user_id);
+    else if (quoted?.type==='user') named.add(quoted.id);
+    else if (quoted?.type==='agent') {
+      const user=one(db,'SELECT id FROM users WHERE username=?','agent:'+quoted.id);
+      if(user)named.add(user.id);
     }
-    if (targetUser?.agent_id && (targetUser.collaboration_scope ?? 'team') === 'project') {
-      if (one(db, 'SELECT visibility FROM conversations WHERE id=?', m.conversation_id)?.visibility === 'public') continue;
+    // A root author follows by default only once. Their explicit unfollow survives later replies
+    // unless explicitly re-mentioned or quoted, which reactivates follow and records the trigger message.
+    const add = db.prepare(`INSERT INTO thread_follows(conversation_id,root_message_id,user_id,following,followed_at)
+      SELECT ?,?,u.id,1,? FROM users u LEFT JOIN agent_profiles a ON u.username='agent:'||a.agent_id
+      WHERE u.id=? AND (
+        EXISTS (SELECT 1 FROM conversation_participants p WHERE p.conversation_id=? AND p.user_id=u.id)
+        OR EXISTS (SELECT 1 FROM personal_agent_bindings b JOIN conversation_participants p ON p.user_id=b.owner_user_id
+          WHERE b.agent_id=a.agent_id AND b.status='active' AND p.conversation_id=?))
+      ON CONFLICT(conversation_id,root_message_id,user_id) DO UPDATE SET
+        reactivated_by_message_id=CASE WHEN thread_follows.following=0 AND ? THEN ? ELSE thread_follows.reactivated_by_message_id END,
+        followed_at=CASE WHEN thread_follows.following=0 AND ? THEN excluded.followed_at ELSE coalesce(thread_follows.followed_at, excluded.followed_at) END,
+        following=CASE WHEN ? THEN 1 ELSE thread_follows.following END`);
+    for (const id of new Set([m.root_author, ...named])) {
+      const targetUser = one(db, 'SELECT u.id,u.username,a.agent_id,a.owner_id,a.collaboration_scope FROM users u LEFT JOIN agent_profiles a ON u.username=\'agent:\'||a.agent_id WHERE u.id=?', id);
+      if (targetUser?.agent_id && (targetUser.collaboration_scope ?? 'team') === 'owner_only') {
+        const isPaObserver = !!one(db, 'SELECT 1 FROM personal_agent_bindings b JOIN conversation_participants p ON p.user_id=b.owner_user_id WHERE b.agent_id=? AND b.status=\'active\' AND p.conversation_id=?', targetUser.agent_id, m.conversation_id);
+        if (!isOwnerInternalConversation(db, m.conversation_id, targetUser.owner_id) && !isPaObserver) continue;
+      }
+      if (targetUser?.agent_id && (targetUser.collaboration_scope ?? 'team') === 'project') {
+        if (one(db, 'SELECT visibility FROM conversations WHERE id=?', m.conversation_id)?.visibility === 'public') continue;
+      }
+      const reactivate = named.has(id) ? 1 : 0;
+      add.run(m.conversation_id, m.thread_root_id, at, id, m.conversation_id, m.conversation_id, reactivate, messageId, reactivate, reactivate);
     }
-    const reactivate = named.has(id) ? 1 : 0;
-    add.run(m.conversation_id, m.thread_root_id, at, id, m.conversation_id, m.conversation_id, reactivate, messageId, reactivate, reactivate);
   }
   const externalPeer = isExternalPeerInboundMessage(db, m, m.sender_type, m.sender_source_id, false, messageId) ? 1 : 0;
   const added=all(db,`INSERT OR IGNORE INTO thread_deliveries(message_id,user_id)
@@ -75,10 +85,24 @@ export function discardThreadUnread(db:DatabaseSync,cid:string,root:string,id:st
     adjustUnread(db,cid,root,row.user_id,-1);
 }
 
-/** Compute unread after a main-timeline watermark. Direct chats share one watermark. */
+/** Clear any remaining unread deliveries for a thread when the user explicitly unfollows it. */
+export function clearThreadUnread(db: DatabaseSync, cid: string, root: string, userId: string): number {
+  const existing = one(db, 'SELECT unread_count FROM thread_follows WHERE conversation_id=? AND root_message_id=? AND user_id=?', cid, root, userId);
+  const seen = Number(db.prepare(`UPDATE thread_deliveries SET unread=0 WHERE user_id=? AND unread=1 AND message_id IN
+    (SELECT id FROM messages WHERE thread_root_id=? AND conversation_id=?)`).run(userId, root, cid).changes);
+  const previous = Number(existing?.unread_count ?? 0);
+  const delta = Math.max(seen, previous);
+  if (delta > 0) {
+    db.prepare('UPDATE thread_follows SET unread_count=0 WHERE conversation_id=? AND root_message_id=? AND user_id=?').run(cid, root, userId);
+    db.prepare('UPDATE conversation_participants SET unread_count=max(0,unread_count-?) WHERE conversation_id=? AND user_id=?').run(delta, cid, userId);
+  }
+  return delta;
+}
+
+/** Compute unread after a main-timeline watermark. Both group and direct chats track threads independently. */
 export function listUnread(db: DatabaseSync, conversationId: string, userId: string, mainWatermark: number): number {
   const conv = one(db, 'SELECT * FROM conversations WHERE id=?', conversationId);
-  const grouped = conv?.type === 'group';
+  const tracksThreads = !conv?.external_source;
   let main: number;
   if (conv?.external_source) {
     const ownerSourceId = resolveConversationExternalOwnerSourceId(db, conv) ?? null;
@@ -95,7 +119,7 @@ export function listUnread(db: DatabaseSync, conversationId: string, userId: str
              AND NOT EXISTS (SELECT 1 FROM owner_direct_agent_messages od WHERE od.message_id=messages.id)
              AND NOT EXISTS (SELECT 1 FROM provider_message_facts pf WHERE pf.message_id=messages.id AND coalesce(json_extract(pf.facts_json,'$.context_only'),0)=1)
            )
-         )${grouped ? ' AND thread_root_id IS NULL' : ''}`,
+         )`,
       conversationId,
       mainWatermark,
       userId,
@@ -103,19 +127,69 @@ export function listUnread(db: DatabaseSync, conversationId: string, userId: str
       ownerSourceId,
     )!.n;
   } else {
-    main = one(db, `SELECT count(*) AS n FROM messages WHERE conversation_id=? AND rowid>? AND sender_user_id!=?${grouped ? ' AND thread_root_id IS NULL' : ''}`, conversationId, mainWatermark, userId)!.n;
+    main = one(db, `SELECT count(*) AS n FROM messages WHERE conversation_id=? AND rowid>? AND sender_user_id!=? AND thread_root_id IS NULL`, conversationId, mainWatermark, userId)!.n;
   }
-  const topics = grouped ? one(db, 'SELECT sum(unread_count) AS n FROM thread_follows WHERE conversation_id=? AND user_id=?', conversationId,userId)?.n : 0;
-  return main+(topics??0);
+  const topics = tracksThreads ? one(db, 'SELECT sum(unread_count) AS n FROM thread_follows WHERE conversation_id=? AND user_id=?', conversationId, userId)?.n : 0;
+  return main + (topics ?? 0);
+}
+
+/** Derive split main-timeline unread and unread-thread counts from stored conversation and thread totals. */
+export function unreadThreadBreakdown(
+  db: DatabaseSync,
+  conversationId: string,
+  userId: string,
+  totalUnread: number,
+): { main_unread_count: number; unread_thread_count: number } {
+  const row = one(
+    db,
+    `SELECT count(*) AS unread_thread_count, coalesce(sum(unread_count), 0) AS thread_unread_sum
+     FROM thread_follows WHERE conversation_id=? AND user_id=? AND unread_count>0`,
+    conversationId,
+    userId,
+  );
+  const unreadThreadCount = Number(row?.unread_thread_count ?? 0);
+  const threadUnreadSum = Number(row?.thread_unread_sum ?? 0);
+  return {
+    main_unread_count: Math.max(0, Math.trunc(totalUnread) - threadUnreadSum),
+    unread_thread_count: unreadThreadCount,
+  };
+}
+
+/** Return the viewer's unread threads in main-timeline root order (earliest root first). */
+export function listUnreadThreads(
+  db: DatabaseSync,
+  conversationId: string,
+  userId: string,
+): UnreadThreadSummary[] {
+  const rows = all(
+    db,
+    `SELECT f.root_message_id, f.unread_count, root.created_at AS root_created_at,
+        coalesce((SELECT max(r.created_at) FROM messages r WHERE r.thread_root_id=f.root_message_id
+          AND r.sender_type!='system'
+          AND coalesce(json_extract(r.system_notice_json,'$.kind'),'')!='thread_unfollowed'), root.created_at) AS latest_reply_at
+     FROM thread_follows f
+     JOIN messages root ON root.id=f.root_message_id AND root.conversation_id=f.conversation_id
+     WHERE f.conversation_id=? AND f.user_id=? AND f.unread_count>0
+     ORDER BY root.rowid ASC`,
+    conversationId,
+    userId,
+  );
+  return rows.map((row) => ({
+    root_message_id: String(row.root_message_id),
+    unread_count: Number(row.unread_count ?? 0),
+    root_created_at: String(row.root_created_at),
+    latest_reply_at: String(row.latest_reply_at ?? row.root_created_at),
+  }));
 }
 
 /** Acknowledge rendered replies through the supplied message, leaving newer arrivals untouched. */
-export function markThreadRead(db: DatabaseSync, cid:string, root:string, userId:string, id:string, rowid:number):void {
+export function markThreadRead(db: DatabaseSync, cid:string, root:string, userId:string, id:string, rowid:number):number {
   const seen=db.prepare(`UPDATE thread_deliveries SET unread=0 WHERE user_id=? AND unread=1 AND message_id IN
     (SELECT id FROM messages WHERE thread_root_id=? AND rowid<=?)`).run(userId,root,rowid).changes;
   if(seen) adjustUnread(db,cid,root,userId,-Number(seen));
   db.prepare(`UPDATE thread_follows SET last_read_message_id=? WHERE root_message_id=? AND user_id=?
     AND coalesce((SELECT rowid FROM messages WHERE id=last_read_message_id),0)<?`).run(id,root,userId,rowid);
+  return Number(one(db, 'SELECT unread_count FROM thread_follows WHERE conversation_id=? AND root_message_id=? AND user_id=?', cid, root, userId)?.unread_count ?? 0);
 }
 
 function excerpt(value: unknown, limit = EXCERPT_LIMIT): { text: string; truncated: boolean } {
@@ -166,6 +240,7 @@ export function listAgentFollowedThreads(db: DatabaseSync, agentUserId: string, 
       (SELECT max(r.created_at) FROM messages r WHERE r.thread_root_id=f.root_message_id
         AND coalesce(json_extract(r.system_notice_json,'$.kind'),'')!='thread_unfollowed') AS latest_reply_at
     FROM thread_follows f
+    JOIN conversations c ON c.id=f.conversation_id AND c.type='group'
     JOIN messages root ON root.id=f.root_message_id AND root.conversation_id=f.conversation_id
     LEFT JOIN users ru ON ru.id=root.sender_user_id
     WHERE f.user_id=? AND f.following=1 AND f.conversation_id IN (SELECT value FROM json_each(?))

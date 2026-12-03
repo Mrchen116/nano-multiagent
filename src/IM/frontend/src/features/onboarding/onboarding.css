@@ -41,7 +41,6 @@
 .onboarding-install-steps { list-style: none; margin: 20px 0; padding: 0; }
 .onboarding-install-steps li { display: flex; align-items: flex-start; gap: 12px; font-size: 13px; line-height: 1.8; margin: 12px 0; }
 .onboarding-install-steps li > span { margin-top: 2px; display: grid; place-items: center; width: 21px; height: 21px; border: 1px solid var(--im-border); border-radius: 50%; color: var(--im-accent); flex: none; font-size: 10px; }
-.onboarding-handoff { display: none; }
 .onboarding-unavailable { margin-top: 20px; padding: 20px; border: 1px solid var(--im-border); border-radius: 10px; background: var(--im-surface-2); font-size: 13px; }
 .onboarding-unavailable strong { color: var(--im-text); }
 .onboarding-unavailable p { color: var(--im-text-muted); margin: 6px 0 14px; line-height: 1.8; }

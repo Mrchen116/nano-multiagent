@@ -1,3 +1,4 @@
+import { fetchImHttp } from "@nano/product-contracts/im-http-wire";
 import { useAuthStore } from "./auth-store";
 import { withBase } from "./auth-api";
 import { forceRefreshSession } from "./auth-session";
@@ -25,6 +26,13 @@ function buildHeaders(init: RequestInit | undefined, token: string | null): Head
  */
 export async function authFetch(path: string, init?: RequestInit): Promise<Response> {
   const url = path.startsWith("http") ? path : withBase(path);
+  const base = withBase("");
+  const apiPath = base && url.startsWith(base + "/") ? url.slice(base.length) : path;
+  const send = (token: string | null) => {
+    const request = { ...init, headers: buildHeaders(init, token) };
+    if (apiPath.startsWith("/desktop/")) return fetch(url, request);
+    return fetchImHttp(url, request, apiPath);
+  };
   const initialSession = useAuthStore.getState();
   const initialToken = initialSession.accessToken;
   const initialUserId = initialSession.user?.id;
@@ -32,20 +40,18 @@ export async function authFetch(path: string, init?: RequestInit): Promise<Respo
     const saved = takePageRead(path,initialToken);
     if (saved) return saved;
   }
-  const firstHeaders = buildHeaders(init, initialToken);
-  const first = await fetch(url, { ...init, headers: firstHeaders });
+  const first = await send(initialToken);
   if (first.status !== 401) return first;
   const readiness = await forceRefreshSession();
   if (readiness.status !== "ready" || readiness.userId !== initialUserId) return first;
-  const retryHeaders = buildHeaders(init, readiness.accessToken);
-  return fetch(url, { ...init, headers: retryHeaders });
+  return send(readiness.accessToken);
 }
 
-export async function authFetchJson<T>(
+export async function authFetchJson(
   path: string,
   init?: RequestInit,
   operationLabel?: string
-): Promise<T> {
+): Promise<unknown> {
   const res = await authFetch(path, init);
   if (!res.ok) {
     const { detail, code } = await readHttpError(res);
@@ -55,5 +61,10 @@ export async function authFetchJson<T>(
     }
     throw Object.assign(new Error(`${init?.method ?? "GET"} ${path} failed: ${res.status} (${detail})`), meta);
   }
-  return (await res.json()) as T;
+  return res.json() as Promise<unknown>;
+}
+
+/** Execute a domain operation through the browser's authenticated session and decode its actual reply. */
+export async function sendImJson<T>(request: {path: string; init: RequestInit; decode(value: unknown): T}, signal?: AbortSignal, operationLabel?: string): Promise<T> {
+  return request.decode(await authFetchJson(request.path, signal ? {...request.init, signal} : request.init, operationLabel));
 }

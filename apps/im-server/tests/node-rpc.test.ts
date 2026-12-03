@@ -1,4 +1,5 @@
 import {afterEach, expect, it, vi} from 'vitest';
+import {inspectionTimeouts} from '@nano/product-contracts';
 import {NodeRpc} from '../src/node-rpc.js';
 
 afterEach(() => vi.useRealTimers());
@@ -95,8 +96,8 @@ it('waits for a cold Windows catalog beyond the ordinary nine-second deadline an
   const {rpc,transport,connection,sent}=fixture();
   transport.windows=()=>true;
   const result=rpc.request('node','node.capabilities.resolve',{request_id:'windows-catalog'});
-  expect(sent[0]).toMatchObject({payload:{deadline_at:Date.now()+130_000}});
-  await vi.advanceTimersByTimeAsync(35_000);
+  expect(sent[0]).toMatchObject({payload:{deadline_at:Date.now()+inspectionTimeouts(true).rpcMs}});
+  await vi.advanceTimersByTimeAsync(135_000);
   expect(sent).toHaveLength(1);
   expect(rpc.accept(connection,'node.capabilities',{request_id:'windows-catalog',capabilities:{tools:[]}})).toBe(true);
   expect(await result).toMatchObject({capabilities:{tools:[]}});

@@ -5,6 +5,7 @@ import { useLocation } from "react-router-dom";
 
 import type { Conversation } from "../chat-types";
 import { getConversation, listConversations } from "../chat-api";
+import { isDesktopClient } from "../../../desktop/desktop-context";
 import { i18n } from "../../../i18n";
 import { useAuthStore } from "../../auth/auth-store";
 import { subscribeUserStream, type UserStreamEvent } from "../../../realtime/user-stream";
@@ -136,10 +137,24 @@ function patchConversationPreview(
         : markUnread
           ? Math.max(1, item.unread_count)
           : item.unread_count;
+    const nextMainUnread =
+      typeof item.main_unread_count === "number"
+        ? explicitUnread === 0
+          ? 0
+          : markUnread
+            ? item.main_unread_count + 1
+            : item.main_unread_count
+        : undefined;
     const currentTime = Date.parse(item.last_message_at ?? "");
     const candidateTime = Date.parse(createdAt ?? "");
     if (Number.isFinite(currentTime) && Number.isFinite(candidateTime) && currentTime > candidateTime) {
-      return nextUnread !== item.unread_count ? { ...item, unread_count: nextUnread } : item;
+      return nextUnread !== item.unread_count || nextMainUnread !== item.main_unread_count
+        ? {
+            ...item,
+            unread_count: nextUnread,
+            ...(nextMainUnread !== undefined ? { main_unread_count: nextMainUnread } : {})
+          }
+        : item;
     }
     return {
       ...item,
@@ -150,7 +165,8 @@ function patchConversationPreview(
         : null,
       last_message_system_notice: null,
       last_message_at: createdAt ?? item.last_message_at,
-      unread_count: nextUnread
+      unread_count: nextUnread,
+      ...(nextMainUnread !== undefined ? { main_unread_count: nextMainUnread } : {})
     };
   });
   return patched.sort((left, right) => {
@@ -241,7 +257,6 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
   const queryClient = useQueryClient();
   const location = useLocation();
   const pathnameRef = useRef(location.pathname);
-  const searchRef = useRef(location.search);
   const selfUserId = useAuthStore((s) => s.user?.id ?? null);
   const selfUserIdRef = useRef<string | null>(selfUserId);
   /** 按会话记录已处理 event_id，避免重复 toast。 */
@@ -252,12 +267,11 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
 
   useEffect(() => {
     pathnameRef.current = location.pathname;
-    searchRef.current = location.search;
     const viewedConversationId = location.pathname.startsWith("/chat/")
       ? location.pathname.slice("/chat/".length)
       : null;
     if (viewedConversationId) clearLocalUnreadFeedback(viewedConversationId);
-  }, [location.pathname, location.search]);
+  }, [location.pathname]);
 
   useEffect(() => {
     selfUserIdRef.current = selfUserId;
@@ -293,49 +307,14 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
                 ? {
                     ...item,
                     ...(typeof payload.unread_count === "number" ? { unread_count: payload.unread_count } : {}),
+                    ...(typeof payload.main_unread_count === "number" ? { main_unread_count: payload.main_unread_count } : {}),
+                    ...(typeof payload.unread_thread_count === "number" ? { unread_thread_count: payload.unread_thread_count } : {}),
                     ...(typeof payload.is_muted === "boolean" ? { is_muted: payload.is_muted } : {}),
                     ...(typeof payload.is_pinned === "boolean" ? { is_pinned: payload.is_pinned } : {})
                   }
                 : item
             )
           );
-          return;
-        }
-
-        if (event.eventType === "agent.work.updated") {
-          const hint = event.notificationHint;
-          if (!hint || !hint.eligible || hint.replayed || hint.kind !== "work_permission") return;
-          if (
-            hint.agent_id &&
-            pathnameRef.current === `/settings/agents/${hint.agent_id}` &&
-            searchRef.current.includes("view=work")
-          ) {
-            return;
-          }
-          if (globalNotifiedKeysRef.current.has(hint.dedupe_key)) return;
-          globalNotifiedKeysRef.current.add(hint.dedupe_key);
-          const agentTitle = hint.sender_name || hint.agent_id || i18n.t("chat.toast.agent");
-          const preview = i18n.language.startsWith("en")
-            ? "Tool approval needed — click to open Agent Work"
-            : "等待工具授权，点击打开助手 Work 处理";
-          setToast({
-            id: hint.dedupe_key,
-            conversationId: "",
-            targetRoute: hint.target_route,
-            senderName: agentTitle,
-            preview,
-            titleOverride: agentTitle,
-            isGroupOverride: false
-          });
-          setAgentCompletionCandidate({
-            conversationId: "",
-            senderUserId: hint.agent_id ? `agent:${hint.agent_id}` : "agent",
-            senderName: agentTitle,
-            messageKey: hint.dedupe_key,
-            messageId: hint.dedupe_key,
-            preview,
-            targetRoute: hint.target_route
-          });
           return;
         }
 
@@ -372,7 +351,31 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
           if (event.eventType === "message.completed" || hint.has_interactive_card) {
             void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }).catch(() => undefined);
           }
-          if (!hint.eligible || hint.replayed) return;
+          if (!hint.eligible || hint.replayed) {
+            // Keep observer/silent main-timeline previews fresh without adding unread or raising alerts.
+            if (
+              !hint.replayed &&
+              !threadRootId &&
+              payload.system_notice == null &&
+              (event.eventType === "message.sent" ||
+                (event.eventType === "message.created" && payload.sender_type === "user"))
+            ) {
+              const cachedConv = queryClient
+                .getQueryData<Conversation[]>(["chat", "conversations"])
+                ?.find((c) => c.id === conversationId);
+              if (!cachedConv) {
+                void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }).catch(() => undefined);
+              } else if (cachedConv.is_observer) {
+                const silentCandidate = buildNotificationCandidate(event);
+                if (silentCandidate) {
+                  queryClient.setQueryData<Conversation[] | undefined>(["chat", "conversations"], (previous) =>
+                    patchConversationPreview(previous, conversationId, silentCandidate, false, 0)
+                  );
+                }
+              }
+            }
+            return;
+          }
 
           const viewingConversation = isViewingConversation(pathnameRef.current, conversationId);
           const rawPreview =
@@ -451,7 +454,8 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
             setAgentCompletionCandidate(bgCandidate);
           }
 
-          if (viewingConversation) return;
+          // The desktop host owns native notifications for messages and approvals; keep sidebar/unread updates only.
+          if (viewingConversation || isDesktopClient()) return;
           state.notifiedMessageKeys.add(hint.dedupe_key);
           globalNotifiedKeysRef.current.add(hint.dedupe_key);
           setToast({
@@ -467,13 +471,13 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
           return;
         }
 
-        // Fallback branch for synthetic test events without server `notification_hint`
+        // Compatibility for older streams without server `notification_hint`.
         const conversations = queryClient.getQueryData<Conversation[]>(["chat", "conversations"]);
         const cachedConversation = conversations?.find((conversation) => conversation.id === conversationId);
         const mentionsSelf = mentionsUserInContent(payload, selfUserIdRef.current);
         const targetRoute = buildConversationRoute(conversationId, threadRootId);
 
-        if (completion.candidate && (!cachedConversation?.is_muted || mentionsSelf)) {
+        if (completion.candidate && !cachedConversation?.is_observer && (!cachedConversation?.is_muted || mentionsSelf)) {
           setAgentCompletionCandidate({
             ...completion.candidate,
             targetRoute
@@ -497,13 +501,17 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
         const authoredByAccountUser = isSelfAuthoredUserMessage(payload, selfUserIdRef.current);
         const surfaceCandidate = (resolvedSelfAuthored: boolean): void => {
           if (!candidate) return;
-          const shouldMarkUnread = !viewingConversation && !resolvedSelfAuthored;
+          const preConv = queryClient
+            .getQueryData<Conversation[]>(["chat", "conversations"])
+            ?.find((item) => item.id === conversationId);
+          const isObserver = Boolean(preConv?.is_observer ?? cachedConversation?.is_observer);
+          const shouldMarkUnread = !viewingConversation && !resolvedSelfAuthored && !isObserver;
           if (shouldMarkUnread) markLocalUnreadFeedback(conversationId);
           if (threadRootId) {
             void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
           } else {
             queryClient.setQueryData<Conversation[] | undefined>(["chat", "conversations"], (previous) =>
-              patchConversationPreview(previous, conversationId, candidate, shouldMarkUnread)
+              patchConversationPreview(previous, conversationId, candidate, shouldMarkUnread, isObserver ? 0 : undefined)
             );
           }
           const latestConv = queryClient
@@ -511,7 +519,9 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
             ?.find((item) => item.id === conversationId);
           if (
             viewingConversation ||
+            isDesktopClient() ||
             resolvedSelfAuthored ||
+            isObserver ||
             (Boolean(latestConv?.is_muted) && !mentionsSelf) ||
             state.notifiedMessageKeys.has(candidate.messageKey)
           ) {

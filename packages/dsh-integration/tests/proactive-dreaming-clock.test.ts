@@ -1,16 +1,16 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { approvalDefaults } from '@nano/product-contracts';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 const builtinSkillsPath = fileURLToPath(new URL('../../personal-assistant/assets/skills/', import.meta.url));
 
 it('anchors Dreaming to 03:00 in ownerTimezone under TZ=UTC, gates proactive_nightly with <updated-formal-memory>, and drives logical-clock schedules with observation sync', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-proactive-clock-'));
+  const { home, startClient, removeHome } = await nativeRuntimeHome('nano-proactive-clock-');
   let client: RuntimeClient | undefined;
   let logs = '';
   try {
@@ -138,14 +138,12 @@ export function apply(ctx) {
       { id: 'llm-pi-ai', config: { providers: { fixture: { api: 'openai-completions', baseURL: 'http://127.0.0.1:9', apiKeyEnv: 'NANO_TEST_KEY', models: [{ id: 'test', contextWindow: 128000 }] } } } },
       { insert: [{ id: 'proactive-clock-probe', name: join(home, 'probe.mjs') }] },
     ]);
-    client = new RuntimeClient({
-      home,
-      cwd: home,
+    client = startClient({
       env: { TZ: 'UTC', NANO_TEST_KEY: 'fixture' },
       onLog: text => { logs += text; },
     });
     registerNoopTaskHosts(client);
-    client.rpc.handle('product.task_execution.ack', () => null);
+    client.rpc.handle('product.task_execution.ack', () => ({ok:true}));
 
     let syncCalls = 0;
     client.rpc.handle('product.proactive.sync_observations', async () => {
@@ -162,7 +160,7 @@ export function apply(ctx) {
           agentId: 'pa',
           snapshot: { revision: '1', allowed: ['dm-owner'], excluded: [] },
         });
-        return { refreshed: true };
+        return { synchronized: true };
       }
       if (call.method === 'schedule.history') {
         return client!.rpc.request('schedule.command', { agentId: 'pa', sessionId: 'pa-root', action: 'history', args: { id: String(call.args.id) } });
@@ -276,7 +274,6 @@ export function apply(ctx) {
   } catch (error) {
     throw new Error(`${String(error)}\n${logs}`, { cause: error });
   } finally {
-    await client?.shutdown();
-    await rm(home, { recursive: true, force: true });
+    await removeHome(client, 'shutdown');
   }
 }, 30_000);

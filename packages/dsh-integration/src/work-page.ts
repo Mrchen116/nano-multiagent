@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { RpcError } from './rpc.js';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
-import type { ModelRunProjection, RuntimeEvent, RuntimeWorkCatalog, RuntimeWorkChild, RuntimeWorkPage } from '@nano/product-contracts';
+import type { ModelRunProjection, RuntimeEvent, RuntimeWorkCatalog, RuntimeWorkChild, RuntimeWorkPage, TrajectoryRun } from '@nano/product-contracts';
 
 export const workPageBytes = 1024 * 1024;
 export const workPageItems = 256;
@@ -55,6 +55,48 @@ export async function workPage(input: {
   }
   return {durable:true, events, modelRuns:[...modelRuns.values()], modelVersion, throughSeq, more: throughSeq < head,
     ...(inheritedThrough > afterSeq ? {inheritedThroughSeq:inheritedThrough} : {})};
+}
+
+function firstTurn(first: number, last: number, eventAt: (seq: number) => SessionEvent | undefined) {
+  for (let seq = first; seq <= last; seq++) {
+    const event = eventAt(seq);
+    if (event?.type === 'turn/start') return event;
+  }
+}
+
+/** Match a Work turn to the first native turn in a tool-launched residency. */
+export function childToolLaunches(page: RuntimeWorkPage, runs: TrajectoryRun[], firstOwn: number,
+    eventAt: (seq: number) => SessionEvent | undefined): NonNullable<RuntimeWorkPage['toolLaunches']> {
+  const launches: NonNullable<RuntimeWorkPage['toolLaunches']> = [];
+  for (const event of page.events) {
+    if (event.type !== 'turn/start') continue;
+    const run = runs.findLast(candidate => candidate.startSeq !== undefined && candidate.startSeq <= event.seq);
+    if (!run?.callId || run.kind !== 'tool' || run.startSeq === undefined ||
+        (run.endSeq !== undefined && run.endSeq < event.seq)) continue;
+    if (firstTurn(Math.max(firstOwn, run.startSeq), event.seq, eventAt)?.seq !== event.seq) continue;
+    const nativeTurn = Number(event.data.turn);
+    const logicalRun = page.modelRuns.find(model => model.attempts.some(attempt => attempt.turn === nativeTurn));
+    launches.push({runId:run.runId, callId:run.callId, turn:logicalRun?.turn ?? nativeTurn});
+  }
+  return launches;
+}
+
+/** Read only launch boundaries when an older checkpoint already covers the tool and message bodies. */
+export function historicalToolLaunches(runs: TrajectoryRun[], cursor: number, firstOwn: number, through: number,
+    eventAt: (seq: number) => SessionEvent | undefined, model: (turn: number) => ModelRunProjection | undefined) {
+  const ordered = runs.filter(run => run.startSeq !== undefined && run.startSeq <= through)
+    .sort((a, b) => a.startSeq! - b.startSeq!);
+  const end = Math.min(ordered.length, cursor + workPageItems);
+  const toolLaunches: NonNullable<RuntimeWorkPage['toolLaunches']> = [];
+  for (let i = cursor; i < end; i++) {
+    const run = ordered[i]!;
+    if (!run.callId || run.kind !== 'tool') continue;
+    const next = ordered[i + 1]?.startSeq;
+    const stop = Math.min(through, run.endSeq ?? through, next === undefined ? through : next - 1);
+    const start = firstTurn(Math.max(firstOwn, run.startSeq!), stop, eventAt);
+    if (start) toolLaunches.push({runId:run.runId, callId:run.callId, turn:model(start.data.turn)?.turn ?? start.data.turn});
+  }
+  return {toolLaunches, ...(end < ordered.length && {launchHistoryNext: end})};
 }
 
 interface CatalogScan {

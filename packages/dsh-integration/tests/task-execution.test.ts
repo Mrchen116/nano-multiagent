@@ -1,18 +1,20 @@
 import {registerNoopTaskContext} from './helpers/noop-task-context.js';
-import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {writeFile,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {expect,it} from 'vitest';
 import {stripContextItemId} from 'dsh-agent-context';
-import {prepareProfile,RuntimeClient} from '../lib/client.js';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
+import {RuntimeClient} from '../lib/client.js';
 import type {TaskExecutionSnapshot} from '@nano/product-contracts';
 
 const doingWake=(revision=1)=>({revision,at:'2026-10-23T15:00:00Z',actor:{type:'user' as const,id:'o'},assignee_id:'a'});
 
 it('admits fresh native Task continuations, yields to competing inputs, and holds after cancellation',async()=>{
-  const home=await mkdtemp(join(tmpdir(),'nano-task-execution-'));let client:RuntimeClient|undefined;let logs='';
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-task-execution-');
+  let client:RuntimeClient|undefined;
+  let logs='';
   try {
-    await writeFile(join(home,'probe.mjs'),`import {appendFile} from 'node:fs/promises';
+    await installTestPlugin('task-execution-probe', 'probe.mjs', `import {appendFile} from 'node:fs/promises';
 export const name='task-execution-probe';export const inject=['llm','agents'];
 export function apply(ctx){ctx.on('llm/stream',async function*(o){
  const agent=ctx.agents.currentInitiator();
@@ -20,9 +22,8 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o){
  if(o.messages.some(m=>m.role==='user'&&m.content.some(b=>b.type==='text'&&b.text==='hold'))){await new Promise(resolve=>{if(o.signal.aborted)resolve();else o.signal.addEventListener('abort',resolve,{once:true})});return;}
  yield{type:'block-end',index:0,block:{type:'text',text:'NO_REPLY'}};yield{type:'finish',reason:{kind:'stop'}};
 });}`);
-    await prepareProfile(home,[{insert:[{id:'task-execution-probe',name:join(home,'probe.mjs')}]}]);
-    client=new RuntimeClient({home,cwd:home,onLog:text=>{logs+=text;}});registerNoopTaskContext(client);
-    client.rpc.handle('product.task_execution.ack',()=>null);
+    client=startClient({ onLog:text=>{logs+=text;} });registerNoopTaskContext(client);
+    client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     let task:TaskExecutionSnapshot={kind:'quiescent',tasks:[]};
     let reads=0,blockRead:undefined|(()=>Promise<void>);
     const calls=async()=>{const text=await readFile(join(home,'calls.jsonl'),'utf8').catch(()=>'');return text.trim()?text.trim().split('\n').map(line=>JSON.parse(line)):[];};
@@ -61,15 +62,15 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o){
     await new Promise(resolve=>setTimeout(resolve,100));expect(reads).toBeGreaterThan(before);expect((await calls()).length).toBe(cancelledCount);
     task={kind:'quiescent',tasks:[]};
   }catch(error){throw new Error(String(error)+'\n'+logs,{cause:error});}
-  finally{await client?.shutdown();await rm(home,{recursive:true,force:true});}
+  finally{ await removeHome(client, 'shutdown'); }
 },30_000);
 
 it.each(['automatic', 'human'])('continues a permitted alternative after %s permission failure without changing Task state', async denial => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-task-policy-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-task-policy-');
   let client: RuntimeClient | undefined;
   let logs = '';
   try {
-    await writeFile(join(home, 'probe.mjs'), `import {appendFile,writeFile} from 'node:fs/promises';
+    await installTestPlugin('task-policy-probe', 'probe.mjs', `import {appendFile,writeFile} from 'node:fs/promises';
 export const name='task-policy-probe';export const inject=['tools','llm','agents'];
 export function apply(ctx){
  let step=0;
@@ -89,9 +90,8 @@ export function apply(ctx){
   yield{type:'block-end',index:0,block};yield{type:'finish',reason:{kind:step<3?'tool-calls':'stop'}};
  });
 }`);
-    await prepareProfile(home, [{insert: [{id: 'task-policy-probe', name: join(home, 'probe.mjs')}]}]);
-    client = new RuntimeClient({home, cwd: home, onLog: text => {logs += text;}});registerNoopTaskContext(client);
-    client.rpc.handle('product.task_execution.ack',()=>null);
+    client = startClient({ onLog: text => {logs += text;} });registerNoopTaskContext(client);
+    client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     client.rpc.onNotification((method,payload)=>{if(method==='approval.request')void client!.rpc.request('approval.answer',{requestId:(payload as {requestId:string}).requestId,decision:'rejected'});});
     const revision = 1, updated = '2026-10-23T15:00:00Z';
     client.rpc.handle('product.task_execution.snapshot', async () => {
@@ -108,15 +108,15 @@ export function apply(ctx){
     const observed = await client.rpc.request('session.observe',{sessionId:'s'}) as {events:{type:string;data:Record<string,unknown>}[]};
     expect(observed.events.filter(e=>e.type==='assistant/message').map(e=>JSON.stringify(e.data)).filter(s=>s.includes('RESULT_OR_BLOCKER_VISIBLE'))).toHaveLength(1);
   } catch(error) {throw new Error(String(error)+'\n'+logs,{cause:error});}
-  finally {await client?.shutdown();await rm(home,{recursive:true,force:true});}
+  finally { await removeHome(client, 'shutdown'); }
 },30_000);
 
 
 it.each(['throw', 'finish', 'finish-with-inbox','new-input'])('rechecks unchanged responsibility after a %s model failure is repaired', async failure => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-task-model-recovery-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-task-model-recovery-');
   let client: RuntimeClient | undefined;
   try {
-    await writeFile(join(home, 'probe.mjs'), `import {appendFile,readFile,writeFile} from 'node:fs/promises';
+    await installTestPlugin('task-model-recovery', 'probe.mjs', `import {appendFile,readFile,writeFile} from 'node:fs/promises';
 export const name='task-model-recovery';export const inject=['llm','agents'];
 export function apply(ctx){ctx.on('llm/stream',async function*(){
  await appendFile(process.env.DSH_HOME+'/calls','request\\n');
@@ -128,9 +128,8 @@ export function apply(ctx){ctx.on('llm/stream',async function*(){
  await writeFile(process.env.DSH_HOME+'/completed','yes');
  yield{type:'block-end',index:0,block:{type:'text',text:'Recovered result'}};yield{type:'finish',reason:{kind:'stop'}};
 });}`);
-    await prepareProfile(home, [{insert:[{id:'task-model-recovery',name:join(home,'probe.mjs')}]}]);
-    client = new RuntimeClient({home,cwd:home});registerNoopTaskContext(client);
-    client.rpc.handle('product.task_execution.ack',()=>null);
+    client = startClient();registerNoopTaskContext(client);
+    client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     client.rpc.handle('product.task_execution.snapshot', async () => await readFile(join(home,'completed'),'utf8').catch(()=>null)
       ? {kind:'quiescent',tasks:[]}
       : {kind:'continue',tasks:[{graph_id:'g',node_id:'n1',title:'Task',status:'doing',revision:1,updated_at:'2026-10-23T15:00:00Z',unwoken_doing:true,doing_wake:doingWake(1),conversation:{id:'c'},relative_url:'/tasks/g'}]});
@@ -158,13 +157,14 @@ export function apply(ctx){ctx.on('llm/stream',async function*(){
       const observed=await client.rpc.request('session.observe',{sessionId:'s'}) as {events:{type:string;data:{id?:string}}[]};
       expect(observed.events.filter(event=>event.type==='user/message'&&event.data.id==='assignment-notice')).toHaveLength(1);
     }
-  } finally {await client?.shutdown();await rm(home,{recursive:true,force:true});}
+  } finally { await removeHome(client, 'shutdown'); }
 },30_000);
 
 it.each(['node','dependency','subtree'] as const)('continues independent and permitted Task work after a denial: %s',async(scope)=>{
-  const home=await mkdtemp(join(tmpdir(),'nano-task-scope-'));let client:RuntimeClient|undefined;
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-task-scope-');
+  let client:RuntimeClient|undefined;
   try {
-    await writeFile(join(home,'probe.mjs'),`import {appendFile} from 'node:fs/promises';
+    await installTestPlugin('task-scope-probe', 'probe.mjs', `import {appendFile} from 'node:fs/promises';
 export const name='task-scope-probe';export const inject=['tools','llm'];
 export function apply(ctx){let step=0,denied=false;
  ctx.on('tools/pre-execute',(exec,next)=>{
@@ -180,9 +180,8 @@ export function apply(ctx){let step=0,denied=false;
   yield{type:'block-end',index:0,block};yield{type:'finish',reason:{kind:step<4?'tool-calls':'stop'}};
  });
 }`);
-    await prepareProfile(home,[{insert:[{id:'task-scope-probe',name:join(home,'probe.mjs')}]}]);
-    client=new RuntimeClient({home,cwd:home});registerNoopTaskContext(client);
-    client.rpc.handle('product.task_execution.ack',()=>null);
+    client=startClient();registerNoopTaskContext(client);
+    client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     let revision=1;const updated='2026-10-23T15:00:00Z';const completed:string[]=[];
     client.rpc.handle('product.task_execution.snapshot',()=>({kind:completed.length===2?'quiescent':'continue',tasks:['A','B'].filter(id=>!completed.includes(id)).map(id=>({graph_id:id==='B'&&scope==='subtree'?'other':'g',node_id:id,title:id,status:'doing',revision,updated_at:updated,unwoken_doing:true,doing_wake:doingWake(1),conversation:{id:'c'},relative_url:'/tasks/g'}))}));
     client.rpc.handle('product.call',value=>{
@@ -195,14 +194,14 @@ export function apply(ctx){let step=0,denied=false;
     await expect.poll(()=>completed).toEqual(['B','A']);
     const calls=()=>readFile(join(home,'calls'),'utf8').then(text=>text.trim().split('\n').map(line=>JSON.parse(line)));
     await expect.poll(async()=>(await calls()).length).toBe(4);
-  } finally {await client?.shutdown();await rm(home,{recursive:true,force:true});}
+  } finally { await removeHome(client, 'shutdown'); }
 },20_000);
 
 it('withdraws A at the next native step while completing the remaining B responsibility', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-task-steer-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-task-steer-');
   let client: RuntimeClient | undefined;
   try {
-    await writeFile(join(home, 'probe.mjs'), `import {appendFile,readFile,writeFile} from 'node:fs/promises';
+    await installTestPlugin('task-steer-probe', 'probe.mjs', `import {appendFile,readFile,writeFile} from 'node:fs/promises';
 export const name='task-steer-probe';export const inject=['tools','llm'];
 export function apply(ctx){let call=0;
  ctx.tools.register({name:'fixture_task_step',description:'Perform one Task step',parameters:{type:'object',properties:{task:{type:'string'}},required:['task']},output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:value}]},execute:async({task})=>{
@@ -216,16 +215,15 @@ export function apply(ctx){let call=0;
   yield{type:'block-end',index:0,block};yield{type:'finish',reason:{kind:call<3?'tool-calls':'stop'}};
  });
 }`);
-    await prepareProfile(home,[{insert:[{id:'task-steer-probe',name:join(home,'probe.mjs')}]}]);
-    client=new RuntimeClient({home,cwd:home});
-    client.rpc.handle('product.task_execution.ack',()=>null);
+    client=startClient();
+    client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     let withdrawn=false;
     const original={inputId:'withdraw-A-original',conversationId:'c',content:[{type:'text',text:'ORIGINAL_WITHDRAW_A: Task g/n1 was reassigned; g/n2 remains doing.'}]};
     client.rpc.handle('product.task_context.prepare',()=>({messages:withdrawn?[original]:[],revoked:[]}));
-    client.rpc.handle('product.task_context.commit',()=>null);
+    client.rpc.handle('product.task_context.commit',()=>({confirmed:[]}));
     client.rpc.handle('product.task_execution.snapshot',async()=>{
       if(await readFile(join(home,'completed'),'utf8').catch(()=>null))return {kind:'quiescent',tasks:[]};
-      return {kind:'continue',tasks:(withdrawn?['B']:['A','B']).map(task=>({graph_id:'g',node_id:task==='A'?'n1':'n2',title:task,status:'doing',revision:withdrawn?2:1,unwoken_doing:true,doing_wake:doingWake(1),conversation:{id:'c'},relative_url:'/tasks/g'}))};
+      return {kind:'continue',tasks:(withdrawn?['B']:['A','B']).map(task=>({graph_id:'g',node_id:task==='A'?'n1':'n2',title:task,status:'doing',revision:withdrawn?2:1,updated_at:doingWake().at,unwoken_doing:true,doing_wake:doingWake(1),conversation:{id:'c'},relative_url:'/tasks/g'}))};
     });
     await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',revision:'1',provider:'deepseek-official',model:'deepseek-flash'}],bindings:[]});
     await client.rpc.request('session.ensure',{sessionId:'s',agentId:'a',ownerId:'o',revision:'1',cwd:home});
@@ -246,30 +244,29 @@ export function apply(ctx){let call=0;
     expect(JSON.stringify(calls)).not.toContain('Task responsibility changed.');
     const observed=await client.rpc.request('session.observe',{sessionId:'s'}) as {events:{type:string;data:{id?:string}}[]};
     expect(observed.events.filter(event=>event.type==='user/message'&&event.data.id===original.inputId)).toHaveLength(1);
-  } finally {await client?.shutdown();await rm(home,{recursive:true,force:true});}
+  } finally { await removeHome(client, 'shutdown'); }
 },30_000);
 
 it('keeps a confirmed stop quiet and consumes its durable notice with the next external wake', async () => {
-  const home=await mkdtemp(join(tmpdir(),'nano-task-stop-restart-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-task-stop-restart-');
   let client:RuntimeClient|undefined;
   try {
-    await writeFile(join(home,'probe.mjs'),`import {appendFile} from 'node:fs/promises';
+    await installTestPlugin('task-stop-probe', 'probe.mjs', `import {appendFile} from 'node:fs/promises';
 export const name='task-stop-probe';export const inject=['llm'];
 export function apply(ctx){ctx.on('llm/stream',async function*(o){await appendFile(process.env.DSH_HOME+'/calls',JSON.stringify(o.messages)+'\\n');yield{type:'block-end',index:0,block:{type:'text',text:'Human reply'}};yield{type:'finish',reason:{kind:'stop'}};});}`);
-    await prepareProfile(home,[{insert:[{id:'task-stop-probe',name:join(home,'probe.mjs')}]}]);
     const agent={agentId:'a',revision:'1',provider:'deepseek-official',model:'deepseek-flash',features:{cron_scheduling:true}};
     const binding={sessionId:'s',agentId:'a',ownerId:'o',revision:'1',cwd:home};
     const empty={kind:'quiescent' as const,tasks:[]};
-    client=new RuntimeClient({home,cwd:home});registerNoopTaskContext(client);
-    client.rpc.handle('product.task_execution.ack',()=>null);
+    client=startClient();registerNoopTaskContext(client);
+    client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     client.rpc.handle('product.task_execution.snapshot',()=>empty);
     await client.rpc.request('initialize',{protocol:1,agents:[agent],bindings:[]});
     await client.rpc.request('session.ensure',binding);
     await client.rpc.request('session.observe',{sessionId:'s'});
     await client.rpc.request('schedule.command',{agentId:'a',sessionId:'s',action:'create',args:{title:'STOP_OLD_SCHEDULE',prompt:'STOP_OLD_SCHEDULE: read current Task before considering any action.',after_seconds:2}});
     await client.shutdown();
-    client=new RuntimeClient({home,cwd:home});registerNoopTaskContext(client);
-    client.rpc.handle('product.task_execution.ack',()=>null);
+    client=startClient();registerNoopTaskContext(client);
+    client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     let pending=true;
     client.rpc.handle('product.task_execution.snapshot',()=>pending?{kind:'continue',tasks:[{graph_id:'g',node_id:'n1',title:'Unconfirmed stop',status:'doing',revision:1,updated_at:'2026-10-23T15:00:00Z',unwoken_doing:true,doing_wake:doingWake(1),conversation:{id:'c'},relative_url:'/tasks/g'}]}:empty);
     await client.rpc.request('initialize',{protocol:1,agents:[agent],bindings:[binding],taskStops:['s']});
@@ -299,19 +296,18 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o){await appendFi
     expect(calls.trim().split('\n')[0]).toContain('HOST_STOP_NOTICE');
     expect(calls).toContain('Another queued input');
     expect(calls).not.toContain('Unconfirmed stop');
-  } finally {await client?.shutdown();await rm(home,{recursive:true,force:true});}
+  } finally { await removeHome(client, 'shutdown'); }
 },30_000);
 
 it('delivers scheduled check context for a waiting Task and stays quiet after replacement', async () => {
-  const home=await mkdtemp(join(tmpdir(),'nano-task-schedule-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-task-schedule-');
   let client:RuntimeClient|undefined;
   try {
-    await writeFile(join(home,'probe.mjs'),`import {appendFile,readFile} from 'node:fs/promises';
+    await installTestPlugin('task-schedule-probe', 'probe.mjs', `import {appendFile,readFile} from 'node:fs/promises';
 export const name='task-schedule-probe';export const inject=['llm'];
 export function apply(ctx){ctx.on('llm/stream',async function*(o){await appendFile(process.env.DSH_HOME+'/calls',JSON.stringify(o.messages)+'\\n');while(!await readFile(process.env.DSH_HOME+'/release','utf8').catch(()=>''))await new Promise(r=>setTimeout(r,20));yield{type:'block-end',index:0,block:{type:'text',text:'NO_REPLY'}};yield{type:'finish',reason:{kind:'stop'}};});}`);
-    await prepareProfile(home,[{insert:[{id:'task-schedule-probe',name:join(home,'probe.mjs')}]}]);
-    client=new RuntimeClient({home,cwd:home});registerNoopTaskContext(client);
-    client.rpc.handle('product.task_execution.ack',()=>null);
+    client=startClient();registerNoopTaskContext(client);
+    client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     let scheduleId:string|undefined;
     client.rpc.handle('product.task_execution.snapshot',async()=>({
       kind:'quiescent',
@@ -341,5 +337,5 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o){await appendFi
     expect(calls[0]).toContain(oldScheduleId);
     expect(calls.join('')).not.toContain('Task responsibility changed.');
     expect(await client.rpc.request('schedule.wait.inspect',{agentId:'a',sessionId:'s',scheduleId})).toMatchObject({valid:true});
-  } finally {await client?.shutdown();await rm(home,{recursive:true,force:true});}
+  } finally { await removeHome(client, 'shutdown'); }
 },30_000);

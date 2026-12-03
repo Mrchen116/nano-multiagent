@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { writeTransaction } from './sqlite.js';
 import type { RelayInput } from '@nano/product-contracts';
 
 export type InputReviewState = 'pending' | 'reviewing' | 'admitted' | 'rejected' | 'failed';
@@ -45,8 +46,7 @@ export class InboxReviews {
  }
  /** Atomically claim up to limit staged pending inputs in one conversation in arrival order. */
  beginBatch(agent:string,conversationId:string,limit=20):ClaimedInputReview[] {
-  this.db.exec('BEGIN IMMEDIATE');
-  try {
+  return writeTransaction(this.db, () => {
    const candidates=this.db.prepare(`SELECT seq,message_id,payload,review_due_at FROM inbox
      WHERE agent_id=? AND consumed=0 AND review_state='pending'
        AND coalesce(json_extract(payload,'$.metadata.personal_unclassified'),0)=0
@@ -59,9 +59,8 @@ export class InboxReviews {
     const updated=claimStmt.get(row.seq) as {review_generation:number;review_due_at:number|null}|undefined;
     if(updated)claimed.push({input:JSON.parse(row.payload) as RelayInput,generation:updated.review_generation,due_at:updated.review_due_at??null});
    }
-   this.db.exec('COMMIT');
    return claimed;
-  }catch(error){this.db.exec('ROLLBACK');throw error;}
+  });
  }
  settle(agent:string,message:string,generation:number,result:{state:'admitted'|'rejected'|'failed';reason?:string;error_code?:string;incident_id?:string}):boolean {
   return Number(this.db.prepare(`UPDATE inbox SET review_state=?,review_reason=?,review_error_code=?,review_incident_id=?,review_event_id=?,review_event_delivered=0
@@ -109,9 +108,8 @@ export class InboxReviews {
  incident(agent:string,message:string,id:string):void {this.db.prepare("UPDATE inbox SET review_incident_id=? WHERE agent_id=? AND message_id=? AND review_state='rejected'").run(id,agent,message);}
  /** One-time historical classification; no legacy unknown input is admitted by absence of evidence. */
  migrate(personalAgents:string[]):void {
-  this.db.exec('BEGIN IMMEDIATE');
-  try {
-   if(this.db.prepare("SELECT 1 FROM metadata WHERE key='input-review-v1'").get()){this.db.exec('COMMIT');return;}
+  writeTransaction(this.db, () => {
+   if (this.db.prepare("SELECT 1 FROM metadata WHERE key='input-review-v1'").get()) return;
    // Synced Task notices are host originals. Their current access is revalidated at consumption.
    this.db.prepare(`UPDATE inbox SET review_state='admitted' WHERE review_state IS NULL AND consumed=0
      AND json_extract(payload,'$.metadata.task_context')=1 AND coalesce(json_extract(payload,'$.metadata.personal_unclassified'),0)=0
@@ -123,7 +121,7 @@ export class InboxReviews {
      review_event_delivered=CASE WHEN consumed=1 THEN 1 ELSE 0 END,review_reason='Historical input retained without replay',review_event_id='input-review:'||agent_id||':'||message_id||':0'
      WHERE agent_id=? AND review_state IS NULL`).run(agent);
    this.db.prepare("UPDATE inbox SET review_state='admitted' WHERE review_state IS NULL").run();
-   this.db.prepare("INSERT INTO metadata(key,value) VALUES('input-review-v1','1')").run();this.db.exec('COMMIT');
-  }catch(error){this.db.exec('ROLLBACK');throw error;}
+   this.db.prepare("INSERT INTO metadata(key,value) VALUES('input-review-v1','1')").run();
+  });
  }
 }

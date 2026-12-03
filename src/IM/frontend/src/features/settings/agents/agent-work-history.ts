@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
-import { workRequest, type WorkTurn, type WorkTurnPage } from "./agent-work-api";
+import { workReads, workRequest, type WorkTurn, type WorkTurnPage } from "./agent-work-api";
 
 interface History {
   turns: WorkTurn[];
@@ -25,7 +25,7 @@ function merge(history: History, page: WorkTurnPage, combined: boolean, replace 
 }
 
 /** Remember the neighbors reported by each read, even after the head moves. */
-export function useWorkHistory(agentId: string, sessionId: string | null | undefined, head: WorkTurnPage | undefined, path: string, combined = false) {
+export function useWorkHistory(agentId: string, sessionId: string | null | undefined, head: WorkTurnPage | undefined, combined = false) {
   const client = useQueryClient();
   const key = ["agent-work-history", agentId, sessionId, combined] as const;
   const history = useQuery<History>({queryKey: key, queryFn: () => empty, enabled: false}).data ?? empty;
@@ -33,10 +33,10 @@ export function useWorkHistory(agentId: string, sessionId: string | null | undef
     if (sessionId && head) client.setQueryData<History>(["agent-work-history", agentId, sessionId, combined], current => merge(current ?? empty, head, combined));
   }, [agentId, client, sessionId, head, combined]);
   const older = useMutation({
-    mutationFn: async ({before, queryKey, base}: {before: string; queryKey: typeof key; base: string}) => {
-      const page = await workRequest<WorkTurnPage>(queryKey[3]
-        ? `${base}?view=summary&catalog=separate&timeline=combined&before_seq=${encodeURIComponent(before)}`
-        : `${base}/turns?view=summary&catalog=separate&before_turn=${encodeURIComponent(before)}`);
+    mutationFn: async ({before, queryKey}: {before:string; queryKey:typeof key}) => {
+      const page = queryKey[3]
+        ? await workRequest(workReads.view(queryKey[1],{view:'summary',catalog:'separate',timeline:'combined',before_seq:before}))
+        : await workRequest(workReads.turns(queryKey[1],queryKey[2]!,{view:'summary',catalog:'separate',before_turn:before}));
       client.setQueryData<History>(queryKey, current => merge(current ?? empty, page, queryKey[3], false));
     },
   });
@@ -46,6 +46,6 @@ export function useWorkHistory(agentId: string, sessionId: string | null | undef
     combined,
     loading: older.isPending && older.variables?.queryKey[2] === sessionId,
     error: older.variables?.queryKey[2] === sessionId ? older.error : null,
-    load: (before: string) => older.mutate({before, queryKey: key, base: path}),
+    load: (before: string) => older.mutate({before, queryKey: key}),
   };
 }

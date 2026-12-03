@@ -28,7 +28,7 @@ import { globalWorkRole, isOrdinaryChild } from '../child-role.js';
 import type {} from '../computer/host.js';
 
 declare module '@deepseek-ai/cordis' { interface Context { nanoApproval: NanoApproval } }
-const safeTools = new Set(['read', 'read_image', 'glob', 'grep', 'web_search', 'skill', 'job_output', 'job_list', 'job_kill', 'subagent', 'delegate_worker', 'read_worker', 'subagent_fork', 'interrupt_agent', 'list_agents', 'wait_agent', 'structured_output', 'inbox', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'memory', ...cordisInspectTools]);
+const safeTools = new Set(['read', 'read_image', 'glob', 'grep', 'web_search', 'skill', 'job_output', 'job_list', 'job_kill', 'subagent', 'delegate_worker', 'read_worker', 'subagent_fork', 'interrupt_agent', 'list_agents', 'wait_agent', 'structured_output', 'inbox', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'memory', 'events', ...cordisInspectTools]);
 const isInternalSendArgs = (value: unknown): boolean =>
   typeof (value as { agent?: unknown })?.agent === 'string'
   || typeof (value as { agent_id?: unknown })?.agent_id === 'string';
@@ -109,11 +109,20 @@ export class NanoApproval extends Service {
     return this.sources.restoreEntries(codex ? saved.codexEntries ?? saved.entries : saved.entries, saved.epoch !== this.epoch);
   }
 
+  private isExternalEventTurn(agent: Agent): boolean {
+    const events = agent.session.snapshotEvents();
+    const start = events.findLast(event => event.type === 'turn/start')?.seq ?? -1;
+    return events.some(event => {
+      if (event.seq <= start || event.type !== 'user/message') return false;
+      const source = (event.data as UserMessage).source;
+      return source?.kind === 'nano-system' && String(source.channel) === 'external_event';
+    });
+  }
   private route(agent: Agent, config: AgentConfiguration): 'interactive' | 'unattended' | 'return_to_agent' {
     if (agent.session.header.origin === 'subagent') return 'return_to_agent';
     const events = agent.session.snapshotEvents(); const start = events.findLast(event => event.type === 'turn/start')?.seq ?? -1;
     const inputs = events.filter(event => event.seq > start && event.type === 'user/message').map(event => event.data as UserMessage);
-    if (inputs.some(input => input.source?.kind === 'schedule' || input.source?.kind === 'nano-system' && ['heartbeat', 'proactive_review', 'proactive_nightly'].includes(String(input.source.channel)))) return 'unattended';
+    if (inputs.some(input => input.source?.kind === 'schedule' || input.source?.kind === 'nano-system' && ['heartbeat', 'proactive_review', 'proactive_nightly', 'external_event'].includes(String(input.source.channel)))) return 'unattended';
     if (config.mode === 'global') return 'return_to_agent';
     return inputs.some(input => isHumanSource(input.source) || input.source?.kind==='nano-system' && ['task-execution','task-change'].includes(String(input.source.channel))) ? 'interactive' : 'unattended';
   }
@@ -147,13 +156,18 @@ export class NanoApproval extends Service {
         return {kind:'deny', reason:privateScreenshotApproval};
       return { kind: 'ask', reason };
     }
-    const allowed = exec.name !== 'computer_use' && route === 'unattended' && config.approval!.unattendedFallback === 'allow';
-    await this.record(exec, route, allowed ? 'allow' : 'deny', reason, config.approval!);
+    const isExternalEvent = this.isExternalEventTurn(exec.agent!);
+    const allowed = !isExternalEvent && exec.name !== 'computer_use' && route === 'unattended' && config.approval!.unattendedFallback === 'allow';
+    await this.record(exec, isExternalEvent ? 'external_event' : route, allowed ? 'allow' : 'deny', reason, config.approval!);
     return allowed
       ? { kind: 'allow' }
       : {
           kind: 'deny',
-          reason: withNonInteractiveGuidance(`${reason} (${source}; ${route})`, exec.agent!, route),
+          reason: withNonInteractiveGuidance(
+            `${reason} (${source}; ${isExternalEvent ? 'external_event_fail_closed' : route})`,
+            exec.agent!,
+            route,
+          ),
           info: { name: 'NanoApprovalDenied', code: source },
         };
   }
@@ -188,6 +202,13 @@ export class NanoApproval extends Service {
     if (policy.dangerouslySkipPermissions && exec.name !== 'computer_use') return allow('explicit_skip');
     // Source preferences use the original owner message and revision checked by the product host.
     if (config.personal && exec.name === 'personal_sources') return allow('owner_source_control');
+    if (config.mode === 'global' && exec.name === 'propose_event_source') {
+      if (this.isExternalEventTurn(agent)) {
+        await this.record(exec, 'external_event', 'deny', 'event_source_mutation_forbidden_in_external_event_turn', policy);
+        return { kind: 'deny', reason: 'event_source_mutation_forbidden_in_external_event_turn' };
+      }
+      return allow('owner_event_source_proposal');
+    }
     if (config.personal && exec.name === 'agent_creation' && ['options','status'].includes(String((exec.arguments as {action?:unknown}).action))) return allow('owner_creation_query');
     if (policy.rules !== 'dsh' && (safeTools.has(exec.name)
       || exec.name === 'conversations' && ['list', 'info', 'read', 'search'].includes(String((exec.arguments as { action?: unknown }).action))
@@ -222,7 +243,8 @@ export class NanoApproval extends Service {
     const dispatch = events.findLast(event => event.type === 'turn/start');
     const inputs = events.slice(dispatch ? events.lastIndexOf(dispatch) + 1 : events.length)
       .flatMap(event => event.type === 'user/message' ? [event.data.source] : []);
-    const unattended = inputs.some(source => source.kind === 'schedule' || source.kind === 'nano-system'
+    const externalEvent = inputs.some(source => source.kind === 'nano-system' && source.channel === 'external_event');
+    const unattended = externalEvent || inputs.some(source => source.kind === 'schedule' || source.kind === 'nano-system'
       && ['heartbeat', 'proactive_review', 'proactive_nightly'].includes(source.channel));
     const interactive = !unattended && inputs.some(source => isHumanSource(source) ||
       source.kind === 'nano-system' && ['inbox', 'task-execution', 'task-change'].includes(source.channel));
@@ -254,9 +276,9 @@ export class NanoApproval extends Service {
       signal.throwIfAborted();
       if (decision.kind === 'ask') {
         if (interactive) return ask(callId, action.name, action.summary, decision.reason ?? 'Permission required', signal, policy.askTimeoutSec);
-        const allow = policy.unattendedFallback === 'allow';
-        await this.record(exec, 'unattended', allow ? 'allow' : 'deny', decision.reason ?? '', policy);
-        return {allow, reason:`Unattended fallback: ${allow ? 'allowed once' : 'denied'}.`, report:true};
+        const allow = !externalEvent && policy.unattendedFallback === 'allow';
+        await this.record(exec, externalEvent ? 'external_event' : 'unattended', allow ? 'allow' : 'deny', decision.reason ?? '', policy);
+        return {allow, reason: externalEvent ? 'External event turn fail-closed: denied.' : `Unattended fallback: ${allow ? 'allowed once' : 'denied'}.`, report:true};
       }
       return {allow:decision.kind === 'allow', reason:decision.kind === 'deny' ? decision.reason ?? 'Worker action denied.' : decision.kind,
         report:!interactive};
