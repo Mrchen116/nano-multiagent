@@ -66,7 +66,7 @@
 | `Desktop (macOS)` | `platform-exempt` | 不涉及桌面壳、WebView 界面或本地 IPC 变更 |
 | `Desktop (Windows)` | `platform-exempt` | 不涉及 Windows 桌面壳、WebView 界面或本地 IPC 变更 |
 | `iOS` | `platform-exempt` | 不涉及 `src/IM/ios` 原生界面、配置模型或推送协议变更 |
-| `Node (macOS / Windows / Linux)` | `native-sync` | `packages/dsh-integration` 与 `packages/personal-assistant` 随 Node 运行时打包分发；通过受控 provider 出站上下文回归测试、PA 唤醒文本单测、全仓构建与类型检查验证 |
+| `Node (macOS / Windows / Linux)` | `shared` | 改动集中在三系统共享的 `packages/dsh-integration` 与 `packages/personal-assistant` 运行时包，未修改 `apps/node/` 平台宿主或 CLI 代码；由 Node 三系统自动共享消费，通过受控 provider 出站上下文回归测试、PA 唤醒文本单测、全仓构建与类型检查验证 |
 
 ## 本次审查安排（按实际实现校正）
 
