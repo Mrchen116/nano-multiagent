@@ -2361,9 +2361,20 @@ function ThreadEntry({message, participants, expanded, onOpen}: {
   const names = mentionNameMap(participants);
   const unreadCount = Math.max(0, thread.unread_count ?? 0);
   const hasUnread = unreadCount > 0;
+  // If a thumbnail resizes during a stationary mouse press, WebKit may
+  // otherwise deliver the click to the message bubble underneath the button.
   return (
     <button type="button" className={`chat-thread-entry${hasUnread ? " chat-thread-entry--unread" : ""}`}
-      aria-expanded={expanded} data-testid={`thread-entry-${message.id}`} data-unread-count={hasUnread ? unreadCount : undefined} onClick={onOpen}>
+      aria-expanded={expanded} data-testid={`thread-entry-${message.id}`} data-unread-count={hasUnread ? unreadCount : undefined}
+      onPointerDown={event => {
+        if (event.pointerType === "mouse" && event.button === 0) event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={event => {
+        const button = event.currentTarget;
+        if (!button.hasPointerCapture?.(event.pointerId) || !(event.movementX || event.movementY)) return;
+        if (!button.contains(document.elementFromPoint(event.clientX, event.clientY))) button.releasePointerCapture(event.pointerId);
+      }}
+      onClick={onOpen}>
       {thread.recent_replies?.map(reply => <span className="chat-thread-preview" key={reply.id}>
         <strong>{reply.display_name}</strong>
         <span>{mentionPlainText(reply.preview, names) || t("chat.messagePane.threadMessage")}</span>

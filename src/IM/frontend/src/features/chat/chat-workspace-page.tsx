@@ -8,7 +8,6 @@ import { FirstUseWelcome } from '../onboarding/first-use-welcome';
 import { PersonalAgentCollaboration } from '../personal-agent/personal-agent-collaboration';
 import { getPersonalAgent, renamePersonalAgent } from '../personal-agent/personal-agent-api';
 import { GroupTaskPanel } from "../tasks/group-task-panel";
-import { backgroundRead } from "./background-read";
 import { listNodes as fetchNodes, type NodeUpdateView } from '../settings/im-settings-api';
 import { nodeUpdateActive } from '../settings/nodes/node-update-panel';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -607,20 +606,20 @@ export function ChatWorkspacePage() {
 
   const agentsQuery = useQuery({
     queryKey: ["chat", "agents"],
-    queryFn: ({signal}) => backgroundRead(signal, () => fetchAgents(signal)),
+    queryFn: ({signal}) => fetchAgents(signal),
     enabled: isOnlineAuth,
   });
 
   const nodesQuery = useQuery({
     queryKey: ["chat", "nodes"],
-    queryFn: ({signal}) => backgroundRead(signal, () => fetchNodes(signal)),
+    queryFn: ({signal}) => fetchNodes(signal),
     enabled: isOnlineAuth,
     refetchInterval: query => isOnlineAuth ? (query.state.data?.some(n=>nodeUpdateActive(n.update)) ? 2000 : 60000) : false
   });
 
   const contactsQuery = useQuery({
     queryKey: ["contacts", selfUserId],
-    queryFn: ({signal}) => backgroundRead(signal, () => listContacts("", undefined, signal)),
+    queryFn: ({signal}) => listContacts("", undefined, signal),
     enabled: isOnlineAuth,
   });
   const publicAgents = useMemo(() => (contactsQuery.data ?? []).filter(c => c.kind === "agent"),[contactsQuery.data]);
@@ -662,7 +661,7 @@ export function ChatWorkspacePage() {
     enabled: Boolean(isOnlineAuth && activeConversation),
     queryKey: cleanupRevision ? ["chat", "slash-candidates", selfUserId, conversationId, cleanupRevision] : ["chat", "slash-candidates", selfUserId, conversationId],
     queryFn: async ({signal}) => {
-      const agents = await backgroundRead(signal, () => getConversationCommands(conversationId!, signal));
+      const agents = await getConversationCommands(conversationId!, signal);
       return {
         skills: buildSlashSkills(agents.map(a => ({ agentDisplayName: a.display_name, skills: a.skills }))),
         commands: buildSlashCommands(agents.map(a => ({ agentId: a.agent_id, agentDisplayName: a.display_name, commands: a.commands })))

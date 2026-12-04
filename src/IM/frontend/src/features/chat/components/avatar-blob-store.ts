@@ -1,5 +1,6 @@
 import { userAvatarPath } from '@nano/product-contracts/im-media-http';
 import { useEffect, useSyncExternalStore } from "react";
+import { backgroundRead } from "../../auth/background-read";
 import { authFetch } from "../../auth/auth-fetch";
 import { useAuthStore } from "../../auth/auth-store";
 
@@ -55,32 +56,32 @@ function ensureAvatarBlobLoaded(userId: string, avatarVersion: string): void {
 
   const controller = new AbortController();
   const path = userAvatarPath(userId, avatarVersion);
-  const promise = authFetch(path, {
-    method: "GET",
-    cache: "no-store",
-    redirect: "error",
-    signal: controller.signal,
-  })
-    .then(async (response) => {
-      if (controller.signal.aborted || currentViewerScope() !== viewerScope) return;
-      const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
-      if (!response.ok || !contentType.startsWith("image/")) {
-        failedKeys.add(key);
-        notifyListeners();
-        return;
-      }
-      const blob = await response.blob();
-      if (controller.signal.aborted || currentViewerScope() !== viewerScope) return;
-      if (!blob.size) {
-        failedKeys.add(key);
-        notifyListeners();
-        return;
-      }
-      const objectUrl = URL.createObjectURL(blob);
-      failedKeys.delete(key);
-      storeBlobUrl(key, objectUrl);
+  const promise = backgroundRead(controller.signal, async () => {
+    const response = await authFetch(path, {
+      method: "GET",
+      cache: "no-store",
+      redirect: "error",
+      signal: controller.signal,
+    });
+    if (controller.signal.aborted || currentViewerScope() !== viewerScope) return;
+    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+    if (!response.ok || !contentType.startsWith("image/")) {
+      failedKeys.add(key);
       notifyListeners();
-    })
+      return;
+    }
+    const blob = await response.blob();
+    if (controller.signal.aborted || currentViewerScope() !== viewerScope) return;
+    if (!blob.size) {
+      failedKeys.add(key);
+      notifyListeners();
+      return;
+    }
+    const objectUrl = URL.createObjectURL(blob);
+    failedKeys.delete(key);
+    storeBlobUrl(key, objectUrl);
+    notifyListeners();
+  })
     .catch(() => {
       if (controller.signal.aborted) return;
       failedKeys.add(key);

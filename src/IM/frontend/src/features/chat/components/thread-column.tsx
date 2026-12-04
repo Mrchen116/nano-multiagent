@@ -84,7 +84,8 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
   const oldest = pages.at(-1) ?? latest.data;
   const nextCursor = oldest?.next_before;
   const olderError = older.find(query => query.isError);
-  const fetchingOlder = older.some(query => query.isPending && query.isFetching);
+  const pausedOlder = older.some(query => query.isPending && query.fetchStatus === "paused");
+  const fetchingOlder = pausedOlder || older.some(query => query.isPending && query.isFetching);
   const needsConnection = desktopHistory && (latest.fetchStatus === "paused" || !navigator.onLine || latest.isError);
   const rejectedPage = [latest, ...older].find(query => {
     const status = (query.error as {status?:number} | null)?.status;
@@ -345,7 +346,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
         {data && <>{bubble(data.root)}
           {(() => { const replyCount = data.root.thread?.reply_count ?? data.items.filter(item => !item.message.system_notice).length; return <div className="chat-thread-replies" role="separator">{t("chat.messagePane.threadCount", {n: replyCount, count: replyCount})}</div>; })()}
           {nextCursor && !olderError && <button type="button" className="tasks-button" disabled={fetchingOlder || (!cursors.length && latest.isFetching)} onClick={loadOlder}>
-            {t(fetchingOlder ? "common.loading" : "chat.messagePane.olderReplies")}
+            {t(pausedOlder ? "chat.messagePane.savedMiss" : fetchingOlder ? "common.loading" : "chat.messagePane.olderReplies")}
           </button>}
           <DesktopHistoryRows id={conversation.id} root={rootId} onlineIds={new Set(data.items.map(item => item.message.id))}/>
           {data.items.map(item => bubble(item.message))}

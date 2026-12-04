@@ -1,3 +1,5 @@
+import { backgroundRead } from "./background-read";
+import { matchImHttpRoute, type ImHttpRouteTemplate } from "@nano/product-contracts/im-http-routes";
 import { fetchImHttp } from "@nano/product-contracts/im-http-wire";
 import { useAuthStore } from "./auth-store";
 import { withBase } from "./auth-api";
@@ -12,6 +14,20 @@ function buildHeaders(init: RequestInit | undefined, token: string | null): Head
   }
   if (token) headers.set("Authorization", `Bearer ${token}`);
   return headers;
+}
+
+// All producers of these chat reads share one budget, including shell polling
+// and Desktop reconciliation. Interactive writes and history pages bypass it.
+const chatBackgroundGets = new Set<ImHttpRouteTemplate>([
+  "/im/v1/agents", "/im/v1/agents/:agent_id/lifecycle", "/im/v1/nodes", "/im/v1/contacts",
+  "/im/v1/sync", "/im/v1/personal-agent", "/im/v1/conversations",
+  "/im/v1/conversations/:conversation_id", "/im/v1/conversations/:conversation_id/commands"
+]);
+function isChatBackgroundRequest(path: string, method: string) {
+  const route = matchImHttpRoute(method, path);
+  if (method === "GET") return route !== undefined && chatBackgroundGets.has(route);
+  return method === "POST" && (route === "/im/v1/conversations/:conversation_id/read" ||
+    route === "/im/v1/conversations/:conversation_id/read-history/reconcile");
 }
 
 /**
@@ -31,6 +47,13 @@ export async function authFetch(path: string, init?: RequestInit): Promise<Respo
   const send = (token: string | null) => {
     const request = { ...init, headers: buildHeaders(init, token) };
     if (apiPath.startsWith("/desktop/")) return fetch(url, request);
+    const resource = new URL(apiPath, window.location.href);
+    if (isChatBackgroundRequest(resource.pathname, (request.method ?? "GET").toUpperCase())) {
+      return backgroundRead(request.signal, () => {
+        if (initialUserId !== useAuthStore.getState().user?.id) throw new DOMException("Account changed", "AbortError");
+        return fetchImHttp(url, request, apiPath);
+      });
+    }
     return fetchImHttp(url, request, apiPath);
   };
   const initialSession = useAuthStore.getState();

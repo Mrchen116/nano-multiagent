@@ -4,7 +4,7 @@ import { defaultUrlTransform, type UrlTransform } from "react-markdown";
 
 import { isDesktopClient } from "../../../desktop/desktop-context";
 import { useTranslation } from "../../../i18n";
-import { backgroundRead } from "../background-read";
+import { backgroundRead } from "../../auth/background-read";
 import { authFetch } from "../../auth/auth-fetch";
 import { useAuthStore } from "../../auth/auth-store";
 import { AttachmentPreviewTrigger } from "../interactive/open-intelligent-ui/attachment-images";
@@ -140,22 +140,19 @@ function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: Me
     return () => onCardVisibility(false);
   }, [visible, onCardVisibility]);
 
-  if (failed || !signedIn) {
-    return (
-      <span className="chat-message-image-state chat-message-image-state--error" role="status">
-        {t("chat.messagePane.imageFailed")}
-        {signedIn && <button type="button" onClick={() => setAttempt((value) => value + 1)}>{t("chat.messagePane.imageRetry")}</button>}
-      </span>
-    );
-  }
-  if (!blobUrl) {
+  if (!signedIn) return <span className="chat-message-image-state chat-message-image-state--error" role="status">{t("chat.messagePane.imageFailed")}</span>;
+  if (!blobUrl && !failed) {
     return <span ref={placeholder} className="chat-message-image-state" role="status">{t("chat.messagePane.imageLoading")}</span>;
   }
-  const image = <img key={blobUrl} src={blobUrl} alt={alt} title={title}
-    onLoad={onCardVisibility ? () => setLoaded(blobUrl) : undefined} onError={() => setFailed(true)} />;
-  const previewLabel = t("chat.messagePane.imageEnlarge", { name: alt });
+  const image = failed ? t("chat.messagePane.viewOriginal") :
+    <img key={blobUrl} src={blobUrl!} alt={alt} title={title}
+      onLoad={onCardVisibility ? () => setLoaded(blobUrl) : undefined} onError={() => setFailed(true)} />;
+  const previewLabel = failed ? t("chat.messagePane.viewOriginal") : t("chat.messagePane.imageEnlarge", { name: alt });
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
+      {failed && <span className="chat-message-image-state chat-message-image-state--error" role="status">{t("chat.messagePane.imageFailed")}
+        <button type="button" onClick={() => setAttempt(value => value + 1)}>{t("chat.messagePane.imageRetry")}</button>
+      </span>}
       {onCardVisibility
         ? <AttachmentPreviewTrigger ref={cardTrigger} aria-label={previewLabel} aria-haspopup="dialog"
             aria-expanded={open} onActivate={() => setOpen(true)}>{image}</AttachmentPreviewTrigger>

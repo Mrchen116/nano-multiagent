@@ -1617,6 +1617,7 @@
       "imageLoading": "Image loading…",
       "imageFailed": "Image could not be displayed: loading failed",
       "imageRetry": "Retry loading",
+      "viewOriginal": "View original image",
       "imageEnlarge": "Enlarge image {{name}}",
       "imagePreview": "Image preview",
       "imageClose": "Close",
