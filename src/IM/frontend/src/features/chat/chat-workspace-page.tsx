@@ -1398,7 +1398,11 @@ export function ChatWorkspacePage() {
         const threadRoot = event.payload.thread_root_message_id;
         if (typeof threadRoot === "string" && event.payload.conversation_id === conversationIdRef.current &&
             ["message.created", "message.sent", "message.completed", "message.reconciled", "message.discarded", "permission.request", "permission.submitted", "permission.resolved"].includes(event.eventType)) {
-          void queryClient.invalidateQueries({queryKey: ["chat", "thread", conversationIdRef.current, threadRoot]});
+          const changedId = event.payload.message_id;
+          void queryClient.invalidateQueries({
+            queryKey:["chat","thread",conversationIdRef.current,threadRoot],
+            predicate:query => query.queryKey.length === 5 || (query.state.data as {items?: {message:Message}[]}|undefined)?.items?.some(item => item.message.id === changedId) === true,
+          });
           const activeCid = conversationIdRef.current;
           if (activeCid && ["message.created", "message.sent", "message.completed", "message.reconciled", "message.discarded"].includes(event.eventType)) {
             const refreshKey = `${activeCid}:${threadRoot}`;

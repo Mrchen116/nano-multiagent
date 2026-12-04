@@ -1539,17 +1539,25 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     // Older native clients consume the unpaged response. Web opts into cursor pages.
     const limit = q.limit === undefined ? undefined : Number(q.limit);
     if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 50)) fail(400, "invalid thread page size");
-    if (q.before_message_id && limit === undefined) fail(400, "thread cursor requires page size");
-    const before = q.before_message_id ? one(db, "SELECT rowid FROM messages WHERE id=? AND conversation_id=? AND thread_root_id=?", q.before_message_id, id, root) : undefined;
-    if (q.before_message_id && !before) fail(404, "thread cursor not found");
+    function rowAt(cursor: string | undefined, fallback: number) {
+      if (cursor === undefined) return fallback;
+      const prefix = root + ":";
+      const rowid = Number(cursor.slice(prefix.length));
+      if (limit === undefined || !cursor.startsWith(prefix) || !Number.isSafeInteger(rowid) || rowid < 1) {
+        fail(400, "invalid thread cursor");
+      }
+      return rowid;
+    }
+    const before = rowAt(q.before, Number.MAX_SAFE_INTEGER);
+    const lower = rowAt(q.from_cursor, 0);
     const rows = limit === undefined
       ? all(db, "SELECT id FROM messages WHERE conversation_id=? AND thread_root_id=? ORDER BY rowid", id, root)
-      : all(db, "SELECT id FROM messages WHERE conversation_id=? AND thread_root_id=? AND rowid<? ORDER BY rowid DESC LIMIT ?", id, root, before?.rowid ?? Number.MAX_SAFE_INTEGER, limit + 1);
+      : all(db, "SELECT id,rowid FROM messages WHERE conversation_id=? AND thread_root_id=? AND rowid>=? AND rowid<? ORDER BY rowid DESC LIMIT ?", id, root, lower, before, limit + 1);
     const hasOlder = limit !== undefined && rows.length > limit;
     if (hasOlder) rows.pop();
     if (limit !== undefined) rows.reverse();
     const follow = one(db, 'SELECT following FROM thread_follows WHERE conversation_id=? AND root_message_id=? AND user_id=?', id, root, reader);
-    const res = {...(limit !== undefined && {next_before_message_id:hasOlder ? rows[0]!.id : null}), root:s.records.senderView(s.message(root),reader), following:follow?.following===1, items: rows.map(row => ({type:'message', message:s.records.senderView(s.message(row.id),reader)}))};
+    const res = {...(limit !== undefined && {next_before:hasOlder ? root + ":" + rows[0]!.rowid : null}), root:s.records.senderView(s.message(root),reader), following:follow?.following===1, items: rows.map(row => ({type:'message', message:s.records.senderView(s.message(row.id),reader)}))};
     return chatRelayHttp.thread.response.parse(p.kind === 'gateway' ? res : attachHumanAvatars(db,res));
   } });
   app.route({ ...chatRelayHttp.follow.route, handler: (req) => {
