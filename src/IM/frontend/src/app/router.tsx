@@ -9,16 +9,10 @@ import { ForgotPasswordPage } from "../features/auth/forgot-password-page";
 import { ResetPasswordPage } from "../features/auth/reset-password-page";
 import { OAuthCompletePage } from "../features/auth/oauth-complete-page";
 import { MembershipPage } from "../features/auth/membership-page";
-import { CompanyMembersPage } from "../features/settings/company/company-members-page";
 import { RequireAuth } from "../features/auth/require-auth";
 import { MePage } from "../features/me/me-page";
 import { PeopleDirectoryPage } from "../features/people/people-directory-page";
-import { AccountPage } from "../features/settings/account/account-page";
-import { AgentCreatePage } from "../features/settings/agents/agent-create-page";
-import { AgentProfilePage } from "../features/settings/agents/agent-profile-page";
 import { AgentsListPage } from "../features/settings/agents/agents-list-page";
-import { NodesPage } from "../features/settings/nodes/nodes-page";
-import { PoliciesPage } from "../features/settings/policies/policies-page";
 import { SettingsPageShell } from "../features/settings/settings-page-shell";
 import { PublicHomePage } from '../features/home/public-home-page';
 import { DesktopRouteAttentionLayout } from "../desktop/use-desktop-unsaved-form";
@@ -105,11 +99,11 @@ export const appRoutes: RouteObject[] = [
               },
               {
                 path: "new",
-                element: <AgentCreatePage />
+                lazy: async () => ({Component: (await import("../features/settings/agents/agent-create-page")).AgentCreatePage})
               },
               {
                 path: ":agentId",
-                element: <AgentProfilePage />
+                lazy: async () => ({Component: (await import("../features/settings/agents/agent-profile-page")).AgentProfilePage})
               }
             ]
           },
@@ -118,23 +112,23 @@ export const appRoutes: RouteObject[] = [
             children: [
               {
                 index: true,
-                element: <NodesPage />
+                lazy: async () => ({Component: (await import("../features/settings/nodes/nodes-page")).NodesPage})
               },
               {
                 path: ":nodeId/agents/new",
-                element: <AgentCreatePage />
+                lazy: async () => ({Component: (await import("../features/settings/agents/agent-create-page")).AgentCreatePage})
               }
             ]
           },
           { path: "models", element: <Suspense fallback={null}><ModelsPage /></Suspense> },
-          { path: "company", element: <CompanyMembersPage /> },
+          { path: "company", lazy: async () => ({Component: (await import("../features/settings/company/company-members-page")).CompanyMembersPage}) },
           {
             path: "policies",
-            element: <PoliciesPage />
+            lazy: async () => ({Component: (await import("../features/settings/policies/policies-page")).PoliciesPage})
           },
           {
             path: "account",
-            element: <AccountPage />
+            lazy: async () => ({Component: (await import("../features/settings/account/account-page")).AccountPage})
           }
         ]
       }

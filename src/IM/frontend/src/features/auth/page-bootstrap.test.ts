@@ -56,3 +56,29 @@ it('seeds the selected creation catalog from the signed-in HTML directory withou
     fetcher.mockRestore();
   }
 });
+
+it.each(['fresh','expired','invalidated'] as const)('uses %s negotiated inbox data only in the authorized inbox reader', async mode => {
+  vi.resetModules();
+  const { QueryClient } = await import('@tanstack/react-query');
+  const { agentPage, renderBootstrap } = await import('@nano/product-contracts/im-bootstrap');
+  const { chatInboxMediaType } = await import('@nano/product-contracts/im-chat-http');
+  const { useAuthStore } = await import('./auth-store');
+  const { readPageBootstrap, takePageRead } = await import('./page-bootstrap');
+  const { loadChatInbox, forgetInboxEntry } = await import('../chat/inbox-entry');
+  const session = { access_token:'inbox-document-token', user:TEST_AUTH_USER };
+  const client = new QueryClient();
+  document.body.insertAdjacentHTML('beforeend',renderBootstrap(agentPage,{session,data:{[chatInboxMediaType]:{items:[],recent_pages:[]}}}));
+  readPageBootstrap();
+  useAuthStore.getState().setSession(session);
+  const timer = vi.spyOn(performance,'now').mockReturnValue(mode === 'expired' ? 6000 : 120);
+  const fetcher = vi.spyOn(globalThis,'fetch').mockImplementation(async()=>Response.json({items:[],recent_pages:[]}));
+  try {
+    expect(takePageRead('/im/v1/conversations',session.access_token)).toBeUndefined();
+    if (mode === 'invalidated') forgetInboxEntry(client,'removed');
+    expect(await client.fetchQuery({queryKey:['chat','conversations'],queryFn:loadChatInbox})).toEqual([]);
+    expect(fetcher).toHaveBeenCalledTimes(mode === 'fresh' ? 0 : 1);
+    expect(takePageRead(chatInboxMediaType,session.access_token)).toBeUndefined();
+  } finally {
+    client.clear(); useAuthStore.getState().clear(); fetcher.mockRestore(); timer.mockRestore();
+  }
+});

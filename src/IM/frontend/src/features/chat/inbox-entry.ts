@@ -1,5 +1,6 @@
 import { chatInboxMediaType, chatRequest } from '@nano/product-contracts/im-chat-http';
 import type { QueryClient, QueryFunctionContext } from '@tanstack/react-query';
+import { discardPageRead, takePageRead } from '../auth/page-bootstrap';
 import { authFetchJson } from '../auth/auth-fetch';
 import { useAuthStore } from '../auth/auth-store';
 import { listConversations, type ListMessagesResult } from './chat-api';
@@ -22,7 +23,10 @@ export async function loadChatInbox({client, signal}: QueryFunctionContext): Pro
   const request = Symbol();
   client.setQueryData<Snapshot>(key, {request, receivedAt:0, invalid:new Set(), entries:[]});
   const op = chatRequest('listConversations', {query:{}}, {signal, headers:{Accept:chatInboxMediaType}});
-  const inbox = op.decode(await authFetchJson(op.path, op.init, 'listConversations'));
+  // Count transport and JS startup against the freshness window of an HTML-provided inbox.
+  if (performance.now() > 5000) discardPageRead(chatInboxMediaType);
+  const embedded = takePageRead(chatInboxMediaType, useAuthStore.getState().accessToken);
+  const inbox = op.decode(embedded ? await embedded.json() : await authFetchJson(op.path, op.init, 'listConversations'));
   const current = client.getQueryData<Snapshot>(key);
   // The metadata can still complete if an event retired some or all of the speculative reads.
   if (!signal.aborted && current?.request === request && useAuthStore.getState().user?.id === account) {
@@ -31,13 +35,14 @@ export async function loadChatInbox({client, signal}: QueryFunctionContext): Pro
       const page = pages.get(conversation.id);
       return page && !current.invalid.has(conversation.id) ? [{conversation, page}] : [];
     });
-    client.setQueryData<Snapshot>(key, {...current, receivedAt:Date.now(), entries});
+    client.setQueryData<Snapshot>(key, {...current, receivedAt:embedded ? Date.now() - performance.now() : Date.now(), entries});
   }
   return inbox.items;
 }
 
 /** Retire an affected snapshot without cancelling or delaying the sidebar request. */
 export function forgetInboxEntry(client: QueryClient, id: string, beforeRevision?: number) {
+  discardPageRead(chatInboxMediaType);
   const account = useAuthStore.getState().user?.id;
   if (!account) return;
   const key = entryKey(account);
@@ -68,6 +73,7 @@ export function retireProvisionalInboxReads(client: QueryClient, id?: string) {
 /** A known gap in membership events disqualifies unused reads until replay is current again. */
 export function setInboxStreamGap(client: QueryClient, account: string, lost: boolean) {
   if (lost) {
+    discardPageRead(chatInboxMediaType);
     retireProvisionalInboxReads(client);
     client.removeQueries({queryKey:entryKey(account)});
     client.setQueryData(gapKey(account), true);

@@ -20,3 +20,8 @@ export function takePageRead(path:string,token:string|null):Response | undefined
   delete page.data[path];
   return new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}});
 }
+
+/** Retire a document read early if newer permissions or messages are already known. */
+export function discardPageRead(key:string) {
+  if (bootstrap) delete bootstrap.data[key];
+}

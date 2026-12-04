@@ -1,5 +1,5 @@
 import {eventRequests} from '@nano/product-contracts/event-sources';
-import {chatRequest} from '@nano/product-contracts/im-chat-http';
+import {chatInboxMediaType, chatRequest} from '@nano/product-contracts/im-chat-http';
 import {controlHttp} from '@nano/product-contracts/im-control-http';
 import {settingsHttp} from '@nano/product-contracts/im-settings-http';
 import {workReads} from '@nano/product-contracts/im-work-http';
@@ -458,6 +458,7 @@ export async function createServer(options: ServerOptions = {}) {
         reply.header('Cache-Control','private, no-store').header('Vary','Cookie');
         const publicInstallScript = renderBootstrap(publicInstall, installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, { allowPrivateHttp: ctx.allowPrivateHttp, releaseBaseUrl: ctx.releaseBaseUrl }));
         const agentPage = /^\/settings\/agents\/([^/]+)$/.exec(path);
+        const chatInbox = path === '/' || path === '/chat' || path === '/chat/';
         const directoryEntry = path === '/' || path === '/chat' || path.startsWith('/chat/')
           || path === '/settings/agents' || path === '/settings/agents/new';
         const cookiePrefix = `${browserSessionCookieName(publicUrl!)}=`;
@@ -476,6 +477,14 @@ export async function createServer(options: ServerOptions = {}) {
             }
             if (directoryEntry) {
               await loadRead(controlHttp.creationNodes.request());
+              if (chatInbox) {
+                const op = chatRequest('listConversations', {query:{}});
+                const res = await app.inject({url:op.path, headers:{...auth,accept:chatInboxMediaType}});
+                // Keep the HTML bounded for large organizations; the canonical fetch handles those.
+                if (res.statusCode === 200 && res.rawPayload.length <= 192 * 1024) {
+                  data[chatInboxMediaType] = op.decode(res.json());
+                }
+              }
             } else if (agentPage) {
               const agentId = decodeURIComponent(agentPage[1]!);
               const search = new URL(req.url, publicUrl).searchParams;
@@ -499,10 +508,12 @@ export async function createServer(options: ServerOptions = {}) {
             }
             ctx.identity.browserSession(cookie);
             const bootstrap = renderBootstrap(agentPageBootstrap, { session, data });
-            return reply.type('text/html').send(readFileSync(index,'utf8').replace('<div id="root">',`${publicInstallScript}${bootstrap}<div id="root">`));
+            const chatIndex = join(dist, 'chat-entry.html');
+            const entry = (chatInbox || path.startsWith('/chat/')) && existsSync(chatIndex) ? chatIndex : index;
+            return reply.type('text/html').send(readFileSync(entry,'utf8').replace('<div id="root">',()=>`${publicInstallScript}${bootstrap}<div id="root">`));
           } catch { /* Invalidated browser sessions use the normal login flow. */ }
         }
-        return reply.type('text/html').send(readFileSync(index,'utf8').replace('<div id="root">',`${publicInstallScript}<div id="root">`));
+        return reply.type('text/html').send(readFileSync(index,'utf8').replace('<div id="root">',()=>`${publicInstallScript}<div id="root">`));
       }
       return reply.redirect(dev.replace(/\/$/, "") + req.url);
     }
