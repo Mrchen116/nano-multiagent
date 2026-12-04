@@ -20,6 +20,8 @@
 
 ## 现状与证据
 
+- 既有 [feat-859 离线范围澄清 Q2](../archive/feat-859-desktop-offline-resilience/spec.md) 当时选择了离线恢复主界面、列表和个人助手入口。该决定针对上一项功能；本次新增持久的正文与话题回复，需要单独约定离线重开的可读条件。
 - 当前 Desktop 能在离线冷启动时恢复账号资料、会话列表和个人助手入口；联网后校正成员资格。现行契约见 [桌面客户端](../../specs/im/desktop-client.md) 与 [聊天界面](../../specs/im/web-chat-ux.md)。现有最多 200 个会话的持久缓存存的是列表元数据。[列表缓存](../../../src/IM/frontend/src/features/chat/chat-list-cache.ts)
 - Mac 已登录资料重新启动后立即点开已读聊天，3 个前台样本的中位数为列表 419 毫秒，点击到正文 1,933 毫秒。等在线预读完成再点击的 4 个前台样本为 41–97 毫秒。取样用实际 macOS 2.5.1 宿主、同版本候选前端、Air 经公网到 Mini 的隔离 IM，包含 437 条主消息和 18 条指定话题回复。话题文字跨重启的加速与 Windows 实机表现仍需单独验收。原始样本保存于 Air 的 `~/.cache/nano-evals/runs/desktop-web-entry-20261204/samples.json`。
+- 话题独立对照中，Air Chrome 经公网到 Mini 打开这 18 条回复，分页和缩略图版本首次回复可见中位数仍为 0.90 秒（6 次）。这是 Web 参考数据，两种 Desktop 均须各自取样。
 - 基线 `6f6ec0de3` 的话题列独立读取根消息和回复。主会话列表的摘要不能充当 thread 历史。此前分页、缩略图与 Web 预读的性能分支独立于本次基线。[话题入口](../../../src/IM/frontend/src/features/chat/components/thread-column.tsx)
