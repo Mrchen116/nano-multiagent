@@ -410,8 +410,30 @@ export class EvaluationChat {
     };
   }
 
-  /** Dispatch a node relay RPC directly through IM Gateway and record committed outbound publications. */
-  async executeRelayCall(type: string, payload: Record<string, unknown>): Promise<{ type: string; payload: Record<string, unknown> }> {
+  private stampMessageTimestamp(messageId: string, timestampMs: number): void {
+    const at = new Date(timestampMs).toISOString();
+    transaction(this.ctx.db, () => {
+      this.ctx.db.prepare('UPDATE messages SET created_at=? WHERE id=?').run(at, messageId);
+      this.ctx.db.prepare("UPDATE conversation_events SET created_at=?,payload_json=json_set(payload_json,'$.created_at',?) WHERE message_id=?")
+        .run(at, at, messageId);
+    });
+  }
+
+  /** Dispatch a node relay RPC directly through IM Gateway and record committed outbound publications.
+   *
+   * Args:
+   *   type: Gateway relay message type (e.g. `agent.message`, `conversation.query`).
+   *   payload: Relay payload forwarded to the live IM Gateway handler.
+   *   options: Optional logical timestamp override used to backdate replayed outbound messages.
+   *
+   * Returns:
+   *   Gateway response frame `{ type, payload }`.
+   */
+  async executeRelayCall(
+    type: string,
+    payload: Record<string, unknown>,
+    options?: { timestampMs?: number },
+  ): Promise<{ type: string; payload: Record<string, unknown> }> {
     // Synced task-context notices use synthetic `task-context:<msgId>:<agentId>` relay IDs rather
     // than `relay_tasks` rows, so acknowledge them directly to avoid spurious gateway 404 retries.
     if (type === 'node.delivery_receipt' && typeof payload.relay_task_id === 'string' && payload.relay_task_id.startsWith('task-context:')) {
@@ -424,6 +446,7 @@ export class EvaluationChat {
     const resPayload = (response.payload ?? {}) as Record<string, unknown>;
     if (type === 'agent.message' && response.type === 'ack') {
       const msgId = typeof resPayload.message_id === 'string' ? resPayload.message_id : undefined;
+      if (msgId && options?.timestampMs !== undefined) this.stampMessageTimestamp(msgId, options.timestampMs);
       const msg = msgId ? this.readOutboundMessage(msgId) : undefined;
       const interactive = this.buildInteractivePayload(msg);
       const convId = String(resPayload.conversation_id ?? msg?.conversation_id ?? this.options.conversationId);
@@ -442,6 +465,7 @@ export class EvaluationChat {
     } else if (type === 'pa.action.commit' && resPayload.ok === true) {
       const result = (resPayload.result ?? {}) as Record<string, unknown>;
       if (result.state === 'confirmed' && typeof result.message_id === 'string') {
+        if (options?.timestampMs !== undefined) this.stampMessageTimestamp(result.message_id, options.timestampMs);
         const msg = this.readOutboundMessage(result.message_id);
         const interactive = this.buildInteractivePayload(msg);
         const convId = String(result.conversation_id ?? msg?.conversation_id ?? '');

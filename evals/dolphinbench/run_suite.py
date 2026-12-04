@@ -108,6 +108,11 @@ def main() -> None:
         or str(Path.home() / ".cache/nano-evals/dolphinbench"),
     )
     parser.add_argument("--personas", default="morgan,alex,riley")
+    parser.add_argument(
+        "--session-range",
+        default=None,
+        help="Optional 1-based inclusive slice START:END forwarded to each persona (e.g. 1:500).",
+    )
     parser.add_argument("--arms", default="product,memory-only,search-only")
     parser.add_argument("--max-concurrency", type=int, default=6)
     parser.add_argument("--output", required=True, help="Suite root output directory.")
@@ -119,6 +124,17 @@ def main() -> None:
     parser.add_argument("--dream-min-interval-days", type=int, default=1)
     parser.add_argument("--model", default="codexOAuth:gpt-6.2-sol")
     parser.add_argument("--reasoning-effort", default="high")
+    parser.add_argument(
+        "--approval-mode",
+        choices=("codex", "cc", "none"),
+        default="codex",
+        help="Tool approval mode for both ingestion and test turns (default: codex, matching production default).",
+    )
+    parser.add_argument(
+        "--approval-reviewer-model",
+        default="codexOAuth:gpt-6-luna",
+        help="Independent tool approval reviewer model when --approval-mode is codex or cc (default: codexOAuth:gpt-6-luna).",
+    )
     parser.add_argument("--judge-model", default="codexOAuth:gpt-6.2-sol@high")
     parser.add_argument("--base-url", default="http://127.0.0.1:4000")
     parser.add_argument(
@@ -228,6 +244,7 @@ def main() -> None:
             args.dolphinbench,
             "--persona",
             persona,
+            *(["--session-range", args.session_range] if args.session_range else []),
             "--arms",
             args.arms,
             "--phase",
@@ -239,6 +256,10 @@ def main() -> None:
             args.model,
             "--reasoning-effort",
             args.reasoning_effort,
+            "--approval-mode",
+            args.approval_mode,
+            "--approval-reviewer-model",
+            args.approval_reviewer_model,
             "--judge-model",
             args.judge_model,
             "--base-url",
@@ -311,7 +332,7 @@ def main() -> None:
 
         def total(field: str) -> int:
             return sum(
-                report["arms"][arm][field]
+                report["arms"][arm].get(field, 0)
                 for report in persona_reports.values()
                 if arm in report.get("arms", {})
             )
@@ -326,6 +347,8 @@ def main() -> None:
             "completed": completed,
             "passed": passed,
             "accuracy": round(passed / planned, 4) if planned else None,
+            "approvalModelCalls": total("approvalModelCalls"),
+            "approvalDeniedTools": total("approvalDeniedTools"),
         }
 
     suite_report = {

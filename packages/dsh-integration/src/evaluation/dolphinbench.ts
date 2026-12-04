@@ -1,11 +1,11 @@
 import { closeEvaluationControl, connectEvaluationControl, type EvaluationControl } from './control.js';
 import { appendFileSync, existsSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rename, writeFile, cp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
-import type { EvaluationLimits, EvaluationQuestion, AgentConfiguration as ProductConfiguration } from '@nano/product-contracts';
+import { approvalDefaults, type EvaluationLimits, type EvaluationQuestion, type AgentConfiguration as ProductConfiguration } from '@nano/product-contracts';
 import { prepareProfile, RuntimeClient } from '../client.js';
 import type { AgentConfiguration } from '../index.js';
 import type { NanoEvaluationProduct } from '../evaluation.js';
@@ -16,6 +16,8 @@ import {
 } from './product-host.js';
 
 export type DolphinBenchArm = 'product' | 'search-only' | 'memory-only';
+
+export type DolphinBenchApprovalMode = 'codex' | 'cc' | 'none';
 
 export interface DolphinBenchIdentity extends EvaluationIdentity {}
 
@@ -29,6 +31,8 @@ export interface DolphinBenchHostOptions {
   mcpToolNames?: string[];
   saveRawRequests?: boolean;
   dreamMinIntervalDays?: number;
+  approvalMode?: DolphinBenchApprovalMode;
+  approvalReviewer?: { provider: string; model: string };
   knowledge?: AgentConfiguration['knowledge'];
   environment?: NodeJS.ProcessEnv;
   createProduct(options: EvaluationProductInput & { chatSnapshot?: string; deliver(text: string): Promise<void> }): NanoEvaluationProduct;
@@ -156,6 +160,7 @@ export class NanoDolphinBenchController {
         status: string;
         budgetExhausted: boolean;
         turnUsage: { modelCalls: number; inputTokens: number; outputTokens: number; cachedTokens: number; deniedTools: number };
+        approvalUsage: { modelCalls: number; inputTokens: number; outputTokens: number; cachedTokens: number; deniedTools: number };
         dreamUsage: { modelCalls: number; inputTokens: number; outputTokens: number; cachedTokens: number };
       };
       const terminal = await run.client.rpc.request('session.lookup', {
@@ -181,6 +186,7 @@ export class NanoDolphinBenchController {
         dreamingRunsBeforeSession: clockRes.runs,
         rollover: rolloverRes,
         turnUsage: idleRes.turnUsage,
+        approvalUsage: idleRes.approvalUsage,
         cumulativeDreamUsage: idleRes.dreamUsage,
         elapsedMs: Date.now() - started,
       };
@@ -272,11 +278,13 @@ export class NanoDolphinBenchController {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
     try {
+      // Give each cold test a fresh rootSessionId (matching HALO) so outbound publication IDs never collide with ingestion snapshots.
+      const testIdentity: DolphinBenchIdentity = { ...checkpoint.identity, rootSessionId: randomUUID() };
       run = await this.launch({
         dir: localWorkDir,
         stage: 'test',
         allowConversationSearch: useSearch,
-        identity: checkpoint.identity,
+        identity: testIdentity,
         startTimeMs: input.timestampMs,
         limits: input.limits,
         chatSnapshot: useSearch ? checkpoint.chatSnapshot : undefined,
@@ -303,6 +311,7 @@ export class NanoDolphinBenchController {
         status: string;
         budgetExhausted: boolean;
         turnUsage: { modelCalls: number; inputTokens: number; outputTokens: number; cachedTokens: number; deniedTools: number };
+        approvalUsage: { modelCalls: number; inputTokens: number; outputTokens: number; cachedTokens: number; deniedTools: number };
       };
       const terminal = await run.client.rpc.request('session.lookup', {
         sessionId: run.identity.rootSessionId,
@@ -316,6 +325,7 @@ export class NanoDolphinBenchController {
         deliveries: [...run.deliveries],
         mountedTools: mounted.tools.length,
         usage: idleRes.turnUsage,
+        approvalUsage: idleRes.approvalUsage,
         elapsedMs: Date.now() - started,
       };
     } catch (error) {
@@ -327,6 +337,7 @@ export class NanoDolphinBenchController {
           deliveries: run ? [...run.deliveries] : [],
           mountedTools: 0,
           usage: { modelCalls: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, deniedTools: 0 },
+          approvalUsage: { modelCalls: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, deniedTools: 0 },
           elapsedMs: Date.now() - started,
         };
       }
@@ -422,6 +433,24 @@ export class NanoDolphinBenchController {
         ...(this.options.mcpToolNames ?? []),
       ],
       knowledge: { ...this.options.knowledge, memoryMode: 'document' },
+      ...(this.options.approvalMode === 'codex' || this.options.approvalMode === 'cc' ? {
+        approval: {
+          ...approvalDefaults,
+          enabled: true,
+          rules: this.options.approvalMode,
+          dangerouslySkipPermissions: false,
+          unattendedFallback: 'deny',
+          denyLimit: 3,
+          totalDenyLimit: 6,
+          allow: [],
+          softDeny: [],
+          hardDeny: [],
+          environment: [],
+          globalRoot: join(workspace, '.nanoassistant'),
+          alwaysAllowTools: [],
+          ...(this.options.approvalReviewer ? { reviewer: this.options.approvalReviewer } : {}),
+        },
+      } : {}),
     };
     for (const stem of ['chat.sqlite', 'inbox.sqlite', 'node.sqlite']) {
       for (const suffix of ['', '-wal', '-shm']) {
