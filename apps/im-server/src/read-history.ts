@@ -29,7 +29,10 @@ function markdownText(node: MarkdownNode, names: ReadonlyMap<string, string>): s
       return withoutMedia(node.value ?? '');
     case 'html': {
       const tag = /^<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>$/.exec(node.value ?? '');
-      return tag ? '@' + (names.get(tag[1]!) ?? 'unknown') : '';
+      if (tag) return '@' + (names.get(tag[1]!) ?? 'unknown');
+      // React Markdown renders ordinary HTML as literal text in chat. Drop media tags
+      // and protected sources while preserving technical text such as <section>.
+      return withoutMedia((node.value ?? '').replace(/<\/?(?:img|picture|audio|video|source|iframe)\b[^>]*>/gi, ''));
     }
     case 'break': return '\n';
     case 'image':
