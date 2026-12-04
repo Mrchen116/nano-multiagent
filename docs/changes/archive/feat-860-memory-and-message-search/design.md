@@ -4,13 +4,15 @@
 
 ## Changelog
 
+- 2026-12-04（用户确认变更）：移除 `searchMessages` 的 `mode: 'literal' | 'lexical'` 分流，人类客户端 `GET /im/v1/messages/search`（`apps/im-server/src/messaging.ts`）与 Agent `search_messages` 共享同一套中英双语 FTS5 词法索引与精确子串兜底，并按词法命中定位人类搜索摘要窗口；HTTP 契约、`sort='recent'` 与 keyset 游标保持完全兼容，Web / Desktop / iOS 无需改客户端即统一获得双语分词搜索。
+
 ## 现状分析
 
 ### 涉及范围
 
 - **M1（IM 原文词法检索升级）**：
   - `apps/im-server/src/schema.sql`、`apps/im-server/src/db.ts`：消息表 `messages` 与卡片搜索表 `message_interactive` 的建表与迁移；新增纯词法 `messages_fts` 虚表、`messages_fts_meta` 版本表、`DELETE` 清理触发器与启动幂等回填逻辑。
-  - `apps/im-server/src/message-search.ts`（新增纯 TS 分词/片段提取模块如 `apps/im-server/src/lexical-search.ts`）：当前为 62 行 `instr(lower(content), lower(?))` 子串扫描，且同时被 Agent 端 `work.ts` 与客户端 `messaging.ts`（`GET /im/v1/messages/search`）复用；引入 `mode?: 'literal' | 'lexical'` 分流——客户端 `messaging.ts` 保持原 `'literal'` 模式零回归，Agent 端 `work.ts` `action="search"` 使用 `'lexical'` 模式（SQLite FTS5 + BM25 + 中英双语预分词 + `alternates` RRF 融合 + 温和近因加权 + 团队平权与 `system` 降权，保留精确子串兜底与 `memoryRange` 截点过滤）。
+  - `apps/im-server/src/message-search.ts`（新增纯 TS 分词/片段提取模块 `apps/im-server/src/lexical-search.ts`）：替换原 62 行 `instr(lower(content), lower(?))` 子串扫描，统一为 Agent 端 `work.ts`（`action="search"`）与客户端 `messaging.ts`（`GET /im/v1/messages/search`，`sort="recent"`）提供 SQLite FTS5 + BM25 + 中英双语预分词 + `alternates` RRF 融合 + 温和近因加权 + 团队平权与 `system` 降权，并保留邮箱/URL/单汉字精确子串兜底与 `memoryRange` 截点过滤；`messaging.ts` 同步复用词法高亮词元定位客户端摘要窗口。
   - `apps/im-server/src/message-records.ts`、`apps/im-server/src/interactions.ts`、`apps/im-server/src/server.ts`、`apps/im-server/src/worker-permission-cards.ts`、`apps/im-server/src/collaboration.ts`、`apps/im-server/src/task-context-access.ts`、`apps/im-server/src/conversation-actions.ts`（L120 外部消息终态更新与 L344 会话分支批量复制）：全部 `messages.content` / `message_interactive.search_text` 写/改落点，统一接入 `syncMessageFts` 保持 `messages_fts` 同步。
   - `apps/im-server/src/work.ts`：`/im/v1/work` 的 `action="search"` 请求校验（新增可选 `alternates` 及互斥/上限检查）、分页游标快照升级至 `version: 3` 并严格向后兼容既有 v1/v2 快照，以及搜索结果片段投影（围绕命中位置截取 `<= 1,200` 字符并标注 `snippet_truncated: true` 与内部 wire `complete_message: false`，不改变 `action="read"` 全文语义）。
   - `packages/product-contracts/src/runtime-product-call.ts`：在 stdio RPC 契约 `productCalls.search_messages` 入参中补齐可选 `alternates` 字段声明。
@@ -55,9 +57,9 @@ flowchart LR
   subgraph M1["M1: IM 原文词法检索底座 (apps/im-server + product-contracts + dsh-integration)"]
     Write["消息/分支/交互卡片写入路径"] --> Sync["MessageSearchIndex\n(纯 TS 中英 Bigram 预分词)"]
     Sync --> FTS["SQLite messages_fts\n(FTS5 porter unicode61)"]
-    Client["messaging.ts GET /im/v1/messages/search"] -.mode=literal 不变.-> Search
+    Client["messaging.ts GET /im/v1/messages/search\n(sort=recent + 词法居中摘要)"] --> Search
     SearchTool["search_messages\n(query / alternates / keywords)"] --> Work["work.ts action=search (v3 cursor)"]
-    Work -->|mode=lexical| Search["message-search.ts\n(FTS5 AND+BM25 + 子串兜底 + RRF\n+ 近因加权 + system 降权)"]
+    Work --> Search["message-search.ts\n(FTS5 AND+BM25 + 子串兜底 + RRF\n+ 近因加权 + system 降权)"]
     FTS --> Search
     Search --> Snippet["Snippet 窗口裁剪 (<=1200 字)\nwire: complete_message=false + snippet_truncated=true\nmodel: 省略 complete_message, 保留 snippet_truncated"]
     Snippet --> Retained["retained-instructions.ts\n(预览不入完整指令缓存)"]
@@ -76,13 +78,13 @@ flowchart LR
 ```
 
 - **Before**：`search_messages` 全表 `instr` 子串扫描并吐整条 24KB 正文；`timeline/daily/` 兼任 16K 主题页垃圾桶占库 68.9%；主题页撞墙无拆页指引且无防误删护栏；无 `_index.md` 产生孤岛；`MEMORY.md` 6K 大杂烩 `## Topics` 挤走低频习惯；前台笼统 `not user authorization` 致执行瘫痪；`minSourceTokens=600` 致 36.5% 算力耗于 Dreaming。
-- **After**：`search_messages` 具备纯 TS 双语分词 + FTS5 BM25 + 可选 `alternates` RRF + 1,200 字片段预览 + 团队平权（客户端 `GET /im/v1/messages/search` 保持原字面模式不受影响）；`timeline/daily/` 回归弹性日摘要与跨渠道全景；活跃大主题就地拆子页、仅结项事项进 `workstreams/completed/`（专家 `projects/completed/`）；宿主机 diff 守住硬锚点并 0-LLM 维护按需 `_index.md`；`MEMORY.md` 5 模块 + 动态区 2,500 硬配额保住稳定偏好；前台按三态角色输出精准授权边界与极简地图；`minSourceTokens=2000` + 有界预注入 `_index.md` 降本减噪。
+- **After**：`search_messages` 与人类客户端 `GET /im/v1/messages/search` 统一具备纯 TS 双语分词 + FTS5 索引与精确子串兜底（Agent 侧叠加 BM25 + 可选 `alternates` RRF + 1,200 字片段预览 + 团队平权）；`timeline/daily/` 回归弹性日摘要与跨渠道全景；活跃大主题就地拆子页、仅结项事项进 `workstreams/completed/`（专家 `projects/completed/`）；宿主机 diff 守住硬锚点并 0-LLM 维护按需 `_index.md`；`MEMORY.md` 5 模块 + 动态区 2,500 硬配额保住稳定偏好；前台按三态角色输出精准授权边界与极简地图；`minSourceTokens=2000` + 有界预注入 `_index.md` 降本减噪。
 
 ## 关键决策
 
-1. **决策 1（M1 分词、索引与客户端隔离）：使用 SQLite `messages_fts`（`porter unicode61`）+ 纯 TS 中英双语预分词 + 启动幂等回填，并通过 `mode: 'literal' | 'lexical'` 将客户端 `GET /im/v1/messages/search` 与 Agent `search_messages` 解耦**
-   - **理由**：`node:sqlite` 原生支持 FTS5 与 `porter unicode61`；读写共用纯 TS 分词器（NFKC + 小写 + 中英边界插空格 + 连续汉字 2-gram）零编译依赖解决英文词干、连字符与 2 字中文高频词；客户端 `messaging.ts`（L1186）继续走 `mode: 'literal'` 保留既有字面子串语义与游标契约，确保 Web/Desktop/iOS 零回归且 `platform-exempt` 成立。
-   - **拒绝备选**：① 向量 Embedding（非目标，资源重）；② C 分词扩展 `libfts5_cjk.so`（破坏三端部署简单性）；③ 直接改造共享函数默认语义波及客户端搜索。
+1. **决策 1（M1 分词、索引与搜索统一）：使用 SQLite `messages_fts`（`porter unicode61`）+ 纯 TS 中英双语预分词 + 启动幂等回填，Agent `search_messages` 与人类客户端 `GET /im/v1/messages/search` 共享同一套双语词法检索引擎**
+   - **理由**：`node:sqlite` 原生支持 FTS5 与 `porter unicode61`；读写共用纯 TS 分词器（NFKC + 小写 + 中英边界插空格 + 连续汉字 2-gram）零编译依赖解决英文词干、连字符与 2 字中文高频词；客户端 `messaging.ts`（`GET /im/v1/messages/search`）继续保持 `sort: 'recent'`、keyset 游标与 HTTP 响应结构不变，Web / Desktop / iOS 零客户端改动即可共享双语分词搜索与按词法命中居中的摘要。
+   - **拒绝备选**：① 向量 Embedding（非目标，资源重）；② C 分词扩展 `libfts5_cjk.so`（破坏三端部署简单性）；③ 通过 `mode: 'literal'` 长期将人类搜索框留在旧 `instr` 全表子串扫描。
    - **风险与缓解**：覆盖包括 `conversation-actions.ts`（L120/L344）在内的全部 `messages` / `message_interactive` 写/改落点同步 `messages_fts`，`DELETE` 由 SQL 触发器清理，启动按版本号与 `NOT EXISTS` 幂等回填。
 
 2. **决策 2（M1 召回融合、兜底与排序）：单查询表达内词元 `AND` 匹配，主查询 `query` + 可选 `alternates`（≤6）走多路独立 FTS5 BM25 + RRF（`k=60`），保留精确子串兜底、无词过滤直出与温和近因加权，团队真人/Agent 平权仅降权 `system`**
@@ -139,7 +141,7 @@ flowchart LR
      - 单条查询表达式分词后的多个 token 在 FTS5 `MATCH` 中采用 **`AND`** 语义（逐 token 双引号转义并剥离控制符），保证短语/多词精确度；仅不同 `alternates` 之间或不同 `keywords` 之间各自独立检索再经 RRF 融合；
      - 当原查询含邮箱 `@`、URL `://`/`/`、精确特殊符号、单汉字或 FTS 分词为空时，同步/回退执行 `instr(lower(m.content), lower(?)) > 0 OR instr(lower(i.search_text), lower(?)) > 0` 精确兜底；
      - 当 `terms.length === 0`（无查询词、仅按 `participant_id` / `after` / `before` 过滤）时，跳过 FTS 直接按 `tier ASC, julianday(created_at) DESC, id DESC` 返回，片段从正文开头截取 `<= 1,200` 字符。
-   - **客户端隔离**：`searchMessages(db, options)` 增加 `mode?: 'literal' | 'lexical'`（默认 `'literal'`）。`apps/im-server/src/messaging.ts`（L1186 `GET /im/v1/messages/search`）继续默认 `'literal'`，完全保留既有客户端搜索、游标和 `interactive_search_text` 语义；`apps/im-server/src/work.ts` `action === 'search'` 传入 `mode: 'lexical'`。
+   - **统一客户端与 Agent 搜索入口**：`searchMessages(db, options)` 在 `action === 'search'` 时统一走 `searchMessagesLexical`。`apps/im-server/src/messaging.ts`（`GET /im/v1/messages/search`）继续以 `sort: 'recent'`、keyset 游标与原有 HTTP 字段返回结果，并用 `analyzeLexicalQuery(term).highlightTerms` 居中定位摘要窗口（兼容多词分词与 `interactive_search_text`）；`apps/im-server/src/work.ts` 的 `action === 'read'` 继续走时间线直查。
 
 2. **工具、RPC 契约与 `/im/v1/work` 协议增量**：
    - `packages/dsh-integration/src/global-mode.ts` & `packages/product-contracts/src/runtime-product-call.ts`：
@@ -164,7 +166,7 @@ sequenceDiagram
 
   Agent->>Work: search_messages(query, alternates?, after?, before?, participant_id?)
   Work->>Work: 校验权限/target/alternates/memoryRange/v1-v3 cursor
-  Work->>Search: searchMessages(db, { mode: 'lexical', ... })
+  Work->>Search: searchMessages(db, { action: 'search', ... })
   loop 主查询 + 每个 alternate（单表达内 AND）
     Search->>FTS: tokenizeSearchText → FTS5 MATCH + bm25()
     Note right of Search: 含邮箱/URL/单字等特殊串时叠加 instr 子串兜底
@@ -241,10 +243,10 @@ sequenceDiagram
 
 | 平台 | 处置方式 | 说明与验证投影 |
 |---|---|---|
-| `Web` | `platform-exempt` | 客户端消息搜索路由 `GET /im/v1/messages/search`（`messaging.ts` L1186）继续显式走 `searchMessages(..., { mode: 'literal' })` 保持既有字面匹配、排序与游标契约不变；本次仅升级 Agent 侧只读工具 `search_messages`（`/im/v1/work`）与节点侧文档记忆/Dreaming，不触及 Web IM 前端 UI 或公开客户端协议 |
-| `Desktop (macOS)` | `platform-exempt` | 同 `Web`，不触及桌面端 WebView、原生宿主、通知、托盘或本地 IPC 契约 |
-| `Desktop (Windows)` | `platform-exempt` | 同 `Desktop (macOS)`，不触及 Windows 桌面端原生壳或前端交互 |
-| `iOS` | `platform-exempt` | 同 `Web`，客户端搜索接口保持 `literal` 模式零变更，不触及原生 SwiftUI 客户端协议或 UI |
+| `Web` | `shared` | 共享中心服务 `GET /im/v1/messages/search`（`apps/im-server/src/messaging.ts`）统一升级为双语 FTS5 词法搜索与词法居中摘要；HTTP 协议、排序（`recent`）与 keyset 游标契约零变化，Web 前端无需改动即同步生效，由 `im-server` 客户端搜索集成测试覆盖 |
+| `Desktop (macOS)` | `shared` | 复用同一 Web 前端与中心服务 `GET /im/v1/messages/search`，无需改桌面宿主即同步生效 |
+| `Desktop (Windows)` | `shared` | 同 `Desktop (macOS)`，复用同一 Web 前端与中心服务路由同步生效 |
+| `iOS` | `shared` | 原生 SwiftUI 客户端调用同一中心服务 `GET /im/v1/messages/search`，HTTP 请求/响应与分页游标契约不变，零客户端改动即同步获得双语分词搜索 |
 | `Node (macOS / Windows / Linux)` | `shared` | 改动通过共享包 `packages/dsh-integration`、`packages/product-contracts`、`packages/personal-assistant`（内置 Skills）与中心 `apps/im-server` 统一生效；纯 TS 双语分词 + `node:sqlite` FTS5 零原生编译依赖、跨三系统行为一致；由对应包 Vitest 单测及 `im-server` 检索集成测试覆盖 |
 
 ## 本次审查安排
@@ -257,7 +259,7 @@ sequenceDiagram
 
 - `gateway`（`docs/specs/gateway/global-agent.md`）：[specs/gateway/global-agent.md](specs/gateway/global-agent.md) — 同步修订 `Agent 可搜索并回查允许访问的聊天历史` 与 `Global 的话题按一等 target 独立收发，未关注的话题不进 Inbox`，补齐 `search_messages` 的零向量双语词法排序、可选 `alternates` RRF 融合、默认片段预览（`snippet_truncated: true`，保持完整消息无冗余 `complete_message` 约定）、温和近因与团队平权/`system` 降权，消除条款冲突。
 - `gateway`（`docs/specs/gateway/agent-capabilities.md`）：[specs/gateway/agent-capabilities.md](specs/gateway/agent-capabilities.md) — 更新角色化文档记忆与 Dreaming 契约：`MEMORY.md` 5 模块与动态区 `<= 2,500` 码元硬配额、按需 `_index.md`（不进常驻、校验豁免防死锁且排除观察池）、`timeline/daily/` 弹性日摘要定位与剥离主题溢出、活跃目录按子主题拆页与 `workstreams/completed/`（专家 `projects/completed/`）完结归档、硬锚点全仓存活 diff 防误删、前台三态角色极简地图与精准授权边界、`minSourceTokens` 默认 `2,000` 及 Dreaming 有界预注入 `_index.md`。
-- `im`（`docs/specs/im/`）：`no spec delta` — 客户端 `GET /im/v1/messages/search` 保持 `mode: 'literal'` 零变化；Agent 侧 `search_messages` 行为契约统一归属 `docs/specs/gateway/global-agent.md`。
+- `im`（`docs/specs/im/`）：`no spec delta` — 客户端 `GET /im/v1/messages/search` 共享同一套双语 FTS5 词法搜索，HTTP 请求/响应字段、`sort: 'recent'` 与 keyset 游标契约均不变；Agent 侧 `search_messages` 行为契约统一归属 `docs/specs/gateway/global-agent.md`。
 
 ## 风险与回退
 

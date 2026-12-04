@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { openDatabase } from '../src/db.js';
+import { ensureMessageFtsIndex } from '../src/lexical-search.js';
 import { searchMessages } from '../src/message-search.js';
 import Fastify from 'fastify';
 import { Work } from '../src/work.js';
@@ -339,6 +340,7 @@ it('preserves each chat category, observer titles, scope and revocation on the s
     db.prepare(`INSERT INTO messages(id,conversation_id,sender_user_id,content,delivery_status,created_at)
       VALUES(?,?,'u2','needle','completed','2026-01-01T00:00:00Z')`).run(id,id);
   }
+  ensureMessageFtsIndex(db);
 
   const app = Fastify();
   registerMessagingRoutes(app, ctx);

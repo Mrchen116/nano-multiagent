@@ -515,7 +515,7 @@ export class Work {
     const targets = p.action === 'search' ? (target ? [target.id] : conversations().map(r=>r.id)) : [baseTarget!];
     const queryTrimmed = typeof p.query === 'string' && p.query.trim() ? p.query.trim() : undefined;
     const terms = keywords ?? (queryTrimmed ? [queryTrimmed, ...(alternates ?? []).filter(a => a.toLowerCase() !== queryTrimmed.toLowerCase())] : []);
-    const matches = searchMessages(this.db, { targets, terms, action:p.action, sort:p.sort, mode: p.action === 'search' ? 'lexical' : 'literal', around:p.around_message_id,
+    const matches = searchMessages(this.db, { targets, terms, action:p.action, sort:p.sort, around:p.around_message_id,
       messageId:p.message_id, before:p.before, after:p.after, participantId:p.participant_id, senderSourceId:p.sender_source_id,
       threadRoot: effectiveThreadRoot,
       ...(memory ? {memoryRange:{after:new Date(p.memory_after).toISOString(),cutoff:new Date(p.memory_cutoff).toISOString()}} : {}) });

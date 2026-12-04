@@ -15,7 +15,6 @@ export interface SearchMessagesOptions {
   terms: string[];
   action: string;
   sort?: string;
-  mode?: 'literal' | 'lexical';
   around?: string;
   messageId?: string;
   before?: string;
@@ -261,40 +260,29 @@ function searchMessagesLexical(db: DatabaseSync, options: SearchMessagesOptions)
   return options.limit ? out.slice(0, options.limit) : out;
 }
 
-/** Query message identities with either literal client matching or lexical Agent ranking.
+/** Query message identities using bilingual FTS5 lexical search or timeline reads.
  *
  * Args:
  *   db: Active IM SQLite database handle.
- *   options: Target scope, filters, terms, ordering, and matching mode (`'literal'` default).
+ *   options: Target scope, filters, terms, ordering, and cursor/limit options.
  *
  * Returns:
  *   Ordered message metadata rows matching the query and filters.
  */
 export function searchMessages(db: DatabaseSync, options: SearchMessagesOptions): Row[] {
   if (!options.targets.length) return [];
-  if (options.mode === 'lexical' && options.action === 'search') {
+  if (options.action === 'search') {
     return searchMessagesLexical(db, options);
   }
   const { targetsSql, targetParams } = buildTargetFilter(options);
   const { filters, values } = buildBaseFilters(options);
-  const termMatch = '(instr(lower(m.content),lower(?))>0 OR instr(lower(i.search_text),lower(?))>0)';
-  const termArgs = options.terms.flatMap(term => [term, term]);
-  if (termArgs.length) {
-    filters.push(`(${options.terms.map(() => termMatch).join(' OR ')})`);
-    values.push(...termArgs);
-  }
-  const relevance = options.action === 'search' && (options.sort ?? 'relevance') === 'relevance';
   const order = options.action === 'read' && !options.around ? 'm.rowid DESC' : 'julianday(m.created_at) DESC,m.id DESC';
-  const cardText = termArgs.length ? ',i.search_text AS interactive_search_text' : '';
-  const cardJoin = termArgs.length ? ' LEFT JOIN message_interactive i ON i.message_id=m.id' : '';
-  const rank = relevance && termArgs.length ? options.terms.map(() => `CASE WHEN ${termMatch} THEN 1 ELSE 0 END`).join('+') + ' DESC,' : '';
   return all(
     db,
-    `SELECT m.id,m.created_at,m.sender_source_id,m.sender_display_name${cardText} FROM messages m JOIN conversations c ON c.id=m.conversation_id${cardJoin}
-    WHERE m.conversation_id IN (${targetsSql}) AND ${filters.join(' AND ')} ORDER BY ${rank} ${order}${options.limit ? ' LIMIT ?' : ''}`,
+    `SELECT m.id,m.created_at,m.sender_source_id,m.sender_display_name FROM messages m JOIN conversations c ON c.id=m.conversation_id
+    WHERE m.conversation_id IN (${targetsSql}) AND ${filters.join(' AND ')} ORDER BY ${order}${options.limit ? ' LIMIT ?' : ''}`,
     ...targetParams,
     ...values,
-    ...(relevance ? termArgs : []),
     ...(options.limit ? [options.limit] : []),
   );
 }

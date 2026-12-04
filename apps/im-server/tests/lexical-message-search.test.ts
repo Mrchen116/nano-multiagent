@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import Fastify from 'fastify';
 import { expect, it } from 'vitest';
 import { openDatabase } from '../src/db.js';
 import {
@@ -11,6 +12,7 @@ import {
   syncMessagesFts,
   tokenizeSearchText,
 } from '../src/lexical-search.js';
+import { registerMessagingRoutes } from '../src/messaging.js';
 import { searchMessages } from '../src/message-search.js';
 import { Work } from '../src/work.js';
 import { personalFixture } from './personal-fixture.js';
@@ -176,19 +178,19 @@ it('returns match-centered <=1200-char snippets so many long hits fit on one pag
 it('keeps messages_fts synchronized across updates, deletes, bulk copies and startup backfill', () => {
   const { ctx, db } = personalFixture();
   const msg = ctx.messaging.insertMessage('peer', 'u1', 'user', 'initial alpha', [], null, 'running');
-  expect(searchMessages(db, { targets: ['peer'], terms: ['alpha'], action: 'search', mode: 'lexical' }).map(r => r.id)).toEqual([msg.id]);
+  expect(searchMessages(db, { targets: ['peer'], terms: ['alpha'], action: 'search' }).map(r => r.id)).toEqual([msg.id]);
 
   // appendDelta and complete keep FTS updated
   ctx.messaging.records.appendDelta(msg.id, ' appended beta');
-  expect(searchMessages(db, { targets: ['peer'], terms: ['beta'], action: 'search', mode: 'lexical' }).map(r => r.id)).toEqual([msg.id]);
+  expect(searchMessages(db, { targets: ['peer'], terms: ['beta'], action: 'search' }).map(r => r.id)).toEqual([msg.id]);
   ctx.messaging.records.complete(ctx.messaging.message(msg.id), { kind: 'message_completed', final_content: 'finalized gamma' });
-  expect(searchMessages(db, { targets: ['peer'], terms: ['alpha'], action: 'search', mode: 'lexical' })).toEqual([]);
-  expect(searchMessages(db, { targets: ['peer'], terms: ['gamma'], action: 'search', mode: 'lexical' }).map(r => r.id)).toEqual([msg.id]);
+  expect(searchMessages(db, { targets: ['peer'], terms: ['alpha'], action: 'search' })).toEqual([]);
+  expect(searchMessages(db, { targets: ['peer'], terms: ['gamma'], action: 'search' }).map(r => r.id)).toEqual([msg.id]);
 
   // Bulk sync helper (used by branch copy)
   db.prepare("INSERT INTO messages(id,conversation_id,sender_user_id,sender_type,content,attachments_json,delivery_status,created_at) VALUES('copied-1','peer','u1','user','branched delta','[]','completed','2026-01-01T00:00:00Z')").run();
   syncMessagesFts(db, ['copied-1']);
-  expect(searchMessages(db, { targets: ['peer'], terms: ['delta'], action: 'search', mode: 'lexical' }).map(r => r.id)).toEqual(['copied-1']);
+  expect(searchMessages(db, { targets: ['peer'], terms: ['delta'], action: 'search' }).map(r => r.id)).toEqual(['copied-1']);
 
   // DELETE trigger cleans messages_fts automatically
   db.prepare("DELETE FROM messages WHERE id='copied-1'").run();
@@ -208,11 +210,66 @@ it('keeps messages_fts synchronized across updates, deletes, bulk copies and sta
     const reopened = openDatabase(path);
     try {
       expect(reopened.prepare("SELECT value FROM messages_fts_meta WHERE key='tokenizer_version'").get()).toEqual({ value: MESSAGE_FTS_TOKENIZER_VERSION });
-      expect(searchMessages(reopened, { targets: ['peer'], terms: ['gamma'], action: 'search', mode: 'lexical' }).map(r => r.id)).toEqual([msg.id]);
+      expect(searchMessages(reopened, { targets: ['peer'], terms: ['gamma'], action: 'search' }).map(r => r.id)).toEqual([msg.id]);
     } finally {
       reopened.close();
     }
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('serves bilingual FTS5 lexical search and centered snippets on client GET /im/v1/messages/search', async () => {
+  const { ctx } = personalFixture();
+  const app = Fastify();
+  registerMessagingRoutes(app, ctx);
+  try {
+    const mSplitZh = ctx.messaging.insertMessage(
+      'peer',
+      'u1',
+      'user',
+      `${'前面是一段很长的会议纪要背景铺垫。'.repeat(6)}Q3预算明天走财务审批流程`,
+      [],
+      null,
+      'completed',
+      { created_at: '2026-02-01T00:00:00Z' },
+    );
+    const mStemEn = ctx.messaging.insertMessage(
+      'peer',
+      'u1',
+      'user',
+      'We deployed rate_limit config for nginx gateway',
+      [],
+      null,
+      'completed',
+      { created_at: '2026-02-02T00:00:00Z' },
+    );
+    const mEmail = ctx.messaging.insertMessage(
+      'peer',
+      'u1',
+      'user',
+      'Reach ops@acme-corp.io for single-char 龙 fallback',
+      [],
+      null,
+      'completed',
+      { created_at: '2026-02-03T00:00:00Z' },
+    );
+
+    const search = async (q: string) => {
+      const res = await app.inject({ url: `/im/v1/messages/search?q=${encodeURIComponent(q)}`, headers: { 'x-user': 'u1' } });
+      expect(res.statusCode).toBe(200);
+      return res.json();
+    };
+
+    const zh = await search('预算 审批');
+    expect(zh.messages.map((m: any) => m.message_id)).toEqual([mSplitZh.id]);
+    expect(zh.messages[0].snippet).toContain('预算');
+    expect(zh.messages[0].snippet.startsWith('…')).toBe(true);
+
+    expect((await search('deploying rate-limit')).messages.map((m: any) => m.message_id)).toEqual([mStemEn.id]);
+    expect((await search('ops@acme-corp.io')).messages.map((m: any) => m.message_id)).toEqual([mEmail.id]);
+    expect((await search('龙')).messages.map((m: any) => m.message_id)).toEqual([mEmail.id]);
+  } finally {
+    await app.close();
   }
 });
