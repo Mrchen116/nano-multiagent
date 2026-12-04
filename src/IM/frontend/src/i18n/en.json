@@ -1642,6 +1642,7 @@
       "loading": "Loading messages…",
       "historyError": "Couldn’t load messages",
       "offlineHistory": "You're offline. Message history will load once connected.",
+      "olderReplies": "Load earlier replies",
       "earlierContext": "Load earlier messages",
       "laterContext": "Load later messages",
       "latestContext": "Back to latest",

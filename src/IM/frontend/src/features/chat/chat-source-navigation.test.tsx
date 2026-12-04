@@ -59,7 +59,7 @@ async function openWorkSource(reply: string, getSource: () => Response | Promise
   const fetchSource = vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input);
     if (path.endsWith(`/room/messages/${reply}`)) return getSource();
-    if (path.endsWith("/room/threads/root")) return response({root, following:false, items:timeline(message("other",root.id), message(reply,root.id)).items});
+    if (path.split("?")[0].endsWith("/room/threads/root")) return response({root, following:false, items:timeline(message("other",root.id), message(reply,root.id)).items});
     if (path.includes(`/messages/${reply}/context?`)) return response({
       ...timeline(message(reply)), previous_cursor:null, next_cursor:null, execution_cleanup_revision:0,
     });
