@@ -124,7 +124,7 @@ export interface AgentFeature {
 }
 
 export interface CapabilitySnapshot {
-  inherited_approval_rules?: "nano" | "codex" | "dsh" | null;
+  inherited_approval_rules?: "cc" | "codex" | "dsh" | null;
   fixed_tools?: string[];
   node_id: string;
   node_name: string;
@@ -303,7 +303,7 @@ interface ModelOptionWire {
 }
 
 interface AgentCapabilitiesWire {
-  inherited_approval_rules?: "nano" | "codex" | "dsh" | null;
+  inherited_approval_rules?: "cc" | "codex" | "dsh" | null;
   fixed_tools?: string[];
   agent_id?: string;
   node_id: string;
@@ -324,7 +324,7 @@ interface AgentCapabilitiesWire {
 }
 
 interface NodeCapabilitiesWire {
-  inherited_approval_rules?: "nano" | "codex" | "dsh" | null;
+  inherited_approval_rules?: "cc" | "codex" | "dsh" | null;
   fixed_tools?: string[];
   node_id: string;
   node_name?: string;

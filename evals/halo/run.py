@@ -752,7 +752,8 @@ def render_report_md(summary: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_arg_parser() -> argparse.ArgumentParser:
+    """Build the CLI argument parser for the HALO evaluation runner."""
     parser = argparse.ArgumentParser(
         description="Run HALO proactivity & cold-start evaluation suite"
     )
@@ -808,7 +809,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--api-key-env", default="NANO_EVAL_API_KEY")
     parser.add_argument("--judge-api-key-env", default="")
     parser.add_argument(
-        "--approval-mode", choices=("nano", "mock-skip"), default="nano"
+        "--approval-mode", choices=("codex", "cc", "mock-skip"), default="codex"
     )
     parser.add_argument(
         "--approval-reviewer-model",
@@ -832,6 +833,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Continue into T2/T3 even if >= 50% of T1 Organic snapshots failed to save ROLE.md.",
     )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
     args = parser.parse_args(argv)
 
     if args.rejudge and args.skip_judge:

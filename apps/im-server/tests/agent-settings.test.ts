@@ -340,11 +340,11 @@ it('preserves fixed context, plugin bundle attribution, and pre-feat-791 plugin_
 
 it('resolves approval for the owned node and exact target workspace', async () => {
   const {app,ctx}=setup();
-  ctx.gateway.request=vi.fn(async()=>({inherited_approval_rules:'nano',private_config:'never expose'}));
+  ctx.gateway.request=vi.fn(async()=>({inherited_approval_rules:'cc',private_config:'never expose'}));
   try {
     const result=await app.inject('/im/v1/nodes/n/approval?workspace_root=%2Fcustom%20space');
     expect(result.statusCode,result.body).toBe(200);
-    expect(result.json()).toEqual({inherited_approval_rules:'nano'});
+    expect(result.json()).toEqual({inherited_approval_rules:'cc'});
     expect(ctx.gateway.request).toHaveBeenCalledWith('n','node.approval.resolve',{workspace_root:'/custom space'});
     expect((await app.inject('/im/v1/nodes/n/approval')).statusCode).toBe(422);
     expect((await app.inject('/im/v1/nodes/unknown/approval?workspace_root=%2Fcustom')).statusCode).toBe(404);

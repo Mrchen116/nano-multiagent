@@ -4,7 +4,7 @@ import {expect, it, vi} from "vitest";
 import {setLanguage} from "../../../i18n";
 import {ApprovalModeField} from "./approval-mode-field";
 
-it.each([["nano", "CC"], ["codex", "Codex"], ["dsh", "DSH"], [null, "strategy unconfirmed"]] as const)("shows inherited %s independently of the Agent override", async (rules, label) => {
+it.each([["cc", "CC"], ["codex", "Codex"], ["dsh", "DSH"], [null, "strategy unconfirmed"]] as const)("shows inherited %s independently of the Agent override", async (rules, label) => {
   setLanguage("en");
   const change = vi.fn();
   render(<ApprovalModeField value="cc" inheritedRules={rules} onChange={change} />);

@@ -17,7 +17,7 @@ const knowledge = z.object({enabled:bool.optional(),globalSkillRoot:text.optiona
   dreaming:z.object({nightlyHour:count.optional(),intervalMs:z.number().optional(),quietMs:z.number().optional(),
     maxInputTokens:count.optional(),minSourceTokens:count.optional(),maxDeferDays:count.optional()}).optional()});
 // Native inspection and startup accept per-agent approval overrides independently.
-const approval = z.object({enabled:bool,rules:z.enum(['nano','codex','dsh']),dangerouslySkipPermissions:bool,alwaysAllowTools:ids,
+const approval = z.object({enabled:bool,rules:z.enum(['cc','codex','dsh']),dangerouslySkipPermissions:bool,alwaysAllowTools:ids,
   denyLimit:count,totalDenyLimit:count,askTimeoutSec:z.number(),unattendedFallback:z.enum(['allow','deny']),
   allow:ids,softDeny:ids,hardDeny:ids,environment:ids,globalRoot:text,reviewer:z.object({provider:id,model:id}).optional()}).partial();
 const agentConfig = modelRoute.extend({...agent, revision:id,displayName:text.optional(),workspace:text.optional(),

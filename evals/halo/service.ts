@@ -354,7 +354,7 @@ async function launchRig(params: {
     providerPatch: buildProviderPatch(params.modelConfig),
     builtinSkillsRoot,
     timeZone: params.timezone,
-    approvalMode: params.modelConfig.approvalMode ?? 'nano',
+    approvalMode: params.modelConfig.approvalMode ?? 'codex',
     approvalReviewer: resolveApprovalReviewer(params.modelConfig),
     dreaming: params.modelConfig.dreaming,
     environment: {

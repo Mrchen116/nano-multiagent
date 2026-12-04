@@ -7,7 +7,7 @@ export type ApprovalMode = "cc" | "codex" | null;
 /** Shared choice for creation and editing, applied at the next task boundary. */
 export function ApprovalModeField({ value, onChange, inheritedRules, disabled = false }: { inheritedRules?: CapabilitySnapshot["inherited_approval_rules"]; disabled?: boolean; value?: ApprovalMode; onChange: (value: ApprovalMode) => void }) {
   const { t } = useTranslation();
-  const inheritedLabel = inheritedRules ? {nano: "CC", codex: "Codex", dsh: "DSH"}[inheritedRules] : t("agents.form.behavior.approvalUnknown");
+  const inheritedLabel = inheritedRules ? {cc: "CC", codex: "Codex", dsh: "DSH"}[inheritedRules] : t("agents.form.behavior.approvalUnknown");
   return (
     <div className="im-agent-field">
       <Label.Root htmlFor="approval-mode">{t("agents.form.behavior.approvalMode")}</Label.Root>
