@@ -144,10 +144,10 @@ function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: Me
   if (!blobUrl && !failed) {
     return <span ref={placeholder} className="chat-message-image-state" role="status">{t("chat.messagePane.imageLoading")}</span>;
   }
-  const image = failed ? t("chat.messagePane.viewOriginal") :
+  const image = failed ? t("chat.messagePane.viewOriginalImage") :
     <img key={blobUrl} src={blobUrl!} alt={alt} title={title}
       onLoad={onCardVisibility ? () => setLoaded(blobUrl) : undefined} onError={() => setFailed(true)} />;
-  const previewLabel = failed ? t("chat.messagePane.viewOriginal") : t("chat.messagePane.imageEnlarge", { name: alt });
+  const previewLabel = failed ? t("chat.messagePane.viewOriginalImage") : t("chat.messagePane.imageEnlarge", { name: alt });
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       {failed && <span className="chat-message-image-state chat-message-image-state--error" role="status">{t("chat.messagePane.imageFailed")}

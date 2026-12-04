@@ -1601,7 +1601,7 @@
       "imageLoading": "图片加载中…",
       "imageFailed": "图片未能展示：加载失败",
       "imageRetry": "重试加载",
-      "viewOriginal": "查看原图",
+      "viewOriginalImage": "查看原图",
       "imageEnlarge": "放大图片 {{name}}",
       "imagePreview": "图片预览",
       "imageClose": "关闭",
