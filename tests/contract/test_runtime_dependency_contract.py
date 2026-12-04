@@ -86,6 +86,7 @@ ALLOWED = {
         "@nano/product-contracts/im-chat-http",
         "@nano/product-contracts/im-control-http",
         "@nano/product-contracts/im-device-http",
+        "@nano/product-contracts/im-http-routes",
         "@nano/product-contracts/im-http-wire",
         "@nano/product-contracts/im-identity-http",
         "@nano/product-contracts/im-media-http",
