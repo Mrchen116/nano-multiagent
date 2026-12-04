@@ -31,10 +31,12 @@ const OnboardingPage=lazy(()=>import('../features/onboarding/onboarding-page').t
 const TaskGraphsPage=lazy(()=>import('../features/tasks/task-graphs-page').then(m=>({default:m.TaskGraphsPage})));
 type ChatPage = typeof import('../features/chat/chat-workspace-page').ChatWorkspacePage;
 let loadedChatPage: ChatPage | undefined;
+let chatModuleRead: Promise<ChatPage> | undefined;
 
 /** Start evaluating the route while the authenticated shell mounts. */
 export function preloadChatRoute() {
-  return import('../features/chat/chat-workspace-page').then(module => {
+  // The Vite import also waits for route styles; the shell and the mounted route share that wait.
+  return chatModuleRead ??= import('../features/chat/chat-workspace-page').then(module => {
     loadedChatPage = module.ChatWorkspacePage;
     return loadedChatPage;
   });
