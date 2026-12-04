@@ -63,3 +63,50 @@ it.each([200,404])("ignores a delayed %s admission result after a manual clear",
   expect(remote).toHaveBeenCalledTimes(1);
   session.stop();
 });
+
+it("requires a new visit to save public-group text after a member becomes a visitor", async () => {
+  const {DesktopHistorySession} = await import("./desktop-history-session");
+  const {desktopHistoryApi} = await import("../../desktop/desktop-api");
+  useAuthStore.getState().setSession({access_token:"test",user},true);
+  const chat = {conversation_id:"c",title:"Public group",role:"member" as const,revision:0,suspended:false,message_ids:["r"],topics:[]};
+  const directory = {generation:"member",user_id:user.id,im_origin:origin,bytes:4096,conversations:[chat]};
+  vi.spyOn(desktopHistoryApi,"state").mockImplementation(async () => ({...directory}));
+  const write = vi.spyOn(desktopHistoryApi,"write").mockImplementation(async event => {
+    if (event.action === "forget") { directory.conversations=[]; directory.generation="after-removal"; }
+    return {generation:directory.generation,bytes:0};
+  });
+  vi.spyOn(globalThis,"fetch").mockImplementation(async () => Response.json({access:"visitor",dissolved_at:null,
+    execution_cleanup_revision:0,items:[{id:"r",message:{id:"r",root_id:null,author:"Alice",text:"Hello",created_at:"2026-12-03T12:00:00Z",position:1}}]}));
+  const session = new DesktopHistorySession(user.id,origin);
+  session.start();
+  session.select("c");
+  const memberVisit = session.visitGeneration("c");
+  await session.recover();
+  await session.seen("c","Public group",["r"],memberVisit);
+  expect(write.mock.calls.map(([arg])=>arg.action)).toEqual(["forget"]);
+  session.select("other");
+  session.select("c");
+  await session.seen("c","Public group",["r"],session.visitGeneration("c"));
+  expect(write.mock.calls.at(-1)?.[0]).toMatchObject({action:"read",role:"visitor"});
+  session.stop();
+});
+
+it("counts actual visible glyphs when a tall image fills the viewport", async () => {
+  const {hasVisibleMessageText} = await import("./desktop-history-view");
+  const clip = document.createElement("div");
+  clip.className="chat-pane-messages";
+  const body=document.createElement("div");
+  body.innerHTML='<span class="chat-message-image-state">Loading</span><img alt=""><p>Actual message text</p>';
+  clip.append(body); document.body.append(clip);
+  const bounds=(top:number,bottom:number) => ({top,bottom,left:0,right:100,width:100,height:bottom-top} as DOMRect);
+  vi.spyOn(clip,"getBoundingClientRect").mockReturnValue(bounds(0,200));
+  let textTop=300;
+  let selected:Node|null=null;
+  vi.spyOn(document,"createRange").mockReturnValue({selectNodeContents:(node:Node)=>{selected=node;},
+    getClientRects:()=>[selected?.textContent==="Loading"?bounds(7,20):bounds(textTop,textTop+20)]} as unknown as Range);
+  try {
+    expect(hasVisibleMessageText(body)).toBe(false);
+    textTop=150;
+    expect(hasVisibleMessageText(body)).toBe(true);
+  } finally {clip.remove();}
+});
