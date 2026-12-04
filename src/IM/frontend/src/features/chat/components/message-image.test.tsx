@@ -57,6 +57,22 @@ describe("inline reply images", () => {
     expect(img.compareDocumentPosition(screen.getByText("After")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("waits until a protected thumbnail enters the viewport before fetching it", async () => {
+    let enter!: () => void;
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(callback: (entries: {isIntersecting: boolean}[]) => void) {
+        enter = () => callback([{isIntersecting: true}]);
+      }
+      observe() {}
+      disconnect() {}
+    });
+    render(pane(`![screenshot](${imagePath})`));
+    expect(fetch).not.toHaveBeenCalled();
+    act(() => enter());
+    expect(await screen.findByRole("img", {name: "screenshot"})).toBeVisible();
+    expect(String(vi.mocked(fetch).mock.calls[0][0])).toContain("?view=thumbnail");
+  });
+
   it("refreshes an expired token through the existing auth flow and retries failed image GET in place", async () => {
     vi.mocked(fetch)
       .mockResolvedValueOnce(new Response(null, { status: 401 }))

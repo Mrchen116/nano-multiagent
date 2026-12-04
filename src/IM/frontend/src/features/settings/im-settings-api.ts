@@ -136,8 +136,9 @@ export async function manageNodeBrowser(
   return request.decode(await response.json());
 }
 
-export async function listNodes() {
-  return sendSettings(controlHttp.nodes.request({}));
+export async function listNodes(signal?: AbortSignal) {
+  const request = controlHttp.nodes.request({});
+  return sendSettings({...request, init: {...request.init, signal}});
 }
 
 export function startNodeUpdate(nodeId: string, input: {request_id: string; version: string; sha256: string}) {

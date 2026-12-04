@@ -7,6 +7,7 @@ import { FirstUseWelcome } from '../onboarding/first-use-welcome';
 import { PersonalAgentCollaboration } from '../personal-agent/personal-agent-collaboration';
 import { getPersonalAgent, renamePersonalAgent } from '../personal-agent/personal-agent-api';
 import { GroupTaskPanel } from "../tasks/group-task-panel";
+import { backgroundRead } from "./background-read";
 import { listNodes as fetchNodes, type NodeUpdateView } from '../settings/im-settings-api';
 import { nodeUpdateActive } from '../settings/nodes/node-update-panel';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -285,8 +286,8 @@ function streamReducer(
     ? {...next, readThroughMessageId: action.event.message_id} : next;
 }
 
-async function fetchAgents(): Promise<AgentRow[]> {
-  const agents = await listAgentSummaries();
+async function fetchAgents(signal: AbortSignal): Promise<AgentRow[]> {
+  const agents = await listAgentSummaries(signal);
   return agents.map(agent => ({...agent, node_id:agent.node_id ?? undefined}));
 }
 
@@ -598,20 +599,20 @@ export function ChatWorkspacePage() {
 
   const agentsQuery = useQuery({
     queryKey: ["chat", "agents"],
-    queryFn: fetchAgents,
+    queryFn: ({signal}) => backgroundRead(signal, () => fetchAgents(signal)),
     enabled: isOnlineAuth,
   });
 
   const nodesQuery = useQuery({
     queryKey: ["chat", "nodes"],
-    queryFn: fetchNodes,
+    queryFn: ({signal}) => backgroundRead(signal, () => fetchNodes(signal)),
     enabled: isOnlineAuth,
     refetchInterval: query => isOnlineAuth ? (query.state.data?.some(n=>nodeUpdateActive(n.update)) ? 2000 : 60000) : false
   });
 
   const contactsQuery = useQuery({
     queryKey: ["contacts", selfUserId],
-    queryFn: ({signal}) => listContacts("", undefined, signal),
+    queryFn: ({signal}) => backgroundRead(signal, () => listContacts("", undefined, signal)),
     enabled: isOnlineAuth,
   });
   const publicAgents = (contactsQuery.data ?? []).filter(c => c.kind === "agent");
@@ -648,8 +649,8 @@ export function ChatWorkspacePage() {
   const slashCandidatesQuery = useQuery({
     enabled: Boolean(isOnlineAuth && activeConversation),
     queryKey: cleanupRevision ? ["chat", "slash-candidates", selfUserId, conversationId, cleanupRevision] : ["chat", "slash-candidates", selfUserId, conversationId],
-    queryFn: async () => {
-      const agents = await getConversationCommands(conversationId!);
+    queryFn: async ({signal}) => {
+      const agents = await backgroundRead(signal, () => getConversationCommands(conversationId!, signal));
       return {
         skills: buildSlashSkills(agents.map(a => ({ agentDisplayName: a.display_name, skills: a.skills }))),
         commands: buildSlashCommands(agents.map(a => ({ agentId: a.agent_id, agentDisplayName: a.display_name, commands: a.commands })))

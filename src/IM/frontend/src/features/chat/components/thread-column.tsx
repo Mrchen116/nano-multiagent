@@ -54,7 +54,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
   const [cursors, setCursors] = useState<string[]>([]);
   async function readPage(signal: AbortSignal, before?: string, lower?: string): Promise<ThreadPage> {
     const op = chatRelayHttp.thread.request({params, query:{limit:lower ? 50 : 15, before, from_cursor:lower}});
-    return op.decode(await authFetchJson(op.path,{...op.init,signal},"readThread"));
+    return op.decode(await authFetchJson(op.path,{...op.init,signal,priority:"high"},"readThread"));
   }
   const latest = useQuery({
     queryKey:key, gcTime:0, queryFn: async ({signal}) => {

@@ -4,6 +4,7 @@ import { defaultUrlTransform, type UrlTransform } from "react-markdown";
 
 import { isDesktopClient } from "../../../desktop/desktop-context";
 import { useTranslation } from "../../../i18n";
+import { backgroundRead } from "../background-read";
 import { authFetch } from "../../auth/auth-fetch";
 import { useAuthStore } from "../../auth/auth-store";
 import { AttachmentPreviewTrigger } from "../interactive/open-intelligent-ui/attachment-images";
@@ -59,7 +60,7 @@ export function MessageImage({ src = "", alt = "", title, onCardVisibility }: Me
 }
 
 /** Fetch a protected image only while its owning view is mounted. */
-function useImageBlob(url: string, enabled: boolean, attempt: number) {
+function useImageBlob(url: string, enabled: boolean, attempt: number, thumbnail: boolean) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -71,9 +72,14 @@ function useImageBlob(url: string, enabled: boolean, attempt: number) {
     setFailed(false);
     void (async () => {
       try {
-        const response = await authFetch(url, { signal: controller.signal, cache: "no-store", redirect: "error" });
-        if (!response.ok) throw new Error("Image request failed");
-        const blob = await response.blob();
+        const read = async () => {
+          const response = await authFetch(thumbnail ? url + "?view=thumbnail" : url, {
+            signal: controller.signal, cache: "no-store", redirect: "error", priority: thumbnail ? "low" : "high"
+          });
+          if (!response.ok) throw new Error("Image request failed");
+          return response.blob();
+        };
+        const blob = await (thumbnail ? backgroundRead(controller.signal, read) : read());
         if (controller.signal.aborted) return;
         objectUrl = URL.createObjectURL(blob);
         setBlobUrl(objectUrl);
@@ -85,7 +91,7 @@ function useImageBlob(url: string, enabled: boolean, attempt: number) {
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [url, enabled, attempt]);
+  }, [url, enabled, attempt, thumbnail]);
 
   return {blobUrl, failed, setFailed};
 }
@@ -93,7 +99,7 @@ function useImageBlob(url: string, enabled: boolean, attempt: number) {
 function OriginalImage({url, alt}: {url:string; alt?:string}) {
   const {t} = useTranslation();
   const [attempt, setAttempt] = useState(0);
-  const {blobUrl, failed, setFailed} = useImageBlob(url, true, attempt);
+  const {blobUrl, failed, setFailed} = useImageBlob(url, true, attempt, false);
   if (failed) return <button type="button" className="tasks-button" onClick={() => setAttempt(n => n + 1)}>{t("chat.messagePane.imageRetry")}</button>;
   if (!blobUrl) return <span role="status">{t("chat.messagePane.imageLoading")}</span>;
   return <img src={blobUrl} alt={alt} onError={() => setFailed(true)} />;
@@ -104,7 +110,17 @@ function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: Me
   const [loaded, setLoaded] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [open, setOpen] = useState(false);
-  const {blobUrl, failed, setFailed} = useImageBlob(url + "?view=thumbnail", signedIn, attempt);
+  const placeholder = useRef<HTMLSpanElement>(null);
+  const [inView, setInView] = useState(() => typeof IntersectionObserver !== "function");
+  useEffect(() => {
+    if (inView || !placeholder.current) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) setInView(true);
+    });
+    observer.observe(placeholder.current);
+    return () => observer.disconnect();
+  }, [inView]);
+  const {blobUrl, failed, setFailed} = useImageBlob(url, signedIn && inView, attempt, true);
   const cardTrigger = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
@@ -133,7 +149,7 @@ function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: Me
     );
   }
   if (!blobUrl) {
-    return <span className="chat-message-image-state" role="status">{t("chat.messagePane.imageLoading")}</span>;
+    return <span ref={placeholder} className="chat-message-image-state" role="status">{t("chat.messagePane.imageLoading")}</span>;
   }
   const image = <img key={blobUrl} src={blobUrl} alt={alt} title={title}
     onLoad={onCardVisibility ? () => setLoaded(blobUrl) : undefined} onError={() => setFailed(true)} />;
