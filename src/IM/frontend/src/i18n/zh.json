@@ -1626,6 +1626,7 @@
       "loading": "正在加载消息…",
       "historyError": "消息加载失败",
       "offlineHistory": "当前离线，恢复连接后读取消息历史",
+      "olderReplies": "加载更早回复",
       "earlierContext": "加载更早消息",
       "laterContext": "加载后续消息",
       "latestContext": "回到最新消息",

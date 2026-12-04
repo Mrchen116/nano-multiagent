@@ -76,9 +76,13 @@ describe("inline reply images", () => {
     fireEvent.error(await screen.findByRole("img", { name: "screenshot" }));
     await userEvent.click(screen.getByRole("button", { name: /retry|重试/i }));
     await screen.findByRole("img", { name: "screenshot" });
+    const requests = () => vi.mocked(fetch).mock.calls.map(([input]) => String(input));
+    expect(requests().filter(url => url.endsWith(imagePath))).toHaveLength(0);
+    expect(requests().some(url => url.endsWith(imagePath + "?view=thumbnail"))).toBe(true);
     const trigger = screen.getByRole("button", { name: /enlarge|放大/i });
     await userEvent.click(trigger);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+    await waitFor(() => expect(requests().filter(url => url.endsWith(imagePath))).toHaveLength(1));
     const close = screen.getByRole("button", { name: /close|关闭/i });
     expect(close.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
     expect(close).not.toHaveTextContent(/close|关闭/i);

@@ -58,32 +58,17 @@ export function MessageImage({ src = "", alt = "", title, onCardVisibility }: Me
   return <img src={src} alt={alt} title={title} />;
 }
 
-function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: MessageImageProps & { url: string; signedIn: boolean; alt: string }) {
-  const { t } = useTranslation();
+/** Fetch a protected image only while its owning view is mounted. */
+function useImageBlob(url: string, enabled: boolean, attempt: number) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
-  const [loaded, setLoaded] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
-  const [open, setOpen] = useState(false);
-  const cardTrigger = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
-    const invalidate = (event: Event) => {
-      const id = (event as CustomEvent<string>).detail;
-      if (new URL(url).pathname.split("/")[4] !== id) return;
-      setOpen(false); setBlobUrl(null); setAttempt(n => n + 1);
-    };
-    window.addEventListener("im:conversation-invalidated", invalidate);
-    return () => window.removeEventListener("im:conversation-invalidated", invalidate);
-  }, [url]);
-
-  useEffect(() => {
-    if (!signedIn) return;
+    if (!enabled) return;
     const controller = new AbortController();
     let objectUrl: string | null = null;
     setBlobUrl(null);
     setFailed(false);
-    setLoaded(null);
     void (async () => {
       try {
         const response = await authFetch(url, { signal: controller.signal, cache: "no-store", redirect: "error" });
@@ -100,7 +85,37 @@ function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: Me
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [url, signedIn, attempt]);
+  }, [url, enabled, attempt]);
+
+  return {blobUrl, failed, setFailed};
+}
+
+function OriginalImage({url, alt}: {url:string; alt?:string}) {
+  const {t} = useTranslation();
+  const [attempt, setAttempt] = useState(0);
+  const {blobUrl, failed, setFailed} = useImageBlob(url, true, attempt);
+  if (failed) return <button type="button" className="tasks-button" onClick={() => setAttempt(n => n + 1)}>{t("chat.messagePane.imageRetry")}</button>;
+  if (!blobUrl) return <span role="status">{t("chat.messagePane.imageLoading")}</span>;
+  return <img src={blobUrl} alt={alt} onError={() => setFailed(true)} />;
+}
+
+function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: MessageImageProps & { url: string; signedIn: boolean; alt: string }) {
+  const { t } = useTranslation();
+  const [loaded, setLoaded] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [open, setOpen] = useState(false);
+  const {blobUrl, failed, setFailed} = useImageBlob(url + "?view=thumbnail", signedIn, attempt);
+  const cardTrigger = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    const invalidate = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      if (new URL(url).pathname.split("/")[4] !== id) return;
+      setOpen(false); setLoaded(null); setAttempt(n => n + 1);
+    };
+    window.addEventListener("im:conversation-invalidated", invalidate);
+    return () => window.removeEventListener("im:conversation-invalidated", invalidate);
+  }, [url]);
 
   const visible = signedIn && !failed && !!blobUrl && loaded === blobUrl;
   useEffect(() => {
@@ -145,7 +160,7 @@ function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: Me
               <path d="M6 6l12 12M18 6 6 18" />
             </svg>
           </Dialog.Close>
-          <img src={blobUrl} alt={alt} />
+          {open && <OriginalImage url={url} alt={alt} />}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
