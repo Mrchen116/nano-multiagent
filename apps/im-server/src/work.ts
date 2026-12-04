@@ -400,21 +400,24 @@ export class Work {
       };
     }
     const identity: Row = {
+      version: 3,
       agent: p.agent_id,
       action: p.action,
       target: p.target ?? null,
       query: p.query ?? null,
+      keywords: keywords ?? null,
+      alternates: alternates ?? null,
+      sort: p.action === 'search' ? p.sort ?? 'relevance' : null,
       participant_id: p.participant_id ?? null,
+      sender_source_id: p.sender_source_id ?? null,
       message_id: p.message_id ?? null,
+      around_message_id: p.around_message_id ?? null,
+      thread_root_message_id: effectiveThreadRoot ?? null,
       before: p.before ?? null,
       after: p.after ?? null,
       scope: p.scope ?? "joined",
       ...(memory ? {memory_cutoff:p.memory_cutoff,memory_after:p.memory_after} : {}),
     };
-    const v2Identity: Row = { ...identity, keywords: keywords ?? null, sort: p.action === 'search' ? p.sort ?? 'relevance' : null,
-      sender_source_id: p.sender_source_id ?? null, around_message_id: p.around_message_id ?? null,
-      thread_root_message_id: effectiveThreadRoot ?? null };
-    const v3Identity: Row = { ...v2Identity, alternates: alternates ?? null };
     let cursor: Row | undefined, snapshot: Row | undefined;
     if (p.cursor) {
       try {
@@ -427,16 +430,12 @@ export class Work {
         if (!r) throw Error();
         snapshot = JSON.parse(r.data);
         if (!memory && snapshot!.memory_cutoff !== undefined) throw Error();
-        const snapVersion = snapshot!.version;
-        if (snapVersion !== 2 && snapVersion !== 3 && (p.keywords !== undefined || p.sort !== undefined || p.sender_source_id !== undefined || p.around_message_id !== undefined || p.alternates !== undefined)) throw Error();
-        if (snapVersion === 2 && p.alternates !== undefined) throw Error();
-        const expectedIdentity = snapVersion === 3 ? v3Identity : snapVersion === 2 ? v2Identity : identity;
         if (
           !Number.isInteger(cursor!.offset) ||
           cursor!.offset < 0 ||
           !Number.isInteger(cursor!.part) ||
           cursor!.part < 0 ||
-          Object.keys(expectedIdentity).some((k) => JSON.stringify(snapshot![k]) !== JSON.stringify(expectedIdentity[k]))
+          Object.keys(identity).some((k) => JSON.stringify(snapshot![k]) !== JSON.stringify(identity[k]))
         )
           throw Error();
       } catch {
@@ -448,7 +447,7 @@ export class Work {
       if (!cursor)
         this.db
           .prepare("INSERT INTO agent_work_query_snapshots VALUES(?,?)")
-          .run(id, JSON.stringify({ ...v3Identity, version: 3, ids }));
+          .run(id, JSON.stringify({ ...identity, ids }));
       return Buffer.from(JSON.stringify({ snapshot: id, offset, part })).toString("base64url");
     };
     if (p.action === "thread_list") {

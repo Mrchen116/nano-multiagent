@@ -243,24 +243,24 @@ it('distinguishes external senders from internal messages in a shadow conversati
   expect(() => query({ action: 'search', query: '发布', sender_source_id: 'ou-one' })).toThrow();
 });
 
-it.each([1, 2, 3])('preserves main v%s snapshots and rejects changes to their query', version => {
+it('enforces current query snapshot identity and rejects changed queries or stale snapshot versions', () => {
   const { ctx, db, principal, args } = personalFixture();
   ctx.messaging.insertMessage('peer', 'u1', 'user', 'first', [], null, 'completed');
   ctx.messaging.insertMessage('peer', 'u1', 'user', 'second', [], null, 'completed');
   const work = new Work(ctx), query = (input: Record<string, unknown>) => work.query(principal, { ...args, ...input });
   const first = query({ action: 'search', limit: 1 });
+  expect(query({ action: 'search', limit: 1, cursor: first.next_cursor }).messages).toHaveLength(1);
+  expect(() => query({ action: 'search', limit: 1, cursor: first.next_cursor, sort: 'recent' })).toThrow('invalid_cursor');
+  expect(() => query({ action: 'search', limit: 1, cursor: first.next_cursor, keywords: ['first'] })).toThrow('invalid_cursor');
+  expect(() => query({ action: 'search', limit: 1, cursor: first.next_cursor, query: 'first', alternates: ['second'] })).toThrow('invalid_cursor');
+
   const cursor = JSON.parse(Buffer.from(first.next_cursor, 'base64url').toString());
   const row = db.prepare('SELECT data FROM agent_work_query_snapshots WHERE snapshot_id=?').get(cursor.snapshot) as { data: string };
-  const snapshot = JSON.parse(row.data);
-  for (const key of ['memory_cutoff', 'memory_after']) delete snapshot[key];
-  if (version === 1) for (const key of ['version', 'keywords', 'sort', 'sender_source_id', 'around_message_id', 'alternates']) delete snapshot[key];
-  if (version === 2) { snapshot.version = 2; delete snapshot.alternates; }
-  db.prepare('UPDATE agent_work_query_snapshots SET data=? WHERE snapshot_id=?').run(JSON.stringify(snapshot), cursor.snapshot);
-  const legacyCursor = Buffer.from(JSON.stringify(cursor)).toString('base64url');
-  expect(query({ action: 'search', limit: 1, cursor: legacyCursor }).messages).toHaveLength(1);
-  expect(() => query({ action: 'search', limit: 1, cursor: legacyCursor, sort: 'recent' })).toThrow('invalid_cursor');
-  expect(() => query({ action: 'search', limit: 1, cursor: legacyCursor, keywords: ['first'] })).toThrow('invalid_cursor');
-  expect(() => query({ action: 'search', limit: 1, cursor: legacyCursor, query: 'first', alternates: ['second'] })).toThrow('invalid_cursor');
+  const stale = JSON.parse(row.data);
+  stale.version = 2;
+  delete stale.alternates;
+  db.prepare('UPDATE agent_work_query_snapshots SET data=? WHERE snapshot_id=?').run(JSON.stringify(stale), cursor.snapshot);
+  expect(() => query({ action: 'search', limit: 1, cursor: first.next_cursor })).toThrow('invalid_cursor');
 });
 
 it('keeps an anchored window fixed while newer messages arrive', () => {

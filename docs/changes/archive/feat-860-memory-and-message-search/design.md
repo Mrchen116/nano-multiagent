@@ -4,7 +4,7 @@
 
 ## Changelog
 
-- 2026-12-04（用户确认变更）：移除 `searchMessages` 的 `mode: 'literal' | 'lexical'` 分流，人类客户端 `GET /im/v1/messages/search`（`apps/im-server/src/messaging.ts`）与 Agent `search_messages` 共享同一套中英双语 FTS5 词法索引与精确子串兜底，并按词法命中定位人类搜索摘要窗口；HTTP 契约、`sort='recent'` 与 keyset 游标保持完全兼容，Web / Desktop / iOS 无需改客户端即统一获得双语分词搜索。
+- 2026-12-04（用户确认变更）：① 移除 `searchMessages` 的 `mode: 'literal' | 'lexical'` 分流，人类客户端 `GET /im/v1/messages/search`（`apps/im-server/src/messaging.ts`）与 Agent `search_messages` 共享同一套中英双语 FTS5 词法索引与精确子串兜底，并按词法命中定位人类搜索摘要窗口；HTTP 契约、`sort='recent'` 与 keyset 游标保持完全兼容，Web / Desktop / iOS 无需改客户端即统一获得双语分词搜索。② 简化 `apps/im-server/src/work.ts` 翻页快照校验为单一当前版本（`version: 3`），移除 v1/v2 历史兼容分支，旧版或不匹配快照直接返回 `invalid_cursor`。
 
 ## 现状分析
 
@@ -148,7 +148,7 @@ flowchart LR
      - `search_messages` 新增可选 `alternates?: string[]`（最多 6 条非空同义或跨语种表达，仅可与 `query` 搭配）。
    - `apps/im-server/src/work.ts` 校验与游标兼容：
      - 当 `p.alternates !== undefined` 时，若 `p.action !== 'search'`、缺少非空 `p.query`、`p.keywords !== undefined`、`p.around_message_id` 存在、`!Array.isArray(p.alternates)`、任一项非字符串或去空白后为空、或去重后超过 6 项，均返回 `400 invalid_arguments`；
-     - 快照版本升至 `version: 3`（`v3Identity` 在 `v2Identity` 基础上新增 `alternates: alternates ?? null`）；续页校验按 `snapshot.version` 分流：v1 比对 `identity`（禁止传 `keywords`/`sort`/`sender_source_id`/`around_message_id`/`alternates`），v2 比对 `v2Identity`（禁止传 `alternates`），v3 比对 `v3Identity`，100% 向后兼容存量运行中游标。
+     - 快照收口为单一当前版本（`version: 3`，包含 `alternates` 等全部当前查询参数）；续页严格比对当前版本的 `identity` 全字段，版本不匹配或参数变更一律返回 `400 invalid_cursor`。
    - **排序、融合与片段投影（`action === 'search'`）**：
      - 权限、`targets`、`threadRoot`、`after`/`before`、`participant_id`/`sender_source_id` 与 `memoryRange` 全部先于排序生效；
      - `sort === 'relevance'` 时，每路查询（主 `query` + 各 `alternates`，或各 `keywords`）独立取 `bm25(messages_fts, 0.0, 1.0, 0.8)`（取负为正）及字面兜底得分，按 `rrf = sum(1 / (60 + rank_i))` 融合并乘以温和近因 `1 + 0.15 / (1 + ageDays / 30)`；最终按 `tier ASC`（`sender_type === 'system' ? 1 : 0`，`user` 与 `agent` 同为 `0`）、`score DESC`、`created_at DESC`、`id DESC` 排序；
