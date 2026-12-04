@@ -120,7 +120,8 @@ function createDolphinImProduct(
     async call(value) {
       const callReq = value as ProductCall;
       const res = await product.call(callReq);
-      if (callReq.method === 'send_message' || callReq.method === 'send_user_message') {
+      const productCallName = callReq.method;
+      if (productCallName === 'send_message' || productCallName === 'send_user_message') {
         const msgArgs = callReq.args as { text?: string; content?: string } | undefined;
         const txt = String(msgArgs?.text ?? msgArgs?.content ?? '');
         if (txt) await deliver(txt);
