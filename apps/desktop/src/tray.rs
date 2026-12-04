@@ -105,6 +105,26 @@ pub struct TauriUiCoordinator {
 }
 
 impl TauriUiCoordinator {
+    /// Keep an active reader and its loopback host alive until accepted text writes settle.
+    pub fn quit_after_history(self: &Arc<Self>, app: &AppHandle) {
+        if self.explicit_quit.swap(true, Ordering::SeqCst) { return; }
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(window) = handle.get_webview_window(MAIN_WINDOW_LABEL) {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while std::time::Instant::now() < deadline {
+                    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+                    let sent = window.eval_with_callback("Boolean(window.__crewdenPendingHistoryWrites)", move |result| {
+                        let _ = tx.try_send(result == "true");
+                    });
+                    if sent.is_err() || !matches!(tokio::time::timeout(std::time::Duration::from_millis(400), rx.recv()).await, Ok(Some(true))) { break; }
+                    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                }
+            }
+            handle.exit(0);
+        });
+    }
+
     pub fn with_window_visible(window_visible: bool) -> Self {
         let coord = Self::default();
         coord.attention.write().unwrap().window_visible = window_visible;
@@ -828,9 +848,8 @@ pub fn install_system_tray(
                     spawn_tray_login_toggle(state_for_menu.clone());
                 }
                 "quit" => {
-                    coord_for_menu.explicit_quit.store(true, Ordering::SeqCst);
                     let _ = std::fs::remove_file(state_for_menu.paths.host_state_path());
-                    app_handle.exit(0);
+                    coord_for_menu.quit_after_history(app_handle);
                 }
                 _ => {}
             }

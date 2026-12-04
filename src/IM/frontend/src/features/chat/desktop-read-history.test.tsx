@@ -35,7 +35,7 @@ it("opens read text and replies from an offline cold start, including a topic wi
   expect(api.mock.calls.every(([url])=>String(url).startsWith("/desktop/"))).toBe(true);
 });
 
-it("discards a delayed visible-text admission after a manual clear", async () => {
+it.each([200,404])("ignores a delayed %s admission result after a manual clear", async status => {
   const {DesktopHistorySession} = await import("./desktop-history-session");
   const {desktopHistoryApi} = await import("../../desktop/desktop-api");
   useAuthStore.getState().setSession({access_token:"test",user},true);
@@ -50,11 +50,11 @@ it("discards a delayed visible-text admission after a manual clear", async () =>
   const session = new DesktopHistorySession(user.id,origin);
   session.start();
   await vi.waitFor(() => expect(session.snapshot()).not.toBeNull());
-  const oldVisit = session.visitGeneration();
+  const oldVisit = session.visitGeneration("c");
   const pending = session.seen("c","Chat",["r"],oldVisit);
   await vi.waitFor(() => expect(remote).toHaveBeenCalledTimes(1));
   await session.invalidate({action:"clear"});
-  reply(Response.json({access:"member",dissolved_at:null,execution_cleanup_revision:0,items:[
+  reply(status === 404 ? Response.json({detail:{code:"read_history_conversation_unavailable",message:"not found"}},{status}) : Response.json({access:"member",dissolved_at:null,execution_cleanup_revision:0,items:[
     {id:"r",message:{id:"r",root_id:"root",author:"Alice",text:"old body",created_at:"2026-12-03T12:00:00Z",position:1}},
   ]}));
   await pending;

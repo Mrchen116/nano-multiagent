@@ -10,7 +10,7 @@ const LIMIT: u64 = 32_000_000;
 const CHATS: usize = 20;
 const ROWS: usize = 50;
 const TEMP: &str = ".writing";
-const DELETE: &str = ".deleting";
+
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -420,16 +420,27 @@ impl Store {
         Ok(())
     }
 
+    // Keep the intent beside the cache directory. A damaged or read-only cache must
+    // not prevent revoking access while the host's profile remains writable.
+    fn marker(&self) -> PathBuf {
+        self.dir.with_extension("deleting")
+    }
+
     fn mark(&mut self, prefix: &str) -> io::Result<()> {
+        if self.pending.as_deref() == Some(prefix) && self.marker().exists() { return Ok(()); }
         self.pending = Some(prefix.to_owned());
-        let mut file = private_file(&self.dir.join(DELETE))?;
+        let marker = self.marker();
+        let mut file = match private_file(&marker) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => OpenOptions::new().write(true).truncate(true).open(marker)?,
+            result => result?,
+        };
         // An empty or partially written marker is recovered by clearing all histories.
         file.write_all(&serde_json::to_vec(prefix)?)?;
         file.sync_all()
     }
 
     fn unmark(&mut self) -> io::Result<()> {
-        remove(&self.dir.join(DELETE))?;
+        remove(&self.marker())?;
         self.pending = None;
         Ok(())
     }
@@ -437,15 +448,14 @@ impl Store {
     fn recover(&mut self) -> io::Result<()> {
         match fs::metadata(&self.dir) {
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                self.pending = None;
-                return Ok(());
+                return self.unmark();
             }
             result => {
                 result?;
             }
         }
         remove(&self.dir.join(TEMP))?;
-        match fs::read(self.dir.join(DELETE)) {
+        match fs::read(self.marker()) {
             Ok(bytes) => {
                 let prefix: String = serde_json::from_slice(&bytes).unwrap_or_default();
                 self.erase_matching(&prefix)?;
@@ -463,8 +473,7 @@ impl Store {
         }
     }
 
-    fn inventory(&mut self) -> io::Result<Vec<Snapshot>> {
-        self.recover()?;
+    fn inventory(&self) -> io::Result<Vec<Snapshot>> {
         let mut list = Vec::new();
         let entries = match self.dir.read_dir() {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(list),
@@ -492,6 +501,7 @@ impl Store {
     }
 
     pub fn state(&mut self, scope: &Scope) -> io::Result<(u64, Vec<Conversation>)> {
+        self.recover()?;
         let files = self.inventory()?;
         let total = files.iter().map(|s| s.size).sum();
         let active = files
@@ -529,7 +539,9 @@ impl Store {
     }
 
     pub fn forget_identity(&mut self, scope: &Scope) -> io::Result<()> {
-        self.erase(&scope.prefix)
+        let result = self.erase(&scope.prefix);
+        if result.is_err() { self.mark("")?; }
+        result
     }
 
     fn erase(&mut self, prefix: &str) -> io::Result<()> {
@@ -544,6 +556,25 @@ impl Store {
     }
 
     pub fn apply(&mut self, scope: &Scope, action: Action) -> io::Result<u64> {
+        let intent = match &action {
+            Action::Forget {conversation_id,..} | Action::Suspend {conversation_id}
+            | Action::Reconcile {conversation_id,..} => Some(scope.filename(conversation_id)),
+            Action::Clear => Some(String::new()),
+            Action::ForgetOrigin => Some(scope.origin.clone()),
+            _ => None,
+        };
+        if let Err(error) = self.recover() {
+            if intent.is_some() { self.mark("")?; }
+            return Err(error);
+        }
+        let marked = intent.filter(|_| self.dir.exists());
+        if let Some(prefix) = &marked { self.mark(prefix)?; }
+        let result = self.apply_ready(scope, action);
+        if marked.is_some() && result.is_ok() { self.unmark()?; }
+        result
+    }
+
+    fn apply_ready(&mut self, scope: &Scope, action: Action) -> io::Result<u64> {
         if matches!(action, Action::Clear) {
             self.erase("")?;
             return Ok(0);
@@ -727,6 +758,7 @@ impl Store {
         };
         if protected {
             self.invalidate();
+            self.mark(&filename)?;
         }
         self.ensure_dir()?;
         let block = allocation_unit(&self.dir)?;
@@ -747,9 +779,6 @@ impl Store {
                 .ok_or_else(|| invalid("history snapshot cannot fit"))?;
             remove(&oldest.file)?;
             others_size -= oldest.size;
-        }
-        if protected {
-            self.mark(&filename)?;
         }
         if others_size + block + old_size + new_size > LIMIT {
             remove(&target)?;
@@ -773,6 +802,7 @@ impl Store {
             let peak = self.dir.read_dir()?.try_fold(0_u64, |sum, e| {
                 Ok::<_, io::Error>(sum + allocated(&e?.path())?)
             })?;
+            let peak = peak + if self.marker().exists() { allocated(&self.marker())? } else { 0 };
             assert!(peak <= LIMIT, "history directory peaked at {peak} bytes");
         }
         fs::rename(staging, target)?;
@@ -890,6 +920,26 @@ mod tests {
             .unwrap()
             .map(|e| allocated(&e.unwrap().path()).unwrap())
             .sum()
+    }
+
+    #[test]
+    fn unreadable_cache_keeps_a_revocation_across_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("read-history");
+        let scope = Scope::new("https://example.test", "person");
+        let mut store = Store::new(dir.clone());
+        store.apply(&scope, observed("chat",vec![entry(1,None)])).unwrap();
+        // Make only the cache inaccessible while leaving the host profile writable.
+        let saved = tmp.path().join("parked");
+        fs::rename(&dir,&saved).unwrap();
+        fs::write(&dir,b"broken directory").unwrap();
+        assert!(store.forget_identity(&scope).is_err());
+        assert!(store.marker().exists());
+        drop(store);
+        fs::remove_file(&dir).unwrap();
+        fs::rename(&saved,&dir).unwrap();
+        let mut reopened = Store::new(dir);
+        assert!(reopened.read(&scope,"chat",None).unwrap().0.is_empty());
     }
 
     #[test]

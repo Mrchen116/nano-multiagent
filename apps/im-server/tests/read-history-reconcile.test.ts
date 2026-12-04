@@ -21,7 +21,9 @@ it('reconciles stable text in the authorized conversation without exposing media
     const running = ctx.messaging.insertMessage('peer', 'a1', 'agent', 'draft', [], null, 'running');
     const imageOnly = ctx.messaging.insertMessage('peer', 'a1', 'agent', '![](https://secret/image.png)');
     const unread = () => db.prepare("SELECT unread_count FROM conversation_participants WHERE conversation_id='peer' AND user_id='u1'").get();
+    const literal = ctx.messaging.insertMessage('peer','u2','user','用 <section> 标签');
     const before = unread();
+    expect((await reconcile([literal.id])).json().items[0].message.text).toBe('用 <section> 标签');
     const requested = [reply.id, root.id, 'missing', elsewhere.id, running.id, imageOnly.id];
     const res = await reconcile(requested);
     expect(res.statusCode).toBe(200);

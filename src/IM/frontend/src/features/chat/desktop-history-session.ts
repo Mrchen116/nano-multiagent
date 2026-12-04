@@ -10,6 +10,17 @@ type Directory = DesktopReply<"readHistoryState">;
 type WithoutGeneration<T> = T extends unknown ? Omit<T, "generation"> : never;
 type Change = WithoutGeneration<DesktopHistoryWrite>;
 
+declare global {
+  interface Window { __crewdenPendingHistoryWrites?: number }
+}
+
+/** Normal desktop quit keeps the WebView alive for visible text already being verified or stored. */
+async function pendingWrite<T>(operation: () => Promise<T>): Promise<T> {
+  window.__crewdenPendingHistoryWrites = (window.__crewdenPendingHistoryWrites ?? 0) + 1;
+  try { return await operation(); }
+  finally { window.__crewdenPendingHistoryWrites = (window.__crewdenPendingHistoryWrites ?? 1) - 1; }
+}
+
 /** One mounted desktop account. Remote checks never hold up local reads or queued erasure. */
 export class DesktopHistorySession {
   private state: Directory | null = null;
@@ -23,6 +34,7 @@ export class DesktopHistorySession {
   private changes = 0;
   private hidden = new Map<string, number>();
   private cacheGeneration = 0;
+  private lastRetiredVisit = new Map<string,number>();
 
   constructor(readonly userId: string, readonly origin: string) {}
 
@@ -31,7 +43,7 @@ export class DesktopHistorySession {
     this.subscribers.add(listener);
     return () => { this.subscribers.delete(listener); };
   };
-  visitGeneration = () => this.cacheGeneration;
+  visitGeneration = (id: string) => Math.max(this.cacheGeneration,this.lastRetiredVisit.get(id) ?? 0);
   private current() { return this.live && useAuthStore.getState().user?.id === this.userId; }
   private publish(state: Directory | null) {
     this.state = state;
@@ -54,7 +66,7 @@ export class DesktopHistorySession {
     void this.enqueue(() => this.refresh()).catch(() => {});
   }
   stop() { this.live = false; this.changes++; this.publish(null); }
-  select(id?: string) { this.foreground = id; }
+  select(id?: string) { this.foreground = id; this.lastRetiredVisit.clear(); }
   visible(id: string) {
     return !this.hidden.has("*") && !this.hidden.has(id) &&
       this.state?.conversations.find(c => c.conversation_id === id && !c.suspended);
@@ -70,20 +82,21 @@ export class DesktopHistorySession {
   // Serializing only the local operations lets an invalidation fence a remote response
   // that started before it, even when the user is offline or the service is slow.
   private write(change: Change, generation?: string) {
-    return this.enqueue(async () => {
+    return pendingWrite(() => this.enqueue(async () => {
       if (!this.current()) return;
       if (!this.state) await this.refresh();
       const active = this.state?.generation;
       if (!active || (generation !== undefined && generation !== active)) return;
       await desktopHistoryApi.write({...change, generation:active});
       await this.refresh();
-    });
+    }));
   }
 
   async invalidate(change: Extract<Change, {action:"forget" | "suspend"}> | {action:"clear" | "forget_origin"}) {
     const id = "conversation_id" in change ? change.conversation_id : "*";
     const mark = ++this.changes;
-    if (id === "*") this.cacheGeneration++;
+    if (id === "*") this.cacheGeneration = mark;
+    else if (change.action === "forget" && !change.message_id && id === this.foreground) this.lastRetiredVisit.set(id,mark);
     this.hidden.set(id, mark);
     if (this.state) this.publish({...this.state});
     try {
@@ -99,11 +112,13 @@ export class DesktopHistorySession {
   }
 
   private async verify(id: string, ids: string[]) {
+    const mark = this.changes;
+    const generation = this.state?.generation;
     const op = chatRequest("reconcileReadHistory", {params:{conversation_id:id}, body:{message_ids:ids}});
-    const res = await authFetch(op.path, op.init);
+    const res = await authFetch(op.path, {...op.init, signal:AbortSignal.timeout(8000)});
     if (res.ok) return op.decode(await res.json());
-    if (!this.current()) return null;
     const error = await readHttpError(res);
+    if (!this.current() || this.changes !== mark || this.state?.generation !== generation) return null;
     if (res.status === 404 && !error.code && error.detail === "not found") {
       this.incompatible = true;
       await this.invalidate({action:"forget_origin"});
@@ -113,8 +128,12 @@ export class DesktopHistorySession {
     return null;
   }
 
-  async seen(id: string, title: string, ids: string[], visit: number) {
-    if (!this.current() || !this.state || this.incompatible || visit !== this.cacheGeneration ||
+  seen(id: string, title: string, ids: string[], visit: number) {
+    return pendingWrite(() => this.saveVisible(id,title,ids,visit));
+  }
+
+  private async saveVisible(id: string, title: string, ids: string[], visit: number) {
+    if (!this.current() || !this.state || this.incompatible || visit !== this.visitGeneration(id) ||
         !useAuthStore.getState().accessToken || this.hidden.has("*") || this.hidden.has(id)) return;
     const before = this.state;
     const mark = this.changes;
@@ -139,6 +158,10 @@ export class DesktopHistorySession {
     const mark = this.changes;
     const result = await this.verify(id,item.message_ids);
     if (!result || !this.current() || this.changes !== mark || this.state?.generation !== directory.generation) return;
+    if (result.dissolved_at || item.revision !== result.execution_cleanup_revision || (item.role === "member" && result.access !== "member")) {
+      await this.invalidate({action:"forget",conversation_id:id});
+      return;
+    }
     await this.write({action:"reconcile",conversation_id:id,role:result.access,revision:result.execution_cleanup_revision,
       dissolved:Boolean(result.dissolved_at),queried_ids:item.message_ids,
       messages:result.items.flatMap(row => row.message ? [row.message] : [])}, directory.generation);

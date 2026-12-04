@@ -51,7 +51,8 @@ function humanText(content: string, names: ReadonlyMap<string, string>): string 
     let end = 0;
     const parts: string[] = [];
     function collect(node: MarkdownNode) {
-      if (['image','imageReference','link','linkReference','definition','html'].includes(node.type) && node.position) {
+      const mediaTag = node.type === 'html' && /^<\/?(?:img|video|audio|source|picture|iframe)\b/i.test(node.value ?? '');
+      if ((mediaTag || ['image','imageReference','link','linkReference','definition'].includes(node.type)) && node.position) {
         parts.push(content.slice(end, node.position.start.offset), markdownText(node, names));
         end = node.position.end.offset!;
       } else {

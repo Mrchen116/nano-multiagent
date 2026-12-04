@@ -1941,10 +1941,10 @@ fn persist_auth_session_from_im(
     if principal_changed {
         let mut history = state.read_history.lock().unwrap();
         if let Some(old) = previous {
-            history.forget_identity(&HistoryScope::new(im_origin, &old.user_id)).map_err(|e| e.to_string())?;
+            let _ = history.forget_identity(&HistoryScope::new(im_origin, &old.user_id));
         }
         // A fresh login cannot inherit a previously interrupted logout for this principal.
-        history.forget_identity(&HistoryScope::new(im_origin, &user_id)).map_err(|e| e.to_string())?;
+        let _ = history.forget_identity(&HistoryScope::new(im_origin, &user_id));
     }
     let mut updated = sessions.clone();
     updated.by_origin.insert(im_origin.to_string(), entry.clone());

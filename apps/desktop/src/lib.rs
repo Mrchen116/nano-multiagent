@@ -532,8 +532,7 @@ pub fn run_from_env() -> Result<(), String> {
                 let exit_coord = coord_setup.clone();
                 tokio::spawn(async move {
                     if rx.await.is_ok() {
-                        exit_coord.explicit_quit.store(true, Ordering::SeqCst);
-                        exit_handle.exit(0);
+                        exit_coord.quit_after_history(&exit_handle);
                     }
                 });
             }

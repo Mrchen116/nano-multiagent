@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { DesktopHistoryConversation } from "@nano/product-contracts/desktop-http";
 import { getDesktopBootContext } from "../../desktop/desktop-context";
@@ -35,12 +35,30 @@ export function useDesktopHistory() {
   return {session,directory};
 }
 
+/** Text, not image boxes or loading labels, must intersect the clipped reading viewport. */
+export function hasVisibleMessageText(el:HTMLElement) {
+  const clip = el.closest(".chat-pane-messages")?.getBoundingClientRect();
+  if (!clip) return false;
+  const left = Math.max(0,clip.left), top = Math.max(0,clip.top);
+  const right = Math.min(innerWidth,clip.right), bottom = Math.min(innerHeight,clip.bottom);
+  const walker = document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.textContent?.trim() || node.parentElement?.closest('.chat-message-image-state, .chat-message-image, .sr-only, [aria-hidden="true"], .im-code-copy')) continue;
+    range.selectNodeContents(node);
+    for (const rect of range.getClientRects()) {
+      if (rect.width > 0 && rect.height > 0 && rect.left < right && rect.right > left && rect.top < bottom && rect.bottom > top) return true;
+    }
+  }
+  return false;
+}
+
 /** Observe the displayed message body itself. A visible preview or thread root never admits children. */
 export function useCaptureDesktopText(ref: RefObject<HTMLDivElement | null>, id?: string, title?: string) {
   const {session,directory} = useDesktopHistory();
   const online = useAuthStore(s => Boolean(s.accessToken));
   const ready = Boolean(directory);
-  const visit = useMemo(() => session?.visitGeneration(),[session,id]);
+  const visit = useMemo(() => id ? session?.visitGeneration(id) : undefined,[session,id]);
   useEffect(() => { session?.select(id); return () => session?.select(undefined); }, [session,id]);
   useEffect(() => {
     const root = ref.current;
@@ -56,7 +74,7 @@ export function useCaptureDesktopText(ref: RefObject<HTMLDivElement | null>, id?
         if (!messageId) continue;
         if (el.hasAttribute("data-history-local")) {
           if (!touched.has(messageId)) { localIds.push(messageId); touched.add(messageId); }
-        } else if (online && title && !seen.has(messageId)) {
+        } else if (online && title && !seen.has(messageId) && hasVisibleMessageText(el)) {
           newIds.push(messageId); seen.add(messageId);
         }
       }
@@ -94,9 +112,14 @@ export function useCaptureDesktopText(ref: RefObject<HTMLDivElement | null>, id?
       }
     });
     mutations.observe(root,{childList:true,subtree:true,attributes:true,attributeFilter:["data-history-message"]});
+    let frame = 0;
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame=0; record(); });
+    };
+    root.addEventListener("scroll",onScroll,true);
     window.addEventListener("focus",record);
     document.addEventListener("visibilitychange",record);
-    return () => { observer.disconnect(); mutations.disconnect(); window.removeEventListener("focus",record); document.removeEventListener("visibilitychange",record); };
+    return () => { cancelAnimationFrame(frame); root.removeEventListener("scroll",onScroll,true); observer.disconnect(); mutations.disconnect(); window.removeEventListener("focus",record); document.removeEventListener("visibilitychange",record); };
   }, [session,ready,ref,id,title,online,visit]);
 }
 
@@ -112,19 +135,66 @@ export function DesktopTopicLinks({topics,onOpen}: {topics:DesktopHistoryConvers
   </nav>;
 }
 
-export function DesktopHistoryRows({id,root=null,empty=null}: {id:string;root?:string|null;empty?:ReactNode}) {
+export function useDesktopHistoryPage(id: string, root: string | null) {
   const {session,directory} = useDesktopHistory();
-  const {t} = useTranslation();
   const available = Boolean(session?.visible(id));
   const result = useQuery({
     queryKey:["desktop-read-text",session?.origin,session?.userId,directory?.generation,id,root],
     queryFn:() => session!.read(id,root), enabled:available, networkMode:"always",
     retry:false, staleTime:Infinity, gcTime:0,
   });
-  const rows = available ? result.data?.messages : null;
+  return available ? result.data : null;
+}
+
+type ReadingAnchor = {id:string; offset:number};
+const readingAnchors = new WeakMap<DesktopHistorySession, Map<string,ReadingAnchor>>();
+function scopeKey(id:string,root:string|null) { return JSON.stringify([id,root]); }
+
+/** Restore the actual text row when the online reader replaces its offline presentation. */
+export function restoreDesktopReadingAnchor(session: DesktopHistorySession | null, viewport:HTMLElement, id:string, root:string|null, consume:boolean) {
+  const key = scopeKey(id,root);
+  const anchors = session && readingAnchors.get(session);
+  const saved = anchors?.get(key);
+  if (!saved) return false;
+  const row = Array.from(viewport.querySelectorAll<HTMLElement>("[data-message-id]")).find(el => el.dataset.messageId === saved.id);
+  if (!row) return false;
+  viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - saved.offset;
+  if (consume) anchors!.delete(key);
+  return true;
+}
+
+type SavedRowsProps = {id:string;root?:string|null;empty?:ReactNode;onlineIds?:ReadonlySet<string>;onlyId?:string};
+
+export function DesktopHistoryRows(props: SavedRowsProps) {
+  const session = useContext(Context);
+  return session ? <SavedRows {...props}/> : <>{props.empty}</>;
+}
+
+function SavedRows({id,root=null,empty=null,onlineIds,onlyId}: SavedRowsProps) {
+  const session = useContext(Context);
+  const page = useDesktopHistoryPage(id,root);
+  const {t} = useTranslation();
+  const list = useRef<HTMLDivElement>(null);
+  const rows = page?.messages.filter(row => (!onlyId || row.id === onlyId) && !onlineIds?.has(row.id));
+  useLayoutEffect(() => {
+    const el = list.current?.closest<HTMLElement>(".chat-pane-messages");
+    if (!el || !session || onlineIds?.size || onlyId) return;
+    const key = scopeKey(id,root);
+    const anchors = readingAnchors.get(session) ?? new Map<string,ReadingAnchor>();
+    readingAnchors.set(session,anchors);
+    if (!restoreDesktopReadingAnchor(session,el,id,root,false)) el.scrollTop = el.scrollHeight;
+    const remember = () => {
+      if (el.scrollHeight - el.scrollTop - el.clientHeight < 48) { anchors.delete(key); return; }
+      const top = el.getBoundingClientRect().top;
+      const row = Array.from(el.querySelectorAll<HTMLElement>("[data-message-id]")).find(node => node.getBoundingClientRect().bottom > top);
+      if (row?.dataset.messageId) anchors.set(key,{id:row.dataset.messageId,offset:row.getBoundingClientRect().top-top});
+    };
+    el.addEventListener("scroll",remember);
+    return () => el.removeEventListener("scroll",remember);
+  }, [session,id,root,Boolean(rows?.length),Boolean(onlineIds?.size),onlyId]);
   if (!rows?.length) return <>{empty}</>;
-  return <div data-testid={root ? "desktop-history-thread" : "desktop-history-main"} className="desktop-history-rows">
-    <small>{t("chat.messagePane.savedText")}</small>
+  return <div ref={list} data-testid={onlyId ? "desktop-history-root" : root ? "desktop-history-thread" : "desktop-history-main"} className="desktop-history-rows">
+    {!onlyId && <small>{t("chat.messagePane.savedText")}</small>}
     {rows.map(row => <article className="desktop-history-row" key={row.id} data-message-id={row.id}>
       <header><strong>{row.author}</strong> <time dateTime={row.created_at}>{new Date(row.created_at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</time></header>
       <div className="chat-bubble-card" data-history-local="" data-history-chat={id} data-history-message={row.id}>{row.text}</div>
@@ -146,7 +216,7 @@ export function DesktopPendingHistory({chat,root,onOpen,onClose}: {chat:DesktopH
     {root && <aside className="chat-thread-column" aria-label={t("chat.messagePane.threadTitle")}>
       <header className="chat-pane-header"><h2 className="chat-pane-title">{t("chat.messagePane.threadTitle")}</h2>
         <button type="button" className="chat-pane-back" onClick={onClose} aria-label={t("common.close")}>×</button></header>
-      <div className="chat-pane-messages"><DesktopHistoryRows id={chat.conversation_id} root={root} empty={missing}/></div>
+      <div className="chat-pane-messages"><DesktopHistoryRows id={chat.conversation_id} onlyId={root}/><DesktopHistoryRows id={chat.conversation_id} root={root} empty={missing}/></div>
     </aside>}
   </section>;
 }
@@ -161,7 +231,7 @@ export function DesktopHistorySettings() {
   const bytes = directory.bytes;
   return <section className="settings-card settings-section">
     <h2>{t("chat.messagePane.localText")}</h2>
-    <p>{t("chat.messagePane.localTextUsage",{used:new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(bytes < 1000000 ? bytes/1000 : bytes/1000000),unit:bytes < 1000000 ? "kB" : "MB"})}</p>
+    {!failed && <p>{t("chat.messagePane.localTextUsage",{used:new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(bytes < 1000000 ? bytes/1000 : bytes/1000000),unit:bytes < 1000000 ? "kB" : "MB"})}</p>}
     <p>{t("chat.messagePane.localTextScope")}</p>
     <button className="im-btn" type="button" disabled={busy || !bytes} onClick={async () => {
       setBusy(true); setFailed(false);

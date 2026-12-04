@@ -1,7 +1,7 @@
-import { DesktopHistoryRows } from "../desktop-history-view";
+import { DesktopHistoryRows, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
 import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { randomUuid } from "../../../random-uuid";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ArrowUp, Bell, BellRing, PanelRight, Reply, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -48,15 +48,27 @@ interface ThreadColumnProps {
 export function ThreadColumn({ conversation, rootId, targetId, selfUserId, composerStore, mentionCandidates, isMobile,
   onRead, onSent, onClose, renderAvatar, renderBody, renderQuote, renderReceipt }: ThreadColumnProps) {
   const { t } = useTranslation();
+  const {session:desktopHistory} = useDesktopHistory();
   const queryClient = useQueryClient();
   const key = ["chat", "thread", conversation.id, rootId, selfUserId];
   const params = {conversation_id:conversation.id,root_id:rootId};
-  const {data, isError, refetch} = useQuery({
+  const thread = useQuery({
     queryKey: key, queryFn: async ({signal}) => {
       const op = chatRelayHttp.thread.request({params});
       return op.decode(await authFetchJson(op.path,{...op.init,signal},"readThread"));
-    }, gcTime: 0
+    }, gcTime: 0,
+    retry: (count,error) => ![403,404,422].includes((error as {status?:number}).status ?? 0) && count < 3,
   });
+  const {isError,refetch} = thread;
+  const status = (thread.error as {status?:number} | null)?.status;
+  const goneRoot = (status === 404 && thread.error?.message.endsWith("thread root not found"))
+    || (status === 422 && thread.error?.message.endsWith("thread root is not available"));
+  const denied = goneRoot || status === 403 || status === 404;
+  const data = denied ? undefined : thread.data;
+  useEffect(() => {
+    if (!denied || !desktopHistory) return;
+    void desktopHistory.invalidate({action:"forget",conversation_id:conversation.id,...(goneRoot ? {message_id:rootId} : {})}).catch(() => {});
+  },[denied,goneRoot,desktopHistory,conversation.id,rootId]);
   const store = composerStore ?? composerStoreFor(selfUserId ?? null);
   const draftKey = threadDraftKey(conversation.id, rootId);
   const { snapshot, readDraft, sending, isSending, setSending } = useComposerDraft(store, draftKey, conversation.id);
@@ -116,6 +128,10 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
       return;
     }
     const node = scrollerRef.current;
+    if (node && !targetId && restoreDesktopReadingAnchor(desktopHistory,node,conversation.id,rootId,true)) {
+      trackScroll();
+      return;
+    }
     if (node && stickRef.current) {
       node.scrollTop = node.scrollHeight;
       markVisibleTail();
@@ -205,7 +221,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
   }
   function bubble(message: Message) {
     if (message.system_notice) {
-      return <div key={message.id} id={`thread-message-${message.id}`} tabIndex={-1}
+      return <div key={message.id} id={`thread-message-${message.id}`} data-message-id={message.id} tabIndex={-1}
         className={`chat-bubble-system${highlight === message.id ? " im-work-message-target" : ""}`}>
         {message.content}
       </div>;
@@ -213,7 +229,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
     const sender = message.sender;
     const name = sender.display_name || sender.id;
 
-    return <div key={message.id} id={`thread-message-${message.id}`} tabIndex={-1}
+    return <div key={message.id} id={`thread-message-${message.id}`} data-message-id={message.id} tabIndex={-1}
       className={`chat-thread-message${highlight === message.id ? " im-work-message-target" : ""}`}>
       {renderAvatar(message)}
       <div className="chat-thread-message-body">
@@ -257,9 +273,11 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
       <div className="chat-pane-message-list">
         {data && <>{bubble(data.root)}
           {(() => { const replyCount = data.items.filter(item => !item.message.system_notice).length; return <div className="chat-thread-replies" role="separator">{t("chat.messagePane.threadCount", {n: replyCount, count: replyCount})}</div>; })()}
+          <DesktopHistoryRows id={conversation.id} root={rootId} onlineIds={new Set(data.items.map(item => item.message.id))}/>
           {data.items.map(item => bubble(item.message))}
         </>}
-        {!data && <DesktopHistoryRows id={conversation.id} root={rootId} empty={!isError && <p role="status">{t("common.loading")}</p>} />}
+        {!data && !denied && <DesktopHistoryRows id={conversation.id} onlyId={rootId}/>}
+        {!data && !denied && <DesktopHistoryRows id={conversation.id} root={rootId} empty={!isError && <p role="status">{t("common.loading")}</p>} />}
         {isError && <button className="tasks-button" onClick={() => void refetch()}>{t("chat.messagePane.threadRetry")}</button>}
       </div>
     </div>
