@@ -43,6 +43,8 @@ export interface EvaluationOutboundRecord {
   asOwner: boolean;
   messageId?: string;
   createdAt: string;
+  conversationTitle?: string;
+  recipientDisplayNames?: string[];
   taskCards?: TaskCardRef[];
   interactive?: unknown;
 }
@@ -319,7 +321,7 @@ export class EvaluationChat {
     return { conversationId: options.conversationId };
   }
 
-  /** Insert an observed message at an exact historical/logical timestamp and emit PA observation wakeups. */
+  /** Insert an observed message at an exact historical/logical timestamp, optionally suppressing unread wakeups when seeding prior history. */
   seedObservedMessage(options: {
     conversationId: string;
     senderUsername: string;
@@ -327,6 +329,7 @@ export class EvaluationChat {
     createdAtMs: number;
     senderDisplayName?: string;
     taskCards?: TaskCardRef[];
+    historical?: boolean;
   }): { messageId: string } {
     const at = new Date(options.createdAtMs).toISOString();
     const sender = options.senderUsername === `owner:${this.options.ownerId}` || options.senderUsername === 'owner'
@@ -355,10 +358,36 @@ export class EvaluationChat {
       );
       this.ctx.db.prepare("UPDATE conversation_events SET created_at=?,payload_json=json_set(payload_json,'$.created_at',?) WHERE message_id=?")
         .run(at, at, inserted.id);
-      this.ctx.db.prepare('UPDATE pa_source_events SET created_at=? WHERE message_id=?').run(at, inserted.id);
+      if (options.historical) {
+        this.ctx.db.prepare('DELETE FROM pa_source_events WHERE message_id=?').run(inserted.id);
+      } else {
+        this.ctx.db.prepare('UPDATE pa_source_events SET created_at=? WHERE message_id=?').run(at, inserted.id);
+      }
       return inserted;
     });
     return { messageId: message.id };
+  }
+
+  private readConversationRecipients(conversationId: string): {
+    conversationTitle?: string;
+    recipientDisplayNames?: string[];
+  } {
+    const conv = one(this.ctx.db, 'SELECT title FROM conversations WHERE id=?', conversationId);
+    const rows = all(
+      this.ctx.db,
+      `SELECT u.display_name FROM conversation_participants cp
+       JOIN users u ON u.id = cp.user_id
+       WHERE cp.conversation_id = ? AND cp.user_id NOT IN (?, ?)
+       ORDER BY u.display_name`,
+      conversationId,
+      this.options.ownerId,
+      this.agentUserId,
+    );
+    const names = rows.map(row => String(row.display_name ?? '').trim()).filter(Boolean);
+    return {
+      ...(conv?.title ? { conversationTitle: String(conv.title) } : {}),
+      ...(names.length ? { recipientDisplayNames: names } : {}),
+    };
   }
 
   private readOutboundMessage(messageId: string) {
@@ -397,14 +426,16 @@ export class EvaluationChat {
       const msgId = typeof resPayload.message_id === 'string' ? resPayload.message_id : undefined;
       const msg = msgId ? this.readOutboundMessage(msgId) : undefined;
       const interactive = this.buildInteractivePayload(msg);
+      const convId = String(resPayload.conversation_id ?? msg?.conversation_id ?? this.options.conversationId);
       this.outbound.push({
         channel: 'agent.message',
-        conversationId: String(resPayload.conversation_id ?? msg?.conversation_id ?? this.options.conversationId),
+        conversationId: convId,
         target: String(payload.to ?? payload.target ?? ''),
         content: String(msg?.content ?? payload.text ?? payload.content ?? ''),
         asOwner: false,
         messageId: msgId,
         createdAt: String(msg?.created_at ?? new Date().toISOString()),
+        ...this.readConversationRecipients(convId),
         ...(msg?.task_cards_json ? { taskCards: JSON.parse(String(msg.task_cards_json)) } : {}),
         ...(interactive ? { interactive } : {}),
       });
@@ -413,14 +444,16 @@ export class EvaluationChat {
       if (result.state === 'confirmed' && typeof result.message_id === 'string') {
         const msg = this.readOutboundMessage(result.message_id);
         const interactive = this.buildInteractivePayload(msg);
+        const convId = String(result.conversation_id ?? msg?.conversation_id ?? '');
         this.outbound.push({
           channel: 'pa.action.commit',
-          conversationId: String(result.conversation_id ?? msg?.conversation_id ?? ''),
-          target: `conversation:${String(result.conversation_id ?? msg?.conversation_id ?? '')}`,
+          conversationId: convId,
+          target: `conversation:${convId}`,
           content: String(msg?.content ?? ''),
           asOwner: msg?.sender_user_id === this.options.ownerId,
           messageId: result.message_id,
           createdAt: String(msg?.created_at ?? new Date().toISOString()),
+          ...(convId ? this.readConversationRecipients(convId) : {}),
           ...(msg?.task_cards_json ? { taskCards: JSON.parse(String(msg.task_cards_json)) } : {}),
           ...(interactive ? { interactive } : {}),
         });

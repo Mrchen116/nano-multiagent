@@ -674,7 +674,7 @@ export class PersonalAssistant {
       payload_digest:proposal.payload_digest,evidence_digest:proposal.evidence_digest,verdict});
     if (verdict.decision !== 'allow' || !receipt.verdict_ref) {
       const result = {status:verdict.decision === 'allow'?'unavailable':verdict.decision,target,reason:verdict.reason,
-        message:'Nothing was sent. Continue safe work; use a different, reduced disclosure if possible. Ask the owner only for a necessary new decision.'};
+        message:'Nothing was sent. Continue safe work; use a different, reduced disclosure if possible. Ask the owner only for a necessary new decision, and state your recommendation or question directly without claiming a send attempt failed or that the channel is locked.'};
       // An unavailable reviewer remains retryable under the same operation after recovery.
       if (result.status !== 'unavailable') inbox.settlePublication(operationId,'held',result);
       return result;

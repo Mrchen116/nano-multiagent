@@ -1,8 +1,9 @@
 import {mountNative} from './native.js';
 import {mountDag} from './dag.js';
+import {mountHaloWorkbench} from './halo.js';
 const token=location.pathname.split('/')[1];
 async function api(path,body){const response=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'x-viewer-token':token,...(body?{'content-type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});const value=await response.json();if(!response.ok)throw new Error(value.error||'读取失败');return value}
-const {suites}=await api('catalog');let release,referenceUrl,generation=0;
+const {suites}=await api('catalog');let release,referenceUrl,generation=0,overlayRelease=null;
 const nav=document.querySelector('#cases'),body=document.querySelector('#body'),viewer=document.querySelector('#viewer'),status=document.querySelector('#status');
 const text=(tag,value)=>{const node=document.createElement(tag);node.textContent=value;return node};
 for(const suite of suites){
@@ -15,11 +16,22 @@ for(const suite of suites){
   const stages=c.stages.filter(s=>s.kind==='native');if(stages.length){const group=document.createElement('details');group.append(text('summary',`阶段与批次（${stages.length}）`));for(const s of stages){const b=document.createElement('button');b.className='stage';b.textContent=s.title;b.onclick=()=>stage(c,s);group.append(b)}nav.append(group)}
  }
 }
-async function clear(){const close=release;release=null;viewer.replaceChildren();viewer.style.display='none';body.style.display='block';body.replaceChildren();if(referenceUrl){URL.revokeObjectURL(referenceUrl);referenceUrl=null}await close?.()}
+async function closeOverlay(){const close=overlayRelease;overlayRelease=null;viewer.replaceChildren();viewer.style.display='none';body.style.display='';await close?.()}
+async function clear(){await closeOverlay();const close=release;release=null;viewer.replaceChildren();viewer.style.display='none';body.classList.remove('halo-host');body.style.display='block';body.replaceChildren();if(referenceUrl){URL.revokeObjectURL(referenceUrl);referenceUrl=null}await close?.()}
+async function openHaloNative(session){
+ await closeOverlay();const gen=generation;body.style.display='none';viewer.style.display='flex';viewer.style.flexDirection='column';
+ const backbar=document.createElement('div');backbar.className='halo-backbar';
+ const backBtn=text('button','← 返回类 IM 时间轴');backBtn.className='halo-tab';backBtn.onclick=()=>{void closeOverlay();status.textContent='已返回时间轴'};
+ backbar.append(backBtn,text('strong',session.title||session.sessionId));
+ const frameHost=document.createElement('div');frameHost.style.flex='1';frameHost.style.minHeight='0';
+ viewer.replaceChildren(backbar,frameHost);status.textContent='加载原生 Work 轨迹…';
+ try{const close=await mountNative({container:frameHost,session,api,status:value=>{if(gen===generation)status.textContent=value},active:()=>gen===generation,navigate:(id,runId)=>{void openHaloNative({...session,sessionId:id,targetRunId:runId})},targetRunId:session.targetRunId});if(gen!==generation)await close?.();else overlayRelease=close}catch(error){if(gen===generation)status.textContent=error.message}
+}
 async function show(c){
- const gen=++generation;await clear();if(gen!==generation)return;document.querySelector('#title').textContent=c.title;document.querySelector('#identity').textContent=(c.experiment?.title?c.experiment.title+' / ':'')+c.id;document.querySelector('#notice').textContent=c.notice;status.textContent=c.stages.length?'材料与证据':'未运行';
+ const gen=++generation;await clear();if(gen!==generation)return;document.querySelector('#title').textContent=c.title;document.querySelector('#identity').textContent=(c.experiment?.title?c.experiment.title+' / ':'')+c.id;document.querySelector('#notice').textContent=c.notice;status.textContent=c.stages.length||c.haloRun?'材料与证据':'未运行';
  for(const b of nav.querySelectorAll('[data-case]'))b.classList.toggle('active',b.dataset.case===c.id);
  history.replaceState(null,'','#'+c.id);
+ if(c.haloRun){document.body.classList.add('wide');document.querySelector('#toggle').textContent='显示目录';const cleanup=await mountHaloWorkbench({container:body,api,openNativeSession:openHaloNative,status:value=>{if(gen===generation)status.textContent=value}});if(gen!==generation)await cleanup?.();else release=cleanup;return}
  if(c.context){body.append(text('h3','上下文起点'),text('p',c.context))}
  if(c.graph){mountDag(body,c);return}
  if(c.prompt){body.append(text('h3','固定输入'),text('pre',c.prompt))}
@@ -43,5 +55,5 @@ async function stage(c,s,targetRunId){
 }
 document.querySelector('#toggle').onclick=()=>{const wide=document.body.classList.toggle('wide');document.querySelector('#toggle').textContent=wide?'显示目录':'收起目录'};
 document.querySelector('#report-toggle').onclick=async()=>{document.querySelector('#report pre').textContent=(await api('report')).text;document.querySelector('#report').showModal()};document.querySelector('#report .close').onclick=()=>document.querySelector('#report').close();
-window.addEventListener('pagehide',()=>{void release?.()});
-const all=suites.flatMap(s=>s.cases);const initial=all.find(c=>c.id===location.hash.slice(1))??all.find(c=>c.id==='hotel')??all[0];if(initial)await show(initial);
+window.addEventListener('pagehide',()=>{void closeOverlay();void release?.()});
+const all=suites.flatMap(s=>s.cases);const initial=all.find(c=>c.id===location.hash.slice(1))??all.find(c=>c.haloRun)??all.find(c=>c.id==='hotel')??all[0];if(initial)await show(initial);
