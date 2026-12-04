@@ -36,7 +36,7 @@ export interface ListMessagesOptions {
   signal?: AbortSignal;
 }
 
-export type ListMessagesResult = ChatResult<'listMessages'>;
+export type ListMessagesResult = ChatResult<'listMessages'> & {inboxPreview?:true};
 
 export function listUnreadThreads(conversationId: string, signal?: AbortSignal) {
   return readChat(chatRelayHttp.unreadThreads.request({params:{conversation_id:conversationId}}),'listUnreadThreads',signal);

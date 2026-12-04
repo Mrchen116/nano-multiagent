@@ -10,6 +10,9 @@ import { LoginPage } from "../../features/auth/login-page";
 import { setLanguage } from "../../i18n";
 import { AppShell } from "./app-shell";
 
+vi.mock("../../features/chat/inbox-entry", async importOriginal => ({
+  ...await importOriginal<typeof import("../../features/chat/inbox-entry")>(), loadChatInbox: () => listConversations()
+}));
 vi.mock("../../features/chat/chat-api", async () => {
   const actual = await vi.importActual<typeof import("../../features/chat/chat-api")>(
     "../../features/chat/chat-api"

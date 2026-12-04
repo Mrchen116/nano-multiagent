@@ -5,6 +5,9 @@ import { afterEach, beforeEach, vi } from "vitest";
 const listConversations = vi.fn();
 let chatRenderError: Error | undefined;
 
+vi.mock("../features/chat/inbox-entry", async importOriginal => ({
+  ...await importOriginal<typeof import("../features/chat/inbox-entry")>(), loadChatInbox: () => listConversations()
+}));
 vi.mock("../features/chat/chat-workspace-page", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../features/chat/chat-workspace-page")>();
   return {

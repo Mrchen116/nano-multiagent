@@ -1,3 +1,4 @@
+import { forgetInboxEntry } from "./inbox-entry";
 import type { InfiniteData, QueryClient, QueryFilters } from "@tanstack/react-query";
 import type { getMessageContext, ListMessagesResult } from "./chat-api";
 import type { Conversation } from "./chat-types";
@@ -5,6 +6,7 @@ import type { Conversation } from "./chat-types";
 /** Retire all reads after access changes, or only reads preceding a cleanup revision. */
 export function retireChatReadCache(client: QueryClient, conversationId: string, beforeRevision?: number) {
   if (beforeRevision === 0) return;
+  forgetInboxEntry(client, conversationId, beforeRevision);
   for (const resource of ["conversation-detail", "messages", "message-process", "message-context"]) {
     const filter: QueryFilters = {
       queryKey: ["chat", resource, conversationId],

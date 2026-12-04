@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { subscribeUserStream } from "../../realtime/user-stream";
-import { forgetInboxEntry } from "./inbox-entry";
+import { forgetInboxEntry, setInboxStreamGap } from "./inbox-entry";
 import { listConversations } from "./chat-api";
 import { evictUserAvatarBlobs, resetFailedAvatarBlobs } from "./components/avatar-blob-store";
 import { composerStoreFor, forgetComposerConversation, restoreComposerMembership } from "./components/composer-draft-store";
@@ -67,8 +67,15 @@ export function useMembershipCache() {
       }).finally(() => { running = undefined; invalidateOnFailure = false; });
       return running;
     }
-    const unsubscribe = subscribeUserStream({ onRecovery: snapshot => {
-      forgetInboxEntry(client);
+    let continuousAccount: string | null = null;
+    const unsubscribe = subscribeUserStream({ onReadContinuity: account => {
+      if (!account && continuousAccount) setInboxStreamGap(client, continuousAccount, true);
+      if (account) setInboxStreamGap(client, account, false);
+      continuousAccount = account;
+    }, onConnectionStatus: status => {
+      const account = useAuthStore.getState().user?.id;
+      if (status && account) setInboxStreamGap(client, account, true);
+    }, onRecovery: snapshot => {
       for (const [id, revision] of Object.entries(snapshot?.executionCleanupRevisions ?? {})) retireChatReadCache(client, id, revision);
       resetFailedAvatarBlobs();
       void client.resetQueries({ queryKey: ["people-directory", useAuthStore.getState().user?.id] });

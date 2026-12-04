@@ -1012,7 +1012,7 @@ export function ChatWorkspacePage() {
     if (!conversationId || !activeConversation || !messagesQuery.data) return;
     const pageRevision = messagesQuery.data.execution_cleanup_revision ?? 0;
     if (observeExecutionCleanup(conversationId, pageRevision) || pageRevision !== (cleanupRevisions.current.get(conversationId) ?? 0)) return;
-    if (olderMessageIdsRef.current === null) {
+    if (!messagesQuery.data.inboxPreview && olderMessageIdsRef.current === null) {
       setHistoryCursor(messagesQuery.data.next_before_message_id);
       setHasMoreHistory(messagesQuery.data.next_before_message_id !== null);
     }
@@ -1834,8 +1834,8 @@ export function ChatWorkspacePage() {
 
   const isOffline = isOfflineCached || browserOffline || (typeof navigator !== "undefined" && navigator.onLine === false);
   const detailError = conversationDetailQuery.isError && !isAccessDenied(conversationDetailQuery.error) && !activeConversation;
-  const historyError = messagesQuery.isError && !accessDenied && !visibleTimeline.length;
-  const historyReady = streamState.conversation_id === conversationId && hasMoreHistory !== null;
+  const historyError = messagesQuery.isError && !accessDenied && (!visibleTimeline.length || !!messagesQuery.data?.inboxPreview);
+  const historyReady = streamState.conversation_id === conversationId && (hasMoreHistory !== null || (!!messagesQuery.data?.inboxPreview && visibleTimeline.length > 0));
   const waiting = Boolean(conversationId && (!activeConversation || !historyReady) && !detailError && !historyError && !isOffline);
   const [slowConversation, setSlowConversation] = useState<string | null>(null);
   useEffect(() => {

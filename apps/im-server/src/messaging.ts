@@ -1262,7 +1262,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
         remainingBytes -= size;
         pages.push({conversation_id:chat.id, page});
       }
-      return reply.type(chatInboxMediaType).send(attachHumanAvatars(db, {items, recent_pages:pages}));
+      return reply.header('Cache-Control', 'private, no-store').type(chatInboxMediaType).send(attachHumanAvatars(db, {items, recent_pages:pages}));
     }
     return p.kind === "gateway" ? {items} : attachHumanAvatars(db, {items});
   } });
