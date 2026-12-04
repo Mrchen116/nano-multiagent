@@ -419,29 +419,72 @@ struct ConversationView: View {
                 }.font(.caption).disabled(voice.busy || uploading || store.pending[conversationID] != nil || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             if let completion { completionPanel(completion) }
-            VoiceDraftStatus(voice: voice)
-            HStack(alignment: .bottom, spacing: 8) {
-                Menu {
-                    Button(L("照片", "Photos"), systemImage: "photo") { pickingPhoto = true }
-                    Button(L("文件", "Files"), systemImage: "doc") { importing = true }
-                } label: { Image(systemName: uploading ? "hourglass" : "plus.circle").font(.title2).padding(.vertical, 7) }
-                    .disabled(uploading || store.pending[conversationID] != nil).accessibilityLabel(L("添加附件", "Add attachment"))
-                ComposerTextView(text: draft, selection: $selection, editing: $editing, composing: $composing, focusRequest: focusRequest, enabled: store.pending[conversationID] == nil, pastedImage: { image in Task { await uploadImage(image) } })
-                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 8).background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 13))
-                    .overlay(RoundedRectangle(cornerRadius: 13).stroke(NanoTheme.border))
-                    .overlay(alignment: .topLeading) {
-                        if draft.wrappedValue.isEmpty { Text(conversation?.type == "group" ? L("消息，@ 提及成员", "Message, @ to mention") : L("输入消息…", "Message…")).foregroundStyle(NanoTheme.muted).padding(.leading, 13).padding(.top, 9).allowsHitTesting(false) }
+            VoiceDraftStatus(voice: voice, draft: draft.wrappedValue)
+            let hasSendable = !(store.drafts[conversationID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !(store.attachments[conversationID] ?? []).isEmpty
+            let voiceEnabled = store.pending[conversationID] == nil && !store.sending.contains(conversationID)
+            if voice.isLocked {
+                VoiceLockedBar(voice: voice, client: store.client)
+            } else {
+                HStack(alignment: .bottom, spacing: 8) {
+                    Menu {
+                        Button(L("照片", "Photos"), systemImage: "photo") { pickingPhoto = true }
+                        Button(L("文件", "Files"), systemImage: "doc") { importing = true }
+                    } label: { Image(systemName: uploading ? "hourglass" : "plus.circle").font(.title2).padding(.vertical, 7) }
+                        .disabled(uploading || store.pending[conversationID] != nil).accessibilityLabel(L("添加附件", "Add attachment"))
+                        .opacity(voice.isHolding ? 0 : 1)
+                        .allowsHitTesting(!voice.isHolding)
+                    HStack(alignment: .bottom, spacing: 2) {
+                        ComposerTextView(text: draft, selection: $selection, editing: $editing, composing: $composing, focusRequest: focusRequest, enabled: store.pending[conversationID] == nil && !voice.isRecording, pastedImage: { image in Task { await uploadImage(image) } })
+                            .fixedSize(horizontal: false, vertical: true)
+                            .overlay(alignment: .topLeading) {
+                                if draft.wrappedValue.isEmpty {
+                                    Text(conversation?.type == "group" ? L("消息，@ 提及成员", "Message, @ to mention") : L("输入消息…", "Message…"))
+                                        .foregroundStyle(NanoTheme.muted).padding(.leading, 5).padding(.top, 9).allowsHitTesting(false)
+                                }
+                            }
+                            .opacity(voice.isHolding ? 0 : 1)
+                            .allowsHitTesting(!voice.isHolding)
+                        if hasSendable {
+                            VoiceDraftButton(voice: voice, client: store.client, enabled: voiceEnabled, compact: true,
+                                             hasDraftPreview: !(store.drafts[conversationID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                .padding(.bottom, 2)
+                        }
                     }
-                VoiceDraftButton(voice: voice, client: store.client, draft: draft,
-                                 enabled: store.pending[conversationID] == nil && !store.sending.contains(conversationID),
-                                 composing: composing)
-                    .id(conversationID)
-                Button { Task { await store.send(conversationID) } } label: {
-                    if store.sending.contains(conversationID) { ProgressView() } else { Image(systemName: "arrow.up.circle.fill").font(.largeTitle) }
-                }.disabled(voice.busy || store.sending.contains(conversationID) || !uploads.isEmpty || store.pending[conversationID] != nil || ((store.drafts[conversationID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (store.attachments[conversationID] ?? []).isEmpty))
-                    .accessibilityLabel(L("发送", "Send"))
+                    .padding(.leading, 10)
+                    .padding(.trailing, hasSendable ? 4 : 10)
+                    .background(voice.isHolding ? Color.clear : NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 18))
+                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(voice.isHolding ? Color.clear : NanoTheme.border))
+                    .zIndex(hasSendable && voice.isHolding ? 20 : 0)
+                    if hasSendable {
+                        Button { Task { await store.send(conversationID) } } label: {
+                            if store.sending.contains(conversationID) {
+                                ProgressView().frame(width: 36, height: 36)
+                            } else {
+                                Image(systemName: "arrow.up.circle.fill")
+                                    .font(.system(size: 34))
+                                    .frame(width: 40, height: 40)
+                            }
+                        }
+                        .disabled(voice.busy || store.sending.contains(conversationID) || !uploads.isEmpty || store.pending[conversationID] != nil)
+                        .accessibilityLabel(L("发送", "Send"))
+                        .opacity(voice.isHolding ? 0 : 1)
+                        .allowsHitTesting(!voice.isHolding)
+                    } else {
+                        VoiceDraftButton(voice: voice, client: store.client, enabled: voiceEnabled, compact: false)
+                    }
+                }
+                .background {
+                    if voice.isHolding {
+                        VoiceHoldingBar(voice: voice, trailingClearance: hasSendable ? 114 : 74)
+                    }
+                }
             }
-        }.padding(.horizontal, 16).padding(.vertical, 10).background(NanoTheme.surface)
+        }
+        .voiceDraftLifecycle(voice, draft: draft,
+                             enabled: store.pending[conversationID] == nil && !store.sending.contains(conversationID),
+                             composing: composing, scopeID: conversationID)
+        .padding(.horizontal, 16).padding(.vertical, 10).background(NanoTheme.surface)
             .overlay(alignment: .top) { Rectangle().fill(NanoTheme.border).frame(height: 0.5) }
     }
     private func loadEarlier() async {

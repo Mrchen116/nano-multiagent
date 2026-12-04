@@ -79,6 +79,7 @@ const routes = {
   '/im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id/items/:item_id': read,
   '/im/v1/agents/:agent_id/workspace/authorize': route({ POST: 'json' }),
   '/im/v1/attachments/capacity': read,
+  '/im/v1/audio/transcriptions': route({ POST: 'binary' }),
   '/im/v1/auth/config': read,
   '/im/v1/auth/email-code/send': route({ POST: 'json' }),
   '/im/v1/auth/login': route({ POST: 'json' }),

@@ -38,6 +38,7 @@ export const mediaHttp = {
   fileReceipt: imJsonOperation(files,'GET',receipt),
   imageReceipt: imJsonOperation(images,'GET',receipt),
   upload: imUpload('/im/v1/uploads','POST',uploaded),
+  transcribeAudio: imUpload('/im/v1/audio/transcriptions','POST',z.object({ text })),
   uploadImage: imUpload(images,'POST',uploaded),
   uploadFile: imUpload(files,'POST',uploaded),
   readImage: { method:'GET', url:`${images}/:image_id` },

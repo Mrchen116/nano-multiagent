@@ -78,9 +78,12 @@ extension IMClient {
 
 extension IMClient {
     func transcribe(_ audio: Data) async throws -> String {
-        struct Transcript: Decodable, Sendable { let text: String }
-        let result: Transcript = try await request("/im/v1/audio/transcriptions", method: "POST",
-            body: audio, headers: ["Content-Type": "audio/mp4"])
+        struct Transcript: Decodable, Sendable, IMHTTPReply {
+            static let imReplies: Set<IMNativeOperation> = [.mediaTranscribeAudio]
+            let text: String
+        }
+        let result: Transcript = try await encodedRequest(.mediaTranscribeAudio, "/im/v1/audio/transcriptions",
+            body: .binary(audio, contentType: "audio/mp4"))
         return result.text
     }
 }
