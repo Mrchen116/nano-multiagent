@@ -34,21 +34,52 @@ struct ComputerUpdateSection: View {
     @State private var error: String?
 
     var body: some View {
-        Section(L("电脑端更新", "Computer updates")) {
-            LabeledContent(L("更新状态", "Update status"), value: label(update.status))
-            if let target = update.target {
-                LabeledContent(L("发行版本", "Release version"), value: target.version)
-                if let notes = target.release_notes, !notes.isEmpty { Text(notes).font(.callout) }
+        CrewdenSection(L("电脑端更新", "Computer updates")) {
+            CrewdenRow(L("更新状态", "Update status"), symbol: "arrow.down.circle", tone: update.canStart ? .brand : .neutral) {
+                CrewdenStatusPill(text: label(update.status), tone: update.canStart ? .brand : (update.status == "current" || update.status == "succeeded" ? .success : .neutral))
             }
-            if let error { ErrorNotice(message: error) }
+            if let target = update.target {
+                CrewdenDivider()
+                CrewdenKeyValueRow(label: L("发行版本", "Release version"), value: target.version)
+                if let notes = target.release_notes, !notes.isEmpty {
+                    Text(notes)
+                        .font(.caption)
+                        .foregroundStyle(NanoTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                }
+            }
+            if let error {
+                CrewdenFeedbackBanner(error: error)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 8)
+            }
             if update.operation?.cancellable == true {
-                Button(update.operation?.cancel_requested == true ? L("正在取消", "Cancelling") : L("取消更新", "Cancel update")) { Task { await submit(cancel: true) } }
-                    .disabled(!canManage || !update.canCancel || working)
+                CrewdenDivider()
+                Button(update.operation?.cancel_requested == true ? L("正在取消", "Cancelling") : L("取消更新", "Cancel update")) {
+                    Task { await submit(cancel: true) }
+                }
+                .buttonStyle(.crewdenOutlineFull)
+                .disabled(!canManage || !update.canCancel || working)
+                .padding(14)
             } else if update.canStart {
-                Button(L("更新电脑端", "Update computer")) { Task { await submit(cancel: false) } }.disabled(!canManage || working)
+                CrewdenDivider()
+                Button(L("更新电脑端", "Update computer")) {
+                    Task { await submit(cancel: false) }
+                }
+                .buttonStyle(.crewdenPrimaryFull)
+                .disabled(!canManage || working)
+                .padding(14)
             }
             if !update.install_command.isEmpty {
-                NavigationLink(L("安装与恢复说明", "Installation and recovery")) { ComputerInstallView(client: client, recoveryCommand: update.install_command) }
+                CrewdenDivider()
+                NavigationLink {
+                    ComputerInstallView(client: client, recoveryCommand: update.install_command)
+                } label: {
+                    CrewdenNavRow(title: L("安装与恢复说明", "Installation and recovery"), symbol: "terminal", tone: .neutral)
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -111,25 +142,58 @@ struct ComputerInstallView: View {
         return instruction + "\n\n" + command
     }
     var body: some View {
-        Form {
-            if let error { ErrorNotice(message: error); Button(L("重试", "Retry")) { Task { await load() } } }
-            if !loaded && error == nil { ProgressView() }
-            else if loaded && command.isEmpty { Text(L("当前服务暂无安装包。", "This service has no installer available.")) }
-            if !command.isEmpty {
-                Section {
-                    Picker(L("安装方式", "Install method"), selection: $manual) {
-                        Text(L("交给电脑上的助手", "Ask an assistant")).tag(false)
-                        Text(L("在终端执行", "Use Terminal")).tag(true)
-                    }.pickerStyle(.segmented)
-                    Text(content).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                    Button { UIPasteboard.general.string = content; copied = true } label: {
-                        Label(copied ? L("已复制", "Copied") : L("复制到电脑", "Copy instructions"), systemImage: copied ? "checkmark" : "doc.on.doc")
-                    }
-                } footer: {
-                    Text(recoveryCommand == nil ? L("在要连接的电脑上完成安装，再用绑定链接确认。", "Finish installation on the computer and confirm its binding link.") : L("完成后返回设备详情查看实际上报的版本。", "Return to the computer details to see the reported version."))
+        CrewdenFormPage {
+            CrewdenFeedbackBanner(error: error, retryTitle: L("重试", "Retry")) {
+                Task { await load() }
+            }
+            if !loaded && error == nil {
+                CrewdenLoadingCard(title: L("正在获取安装命令…", "Loading installer command…"))
+            } else if loaded && command.isEmpty {
+                CrewdenSection(contentPadding: EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14)) {
+                    Text(L("当前服务暂无安装包。", "This service has no installer available."))
+                        .font(.subheadline)
+                        .foregroundStyle(NanoTheme.muted)
                 }
             }
-        }.navigationTitle(L("连接电脑", "Connect computer")).navigationBarTitleDisplayMode(.inline)
+            if !command.isEmpty {
+                CrewdenSection(
+                    L("安装命令", "Install command"),
+                    footer: recoveryCommand == nil
+                        ? L("在要连接的电脑上完成安装，再用绑定链接确认。", "Finish installation on the computer and confirm its binding link.")
+                        : L("完成后返回设备详情查看实际上报的版本。", "Return to the computer details to see the reported version."),
+                    contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 14, trailing: 14)
+                ) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        CrewdenSegmentControl(
+                            options: [
+                                CrewdenSegmentOption(value: false, title: L("交给电脑上的助手", "Ask an assistant")),
+                                CrewdenSegmentOption(value: true, title: L("在终端执行", "Use Terminal")),
+                            ],
+                            selection: $manual
+                        )
+                        Text(content)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(NanoTheme.ink)
+                            .textSelection(.enabled)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(NanoTheme.border, lineWidth: 1)
+                            }
+                        Button {
+                            UIPasteboard.general.string = content
+                            copied = true
+                        } label: {
+                            Label(copied ? L("已复制", "Copied") : L("复制到电脑", "Copy instructions"), systemImage: copied ? "checkmark" : "doc.on.doc")
+                        }
+                        .buttonStyle(.crewdenPrimaryFull)
+                    }
+                }
+            }
+        }
+        .navigationTitle(L("连接电脑", "Connect computer")).navigationBarTitleDisplayMode(.inline)
         .task { await load() }.onChange(of: manual) { _, _ in copied = false }
     }
     private func load() async {

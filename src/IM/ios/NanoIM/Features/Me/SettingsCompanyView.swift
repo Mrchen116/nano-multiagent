@@ -20,98 +20,155 @@ struct SettingsCompanyView: View {
     @State private var createInvitePresented = false
 
     var body: some View {
-        List {
+        CrewdenFormPage {
             if !user.is_company_admin {
-                ContentUnavailableView(L("仅公司管理员可管理成员", "Administrator access required"), systemImage: "person.crop.circle.badge.exclamationmark", description: Text(L("普通成员不能查看准入列表、批准或停用他人。", "Members cannot view admission records, approve or suspend other accounts.")))
-            } else {
-                SettingsFeedback(error: error, success: feedback)
-                Section {
-                    Text(L("批准后成员可使用公司功能。停用将立即撤销其客户端与名下设备接入，保留历史和配置。", "Approval grants company access. Suspension immediately revokes the member’s clients and devices while retaining history and settings.")).font(.footnote).foregroundStyle(.secondary)
+                CrewdenSection(contentPadding: EdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)) {
+                    VStack(spacing: 8) {
+                        CrewdenIconBadge(symbol: "person.crop.circle.badge.exclamationmark", tone: .warm, size: 42)
+                        Text(L("仅公司管理员可管理成员", "Administrator access required")).font(.headline)
+                        Text(L("普通成员不能查看准入列表、批准或停用他人。", "Members cannot view admission records, approve or suspend other accounts."))
+                            .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                if !loaded && loading { ProgressView(L("加载成员…", "Loading members…")) }
-                if loaded && members.isEmpty { Text(L("没有成员", "No members")) }
-                ForEach(members) { member in
-                    Section {
-                        HStack(alignment: .top, spacing: 12) {
-                            AvatarView(id: .member(member), size: 36)
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(member.name + (member.id == user.id ? L("（你）", " (you)") : "")).font(.headline)
-                                Text("@" + member.username).foregroundStyle(.secondary)
-                                HStack {
-                                    Text(member.is_company_admin ? L("管理员", "Administrator") : L("成员", "Member"))
-                                    Text("·")
-                                    Text(settingsStatus(member.membership_status))
-                                }.font(.subheadline)
-                                Text(L("\(member.node_count) 台设备 · \(member.agent_count) 个 Agent", "\(member.node_count) devices · \(member.agent_count) agents")).font(.caption).foregroundStyle(.secondary)
+            } else {
+                CrewdenFeedbackBanner(error: error, notice: feedback)
+
+                Text(L("批准后成员可使用公司功能。停用将立即撤销其客户端与名下设备接入，保留历史和配置。", "Approval grants company access. Suspension immediately revokes the member’s clients and devices while retaining history and settings."))
+                    .font(.caption)
+                    .foregroundStyle(NanoTheme.muted)
+                    .padding(.horizontal, 4)
+
+                if !loaded && loading {
+                    CrewdenLoadingCard(title: L("加载成员…", "Loading members…"))
+                } else if loaded && members.isEmpty {
+                    CrewdenSection(contentPadding: EdgeInsets(top: 16, leading: 14, bottom: 16, trailing: 14)) {
+                        Text(L("没有成员", "No members")).font(.subheadline).foregroundStyle(NanoTheme.muted)
+                    }
+                } else if !members.isEmpty {
+                    CrewdenSection(L("团队成员", "Team members"), trailing: "\(members.count)") {
+                        ForEach(Array(members.enumerated()), id: \.element.id) { index, member in
+                            if index > 0 { CrewdenDivider() }
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(alignment: .top, spacing: 12) {
+                                    AvatarView(id: .member(member), size: 40)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(member.name + (member.id == user.id ? L("（你）", " (you)") : ""))
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(NanoTheme.ink)
+                                            CrewdenStatusPill(
+                                                text: settingsStatus(member.membership_status),
+                                                tone: member.membership_status == "active" ? .success : (member.membership_status == "pending" ? .warm : .neutral)
+                                            )
+                                        }
+                                        Text("@\(member.username) · \(member.is_company_admin ? L("管理员", "Administrator") : L("成员", "Member"))")
+                                            .font(.caption).foregroundStyle(NanoTheme.muted)
+                                        Text(L("\(member.node_count) 台设备 · \(member.agent_count) 个 Agent", "\(member.node_count) devices · \(member.agent_count) agents"))
+                                            .font(.caption2).foregroundStyle(NanoTheme.muted)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+
+                                if member.membership_status == "pending" || member.membership_status == "active" {
+                                    HStack(spacing: 8) {
+                                        if member.membership_status == "pending" {
+                                            Button(L("批准加入", "Approve membership")) { Task { await change(member, approve: true) } }
+                                                .buttonStyle(.crewdenChipAccent)
+                                                .disabled(changing)
+                                        }
+                                        Button(L("生成一次性重置链接", "Reset link")) {
+                                            Task { await generateResetLink(for: member) }
+                                        }
+                                        .buttonStyle(.crewdenChip)
+                                        .disabled(changing)
+
+                                        Spacer(minLength: 0)
+
+                                        if member.membership_status == "active" {
+                                            Button(L("停用成员", "Suspend"), role: .destructive) { error = nil; suspendTarget = member }
+                                                .buttonStyle(.crewdenChip)
+                                                .disabled(changing)
+                                        }
+                                    }
+                                }
                             }
-                        }
-                        if member.membership_status == "pending" {
-                            Button(L("批准加入", "Approve membership")) { Task { await change(member, approve: true) } }.disabled(changing)
-                        }
-                        if member.membership_status == "active" || member.membership_status == "pending" {
-                            Button(L("生成一次性重置链接", "Generate one-time reset link")) {
-                                Task { await generateResetLink(for: member) }
-                            }.disabled(changing)
-                        }
-                        if member.membership_status == "active" {
-                            Button(L("停用成员", "Suspend member"), role: .destructive) { error = nil; suspendTarget = member }.disabled(changing)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
                         }
                     }
-                }
-                Section {
-                    if cursor != nil { Button(L("加载更多", "Load more")) { Task { await load(more: true) } }.disabled(loading || changing) }
-                    Button(loading ? L("刷新中…", "Refreshing…") : L("刷新成员", "Refresh members")) { Task { await load() } }.disabled(loading || changing)
                 }
 
-                Section {
-                    Button(L("创建注册邀请码", "Create registration invite")) {
+                HStack(spacing: 8) {
+                    if cursor != nil {
+                        Button(L("加载更多", "Load more")) { Task { await load(more: true) } }
+                            .buttonStyle(.crewdenOutlineFull)
+                            .disabled(loading || changing)
+                    }
+                    Button(loading ? L("刷新中…", "Refreshing…") : L("刷新成员", "Refresh members")) { Task { await load() } }
+                        .buttonStyle(.crewdenSecondaryFull)
+                        .disabled(loading || changing)
+                }
+
+                CrewdenSection(L("注册邀请码", "Registration invites"), trailing: invites.isEmpty ? nil : "\(invites.count)") {
+                    Button {
                         error = nil; feedback = nil
                         createInvitePresented = true
+                    } label: {
+                        Label(L("创建注册邀请码", "Create registration invite"), systemImage: "plus.circle.fill")
                     }
+                    .buttonStyle(.crewdenPrimaryFull)
                     .disabled(changing)
+                    .padding(14)
+
                     if invitesLoading && invites.isEmpty {
-                        ProgressView(L("加载邀请码…", "Loading invite codes…"))
+                        CrewdenDivider()
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small).tint(NanoTheme.accent)
+                            Text(L("加载邀请码…", "Loading invite codes…")).font(.caption).foregroundStyle(NanoTheme.muted)
+                        }
+                        .padding(14)
                     } else if invites.isEmpty {
+                        CrewdenDivider()
                         Text(L("暂无邀请码。开启邀请码注册模式后，新成员可通过邀请码注册。", "No invite codes yet. When invite registration mode is enabled, new users register with an invite code."))
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .font(.caption)
+                            .foregroundStyle(NanoTheme.muted)
+                            .padding(14)
                     } else {
                         ForEach(invites) { invite in
+                            CrewdenDivider()
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
-                                    Text(invite.code).font(.headline.monospaced())
+                                    Text(invite.code).font(.subheadline.weight(.bold).monospaced())
                                     Spacer()
-                                    Text(inviteStatusLabel(invite.status))
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(invite.status == "active" ? .green : .secondary)
+                                    CrewdenStatusPill(text: inviteStatusLabel(invite.status), tone: invite.status == "active" ? .success : .neutral)
                                 }
                                 if !invite.note.isEmpty {
-                                    Text(invite.note).font(.subheadline)
+                                    Text(invite.note).font(.caption).foregroundStyle(NanoTheme.ink)
                                 }
                                 Text(inviteUsageText(invite))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                HStack(spacing: 12) {
+                                    .font(.caption2)
+                                    .foregroundStyle(NanoTheme.muted)
+                                HStack(spacing: 8) {
                                     Button(L("复制邀请链接", "Copy link")) {
                                         UIPasteboard.general.string = invite.invite_url
                                         feedback = L("已复制邀请链接。", "Invite link copied.")
                                     }
-                                    .buttonStyle(.bordered)
+                                    .buttonStyle(.crewdenChipAccent)
                                     if invite.status == "active" {
                                         Button(L("撤销", "Revoke"), role: .destructive) {
                                             Task { await revokeInvite(invite) }
                                         }
-                                        .buttonStyle(.bordered)
+                                        .buttonStyle(.crewdenChip)
                                         .disabled(changing)
                                     }
                                 }
                                 .padding(.top, 2)
                             }
-                            .padding(.vertical, 4)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
                         }
                     }
-                } header: {
-                    Text(L("注册邀请码", "Registration invites"))
                 }
             }
         }
@@ -140,24 +197,27 @@ struct SettingsCompanyView: View {
         .sheet(isPresented: Binding(get: { generatedReset != nil }, set: { if !$0 { generatedReset = nil } })) {
             if let current = generatedReset {
                 NavigationStack {
-                    Form {
-                        Section {
-                            Text(L("已为 \(current.member.name)（@\(current.member.username)）生成 15 分钟内有效的一次性密码重置链接。请私密发送给本人，链接关闭后不可再次查看。", "Generated a one-time password reset link for \(current.member.name) (@\(current.member.username)), valid for 15 minutes. Share it privately; it will not be shown again once closed."))
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                            Text(current.reply.reset_url)
-                                .font(.footnote.monospaced())
-                                .textSelection(.enabled)
-                            Button(resetLinkCopied ? L("已复制重置链接", "Reset link copied") : L("复制重置链接", "Copy reset link")) {
-                                UIPasteboard.general.string = current.reply.reset_url
-                                resetLinkCopied = true
-                                feedback = L("已复制重置链接。", "Reset link copied.")
-                            }
-                            .buttonStyle(.borderedProminent)
-                            if resetLinkCopied {
-                                Label(L("已复制到剪贴板，可粘贴发送给成员。", "Copied to clipboard. Share it privately with the member."), systemImage: "checkmark.circle.fill")
+                    CrewdenFormPage {
+                        CrewdenSection(contentPadding: EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14)) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text(L("已为 \(current.member.name)（@\(current.member.username)）生成 15 分钟内有效的一次性密码重置链接。请私密发送给本人，链接关闭后不可再次查看。", "Generated a one-time password reset link for \(current.member.name) (@\(current.member.username)), valid for 15 minutes. Share it privately; it will not be shown again once closed."))
                                     .font(.caption)
-                                    .foregroundStyle(.green)
+                                    .foregroundStyle(NanoTheme.muted)
+                                Text(current.reply.reset_url)
+                                    .font(.caption.monospaced())
+                                    .textSelection(.enabled)
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                Button(resetLinkCopied ? L("已复制重置链接", "Reset link copied") : L("复制重置链接", "Copy reset link")) {
+                                    UIPasteboard.general.string = current.reply.reset_url
+                                    resetLinkCopied = true
+                                    feedback = L("已复制重置链接。", "Reset link copied.")
+                                }
+                                .buttonStyle(.crewdenPrimaryFull)
+                                if resetLinkCopied {
+                                    CrewdenFeedbackBanner(notice: L("已复制到剪贴板，可粘贴发送给成员。", "Copied to clipboard. Share it privately with the member."))
+                                }
                             }
                         }
                     }
@@ -286,15 +346,20 @@ private struct CreateInviteSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                if let error { Section { ErrorNotice(message: error) } }
-                Section {
-                    TextField(L("备注（可选，如：给设计团队）", "Note (optional)"), text: $note)
-                    TextField(L("最大使用次数（留空不限）", "Max uses (blank = unlimited)"), text: $maxUsesText)
-                        .keyboardType(.numberPad)
-                    TextField(L("有效期（小时，留空永不过期）", "Expires in hours (blank = never)"), text: $expiresHoursText)
-                        .keyboardType(.numberPad)
+            CrewdenFormPage {
+                CrewdenFeedbackBanner(error: error)
+                CrewdenSection(L("邀请码设置", "Invite settings")) {
+                    CrewdenFieldRow(label: L("备注（可选）", "Note (optional)"), prompt: L("例如：给设计团队", "e.g. For design team"), text: $note)
+                    CrewdenDivider()
+                    CrewdenFieldRow(label: L("最大使用次数", "Max uses"), prompt: L("留空不限", "Blank = unlimited"), text: $maxUsesText, keyboardType: .numberPad)
+                    CrewdenDivider()
+                    CrewdenFieldRow(label: L("有效期（小时）", "Expires in hours"), prompt: L("留空永不过期", "Blank = never"), text: $expiresHoursText, keyboardType: .numberPad)
                 }
+                Button(busy ? L("创建中…", "Creating…") : L("创建邀请码", "Create invite code")) {
+                    Task { await submit() }
+                }
+                .buttonStyle(.crewdenPrimaryFull)
+                .disabled(busy)
             }
             .navigationTitle(L("创建注册邀请码", "Create invite code"))
             .navigationBarTitleDisplayMode(.inline)

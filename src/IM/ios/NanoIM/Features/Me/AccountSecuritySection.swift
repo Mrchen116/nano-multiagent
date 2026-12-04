@@ -24,99 +24,94 @@ struct AccountSecuritySection: View {
     }
 
     var body: some View {
-        Section {
-            if let error { ErrorNotice(message: error) }
-            if let success {
-                Label(success, systemImage: "checkmark.circle.fill")
-                    .font(.footnote)
-                    .foregroundStyle(.green)
+        let lockoutFooter = (security != nil && !(security?.has_password ?? true) && (security?.oauth_providers.count ?? 0) <= 1)
+            ? L("为防止账号锁死，解绑最后一个第三方登录方式前请先设置密码。", "To prevent lockout, set a password before unlinking your last third-party sign-in method.")
+            : nil
+
+        CrewdenSection(L("登录与安全", "Sign-in & security"), footer: lockoutFooter) {
+            if error != nil || success != nil {
+                CrewdenFeedbackBanner(error: error, notice: success)
+                    .padding(12)
+                CrewdenDivider()
             }
             if let security {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L("登录密码", "Password"))
-                        Text(security.has_password
-                             ? L("已设置密码，修改后其他设备将重新登录", "Password is set; changing it signs out other devices")
-                             : L("尚未设置密码，设置后可用用户名或邮箱登录", "No password set yet; add one for password sign-in"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
+                CrewdenRow(
+                    L("登录密码", "Password"),
+                    subtitle: security.has_password
+                        ? L("已设置密码，修改后其他设备将重新登录", "Password is set; changing it signs out other devices")
+                        : L("尚未设置密码，设置后可用用户名或邮箱登录", "No password set yet; add one for password sign-in"),
+                    symbol: "key.fill",
+                    tone: .brand
+                ) {
                     Button(security.has_password ? L("修改", "Change") : L("设置", "Set")) {
                         error = nil; success = nil
                         showPasswordSheet = true
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.crewdenChipAccent)
                 }
 
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L("验证邮箱", "Verified email"))
+                CrewdenDivider()
+
+                CrewdenRow(
+                    L("验证邮箱", "Verified email"),
+                    subtitle: {
                         if let email = security.email, !email.isEmpty {
-                            Text(email + (security.email_verified ? L(" · 已验证", " · Verified") : L(" · 未验证", " · Unverified")))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text(L("未绑定邮箱", "No email linked"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            return email + (security.email_verified ? L(" · 已验证", " · Verified") : L(" · 未验证", " · Unverified"))
                         }
-                    }
-                    Spacer()
+                        return L("未绑定邮箱", "No email linked")
+                    }(),
+                    symbol: "envelope.fill",
+                    tone: .neutral
+                ) {
                     if security.email_enabled {
                         Button(security.email == nil ? L("绑定", "Bind") : L("更换", "Change")) {
                             error = nil; success = nil
                             showEmailSheet = true
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.crewdenChipAccent)
                     }
                 }
 
                 ForEach(allProviders, id: \.self) { provider in
+                    CrewdenDivider()
                     let linked = security.oauth_providers.first { $0.provider == provider }
                     let label = provider == "google" ? "Google" : (provider == "github" ? "GitHub" : provider)
                     let isLastMethod = linked != nil && !security.has_password && security.oauth_providers.count <= 1
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(label)
-                            if let linked {
-                                Text(linked.provider_email ?? L("已绑定", "Linked"))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Text(L("未绑定", "Not linked"))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
+                    CrewdenRow(
+                        label,
+                        subtitle: linked.map { $0.provider_email ?? L("已绑定", "Linked") } ?? L("未绑定", "Not linked"),
+                        symbol: "link",
+                        tone: linked != nil ? .success : .neutral
+                    ) {
                         if linked != nil {
                             Button(busyProvider == provider ? L("处理中…", "Working…") : L("解绑", "Unlink"), role: .destructive) {
                                 Task { await unlink(provider: provider) }
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.crewdenChip)
                             .disabled(busyProvider != nil || isLastMethod)
                         } else if security.available_oauth_providers.contains(provider) {
                             Button(busyProvider == provider ? L("连接中…", "Linking…") : L("绑定", "Link")) {
                                 Task { await link(provider: provider) }
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.crewdenChipAccent)
                             .disabled(busyProvider != nil)
                         }
                     }
                 }
             } else if loading {
-                ProgressView(L("加载安全设置…", "Loading security settings…"))
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small).tint(NanoTheme.accent)
+                    Text(L("加载安全设置…", "Loading security settings…"))
+                        .font(.subheadline)
+                        .foregroundStyle(NanoTheme.muted)
+                }
+                .padding(14)
             } else {
                 Button(L("加载安全设置", "Load security settings")) {
                     Task { await load() }
                 }
-            }
-        } header: {
-            Text(L("登录与安全", "Sign-in & security"))
-        } footer: {
-            if let security, !security.has_password && security.oauth_providers.count <= 1 {
-                Text(L("为防止账号锁死，解绑最后一个第三方登录方式前请先设置密码。", "To prevent lockout, set a password before unlinking your last third-party sign-in method."))
+                .buttonStyle(.crewdenSecondaryFull)
+                .padding(14)
             }
         }
         .task { await load() }
@@ -217,24 +212,27 @@ private struct ChangePasswordSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                if let error { Section { ErrorNotice(message: error) } }
-                Section {
+            CrewdenFormPage {
+                CrewdenFeedbackBanner(error: error)
+                CrewdenSection(
+                    footer: (!confirmPassword.isEmpty && newPassword != confirmPassword)
+                        ? L("两次输入的新密码不一致。", "New passwords do not match.")
+                        : L("保存后当前设备将自动刷新凭据并保持登录，其他设备需要重新登录。", "This device stays signed in with fresh credentials while other devices are signed out.")
+                ) {
                     if hasPassword {
-                        SecureField(L("当前密码", "Current password"), text: $currentPassword)
-                            .textContentType(.password)
+                        CrewdenFieldRow(label: L("当前密码", "Current password"), prompt: L("输入当前密码", "Enter current password"), text: $currentPassword, secure: true)
+                        CrewdenDivider()
                     }
-                    SecureField(L("新密码（至少 8 位）", "New password (8+ characters)"), text: $newPassword)
-                        .textContentType(.newPassword)
-                    SecureField(L("确认新密码", "Confirm new password"), text: $confirmPassword)
-                        .textContentType(.newPassword)
-                } footer: {
-                    if !confirmPassword.isEmpty && newPassword != confirmPassword {
-                        Text(L("两次输入的新密码不一致。", "New passwords do not match.")).foregroundStyle(.red)
-                    } else {
-                        Text(L("保存后当前设备将自动刷新凭据并保持登录，其他设备需要重新登录。", "This device stays signed in with fresh credentials while other devices are signed out."))
-                    }
+                    CrewdenFieldRow(label: L("新密码（至少 8 位）", "New password (8+ characters)"), prompt: L("输入新密码", "Enter new password"), text: $newPassword, secure: true)
+                    CrewdenDivider()
+                    CrewdenFieldRow(label: L("确认新密码", "Confirm new password"), prompt: L("再次输入新密码", "Re-enter new password"), text: $confirmPassword, secure: true)
                 }
+
+                Button(busy ? L("保存中…", "Saving…") : L("保存密码", "Save password")) {
+                    Task { await submit() }
+                }
+                .buttonStyle(.crewdenPrimaryFull)
+                .disabled(!canSubmit)
             }
             .navigationTitle(hasPassword ? L("修改密码", "Change password") : L("设置密码", "Set password"))
             .navigationBarTitleDisplayMode(.inline)
@@ -290,36 +288,50 @@ private struct BindEmailSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                if let error { Section { ErrorNotice(message: error) } }
-                Section(L("邮箱地址", "Email address")) {
-                    TextField(L("输入新邮箱地址", "Enter email address"), text: $email)
-                        .keyboardType(.emailAddress)
-                        .textContentType(.emailAddress)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+            CrewdenFormPage {
+                CrewdenFeedbackBanner(error: error)
+                CrewdenSection(L("邮箱地址", "Email address")) {
+                    CrewdenFieldRow(
+                        label: L("新邮箱地址", "New email address"),
+                        prompt: L("输入新邮箱地址", "Enter email address"),
+                        text: $email,
+                        autocapitalization: .never,
+                        autocorrectionDisabled: true,
+                        keyboardType: .emailAddress
+                    )
+                    CrewdenDivider()
                     Button(cooldownRemaining > 0
                            ? L("重新发送（\(cooldownRemaining)s）", "Resend (\(cooldownRemaining)s)")
                            : L("发送 6 位验证码", "Send 6-digit code")) {
                         Task { await sendCode() }
                     }
+                    .buttonStyle(.crewdenSecondaryFull)
                     .disabled(busy || cooldownRemaining > 0 || email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .padding(14)
                 }
                 if codeSent {
-                    Section(L("验证绑定", "Verify email")) {
-                        TextField(L("输入 6 位验证码", "6-digit code"), text: $code)
-                            .keyboardType(.numberPad)
-                            .textContentType(.oneTimeCode)
+                    CrewdenSection(L("验证绑定", "Verify email")) {
+                        CrewdenFieldRow(
+                            label: L("6 位验证码", "6-digit code"),
+                            prompt: L("输入 6 位验证码", "6-digit code"),
+                            text: $code,
+                            monospaced: true,
+                            autocapitalization: .never,
+                            autocorrectionDisabled: true,
+                            keyboardType: .numberPad
+                        )
+                        CrewdenDivider()
                         Button(busy ? L("验证中…", "Verifying…") : L("确认绑定", "Confirm email")) {
                             Task { await confirm() }
                         }
+                        .buttonStyle(.crewdenPrimaryFull)
                         .disabled(busy || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .padding(14)
                     }
                 }
             }
             .navigationTitle(currentEmail == nil ? L("绑定邮箱", "Bind email") : L("更换邮箱", "Change email"))
             .navigationBarTitleDisplayMode(.inline)
-            .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L("取消", "Cancel")) { dismiss() }.disabled(busy)
