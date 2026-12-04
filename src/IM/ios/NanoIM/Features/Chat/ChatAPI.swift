@@ -75,3 +75,15 @@ extension IMClient {
                           query: IMQuery.mediaUpload(file_name: fileName, conversation_id: conversationID))
     }
 }
+
+extension IMClient {
+    func transcribe(_ audio: Data) async throws -> String {
+        struct Transcript: Decodable, Sendable, IMHTTPReply {
+            static let imReplies: Set<IMNativeOperation> = [.mediaTranscribeAudio]
+            let text: String
+        }
+        let result: Transcript = try await encodedRequest(.mediaTranscribeAudio, "/im/v1/audio/transcriptions",
+            body: .binary(audio, contentType: "audio/mp4"))
+        return result.text
+    }
+}

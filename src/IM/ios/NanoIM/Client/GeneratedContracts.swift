@@ -185,6 +185,7 @@ extension IMHTTPRoute {
         .init("/im/v1/task-graphs", ["GET": .none, "HEAD": .none, "POST": .json]),
         .init("/im/v1/uploads", ["POST": .binary]),
         .init("/im/v1/attachments/capacity", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/audio/transcriptions", ["POST": .binary]),
         .init("/im/v1/auth/config", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/auth/login", ["POST": .json]),
         .init("/im/v1/auth/logout", ["POST": .json]),
@@ -503,6 +504,7 @@ extension IMNativeOperation {
     static let identityRevokeInvite = Self("identity.revokeInvite", "POST", "/im/v1/company/invites/:invite_id/revoke")
     static let mediaCapacity = Self("media.capacity", "GET", "/im/v1/attachments/capacity")
     static let mediaUpload = Self("media.upload", "POST", "/im/v1/uploads")
+    static let mediaTranscribeAudio = Self("media.transcribeAudio", "POST", "/im/v1/audio/transcriptions")
     static let mediaReadImage = Self("media.readImage", "GET", "/im/v1/conversations/:conversation_id/images/:image_id")
     static let mediaReadFile = Self("media.readFile", "GET", "/im/v1/conversations/:conversation_id/attachments/:resource_id")
     static let mediaSetAvatar = Self("media.setAvatar", "PUT", "/im/v1/me/avatar")

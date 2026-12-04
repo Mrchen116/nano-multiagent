@@ -53,6 +53,8 @@ struct ThreadView: View {
     let root: ChatMessage
     @State private var items: [ChatMessage] = []
     @State private var following: Bool?
+    @State private var voice = VoiceDraft()
+    @State private var composing = false
     @State private var draft = ""
     @State private var quote: ChatMessage?
     @State private var sending = false
@@ -153,15 +155,54 @@ struct ThreadView: View {
                     Button(L("取消引用", "Cancel quote")) { self.quote = nil }.font(.caption)
                 }
             }
-            HStack(alignment: .bottom) {
-                TextField(L("写在话题里", "Reply in thread"), text: $draft, axis: .vertical)
-                    .lineLimit(1...5).accessibilityIdentifier("thread.draft")
-                Button { Task { await send() } } label: {
-                    Image(systemName: "arrow.up.circle.fill").font(.title2)
-                }.disabled(sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityLabel(L("发送", "Send")).accessibilityIdentifier("thread.send")
+            VoiceDraftStatus(voice: voice, draft: draft)
+            let hasSendable = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if voice.isLocked {
+                VoiceLockedBar(voice: voice, client: store.client)
+            } else {
+                HStack(alignment: .bottom, spacing: 8) {
+                    HStack(alignment: .bottom, spacing: 2) {
+                        ComposerTextView(text: $draft, selection: .constant(NSRange(location: 0, length: 0)),
+                                         editing: .constant(false), composing: $composing, enabled: !sending && !voice.isRecording,
+                                         accessibilityName: L("写在话题里", "Reply in thread"))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .overlay(alignment: .topLeading) {
+                                if draft.isEmpty {
+                                    Text(L("写在话题里", "Reply in thread")).foregroundStyle(.secondary)
+                                        .padding(.top, 9).padding(.leading, 5).allowsHitTesting(false)
+                                }
+                            }
+                            .accessibilityIdentifier("thread.draft")
+                            .opacity(voice.isHolding ? 0 : 1)
+                            .allowsHitTesting(!voice.isHolding)
+                        if hasSendable {
+                            VoiceDraftButton(voice: voice, client: store.client, enabled: !sending, compact: true, hasDraftPreview: true)
+                                .padding(.bottom, 2)
+                        }
+                    }
+                    .zIndex(hasSendable && voice.isHolding ? 20 : 0)
+                    if hasSendable {
+                        Button { Task { await send() } } label: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.system(size: 32))
+                                .frame(width: 38, height: 38)
+                        }
+                        .disabled(voice.busy || sending)
+                        .accessibilityLabel(L("发送", "Send")).accessibilityIdentifier("thread.send")
+                        .opacity(voice.isHolding ? 0 : 1)
+                        .allowsHitTesting(!voice.isHolding)
+                    } else {
+                        VoiceDraftButton(voice: voice, client: store.client, enabled: !sending, compact: false)
+                    }
+                }
+                .background {
+                    if voice.isHolding {
+                        VoiceHoldingBar(voice: voice, trailingClearance: hasSendable ? 110 : 72)
+                    }
+                }
             }
         }
+        .voiceDraftLifecycle(voice, draft: $draft, enabled: !sending, composing: composing, scopeID: root.id)
         .disabled(sending)
         .padding(12).background(.background, in: RoundedRectangle(cornerRadius: 14))
         .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.separator) }.padding(12)

@@ -34,6 +34,7 @@ import { registerTrajectorySockets } from './trajectory.js';
 import { Messaging, registerMessagingRoutes } from "./messaging.js";
 import { registerConversationActions } from "./conversation-actions.js";
 import { registerWorkRoutes } from "./work.js";
+import { registerAudioTranscriptions } from "./audio-transcriptions.js";
 import { registerMediaRoutes } from "./media.js";
 import { registerUserAvatarRoutes } from "./user-avatars.js";
 import { registerControlRoutes } from "./control-routes.js";
@@ -264,6 +265,7 @@ export async function createServer(options: ServerOptions = {}) {
   registerPersonalAgentRoutes(app, ctx);
   registerWorkRoutes(app, ctx);
   await registerIntelligentUIResources(app, ctx);
+  registerAudioTranscriptions(app, ctx);
   await registerMediaRoutes(app, ctx);
   await registerUserAvatarRoutes(app, ctx);
   registerSockets(app, ctx);

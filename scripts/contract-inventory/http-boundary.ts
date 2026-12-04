@@ -9,6 +9,7 @@ const transportModules = new Set([
   'src/IM/frontend/src/features/chat/attachments/attachment-preview-modal.tsx', // External preview URLs.
   'packages/dsh-integration/src/web.ts',
   'apps/im-server/src/event-sources.ts', // Google OAuth exchange and profile lookup.
+  'apps/im-server/src/audio-transcriptions.ts', // OpenAI file transcription for IM voice drafts.
   'apps/im-server/src/mailer.ts', // Resend transactional email HTTP API.
   'apps/im-server/src/oauth.ts', // GitHub OAuth profile and verified email lookup.
   'packages/personal-assistant/src/gmail-event-source.ts',

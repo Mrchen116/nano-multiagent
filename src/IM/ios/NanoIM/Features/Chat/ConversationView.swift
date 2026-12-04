@@ -9,6 +9,7 @@ struct ConversationView: View {
     let openChat: (String) -> Void
     let openInbox: () -> Void
     @Environment(\.scenePhase) private var phase
+    @State private var voice = VoiceDraft()
     @State private var photo: PhotosPickerItem?
     @State private var pickingPhoto = false
     @State private var importing = false
@@ -415,27 +416,75 @@ struct ConversationView: View {
                 }.frame(maxHeight: 140).disabled(store.pending[conversationID] != nil)
                 Button(L("仅发送文字，保留附件", "Send text only; keep attachments")) {
                     Task { await store.send(conversationID, textOnly: true) }
-                }.font(.caption).disabled(uploading || store.pending[conversationID] != nil || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.font(.caption).disabled(voice.busy || uploading || store.pending[conversationID] != nil || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             if let completion { completionPanel(completion) }
-            HStack(alignment: .bottom, spacing: 8) {
-                Menu {
-                    Button(L("照片", "Photos"), systemImage: "photo") { pickingPhoto = true }
-                    Button(L("文件", "Files"), systemImage: "doc") { importing = true }
-                } label: { Image(systemName: uploading ? "hourglass" : "plus.circle").font(.title2).padding(.vertical, 7) }
-                    .disabled(uploading || store.pending[conversationID] != nil).accessibilityLabel(L("添加附件", "Add attachment"))
-                ComposerTextView(text: draft, selection: $selection, editing: $editing, composing: $composing, focusRequest: focusRequest, enabled: store.pending[conversationID] == nil, pastedImage: { image in Task { await uploadImage(image) } })
-                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 8).background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 13))
-                    .overlay(RoundedRectangle(cornerRadius: 13).stroke(NanoTheme.border))
-                    .overlay(alignment: .topLeading) {
-                        if draft.wrappedValue.isEmpty { Text(conversation?.type == "group" ? L("消息，@ 提及成员", "Message, @ to mention") : L("输入消息…", "Message…")).foregroundStyle(NanoTheme.muted).padding(.leading, 13).padding(.top, 9).allowsHitTesting(false) }
+            VoiceDraftStatus(voice: voice, draft: draft.wrappedValue)
+            let hasSendable = !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !(store.attachments[conversationID] ?? []).isEmpty
+            let voiceEnabled = store.pending[conversationID] == nil && !store.sending.contains(conversationID)
+            if voice.isLocked {
+                VoiceLockedBar(voice: voice, client: store.client)
+            } else {
+                HStack(alignment: .bottom, spacing: 8) {
+                    Menu {
+                        Button(L("照片", "Photos"), systemImage: "photo") { pickingPhoto = true }
+                        Button(L("文件", "Files"), systemImage: "doc") { importing = true }
+                    } label: { Image(systemName: uploading ? "hourglass" : "plus.circle").font(.title2).padding(.vertical, 7) }
+                        .disabled(uploading || store.pending[conversationID] != nil).accessibilityLabel(L("添加附件", "Add attachment"))
+                        .opacity(voice.isHolding ? 0 : 1)
+                        .allowsHitTesting(!voice.isHolding)
+                    HStack(alignment: .bottom, spacing: 2) {
+                        ComposerTextView(text: draft, selection: $selection, editing: $editing, composing: $composing, focusRequest: focusRequest, enabled: store.pending[conversationID] == nil && !voice.isRecording, pastedImage: { image in Task { await uploadImage(image) } })
+                            .fixedSize(horizontal: false, vertical: true)
+                            .overlay(alignment: .topLeading) {
+                                if draft.wrappedValue.isEmpty {
+                                    Text(conversation?.type == "group" ? L("消息，@ 提及成员", "Message, @ to mention") : L("输入消息…", "Message…"))
+                                        .foregroundStyle(NanoTheme.muted).padding(.leading, 5).padding(.top, 9).allowsHitTesting(false)
+                                }
+                            }
+                            .opacity(voice.isHolding ? 0 : 1)
+                            .allowsHitTesting(!voice.isHolding)
+                        if hasSendable {
+                            VoiceDraftButton(voice: voice, client: store.client, enabled: voiceEnabled, compact: true,
+                                             hasDraftPreview: !(store.drafts[conversationID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                .padding(.bottom, 2)
+                        }
                     }
-                Button { Task { await store.send(conversationID) } } label: {
-                    if store.sending.contains(conversationID) { ProgressView() } else { Image(systemName: "arrow.up.circle.fill").font(.largeTitle) }
-                }.disabled(store.sending.contains(conversationID) || !uploads.isEmpty || store.pending[conversationID] != nil || ((store.drafts[conversationID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (store.attachments[conversationID] ?? []).isEmpty))
-                    .accessibilityLabel(L("发送", "Send"))
+                    .padding(.leading, 10)
+                    .padding(.trailing, hasSendable ? 4 : 10)
+                    .background(voice.isHolding ? Color.clear : NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 18))
+                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(voice.isHolding ? Color.clear : NanoTheme.border))
+                    .zIndex(hasSendable && voice.isHolding ? 20 : 0)
+                    if hasSendable {
+                        Button { Task { await store.send(conversationID) } } label: {
+                            if store.sending.contains(conversationID) {
+                                ProgressView().frame(width: 36, height: 36)
+                            } else {
+                                Image(systemName: "arrow.up.circle.fill")
+                                    .font(.system(size: 34))
+                                    .frame(width: 40, height: 40)
+                            }
+                        }
+                        .disabled(voice.busy || store.sending.contains(conversationID) || !uploads.isEmpty || store.pending[conversationID] != nil)
+                        .accessibilityLabel(L("发送", "Send"))
+                        .opacity(voice.isHolding ? 0 : 1)
+                        .allowsHitTesting(!voice.isHolding)
+                    } else {
+                        VoiceDraftButton(voice: voice, client: store.client, enabled: voiceEnabled, compact: false)
+                    }
+                }
+                .background {
+                    if voice.isHolding {
+                        VoiceHoldingBar(voice: voice, trailingClearance: hasSendable ? 114 : 74)
+                    }
+                }
             }
-        }.padding(.horizontal, 16).padding(.vertical, 10).background(NanoTheme.surface)
+        }
+        .voiceDraftLifecycle(voice, draft: draft,
+                             enabled: store.pending[conversationID] == nil && !store.sending.contains(conversationID),
+                             composing: composing, scopeID: conversationID)
+        .padding(.horizontal, 16).padding(.vertical, 10).background(NanoTheme.surface)
             .overlay(alignment: .top) { Rectangle().fill(NanoTheme.border).frame(height: 0.5) }
     }
     private func loadEarlier() async {
@@ -777,15 +826,16 @@ struct ComposerTextView: UIViewRepresentable {
     @Binding var selection: NSRange
     @Binding var editing: Bool
     @Binding var composing: Bool
-    let focusRequest: ComposerFocusRequest?
+    var focusRequest: ComposerFocusRequest? = nil
     let enabled: Bool
-    let pastedImage: (UIImage) -> Void
+    var accessibilityName = L("消息", "Message")
+    var pastedImage: ((UIImage) -> Void)? = nil
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> PasteTextView {
         let view = PasteTextView(); view.delegate = context.coordinator
         view.font = .preferredFont(forTextStyle: .body); view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear; view.textColor = UIColor(named: "Ink"); view.textContainerInset = UIEdgeInsets(top: 9, left: 0, bottom: 9, right: 0)
-        view.accessibilityLabel = L("消息", "Message"); view.imagePasted = pastedImage
+        view.accessibilityLabel = accessibilityName; view.imagePasted = pastedImage
         return view
     }
     func updateUIView(_ view: PasteTextView, context: Context) {
@@ -798,6 +848,10 @@ struct ComposerTextView: UIViewRepresentable {
             view.selectedRange = request.selection
             view.becomeFirstResponder()
         }
+    }
+    static func dismantleUIView(_ uiView: PasteTextView, coordinator: Coordinator) {
+        coordinator.parent.editing = false
+        coordinator.parent.composing = false
     }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: PasteTextView, context: Context) -> CGSize? {
         guard let width = proposal.width else { return nil }
@@ -815,17 +869,17 @@ struct ComposerTextView: UIViewRepresentable {
         }
         func textViewDidChangeSelection(_ textView: UITextView) { if !updating { updateSelection(textView) } }
         func textViewDidBeginEditing(_ textView: UITextView) { if !updating { parent.editing = true; updateSelection(textView) } }
-        func textViewDidEndEditing(_ textView: UITextView) { if !updating { parent.editing = false } }
+        func textViewDidEndEditing(_ textView: UITextView) { if !updating { parent.editing = false; parent.composing = false } }
         private func updateSelection(_ textView: UITextView) { parent.selection = textView.selectedRange; parent.composing = textView.markedTextRange != nil }
     }
     final class PasteTextView: UITextView {
         var imagePasted: ((UIImage) -> Void)?
         override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-            if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return isEditable }
+            if imagePasted != nil, action == #selector(paste(_:)), UIPasteboard.general.hasImages { return isEditable }
             return super.canPerformAction(action, withSender: sender)
         }
         override func paste(_ sender: Any?) {
-            if isEditable, let image = UIPasteboard.general.image { imagePasted?(image) }
+            if isEditable, let imagePasted, let image = UIPasteboard.general.image { imagePasted(image) }
             else { super.paste(sender) }
         }
     }
