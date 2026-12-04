@@ -36,7 +36,7 @@ export function AppShell({ children }: PropsWithChildren) {
   const conversationMatch = useMatch("/chat/:conversationId");
   const isMobileConversation = isMobile && Boolean(conversationMatch);
   const { t } = useTranslation();
-  const authed = useAuthStore((s) => Boolean(s.user));
+  const authedOnline = useAuthStore((s) => Boolean(s.user && s.accessToken));
   const navigate = useNavigate();
   useDesktopAttentionReporter();
 
@@ -59,7 +59,7 @@ export function AppShell({ children }: PropsWithChildren) {
   const { data: conversations } = useQuery({
     queryKey: ["chat", "conversations"],
     queryFn: listConversations,
-    enabled: authed,
+    enabled: authedOnline,
     staleTime: 10_000
   });
   const conversationsWithLocalUnread = useLocalUnreadFeedback(conversations ?? []);

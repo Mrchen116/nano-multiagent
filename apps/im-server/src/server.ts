@@ -23,6 +23,7 @@ import { defaultReleaseDirectory, installMaterials, registerInstallRoutes } from
 import { registerDesktopDownloads } from "./desktop-downloads.js";
 import { registerNodeUpdateRoutes } from './node-updates.js';
 import { resolveAuthConfig, type AuthServerConfig } from "./auth-config.js";
+import { syncMessageFts } from "./lexical-search.js";
 import { createMailer, type Mailer } from "./mailer.js";
 import { createArcticOAuthClient, type OAuthClient } from "./oauth.js";
 import { openDatabase } from "./db.js";
@@ -176,7 +177,7 @@ export async function createServer(options: ServerOptions = {}) {
       validateImQuery(req.method, template, req.query as Record<string,unknown>);
       const mode = imHttpRequestBody(req.method, template as ImHttpRouteTemplate);
       const media = req.headers['content-type']?.split(';',1)[0]?.trim().toLowerCase();
-      if (mode === 'json' || mode === 'optional-json' && (req.body !== undefined || media)) {
+      if (mode === 'json') {
         if (media !== 'application/json') return reply.code(415).send({detail:'application/json body required'});
         if (req.body === undefined) return reply.code(400).send({detail:'JSON body required'});
       }
@@ -521,6 +522,7 @@ export async function createServer(options: ServerOptions = {}) {
         db.prepare(
           "UPDATE messages SET delivery_status='failed',content=CASE WHEN content='' THEN ? ELSE content||char(10)||char(10)||? END WHERE id=?",
         ).run(detail, detail, m.id);
+        syncMessageFts(db, m.id);
         ctx.messaging.event(
           m.conversation_id,
           m.id,

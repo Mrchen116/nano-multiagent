@@ -2806,6 +2806,7 @@ mod tests {
                 owner_id: "owner-alice".to_string(),
                 username: "alice".to_string(),
                 updated_at: 1,
+                cached_user: None,
             },
         );
         let alice_conn = paths.connection_dir(&im_origin).unwrap();

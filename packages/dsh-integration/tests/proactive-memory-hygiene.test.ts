@@ -293,7 +293,7 @@ describe('Memory capacity guardrails, substantive token estimation, and anti-dis
     await writeFile(join(root, 'knowledge/proactivity-policy.md'), `# Policy\n\n${'c'.repeat(proactivityPolicyLimit + 50)}\n`);
     await writeFile(
       join(root, 'MEMORY.md'),
-      `# Personal memory\n\n## 主动性与介入偏好\n\n### 积极盯紧与提前备料\n- ${'规'.repeat(proactiveEntrySectionLimit)}\n\n## Topics\n\n- [Policy](knowledge/proactivity-policy.md)\n`,
+      `# Personal memory\n\n## 主动性与介入偏好\n\n### 积极盯紧与提前备料\n- ${'规'.repeat(proactiveEntrySectionLimit)}\n\n## 核心索引\n\n- [Policy](knowledge/proactivity-policy.md)\n`,
     );
     await documents.refresh();
     const batchIssues = await documents.consolidationIssues(beforeVersions);
@@ -311,7 +311,7 @@ describe('Memory capacity guardrails, substantive token estimation, and anti-dis
     await writeFile(join(root, 'knowledge/proactivity-policy.md'), '# Policy\n\n- Keep morning briefs concise.\n');
     await writeFile(
       join(root, 'MEMORY.md'),
-      '# Personal memory\n\n## 主动性与介入偏好\n\n### 积极盯紧与提前备料\n- 晨报细则见 [Policy](knowledge/proactivity-policy.md)。\n\n## Topics\n\n- Active work.\n',
+      '# Personal memory\n\n## 主动性与介入偏好\n\n### 积极盯紧与提前备料\n- 晨报细则见 [Policy](knowledge/proactivity-policy.md)。\n\n## 当前重点事项\n\n- Active work.\n',
     );
     await rm(join(root, 'workstreams/new-oversized.md'));
     await rm(join(root, 'timeline/daily/2027-03-15.md'));

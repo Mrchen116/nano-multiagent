@@ -1063,3 +1063,19 @@ CREATE TABLE IF NOT EXISTS auth_oauth_exchanges (
   consumed_at INTEGER,
   created_at INTEGER NOT NULL
 );
+
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+  message_id UNINDEXED,
+  content_tokens,
+  interactive_tokens,
+  tokenize = 'porter unicode61'
+);
+CREATE TABLE IF NOT EXISTS messages_fts_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS trg_messages_fts_delete
+AFTER DELETE ON messages
+BEGIN
+  DELETE FROM messages_fts WHERE message_id = OLD.id;
+END;

@@ -48,9 +48,9 @@ describe('Global Agent proactivity memory tiers, skill gating, and ROLE.md appro
           '### 免打扰禁区',
           '- 与 Bob 私聊中的临时脚本排查不主动建待拍板卡（协作偏好见 [Bob](entities/bob.md)）。',
           '',
-          '## Topics',
+          '## 当前项目焦点',
           '',
-          'No topics saved yet.',
+          '暂无已整理的长期记忆。',
           '',
         ].join('\n'),
         'utf8',
@@ -121,12 +121,12 @@ export function apply(ctx) {
               ['write', { file_path: stage + '/entities/bob.md', content: '# Bob\\n\\n临时脚本问题习惯直接给命令行排查步骤。\\n' }],
               ['write', { file_path: stage + '/knowledge/proactivity-signals.md', content: '# 主动性隐式信号观察池\\n\\n- **Bob 1v1 临时脚本跟进卡**（seen: 1，2027-03-16，未采纳待拍板卡 msg-bob-1）\\n' }],
               ['read', { file_path: stage + '/MEMORY.md' }],
-              ['write', { file_path: stage + '/MEMORY.md', content: '# Expert memory\\n\\n## 主动性与介入偏好\\n\\n### 积极盯紧与提前备料\\n- 发版回归异常主动在 #研发群 挂待拍板卡（协作约定见 [Bob](entities/bob.md)）。\\n\\n## Topics\\n\\nNo topics saved yet.\\n' }],
+              ['write', { file_path: stage + '/MEMORY.md', content: '# Expert memory\\n\\n## 主动性与介入偏好\\n\\n### 积极盯紧与提前备料\\n- 发版回归异常主动在 #研发群 挂待拍板卡（协作约定见 [Bob](entities/bob.md)）。\\n\\n## 当前项目焦点\\n\\n暂无已整理的长期记忆。\\n' }],
               ['bash', { description: 'Commit global expert memory', command: 'git add -- MEMORY.md entities knowledge && git -c user.name=Nano -c user.email=memory@localhost commit -m global-dream' }],
             ]
           : [
               ['read', { file_path: stage + '/MEMORY.md' }],
-              ['write', { file_path: stage + '/MEMORY.md', content: '# Expert memory\\n\\n## Topics\\n\\n- Single-thread troubleshooting note.\\n' }],
+              ['write', { file_path: stage + '/MEMORY.md', content: '# Expert memory\\n\\n## 当前项目焦点\\n\\n- Single-thread troubleshooting note.\\n' }],
               ['bash', { description: 'Commit single_thread_expert memory', command: 'git add -- MEMORY.md && git -c user.name=Nano -c user.email=memory@localhost commit -m single-dream' }],
             ];
         const call = calls[step];

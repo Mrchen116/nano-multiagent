@@ -1,5 +1,6 @@
 import {viewerRequest, viewerFragment} from './window-bridge.js';
 import { z } from 'zod';
+import { identityUser } from './im-identity-http.js';
 import { workerRuntimes, workerRuntimeCatalogItemSchema } from './worker-runtimes.js';
 
 const str = z.string(), bool = z.boolean(), int = z.number().int();
@@ -7,6 +8,8 @@ const strings = z.array(str);
 const proxy = z.object({enabled:bool, url:str, no_proxy:str});
 const worker = workerRuntimeCatalogItemSchema.omit({enabled:true}).partial({
   model_probe_status:true, default_model:true, models:true, checked_at:true,
+}).extend({
+  restart_required:bool.optional(),
 });
 const runtimes = z.array(z.enum(workerRuntimes));
 const catalog = z.array(workerRuntimeCatalogItemSchema);
@@ -93,6 +96,7 @@ export const desktopBootPayload = z.object({
   bundleSha:str.nullable().optional(), imOrigin:str.min(1), contextEpoch:int, platform:z.enum(['darwin-arm64','win32-x64']),
   seedReady:bool.optional(), seedError:str.nullable().optional(), hostLogPath:str.optional(),
   pendingServerSwitch:z.object({target_origin:str, is_cleartext_http:bool}).nullable().optional(), deepLinkError:str.nullable().optional(),
+  hasStoredSession:bool.optional(), cachedUser:identityUser.nullable().optional(),
 });
 export type DesktopBootPayload = z.output<typeof desktopBootPayload>;
 
@@ -106,6 +110,7 @@ export const desktopBridgeRequests = {
   close:localRequest('local.trajectory.close', {observerId}),
 };
 export const nodeAdminBridgeRequests = {
+  workerSnapshot:localRequest('local.workers.snapshot', {ownerId:str}),
   refreshWorkers:localRequest('local.workers.refresh', {ownerId:str}),
   updateRuntimeSettings:localRequest('local.runtime_settings.update', {ownerId:str, worker_runtimes:runtimes.optional(), tool_approval_model:str.nullish()}),
 };
@@ -130,6 +135,7 @@ export const desktopBridgeReplies = {
 
 export const localBridgeReplies = {
   ...desktopBridgeReplies,
+  workerSnapshot:z.object({id, ok, result:z.object({worker_runtimes:catalog})}),
   refreshWorkers:z.object({id, ok, result:z.object({worker_runtimes:catalog})}),
   updateRuntimeSettings:z.object({id, ok, result:z.object({worker_runtimes:catalog, tool_approval_model:str.nullable()})}),
 };

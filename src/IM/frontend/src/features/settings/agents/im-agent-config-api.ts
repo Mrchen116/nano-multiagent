@@ -602,7 +602,7 @@ export function getNodeCapabilities(nodeId: string) {
 
 /** Force zero-token worker model catalog refresh on a connected node via IM. */
 export function refreshNodeWorkers(nodeId:string) {
-  return requestJson(controlHttp.refreshWorkers.request({params:{node_id:nodeId}}));
+  return requestJson(controlHttp.refreshWorkers.request({params:{node_id:nodeId},body:{}}));
 }
 
 /** Hot-update node-level runtime policy through the connected Node. */
@@ -705,13 +705,13 @@ export function updateAgentChannel(agentId: string, channelId: string, next: Upd
   return requestJson(channelHttp.edit.request({params:{agent_id:agentId,channel_id:channelId},body:next}));
 }
 export function reconnectAgentChannel(agentId: string, channelId: string): Promise<AgentChannel> {
-  return requestJson(channelHttp.reconnect.request({params:{agent_id:agentId,channel_id:channelId}}));
+  return requestJson(channelHttp.reconnect.request({params:{agent_id:agentId,channel_id:channelId},body:{}}));
 }
 export function deleteAgentChannel(agentId: string, channelId: string, channelRevision:number): Promise<AgentChannelRemoval> {
   return requestJson(channelHttp.remove.request(agentId,channelId,channelRevision));
 }
 export function retryAgentChannelRemoval(agentId:string,channelId:string): Promise<AgentChannelRemoval> {
-  return requestJson(channelHttp.retryRemoval.request({params:{agent_id:agentId,channel_id:channelId}}));
+  return requestJson(channelHttp.retryRemoval.request({params:{agent_id:agentId,channel_id:channelId},body:{}}));
 }
 
 export {

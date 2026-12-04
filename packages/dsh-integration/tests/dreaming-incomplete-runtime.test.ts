@@ -207,9 +207,12 @@ export function apply(ctx) {
         expect(JSON.stringify(feedback[0].messages)).toContain('knowledge/second.md');
         expect(await readFile(join(memory,'knowledge/second.md'),'utf8')).toBe('Updated detail after status feedback.');
         expect(execFileSync('git', ['status', '--porcelain'], {cwd:memory,encoding:'utf8'})).toBe('');
-        expect(execFileSync('git', ['rev-list', '--count', 'HEAD'], {cwd:memory,encoding:'utf8'}).trim()).toBe('2');
-        expect(execFileSync('git', ['log', '-1', '--format=%s'], {cwd:memory,encoding:'utf8'}).trim()).toBe('Consolidate related memories');
+        expect(execFileSync('git', ['rev-list', '--count', 'HEAD'], {cwd:memory,encoding:'utf8'}).trim()).toBe('3');
+        expect(execFileSync('git', ['log', '-1', '--format=%s'], {cwd:memory,encoding:'utf8'}).trim()).toBe('chore(memory): refresh _index.md');
         expect(execFileSync('git', ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'], {cwd:memory,encoding:'utf8'}).trim().split('\n'))
+          .toEqual(['_index.md']);
+        expect(execFileSync('git', ['log', '-1', '--format=%s', 'HEAD~1'], {cwd:memory,encoding:'utf8'}).trim()).toBe('Consolidate related memories');
+        expect(execFileSync('git', ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD~1'], {cwd:memory,encoding:'utf8'}).trim().split('\n'))
           .toEqual(['knowledge/new.md', 'knowledge/second.md']);
       }
       if (['unread-write', 'failed-read-write'].includes(mode)) expect(maintenance.at(-1).messages.some((message: any) => message.role === 'tool' && message.isError)).toBe(true);

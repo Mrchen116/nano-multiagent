@@ -40,7 +40,7 @@ it('follows bound imports, re-exports, local aliases and forwarding wrappers, an
     }
     const all = discoverTypeScript(root, Object.keys(sources));
     expect(all.filter(row => row.boundary === 'missing-json-body' && row.file.endsWith('/fresh.ts')).map(row => row.operation))
-      .toEqual(['POST /im/v1/company/join']);
+      .toEqual(['POST /im/v1/company/join', 'POST /im/v1/agents/:agent_id/channels/:channel_id/actions/reconnect']);
     expect(findFetchBypasses(all).filter(row => row.file.endsWith('/fresh.ts')).map(row => row.line)).toEqual([2, 3]);
     const script = all.filter(row => row.file === 'scripts/run.mjs');
     expect(script).toContainEqual({file:'scripts/run.mjs',line:4,boundary:'im-http',role:'consumer',operation:'POST /im/v1/company/join',symbol:'write'});

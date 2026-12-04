@@ -19,7 +19,15 @@ it('preserves imported dialogue and timestamps through product queries and indep
       turns: [{ role: 'user', content: body }, { role: 'assistant', content: 'Recorded.' }] });
     b.importSession({ id: 'one', date: '2024/01/01', timestamp: second.startTime, turns: [{ role: 'user', content: 'CASE_B' }] });
     a.append('user', 'CASE_A future correction', first.startTime + 86400000);
-    const query = { action: 'search', target: first.conversationId, query: 'CASE_A', memory_after: first.startTime, memory_cutoff: first.startTime };
+    const searchQuery = { action: 'search', target: first.conversationId, query: 'CASE_A', memory_after: first.startTime, memory_cutoff: first.startTime };
+    const searchPage = a.query(searchQuery);
+    expect(searchPage.messages).toHaveLength(1);
+    expect(searchPage.messages[0]).toMatchObject({ message_id: ids[0], created_at: '2024-01-01T00:00:00.000Z',
+      sender: { id: first.ownerId, kind: 'user', is_owner: true }, version_scope: 'verified_at_cutoff', complete_message: false, snippet_truncated: true });
+    expect(searchPage.messages[0].content[0].text.length).toBeLessThanOrEqual(1200);
+    expect(searchPage.has_more).toBe(false);
+
+    const query = { action: 'read', target: first.conversationId, message_id: ids[0], memory_after: first.startTime, memory_cutoff: first.startTime };
     const page = a.query(query);
     expect(page.messages).toHaveLength(1);
     expect(page.messages[0]).toMatchObject({ message_id: ids[0], created_at: '2024-01-01T00:00:00.000Z',

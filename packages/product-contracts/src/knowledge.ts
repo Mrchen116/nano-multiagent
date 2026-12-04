@@ -21,7 +21,7 @@ export const DEFAULT_DREAMING_SCHEDULE = {
   nightlyHour: 3,
   intervalMs: 86400000,
   quietMs: 1800000,
-  minSourceTokens: 600,
+  minSourceTokens: 2000,
   maxDeferDays: 3,
 } as const;
 

@@ -47,6 +47,7 @@ const setupResult = setupRPC.result.omit({binding:true}).extend({
 }).strict();
 const agent = '/im/v1/agents/:agent_id';
 const channels = '/im/v1/agents/:agent_id/channels';
+const empty = z.object({});
 const remove = imJsonOperation(`${channels}/:channel_id`,'DELETE',removal);
 export const channelHttp = {
   list:imJsonOperation(channels,'GET',z.array(z.union([channel,removal]))),
@@ -56,8 +57,8 @@ export const channelHttp = {
     return remove.request({params:{agent_id:agentId,channel_id:channelId},
       query:{channel_revision:String(channelRevision)}});
   }},
-  reconnect:imJsonOperation(`${channels}/:channel_id/actions/reconnect`,'POST',channel),
-  retryRemoval:imJsonOperation(`${agent}/channel-removals/:channel_id/actions/retry`,'POST',removal),
+  reconnect:imJsonOperation(`${channels}/:channel_id/actions/reconnect`,'POST',channel,empty),
+  retryRemoval:imJsonOperation(`${agent}/channel-removals/:channel_id/actions/retry`,'POST',removal,empty),
   wechat:imJsonOperation(`${channels}/wechat/setup`,'POST',setupResult,wechatInput),
 };
 export type WeChatChannelSetupInput = z.input<typeof wechatInput>;

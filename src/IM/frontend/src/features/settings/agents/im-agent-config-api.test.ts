@@ -422,16 +422,19 @@ it("preserves structured capability blocks for draft recovery", async () => {
   await expect(updateAgentConfig("a1", { ...BASE_RAW, features: {task_graph: false} } as never)).rejects.toMatchObject({ code: "active_tasks", blocks });
 });
 
-it("does not declare a JSON body for bodyless channel actions", async () => {
+it("sends empty JSON bodies on POST channel actions while keeping DELETE bodyless", async () => {
   vi.mocked(authFetch).mockReset().mockResolvedValueOnce(new Response(JSON.stringify(channelResponse)))
     .mockImplementation(async () => new Response(JSON.stringify(removalResponse)));
   await reconnectAgentChannel("a1", "c1");
   await deleteAgentChannel("a1", "c1", 1);
   await retryAgentChannelRemoval("a1", "c1");
-  for (const [, init] of vi.mocked(authFetch).mock.calls.slice(-3)) {
-    expect(init?.body).toBeUndefined();
-    expect(new Headers(init?.headers).has("content-type")).toBe(false);
+  const [reconnectCall, deleteCall, retryCall] = vi.mocked(authFetch).mock.calls.slice(-3);
+  for (const [, init] of [reconnectCall, retryCall]) {
+    expect(init?.body).toBe("{}");
+    expect(new Headers(init?.headers).get("content-type")).toBe("application/json");
   }
+  expect(deleteCall?.[1]?.body).toBeUndefined();
+  expect(new Headers(deleteCall?.[1]?.headers).has("content-type")).toBe(false);
 });
 
 

@@ -95,6 +95,13 @@ import { composerStoreFor, readingPositionStoreFor, writeComposerSnapshot, EMPTY
 import { NewGroupModal } from "./components/new-group-modal";
 
 import { InteractionSubmissionError } from "./interactive/submission-error";
+import { retryOfflineSessionNow } from "../auth/auth-session";
+import {
+  getChatCacheGeneration,
+  loadChatListCache,
+  saveConversationsCache,
+  savePersonalAgentCache,
+} from "./chat-list-cache";
 
 const HISTORY_PAGE_SIZE = 50;
 
@@ -399,13 +406,37 @@ export function ChatWorkspacePage() {
   // feat-445-M1: fork success toast (top-left, auto-fade); null = hidden.
   const [forkToast, setForkToast] = useState<boolean>(false);
   const selfUserId = useAuthStore((s) => s.user?.id ?? null);
+  const accessToken = useAuthStore((s) => s.accessToken);
+  const sessionMode = useAuthStore((s) => s.sessionMode);
+  const isOnlineAuth = Boolean(selfUserId && accessToken);
+  const isOfflineCached = sessionMode === "offline_cached" && !accessToken;
   const [continuousVisits, setContinuousVisits] = useState<{account: string; chats: Set<string>} | null>(null);
   const visits = continuousVisits?.account === selfUserId ? continuousVisits?.chats : null;
   const visitsRef = useRef(visits);
   visitsRef.current = visits;
   const membershipStatus = useAuthStore((s) => s.user?.membership_status);
   const readingPositions = readingPositionStoreFor(selfUserId);
-  const personalAgent = useQuery({queryKey:['personal-agent',selfUserId],queryFn:getPersonalAgent,enabled:!!selfUserId,retry:false,refetchInterval:()=>document.visibilityState==='visible'?5000:false});
+  const [paConsecutiveFailures, setPaConsecutiveFailures] = useState(0);
+  const personalAgent = useQuery({
+    queryKey: ['personal-agent', selfUserId],
+    queryFn: async () => {
+      try {
+        const result = await getPersonalAgent();
+        setPaConsecutiveFailures(0);
+        return result;
+      } catch (error) {
+        setPaConsecutiveFailures((count) => count + 1);
+        throw error;
+      }
+    },
+    enabled: isOnlineAuth,
+    retry: false,
+    refetchInterval: () => (isOnlineAuth && document.visibilityState === 'visible' ? 5000 : false),
+  });
+  useEffect(() => {
+    setPaConsecutiveFailures(0);
+  }, [isOnlineAuth, selfUserId]);
+  const showPersonalAgentError = isOnlineAuth && personalAgent.isError && (personalAgent.data === undefined || paConsecutiveFailures >= 2);
   const rawPersonalBinding = personalAgent.data?.binding ?? null;
   const personalSetupPending = Boolean(personalAgent.data?.creation || rawPersonalBinding?.status === 'pending');
   const personalBinding = personalSetupPending ? null : rawPersonalBinding;
@@ -421,11 +452,47 @@ export function ChatWorkspacePage() {
 
   const conversationsQuery = useQuery({
     queryKey: ["chat", "conversations"],
-    queryFn: listConversations
+    queryFn: listConversations,
+    enabled: isOnlineAuth,
   });
+
+  useEffect(() => {
+    if (!selfUserId) return;
+    const convKey = ["chat", "conversations"] as const;
+    const paKey = ["personal-agent", selfUserId] as const;
+    if (queryClient.getQueryData(convKey) !== undefined && queryClient.getQueryData(paKey) !== undefined) {
+      return;
+    }
+    let disposed = false;
+    void loadChatListCache(selfUserId).then((snapshot) => {
+      // Re-check account ownership and query emptiness after the async IndexedDB read so cached data
+      // never overwrites fresher server responses or leaks across an account switch.
+      if (disposed || useAuthStore.getState().user?.id !== selfUserId) return;
+      if (snapshot.conversations !== null && queryClient.getQueryData(convKey) === undefined) {
+        queryClient.setQueryData(convKey, snapshot.conversations, { updatedAt: 0 });
+      }
+      if (snapshot.personalAgent !== null && queryClient.getQueryData(paKey) === undefined) {
+        queryClient.setQueryData(paKey, snapshot.personalAgent, { updatedAt: 0 });
+      }
+    });
+    return () => { disposed = true; };
+  }, [selfUserId, queryClient]);
+
+  useEffect(() => {
+    if (!selfUserId || !isOnlineAuth || !conversationsQuery.data || conversationsQuery.dataUpdatedAt === 0) return;
+    const gen = getChatCacheGeneration(selfUserId);
+    void saveConversationsCache(selfUserId, conversationsQuery.data, gen);
+  }, [selfUserId, isOnlineAuth, conversationsQuery.data, conversationsQuery.dataUpdatedAt]);
+
+  useEffect(() => {
+    if (!selfUserId || !isOnlineAuth || !personalAgent.data || personalAgent.dataUpdatedAt === 0) return;
+    const gen = getChatCacheGeneration(selfUserId);
+    void savePersonalAgentCache(selfUserId, personalAgent.data, gen);
+  }, [selfUserId, isOnlineAuth, personalAgent.data, personalAgent.dataUpdatedAt]);
+
   const localConversations = useLocalUnreadFeedback(conversationsQuery.data ?? []);
 
-  const publicGroupsQuery = useQuery({ queryKey: ["chat", "public-groups"], queryFn: listPublicConversations, enabled: showPublicGroups });
+  const publicGroupsQuery = useQuery({ queryKey: ["chat", "public-groups"], queryFn: listPublicConversations, enabled: showPublicGroups && isOnlineAuth });
   const conversationDetailQuery = useQuery({
     queryKey: ["chat", "conversation-detail", conversationId, selfUserId],
     queryFn: async ({signal}) => {
@@ -433,10 +500,10 @@ export function ChatWorkspacePage() {
       if (!signal.aborted) visits?.add(detail.id);
       return detail;
     },
-    enabled: Boolean(conversationId && selfUserId && membershipReady && deniedConversation.current !== conversationId),
+    enabled: Boolean(isOnlineAuth && conversationId && membershipReady && deniedConversation.current !== conversationId),
     staleTime: 0,
     refetchOnMount: "always",
-    refetchInterval: query => query.state.data?.is_member === false && document.visibilityState === "visible" ? 3000 : false,
+    refetchInterval: query => isOnlineAuth && query.state.data?.is_member === false && document.visibilityState === "visible" ? 3000 : false,
     retry: false
   });
 
@@ -444,10 +511,10 @@ export function ChatWorkspacePage() {
   const [observedCleanup, setObservedCleanup] = useState<Record<string, number>>({});
   const cleanupRevision = conversationId ? observedCleanup[conversationId] ?? 0 : 0;
   const messagesQuery = useQuery({
-    enabled: Boolean(conversationId && selfUserId && membershipReady && deniedConversation.current !== conversationId && !isAccessDenied(conversationDetailQuery.error)),
+    enabled: Boolean(isOnlineAuth && conversationId && membershipReady && deniedConversation.current !== conversationId && !isAccessDenied(conversationDetailQuery.error)),
     queryKey: cleanupRevision ? ["chat", "messages", conversationId, cleanupRevision] : ["chat", "messages", conversationId],
     queryFn: ({signal}) => listMessages(conversationId!, { limit: HISTORY_PAGE_SIZE, view: "summary", signal }),
-    refetchInterval: () => conversationDetailQuery.data?.is_member === false && document.visibilityState === "visible" ? 3000 : false,
+    refetchInterval: () => isOnlineAuth && conversationDetailQuery.data?.is_member === false && document.visibilityState === "visible" ? 3000 : false,
     staleTime: 0,
     refetchOnWindowFocus: false,
     retry: (count, error) => !isAccessDenied(error) && count < 3
@@ -512,16 +579,22 @@ export function ChatWorkspacePage() {
 
   const agentsQuery = useQuery({
     queryKey: ["chat", "agents"],
-    queryFn: fetchAgents
+    queryFn: fetchAgents,
+    enabled: isOnlineAuth,
   });
 
   const nodesQuery = useQuery({
     queryKey: ["chat", "nodes"],
     queryFn: fetchNodes,
-    refetchInterval: query => query.state.data?.some(n=>nodeUpdateActive(n.update)) ? 2000 : 60000
+    enabled: isOnlineAuth,
+    refetchInterval: query => isOnlineAuth ? (query.state.data?.some(n=>nodeUpdateActive(n.update)) ? 2000 : 60000) : false
   });
 
-  const contactsQuery = useQuery({ queryKey: ["contacts", selfUserId], queryFn: ({signal}) => listContacts("", undefined, signal) });
+  const contactsQuery = useQuery({
+    queryKey: ["contacts", selfUserId],
+    queryFn: ({signal}) => listContacts("", undefined, signal),
+    enabled: isOnlineAuth,
+  });
   const publicAgents = (contactsQuery.data ?? []).filter(c => c.kind === "agent");
   const visibleHumansById = useMemo(
     () => new Map((contactsQuery.data ?? []).filter(c => c.kind === "human").map(c => [c.user_id, c])),
@@ -554,7 +627,7 @@ export function ChatWorkspacePage() {
   }, [activeConversation, contactsQuery.data]);
 
   const slashCandidatesQuery = useQuery({
-    enabled: !!activeConversation,
+    enabled: Boolean(isOnlineAuth && activeConversation),
     queryKey: cleanupRevision ? ["chat", "slash-candidates", selfUserId, conversationId, cleanupRevision] : ["chat", "slash-candidates", selfUserId, conversationId],
     queryFn: async () => {
       const agents = await getConversationCommands(conversationId!);
@@ -716,7 +789,7 @@ export function ChatWorkspacePage() {
     !(streamState.conversation_id === conversationId && streamState.messages.some(message => message.id === explicitLocator && !message.thread_root_message_id)));
   const workSource = useQuery({
     queryKey: ["chat", "work-source", selfUserId, conversationId, explicitLocator, location.key, cleanupRevision],
-    enabled: needsWorkSource && Boolean(selfUserId && activeConversation),
+    enabled: needsWorkSource && Boolean(isOnlineAuth && activeConversation),
     queryFn: async ({signal}) => (await getMessageDetail(conversationId!, explicitLocator!, signal)).message.thread_root_message_id ?? null,
     gcTime: 0,
     refetchOnWindowFocus: false,
@@ -834,7 +907,7 @@ export function ChatWorkspacePage() {
   const canTrackLiveReading = !contextTarget || (targetInLiveTimeline && !showContext);
   const context = useInfiniteQuery({
     queryKey: contextKey,
-    enabled: showContext,
+    enabled: Boolean(isOnlineAuth && showContext),
     initialPageParam: {id: contextTarget ?? "", direction: "around"} as ContextCursor,
     queryFn: async ({pageParam, signal}) => {
       try {
@@ -1729,7 +1802,14 @@ export function ChatWorkspacePage() {
     const timer = setTimeout(() => setSlowConversation(conversationId), 300);
     return () => clearTimeout(timer);
   }, [waiting, conversationId]);
-  const historyStatus = detailError || historyError ? (
+  const historyStatus = isOfflineCached && conversationId && !activeConversation ? (
+    <div className="chat-history-status" role="status" data-testid="offline-history-status">
+      {t("chat.messagePane.offlineHistory")}
+      <button type="button" className="im-btn" onClick={() => retryOfflineSessionNow()}>
+        {t("realtime.retryNow")}
+      </button>
+    </div>
+  ) : detailError || historyError ? (
     <div className="chat-history-status" role="alert">
       {t(detailError ? "chat.messagePane.accessErrorTitle" : "chat.messagePane.historyError")}
       <button type="button" className="im-btn" onClick={() => detailError
@@ -1742,7 +1822,7 @@ export function ChatWorkspacePage() {
 
   const showList = !isMobile || !conversationId;
   const showDetail = !isMobile || Boolean(conversationId);
-  const showFirstUseWelcome = !conversationId && membershipStatus !== "active" && personalSpace && personalAgent.data !== undefined && !personalBinding && !personalSetupPending
+  const showFirstUseWelcome = !isOfflineCached && !conversationId && membershipStatus !== "active" && personalSpace && personalAgent.data !== undefined && !personalBinding && !personalSetupPending
     && conversationsQuery.data !== undefined && localConversations.length === 0;
   const visibleWorkspaceError = workspaceError?.conversationId === (conversationId ?? "")
     ? workspaceError
@@ -1831,9 +1911,9 @@ export function ChatWorkspacePage() {
         <ConversationSidebar
           conversations={sidebarConversations.filter(c=>c.id!==personalBinding?.conversation_id)}
           searchConversations={sidebarConversations}
-          emptyLabel={personalBinding?t('pa.noOtherChats'):undefined}
-          personalAgentEntry={(personalAgent.isError || personalAgent.data !== undefined) && <>
-            {personalAgent.isError && <div className="pa-entry pa-notice" role="status"><button type="button" onClick={() => void personalAgent.refetch()}>{t('pa.retry','个人助手暂不可用 · 重试')}</button></div>}
+          emptyLabel={isOfflineCached && conversationsQuery.data === undefined ? t("chat.list.offlineEmpty") : (personalBinding ? t('pa.noOtherChats') : undefined)}
+          personalAgentEntry={(showPersonalAgentError || personalAgent.data !== undefined) && <>
+            {showPersonalAgentError && <div className="pa-entry pa-notice" role="status"><button type="button" onClick={() => void personalAgent.refetch()}>{t('pa.retry','个人助手暂不可用 · 重试')}</button></div>}
             {personalAgent.data !== undefined && <PersonalAgentEntry
               name={personalBinding?.display_name ?? rawPersonalBinding?.display_name} agentId={personalBinding?.agent_id}
               pending={personalSetupPending}

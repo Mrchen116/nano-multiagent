@@ -211,6 +211,7 @@ describe('IM Server Agent Event Sources (M1 + M2)', () => {
         method: 'POST',
         url: `/im/v1/agents/pa-a/event-sources/${sourceId}/rotate-token`,
         headers: { authorization: `Bearer ${tokenA}` },
+        payload: {},
       });
       expect(rotRes.statusCode).toBe(200);
       const newToken = rotRes.json().webhook_token as string;
@@ -318,6 +319,7 @@ describe('IM Server Agent Event Sources (M1 + M2)', () => {
         method: 'POST',
         url: `/im/v1/event-source-proposals/${proposalId}/confirm`,
         headers: { authorization: `Bearer ${tokenA}` },
+        payload: {},
       });
       expect(confirmRes.statusCode).toBe(200);
       expect(confirmRes.json().proposal.status).toBe('confirmed');
@@ -339,6 +341,7 @@ describe('IM Server Agent Event Sources (M1 + M2)', () => {
         method: 'POST',
         url: `/im/v1/agents/pa-a/event-sources/${gmailId}/oauth/gmail/start`,
         headers: { authorization: `Bearer ${tokenA}` },
+        payload: {},
       });
       expect(unconf.statusCode).toBe(503);
       expect(unconf.json().detail?.code).toBe('gmail_oauth_not_configured');
@@ -354,6 +357,7 @@ describe('IM Server Agent Event Sources (M1 + M2)', () => {
         method: 'POST',
         url: `/im/v1/agents/pa-a/event-sources/${gmailId}/oauth/gmail/start`,
         headers: { authorization: `Bearer ${tokenA}` },
+        payload: {},
       });
       expect(startRes.statusCode).toBe(200);
       const state = startRes.json().state as string;

@@ -3,6 +3,7 @@ import {
   decodeRuntimeInput, decodeRuntimeResult, dispatchRuntime, isRuntimeMethod, runtimeMethods,
   typedRuntimeRequest, type RuntimeHandlerMap,
 } from '../src/runtime-rpc.js';
+import { checkProductCall } from '../src/runtime-product-call.js';
 
 // Product methods registered in the parent of refactor-783, including the direct stopped-host Work reader.
 const baseline = [
@@ -94,5 +95,16 @@ describe('runtime RPC', () => {
     expect(decodeRuntimeResult('pa.review', reviewInput, overflowReview)).toBe(overflowReview);
     expect(() => decodeRuntimeResult('pa.review', reviewInput, {...batchReview, decisions: [{id: 'm1', decision: 'invalid', reason: 'x'}]})).toThrow('decisions');
     expect(() => decodeRuntimeResult('pa.review', reviewInput, {...overflowReview, error_code: 'other'})).toThrow('error_code');
+  });
+
+  it('validates search_messages alternates in product call envelopes', () => {
+    expect(() => checkProductCall('input', {
+      method: 'search_messages',
+      args: { query: 'deploy', alternates: ['发布', 'rollout'] },
+    }, undefined)).not.toThrow();
+    expect(() => checkProductCall('input', {
+      method: 'search_messages',
+      args: { query: 'deploy', alternates: [''] },
+    }, undefined)).toThrow('search_messages input');
   });
 });

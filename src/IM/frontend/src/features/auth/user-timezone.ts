@@ -8,17 +8,20 @@ export function browserTimezone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
-/** Refresh account timezone only while the authenticated user is using this page. */
+/** Refresh account timezone only while the authenticated user is online and using this page. */
 export function useUserTimezone(): void {
   const userId = useAuthStore(state => state.user?.id);
+  const hasAccessToken = useAuthStore(state => Boolean(state.accessToken));
   useEffect(() => {
-    if (!userId) return;
+    if (!userId || !hasAccessToken) return;
     let pending: string | undefined;
     const refresh = (event?: Event) => {
       if (document.visibilityState !== "visible") return;
       const timezone = browserTimezone();
-      const user = useAuthStore.getState().user;
-      const verifiedAt=useAuthStore.getState().verifiedAt;
+      const state = useAuthStore.getState();
+      if (!state.accessToken) return;
+      const user = state.user;
+      const verifiedAt=state.verifiedAt;
       if (!event && verifiedAt !== null && Date.now()-verifiedAt<5000 && user?.timezone===timezone) return;
       // Another device may have changed the account timezone since this page was active.
       if (user?.id !== userId || pending === timezone) return;
@@ -37,5 +40,5 @@ export function useUserTimezone(): void {
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("focus", refresh);
     };
-  }, [userId]);
+  }, [userId, hasAccessToken]);
 }

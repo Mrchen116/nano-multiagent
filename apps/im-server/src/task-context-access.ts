@@ -5,6 +5,7 @@ import { all, now, one, type Row } from './context.js';
 import { conversationAccess } from './conversation-access.js';
 import { agentAvailable } from './identity.js';
 import { isFeishuBoundOwnerShadow, isOwnerInternalConversation } from './collaboration.js';
+import { syncMessageFts } from './lexical-search.js';
 
 interface TaskSource {agent_id:string;conversation_id:string}
 interface Scope {agentIds?:readonly string[];conversationIds?:readonly string[]}
@@ -148,6 +149,7 @@ export function revokeLostTaskContextAccess(db:DatabaseSync,before:readonly Task
         ...(affected.length?{task_refs:affected.map(({graph_id,node_id})=>({graph_id,node_id}))}:{})}};
       db.prepare("INSERT INTO messages(id,conversation_id,sender_user_id,sender_type,content,attachments_json,delivery_status,created_at,system_notice_json) VALUES(?,?,?,'system',?,'[]','completed',?,?)")
         .run(id,conversationId,actorUserId,content,at,JSON.stringify(visible.system_notice));
+      syncMessageFts(db, id);
       db.prepare('UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?').run(content,at,conversationId);
       db.prepare('UPDATE conversation_participants SET unread_count=unread_count+1 WHERE conversation_id=? AND user_id!=?').run(conversationId,actorUserId);
       db.prepare("INSERT INTO conversation_events(conversation_id,message_id,event_type,delivery_status,payload_json,created_at) VALUES(?,?,'message.created','completed',?,?)")

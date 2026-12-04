@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import type { OAuthProviderName } from "@nano/product-contracts/im-identity-http";
 
@@ -8,6 +8,7 @@ import { AuthApiError, oauthStartUrl } from "./auth-api";
 import { AuthPasswordField, AuthTextField } from "./auth-form-fields";
 import { AuthFeedbackCode, FieldErrors, oauthErrorToFeedbackCode, validateLogin } from "./auth-form-feedback";
 import { AuthAlert, AuthPageFrame } from "./auth-page-frame";
+import { AuthRecoveryScreen } from "./auth-recovery-screen";
 import { accountEnabled, useAuthStore } from "./auth-store";
 import { login, logout } from "./auth-session";
 import { safeReturnPath } from "./membership-page";
@@ -27,8 +28,12 @@ export function LoginPage() {
   const cooldown = useAuthCooldown();
   const hydrated = useAuthStore((s) => s.hydrated);
   const hydrationError = useAuthStore((s) => s.hydrationError);
+  const sessionMode = useAuthStore((s) => s.sessionMode);
   const user = useAuthStore((s) => s.user);
   const accessToken = useAuthStore((s) => s.accessToken);
+  const retryHydrate = useCallback(() => {
+    void useAuthStore.getState().hydrate();
+  }, []);
   const { config: loadedConfig, error: configError, retry: retryConfig } = useAuthConfig(hydrated || signOut);
   const config = loadedConfig ?? DEFAULT_AUTH_CONFIG;
 
@@ -106,24 +111,19 @@ export function LoginPage() {
   }
 
   if (!signOut && !hydrated) {
+    if (hydrationError) {
+      return <AuthRecoveryScreen onRetry={retryHydrate} />;
+    }
     return (
       <AuthPageFrame intent="login" title={t("auth.login.title")} subtitle={t("auth.login.subtitle")} footer={null}>
-        {hydrationError ? (
-          <div className="crew-account-recovery">
-            <AuthAlert>{t("auth.feedback.serviceUnavailable")}</AuthAlert>
-            <button className="im-auth-submit" onClick={() => void useAuthStore.getState().hydrate()}>
-              {t("company.refresh")}
-            </button>
-          </div>
-        ) : (
-          <p className="crew-account-restoring" role="status">
-            {t("auth.common.restoring")}
-          </p>
-        )}
+        <DesktopServerBar />
+        <p className="crew-account-restoring" role="status">
+          {t("auth.common.restoring")}
+        </p>
       </AuthPageFrame>
     );
   }
-  if (!signOut && !loginSubmitted.current && user && accessToken) {
+  if (!signOut && !loginSubmitted.current && user && (accessToken || sessionMode === "offline_cached")) {
     return <Navigate to={accountEnabled(user) ? "/chat" : "/membership"} replace />;
   }
 

@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -53,12 +53,17 @@ describe('External event source context, gating, and fail-closed approval securi
       await writeFile(
         join(home, 'scripted-llm.mjs'),
         `
+import { appendFile } from 'node:fs/promises';
 export const name = 'scripted-llm';
 export const inject = ['llm'];
 export function apply(ctx) {
   let step = 0;
   ctx.on('llm/stream', async function* (options) {
     if (options.signal?.aborted) return;
+    await appendFile(
+      process.env.DSH_HOME + '/requests.jsonl',
+      JSON.stringify({ messages: options.messages, tools: options.tools }) + '\\n',
+    );
     const text = JSON.stringify(options.messages ?? []);
     if (text.includes('TRIGGER_PROPOSE_DURING_EXT') && step === 0) {
       step++;
@@ -178,6 +183,25 @@ export function apply(ctx) {
       const observed = await client.rpc.request('session.observe', { sessionId: 's-global' }) as { events: { type: string; data?: any }[] };
       const bashResult = observed.events.find(e => e.type === 'tool/result' && e.data?.message?.toolCallId === 'tc-bash');
       expect(bashResult?.data?.message?.isError).toBe(true);
+
+      // 3) Outbound model context clearly states arrival-time snapshot / doorbell-vs-buffer boundaries and orthogonal silent_inbox + schedule digest guidance.
+      const capturedRaw = await readFile(join(home, 'requests.jsonl'), 'utf8');
+      const firstReq = JSON.parse(capturedRaw.trim().split('\n')[0]!) as {
+        messages?: { role?: string; content?: unknown }[];
+        tools?: { name: string; description?: string; parameters?: any }[];
+      };
+      const systemMessage = (firstReq.messages ?? []).find(m => m.role === 'system');
+      const systemText = typeof systemMessage?.content === 'string'
+        ? systemMessage.content
+        : JSON.stringify(systemMessage?.content ?? '');
+      expect(systemText).toContain('arrival-time notification snapshots');
+      expect(systemText).toContain('doorbell/pointer');
+      expect(systemText).toContain('never auto-inject into heartbeat, proactive reviews, or unrelated schedules');
+      const eventsTool = (firstReq.tools ?? []).find(t => t.name === 'events');
+      expect(eventsTool?.description).toContain('arrival-time notification snapshots');
+      expect(eventsTool?.description).toContain('dedicated digest schedule');
+      const proposeTool = (firstReq.tools ?? []).find(t => t.name === 'propose_event_source');
+      expect(proposeTool?.parameters?.properties?.draft?.properties?.gmail?.description).toContain('gmail_message_id');
     } finally {
       await client?.shutdown();
       await rm(home, { recursive: true, force: true });

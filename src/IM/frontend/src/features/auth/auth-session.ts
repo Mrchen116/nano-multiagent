@@ -2,9 +2,12 @@ import {sessionChanges, sessionChannelName, receiveSessionChanges, sendSessionCh
 import { desktopScopedKey } from "../../desktop/desktop-context";
 import { AuthApiError, changePasswordWithToken, refreshTokens, login as loginApi, register as registerApi, logoutApi, oauthExchange } from "./auth-api";
 import { useAuthStore, type BrowserSession } from "./auth-store";
+import { readBootCachedProfile } from "./cached-profile";
 
 const FRESHNESS_WINDOW_SECONDS = 30;
 export const SESSION_LOCK_TIMEOUT_MS = 8_000;
+const OFFLINE_BACKOFF_MS = [2_000, 4_000, 8_000, 16_000, 30_000] as const;
+const OFFLINE_INITIAL_NOTICE_GRACE_MS = 5_000;
 export type SessionReadiness =
   | { status: "ready"; userId: string; accessToken: string }
   | { status: "retry" }
@@ -14,6 +17,35 @@ let inTabLockTail: Promise<unknown> = Promise.resolve();
 let channel: BroadcastChannel | undefined;
 let channelName: string | undefined;
 const SESSION_CHANGE_KEY = 'im_session_changed_at_v1';
+
+interface OfflineRecoveryController {
+  revision: number;
+  attemptIndex: number;
+  inFlight: boolean;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+  initialGraceTimer: ReturnType<typeof setTimeout> | null;
+  unsubscribeStore: () => void;
+  onOnline: () => void;
+  onVisibility: () => void;
+}
+
+let offlineRecovery: OfflineRecoveryController | null = null;
+
+/** Cancel any active offline session recovery timers and global browser listeners. */
+export function stopOfflineRecovery(): void {
+  const active = offlineRecovery;
+  if (!active) return;
+  offlineRecovery = null;
+  if (active.retryTimer !== null) clearTimeout(active.retryTimer);
+  if (active.initialGraceTimer !== null) clearTimeout(active.initialGraceTimer);
+  active.unsubscribeStore();
+  if (typeof window !== "undefined") {
+    window.removeEventListener("online", active.onOnline);
+  }
+  if (typeof document !== "undefined") {
+    document.removeEventListener("visibilitychange", active.onVisibility);
+  }
+}
 
 function sessionChangeStorageKey() {
   return desktopScopedKey(SESSION_CHANGE_KEY);
@@ -49,9 +81,10 @@ function sessionChannel(): BroadcastChannel | null {
     try {
       const next = new BroadcastChannel(expectedName);
       receiveSessionChanges(next, event => {
+        stopOfflineRecovery();
         useAuthStore.getState().clear();
         if (event === "login") {
-          useAuthStore.setState({ hydrated: false });
+          useAuthStore.setState({ hydrated: false, sessionMode: "unknown" });
           void useAuthStore.getState().hydrate();
         }
       });
@@ -182,7 +215,8 @@ function startRefresh(revision: number): Promise<SessionReadiness> {
       return { status: "ready", userId: session.user.id, accessToken: session.access_token };
     } catch (error) {
       if (useAuthStore.getState().revision !== revision) return { status: "retry" };
-      if (error instanceof AuthApiError && error.status === 401) {
+      if (error instanceof AuthApiError && (error.status === 401 || error.status === 403)) {
+        stopOfflineRecovery();
         useAuthStore.getState().clear();
         return { status: "signed_out" };
       }
@@ -193,14 +227,147 @@ function startRefresh(revision: number): Promise<SessionReadiness> {
   return flight;
 }
 
-/** Restore the browser session from the HttpOnly refresh cookie with bounded recovery.
+async function runOfflineRecoveryAttempt(revision: number): Promise<void> {
+  const controller = offlineRecovery;
+  if (!controller || controller.revision !== revision || controller.inFlight) return;
+  if (controller.retryTimer !== null) {
+    clearTimeout(controller.retryTimer);
+    controller.retryTimer = null;
+  }
+  controller.inFlight = true;
+  let result: SessionReadiness;
+  try {
+    result = await startRefresh(revision);
+  } finally {
+    if (offlineRecovery === controller) {
+      controller.inFlight = false;
+    }
+  }
+  if (offlineRecovery !== controller) return;
+  const latest = useAuthStore.getState();
+  if (latest.revision !== revision || latest.sessionMode !== "offline_cached") {
+    stopOfflineRecovery();
+    return;
+  }
+  if (result.status === "ready" || result.status === "signed_out") {
+    stopOfflineRecovery();
+    return;
+  }
+  if (controller.initialGraceTimer !== null) {
+    clearTimeout(controller.initialGraceTimer);
+    controller.initialGraceTimer = null;
+  }
+  if (controller.retryTimer !== null) {
+    clearTimeout(controller.retryTimer);
+    controller.retryTimer = null;
+  }
+  const delay = OFFLINE_BACKOFF_MS[Math.min(controller.attemptIndex, OFFLINE_BACKOFF_MS.length - 1)]!;
+  controller.attemptIndex += 1;
+  useAuthStore.setState({ offlineRecovering: true, offlineRetryAt: Date.now() + delay });
+  controller.retryTimer = setTimeout(() => {
+    if (offlineRecovery !== controller) return;
+    controller.retryTimer = null;
+    void runOfflineRecoveryAttempt(revision);
+  }, delay);
+}
+
+function startOfflineRecovery(revision: number): void {
+  stopOfflineRecovery();
+  const triggerNow = () => {
+    const active = offlineRecovery;
+    if (!active || active.revision !== revision) return;
+    if (useAuthStore.getState().sessionMode !== "offline_cached") {
+      stopOfflineRecovery();
+      return;
+    }
+    if (active.retryTimer !== null) {
+      clearTimeout(active.retryTimer);
+      active.retryTimer = null;
+    }
+    active.attemptIndex = 0;
+    useAuthStore.setState({ offlineRecovering: true, offlineRetryAt: null });
+    void runOfflineRecoveryAttempt(revision);
+  };
+  const onVisibility = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "visible") {
+      triggerNow();
+    }
+  };
+  const unsubscribeStore = useAuthStore.subscribe((state) => {
+    if (state.revision !== revision || state.sessionMode !== "offline_cached") {
+      stopOfflineRecovery();
+    }
+  });
+  const controller: OfflineRecoveryController = {
+    revision,
+    attemptIndex: 0,
+    inFlight: false,
+    retryTimer: null,
+    initialGraceTimer: setTimeout(() => {
+      if (offlineRecovery !== controller) return;
+      controller.initialGraceTimer = null;
+      const current = useAuthStore.getState();
+      if (current.revision === revision && current.sessionMode === "offline_cached" && !current.offlineRecovering) {
+        useAuthStore.setState({ offlineRecovering: true, offlineRetryAt: null });
+      }
+    }, OFFLINE_INITIAL_NOTICE_GRACE_MS),
+    unsubscribeStore,
+    onOnline: triggerNow,
+    onVisibility,
+  };
+  offlineRecovery = controller;
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", triggerNow);
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibility);
+  }
+  void runOfflineRecoveryAttempt(revision);
+}
+
+/** Immediately trigger an offline-cached session refresh attempt (e.g., from a Retry button). */
+export function retryOfflineSessionNow(): void {
+  const current = useAuthStore.getState();
+  if (current.sessionMode !== "offline_cached") return;
+  if (offlineRecovery && offlineRecovery.revision === current.revision) {
+    if (offlineRecovery.retryTimer !== null) {
+      clearTimeout(offlineRecovery.retryTimer);
+      offlineRecovery.retryTimer = null;
+    }
+    offlineRecovery.attemptIndex = 0;
+    useAuthStore.setState({ offlineRecovering: true, offlineRetryAt: null });
+    void runOfflineRecoveryAttempt(current.revision);
+    return;
+  }
+  useAuthStore.setState({ offlineRecovering: true, offlineRetryAt: null });
+  startOfflineRecovery(current.revision);
+}
+
+/** Restore the browser session from the HttpOnly refresh cookie with offline-cached shell boot.
  *
  * Side Effects:
- *   Transitions `useAuthStore` to authenticated (`200`), signed-out (`401`), or
+ *   When a non-sensitive cached profile exists, immediately enters `offline_cached` (`hydrated: true`)
+ *   and reconciles in the background with exponential backoff + `online`/`visibilitychange` triggers.
+ *   Without a cached profile, transitions to authenticated (`200`), signed-out (`401`/`403`), or
  *   retryable `hydrationError` on transient/unexpected failures unless superseded by a newer `revision`.
  */
 export async function restoreSession(): Promise<void> {
   const revision = useAuthStore.getState().revision;
+  const cachedProfile = readBootCachedProfile();
+  if (cachedProfile && useAuthStore.getState().revision === revision) {
+    useAuthStore.setState({
+      user: cachedProfile,
+      accessToken: null,
+      hydrated: true,
+      hydrationError: false,
+      sessionMode: "offline_cached",
+      offlineRecovering: false,
+      offlineRetryAt: null,
+      verifiedAt: null,
+    });
+    startOfflineRecovery(revision);
+    return;
+  }
   try {
     const result = await startRefresh(revision);
     if (useAuthStore.getState().revision !== revision) return;
@@ -224,7 +391,9 @@ export async function ensureFreshSession(): Promise<SessionReadiness> {
 
 export function forceRefreshSession(): Promise<SessionReadiness> {
   const current = useAuthStore.getState();
-  if (!current.user || !current.accessToken) return Promise.resolve({ status: "signed_out" });
+  if (!current.user || (!current.accessToken && current.sessionMode !== "offline_cached")) {
+    return Promise.resolve({ status: "signed_out" });
+  }
   return startRefresh(current.revision);
 }
 

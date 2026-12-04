@@ -136,7 +136,26 @@ pub(crate) fn valid_desktop_boot(v: &Value) -> bool {
         && obj.get("pendingServerSwitch").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("target_origin").is_some_and(|v| v.is_string())
         && obj.get("is_cleartext_http").is_some_and(|v| v.is_boolean())) || v.is_null())
-        && obj.get("deepLinkError").is_none_or(|v| v.is_string() || v.is_null()))
+        && obj.get("deepLinkError").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("hasStoredSession").is_none_or(|v| v.is_boolean())
+        && obj.get("cachedUser").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("username").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_some_and(|v| v.is_string())
+        && obj.get("owner_id").is_some_and(|v| v.is_string())
+        && obj.get("locale").is_some_and(|v| v.is_string())
+        && obj.get("timezone").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("default_entry_node_id").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("owned_node_ids").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("created_at").is_some_and(|v| v.is_string())
+        && obj.get("membership_status").is_some_and(|v| matches!(v.as_str(), Some("none" | "pending" | "active" | "suspended")))
+        && obj.get("personal_space_enabled").is_none_or(|v| v.is_boolean())
+        && obj.get("account_status").is_none_or(|v| matches!(v.as_str(), Some("none" | "pending" | "active" | "suspended")))
+        && obj.get("is_company_admin").is_some_and(|v| v.is_boolean())
+        && obj.get("avatar_version").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("email").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("email_verified").is_none_or(|v| v.is_boolean())
+        && obj.get("has_password").is_none_or(|v| v.is_boolean())) || v.is_null()))
 }
 
 fn admin_inspect_input(v: &Value) -> bool {
@@ -231,7 +250,8 @@ fn admin_inspect_output(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
-        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
         && obj.get("browser").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("supported").is_some_and(|v| v.is_boolean())
         && obj.get("state").is_some_and(|v| matches!(v.as_str(), Some("unsupported" | "not_paired" | "paired" | "verified" | "reconnect")))
@@ -278,7 +298,8 @@ fn admin_probe_workers_output(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
-        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null()))))))
+        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("restart_required").is_none_or(|v| v.is_boolean()))))))
 }
 
 fn admin_refresh_workers_output(v: &Value) -> bool {
@@ -296,7 +317,8 @@ fn admin_refresh_workers_output(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
-        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
         && obj.get("worker_runtimes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
