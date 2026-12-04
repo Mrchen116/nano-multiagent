@@ -99,8 +99,12 @@ export class DesktopHistorySession {
       if (!this.state) await this.refresh();
       const active = this.state?.generation;
       if (!active || (generation !== undefined && generation !== active)) return;
-      try { await desktopHistoryApi.write({...change, generation:active}); }
-      finally { await this.refresh(); }
+      let needsDirectory = true;
+      try {
+        const result = await desktopHistoryApi.write({...change,generation:active});
+        // Touch changes only LRU. Refreshing every mounted chat consumer here can delay first paint.
+        needsDirectory = change.action !== "touch" || result.generation !== active || result.bytes !== this.state?.bytes;
+      } finally { if (needsDirectory) await this.refresh(); }
     }));
   }
 

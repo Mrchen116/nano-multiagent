@@ -5,6 +5,7 @@ import { getDesktopBootContext } from "../../desktop/desktop-context";
 import { useTranslation } from "../../i18n";
 import { subscribeUserStream } from "../../realtime/user-stream";
 import { useAuthStore } from "../auth/auth-store";
+import { formatHM } from "./message-time";
 import { DesktopHistorySession } from "./desktop-history-session";
 
 const Context = createContext<DesktopHistorySession | null>(null);
@@ -215,7 +216,7 @@ function SavedRows({id,root=null,empty=null,onlineIds,onlyId}: SavedRowsProps) {
   return <div ref={list} data-testid={onlyId ? "desktop-history-root" : root ? "desktop-history-thread" : "desktop-history-main"} className="desktop-history-rows">
     {!onlyId && <small>{t("chat.messagePane.savedText")}</small>}
     {rows.map(row => <article className="desktop-history-row" key={row.id} data-message-id={row.id}>
-      <header><strong>{row.author}</strong> <time dateTime={row.created_at}>{new Date(row.created_at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</time></header>
+      <header><strong>{row.author}</strong> <time dateTime={row.created_at}>{formatHM(row.created_at)}</time></header>
       <div className="chat-bubble-card" data-history-local="" data-history-chat={id} data-history-message={row.id}>{row.text}</div>
     </article>)}
   </div>;

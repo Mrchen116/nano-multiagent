@@ -453,6 +453,7 @@ export function ChatWorkspacePage() {
     navigate(location.pathname + location.search, { replace: true, state: rest });
   }, [conversationId, location.state, location.pathname, location.search, navigate]);
 
+  const [listCacheCheckedFor,setListCacheCheckedFor] = useState<string | null>(null);
   const conversationsQuery = useQuery({
     queryKey: ["chat", "conversations"],
     queryFn: listConversations,
@@ -471,6 +472,7 @@ export function ChatWorkspacePage() {
       // Re-check account ownership and query emptiness after the async IndexedDB read so cached data
       // never overwrites fresher server responses or leaks across an account switch.
       if (disposed || useAuthStore.getState().user?.id !== selfUserId) return;
+      setListCacheCheckedFor(selfUserId);
       if (snapshot.conversations !== null && queryClient.getQueryData(convKey) === undefined) {
         queryClient.setQueryData(convKey, snapshot.conversations, { updatedAt: 0 });
       }
@@ -620,15 +622,19 @@ export function ChatWorkspacePage() {
     queryFn: ({signal}) => listContacts("", undefined, signal),
     enabled: isOnlineAuth,
   });
-  const publicAgents = (contactsQuery.data ?? []).filter(c => c.kind === "agent");
+  const publicAgents = useMemo(() => (contactsQuery.data ?? []).filter(c => c.kind === "agent"),[contactsQuery.data]);
   const visibleHumansById = useMemo(
     () => new Map((contactsQuery.data ?? []).filter(c => c.kind === "human").map(c => [c.user_id, c])),
     [contactsQuery.data]
   );
-  const distillAgentIds = new Set(publicAgents.filter(a => (a.owner_user_id ?? a.owner_id) === selfUserId && a.work_mode === "single_thread").map(a => a.agent_id));
+  const distillAgentIds = useMemo(() => new Set(publicAgents.filter(a => (a.owner_user_id ?? a.owner_id) === selfUserId && a.work_mode === "single_thread").map(a => a.agent_id)), [publicAgents,selfUserId]);
   const workspaceActors = useMemo(() => (conversationsQuery.data ?? []).flatMap(chat => chat.participants),
     [conversationsQuery.data]);
-  const sidebarConversations = localConversations.map(c => distillAgentIds.has(c.source_agent_id ?? "") ? c : { ...c, source_agent_id: null, source_node_id: null });
+  const sidebarConversations = useMemo(() => localConversations.map(c =>
+    (!c.source_agent_id && !c.source_node_id) || distillAgentIds.has(c.source_agent_id ?? "")
+      ? c : {...c,source_agent_id:null,source_node_id:null}),[localConversations,distillAgentIds]);
+  const ordinaryConversations = useMemo(() => sidebarConversations.filter(c => c.id !== personalBinding?.conversation_id),
+    [sidebarConversations,personalBinding?.conversation_id]);
   function canDistillConversation(c: Conversation) { return isDistillConversationEligible(c) && distillAgentIds.has(c.source_agent_id ?? ""); }
 
 
@@ -1908,6 +1914,7 @@ export function ChatWorkspacePage() {
     else navigate(location.pathname,{replace:true,state:location.state});
   }
   const savedOnlyChats = historyDirectory?.conversations.filter(c => desktopHistory?.visible(c.conversation_id)
+    && (conversationsQuery.data !== undefined || listCacheCheckedFor === selfUserId)
     && !localConversations.some(row => row.id === c.conversation_id));
   return (
     <AvatarIdentities actors={workspaceActors} source="members">
@@ -1963,7 +1970,7 @@ export function ChatWorkspacePage() {
       )}
       {showFirstUseWelcome ? <FirstUseWelcome onNewChat={() => setShowNewChat(true)} /> : showList && (
         <ConversationSidebar
-          conversations={sidebarConversations.filter(c=>c.id!==personalBinding?.conversation_id)}
+          conversations={ordinaryConversations}
           searchConversations={sidebarConversations}
           savedChats={savedOnlyChats}
           emptyLabel={isOfflineCached && conversationsQuery.data === undefined ? t("chat.list.offlineEmpty") : (personalBinding ? t('pa.noOtherChats') : undefined)}
@@ -1983,7 +1990,7 @@ export function ChatWorkspacePage() {
           </>}
           selfUserId={selfUserId}
           activeConversationId={conversationId ?? null}
-          onSelect={(id) => navigate(`/chat/${id}`)}
+          onSelect={(id) => navigate(`/chat/${id}`, {flushSync:Boolean(desktopHistory?.visible(id))})}
           searchMessages={searchMessages}
           initialSearch={queryClient.getQueryData(["chat", "sidebar-search", selfUserId])}
           onSearchChange={state => queryClient.setQueryData(["chat", "sidebar-search", selfUserId], state)}
