@@ -1,3 +1,4 @@
+import { DesktopHistoryRows, DesktopPendingHistory, DesktopTopicLinks, useCaptureDesktopText, useDesktopHistory, useWarmRecentDesktopChat } from "./desktop-history-view";
 import { randomUuid } from "../../random-uuid";
 import { ArrowLeft } from "lucide-react";
 import { WorkspaceWelcome } from './components/workspace-welcome';
@@ -453,6 +454,7 @@ export function ChatWorkspacePage() {
     navigate(location.pathname + location.search, { replace: true, state: rest });
   }, [conversationId, location.state, location.pathname, location.search, navigate]);
 
+  const [listCacheCheckedFor,setListCacheCheckedFor] = useState<string | null>(null);
   const conversationsQuery = useQuery({
     queryKey: ["chat", "conversations"],
     queryFn: listConversations,
@@ -471,6 +473,7 @@ export function ChatWorkspacePage() {
       // Re-check account ownership and query emptiness after the async IndexedDB read so cached data
       // never overwrites fresher server responses or leaks across an account switch.
       if (disposed || useAuthStore.getState().user?.id !== selfUserId) return;
+      setListCacheCheckedFor(selfUserId);
       if (snapshot.conversations !== null && queryClient.getQueryData(convKey) === undefined) {
         queryClient.setQueryData(convKey, snapshot.conversations, { updatedAt: 0 });
       }
@@ -546,6 +549,11 @@ export function ChatWorkspacePage() {
   if (activeConversation && visitKey) {
     mountedVisitKeyRef.current = visitKey;
   }
+  const {session:desktopHistory, directory:historyDirectory} = useDesktopHistory();
+  const savedChat = conversationId && membershipReady && !accessDenied && deniedConversation.current !== conversationId
+    ? desktopHistory?.visible(conversationId) : null;
+  useWarmRecentDesktopChat(conversationId);
+  useCaptureDesktopText(chatRootRef,conversationId,activeConversation?.title);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [hasMoreHistory, setHasMoreHistory] = useState<boolean | null>(null);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
@@ -615,15 +623,19 @@ export function ChatWorkspacePage() {
     queryFn: ({signal}) => backgroundRead(signal, () => listContacts("", undefined, signal)),
     enabled: isOnlineAuth,
   });
-  const publicAgents = (contactsQuery.data ?? []).filter(c => c.kind === "agent");
+  const publicAgents = useMemo(() => (contactsQuery.data ?? []).filter(c => c.kind === "agent"),[contactsQuery.data]);
   const visibleHumansById = useMemo(
     () => new Map((contactsQuery.data ?? []).filter(c => c.kind === "human").map(c => [c.user_id, c])),
     [contactsQuery.data]
   );
-  const distillAgentIds = new Set(publicAgents.filter(a => (a.owner_user_id ?? a.owner_id) === selfUserId && a.work_mode === "single_thread").map(a => a.agent_id));
+  const distillAgentIds = useMemo(() => new Set(publicAgents.filter(a => (a.owner_user_id ?? a.owner_id) === selfUserId && a.work_mode === "single_thread").map(a => a.agent_id)), [publicAgents,selfUserId]);
   const workspaceActors = useMemo(() => (conversationsQuery.data ?? []).flatMap(chat => chat.participants),
     [conversationsQuery.data]);
-  const sidebarConversations = localConversations.map(c => distillAgentIds.has(c.source_agent_id ?? "") ? c : { ...c, source_agent_id: null, source_node_id: null });
+  const sidebarConversations = useMemo(() => localConversations.map(c =>
+    (!c.source_agent_id && !c.source_node_id) || distillAgentIds.has(c.source_agent_id ?? "")
+      ? c : {...c,source_agent_id:null,source_node_id:null}),[localConversations,distillAgentIds]);
+  const ordinaryConversations = useMemo(() => sidebarConversations.filter(c => c.id !== personalBinding?.conversation_id),
+    [sidebarConversations,personalBinding?.conversation_id]);
   function canDistillConversation(c: Conversation) { return isDistillConversationEligible(c) && distillAgentIds.has(c.source_agent_id ?? ""); }
 
 
@@ -1244,6 +1256,7 @@ export function ChatWorkspacePage() {
 
   function closeDeniedConversation(id: string) {
     deniedConversation.current = id;
+    void desktopHistory?.invalidate({action:"forget",conversation_id:id}).catch(() => {});
     retireConversationReads(id);
     queryClient.setQueryData<Conversation[]>(["chat", "conversations"], rows => rows?.filter(c => c.id !== id));
     const account = useAuthStore.getState().user?.id;
@@ -1895,6 +1908,19 @@ export function ChatWorkspacePage() {
     navigate(`/chat/${encodeURIComponent(target)}`);
   }
 
+  function openThread(id: string) {
+    if (id === threadLocator) return;
+    navigate(`${location.pathname}?thread=${encodeURIComponent(id)}`, {
+      replace: Boolean(threadLocator), state:threadLocator ? location.state : {...location.state,fromThreadTimeline:true},
+    });
+  }
+  function closeThread() {
+    if (location.state?.fromThreadTimeline) navigate(-1);
+    else navigate(location.pathname,{replace:true,state:location.state});
+  }
+  const savedOnlyChats = historyDirectory?.conversations.filter(c => desktopHistory?.visible(c.conversation_id)
+    && (conversationsQuery.data !== undefined || listCacheCheckedFor === selfUserId)
+    && !localConversations.some(row => row.id === c.conversation_id));
   return (
     <AvatarIdentities actors={workspaceActors} source="members">
     <div className="chat-workspace" ref={chatRootRef}>
@@ -1949,8 +1975,9 @@ export function ChatWorkspacePage() {
       )}
       {showFirstUseWelcome ? <FirstUseWelcome onNewChat={() => setShowNewChat(true)} /> : showList && (
         <ConversationSidebar
-          conversations={sidebarConversations.filter(c=>c.id!==personalBinding?.conversation_id)}
+          conversations={ordinaryConversations}
           searchConversations={sidebarConversations}
+          savedChats={savedOnlyChats}
           emptyLabel={isOfflineCached && conversationsQuery.data === undefined ? t("chat.list.offlineEmpty") : (personalBinding ? t('pa.noOtherChats') : undefined)}
           personalAgentEntry={(showPersonalAgentError || personalAgent.data !== undefined) && <>
             {showPersonalAgentError && <div className="pa-entry pa-notice" role="status"><button type="button" onClick={() => void personalAgent.refetch()}>{t('pa.retry','个人助手暂不可用 · 重试')}</button></div>}
@@ -1968,7 +1995,7 @@ export function ChatWorkspacePage() {
           </>}
           selfUserId={selfUserId}
           activeConversationId={conversationId ?? null}
-          onSelect={(id) => navigate(`/chat/${id}`)}
+          onSelect={(id) => navigate(`/chat/${id}`, {flushSync:Boolean(desktopHistory?.visible(id))})}
           searchMessages={searchMessages}
           initialSearch={queryClient.getQueryData(["chat", "sidebar-search", selfUserId])}
           onSearchChange={state => queryClient.setQueryData(["chat", "sidebar-search", selfUserId], state)}
@@ -1998,7 +2025,12 @@ export function ChatWorkspacePage() {
           <MessagePane
             key={`messages:${activeConversation.id}`}
             readingPositions={canTrackLiveReading ? readingPositions : undefined}
-            initialHistoryStatus={showContext || !historyReady || historyError ? <>{historyStatus}</> : undefined}
+            initialHistoryStatus={showContext || !historyReady || historyError
+              ? savedChat && !explicitLocator ? <DesktopHistoryRows id={activeConversation.id} empty={historyStatus}/> : <>{historyStatus}</>
+              : undefined}
+            savedTopicLinks={savedChat && <DesktopTopicLinks topics={savedChat.topics.filter(topic =>
+              !displayedTimeline.some(item => item.type === "message" && item.message.id === topic.root_id && item.message.thread))}
+              onOpen={openThread}/>}
             lifecycleNotice={activeConversation.write_blocked_reason === 'agent_private' || activeConversation.write_blocked_reason === 'agent_project_restricted'
               ? undefined
               : activeConversation.participants.filter(actor => actor.type === 'agent').map(actor => <AgentLifecycleChatNotice key={actor.id} agentId={actor.id} name={actor.display_name || actor.id} deleted={actor.is_deleted} />)}
@@ -2034,15 +2066,8 @@ export function ChatWorkspacePage() {
             threadMessageId={explicitLocator}
             unreadThreads={showContext ? undefined : unreadThreads}
             onJumpToUnreadThread={handleJumpToUnreadThread}
-            onOpenThread={id => {
-              if (id === threadLocator) return;
-              navigate(`${location.pathname}?thread=${encodeURIComponent(id)}`, {
-                replace: Boolean(threadLocator),
-                state: threadLocator ? location.state : {...location.state, fromThreadTimeline: true},
-              });
-            }}
-            onCloseLocatedThread={() => location.state?.fromThreadTimeline
-              ? navigate(-1) : navigate(location.pathname, {replace: true, state: location.state})}
+            onOpenThread={openThread}
+            onCloseLocatedThread={closeThread}
             cooperationAgent={messagesQuery.isSuccess && !messagesQuery.isFetching && hasMoreHistory === false && messagesQuery.data.items.length === 0 ? cooperationAgent : undefined}
             returnNavigation={location.state?.personalAgentReturn && personalBinding && !isPersonalConversation
               ? <button type="button" onClick={()=>navigate(`/chat/${encodeURIComponent(personalBinding.conversation_id)}`)}>{t('pa.return','← 返回个人助手')}</button>
@@ -2120,6 +2145,8 @@ export function ChatWorkspacePage() {
                   : undefined
             }
           />
+        ) : savedChat ? (
+          <DesktopPendingHistory chat={savedChat} root={threadLocator} onOpen={openThread} onClose={closeThread}/>
         ) : conversationId ? (
           <PendingConversationPane isMobile={isMobile} conversation={localConversations.find(chat => chat.id === conversationId)}
             selfUserId={selfUserId}>

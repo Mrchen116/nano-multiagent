@@ -8,6 +8,7 @@ const owners = {
     'apps/im-server/src/gateway.ts', 'apps/im-server/src/trajectory.ts',
     'apps/node/src/main.ts', 'apps/node/src/trajectory.ts', 'packages/channels/src/index.ts',
     'packages/personal-assistant/src/external-task-cards.ts', 'packages/personal-assistant/src/single-thread.ts',
+    'src/IM/frontend/src/desktop/desktop-history-reader.ts',
     'src/IM/frontend/src/features/settings/agents/agent-trajectory.tsx',
     'src/IM/frontend/src/realtime/user-stream/index.ts', 'src/IM/frontend/src/realtime/user-stream/user-stream-runtime.ts',
     'src/IM/ios/NanoIM/Client/UserStream.swift',

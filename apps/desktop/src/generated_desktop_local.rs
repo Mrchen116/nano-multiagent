@@ -137,6 +137,8 @@ pub(crate) fn valid_desktop_boot(v: &Value) -> bool {
         obj.get("target_origin").is_some_and(|v| v.is_string())
         && obj.get("is_cleartext_http").is_some_and(|v| v.is_boolean())) || v.is_null())
         && obj.get("deepLinkError").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("readHistory").is_none_or(|v| v.is_boolean())
+        && obj.get("readHistorySocket").is_none_or(|v| v.is_boolean())
         && obj.get("hasStoredSession").is_none_or(|v| v.is_boolean())
         && obj.get("cachedUser").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("id").is_some_and(|v| v.is_string())

@@ -1,4 +1,4 @@
-import { desktopQueryPath, desktopRequest, type DesktopReply } from '@nano/product-contracts/desktop-http';
+import { desktopQueryPath, desktopRequest, type DesktopHistoryWrite, type DesktopReply } from '@nano/product-contracts/desktop-http';
 import type {
   DesktopBrowserActionInput,
   DesktopLocalConfigInput,
@@ -199,3 +199,11 @@ export function dismissDesktopUpdaterNotice(
 ) {
   return hostFetchJson(desktopRequest('updaterDismiss', input));
 }
+
+/** Access the signed-in desktop profile through its offline-capable loopback session. */
+export const desktopHistoryApi = {
+  state: () => hostFetchJson(desktopRequest('readHistoryState'), {cache:'no-store'}),
+  read: (generation: string, conversation_id: string, root_id: string | null) =>
+    hostFetchJson(desktopRequest('readHistoryRead', {generation, conversation_id, root_id}), {cache:'no-store'}),
+  write: (input: DesktopHistoryWrite) => hostFetchJson(desktopRequest('readHistoryWrite', input), {cache:'no-store'}),
+};

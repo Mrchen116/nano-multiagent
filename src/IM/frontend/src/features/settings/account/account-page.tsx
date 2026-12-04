@@ -21,6 +21,7 @@ import {
   loadAvatarImageSource,
   type PreparedAvatarSource,
 } from "./avatar-crop-dialog";
+import { DesktopHistorySettings } from "../../chat/desktop-history-view";
 import { AccountSecurityCard } from "./account-security-card";
 import "../settings-surfaces.css";
 
@@ -471,6 +472,7 @@ export function AccountPage() {
         )}
 
         <AccountSecurityCard />
+        <DesktopHistorySettings />
 
         <section className="settings-card settings-section">
           <header>

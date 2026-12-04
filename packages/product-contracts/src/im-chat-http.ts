@@ -35,6 +35,14 @@ const conversation = z.object({
   source_agent_id:text,source_node_id:text,external_source:text,external_chat_id:text,
 });
 
+const readHistoryText = z.object({
+  id: string, root_id: string.nullable(), author: string, text: string, created_at: string, position: z.int(),
+});
+const reconciledHistory = z.object({
+  access: z.enum(['member','visitor','observer']), dissolved_at: string.nullable(), execution_cleanup_revision: z.int(),
+  items: z.array(z.object({id: string, message: readHistoryText.nullable()})),
+});
+
 const draftField = z.object({name:string,label:string,value:z.unknown(),display_value:string.optional()});
 const event = z.object({type:z.literal('continue_conversation'),message:string,context:z.unknown().optional(),form_name:string.optional(),label:string.optional()});
 const interactionReply = z.object({source_message_id:string,action_id:string.optional(),event:event.optional(),state:record}) satisfies z.ZodType<InteractionReplyInput>;
@@ -189,6 +197,8 @@ export const chatHttp = {
     none,z.object({direction:z.enum(['around','before','after'])})),
   listMessages:endpoint(messages,'GET',historyPage,none,z.object({limit:number.optional(),before_message_id:string.optional(),view:z.literal('summary').optional()})),
   getMessageDetail:endpoint('/im/v1/conversations/:conversation_id/messages/:message_id','GET',z.object({message,execution_cleanup_revision:number}),none,none),
+  reconcileReadHistory:endpoint('/im/v1/conversations/:conversation_id/read-history/reconcile','POST',reconciledHistory,
+    z.strictObject({message_ids:z.array(string.min(1).max(100)).max(50)}),none),
   createMessage:endpoint(messages,'POST',message,z.object({
     sender:z.object({type:z.literal('user'),id:string}).optional(),content:string.optional(),
     attachments:z.array(attachment).nullish(),timezone:string.nullish(),reply_to_message_id:string.optional(),

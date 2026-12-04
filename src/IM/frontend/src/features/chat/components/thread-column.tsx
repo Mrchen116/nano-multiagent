@@ -1,6 +1,7 @@
+import { DesktopHistoryRows, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
 import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { randomUuid } from "../../../random-uuid";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ArrowUp, Bell, BellRing, PanelRight, Reply, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -48,6 +49,7 @@ interface ThreadColumnProps {
 export function ThreadColumn({ conversation, rootId, targetId, selfUserId, composerStore, mentionCandidates, isMobile,
   onRead, onSent, onClose, renderAvatar, renderBody, renderQuote, renderReceipt }: ThreadColumnProps) {
   const { t } = useTranslation();
+  const {session:desktopHistory} = useDesktopHistory();
   const queryClient = useQueryClient();
   const key = ["chat", "thread", conversation.id, rootId, selfUserId];
   const params = {conversation_id:conversation.id,root_id:rootId};
@@ -56,8 +58,9 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
     const op = chatRelayHttp.thread.request({params, query:{limit:lower ? 50 : 15, before, from_cursor:lower}});
     return op.decode(await authFetchJson(op.path,{...op.init,signal,priority:"high"},"readThread"));
   }
+  const retry = (count: number, error: Error) => ![403,404,422].includes((error as {status?:number}).status ?? 0) && count < 3;
   const latest = useQuery({
-    queryKey:key, gcTime:0, queryFn: async ({signal}) => {
+    queryKey:key, gcTime:0, retry, queryFn: async ({signal}) => {
       // Older pages retain their own fixed cursors. Revalidate the live range
       // down to its original boundary, including when that reply was deleted.
       const lower = cursors[0];
@@ -74,7 +77,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
     },
   });
   const older = useQueries({queries:cursors.map(before => ({
-    queryKey:[...key,before], gcTime:0, queryFn:({signal}:{signal:AbortSignal}) => readPage(signal,before),
+    queryKey:[...key,before], gcTime:0, retry, queryFn:({signal}:{signal:AbortSignal}) => readPage(signal,before),
   }))});
   const pageCount = older.filter(q => q.data).length;
   const pages = older.flatMap(query => query.data ? [query.data] : []);
@@ -82,8 +85,18 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
   const nextCursor = oldest?.next_before;
   const olderError = older.find(query => query.isError);
   const fetchingOlder = older.some(query => query.isPending && query.isFetching);
+  const needsConnection = desktopHistory && (latest.fetchStatus === "paused" || !navigator.onLine || latest.isError);
+  const rejectedPage = [latest, ...older].find(query => {
+    const status = (query.error as {status?:number} | null)?.status;
+    return status === 403 || status === 404 || (status === 422 && query.error?.message.endsWith("thread root is not available"));
+  });
+  const accessError = rejectedPage?.error;
+  const status = (accessError as {status?:number} | null)?.status;
+  const goneRoot = (status === 404 && accessError?.message.endsWith("thread root not found"))
+    || (status === 422 && accessError?.message.endsWith("thread root is not available"));
+  const denied = goneRoot || status === 403 || status === 404;
   const data = (() => {
-    if (!latest.data) return undefined;
+    if (denied || !latest.data) return undefined;
     const byId = new Map<string, ThreadPage["items"][number]>();
     for (const page of [...pages].reverse().concat(latest.data)) {
       for (const item of page.items) byId.set(item.message.id,item);
@@ -93,6 +106,10 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
   function updateLatest(update: (page:ThreadPage) => ThreadPage) {
     queryClient.setQueryData<ThreadPage>(key, page => page && update(page));
   }
+  useEffect(() => {
+    if (!denied || !desktopHistory) return;
+    void desktopHistory.invalidate({action:"forget",conversation_id:conversation.id,...(goneRoot ? {message_id:rootId} : {})}).catch(() => {});
+  },[denied,goneRoot,desktopHistory,conversation.id,rootId]);
   const store = composerStore ?? composerStoreFor(selfUserId ?? null);
   const draftKey = threadDraftKey(conversation.id, rootId);
   const { snapshot, readDraft, sending, isSending, setSending } = useComposerDraft(store, draftKey, conversation.id);
@@ -182,6 +199,10 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
       return;
     }
     const node = scrollerRef.current;
+    if (node && !targetId && restoreDesktopReadingAnchor(desktopHistory,node,conversation.id,rootId,true)) {
+      trackScroll();
+      return;
+    }
     if (node && stickRef.current) {
       node.scrollTop = node.scrollHeight;
       markVisibleTail();
@@ -271,7 +292,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
   }
   function bubble(message: Message) {
     if (message.system_notice) {
-      return <div key={message.id} id={`thread-message-${message.id}`} tabIndex={-1}
+      return <div key={message.id} id={`thread-message-${message.id}`} data-message-id={message.id} tabIndex={-1}
         className={`chat-bubble-system${highlight === message.id ? " im-work-message-target" : ""}`}>
         {message.content}
       </div>;
@@ -279,7 +300,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
     const sender = message.sender;
     const name = sender.display_name || sender.id;
 
-    return <div key={message.id} id={`thread-message-${message.id}`} tabIndex={-1}
+    return <div key={message.id} id={`thread-message-${message.id}`} data-message-id={message.id} tabIndex={-1}
       className={`chat-thread-message${highlight === message.id ? " im-work-message-target" : ""}`}>
       {renderAvatar(message)}
       <div className="chat-thread-message-body">
@@ -326,10 +347,12 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
           {nextCursor && !olderError && <button type="button" className="tasks-button" disabled={fetchingOlder || (!cursors.length && latest.isFetching)} onClick={loadOlder}>
             {t(fetchingOlder ? "common.loading" : "chat.messagePane.olderReplies")}
           </button>}
+          <DesktopHistoryRows id={conversation.id} root={rootId} onlineIds={new Set(data.items.map(item => item.message.id))}/>
           {data.items.map(item => bubble(item.message))}
         </>}
-        {!data && !latest.isError && <p role="status">{t("common.loading")}</p>}
-        {(latest.isError || olderError) && <button className="tasks-button" onClick={() => void (olderError ?? latest).refetch()}>{t("chat.messagePane.threadRetry")}</button>}
+        {!data && !denied && <DesktopHistoryRows id={conversation.id} onlyId={rootId}/>}
+        {!data && !denied && <DesktopHistoryRows id={conversation.id} root={rootId} empty={needsConnection ? <p role="status">{t("chat.messagePane.savedMiss")}</p> : !latest.isError && <p role="status">{t("common.loading")}</p>} />}
+        {(latest.isError || olderError) && <button className="tasks-button" onClick={() => void (rejectedPage ?? olderError ?? latest).refetch()}>{t("chat.messagePane.threadRetry")}</button>}
       </div>
     </div>
     {error && <p role="alert" className="tasks-notice">{error}</p>}
