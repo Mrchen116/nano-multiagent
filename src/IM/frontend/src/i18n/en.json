@@ -1537,6 +1537,7 @@
     "messagePane": {
       "accessErrorTitle": "Conversation unavailable",
       "accessErrorDismiss": "Dismiss notice",
+      "detailLoadError": "Could not load this conversation. Check your connection and try again.",
       "observerTitle": "Agent collaboration · read only",
       "observerDescription": "You can view this exchange, but cannot send messages.",
       "agentPrivateNotice": "This assistant is currently private and unavailable for external messages.",

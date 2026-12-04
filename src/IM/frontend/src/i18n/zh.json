@@ -1527,6 +1527,7 @@
     "messagePane": {
       "accessErrorTitle": "聊天不可访问",
       "accessErrorDismiss": "关闭提示",
+      "detailLoadError": "暂时无法加载聊天，请检查网络后重试",
       "observerTitle": "Agent 协作 · 只读",
       "observerDescription": "你可以查看双方往来，不能发送消息。",
       "agentPrivateNotice": "该助手当前设为私有，暂不对外接收或发送消息",

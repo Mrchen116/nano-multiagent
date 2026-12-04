@@ -643,26 +643,58 @@ describe("ChatWorkspacePage — integration", () => {
     expect(client.getQueryData(["chat", "messages", "c1"])).toBeUndefined();
   });
 
-  it.each(["initial cached view", "stream recovery"])("keeps %s closed after a transient detail error and lets the user retry", async (phase) => {
-    let unavailable = phase === "initial cached view";
+  it("shows honest network retry copy on cold-open transient detail error and auto-recovers on retry or online", async () => {
+    let unavailable = true;
     stubHttpOverride(fetchSpy, url => {
       if (url.endsWith("/im/v1/conversations/c1") && unavailable) {
         return jsonResponse({ detail: "temporary failure" }, { status: 503 });
       }
     });
-    const client = new QueryClient();
-    if (unavailable) client.setQueryData(["chat", "conversation-detail", "c1", "u-self"], FIXTURES.conversations.find(chat => chat.id === "c1"));
-    renderAtRoute("/chat/c1", client);
-    if (!unavailable) {
-      await screen.findByText("Hi Planner");
-      unavailable = true;
-      await act(async () => { await expect(capturedResyncHandler!()).rejects.toThrow(); });
-    }
+    renderAtRoute("/chat/c1", new QueryClient());
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/Could not load this conversation/i);
+    expect(alert).not.toHaveTextContent(/Conversation unavailable/i);
     expect(screen.queryByText("Hi Planner")).not.toBeInTheDocument();
-    const retry = within(await screen.findByRole("alert")).getByRole("button", { name: "Retry" });
+    const retry = within(alert).getByRole("button", { name: "Retry" });
     unavailable = false;
     await userEvent.click(retry);
     expect(await screen.findByText("Hi Planner")).toBeInTheDocument();
+  });
+
+  it("keeps loaded messages and unsent draft visible when stream recovery hits a transient detail error, then catches up on next recovery", async () => {
+    let unavailable = false;
+    let recovered = false;
+    stubHttpOverride(fetchSpy, url => {
+      if (url.endsWith("/im/v1/conversations/c1") && unavailable) {
+        return jsonResponse({ detail: "temporary failure" }, { status: 503 });
+      }
+      if (url.includes("/im/v1/conversations/c1/messages?") && recovered) {
+        return jsonResponse({
+          items: [
+            ...FIXTURES.messagesC1.map(message => ({ type: "message", message })),
+            { type: "message", message: historyMessage("m-recovered", 99, "Caught up after recovery") },
+          ],
+          next_before_message_id: null,
+        });
+      }
+    });
+    renderAtRoute("/chat/c1", new QueryClient());
+    expect(await screen.findByText("Hi Planner")).toBeInTheDocument();
+    const composer = screen.getByPlaceholderText(/^Message/);
+    await userEvent.type(composer, "Keep this draft safe");
+
+    unavailable = true;
+    await act(async () => { await capturedResyncHandler!(); });
+    expect(screen.getByText("Hi Planner")).toBeVisible();
+    expect(screen.getByPlaceholderText(/^Message/)).toHaveValue("Keep this draft safe");
+    expect(screen.queryByText("Conversation unavailable")).not.toBeInTheDocument();
+
+    // Recovery must not wedge membershipReady=false; next recovery catches up new messages automatically.
+    unavailable = false;
+    recovered = true;
+    await act(async () => { await capturedResyncHandler!(); });
+    expect(await screen.findByText("Caught up after recovery")).toBeVisible();
+    expect(screen.getByPlaceholderText(/^Message/)).toHaveValue("Keep this draft safe");
   });
 
   it.each(['active', 'unavailable'])('opens the existing Agent configuration directly for an already-created %s PA', async (status) => {
@@ -827,8 +859,9 @@ describe("ChatWorkspacePage — integration", () => {
     });
     hold = true;
     await userEvent.click(planner());
-    if (connection === "continuous") expect(await screen.findByText("Hi Planner")).toBeVisible();
-    else expect(screen.queryByText("Hi Planner")).not.toBeInTheDocument();
+    // Previously loaded messages stay visible while revalidating in the background;
+    // explicit server revocation (404) closes and retires the conversation immediately.
+    expect(await screen.findByText("Hi Planner")).toBeVisible();
     await act(async () => detail.resolve(jsonResponse({detail:"access revoked"}, {status: 404})));
     await waitFor(() => expect(screen.queryByText("Hi Planner")).not.toBeInTheDocument());
     expect(await screen.findByText("This conversation is no longer accessible.")).toBeVisible();

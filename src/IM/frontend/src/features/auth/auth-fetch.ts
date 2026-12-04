@@ -19,10 +19,10 @@ function buildHeaders(init: RequestInit | undefined, token: string | null): Head
  * recovers from expired access tokens via the refresh endpoint exactly once.
  *
  * On a 401 it attempts one refresh; if refresh succeeds the original request is
- * replayed with the new access token. If refresh fails, the auth store is cleared
- * (RequireAuth will then redirect to /login) and the original 401 response is
- * surfaced to the caller — we deliberately do not throw so callers can decide
- * whether to render an inline error or fall through to the route guard.
+ * replayed with the new access token. If refresh fails transiently while the
+ * same account remains signed in, a synthetic 503 is returned so callers treat
+ * it as retryable instead of revoked access. If refresh confirms sign-out or
+ * the account changes, the original 401 response is surfaced to the caller.
  */
 export async function authFetch(path: string, init?: RequestInit): Promise<Response> {
   const url = path.startsWith("http") ? path : withBase(path);
@@ -61,6 +61,18 @@ export async function authFetch(path: string, init?: RequestInit): Promise<Respo
   const first = await send(initialToken);
   if (first.status !== 401) return first;
   const readiness = await forceRefreshSession();
+  if (
+    readiness.status === "retry" &&
+    initialUserId &&
+    useAuthStore.getState().user?.id === initialUserId
+  ) {
+    // Refresh failed due to a transient network/server error while the same user is still signed in.
+    // Surface a retryable 503 instead of the stale 401 so callers never misread it as revoked access.
+    return new Response(JSON.stringify({ detail: "Session refresh temporarily unavailable" }), {
+      status: 503,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
   if (readiness.status !== "ready" || readiness.userId !== initialUserId) return first;
   return send(readiness.accessToken);
 }
