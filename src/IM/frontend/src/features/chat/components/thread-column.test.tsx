@@ -1,5 +1,5 @@
 import { createTestQueryClient, withQueryClient } from "../../../test/query-providers";
-import { QueryClient } from "@tanstack/react-query";
+import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { Avatar } from "./avatar";
@@ -200,4 +200,29 @@ it("pins the first historical cursor only after an in-flight live refresh settle
   expect(await screen.findByText("Reply 17")).toBeVisible();
   expect(screen.getByText("Reply 18")).toBeVisible();
   expect(String(vi.mocked(authFetchJson).mock.lastCall?.[0])).toContain("proposal%3A18");
+});
+
+
+it("preserves visible replies while offline and resumes the requested older page on reconnect", async () => {
+  const recent = message("recent reply"), early = message("earlier reply");
+  vi.mocked(authFetchJson).mockResolvedValueOnce({root, following:true, items:[{type:"message",message:recent}], next_before:"proposal:10"})
+    .mockResolvedValue({root, following:true, items:[{type:"message",message:early}], next_before:null});
+  const client = createTestQueryClient();
+  const view = render(withQueryClient(client, <ThreadColumn conversation={group} selfUserId="me" isMobile={false}
+    rootId={root.id} onSent={() => {}} onClose={() => {}} mentionCandidates={[]}
+    renderAvatar={renderAvatar} renderBody={item => item.content} renderQuote={item => item.content}/>));
+  try {
+    const earlier = await screen.findByRole("button", {name: /earlier replies|更早回复/i});
+    act(() => onlineManager.setOnline(false));
+    fireEvent.click(earlier);
+    await waitFor(() => expect(earlier).toHaveTextContent(/connect to load more history|联网后可读取更多历史/i));
+    expect(earlier).toBeDisabled();
+    expect(screen.getByText(recent.content)).toBeVisible();
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByText(early.content)).toBeVisible();
+  } finally {
+    view.unmount();
+    onlineManager.setOnline(true);
+    client.clear();
+  }
 });

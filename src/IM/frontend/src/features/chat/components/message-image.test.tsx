@@ -107,6 +107,17 @@ describe("inline reply images", () => {
     expect(trigger).toHaveFocus();
   });
 
+  it("keeps an authorized original available on demand when the thumbnail cannot be generated", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, {status:500}));
+    render(pane(`![original](${imagePath})`));
+    const original = await screen.findByRole("button", {name: /view original|查看原图/i});
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([expect.stringContaining("?view=thumbnail")]);
+    await userEvent.click(original);
+    await screen.findByRole("img", {name: "original"});
+    expect(String(vi.mocked(fetch).mock.calls.at(-1)?.[0])).toMatch(/images\/image-1$/);
+    expect(new Headers(vi.mocked(fetch).mock.calls.at(-1)?.[1]?.headers).get("Authorization")).toBe("Bearer token-a");
+  });
+
   it("revokes displayed blobs on logout and prevents late image responses after unmount", async () => {
     const view = render(pane(`![screenshot](${imagePath})`));
     await screen.findByRole("img", { name: "screenshot" });

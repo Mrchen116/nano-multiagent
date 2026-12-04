@@ -61,6 +61,10 @@ IM MUST 将新托管 Agent 图片作为对应会话的受保护资源。访问�
 
 前端经会话 endpoints 创建和读取消息；消息继续使用 Actor 语义并暴露 delivery status、sender type 与 attachments。历史读取的 `items` 是 typed timeline union，可包含普通 message 与独立 config boundary；`next_before_message_id` 继续作为消息游标。未知会话保持稳定 404。主时间线只包含没有话题根的消息；话题回复由话题读取返回。
 
+#### Scenario: 分页客户端与既有客户端读取同一话题
+- **WHEN** 用户打开话题或继续读取更早回复
+- **THEN** 支持分页的客户端能按同一话题的游标连续读取回复。未传分页参数的既有调用者仍收到该话题的完整回复，所有读取均执行会话权限检查。
+
 #### Scenario: 创建会话指定参与者 Actor
 - **WHEN** 前端创建带参与者的会话
 - **THEN** 返回会话 id，后续可据此读写消息
