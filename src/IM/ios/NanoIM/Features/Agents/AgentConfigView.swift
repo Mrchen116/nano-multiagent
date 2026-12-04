@@ -9,6 +9,15 @@ private struct AgentConfigSnapshot: Decodable, Sendable, IMHTTPReply {
     let ready: Bool
 }
 
+enum AgentConfigSaveOutcome: Equatable {
+    case saved
+    case needsScopeWiden
+    case conflicted
+    case pending
+    case blocked
+    case failed
+}
+
 struct AgentConfigView: View {
     let client: IMClient; let agentID: String
     var personal = false
@@ -577,8 +586,9 @@ struct AgentConfigView: View {
                         busy: busy,
                         error: error,
                         saved: saved,
+                        scopeWidenMessage: scopeWidenMessage,
                         onDiscard: discardDraft,
-                        onSave: { Task { await save() } }
+                        onSave: { confirmed in await save(confirmedScopeWiden: confirmed, fromSubpage: true) }
                     )
                 } label: {
                     capabilityTile(
@@ -603,8 +613,9 @@ struct AgentConfigView: View {
                         busy: busy,
                         error: error,
                         saved: saved,
+                        scopeWidenMessage: scopeWidenMessage,
                         onDiscard: discardDraft,
-                        onSave: { Task { await save() } }
+                        onSave: { confirmed in await save(confirmedScopeWiden: confirmed, fromSubpage: true) }
                     )
                 } label: {
                     capabilityTile(
@@ -634,13 +645,15 @@ struct AgentConfigView: View {
                         client: client,
                         agentID: agentID,
                         disabled: configurationDisabled,
+                        capabilityToast: $capabilityToast,
                         dirty: dirty && !pending && !conflicted,
                         canSave: canSave,
                         busy: busy,
                         error: error,
                         saved: saved,
+                        scopeWidenMessage: scopeWidenMessage,
                         onDiscard: discardDraft,
-                        onSave: { Task { await save() } }
+                        onSave: { confirmed in await save(confirmedScopeWiden: confirmed, fromSubpage: true) }
                     )
                 } label: {
                     capabilityTile(
@@ -882,26 +895,36 @@ struct AgentConfigView: View {
         }
     }
 
-    private func save(confirmedScopeWiden: Bool = false) async {
-        guard let config, ready, !deleting else { return }
+    @discardableResult
+    private func save(confirmedScopeWiden: Bool = false, fromSubpage: Bool = false) async -> AgentConfigSaveOutcome {
+        guard let config, ready, !deleting else { return .failed }
         if !confirmedScopeWiden && config.collaboration_scope == "owner_only" && draft.collaboration_scope != "owner_only" {
-            confirmScopeWiden = true
-            return
+            if !fromSubpage { confirmScopeWiden = true }
+            return .needsScopeWiden
         }
         busy = true; saved = false; error = nil; defer { busy = false }
         do {
             let value: AgentConfig = try await client.send(agentPath(agentID) + "/config", method: "PATCH", body: draft.payload(version: config.profile_version, confirmScopeWiden: confirmedScopeWiden, personal: personal, capabilities: capabilities))
             self.config = value; draft = value.draft; draft.fixed_tools = capabilities?.fixed_tools ?? []; draft.tool_allowlist = draft.sanitizeStaticTools(personal: personal, capabilities: capabilities); saved = true
+            return .saved
         }
         catch {
             if (error as? APIError)?.code == "scope_widen_confirmation_required" {
-                confirmScopeWiden = true
-                return
+                if !fromSubpage { confirmScopeWiden = true }
+                return .needsScopeWiden
             }
             if let blocks = (error as? APIError)?.blocks, let block = blocks.first, let capabilities {
                 draft.restoreCapabilities(blocks, capabilities: capabilities, personal: personal)
                 capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + actionAnchor(block))
-            } else { self.error = agentError(error); pending = (error as? APIError)?.code == "config_apply_pending" || !(error is APIError); conflicted = !pending && isAgentStateConflict(error) }
+                return .blocked
+            } else {
+                self.error = agentError(error)
+                pending = (error as? APIError)?.code == "config_apply_pending" || !(error is APIError)
+                conflicted = !pending && isAgentStateConflict(error)
+                if pending { return .pending }
+                if conflicted { return .conflicted }
+                return .failed
+            }
         }
     }
 
@@ -955,11 +978,14 @@ struct AgentToolsAndFeaturesView: View {
     var busy = false
     var error: String? = nil
     var saved = false
+    var scopeWidenMessage = ""
     var onDiscard: (() -> Void)? = nil
-    var onSave: (() -> Void)? = nil
+    var onSave: ((Bool) async -> AgentConfigSaveOutcome)? = nil
 
+    @Environment(\.dismiss) private var dismiss
     @State private var search = ""
     @State private var expandedTool: String?
+    @State private var confirmScopeWiden = false
 
     var body: some View {
         let resolvedFeatures = draft.effectiveFeatures(capabilities: capabilities, personal: personal)
@@ -999,6 +1025,7 @@ struct AgentToolsAndFeaturesView: View {
                                 set: { onCapabilityChange([.init(kind: "feature", name: feature.key, enabled: $0)]) }
                             )
                         )
+                        .accessibilityIdentifier("agent-feature-" + feature.key)
                         .disabled(disabled)
                         .capabilityAnchor("feature:" + feature.key)
                     }
@@ -1068,12 +1095,34 @@ struct AgentToolsAndFeaturesView: View {
             }
         } footer: {
             if let onDiscard, let onSave {
-                CrewdenSaveBar(dirty: dirty, canSave: canSave, busy: busy, onDiscard: onDiscard, onSave: onSave)
+                CrewdenSaveBar(dirty: dirty, canSave: canSave, busy: busy, onDiscard: onDiscard) {
+                    Task { await triggerSave(onSave, confirmed: false) }
+                }
             }
         }
         .capabilityToast($capabilityToast)
+        .confirmationDialog(L("确认放宽协作范围？", "Confirm widening collaboration scope?"), isPresented: $confirmScopeWiden, titleVisibility: .visible) {
+            if let onSave {
+                Button(L("确认放宽并保存", "Confirm and save")) {
+                    Task { await triggerSave(onSave, confirmed: true) }
+                }
+            }
+        } message: {
+            Text(scopeWidenMessage)
+        }
         .navigationTitle(L("工具与特性", "Tools & features"))
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func triggerSave(_ action: (Bool) async -> AgentConfigSaveOutcome, confirmed: Bool) async {
+        switch await action(confirmed) {
+        case .needsScopeWiden:
+            confirmScopeWiden = true
+        case .conflicted, .pending:
+            dismiss()
+        case .saved, .blocked, .failed:
+            break
+        }
     }
 }
 
@@ -1092,10 +1141,13 @@ struct AgentSkillsPickerView: View {
     var busy = false
     var error: String? = nil
     var saved = false
+    var scopeWidenMessage = ""
     var onDiscard: (() -> Void)? = nil
-    var onSave: (() -> Void)? = nil
+    var onSave: ((Bool) async -> AgentConfigSaveOutcome)? = nil
 
+    @Environment(\.dismiss) private var dismiss
     @State private var search = ""
+    @State private var confirmScopeWiden = false
 
     var body: some View {
         let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1188,12 +1240,34 @@ struct AgentSkillsPickerView: View {
             }
         } footer: {
             if let onDiscard, let onSave {
-                CrewdenSaveBar(dirty: dirty, canSave: canSave, busy: busy, onDiscard: onDiscard, onSave: onSave)
+                CrewdenSaveBar(dirty: dirty, canSave: canSave, busy: busy, onDiscard: onDiscard) {
+                    Task { await triggerSave(onSave, confirmed: false) }
+                }
             }
         }
         .capabilityToast($capabilityToast)
+        .confirmationDialog(L("确认放宽协作范围？", "Confirm widening collaboration scope?"), isPresented: $confirmScopeWiden, titleVisibility: .visible) {
+            if let onSave {
+                Button(L("确认放宽并保存", "Confirm and save")) {
+                    Task { await triggerSave(onSave, confirmed: true) }
+                }
+            }
+        } message: {
+            Text(scopeWidenMessage)
+        }
         .navigationTitle(L("技能选择", "Skills"))
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func triggerSave(_ action: (Bool) async -> AgentConfigSaveOutcome, confirmed: Bool) async {
+        switch await action(confirmed) {
+        case .needsScopeWiden:
+            confirmScopeWiden = true
+        case .conflicted, .pending:
+            dismiss()
+        case .saved, .blocked, .failed:
+            break
+        }
     }
 }
 
@@ -1205,13 +1279,18 @@ struct AgentHeartbeatAndScheduleView: View {
     let client: IMClient
     let agentID: String
     var disabled = false
+    @Binding var capabilityToast: CapabilityToastMessage?
     var dirty = false
     var canSave = false
     var busy = false
     var error: String? = nil
     var saved = false
+    var scopeWidenMessage = ""
     var onDiscard: (() -> Void)? = nil
-    var onSave: (() -> Void)? = nil
+    var onSave: ((Bool) async -> AgentConfigSaveOutcome)? = nil
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmScopeWiden = false
 
     var body: some View {
         CrewdenFormPage {
@@ -1240,11 +1319,34 @@ struct AgentHeartbeatAndScheduleView: View {
             }
         } footer: {
             if let onDiscard, let onSave {
-                CrewdenSaveBar(dirty: dirty, canSave: canSave, busy: busy, onDiscard: onDiscard, onSave: onSave)
+                CrewdenSaveBar(dirty: dirty, canSave: canSave, busy: busy, onDiscard: onDiscard) {
+                    Task { await triggerSave(onSave, confirmed: false) }
+                }
             }
+        }
+        .capabilityToast($capabilityToast)
+        .confirmationDialog(L("确认放宽协作范围？", "Confirm widening collaboration scope?"), isPresented: $confirmScopeWiden, titleVisibility: .visible) {
+            if let onSave {
+                Button(L("确认放宽并保存", "Confirm and save")) {
+                    Task { await triggerSave(onSave, confirmed: true) }
+                }
+            }
+        } message: {
+            Text(scopeWidenMessage)
         }
         .navigationTitle(L("心跳与定时", "Heartbeat & jobs"))
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func triggerSave(_ action: (Bool) async -> AgentConfigSaveOutcome, confirmed: Bool) async {
+        switch await action(confirmed) {
+        case .needsScopeWiden:
+            confirmScopeWiden = true
+        case .conflicted, .pending:
+            dismiss()
+        case .saved, .blocked, .failed:
+            break
+        }
     }
 }
 

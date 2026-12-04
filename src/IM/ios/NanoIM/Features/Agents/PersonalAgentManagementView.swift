@@ -81,6 +81,7 @@ struct PersonalAgentManagementView: View {
     @State private var query = ""
     @State private var name = ""
     @State private var error: String?
+    @State private var actionError: String?
     @State private var notice: String?
     @State private var busy = false
     @State private var readGeneration = UUID()
@@ -101,6 +102,7 @@ struct PersonalAgentManagementView: View {
             CrewdenFeedbackBanner(error: error, retryTitle: L("重试", "Retry")) {
                 Task { await refresh() }
             }
+            CrewdenFeedbackBanner(error: actionError)
             if let notice {
                 CrewdenFeedbackBanner(notice: notice)
                     .accessibilityAddTraits(.updatesFrequently)
@@ -390,13 +392,13 @@ struct PersonalAgentManagementView: View {
     private func perform(_ operation: () async throws -> Void) async {
         guard current, !busy else { return }
         readGeneration = UUID()
-        busy = true; notice = nil
+        busy = true; notice = nil; actionError = nil
         var failure: String?
         do { try await operation() }
         catch { failure = agentError(error) }
         busy = false
         await refresh()
-        if let failure { notice = failure }
+        if let failure { actionError = failure }
         else if current { notice = L("已保存", "Saved") }
     }
 
@@ -435,6 +437,6 @@ struct PersonalAgentManagementView: View {
     }
 
     private func clear() {
-        state = nil; savedRuntime = nil; selection = []; chats = []; incidents = []; blocked = []; name = ""; current = false; notice = nil
+        state = nil; savedRuntime = nil; selection = []; chats = []; incidents = []; blocked = []; name = ""; current = false; notice = nil; actionError = nil
     }
 }

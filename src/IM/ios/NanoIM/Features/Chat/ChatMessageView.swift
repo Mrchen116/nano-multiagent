@@ -387,32 +387,19 @@ struct ChatPermissionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                CrewdenIconBadge(
-                    symbol: isResolved ? "checkmark.shield.fill" : "hand.raised.fill",
-                    tone: isResolved ? .success : .warm,
-                    size: 28
-                )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(isResolved ? L("操作已审批", "Action reviewed") : L("需要你确认操作", "Approval needed"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(isResolved ? .green : .orange)
-                    Text(permission.tool_name)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(NanoTheme.ink)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) { showParams.toggle() }
-                } label: {
-                    HStack(spacing: 3) {
-                        Text(showParams ? L("收起", "Hide") : L("参数", "Params"))
-                        Image(systemName: showParams ? "chevron.up" : "chevron.down")
-                            .font(.caption2.weight(.bold))
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        headerIdentity
+                        paramsToggleButton
+                    }
+                } else {
+                    HStack(alignment: .center, spacing: 8) {
+                        headerIdentity
+                        Spacer(minLength: 4)
+                        paramsToggleButton
                     }
                 }
-                .buttonStyle(.crewdenChip)
             }
 
             Text(permission.question)
@@ -437,13 +424,22 @@ struct ChatPermissionCard: View {
 
             if showParams {
                 VStack(alignment: .leading, spacing: 8) {
-                    ScrollView(.horizontal, showsIndicators: false) {
+                    ViewThatFits(in: .vertical) {
                         Text(permission.tool_input.prettyPrinted)
                             .font(.system(.caption2, design: .monospaced))
                             .foregroundStyle(NanoTheme.ink)
                             .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        ScrollView(.vertical, showsIndicators: true) {
+                            Text(permission.tool_input.prettyPrinted)
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(NanoTheme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(height: 180)
                     }
-                    .frame(maxHeight: 160)
+                    .frame(maxHeight: 180)
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -532,6 +528,39 @@ struct ChatPermissionCard: View {
         }
         .textSelection(.disabled)
         .sheet(isPresented: $showReasonSheet) { reasonSheet }
+    }
+
+    private var headerIdentity: some View {
+        HStack(alignment: .center, spacing: 8) {
+            CrewdenIconBadge(
+                symbol: isResolved ? "checkmark.shield.fill" : "hand.raised.fill",
+                tone: isResolved ? .success : .warm,
+                size: 28
+            )
+            VStack(alignment: .leading, spacing: 2) {
+                Text(isResolved ? L("操作已审批", "Action reviewed") : L("需要你确认操作", "Approval needed"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(isResolved ? .green : .orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(permission.tool_name)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(NanoTheme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var paramsToggleButton: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.16)) { showParams.toggle() }
+        } label: {
+            HStack(spacing: 3) {
+                Text(showParams ? L("收起", "Hide") : L("参数", "Params"))
+                Image(systemName: showParams ? "chevron.up" : "chevron.down")
+                    .font(.caption2.weight(.bold))
+            }
+        }
+        .buttonStyle(.crewdenChip)
     }
 
     @ViewBuilder
