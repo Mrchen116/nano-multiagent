@@ -835,17 +835,17 @@ pub fn install_system_tray(
                         "node_restart" => "restart",
                         _ => "stop",
                     };
+                    let (origin, owner) = {
+                        let config = state_for_menu.host_config.read().unwrap();
+                        let sessions = state_for_menu.sessions.read().unwrap();
+                        let owner = sessions.by_origin.get(&config.im_origin).map(|s| s.owner_id.clone());
+                        (config.im_origin.clone(), owner)
+                    };
                     spawn_tray_lifecycle_action(
                         state_for_menu.paths.clone(),
                         state_for_menu.dev_repo_root.clone(),
-                        state_for_menu.host_config.read().unwrap().im_origin.clone(),
-                        state_for_menu
-                            .sessions
-                            .read()
-                            .unwrap()
-                            .by_origin
-                            .get(&state_for_menu.host_config.read().unwrap().im_origin)
-                            .map(|s| s.owner_id.clone()),
+                        origin,
+                        owner,
                         action,
                         state_for_menu.node_lifecycle.clone(),
                     );
