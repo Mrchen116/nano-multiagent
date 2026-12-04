@@ -97,6 +97,25 @@ function assertNoTruthLeakage(
   }
 }
 
+function resolveApprovalReviewer(modelCfg: ModelConfigSpec): { provider: string; model: string } {
+  const provider = modelCfg.provider || 'halo-eval';
+  if (modelCfg.approvalReviewer?.model?.trim()) {
+    return {
+      provider: modelCfg.approvalReviewer.provider || provider,
+      model: modelCfg.approvalReviewer.model.trim(),
+    };
+  }
+  const api = (modelCfg.api || 'anthropic-messages') as 'anthropic-messages' | 'openai-completions' | 'openai-responses';
+  const baseUrl =
+    modelCfg.baseUrl ||
+    process.env.NANO_EVAL_BASE_URL ||
+    (api === 'anthropic-messages' ? 'http://127.0.0.1:4000' : 'http://127.0.0.1:4000/v1');
+  return {
+    provider,
+    model: baseUrl.toLowerCase().includes('api.openai.com') ? 'gpt-6-luna' : 'codexOAuth:gpt-6-luna',
+  };
+}
+
 function buildProviderPatch(modelCfg: ModelConfigSpec): unknown[] {
   const provider = modelCfg.provider || 'halo-eval';
   const api = (modelCfg.api || 'anthropic-messages') as 'anthropic-messages' | 'openai-completions' | 'openai-responses';
@@ -122,9 +141,10 @@ function buildProviderPatch(modelCfg: ModelConfigSpec): unknown[] {
       ...compat,
     },
   ];
-  if (modelCfg.approvalReviewer?.model && modelCfg.approvalReviewer.model !== modelCfg.model) {
+  const resolvedReviewer = resolveApprovalReviewer(modelCfg);
+  if (resolvedReviewer.model !== modelCfg.model) {
     models.push({
-      id: modelCfg.approvalReviewer.model,
+      id: resolvedReviewer.model,
       contextWindow,
       maxTokens: Math.max(modelCfg.maxOutputTokens ?? 4096, 10_240),
       reasoningEfforts,
@@ -335,10 +355,7 @@ async function launchRig(params: {
     builtinSkillsRoot,
     timeZone: params.timezone,
     approvalMode: params.modelConfig.approvalMode ?? 'nano',
-    approvalReviewer: params.modelConfig.approvalReviewer ?? {
-      provider: resolvedProvider,
-      model: params.modelConfig.model,
-    },
+    approvalReviewer: resolveApprovalReviewer(params.modelConfig),
     dreaming: params.modelConfig.dreaming,
     environment: {
       [apiKeyEnv]: process.env[apiKeyEnv] ?? 'nano-local-proxy',

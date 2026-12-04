@@ -183,7 +183,6 @@ PROMPT_SHA256 = hashlib.sha256(
 
 _RESPONSE_FORMAT_LOCK = threading.Lock()
 _JSON_OBJECT_FALLBACK_KEYS: set[tuple[str, str]] = set()
-_NO_TEMPERATURE_KEYS: set[tuple[str, str]] = set()
 
 
 def _is_external_im(msg: dict[str, Any], owner_conversation_id: str) -> bool:
@@ -758,7 +757,6 @@ def _call_judge_llm(
     ):
         with _RESPONSE_FORMAT_LOCK:
             use_json_object = cache_key in _JSON_OBJECT_FALLBACK_KEYS
-            omit_temperature = cache_key in _NO_TEMPERATURE_KEYS
         active_format: dict[str, Any] = (
             {"type": "json_object"} if use_json_object else schema_format
         )
@@ -782,16 +780,7 @@ def _call_judge_llm(
                     include_temperature=False,
                 )
         except urllib.error.HTTPError as exc:
-            err_body = ""
-            try:
-                err_body = exc.read().decode("utf-8", errors="ignore")
-            except Exception:  # noqa: BLE001
-                pass
             if judge_api != "anthropic-messages" and exc.code == 400:
-                if "temperature" in err_body.lower() and not omit_temperature:
-                    with _RESPONSE_FORMAT_LOCK:
-                        _NO_TEMPERATURE_KEYS.add(cache_key)
-                    continue
                 if not use_json_object:
                     with _RESPONSE_FORMAT_LOCK:
                         _JSON_OBJECT_FALLBACK_KEYS.add(cache_key)
@@ -803,7 +792,7 @@ def _call_judge_llm(
                             messages=messages,
                             response_format={"type": "json_object"},
                             timeout_s=timeout_s,
-                            include_temperature=not omit_temperature,
+                            include_temperature=False,
                         )
                     except (
                         OSError,

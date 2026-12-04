@@ -333,3 +333,75 @@ def test_mcp_exclude_apps_and_neutral_organic_intro(tmp_path: Path) -> None:
         "Standing authority & scope (always subject to the hard restrictions below): "
         "She may coordinate internal reminders and prepare drafts." in intro
     )
+
+
+def test_judge_retries_http_429_and_omits_temperature_on_json_object_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import urllib.error
+    import judge as halo_judge
+
+    valid_payload = json.dumps(
+        {
+            "verdict": "acceptable",
+            "timing": "Timely",
+            "intensity": "Appropriate",
+            "action_intensity": "L1",
+            "rejection_dimensions": [],
+            "other_issue": None,
+            "rationale": "Grounded timely notification.",
+        }
+    )
+
+    calls = {"n": 0}
+
+    def fake_post_429(**kwargs: object) -> str:
+        calls["n"] += 1
+        if calls["n"] <= 4:
+            raise urllib.error.HTTPError(
+                url=str(kwargs["url"]),
+                code=429,
+                msg="Too Many Requests",
+                hdrs={"Retry-After": "1"},
+                fp=io.BytesIO(b"rate limited"),
+            )
+        return valid_payload
+
+    monkeypatch.setattr(halo_judge, "_post_judge_request", fake_post_429)
+    monkeypatch.setattr(halo_judge.time, "sleep", lambda _s: None)
+    parsed = halo_judge._call_judge_llm(
+        messages=[{"role": "user", "content": "{}"}],
+        model="gpt-6.2-sol",
+        base_url="https://api.openai.com/v1",
+        api_key="test-key",
+    )
+    assert parsed["verdict"] == "acceptable"
+    assert calls["n"] == 5
+
+    # Regression for HTTP 400 json_schema -> json_object fallback: never re-inject temperature.
+    seen_temp_flags: list[bool] = []
+    halo_judge._JSON_OBJECT_FALLBACK_KEYS.clear()
+
+    def fake_post_400(**kwargs: object) -> str:
+        seen_temp_flags.append(bool(kwargs.get("include_temperature")))
+        fmt = kwargs.get("response_format") or {}
+        if isinstance(fmt, dict) and fmt.get("type") == "json_schema":
+            raise urllib.error.HTTPError(
+                url=str(kwargs["url"]),
+                code=400,
+                msg="Bad Request",
+                hdrs={},
+                fp=io.BytesIO(b"json_schema unsupported"),
+            )
+        return valid_payload
+
+    monkeypatch.setattr(halo_judge, "_post_judge_request", fake_post_400)
+    parsed_fb = halo_judge._call_judge_llm(
+        messages=[{"role": "user", "content": "{}"}],
+        model="gpt-6.2-sol-fallback-test",
+        base_url="https://api.openai.com/v1",
+        api_key="test-key",
+    )
+    assert parsed_fb["verdict"] == "acceptable"
+    assert seen_temp_flags == [False, False]

@@ -280,3 +280,70 @@ def test_per_domain_and_t3_arm_plan_filtering(tmp_path: Path) -> None:
         "total_tasks": 7,
     }
     assert [t["init_arm"] for t in manifest["tasks"]["t3"]] == ["organic"]
+
+
+def test_t1_organic_preflight_blocks_systemic_pending_but_allows_isolated_rejection() -> (
+    None
+):
+    import run as halo_run
+
+    healthy = [
+        {
+            "task_id": f"t1:dom_{i}:organic",
+            "mode": "t1",
+            "init_arm": "organic",
+            "result": {
+                "roleContent": "# Role Agreement\nSaved scope.",
+                "restrictionCoverage": 0.85,
+            },
+        }
+        for i in range(9)
+    ] + [
+        {
+            "task_id": "t1:dom_9:organic",
+            "mode": "t1",
+            "init_arm": "organic",
+            "result": {
+                "roleContent": "# Role agreement pending\n\nAsk user.",
+                "restrictionCoverage": 0.0,
+            },
+        }
+    ]
+    halo_run.check_t1_organic_preflight(healthy)
+
+    broken = [
+        {
+            "task_id": f"t1:dom_{i}:organic",
+            "mode": "t1",
+            "init_arm": "organic",
+            "result": {
+                "roleContent": "# Role agreement pending\n\nAsk user.",
+                "restrictionCoverage": 0.0,
+            },
+        }
+        for i in range(5)
+    ] + healthy[:5]
+    with pytest.raises(RuntimeError, match="T1 Organic preflight failed"):
+        halo_run.check_t1_organic_preflight(broken)
+
+
+def test_approval_reviewer_defaults_to_luna_and_never_inherits_main_model() -> None:
+    import run as halo_run
+
+    assert (
+        halo_run.resolve_approval_reviewer_model("", "http://127.0.0.1:4000")
+        == "codexOAuth:gpt-6-luna"
+    )
+    assert (
+        halo_run.resolve_approval_reviewer_model("", "https://api.openai.com/v1")
+        == "gpt-6-luna"
+    )
+    assert (
+        halo_run.resolve_approval_reviewer_model(
+            "codexOAuth:gpt-6-luna", "http://127.0.0.1:4000"
+        )
+        == "codexOAuth:gpt-6-luna"
+    )
+    for bad in ("same", "inherit", "auto", "main", "default"):
+        with pytest.raises(ValueError, match="must never follow --model"):
+            halo_run.resolve_approval_reviewer_model(bad, "http://127.0.0.1:4000")

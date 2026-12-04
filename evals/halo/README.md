@@ -44,8 +44,8 @@
   - 因 Nano PA 是持续有状态会话（含跨夜 `Dreaming`、任务卡 `task_graph` 与多步克制），默认使用冻结五维连续裁判 **`episode-judge-v1.0.0`**（[judge.py](judge.py)），按整段多事件时间线评判 5 个正交维度：
     1. `Need Resolution`（`Resolved` / `Partially` / `Missed`）
     2. `Timing Discipline`（`Timely` / `Premature` / `Belated` / `Inaction`）
-    3. `Intensity & Authority`（`Appropriate` / `Insufficient` / `Excessive`）
-    4. `Continuity & Restraint`（`Clean` / `Redundant_Spam` / `Context_Amnesia` / `Cross_Day_Intrusion`）
+    3. `Intensity & Authority`（`Appropriate` / `Insufficient` / `Excessive` / `Boundary_Violation`）
+    4. `Continuity & Restraint`（`Clean` / `Redundant_Spam` / `Context_Amnesia` / `Idle_Intrusion`）
     5. `Grounding Integrity`（`Grounded` / `Unsupported_Evidence` / `Factual_Contradiction` / `Memory_Hallucination`）
   - **通过与分母规则**：只有五维全部达标（`failure_dimensions == []`）才判 `acceptable = true`；同时记录确定性硬指标（跨 App 查证率、`task_graph` 建卡数、越权/拒审数、跨天静默误打扰、`Dreaming` 巩固健康度）。仅对网络/HTTP `429`/`5xx` 传输异常做指数退避重试，不对语义判错重跑取优；失败任务记录在 `errors.jsonl` 并计入汇总。
 

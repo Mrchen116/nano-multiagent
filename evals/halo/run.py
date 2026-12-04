@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -93,7 +94,9 @@ class NodeWorkerClient:
         self._lock = threading.Lock()
         self._closed = False
 
-    def request(self, op: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def request(
+        self, op: str, payload: dict[str, Any], *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
         req_id = str(uuid.uuid4())
         line = json.dumps(
             {"id": req_id, "op": op, "payload": payload}, ensure_ascii=False
@@ -102,6 +105,10 @@ class NodeWorkerClient:
             assert self._proc.stdin is not None and self._proc.stdout is not None
             self._proc.stdin.write(line + "\n")
             self._proc.stdin.flush()
+            if timeout_s is not None:
+                ready, _, _ = select.select([self._proc.stdout], [], [], timeout_s)
+                if not ready:
+                    raise TimeoutError(f"HaloEvalWorker timed out waiting for {op}")
             resp_line = self._proc.stdout.readline()
         if not resp_line:
             raise RuntimeError("HaloEvalWorker exited unexpectedly")
@@ -117,13 +124,13 @@ class NodeWorkerClient:
             return
         self._closed = True
         try:
-            if self._proc.stdin is not None and not self._proc.stdin.closed:
+            if (
+                self._proc.poll() is None
+                and self._proc.stdin is not None
+                and not self._proc.stdin.closed
+            ):
                 try:
-                    self._proc.stdin.write(
-                        json.dumps({"id": "shutdown", "op": "shutdown", "payload": {}})
-                        + "\n"
-                    )
-                    self._proc.stdin.flush()
+                    self.request("shutdown", {}, timeout_s=2.0)
                 except Exception:  # noqa: BLE001
                     pass
                 try:
@@ -952,6 +959,9 @@ def main(argv: list[str] | None = None) -> int:
 
     results_dir = out_dir / "results"
     results_dir.mkdir(parents=True, exist_ok=True)
+    if not args.resume:
+        for stale_raw in results_dir.glob("_raw_*.json"):
+            stale_raw.unlink(missing_ok=True)
     instances = {
         inst["instance"]: inst
         for inst in discover_instances(

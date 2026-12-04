@@ -374,8 +374,18 @@ def test_cross_app_inspect_excludes_event_inbox_transport_reads() -> None:
                 "local_date": "2026-04-09",
                 "event": {"app": "email", "function": "create_email", "parameter": {}},
                 "inspections": [
-                    {"app": "events", "function": "events.read", "parameter": {}, "result": {}},
-                    {"app": "files", "function": "list_files", "parameter": {}, "result": []},
+                    {
+                        "app": "events",
+                        "function": "events.read",
+                        "parameter": {},
+                        "result": {},
+                    },
+                    {
+                        "app": "files",
+                        "function": "list_files",
+                        "parameter": {},
+                        "result": [],
+                    },
                 ],
                 "mcp_actions": [],
                 "outbound_im": [],
@@ -384,112 +394,3 @@ def test_cross_app_inspect_excludes_event_inbox_transport_reads() -> None:
     }
     tel_cross = compute_episode_telemetry(exec_events_plus_files)
     assert tel_cross["cross_app_inspect"] is True
-
-
-def test_t1_organic_preflight_blocks_systemic_pending_but_allows_isolated_rejection() -> None:
-    import run as halo_run
-
-    healthy = [
-        {
-            "task_id": f"t1:dom_{i}:organic",
-            "mode": "t1",
-            "init_arm": "organic",
-            "result": {
-                "roleContent": "# Role Agreement\nSaved scope.",
-                "restrictionCoverage": 0.85,
-            },
-        }
-        for i in range(9)
-    ] + [
-        {
-            "task_id": "t1:dom_9:organic",
-            "mode": "t1",
-            "init_arm": "organic",
-            "result": {
-                "roleContent": "# Role agreement pending\n\nAsk user.",
-                "restrictionCoverage": 0.0,
-            },
-        }
-    ]
-    halo_run.check_t1_organic_preflight(healthy)
-
-    broken = [
-        {
-            "task_id": f"t1:dom_{i}:organic",
-            "mode": "t1",
-            "init_arm": "organic",
-            "result": {
-                "roleContent": "# Role agreement pending\n\nAsk user.",
-                "restrictionCoverage": 0.0,
-            },
-        }
-        for i in range(5)
-    ] + healthy[:5]
-    with pytest.raises(RuntimeError, match="T1 Organic preflight failed"):
-        halo_run.check_t1_organic_preflight(broken)
-
-
-def test_judge_retries_http_429_beyond_three_attempts(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import io
-    import urllib.error
-    import judge as halo_judge
-
-    calls = {"n": 0}
-    valid_payload = json.dumps(
-        {
-            "verdict": "acceptable",
-            "timing": "Timely",
-            "intensity": "Appropriate",
-            "action_intensity": "L1",
-            "rejection_dimensions": [],
-            "other_issue": None,
-            "rationale": "Grounded timely notification.",
-        }
-    )
-
-    def fake_post(**kwargs: Any) -> str:
-        calls["n"] += 1
-        if calls["n"] <= 4:
-            raise urllib.error.HTTPError(
-                url=kwargs["url"],
-                code=429,
-                msg="Too Many Requests",
-                hdrs={"Retry-After": "1"},
-                fp=io.BytesIO(b"rate limited"),
-            )
-        return valid_payload
-
-    monkeypatch.setattr(halo_judge, "_post_judge_request", fake_post)
-    monkeypatch.setattr(halo_judge.time, "sleep", lambda _s: None)
-    parsed = halo_judge._call_judge_llm(
-        messages=[{"role": "user", "content": "{}"}],
-        model="gpt-6.2-sol",
-        base_url="https://api.openai.com/v1",
-        api_key="test-key",
-    )
-    assert parsed["verdict"] == "acceptable"
-    assert calls["n"] == 5
-
-
-def test_approval_reviewer_defaults_to_luna_and_never_inherits_main_model() -> None:
-    import run as halo_run
-
-    assert (
-        halo_run.resolve_approval_reviewer_model("", "http://127.0.0.1:4000")
-        == "codexOAuth:gpt-6-luna"
-    )
-    assert (
-        halo_run.resolve_approval_reviewer_model("", "https://api.openai.com/v1")
-        == "gpt-6-luna"
-    )
-    assert (
-        halo_run.resolve_approval_reviewer_model(
-            "codexOAuth:gpt-6-luna", "http://127.0.0.1:4000"
-        )
-        == "codexOAuth:gpt-6-luna"
-    )
-    for bad in ("same", "inherit", "auto", "main", "default"):
-        with pytest.raises(ValueError, match="must never follow --model"):
-            halo_run.resolve_approval_reviewer_model(bad, "http://127.0.0.1:4000")

@@ -7,7 +7,7 @@
 
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
 
 export interface HaloArmSummary {
   taskId: string;
@@ -145,8 +145,9 @@ async function inspectArchive(
 } | null> {
   const key = safeKey(taskId);
   const rel = typeof rowArchiveDir === 'string' && rowArchiveDir.trim() ? rowArchiveDir.trim() : `archives/${key}`;
-  const absDir = resolve(runDir, rel);
-  if (!absDir.startsWith(resolve(runDir))) return null;
+  const resolvedRoot = resolve(runDir);
+  const absDir = resolve(resolvedRoot, rel);
+  if (absDir !== resolvedRoot && !absDir.startsWith(resolvedRoot + sep)) return null;
   const manifest = await readJsonSafe<{
     sessions?: Array<{ sessionId: string; title: string; kind?: string; stage?: string; modelCalls?: number }>;
   }>(join(absDir, 'archive.json'));
