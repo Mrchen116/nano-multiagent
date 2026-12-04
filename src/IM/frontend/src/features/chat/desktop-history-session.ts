@@ -58,11 +58,13 @@ export class DesktopHistorySession {
     this.localQueue = result.catch(() => {});
     return result;
   }
-  private async refresh() {
+  private async refresh(onlyIfChanged = false) {
     if (!this.current()) return;
     const directory = await this.reader.state();
     if (this.current() && directory.user_id === this.userId && directory.im_origin === this.origin) {
-      this.publish(directory);
+      // The host may evict an equally sized file when rewriting a last-read index.
+      // Compare the retained directory itself before skipping a render.
+      if (!onlyIfChanged || JSON.stringify(directory) !== JSON.stringify(this.state)) this.publish(directory);
     }
   }
   start() {
@@ -99,12 +101,8 @@ export class DesktopHistorySession {
       if (!this.state) await this.refresh();
       const active = this.state?.generation;
       if (!active || (generation !== undefined && generation !== active)) return;
-      let needsDirectory = true;
-      try {
-        const result = await desktopHistoryApi.write({...change,generation:active});
-        // Touch changes only LRU. Refreshing every mounted chat consumer here can delay first paint.
-        needsDirectory = change.action !== "touch" || result.generation !== active || result.bytes !== this.state?.bytes;
-      } finally { if (needsDirectory) await this.refresh(); }
+      try { await desktopHistoryApi.write({...change,generation:active}); }
+      finally { await this.refresh(change.action === "touch"); }
     }));
   }
 
