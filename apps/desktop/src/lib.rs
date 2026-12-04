@@ -530,9 +530,10 @@ pub fn run_from_env() -> Result<(), String> {
             if let Some(rx) = shutdown_rx {
                 let exit_handle = handle.clone();
                 let exit_coord = coord_setup.clone();
+                let exit_state = state_setup.clone();
                 tokio::spawn(async move {
                     if rx.await.is_ok() {
-                        exit_coord.quit_after_history(&exit_handle);
+                        exit_coord.quit_after_history(&exit_handle,exit_state);
                     }
                 });
             }

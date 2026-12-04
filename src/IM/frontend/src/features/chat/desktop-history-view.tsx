@@ -15,8 +15,8 @@ export function DesktopHistoryProvider({children}: {children:ReactNode}) {
   const userId = useAuthStore(s => s.user?.id);
   const online = useAuthStore(s => Boolean(s.accessToken));
   const boot = getDesktopBootContext();
-  const session = useMemo(() => boot?.readHistory && userId ? new DesktopHistorySession(userId,boot.imOrigin) : null,
-    [boot?.readHistory, boot?.imOrigin, boot?.contextEpoch, userId]);
+  const session = useMemo(() => boot?.readHistory && userId ? new DesktopHistorySession(userId,boot.imOrigin,boot.readHistorySocket) : null,
+    [boot?.readHistory, boot?.readHistorySocket, boot?.imOrigin, boot?.contextEpoch, userId]);
   useLayoutEffect(() => { session?.start(); return () => session?.stop(); }, [session]);
   useEffect(() => {
     if (!session || !online) return;
@@ -135,11 +135,28 @@ export function DesktopTopicLinks({topics,onOpen}: {topics:DesktopHistoryConvers
   </nav>;
 }
 
+function pageKey(session:DesktopHistorySession|null,generation:string|undefined,id:string,root:string|null) {
+  return ["desktop-read-text",session?.origin,session?.userId,generation,id,root];
+}
+
+/** Warm the most recently read main history while its saved list is already on screen. */
+export function useWarmRecentDesktopChat(selected?:string) {
+  const {session,directory} = useDesktopHistory();
+  const client = useQueryClient();
+  const recent = directory?.conversations[0];
+  const id = recent?.conversation_id;
+  useEffect(() => {
+    if (!session || selected || !id || !session.visible(id)) return;
+    void client.prefetchQuery({queryKey:pageKey(session,directory?.generation,id,null),
+      queryFn:() => session.read(id,null),networkMode:"always",staleTime:Infinity,gcTime:30_000});
+  }, [client,session,selected,id,directory?.generation]);
+}
+
 export function useDesktopHistoryPage(id: string, root: string | null) {
   const {session,directory} = useDesktopHistory();
   const available = Boolean(session?.visible(id));
   const result = useQuery({
-    queryKey:["desktop-read-text",session?.origin,session?.userId,directory?.generation,id,root],
+    queryKey:pageKey(session,directory?.generation,id,root),
     queryFn:() => session!.read(id,root), enabled:available, networkMode:"always",
     retry:false, staleTime:Infinity, gcTime:0,
   });
@@ -231,9 +248,9 @@ export function DesktopHistorySettings() {
   const bytes = directory.bytes;
   return <section className="settings-card settings-section">
     <h2>{t("chat.messagePane.localText")}</h2>
-    {!failed && <p>{t("chat.messagePane.localTextUsage",{used:new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(bytes < 1000000 ? bytes/1000 : bytes/1000000),unit:bytes < 1000000 ? "kB" : "MB"})}</p>}
+    <p>{directory.usage_known === false ? t("chat.messagePane.localTextUsageUnknown") : t("chat.messagePane.localTextUsage",{used:new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(bytes < 1000000 ? bytes/1000 : bytes/1000000),unit:bytes < 1000000 ? "kB" : "MB"})}</p>
     <p>{t("chat.messagePane.localTextScope")}</p>
-    <button className="im-btn" type="button" disabled={busy || !bytes} onClick={async () => {
+    <button className="im-btn" type="button" disabled={busy || (!bytes && directory.usage_known !== false && !failed)} onClick={async () => {
       setBusy(true); setFailed(false);
       try {
         await session.invalidate({action:"clear"});

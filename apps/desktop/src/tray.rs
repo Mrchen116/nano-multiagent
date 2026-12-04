@@ -106,7 +106,7 @@ pub struct TauriUiCoordinator {
 
 impl TauriUiCoordinator {
     /// Keep an active reader and its loopback host alive until accepted text writes settle.
-    pub fn quit_after_history(self: &Arc<Self>, app: &AppHandle) {
+    pub fn quit_after_history(self: &Arc<Self>, app: &AppHandle, state: Arc<HostSharedState>) {
         if self.explicit_quit.swap(true, Ordering::SeqCst) { return; }
         let handle = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -121,6 +121,10 @@ impl TauriUiCoordinator {
                     tokio::time::sleep(std::time::Duration::from_millis(40)).await;
                 }
             }
+            // IM rotates refresh tokens. Finish an already accepted exchange before
+            // exiting, or the next cold start may reuse a token the server retired.
+            state.finishing_session.store(true, Ordering::SeqCst);
+            let _refresh = state.refresh_lock.lock().await;
             handle.exit(0);
         });
     }
@@ -849,7 +853,7 @@ pub fn install_system_tray(
                 }
                 "quit" => {
                     let _ = std::fs::remove_file(state_for_menu.paths.host_state_path());
-                    coord_for_menu.quit_after_history(app_handle);
+                    coord_for_menu.quit_after_history(app_handle,state_for_menu.clone());
                 }
                 _ => {}
             }

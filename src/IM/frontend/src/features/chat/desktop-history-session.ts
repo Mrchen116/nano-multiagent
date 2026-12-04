@@ -1,5 +1,6 @@
 import type { DesktopHistoryWrite, DesktopReply } from "@nano/product-contracts/desktop-http";
 import { chatRequest } from "@nano/product-contracts/im-chat-http";
+import { DesktopHistoryReader } from "../../desktop/desktop-history-reader";
 import { desktopHistoryApi } from "../../desktop/desktop-api";
 import { authFetch } from "../auth/auth-fetch";
 import { useAuthStore } from "../auth/auth-store";
@@ -36,7 +37,10 @@ export class DesktopHistorySession {
   private cacheGeneration = 0;
   private lastRetiredVisit = new Map<string,number>();
 
-  constructor(readonly userId: string, readonly origin: string) {}
+  private readonly reader: DesktopHistoryReader | typeof desktopHistoryApi;
+  constructor(readonly userId: string, readonly origin: string, nativeReader = false) {
+    this.reader = nativeReader ? new DesktopHistoryReader() : desktopHistoryApi;
+  }
 
   snapshot = () => this.state;
   subscribe = (listener: () => void) => {
@@ -56,7 +60,7 @@ export class DesktopHistorySession {
   }
   private async refresh() {
     if (!this.current()) return;
-    const directory = await desktopHistoryApi.state();
+    const directory = await this.reader.state();
     if (this.current() && directory.user_id === this.userId && directory.im_origin === this.origin) {
       this.publish(directory);
     }
@@ -65,7 +69,12 @@ export class DesktopHistorySession {
     this.live = true;
     void this.enqueue(() => this.refresh()).catch(() => {});
   }
-  stop() { this.live = false; this.changes++; this.publish(null); }
+  stop() {
+    this.live = false;
+    this.changes++;
+    if (this.reader instanceof DesktopHistoryReader) this.reader.close();
+    this.publish(null);
+  }
   select(id?: string) { this.foreground = id; this.lastRetiredVisit.clear(); }
   visible(id: string) {
     return !this.hidden.has("*") && !this.hidden.has(id) &&
@@ -75,7 +84,7 @@ export class DesktopHistorySession {
   async read(id: string, root: string | null) {
     const generation = this.state?.generation;
     if (!generation || !this.visible(id) || !this.current()) return null;
-    const result = await desktopHistoryApi.read(generation, id, root);
+    const result = await this.reader.read(generation, id, root);
     return this.current() && this.visible(id) && result.generation === this.state?.generation ? result : null;
   }
 
@@ -87,8 +96,8 @@ export class DesktopHistorySession {
       if (!this.state) await this.refresh();
       const active = this.state?.generation;
       if (!active || (generation !== undefined && generation !== active)) return;
-      await desktopHistoryApi.write({...change, generation:active});
-      await this.refresh();
+      try { await desktopHistoryApi.write({...change, generation:active}); }
+      finally { await this.refresh(); }
     }));
   }
 

@@ -1,4 +1,4 @@
-import { DesktopHistoryRows, DesktopPendingHistory, DesktopTopicLinks, useCaptureDesktopText, useDesktopHistory } from "./desktop-history-view";
+import { DesktopHistoryRows, DesktopPendingHistory, DesktopTopicLinks, useCaptureDesktopText, useDesktopHistory, useWarmRecentDesktopChat } from "./desktop-history-view";
 import { randomUuid } from "../../random-uuid";
 import { ArrowLeft } from "lucide-react";
 import { WorkspaceWelcome } from './components/workspace-welcome';
@@ -549,6 +549,7 @@ export function ChatWorkspacePage() {
   const {session:desktopHistory, directory:historyDirectory} = useDesktopHistory();
   const savedChat = conversationId && membershipReady && !accessDenied && deniedConversation.current !== conversationId
     ? desktopHistory?.visible(conversationId) : null;
+  useWarmRecentDesktopChat(conversationId);
   useCaptureDesktopText(chatRootRef,conversationId,activeConversation?.title);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [hasMoreHistory, setHasMoreHistory] = useState<boolean | null>(null);

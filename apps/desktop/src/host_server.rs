@@ -93,6 +93,7 @@ pub struct HostSharedState {
     pub shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     pub node_lifecycle: Arc<Mutex<()>>,
     pub refresh_lock: tokio::sync::Mutex<()>,
+    pub finishing_session: std::sync::atomic::AtomicBool,
     pub updater: crate::updater::DesktopUpdaterController,
 }
 
@@ -432,6 +433,7 @@ pub async fn start_host_server_full(
         shutdown_tx: Mutex::new(Some(shutdown_tx)),
         node_lifecycle: Arc::new(Mutex::new(())),
         refresh_lock: tokio::sync::Mutex::new(()),
+        finishing_session: std::sync::atomic::AtomicBool::new(false),
         updater: crate::updater::DesktopUpdaterController::default(),
     });
 
@@ -639,15 +641,21 @@ enum HistoryRequest {
     Write(HistoryWrite),
 }
 
-async fn history_response(state: Arc<HostSharedState>, headers: HeaderMap, op: HistoryRequest) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) { return err; }
-    let reply = tokio::task::spawn_blocking(move || {
+type HistoryOwner = (String, String, u64);
+
+async fn history_result(state: Arc<HostSharedState>, op: HistoryRequest, owner: Option<HistoryOwner>) -> Result<Value, StatusCode> {
+    tokio::task::spawn_blocking(move || {
         // Keep this lock order through disk commit and identity replacement alike.
         let config = state.host_config.read().unwrap();
         let sessions = state.sessions.read().unwrap();
         let Some(user) = sessions.by_origin.get(&config.im_origin) else {
-            return json_error(StatusCode::UNAUTHORIZED, "Desktop login required");
+            return Err(StatusCode::UNAUTHORIZED);
         };
+        if let Some((origin,user_id,epoch)) = owner {
+            if origin != config.im_origin || user_id != user.user_id || epoch != config.context_epoch {
+                return Err(StatusCode::CONFLICT);
+            }
+        }
         let scope = HistoryScope::new(&config.im_origin, &user.user_id);
         let mut history = state.read_history.lock().unwrap();
         let generation = history.generation(config.context_epoch, &scope);
@@ -657,13 +665,17 @@ async fn history_response(state: Arc<HostSharedState>, headers: HeaderMap, op: H
             HistoryRequest::State => None,
         };
         if expected.is_some_and(|token| token != &generation) {
-            return json_error(StatusCode::CONFLICT, "Read history context changed");
+            return Err(StatusCode::CONFLICT);
         }
         let response = match op {
-            HistoryRequest::State => history.state(&scope).map(|(bytes, conversations)| json!({
-                "generation": generation, "user_id":user.user_id, "im_origin":config.im_origin,
-                "bytes":bytes, "conversations":conversations,
-            })),
+            HistoryRequest::State => {
+                let (usage, conversations) = match history.state(&scope) {
+                    Ok((bytes, conversations)) => (Some(bytes), conversations),
+                    Err(_) => (history.usage().ok(), Vec::new()),
+                };
+                Ok(json!({"generation":generation,"user_id":user.user_id,"im_origin":config.im_origin,
+                    "bytes":usage.unwrap_or(0), "usage_known":usage.is_some(), "conversations":conversations}))
+            },
             HistoryRequest::Read(r) => history.read(&scope,&r.conversation_id,r.root_id.as_deref()).map(|(messages,topics)| json!({
                 "generation":generation, "messages":messages, "topics":topics,
             })),
@@ -671,14 +683,59 @@ async fn history_response(state: Arc<HostSharedState>, headers: HeaderMap, op: H
                 "generation":history.generation(config.context_epoch,&scope), "bytes":bytes,
             })),
         };
-        match response {
-            Ok(value) => Json(value).into_response(),
-            Err(_) => json_error(StatusCode::SERVICE_UNAVAILABLE, "Local read history is unavailable"),
-        }
-    }).await;
-    let mut response = reply.unwrap_or_else(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "Read history operation interrupted"));
+        response.map_err(|_:std::io::Error| StatusCode::SERVICE_UNAVAILABLE)
+    }).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+async fn history_response(state: Arc<HostSharedState>, headers: HeaderMap, op: HistoryRequest) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) { return err; }
+    let mut response = match history_result(state, op, None).await {
+        Ok(value) => Json(value).into_response(),
+        Err(status) => json_error(status, "Desktop history is unavailable in this context"),
+    };
     response.headers_mut().insert("cache-control", HeaderValue::from_static("no-store"));
     response
+}
+
+#[derive(Deserialize)]
+#[serde(tag="action", rename_all="snake_case")]
+enum HistorySocketRequest {
+    State { seq: u64 },
+    Read { seq: u64, #[serde(flatten)] read: HistoryRead },
+}
+
+// WebViews limit concurrent HTTP/1 requests per origin. IM proxy requests on slow networks
+// can otherwise queue an entirely local text read behind several remote round trips.
+async fn handle_history_socket(State(state): State<Arc<HostSharedState>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+    if let Err(err) = verify_capability_guard(&state,&headers) { return err; }
+    let owner = {
+        let cfg = state.host_config.read().unwrap();
+        let sessions = state.sessions.read().unwrap();
+        let Some(session) = sessions.by_origin.get(&cfg.im_origin) else {
+            return json_error(StatusCode::UNAUTHORIZED, "Desktop login required");
+        };
+        (cfg.im_origin.clone(), session.user_id.clone(), cfg.context_epoch)
+    };
+    upgrade.max_message_size(16 * 1024).on_upgrade(move |mut socket| async move {
+        while let Some(Ok(frame)) = socket.recv().await {
+            let text = match frame {
+                AxumWsMessage::Text(text) => text,
+                AxumWsMessage::Close(_) => break,
+                _ => continue,
+            };
+            let (seq, op) = match serde_json::from_str::<HistorySocketRequest>(&text) {
+                Ok(HistorySocketRequest::State {seq}) => (seq, HistoryRequest::State),
+                Ok(HistorySocketRequest::Read {seq,read}) => (seq, HistoryRequest::Read(read)),
+                Err(_) => break,
+            };
+            let (status,result) = match history_result(state.clone(),op,Some(owner.clone())).await {
+                Ok(result) => (StatusCode::OK,result),
+                Err(status) => (status,Value::Null),
+            };
+            let reply = json!({"seq":seq,"status":status.as_u16(),"result":result});
+            if socket.send(AxumWsMessage::Text(reply.to_string().into())).await.is_err() { break; }
+        }
+    })
 }
 
 async fn handle_history_state(State(state): State<Arc<HostSharedState>>, headers: HeaderMap) -> Response {
@@ -1931,7 +1988,7 @@ fn persist_auth_session_from_im(
         cached_user: cached_user_value.is_object().then_some(cached_user_value),
     };
 
-    let config = state.host_config.read().unwrap();
+    let mut config = state.host_config.write().unwrap();
     let mut sessions = state.sessions.write().unwrap();
     let previous = sessions.by_origin.get(im_origin);
     if refreshing_token.is_some_and(|token| previous.is_none_or(|s| s.refresh_token != token)) {
@@ -1946,10 +2003,15 @@ fn persist_auth_session_from_im(
         // A fresh login cannot inherit a previously interrupted logout for this principal.
         let _ = history.forget_identity(&HistoryScope::new(im_origin, &user_id));
     }
+    let replaces_active = principal_changed && previous.is_some() && config.im_origin == im_origin;
     let mut updated = sessions.clone();
     updated.by_origin.insert(im_origin.to_string(), entry.clone());
     write_private_json(&state.paths.sessions_path(), &updated)?;
     *sessions = updated;
+    if replaces_active {
+        config.context_epoch += 1;
+        let _ = state.session_epoch_tx.send(config.context_epoch);
+    }
     if config.im_origin == im_origin && (refreshing_token.is_none() || principal_changed) {
         state.set_notification_session(Some(ActiveDaemonSession {
             im_origin: im_origin.to_string(),
@@ -2056,6 +2118,9 @@ pub async fn refresh_stored_session_serialized(
     im_origin: &str,
 ) -> Result<Value, (StatusCode, String)> {
     let _guard = state.refresh_lock.lock().await;
+    if state.finishing_session.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err((StatusCode::SERVICE_UNAVAILABLE,"Desktop is closing".into()));
+    }
     let stored = state
         .sessions
         .read()
@@ -2443,6 +2508,7 @@ fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cfg: &Persist
         "pendingServerSwitch": state.pending_server_switch.lock().unwrap().clone(),
         "deepLinkError": state.deep_link_error.lock().unwrap().clone(),
         "readHistory": true,
+        "readHistorySocket": true,
         "hasStoredSession": has_stored_session,
         "cachedUser": cached_user,
     });
@@ -2833,17 +2899,42 @@ mod tests {
         assert_eq!(reply.json::<Value>().await.unwrap()["messages"][0]["text"],"actual reply");
         assert_eq!(state().header("origin","https://foreign.example").send().await.unwrap().status(),StatusCode::FORBIDDEN);
 
+        let socket_url = format!("ws://127.0.0.1:{}/desktop/ws/read-history",host.port);
+        assert!(tokio_tungstenite::connect_async(&socket_url).await.is_err());
+        let mut request = socket_url.into_client_request().unwrap();
+        request.headers_mut().insert("cookie",cookie.parse().unwrap());
+        let (mut reader,_) = tokio_tungstenite::connect_async(request).await.unwrap();
+        reader.send(TungsteniteMsg::Text(json!({"action":"read","seq":1,"generation":a["generation"],
+            "conversation_id":"room","root_id":"1"}).to_string().into())).await.unwrap();
+        let first:Value=serde_json::from_str(reader.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(first["result"]["messages"][0]["text"],"actual reply");
+
         let cleared: Value = post("write",json!({"action":"clear","generation":a["generation"]})).send().await.unwrap().json().await.unwrap();
         assert_eq!(cleared["bytes"],0);
         assert_ne!(a["generation"],cleared["generation"]);
         assert_eq!(post("write",write(&a["generation"])).send().await.unwrap().status(),StatusCode::CONFLICT);
         assert_eq!(post("write",write(&cleared["generation"])).send().await.unwrap().status(),StatusCode::OK);
 
+        // Losing access to history must not reject an otherwise successful online sign-in.
+        let cache_dir = host.state.paths.desktop_home.join("read-history");
+        let parked = tmp.path().join("unavailable-cache");
+        fs::rename(&cache_dir, &parked).unwrap();
+        fs::write(&cache_dir, b"not a directory").unwrap();
         persist_auth_session_from_im(&host.state,origin,&login("b"),None).unwrap();
+        let quarantined:Value=state().send().await.unwrap().json().await.unwrap();
+        assert_eq!(quarantined["conversations"],json!([]));
+        assert_eq!(quarantined["usage_known"],true);
+        assert!(quarantined["bytes"].as_u64().unwrap() > 0);
+        fs::remove_file(&cache_dir).unwrap();
+        fs::rename(&parked, &cache_dir).unwrap();
         let b:Value=state().send().await.unwrap().json().await.unwrap();
         assert_ne!(cleared["generation"],b["generation"]);
         assert_eq!(b["bytes"],0);
         assert_eq!(b["user_id"],"b");
+        reader.send(TungsteniteMsg::Text(json!({"action":"state","seq":2}).to_string().into())).await.unwrap();
+        let denied:Value=serde_json::from_str(reader.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(denied["status"],409);
+        assert!(denied["result"].is_null());
         assert_eq!(post("write",write(&cleared["generation"])).send().await.unwrap().status(),StatusCode::CONFLICT);
         assert_eq!(post("read",old_read).send().await.unwrap().status(),StatusCode::CONFLICT);
         clear_auth_session_for_origin(&host.state, origin, None);

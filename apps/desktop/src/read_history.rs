@@ -500,6 +500,23 @@ impl Store {
         Ok(list)
     }
 
+    /// Count physical usage independently of opening a damaged snapshot or completing a deletion.
+    pub fn usage(&self) -> io::Result<u64> {
+        let mut total = match allocated(&self.marker()) {
+            Ok(size) => size,
+            Err(e) if e.kind() == ErrorKind::NotFound => 0,
+            Err(e) => return Err(e),
+        };
+        let entries = match self.dir.read_dir() {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(total),
+            Err(e) if e.kind() == ErrorKind::NotADirectory => return Ok(total + allocated(&self.dir)?),
+            Err(e) => return Err(e),
+        };
+        for entry in entries { total += allocated(&entry?.path())?; }
+        Ok(total)
+    }
+
     pub fn state(&mut self, scope: &Scope) -> io::Result<(u64, Vec<Conversation>)> {
         self.recover()?;
         let files = self.inventory()?;

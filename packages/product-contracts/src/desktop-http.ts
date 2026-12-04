@@ -46,6 +46,11 @@ const historyConversation = z.object({
 });
 const historyResult = z.object({generation:z.string(), bytes:z.number().int()});
 
+export const desktopHistorySocketRequest = z.discriminatedUnion('action', [
+  z.object({seq:z.number().int(),action:z.literal('state')}),
+  z.object({seq:z.number().int(),action:z.literal('read'),generation:z.string(),conversation_id:z.string(),root_id:z.string().nullable()}),
+]);
+export const desktopHistorySocketReply = z.object({seq:z.number().int(),status:z.number().int(),result:z.unknown()});
 export type DesktopHistoryEntry = z.output<typeof historyEntry>;
 export type DesktopHistoryConversation = z.output<typeof historyConversation>;
 type HistoryRole = z.output<typeof historyRole>;
@@ -67,8 +72,9 @@ export const desktopHttp = {
   internalAttention: route('POST', '/desktop/internal/window-attention', 'json'),
   internalShutdown: route('POST', '/desktop/internal/shutdown', 'none'),
   context: jsonRoute('GET', '/desktop/v1/context', 'none', context),
+  readHistorySocket: route('GET', '/desktop/ws/read-history', 'none'),
   readHistoryState: jsonRoute('GET', '/desktop/v1/read-history/state', 'none',
-    historyResult.extend({user_id:z.string(), im_origin:z.string(), conversations:z.array(historyConversation)})),
+    historyResult.extend({usage_known:z.boolean().optional(), user_id:z.string(), im_origin:z.string(), conversations:z.array(historyConversation)})),
   readHistoryRead: jsonRoute('POST', '/desktop/v1/read-history/read', 'json',
     z.object({generation:z.string(), messages:z.array(historyEntry), topics:z.array(historyTopic)})),
   readHistoryWrite: jsonRoute('POST', '/desktop/v1/read-history/write', 'json', historyResult),

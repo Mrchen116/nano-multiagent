@@ -60,6 +60,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
     retry: (count,error) => ![403,404,422].includes((error as {status?:number}).status ?? 0) && count < 3,
   });
   const {isError,refetch} = thread;
+  const needsConnection = desktopHistory && (thread.fetchStatus === "paused" || !navigator.onLine || isError);
   const status = (thread.error as {status?:number} | null)?.status;
   const goneRoot = (status === 404 && thread.error?.message.endsWith("thread root not found"))
     || (status === 422 && thread.error?.message.endsWith("thread root is not available"));
@@ -277,7 +278,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
           {data.items.map(item => bubble(item.message))}
         </>}
         {!data && !denied && <DesktopHistoryRows id={conversation.id} onlyId={rootId}/>}
-        {!data && !denied && <DesktopHistoryRows id={conversation.id} root={rootId} empty={!isError && <p role="status">{t("common.loading")}</p>} />}
+        {!data && !denied && <DesktopHistoryRows id={conversation.id} root={rootId} empty={needsConnection ? <p role="status">{t("chat.messagePane.savedMiss")}</p> : !isError && <p role="status">{t("common.loading")}</p>} />}
         {isError && <button className="tasks-button" onClick={() => void refetch()}>{t("chat.messagePane.threadRetry")}</button>}
       </div>
     </div>

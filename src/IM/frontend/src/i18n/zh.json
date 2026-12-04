@@ -1629,6 +1629,7 @@
       "savedText": "这台电脑已读过的部分文字",
       "savedMiss": "联网后可读取更多历史。",
       "localText": "本机聊天文字",
+      "localTextUsageUnknown": "暂时无法读取当前占用。",
       "localTextUsage": "已用 {{used}} {{unit}} / 32 MB",
       "localTextScope": "包含这台电脑所有账号的会话和话题文字。",
       "clearLocalText": "清除本机聊天文字",
