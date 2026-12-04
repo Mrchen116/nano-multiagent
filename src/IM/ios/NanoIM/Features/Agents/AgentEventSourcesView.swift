@@ -143,45 +143,43 @@ struct AgentEventSourcesView: View {
     private var base: String { agentPath(agentID) + "/event-sources" }
 
     var body: some View {
-        List {
-            if let error {
-                Section {
-                    ErrorNotice(message: error)
-                    Button(L("重试", "Retry")) { Task { await load() } }
-                }
+        CrewdenFormPage {
+            CrewdenFeedbackBanner(error: error, retryTitle: L("重试", "Retry")) {
+                Task { await load() }
             }
             if loaded && !nodeOnline {
-                Section {
-                    Label(
-                        L("当前节点离线，仅支持只读查看；设备重新上线后可启停或删除事件源。", "Node is offline (read-only). Reconnect the device to modify event sources."),
-                        systemImage: "wifi.slash"
+                CrewdenSection {
+                    CrewdenRow(
+                        L("当前节点离线（只读）", "Node offline (read-only)"),
+                        subtitle: L("设备重新上线后可启停或删除事件源。", "Reconnect the device to modify event sources."),
+                        symbol: "wifi.slash",
+                        tone: .warm
                     )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
                 }
             }
             if !loaded {
-                ProgressView()
+                CrewdenLoadingCard(title: L("正在加载外部事件源…", "Loading event sources…"))
             } else if sources.isEmpty {
-                ContentUnavailableView(
-                    L("暂无外部事件源", "No event sources"),
-                    systemImage: "bolt.horizontal.circle",
-                    description: Text(L("请在网页端或桌面端完成首次 Gmail OAuth 授权、Webhook 令牌创建或本地监听配置。", "Use Web or Desktop to set up Gmail OAuth, Webhook tokens, or local plugin listeners."))
-                )
+                CrewdenSection(contentPadding: EdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)) {
+                    VStack(spacing: 10) {
+                        CrewdenIconBadge(symbol: "bolt.horizontal.circle", tone: .warm, size: 42)
+                        Text(L("暂无外部事件源", "No event sources")).font(.headline)
+                        Text(L("请在网页端或桌面端完成首次 Gmail OAuth 授权、Webhook 令牌创建或本地监听配置。", "Use Web or Desktop to set up Gmail OAuth, Webhook tokens, or local plugin listeners."))
+                            .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
             } else {
                 ForEach(sources) { source in
-                    Section {
+                    CrewdenSection("\(source.display_name) · \(source.typeTitle)") {
                         sourceRow(source)
-                    } header: {
-                        Text("\(source.display_name) · \(source.typeTitle)")
                     }
                 }
             }
-            Section {
-                Text(L("iOS 端支持查看状态、最近事件、启停、重试与删除。首次 Gmail 授权、Webhook 一次性令牌展示及本地监听配置请在网页端或桌面端完成。", "On iOS you can inspect status, recent events, toggle, retry, and delete sources. Complete first-time Gmail OAuth, Webhook token setup, and local plugin editing on Web or Desktop."))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            Text(L("iOS 端支持查看状态、最近事件、启停、重试与删除。首次 Gmail 授权、Webhook 一次性令牌展示及本地监听配置请在网页端或桌面端完成。", "On iOS you can inspect status, recent events, toggle, retry, and delete sources. Complete first-time Gmail OAuth, Webhook token setup, and local plugin editing on Web or Desktop."))
+                .font(.caption)
+                .foregroundStyle(NanoTheme.muted)
+                .padding(.horizontal, 4)
         }
         .navigationTitle(L("外部事件源", "Event sources"))
         .navigationBarTitleDisplayMode(.inline)
@@ -211,55 +209,78 @@ struct AgentEventSourcesView: View {
 
     @ViewBuilder
     private func sourceRow(_ source: AgentEventSourceItem) -> some View {
-        LabeledContent(L("运行状态", "Runtime state"), value: source.stateTitle)
+        let stateTone: CrewdenIconTone = {
+            if !source.enabled || source.observed.runtime_state == "disabled" { return .neutral }
+            switch source.observed.runtime_state {
+            case "running": return .success
+            case "error": return .danger
+            default: return .warm
+            }
+        }()
+
+        CrewdenRow(L("运行状态", "Runtime state"), symbol: "bolt.horizontal.circle", tone: stateTone) {
+            CrewdenStatusPill(text: source.stateTitle, tone: stateTone)
+        }
         if let endpoint = source.webhook_endpoint {
-            LabeledContent(L("推送地址", "Webhook URL"), value: endpoint)
-                .font(.caption)
-                .textSelection(.enabled)
+            CrewdenDivider()
+            CrewdenKeyValueRow(label: L("推送地址", "Webhook URL"), value: endpoint, monospaced: true, selectable: true)
         }
         if let email = source.config?["account_email"]?.stringValue, !email.isEmpty {
-            LabeledContent(L("绑定邮箱", "Account"), value: email)
+            CrewdenDivider()
+            CrewdenKeyValueRow(label: L("绑定邮箱", "Account"), value: email)
         }
         if let lastActivity = source.observed.last_activity_at {
+            CrewdenDivider()
             HStack {
-                Text(L("最近活跃", "Last activity")).foregroundStyle(.secondary)
+                Text(L("最近活跃", "Last activity")).font(.subheadline).foregroundStyle(NanoTheme.muted)
                 Spacer()
-                NanoDateTime(value: lastActivity).font(.caption).foregroundStyle(.secondary)
+                NanoDateTime(value: lastActivity).font(.caption)
             }
+            .padding(.horizontal, 14).padding(.vertical, 9)
         }
         if source.observed.runtime_state == "auth_expired" {
+            CrewdenDivider()
             Text(L("授权已过期，监听已暂停。请前往网页端或桌面端重新完成 Google 授权。", "Authorization expired. Re-authorize Gmail on Web or Desktop to resume."))
-                .font(.caption)
-                .foregroundStyle(.orange)
+                .font(.caption).foregroundStyle(.orange).padding(14)
         } else if source.observed.runtime_state == "error" {
+            CrewdenDivider()
             VStack(alignment: .leading, spacing: 4) {
                 Text(L("事件源运行异常，可尝试重试或前往网页端/桌面端检查诊断。", "Event source encountered an error. Retry or inspect diagnostics on Web or Desktop."))
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                    .font(.caption).foregroundStyle(.red)
                 if let msg = source.observed.error_message, !msg.isEmpty {
-                    Text(msg).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(msg).font(.caption2).foregroundStyle(NanoTheme.muted).textSelection(.enabled)
                 }
             }
+            .padding(14)
         }
+        CrewdenDivider()
         DisclosureGroup(L("查看最近事件", "Recent events")) {
             AgentEventSourceRecentView(client: client, agentID: agentID, sourceID: source.source_id)
+                .padding(.top, 8)
         }
-        HStack {
+        .font(.subheadline.weight(.medium))
+        .padding(.horizontal, 14).padding(.vertical, 10)
+
+        CrewdenDivider()
+        HStack(spacing: 8) {
             Button(source.enabled ? L("停用", "Disable") : L("启用", "Enable")) {
                 Task { await toggle(source) }
             }
-            Spacer()
+            .buttonStyle(.crewdenOutline)
             if source.observed.runtime_state == "error" {
                 Button(L("立即重试", "Retry")) {
                     Task { await retry(source) }
                 }
+                .buttonStyle(.crewdenSecondary)
             }
+            Spacer()
             Button(L("删除", "Delete"), role: .destructive) {
                 deleting = source
             }
+            .buttonStyle(.crewdenDestructive)
         }
-        .buttonStyle(.borderless)
         .disabled(busy || !nodeOnline)
+        .padding(14)
     }
 
     private func load(clearError: Bool = true) async {

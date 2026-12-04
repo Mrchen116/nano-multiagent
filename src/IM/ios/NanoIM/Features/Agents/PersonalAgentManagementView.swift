@@ -86,6 +86,9 @@ struct PersonalAgentManagementView: View {
     @State private var readGeneration = UUID()
     @State private var current = false
     @State private var ready = false
+    @State private var showExclusions = false
+    @State private var expandedIncidentID: String?
+    @State private var expandedBlockedID: String?
     private let base = "/im/v1/personal-agent"
 
     private var dirty: Bool {
@@ -94,24 +97,35 @@ struct PersonalAgentManagementView: View {
     }
 
     var body: some View {
-        Form {
-            if let error { Section { ErrorNotice(message: error); Button(L("重试", "Retry")) { Task { await refresh() } } } }
-            if let notice { Text(notice).font(.callout).foregroundStyle(.secondary).accessibilityAddTraits(.updatesFrequently) }
-            if !ready && error == nil { ProgressView() }
+        CrewdenFormPage {
+            CrewdenFeedbackBanner(error: error, retryTitle: L("重试", "Retry")) {
+                Task { await refresh() }
+            }
+            if let notice {
+                CrewdenFeedbackBanner(notice: notice)
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+            if !ready && error == nil {
+                CrewdenLoadingCard(title: L("正在读取个人助手设置…", "Loading personal assistant settings…"))
+            }
             if let binding = state?.binding, let policy = state?.policy {
                 profile(binding)
                 exclusions(binding, policy)
                 if !incidents.isEmpty { incidentSection }
                 if !blocked.isEmpty { blockedSection }
                 if incidents.isEmpty && blocked.isEmpty {
-                    Label(L("暂无风险事件或受限联系人", "No privacy incidents or blocked contacts"), systemImage: "checkmark.shield")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                    CrewdenSection {
+                        CrewdenRow(
+                            L("隐私与边界安全", "Privacy & boundaries"),
+                            subtitle: L("暂无风险事件或受限联系人", "No privacy incidents or blocked contacts"),
+                            symbol: "checkmark.shield.fill",
+                            tone: .success
+                        )
+                    }
                 }
                 runtimeSettings
             }
         }
-        .scrollContentBackground(.hidden).background(NanoTheme.canvas)
-        .scrollDismissesKeyboard(.interactively)
         .navigationTitle(L("个人助手设置", "Personal assistant")).navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .nanoUnsavedChanges(dirty)
@@ -126,121 +140,215 @@ struct PersonalAgentManagementView: View {
     }
 
     private func profile(_ binding: PersonalSettings.Binding) -> some View {
-        Section {
-            HStack(spacing: 14) {
-                AvatarView(id: .personal(binding), size: 62)
+        CrewdenHeroCard(tint: NanoTheme.softAccent.opacity(0.75)) {
+            HStack(spacing: 12) {
+                AvatarView(id: .personal(binding), size: 56)
                 VStack(alignment: .leading, spacing: 5) {
-                    Label(L("助手名称", "Assistant name"), systemImage: "pencil").font(.caption).foregroundStyle(.secondary)
-                    TextField(L("名称", "Name"), text: $name).font(.title3.bold()).submitLabel(.done)
+                    Label(L("助手名称", "Assistant name"), systemImage: "pencil")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(NanoTheme.muted)
+                    TextField(L("名称", "Name"), text: $name)
+                        .font(.headline)
+                        .submitLabel(.done)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(NanoTheme.surface.opacity(0.88), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(NanoTheme.border, lineWidth: 1)
+                        }
                 }
                 Button { openChat(binding.conversation_id) } label: {
-                    Image(systemName: "bubble.left.fill").frame(width: 44, height: 44)
-                        .foregroundStyle(NanoTheme.accent).background(NanoTheme.surface, in: Circle())
-                }.buttonStyle(.plain).accessibilityLabel(L("打开聊天", "Open chat")).disabled(dirty || busy)
-            }.listRowBackground(NanoTheme.softAccent).padding(.vertical, 3)
+                    Image(systemName: "bubble.left.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 42, height: 42)
+                        .foregroundStyle(NanoTheme.accent)
+                        .background(NanoTheme.surface, in: Circle())
+                        .overlay(Circle().strokeBorder(NanoTheme.accent.opacity(0.18), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("打开聊天", "Open chat"))
+                .disabled(dirty || busy)
+            }
             if name != binding.display_name {
-                Button(L("保存名称", "Save name")) { Task { await perform {
-                    let _: PersonalSettings = try await client.send(base, method: "PATCH", body: ["display_name": name.trimmingCharacters(in: .whitespacesAndNewlines)])
-                } } }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !current || busy)
+                Button(L("保存名称", "Save name")) {
+                    Task {
+                        await perform {
+                            let _: PersonalSettings = try await client.send(base, method: "PATCH", body: ["display_name": name.trimmingCharacters(in: .whitespacesAndNewlines)])
+                        }
+                    }
+                }
+                .buttonStyle(.crewdenPrimaryFull)
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !current || busy)
             }
         }
     }
 
     private var runtimeSettings: some View {
-        Section {
+        CrewdenSection(L("工作设置", "Work settings")) {
+            // Merged single runtime entry (no duplicate AgentConfigView links) while preserving
+            // pa-proactive-planning-row identifier and live proactive-planning status.
             NavigationLink {
                 AgentConfigView(client: client, agentID: agentID, personal: true)
             } label: {
-                HStack(spacing: 12) {
-                    Label {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(L("主动筹划", "Proactive planning")).foregroundStyle(NanoTheme.ink)
-                            Text(L("进入运行设置调整开关与任务图依赖", "Open runtime settings to toggle and save"))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    } icon: {
-                        Image(systemName: "wand.and.stars")
-                    }
-                    Spacer(minLength: 8)
-                    Text(savedRuntime?.statusText ?? L("查看", "Inspect"))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
+                CrewdenNavRow(
+                    title: L("模型、技能与运行设置", "Model, skills & runtime"),
+                    subtitle: L("包含主动筹划开关与任务图依赖", "Includes proactive planning & task graph"),
+                    detail: savedRuntime.map { L("主动筹划 · ", "Proactive · ") + $0.statusText } ?? L("查看", "Inspect"),
+                    detailColor: savedRuntime?.proactiveEnabled == true ? NanoTheme.accent : NanoTheme.muted,
+                    symbol: "slider.horizontal.3",
+                    tone: .brand
+                )
             }
+            .buttonStyle(.plain)
             .accessibilityIdentifier("pa-proactive-planning-row")
 
-            NavigationLink {
-                AgentConfigView(client: client, agentID: agentID, personal: true)
-            } label: { Label(L("模型、技能和运行设置", "Model, skills and runtime"), systemImage: "slider.horizontal.3") }
+            CrewdenDivider()
             NavigationLink { AgentChannelsView(client: client, agentID: agentID) } label: {
-                Label(L("外部通道", "Channels"), systemImage: "antenna.radiowaves.left.and.right")
+                CrewdenNavRow(title: L("外部通道", "Channels"), symbol: "antenna.radiowaves.left.and.right", tone: .neutral)
             }
+            .buttonStyle(.plain)
+
+            CrewdenDivider()
             NavigationLink { AgentEventSourcesView(client: client, agentID: agentID) } label: {
-                Label(L("外部事件源", "Event sources"), systemImage: "bolt.horizontal.circle")
+                CrewdenNavRow(title: L("外部事件源", "Event sources"), symbol: "bolt.horizontal.circle", tone: .warm)
             }
+            .buttonStyle(.plain)
+
+            CrewdenDivider()
             NavigationLink {
                 AgentSkillsView(client: client, agentID: agentID, canManage: true, global: true, onOpenChat: openChat)
-            } label: { Label(L("技能使用情况", "Skill usage"), systemImage: "sparkles") }
-        } header: {
-            Text(L("工作设置", "Work settings"))
+            } label: {
+                CrewdenNavRow(title: L("技能使用情况", "Skill usage"), symbol: "sparkles", tone: .brand)
+            }
+            .buttonStyle(.plain)
         }
     }
 
     private func exclusions(_ binding: PersonalSettings.Binding, _ policy: PersonalAgentPolicy) -> some View {
-        Section {
-            DisclosureGroup {
-                TextField(L("查找聊天", "Find a conversation"), text: $query)
-                ForEach(chats.filter { $0.id != binding.conversation_id && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)) }) { chat in
-                    Toggle(chat.title, isOn: Binding(get: { selection.contains(chat.id) }, set: { excluded in
-                        notice = nil
-                        if excluded { selection.insert(chat.id) } else { selection.remove(chat.id) }
-                    })).accessibilityIdentifier("pa-exclude-" + chat.id).disabled(!current || busy)
+        let exclusionTitle = L("排除的聊天", "Excluded conversations") + " · \(selection.count)"
+        let eligibleChats = chats.filter { $0.id != binding.conversation_id && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)) }
+        return CrewdenSection(
+            L("聊天观察范围", "Conversation access"),
+            footer: L("选中的聊天会从助手的观察范围移除。", "Selected conversations are excluded from your assistant’s observation.")
+        ) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) { showExclusions.toggle() }
+            } label: {
+                CrewdenRow(exclusionTitle, symbol: "eye.slash", tone: .neutral) {
+                    Image(systemName: showExclusions ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(NanoTheme.muted)
                 }
-            } label: { Text(L("排除的聊天", "Excluded conversations") + " · \(selection.count)") }
-            if selection != Set(policy.excluded_conversation_ids) {
-                Button(L("保存排除范围", "Save exclusions")) { Task { await savePolicy(policy) } }.disabled(!current || busy)
             }
-        } header: { Text(L("聊天观察范围", "Conversation access")) }
-        footer: { Text(L("选中的聊天会从助手的观察范围移除。", "Selected conversations are excluded from your assistant’s observation.")) }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(exclusionTitle)
+
+            if showExclusions {
+                CrewdenDivider()
+                NanoSearchField(text: $query, prompt: L("查找聊天", "Find a conversation"))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                ForEach(eligibleChats) { chat in
+                    CrewdenDivider()
+                    CrewdenToggleRow(
+                        title: chat.title,
+                        isOn: Binding(get: { selection.contains(chat.id) }, set: { excluded in
+                            notice = nil
+                            if excluded { selection.insert(chat.id) } else { selection.remove(chat.id) }
+                        })
+                    )
+                    .accessibilityIdentifier("pa-exclude-" + chat.id)
+                    .disabled(!current || busy)
+                }
+            }
+
+            if selection != Set(policy.excluded_conversation_ids) {
+                CrewdenDivider()
+                Button(L("保存排除范围", "Save exclusions")) { Task { await savePolicy(policy) } }
+                    .buttonStyle(.crewdenPrimaryFull)
+                    .disabled(!current || busy)
+                    .padding(14)
+            }
+        }
     }
 
     private var incidentSection: some View {
-        Section(L("风险事件", "Privacy incidents")) {
-            ForEach(incidents) { item in
-                DisclosureGroup {
-                    Text(item.reason).font(.callout)
-                    source(item.conversation_id, item.source_message_id)
-                    if item.status == "open" {
-                        ForEach(["dismiss", "misunderstanding", "block"], id: \.self) { action in
-                            Button(actionLabel(action), role: action == "block" ? .destructive : nil) {
-                                Task { await perform {
-                                    let _: PersonalIncident = try await client.send(base + "/incidents/" + agentSegment(item.id), body: ["action": action])
-                                } }
-                            }.disabled(!current || busy)
+        CrewdenSection(L("风险事件", "Privacy incidents"), trailing: "\(incidents.count)") {
+            ForEach(Array(incidents.enumerated()), id: \.element.id) { index, item in
+                if index > 0 { CrewdenDivider() }
+                let isExpanded = expandedIncidentID == item.id
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) { expandedIncidentID = isExpanded ? nil : item.id }
+                } label: {
+                    CrewdenRow(item.actor_name, subtitle: "\(item.count) · " + actionLabel(item.status), symbol: "exclamationmark.shield", tone: .warm) {
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.muted)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                if isExpanded {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(item.reason).font(.caption).foregroundStyle(NanoTheme.ink).fixedSize(horizontal: false, vertical: true)
+                        source(item.conversation_id, item.source_message_id)
+                        if item.status == "open" {
+                            HStack(spacing: 8) {
+                                ForEach(["dismiss", "misunderstanding", "block"], id: \.self) { action in
+                                    Button(actionLabel(action), role: action == "block" ? .destructive : nil) {
+                                        Task {
+                                            await perform {
+                                                let _: PersonalIncident = try await client.send(base + "/incidents/" + agentSegment(item.id), body: ["action": action])
+                                            }
+                                        }
+                                    }
+                                    .buttonStyle(CrewdenButtonStyle(action == "block" ? .destructive : .outline))
+                                    .disabled(!current || busy)
+                                }
+                            }
                         }
                     }
-                } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(item.actor_name)
-                        Text("\(item.count) · " + actionLabel(item.status)).font(.caption).foregroundStyle(.secondary)
-                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
                 }
             }
         }
     }
 
     private var blockedSection: some View {
-        Section(L("已限制的联系人", "Blocked contacts")) {
-            ForEach(blocked) { contact in
-                DisclosureGroup(contact.actor_name) {
-                    Text(contact.reason)
-                    ForEach(contact.evidence) { record in
-                        Text(record.reason).font(.callout)
-                        if let id = record.message_id { source(record.conversation_id, id, original: record.original) }
+        CrewdenSection(L("已限制的联系人", "Blocked contacts"), trailing: "\(blocked.count)") {
+            ForEach(Array(blocked.enumerated()), id: \.element.id) { index, contact in
+                if index > 0 { CrewdenDivider() }
+                let isExpanded = expandedBlockedID == contact.id
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) { expandedBlockedID = isExpanded ? nil : contact.id }
+                } label: {
+                    CrewdenRow(contact.actor_name, subtitle: contact.reason, symbol: "hand.raised.slash", tone: .danger) {
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.muted)
                     }
-                    Button(L("解除联系限制", "Unblock contact")) { Task { await perform {
-                        let _: JSONValue = try await client.delete(base + "/blocked-contacts/" + agentSegment(contact.id))
-                    } } }.disabled(!current || busy)
+                }
+                .buttonStyle(.plain)
+
+                if isExpanded {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(contact.evidence) { record in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(record.reason).font(.caption).foregroundStyle(NanoTheme.ink)
+                                if let id = record.message_id { source(record.conversation_id, id, original: record.original) }
+                            }
+                        }
+                        Button(L("解除联系限制", "Unblock contact")) {
+                            Task {
+                                await perform {
+                                    let _: JSONValue = try await client.delete(base + "/blocked-contacts/" + agentSegment(contact.id))
+                                }
+                            }
+                        }
+                        .buttonStyle(.crewdenOutlineFull)
+                        .disabled(!current || busy)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
                 }
             }
         }
@@ -268,6 +376,7 @@ struct PersonalAgentManagementView: View {
             let chat = client.baseURL.appending(path: "chat").appending(component: chatID)
             openURL(chat.appending(queryItems: [.init(name: "message_id", value: messageID)]))
         }
+        .buttonStyle(.crewdenChipAccent)
     }
 
     private func savePolicy(_ policy: PersonalAgentPolicy) async {
