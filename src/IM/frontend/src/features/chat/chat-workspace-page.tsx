@@ -500,7 +500,7 @@ export function ChatWorkspacePage() {
   const publicGroupsQuery = useQuery({ queryKey: ["chat", "public-groups"], queryFn: listPublicConversations, enabled: showPublicGroups && isOnlineAuth });
   const conversationDetailQuery = useQuery({
     queryKey: ["chat", "conversation-detail", conversationId, selfUserId],
-    queryFn: ({signal}) => getConversation(conversationId!, signal),
+    queryFn: ({signal}) => getConversation(conversationId!, signal, "high"),
     enabled: Boolean(isOnlineAuth && conversationId && membershipReady && deniedConversation.current !== conversationId),
     staleTime: 0,
     refetchOnMount: "always",

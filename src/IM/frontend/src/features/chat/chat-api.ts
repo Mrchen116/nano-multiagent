@@ -296,8 +296,9 @@ export async function getConversationCommands(conversationId: string, signal?: A
   return (await readChat(chatRequest('getConversationCommands',{params:{conversation_id:conversationId}},{signal}))).items;
 }
 
-export function getConversation(id: string, signal?: AbortSignal): Promise<Conversation> {
-  return readChat(chatRequest('getConversation',{params:{conversation_id:id}},{signal}), 'getConversation');
+export function getConversation(id: string, signal?: AbortSignal, priority?: RequestPriority): Promise<Conversation> {
+  const request = chatRequest('getConversation',{params:{conversation_id:id}});
+  return readChat({...request, init: {...request.init, signal, priority}}, 'getConversation');
 }
 export function joinConversation(id: string): Promise<Conversation> {
   return readChat(chatRequest('joinConversation',{params:{conversation_id:id},body:{}}));

@@ -48,7 +48,7 @@ export async function authFetch(path: string, init?: RequestInit): Promise<Respo
     const request = { ...init, headers: buildHeaders(init, token) };
     if (apiPath.startsWith("/desktop/")) return fetch(url, request);
     const resource = new URL(apiPath, window.location.href);
-    if (isChatBackgroundRequest(resource.pathname, (request.method ?? "GET").toUpperCase())) {
+    if (request.priority !== "high" && isChatBackgroundRequest(resource.pathname, (request.method ?? "GET").toUpperCase())) {
       return backgroundRead(request.signal, () => {
         if (initialUserId !== useAuthStore.getState().user?.id) throw new DOMException("Account changed", "AbortError");
         return fetchImHttp(url, request, apiPath);
