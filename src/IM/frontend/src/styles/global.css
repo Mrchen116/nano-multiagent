@@ -2592,10 +2592,6 @@ body {
 
 .im-code-block {
   position: relative;
-  /* WebKit can omit a nested pre's horizontal scrollbar from the wrapper's
-     block height. Flex sizing keeps that scrollbar inside the Markdown row. */
-  display: flex;
-  flex-direction: column;
 }
 
 .im-code-copy {
