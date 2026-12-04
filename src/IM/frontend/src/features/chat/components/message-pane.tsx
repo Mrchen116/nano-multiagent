@@ -2457,6 +2457,49 @@ function MentionChip({ targetId, displayName, participants, onMentionClick, onAc
   );
 }
 
+function MarkdownCodeBlock({ copyLabel, onCopyCode, children, ...preProps }: React.ComponentPropsWithoutRef<"pre"> & {
+  copyLabel: string;
+  onCopyCode?(codeElement: HTMLElement): void;
+}) {
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const preRef = useRef<HTMLPreElement>(null);
+
+  useLayoutEffect(() => {
+    const wrapper = wrapperRef.current;
+    const pre = preRef.current;
+    if (!wrapper || !pre || typeof ResizeObserver === "undefined") return;
+    // WebKit can omit a nested horizontal scrollbar from a Grid row's height.
+    // Reserve the scrollport's actual outer height without forcing a scrollbar.
+    const reserveSpace = () => {
+      const height = `${pre.getBoundingClientRect().height}px`;
+      if (wrapper.style.minBlockSize !== height) wrapper.style.minBlockSize = height;
+    };
+    reserveSpace();
+    const observer = new ResizeObserver(reserveSpace);
+    observer.observe(pre, { box: "border-box" });
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div className="im-code-block" ref={wrapperRef}>
+      <button
+        type="button"
+        className="im-code-copy"
+        data-clipboard-exclude
+        onClick={() => {
+          const code = preRef.current?.querySelector("code");
+          if (code) onCopyCode?.(code);
+        }}
+        aria-label={copyLabel}
+        title={copyLabel}
+      >
+        ⎘
+      </button>
+      <pre {...preProps} ref={preRef}>{children}</pre>
+    </div>
+  );
+}
+
 const MarkdownContent = React.memo(function MarkdownContent({
   content,
   participants,
@@ -2534,28 +2577,9 @@ const MarkdownContent = React.memo(function MarkdownContent({
         </TaskGraphLink>
       );
     },
-    pre: (props: any) => {
-      const { node: _node, children, ...rest } = props;
-      return (
-        <div className="im-code-block">
-          <button
-            type="button"
-            className="im-code-copy"
-            data-clipboard-exclude
-            onClick={(e) => {
-              const codeEl = (e.currentTarget.parentElement?.querySelector("pre > code") ??
-                e.currentTarget.parentElement?.querySelector("code")) as HTMLElement | null;
-              if (codeEl && onCopyCode) onCopyCode(codeEl);
-            }}
-            aria-label={t("chat.messagePane.copyCode")}
-            title={t("chat.messagePane.copyCode")}
-          >
-            ⎘
-          </button>
-          <pre {...rest}>{children}</pre>
-        </div>
-      );
-    },
+    pre: ({ node: _node, ...props }) => (
+      <MarkdownCodeBlock {...props} copyLabel={t("chat.messagePane.copyCode")} onCopyCode={onCopyCode} />
+    ),
   }), [participantMap, onCopyCode, interactiveMentionIds, onMentionClick, t]);
 
   return (

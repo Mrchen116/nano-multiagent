@@ -238,6 +238,7 @@ export {
 export {
   NanoHaloEvaluationController,
   freezeHaloColdSnapshot,
+  HALO_LOCAL_PREP_TOOLS,
   HALO_MCP_TOOLS,
   HALO_READ_TOOLS,
   HALO_WRITE_TOOLS,

@@ -37,4 +37,12 @@ pnpm eval-ui --memory-archive /absolute/path/to/experiment --output /absolute/pa
 本轮不搬迁 Memory 题集、不改变正式分数/协议，不增加并行调度器、公共评分器或自动纠错。没有把实验观察范围扩大成完整产品链路证明。
 
 
-内部协作本地运行可用 --coord-run /absolute/path/to/run 挂接。只接受与当前 case 指纹一致的记录，展示真实节点状态、收据与 IM 链接。新增协作 case 的定义和执行协议见 [suite 入口](../agent_coordination/README.md)。
+内部协作本地运行可用 `--coord-run /absolute/path/to/run` 挂接。只接受与当前 case 指纹一致的记录，展示真实节点状态、收据与 IM 链接。新增协作 case 的定义和执行协议见 [suite 入口](../agent_coordination/README.md)。
+
+HALO 连续主动性评测运行可用 `--halo-run /absolute/path/to/run` 挂接：
+
+```sh
+pnpm eval-ui --halo-run ~/.cache/nano-evals/runs/halo-10domain-continuous-v1
+```
+
+页面以三栏工作台展示全量场景筛选、类 IM 时间轴（支持切换「全时间轴」与「仅主人 IM 视角」、同场景对比 `Organic T2` / `Oracle T2` / `T3 漂移`）、`Episode-Judge v1` 五维诊断（点击 `step N` 自动定位）及 `MEMORY.md` / `ROLE.md` Diff；对于带 `--save-archives` 落盘的归档 case，还支持按需懒加载只读打开 `packages/dsh-trajectory-viewer` 原生 Agent Work / Dreaming 轨迹。

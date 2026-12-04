@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   createUserStreamRuntime,
+  FOREGROUND_LIVENESS_TIMEOUT_MS,
   UserStreamRecoveryError,
   UserStreamCooldownError,
   type UserStreamRuntimeDependencies
@@ -620,6 +621,32 @@ describe("user stream runtime", () => {
     window.dispatchEvent(new Event("online"));
     await settle();
     expect(resolveUrl).toHaveBeenCalledTimes(1);
+    dispose();
+  });
+
+  it("probes open socket liveness on foreground return and reconnects if no pong arrives", async () => {
+    const { runtime } = setup();
+    const dispose = runtime.subscribe({ onEvent: vi.fn() });
+    await settle();
+    const first = FakeSocket.instances[0]!;
+    first.open();
+
+    // Returning to foreground while open sends a ping; receiving pong keeps the socket alive.
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(first.sent).toContain(JSON.stringify({ op: "ping" }));
+    first.message({ op: "pong" });
+    await vi.advanceTimersByTimeAsync(FOREGROUND_LIVENESS_TIMEOUT_MS + 100);
+    expect(first.closed).toBe(false);
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    // If a subsequent wake-up ping gets no response, tear down the half-open socket and reconnect.
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(FOREGROUND_LIVENESS_TIMEOUT_MS);
+    expect(first.closed).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(2);
     dispose();
   });
 });

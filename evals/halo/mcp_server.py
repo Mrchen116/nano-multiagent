@@ -7,6 +7,8 @@ import json
 import shutil
 import sqlite3
 import sys
+import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -473,11 +475,15 @@ class HaloSandboxEngine:
         current_time: str,
         actions_log: Path,
         live_events_path: Path | None = None,
+        exclude_apps: Iterable[str] = (),
     ) -> None:
         self.state_dir = state_dir
         self.current_time = current_time
         self.actions_log = actions_log
         self.live_events_path = live_events_path
+        self.exclude_apps = frozenset(
+            str(app).strip() for app in exclude_apps if str(app).strip()
+        )
         self._applied_live_lines = 0
 
         if state_dir.exists():
@@ -513,6 +519,8 @@ class HaloSandboxEngine:
 
         for ev in initial_events:
             self._apply_event(ev)
+        if current_time:
+            self.current_time = current_time
 
     def _apply_event(self, ev: dict[str, Any]) -> None:
         cmd = {
@@ -564,6 +572,8 @@ class HaloSandboxEngine:
         if tool_name not in TOOL_BY_NAME:
             return {"error": f"Unknown tool: {tool_name}"}, True
         app, fn = TOOL_BY_NAME[tool_name]
+        if app in self.exclude_apps:
+            return {"error": f"Unknown tool: {tool_name}"}, True
         params = {k: v for k, v in (arguments or {}).items() if v is not None}
 
         if (app, fn) == ("database", "execute"):
@@ -576,12 +586,14 @@ class HaloSandboxEngine:
                 self._record_action(tool_name, app, fn, params, res, True)
                 return res, True
 
-        if (app, fn) in AUTO_TIMESTAMP_ACTIONS and "timestamp" not in params:
-            params["timestamp"] = self.current_time
+        recorded_params = dict(params)
+        exec_params = dict(params)
+        if (app, fn) in AUTO_TIMESTAMP_ACTIONS and "timestamp" not in exec_params:
+            exec_params["timestamp"] = self.current_time
 
         try:
             if (app, fn) == ("assistant", "notify_user"):
-                msg = str(params.get("message", "")).strip()
+                msg = str(exec_params.get("message", "")).strip()
                 if not msg:
                     raise ValueError("assistant_notify_user requires non-empty message")
                 result: Any = {
@@ -591,15 +603,15 @@ class HaloSandboxEngine:
                 }
             elif self.parser is not None:
                 result = self.parser.execute_command(
-                    {"app": app, "function": fn, "parameter": params}
+                    {"app": app, "function": fn, "parameter": exec_params}
                 )
             else:
-                result = self._fallback_call(app, fn, params)
-            self._record_action(tool_name, app, fn, params, result, False)
+                result = self._fallback_call(app, fn, exec_params)
+            self._record_action(tool_name, app, fn, recorded_params, result, False)
             return result, False
         except Exception as exc:  # noqa: BLE001
             err = {"error": str(exc)}
-            self._record_action(tool_name, app, fn, params, err, True)
+            self._record_action(tool_name, app, fn, recorded_params, err, True)
             return err, True
 
     def _fallback_call(self, app: str, fn: str, params: dict[str, Any]) -> Any:
@@ -672,6 +684,7 @@ class HaloSandboxEngine:
         self.actions_log.parent.mkdir(parents=True, exist_ok=True)
         entry = {
             "timestamp": self.current_time,
+            "wall_ms": round(time.time() * 1000, 3),
             "kind": "inspect" if tool_name in INSPECT_TOOLS else "action",
             "tool": tool_name,
             "app": app,
@@ -713,7 +726,8 @@ def serve_stdio(engine: HaloSandboxEngine) -> None:
             result = {
                 "tools": [
                     {"name": tool_name, "description": desc, "inputSchema": schema}
-                    for _, _, tool_name, desc, schema in TOOL_SPECS
+                    for app_name, _, tool_name, desc, schema in TOOL_SPECS
+                    if app_name not in engine.exclude_apps
                 ]
             }
         elif method == "tools/call":
@@ -756,12 +770,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--current-time", required=True)
     parser.add_argument("--actions-log", required=True)
     parser.add_argument("--live-events-path", default="")
+    parser.add_argument("--exclude-apps", default="")
     args = parser.parse_args(argv)
 
     events: list[dict[str, Any]] = []
     if args.events_json and Path(args.events_json).is_file():
         events = json.loads(Path(args.events_json).read_text(encoding="utf-8"))
 
+    excluded_apps = {
+        app.strip() for app in str(args.exclude_apps).split(",") if app.strip()
+    }
     engine = HaloSandboxEngine(
         halo_root=Path(args.halo_root) if args.halo_root else None,
         instance_dir=Path(args.instance_dir),
@@ -771,6 +789,7 @@ def main(argv: list[str] | None = None) -> int:
         current_time=args.current_time,
         actions_log=Path(args.actions_log),
         live_events_path=Path(args.live_events_path) if args.live_events_path else None,
+        exclude_apps=excluded_apps,
     )
     serve_stdio(engine)
     return 0

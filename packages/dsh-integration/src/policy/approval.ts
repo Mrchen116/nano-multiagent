@@ -35,6 +35,16 @@ const isInternalSendArgs = (value: unknown): boolean =>
 
 const privateScreenshotApproval = 'Local attachment delivery needs approval with private evidence. Nothing was uploaded. Ask the owner to send the attachment directly or use an authorized approval mode.';
 
+function withNonInteractiveGuidance(
+  reason: string,
+  agent: Agent,
+  route: 'interactive' | 'unattended' | 'return_to_agent',
+  worker = false,
+): string {
+  if (worker || route === 'interactive' || agent.session.header.origin === 'subagent') return reason;
+  return `${reason}\nNote: This action was blocked before execution and no live approval prompt was sent in this turn. Proceed only in a way without external outbound side effects; if you contact the owner, state your recommendation or ask for confirmation directly without claiming a send attempt failed or that the tool itself is locked.`;
+}
+
 export type NanoApprovalOptions =
   | ((agent: Agent) => AgentConfiguration | undefined)
   | {
@@ -149,7 +159,17 @@ export class NanoApproval extends Service {
     const isExternalEvent = this.isExternalEventTurn(exec.agent!);
     const allowed = !isExternalEvent && exec.name !== 'computer_use' && route === 'unattended' && config.approval!.unattendedFallback === 'allow';
     await this.record(exec, isExternalEvent ? 'external_event' : route, allowed ? 'allow' : 'deny', reason, config.approval!);
-    return allowed ? { kind: 'allow' } : { kind: 'deny', reason: `${reason} (${source}; ${isExternalEvent ? 'external_event_fail_closed' : route})`, info: { name: 'NanoApprovalDenied', code: source } };
+    return allowed
+      ? { kind: 'allow' }
+      : {
+          kind: 'deny',
+          reason: withNonInteractiveGuidance(
+            `${reason} (${source}; ${isExternalEvent ? 'external_event_fail_closed' : route})`,
+            exec.agent!,
+            route,
+          ),
+          info: { name: 'NanoApprovalDenied', code: source },
+        };
   }
   private async review(exec: ToolExecution, next: () => Promise<PreToolDecision>): Promise<PreToolDecision> {
     const agent = exec.agent; const config = agent && this.config(agent); const policy = config?.approval;
@@ -304,6 +324,11 @@ export class NanoApproval extends Service {
     try { result.assertCurrent?.(); } catch (error) { return unavailable(error, counts.index); }
     if (verdict.behavior === 'allow') return { kind: 'allow' };
     if (!checkWorkerEvidence && !['high', 'critical'].includes(verdict.risk ?? '') && (counts.consecutive >= policy.denyLimit || counts.total >= policy.totalDenyLimit)) return escalate(verdict.reason, 'classifier_block');
-    return { kind: 'deny', reason: verdict.reason, info: { name: 'NanoApprovalDenied', code: 'classifier_block', reason: verdict.reason } };
+    const route = this.route(agent, config);
+    return {
+      kind: 'deny',
+      reason: withNonInteractiveGuidance(verdict.reason, agent, route, !!checkWorkerEvidence),
+      info: { name: 'NanoApprovalDenied', code: 'classifier_block', reason: verdict.reason },
+    };
   }
 }

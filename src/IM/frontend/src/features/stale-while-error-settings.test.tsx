@@ -13,6 +13,7 @@ import { NodeDetails } from "./settings/nodes/node-details";
 import { NodeConnectGuide } from "./settings/nodes/node-connect-guide";
 import { PersonalAgentSettings } from "./personal-agent/personal-agent-settings";
 import { AgentEventSourcesPanel } from "./settings/agents/agent-event-sources-panel";
+import { AccountSecurityCard } from "./settings/account/account-security-card";
 import { ChatWorkspacePage } from "./chat/chat-workspace-page";
 import * as eventSourcesApi from "./settings/agents/event-sources-api";
 
@@ -294,5 +295,47 @@ describe("stale-while-error preservation across secondary settings and chat PA v
     });
 
     expect(screen.getByRole("heading", { level: 1 })).toBeVisible();
+  });
+
+  it("keeps AccountSecurityCard loaded and shows a non-blocking status notice when background refetch fails", async () => {
+    let failSecurity = false;
+    vi.stubGlobal(
+      "fetch",
+      httpFixture(async (url) => {
+        if (url.includes("/me/security")) {
+          if (failSecurity) return new Response(null, { status: 503 });
+          return jsonResponse({
+            email: "alex@example.com",
+            email_verified: true,
+            email_enabled: true,
+            has_password: true,
+            oauth_providers: [],
+            available_oauth_providers: [],
+          });
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    const client = createTestQueryClient();
+    render(
+      withMemoryRouter(
+        client,
+        <Routes>
+          <Route path="/settings/account" element={<AccountSecurityCard />} />
+        </Routes>,
+        { initialEntries: ["/settings/account"] },
+      ),
+    );
+
+    expect(await screen.findByText(/alex@example\.com/)).toBeVisible();
+
+    failSecurity = true;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["settings", "account", "security"] });
+    });
+
+    expect(await screen.findByRole("status")).toBeVisible();
+    expect(screen.getByText(/alex@example\.com/)).toBeVisible();
   });
 });

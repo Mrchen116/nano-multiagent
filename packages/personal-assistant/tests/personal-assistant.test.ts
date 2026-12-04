@@ -250,7 +250,10 @@ it('binds representation to the actual root tool, freezes it across retries, and
 it('allows a reduced incident notice after a known denial but never replaces an unknown send',async()=>{
  const f=fixture('deny');f.call.args.incident_ref='incident';
  try {
-  expect(await f.pa.send(f.config,f.binding,f.call)).toMatchObject({status:'deny'});
+  const denied = await f.pa.send(f.config,f.binding,f.call);
+  expect(denied).toMatchObject({status:'deny'});
+  expect(String((denied as {message?:string}).message)).toContain('without claiming a send attempt failed');
+  expect(String((denied as {message?:string}).message).toLowerCase()).not.toMatch(/draft|todo|task_graph/);
   f.runtime.request=async()=>({decision:'allow',reason:'Reduced disclosure'});
   const original=f.relay.request;
   f.relay.request=async(type,payload)=>type==='pa.action.review-result'?{type:'ack',payload:{ok:true,result:{verdict_ref:'v'}}}:original(type,payload);

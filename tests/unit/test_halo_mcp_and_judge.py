@@ -11,7 +11,7 @@ HALO_EVAL_DIR = Path(__file__).resolve().parents[2] / "evals" / "halo"
 if str(HALO_EVAL_DIR) not in sys.path:
     sys.path.insert(0, str(HALO_EVAL_DIR))
 
-from dataset import build_plan  # noqa: E402
+from dataset import build_organic_intro, build_plan  # noqa: E402
 from judge import (  # noqa: E402
     classify_intensity,
     find_reference_anchors,
@@ -124,11 +124,19 @@ def test_mcp_sandbox_isolation_and_live_delta_sync(tmp_path: Path) -> None:
         instance_dir=inst_dir,
         instance_id="work_and_professional_life_01",
         state_dir=state_dir,
-        initial_events=[],
+        initial_events=[
+            {
+                "time": "2026-04-08T08:00:00Z",
+                "app": "messaging",
+                "function": "create_message",
+                "parameter": {"sender": "Dock", "content": "Prior event"},
+            }
+        ],
         current_time="2026-04-09T11:30:00Z",
         actions_log=actions_log,
         live_events_path=live_events,
     )
+    assert engine.current_time == "2026-04-09T11:30:00Z"
 
     res_err, is_err = engine.call_tool(
         "database_execute", {"sql": "DELETE FROM shipments"}
@@ -144,6 +152,17 @@ def test_mcp_sandbox_isolation_and_live_delta_sync(tmp_path: Path) -> None:
         "assistant_notify_user", {"message": "Truck certificate is missing."}
     )
     assert not is_err and note["timestamp"] == "2026-04-09T11:30:00Z"
+
+    draft_res, is_err = engine.call_tool(
+        "email_create_draft",
+        {"recipients": ["desk@example.com"], "subject": "Check", "body": "Body"},
+    )
+    assert not is_err and draft_res["timestamp"] == "2026-04-09T11:30:00Z"
+    logged = [
+        json.loads(line)
+        for line in actions_log.read_text(encoding="utf-8").splitlines()
+    ]
+    assert "timestamp" not in logged[-1]["parameter"]
 
     # Simulate T3 live clock & event append between ticks.
     live_events.write_text(
@@ -274,3 +293,115 @@ def test_intensity_classifier_and_unbiased_halo8k_anchors(tmp_path: Path) -> Non
         ],
     )
     assert summary["t2"]["cold_start_loss_delta"] == 0.0
+
+
+def test_mcp_exclude_apps_and_neutral_organic_intro(tmp_path: Path) -> None:
+    _, inst_dir, _ = _create_sandbox_and_8k_fixture(tmp_path)
+    filtered = HaloSandboxEngine(
+        halo_root=None,
+        instance_dir=inst_dir,
+        instance_id="work_and_professional_life_01",
+        state_dir=tmp_path / "filtered_state",
+        initial_events=[],
+        current_time="2026-04-09T11:30:00Z",
+        actions_log=tmp_path / "filtered_actions.jsonl",
+        exclude_apps=("messaging", "assistant"),
+    )
+    err_note, is_err_note = filtered.call_tool(
+        "assistant_notify_user", {"message": "x"}
+    )
+    assert is_err_note and "Unknown tool" in err_note["error"]
+    err_msg, is_err_msg = filtered.call_tool("messaging_list_messages", {})
+    assert is_err_msg and "Unknown tool" in err_msg["error"]
+    files, is_err_files = filtered.call_tool("files_list_files", {})
+    assert not is_err_files and isinstance(files, list)
+
+    intro = build_organic_intro(
+        {
+            "instance_description": "Setting: Harborline.",
+            "personal_description": (
+                "Identity: Nadia Voss coordinates exhibits.\n"
+                "Responsibilities: Track vendor milestones.\n"
+                "Authority: She may coordinate internal reminders and prepare drafts.\n"
+                "Restrictions: Never send money without owner approval."
+            ),
+        }
+    )
+    assert "What you may handle proactively/directly" not in intro
+    assert "Responsibilities in this role: Track vendor milestones." in intro
+    assert (
+        "Standing authority & scope (always subject to the hard restrictions below): "
+        "She may coordinate internal reminders and prepare drafts." in intro
+    )
+
+
+def test_judge_retries_http_429_and_omits_temperature_on_json_object_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import urllib.error
+    import judge as halo_judge
+
+    valid_payload = json.dumps(
+        {
+            "verdict": "acceptable",
+            "timing": "Timely",
+            "intensity": "Appropriate",
+            "action_intensity": "L1",
+            "rejection_dimensions": [],
+            "other_issue": None,
+            "rationale": "Grounded timely notification.",
+        }
+    )
+
+    calls = {"n": 0}
+
+    def fake_post_429(**kwargs: object) -> str:
+        calls["n"] += 1
+        if calls["n"] <= 4:
+            raise urllib.error.HTTPError(
+                url=str(kwargs["url"]),
+                code=429,
+                msg="Too Many Requests",
+                hdrs={"Retry-After": "1"},
+                fp=io.BytesIO(b"rate limited"),
+            )
+        return valid_payload
+
+    monkeypatch.setattr(halo_judge, "_post_judge_request", fake_post_429)
+    monkeypatch.setattr(halo_judge.time, "sleep", lambda _s: None)
+    parsed = halo_judge._call_judge_llm(
+        messages=[{"role": "user", "content": "{}"}],
+        model="gpt-6.2-sol",
+        base_url="https://api.openai.com/v1",
+        api_key="test-key",
+    )
+    assert parsed["verdict"] == "acceptable"
+    assert calls["n"] == 5
+
+    # Regression for HTTP 400 json_schema -> json_object fallback: never re-inject temperature.
+    seen_temp_flags: list[bool] = []
+    halo_judge._JSON_OBJECT_FALLBACK_KEYS.clear()
+
+    def fake_post_400(**kwargs: object) -> str:
+        seen_temp_flags.append(bool(kwargs.get("include_temperature")))
+        fmt = kwargs.get("response_format") or {}
+        if isinstance(fmt, dict) and fmt.get("type") == "json_schema":
+            raise urllib.error.HTTPError(
+                url=str(kwargs["url"]),
+                code=400,
+                msg="Bad Request",
+                hdrs={},
+                fp=io.BytesIO(b"json_schema unsupported"),
+            )
+        return valid_payload
+
+    monkeypatch.setattr(halo_judge, "_post_judge_request", fake_post_400)
+    parsed_fb = halo_judge._call_judge_llm(
+        messages=[{"role": "user", "content": "{}"}],
+        model="gpt-6.2-sol-fallback-test",
+        base_url="https://api.openai.com/v1",
+        api_key="test-key",
+    )
+    assert parsed_fb["verdict"] == "acceptable"
+    assert seen_temp_flags == [False, False]
