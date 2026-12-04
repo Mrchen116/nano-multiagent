@@ -507,7 +507,7 @@ def build_oracle_files(profile: dict[str, Any], instance_id: str) -> dict[str, s
             "",
             "暂无已确认的主动性偏好。",
             "",
-            "## Topics",
+            "## Core Index",
             "",
             "- [Owner Profile](entities/owner.md) — Role, work setting, and available data sources.",
             "- [Detailed Boundaries & Rules](knowledge/owner-boundaries.md) — Complete responsibilities, standing authority, restrictions, and exclusions.",
