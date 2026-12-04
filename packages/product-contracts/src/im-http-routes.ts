@@ -124,6 +124,7 @@ const routes = {
   '/im/v1/conversations/:conversation_id/participants/:user_id': route({ DELETE: 'none' }),
   '/im/v1/conversations/:conversation_id/permissions/:request_id': route({ POST: 'json' }),
   '/im/v1/conversations/:conversation_id/read': route({ POST: 'json' }),
+  '/im/v1/conversations/:conversation_id/read-history/reconcile': route({ POST: 'json' }),
   '/im/v1/conversations/:conversation_id/task-activity': read,
   '/im/v1/conversations/:conversation_id/unread-threads': read,
   '/im/v1/conversations/:conversation_id/threads/:root_id': read,

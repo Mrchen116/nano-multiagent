@@ -14,6 +14,7 @@ import { identityHttp } from '../packages/product-contracts/src/im-identity-http
 const handlers = {
   bootstrap: 'handle_bootstrap', internalStatus: 'handle_internal_status', internalReload: 'handle_internal_reload',
   internalDeepLink: 'handle_internal_deep_link', internalAttention: 'handle_internal_attention', internalShutdown: 'handle_internal_shutdown',
+  readHistoryState: 'handle_history_state', readHistoryRead: 'handle_history_read', readHistoryWrite: 'handle_history_write',
   context: 'handle_get_context', attention: 'handle_v1_attention', updater: 'handle_get_updater',
   updaterCheck: 'handle_post_updater_check', updaterPreferences: 'handle_put_updater_preferences',
   updaterApply: 'handle_post_updater_apply', updaterCancel: 'handle_post_updater_cancel',

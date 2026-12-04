@@ -1,3 +1,4 @@
+import { DesktopHistoryRows } from "../desktop-history-view";
 import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { randomUuid } from "../../../random-uuid";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -258,7 +259,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
           {(() => { const replyCount = data.items.filter(item => !item.message.system_notice).length; return <div className="chat-thread-replies" role="separator">{t("chat.messagePane.threadCount", {n: replyCount, count: replyCount})}</div>; })()}
           {data.items.map(item => bubble(item.message))}
         </>}
-        {!data && !isError && <p role="status">{t("common.loading")}</p>}
+        {!data && <DesktopHistoryRows id={conversation.id} root={rootId} empty={!isError && <p role="status">{t("common.loading")}</p>} />}
         {isError && <button className="tasks-button" onClick={() => void refetch()}>{t("chat.messagePane.threadRetry")}</button>}
       </div>
     </div>

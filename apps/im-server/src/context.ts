@@ -50,8 +50,8 @@ export function query<M extends ImHttpMethod, P extends ImHttpRouteTemplate>(
   if (!binding) throw new Error("Query contract does not match mounted route " + template);
   return readImQuery(binding, request.query);
 }
-export function transaction<T>(db: DatabaseSync, fn: () => T): T {
-  db.exec("BEGIN IMMEDIATE");
+export function transaction<T>(db: DatabaseSync, fn: () => T, mode: "write" | "read" = "write"): T {
+  db.exec(mode === "read" ? "BEGIN" : "BEGIN IMMEDIATE");
   try {
     const result = fn();
     db.exec("COMMIT");

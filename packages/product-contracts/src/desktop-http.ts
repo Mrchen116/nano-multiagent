@@ -34,6 +34,30 @@ const trajectory = z.discriminatedUnion('mode', [
   z.object({mode:z.literal('remote')}), z.object({mode:z.literal('local'), ticket:z.string().min(1)}),
 ]);
 
+const historyRole = z.enum(['member','visitor','observer']);
+const historyEntry = z.object({
+  id:z.string(), root_id:z.string().nullable(), author:z.string(), text:z.string(),
+  created_at:z.string(), position:z.number().int(),
+});
+const historyTopic = z.object({root_id:z.string(), preview:z.string(), created_at:z.string()});
+const historyConversation = z.object({
+  conversation_id:z.string(), title:z.string(), role:historyRole, revision:z.number().int(), suspended:z.boolean(),
+  message_ids:z.array(z.string()), topics:z.array(historyTopic),
+});
+const historyResult = z.object({generation:z.string(), bytes:z.number().int()});
+
+export type DesktopHistoryEntry = z.output<typeof historyEntry>;
+export type DesktopHistoryConversation = z.output<typeof historyConversation>;
+type HistoryRole = z.output<typeof historyRole>;
+export type DesktopHistoryWrite = {generation:string} & (
+  | {action:'read'; conversation_id:string; title:string; role:HistoryRole; revision:number; messages:DesktopHistoryEntry[]}
+  | {action:'touch'; conversation_id:string; message_ids:string[]}
+  | {action:'reconcile'; conversation_id:string; role:HistoryRole; revision:number; dissolved:boolean; queried_ids:string[]; messages:DesktopHistoryEntry[]}
+  | {action:'suspend'; conversation_id:string}
+  | {action:'forget'; conversation_id:string; message_id?:string}
+  | {action:'clear'|'forget_origin'}
+);
+
 /** Loopback host operations, including the authentication overrides, transparent proxies and static fallback. */
 export const desktopHttp = {
   bootstrap: route('GET', '/desktop/bootstrap', 'none'),
@@ -43,6 +67,11 @@ export const desktopHttp = {
   internalAttention: route('POST', '/desktop/internal/window-attention', 'json'),
   internalShutdown: route('POST', '/desktop/internal/shutdown', 'none'),
   context: jsonRoute('GET', '/desktop/v1/context', 'none', context),
+  readHistoryState: jsonRoute('GET', '/desktop/v1/read-history/state', 'none',
+    historyResult.extend({user_id:z.string(), im_origin:z.string(), conversations:z.array(historyConversation)})),
+  readHistoryRead: jsonRoute('POST', '/desktop/v1/read-history/read', 'json',
+    z.object({generation:z.string(), messages:z.array(historyEntry), topics:z.array(historyTopic)})),
+  readHistoryWrite: jsonRoute('POST', '/desktop/v1/read-history/write', 'json', historyResult),
   attention: jsonRoute('POST', '/desktop/v1/attention', 'json', attention),
   updater: jsonRoute('GET', '/desktop/v1/updater', 'none', desktopUpdaterSnapshot),
   updaterCheck: jsonRoute('POST', '/desktop/v1/updater/check', 'optional-json', desktopUpdaterSnapshot),
@@ -120,6 +149,8 @@ interface Bodies {
   internalDeepLink: {url?: string | null; route?: string};
   internalAttention: Attention;
   attention: Attention;
+  readHistoryRead: {generation:string; conversation_id:string; root_id:string|null};
+  readHistoryWrite: DesktopHistoryWrite;
   updaterCheck: {manual?: boolean};
   updaterPreferences: DesktopUpdaterPreferencesInput;
   updaterApply: EmptyAction;

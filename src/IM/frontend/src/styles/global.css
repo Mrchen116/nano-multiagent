@@ -6296,3 +6296,10 @@ button.chat-message-quote { width:100%; text-align:left; font:inherit; color:inh
 .im-language-option[data-state='checked'] { color: #6b43d8; }
 .im-language-option svg { display: block; width: 14px; height: 14px; }
 @media (pointer: coarse) { .im-language-select { min-height: 44px; } .im-language-option { min-height: 44px; } }
+
+.desktop-history-rows, .desktop-history-topics { display: grid; gap: 12px; }
+.desktop-history-rows > small, .desktop-history-row time, .desktop-history-topics time { color: var(--im-text-muted); font-size: 12px; }
+.desktop-history-row header { margin-bottom: 4px; }
+.desktop-history-row .chat-bubble-card { white-space: pre-wrap; overflow-wrap: anywhere; }
+.desktop-history-topics .chat-thread-entry { display: flex; gap: 8px; align-items: baseline; text-align: start; }
+.desktop-history-topics .chat-thread-entry span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

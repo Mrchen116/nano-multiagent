@@ -39,6 +39,7 @@ export interface ConversationSidebarProps {
   searchConversations?: Conversation[];
   personalAgentEntry?: ReactNode;
   emptyLabel?: string;
+  savedChats?: {conversation_id:string;title:string}[];
   selfUserId?: string | null;
   activeConversationId: string | null;
   onSelect(conversationId: string): void;
@@ -108,6 +109,7 @@ export function ConversationSidebar({
   searchConversations = conversations,
   personalAgentEntry,
   emptyLabel,
+  savedChats = [],
   selfUserId = null,
   activeConversationId,
   onSelect,
@@ -426,7 +428,11 @@ export function ConversationSidebar({
       <ul ref={listRef} className="chat-sidebar-list" onScroll={event => { if (search.trim() && !searchLoading) saveSearch({scrollTop:event.currentTarget.scrollTop}); }}>
         {searchActive && !search.trim() ? <li className="chat-search-hint">{t('chat.list.searchHint')}</li> : null}
         {search.trim() && searchMessages && !distillMode && filtered.length > 0 ? <li className="chat-search-heading">{t('chat.list.conversationResults')}</li> : null}
-        {filtered.length === 0 && !searchActive && matchedContacts.length === 0 && unchattedColleagues.length === 0 ? (
+        {!searchActive && !distillMode && filter === "all" && savedChats.map(chat => (
+          <li key={chat.conversation_id}><button type="button" className="chat-sidebar-row" onClick={() => onSelect(chat.conversation_id)}>
+            <span className="chat-sidebar-row-title">{chat.title}</span></button></li>
+        ))}
+        {(filter !== "all" || !savedChats.length) && filtered.length === 0 && !searchActive && matchedContacts.length === 0 && unchattedColleagues.length === 0 ? (
           <li className="chat-sidebar-empty">{search.trim() ? t('chat.list.noConversationResults') : emptyLabel ?? t("chat.list.empty")}</li>
         ) : (
           (searchActive && !search.trim() ? [] : filtered).map((c) => {

@@ -6,6 +6,7 @@ pub mod generated_contracts;
 pub mod host_server;
 pub mod local_node;
 pub mod notifications;
+mod read_history;
 pub mod tray;
 pub mod updater;
 

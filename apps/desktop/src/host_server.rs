@@ -12,6 +12,7 @@ use crate::local_node::{
     resolve_active_bundle, resolve_active_ui_bundle, run_local_admin_sync, seed_error_guidance,
     stop_all_managed_local_nodes, sync_seed_desktop_defaults, ActiveBundlePaths, LocalAdminResult,
 };
+use crate::read_history::{ReadRequest as HistoryRead, Scope as HistoryScope, Store as HistoryStore, WriteRequest as HistoryWrite};
 use crate::notifications::{
     clear_stale_notifications, spawn_notification_daemon, ActiveDaemonSession, DesktopUiBridge, NotificationCenterState,
 };
@@ -78,6 +79,7 @@ pub struct HostSharedState {
     pub reload_token: String,
     pub host_config: RwLock<PersistedHostConfig>,
     pub sessions: RwLock<StoredSessionsFile>,
+    read_history: Mutex<HistoryStore>,
     pub seed_status: RwLock<SeedPreparationState>,
     pub pending_server_switch: Mutex<Option<PendingServerSwitch>>,
     pub deep_link_error: Mutex<Option<String>>,
@@ -416,6 +418,7 @@ pub async fn start_host_server_full(
         reload_token: reload_token.clone(),
         host_config: RwLock::new(host_cfg.clone()),
         sessions: RwLock::new(sessions),
+        read_history: Mutex::new(HistoryStore::new(paths.desktop_home.join("read-history"))),
         seed_status: RwLock::new(initial_seed_state),
         pending_server_switch: Mutex::new(None),
         deep_link_error: Mutex::new(None),
@@ -628,6 +631,64 @@ async fn authenticate_caller(
         .unwrap()
         .insert(cache_key, verified.clone());
     Ok((token, verified))
+}
+
+enum HistoryRequest {
+    State,
+    Read(HistoryRead),
+    Write(HistoryWrite),
+}
+
+async fn history_response(state: Arc<HostSharedState>, headers: HeaderMap, op: HistoryRequest) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) { return err; }
+    let reply = tokio::task::spawn_blocking(move || {
+        // Keep this lock order through disk commit and identity replacement alike.
+        let config = state.host_config.read().unwrap();
+        let sessions = state.sessions.read().unwrap();
+        let Some(user) = sessions.by_origin.get(&config.im_origin) else {
+            return json_error(StatusCode::UNAUTHORIZED, "Desktop login required");
+        };
+        let scope = HistoryScope::new(&config.im_origin, &user.user_id);
+        let mut history = state.read_history.lock().unwrap();
+        let generation = history.generation(config.context_epoch, &scope);
+        let expected = match &op {
+            HistoryRequest::Read(r) => Some(&r.generation),
+            HistoryRequest::Write(w) => Some(&w.generation),
+            HistoryRequest::State => None,
+        };
+        if expected.is_some_and(|token| token != &generation) {
+            return json_error(StatusCode::CONFLICT, "Read history context changed");
+        }
+        let response = match op {
+            HistoryRequest::State => history.state(&scope).map(|(bytes, conversations)| json!({
+                "generation": generation, "user_id":user.user_id, "im_origin":config.im_origin,
+                "bytes":bytes, "conversations":conversations,
+            })),
+            HistoryRequest::Read(r) => history.read(&scope,&r.conversation_id,r.root_id.as_deref()).map(|(messages,topics)| json!({
+                "generation":generation, "messages":messages, "topics":topics,
+            })),
+            HistoryRequest::Write(w) => history.apply(&scope,w.action).map(|bytes| json!({
+                "generation":history.generation(config.context_epoch,&scope), "bytes":bytes,
+            })),
+        };
+        match response {
+            Ok(value) => Json(value).into_response(),
+            Err(_) => json_error(StatusCode::SERVICE_UNAVAILABLE, "Local read history is unavailable"),
+        }
+    }).await;
+    let mut response = reply.unwrap_or_else(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "Read history operation interrupted"));
+    response.headers_mut().insert("cache-control", HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn handle_history_state(State(state): State<Arc<HostSharedState>>, headers: HeaderMap) -> Response {
+    history_response(state, headers, HistoryRequest::State).await
+}
+async fn handle_history_read(State(state): State<Arc<HostSharedState>>, headers: HeaderMap, Json(body): Json<HistoryRead>) -> Response {
+    history_response(state, headers, HistoryRequest::Read(body)).await
+}
+async fn handle_history_write(State(state): State<Arc<HostSharedState>>, headers: HeaderMap, Json(body): Json<HistoryWrite>) -> Response {
+    history_response(state, headers, HistoryRequest::Write(body)).await
 }
 
 async fn handle_bootstrap(
@@ -1877,6 +1938,14 @@ fn persist_auth_session_from_im(
         return Err("Desktop session changed during refresh".into());
     }
     let principal_changed = previous.is_none_or(|s| s.user_id != user_id);
+    if principal_changed {
+        let mut history = state.read_history.lock().unwrap();
+        if let Some(old) = previous {
+            history.forget_identity(&HistoryScope::new(im_origin, &old.user_id)).map_err(|e| e.to_string())?;
+        }
+        // A fresh login cannot inherit a previously interrupted logout for this principal.
+        history.forget_identity(&HistoryScope::new(im_origin, &user_id)).map_err(|e| e.to_string())?;
+    }
     let mut updated = sessions.clone();
     updated.by_origin.insert(im_origin.to_string(), entry.clone());
     write_private_json(&state.paths.sessions_path(), &updated)?;
@@ -1899,6 +1968,11 @@ fn clear_auth_session_for_origin(state: &HostSharedState, im_origin: &str, expec
     let mut sessions = state.sessions.write().unwrap();
     if expected_token.is_some_and(|t| sessions.by_origin.get(im_origin).is_none_or(|s| s.refresh_token != t)) {
         return;
+    }
+    if let Some(old) = sessions.by_origin.get(im_origin) {
+        // Revocation proceeds even if the disk is full. The deletion is retried on
+        // recovery and again before a fresh login can expose this principal.
+        let _ = state.read_history.lock().unwrap().forget_identity(&HistoryScope::new(im_origin, &old.user_id));
     }
     sessions.by_origin.remove(im_origin);
     let _ = write_private_json(&state.paths.sessions_path(), &*sessions);
@@ -2368,6 +2442,7 @@ fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cfg: &Persist
         "hostLogPath": state.paths.host_log_path().to_string_lossy(),
         "pendingServerSwitch": state.pending_server_switch.lock().unwrap().clone(),
         "deepLinkError": state.deep_link_error.lock().unwrap().clone(),
+        "readHistory": true,
         "hasStoredSession": has_stored_session,
         "cachedUser": cached_user,
     });
@@ -2723,6 +2798,72 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         port
+    }
+
+    #[tokio::test]
+    async fn read_history_loopback_fences_cleared_and_directly_replaced_principals() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()), ..Default::default()
+        }).unwrap();
+        let origin = "http://127.0.0.1:1";
+        let host = start_host_server(paths, Some(origin), None, Arc::new(NoopUiBridge::default())).await.unwrap();
+        let base = format!("http://127.0.0.1:{}/desktop/v1/read-history", host.port);
+        let cookie = format!("{CAP_COOKIE_NAME}={}", host.state.cap_token);
+        let client = reqwest::Client::new();
+        let post = |operation: &str, body: Value| {
+            client.post(format!("{base}/{operation}")).header("cookie", &cookie).json(&body)
+        };
+        let state = || client.get(format!("{base}/state")).header("cookie", &cookie);
+        let login = |user: &str| json!({
+            "user":{"id":user,"username":user,"owner_id":user,"display_name":user,"locale":"en",
+                "default_entry_node_id":null,"owned_node_ids":[],"created_at":"now","membership_status":"active","is_company_admin":false},
+            "access_token":"unused","refresh_token":user
+        });
+        let write = |generation: &Value| json!({"action":"read","generation":generation,"conversation_id":"room","title":"Room",
+            "role":"member","revision":0,"messages":[{"id":"2","root_id":"1","text":"actual reply","author":"a","created_at":"now","position":2}]});
+        persist_auth_session_from_im(&host.state,origin,&login("a"),None).unwrap();
+        let a: Value = state().send().await.unwrap().json().await.unwrap();
+        let saved = post("write",write(&a["generation"])).send().await.unwrap();
+        assert_eq!(saved.status(),StatusCode::OK);
+        assert!(saved.json::<Value>().await.unwrap()["bytes"].as_u64().unwrap() > 0);
+        let old_read = json!({"generation":a["generation"],"conversation_id":"room","root_id":"1"});
+        let reply = post("read",old_read.clone()).send().await.unwrap();
+        assert_eq!(reply.headers()["cache-control"],"no-store");
+        assert_eq!(reply.json::<Value>().await.unwrap()["messages"][0]["text"],"actual reply");
+        assert_eq!(state().header("origin","https://foreign.example").send().await.unwrap().status(),StatusCode::FORBIDDEN);
+
+        let cleared: Value = post("write",json!({"action":"clear","generation":a["generation"]})).send().await.unwrap().json().await.unwrap();
+        assert_eq!(cleared["bytes"],0);
+        assert_ne!(a["generation"],cleared["generation"]);
+        assert_eq!(post("write",write(&a["generation"])).send().await.unwrap().status(),StatusCode::CONFLICT);
+        assert_eq!(post("write",write(&cleared["generation"])).send().await.unwrap().status(),StatusCode::OK);
+
+        persist_auth_session_from_im(&host.state,origin,&login("b"),None).unwrap();
+        let b:Value=state().send().await.unwrap().json().await.unwrap();
+        assert_ne!(cleared["generation"],b["generation"]);
+        assert_eq!(b["bytes"],0);
+        assert_eq!(b["user_id"],"b");
+        assert_eq!(post("write",write(&cleared["generation"])).send().await.unwrap().status(),StatusCode::CONFLICT);
+        assert_eq!(post("read",old_read).send().await.unwrap().status(),StatusCode::CONFLICT);
+        clear_auth_session_for_origin(&host.state, origin, None);
+        assert_eq!(state().send().await.unwrap().status(),StatusCode::UNAUTHORIZED);
+        persist_auth_session_from_im(&host.state,origin,&login("a"),None).unwrap();
+        assert_eq!(state().send().await.unwrap().json::<Value>().await.unwrap()["conversations"],json!([]));
+    }
+
+    #[tokio::test]
+    async fn offline_read_history_requires_desktop_capability_and_identity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()), ..Default::default()
+        }).unwrap();
+        let host = start_host_server(paths, Some("http://127.0.0.1:1"), None, Arc::new(NoopUiBridge::default())).await.unwrap();
+        let url = format!("http://127.0.0.1:{}/desktop/v1/read-history/state", host.port);
+        let client = reqwest::Client::new();
+        assert_eq!(client.get(&url).send().await.unwrap().status(), StatusCode::FORBIDDEN);
+        let result = client.get(&url).header("cookie", format!("{CAP_COOKIE_NAME}={}", host.state.cap_token)).send().await.unwrap();
+        assert_eq!(result.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

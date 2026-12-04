@@ -96,7 +96,7 @@ export const desktopBootPayload = z.object({
   bundleSha:str.nullable().optional(), imOrigin:str.min(1), contextEpoch:int, platform:z.enum(['darwin-arm64','win32-x64']),
   seedReady:bool.optional(), seedError:str.nullable().optional(), hostLogPath:str.optional(),
   pendingServerSwitch:z.object({target_origin:str, is_cleartext_http:bool}).nullable().optional(), deepLinkError:str.nullable().optional(),
-  hasStoredSession:bool.optional(), cachedUser:identityUser.nullable().optional(),
+  readHistory:bool.optional(), hasStoredSession:bool.optional(), cachedUser:identityUser.nullable().optional(),
 });
 export type DesktopBootPayload = z.output<typeof desktopBootPayload>;
 

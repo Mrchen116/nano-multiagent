@@ -112,6 +112,7 @@ export interface ReadingPosition {
 export interface MessagePaneProps {
   readingPositions?: Map<string, ReadingPosition>;
   initialHistoryStatus?: React.ReactNode;
+  savedTopicLinks?: React.ReactNode;
   cooperationAgent?: CooperationGuideAgent;
   conversation: Conversation;
   historyProcess?: { accountId: string; revision: number; load: (id: string, signal: AbortSignal) => Promise<Message> };
@@ -241,6 +242,7 @@ export function MessagePane({
   conversation,
   readingPositions,
   initialHistoryStatus,
+  savedTopicLinks,
   historyProcess,
   collaborationContent,
   lifecycleNotice,
@@ -1343,6 +1345,7 @@ export function MessagePane({
       )}
       <div ref={messagesContainerRef} className="chat-pane-messages" onScroll={handleMessagesScroll}>
         <div ref={messageListRef} className="chat-pane-message-list">
+          {savedTopicLinks}
           {messages.length === 0 && !initialHistoryStatus && cooperationAgent && <CooperationGuide key={conversation.id} agent={cooperationAgent}
             canStart={!composerBusy && !draft.trim() && pending.length === 0 && uploading === 0 && failed.length === 0}
             onStart={text => { editDraft({ draft: text }); composerRef.current?.focus(); }} />}
@@ -2737,6 +2740,9 @@ function MessageContents({message, participants, onActorClick, bodyRef, onCopyCo
     {message.content && (
       <div
         ref={bodyRef}
+        data-history-chat={message.conversation_id}
+        data-history-message={!message.system_notice && (message.delivery_status === "completed" || message.delivery_status === "sent" ||
+          (isHuman && message.delivery_status === "pending")) ? message.id : undefined}
         className={`chat-message-body${isHuman && !message.pa_agent_id ? " chat-bubble-content" : ""}`}
       >
         {isHuman && !message.pa_agent_id

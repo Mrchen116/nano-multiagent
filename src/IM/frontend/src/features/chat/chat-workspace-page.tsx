@@ -1,3 +1,4 @@
+import { DesktopHistoryRows, DesktopPendingHistory, DesktopTopicLinks, useCaptureDesktopText, useDesktopHistory } from "./desktop-history-view";
 import { randomUuid } from "../../random-uuid";
 import { ArrowLeft } from "lucide-react";
 import { WorkspaceWelcome } from './components/workspace-welcome';
@@ -545,6 +546,10 @@ export function ChatWorkspacePage() {
   if (activeConversation && visitKey) {
     mountedVisitKeyRef.current = visitKey;
   }
+  const {session:desktopHistory, directory:historyDirectory} = useDesktopHistory();
+  const savedChat = conversationId && membershipReady && !accessDenied && deniedConversation.current !== conversationId
+    ? desktopHistory?.visible(conversationId) : null;
+  useCaptureDesktopText(chatRootRef,conversationId,activeConversation?.title);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [hasMoreHistory, setHasMoreHistory] = useState<boolean | null>(null);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
@@ -1243,6 +1248,7 @@ export function ChatWorkspacePage() {
 
   function closeDeniedConversation(id: string) {
     deniedConversation.current = id;
+    void desktopHistory?.invalidate({action:"forget",conversation_id:id}).catch(() => {});
     retireConversationReads(id);
     queryClient.setQueryData<Conversation[]>(["chat", "conversations"], rows => rows?.filter(c => c.id !== id));
     const account = useAuthStore.getState().user?.id;
@@ -1890,6 +1896,18 @@ export function ChatWorkspacePage() {
     navigate(`/chat/${encodeURIComponent(target)}`);
   }
 
+  function openThread(id: string) {
+    if (id === threadLocator) return;
+    navigate(`${location.pathname}?thread=${encodeURIComponent(id)}`, {
+      replace: Boolean(threadLocator), state:threadLocator ? location.state : {...location.state,fromThreadTimeline:true},
+    });
+  }
+  function closeThread() {
+    if (location.state?.fromThreadTimeline) navigate(-1);
+    else navigate(location.pathname,{replace:true,state:location.state});
+  }
+  const savedOnlyChats = historyDirectory?.conversations.filter(c => desktopHistory?.visible(c.conversation_id)
+    && !localConversations.some(row => row.id === c.conversation_id));
   return (
     <AvatarIdentities actors={workspaceActors} source="members">
     <div className="chat-workspace" ref={chatRootRef}>
@@ -1946,6 +1964,7 @@ export function ChatWorkspacePage() {
         <ConversationSidebar
           conversations={sidebarConversations.filter(c=>c.id!==personalBinding?.conversation_id)}
           searchConversations={sidebarConversations}
+          savedChats={savedOnlyChats}
           emptyLabel={isOfflineCached && conversationsQuery.data === undefined ? t("chat.list.offlineEmpty") : (personalBinding ? t('pa.noOtherChats') : undefined)}
           personalAgentEntry={(showPersonalAgentError || personalAgent.data !== undefined) && <>
             {showPersonalAgentError && <div className="pa-entry pa-notice" role="status"><button type="button" onClick={() => void personalAgent.refetch()}>{t('pa.retry','个人助手暂不可用 · 重试')}</button></div>}
@@ -1993,7 +2012,12 @@ export function ChatWorkspacePage() {
           <MessagePane
             key={`messages:${activeConversation.id}`}
             readingPositions={canTrackLiveReading ? readingPositions : undefined}
-            initialHistoryStatus={showContext || !historyReady || historyError ? <>{historyStatus}</> : undefined}
+            initialHistoryStatus={showContext || !historyReady || historyError
+              ? savedChat && !explicitLocator ? <DesktopHistoryRows id={activeConversation.id} empty={historyStatus}/> : <>{historyStatus}</>
+              : undefined}
+            savedTopicLinks={savedChat && <DesktopTopicLinks topics={savedChat.topics.filter(topic =>
+              !displayedTimeline.some(item => item.type === "message" && item.message.id === topic.root_id && item.message.thread))}
+              onOpen={openThread}/>}
             lifecycleNotice={activeConversation.write_blocked_reason === 'agent_private' || activeConversation.write_blocked_reason === 'agent_project_restricted'
               ? undefined
               : activeConversation.participants.filter(actor => actor.type === 'agent').map(actor => <AgentLifecycleChatNotice key={actor.id} agentId={actor.id} name={actor.display_name || actor.id} deleted={actor.is_deleted} />)}
@@ -2029,15 +2053,8 @@ export function ChatWorkspacePage() {
             threadMessageId={explicitLocator}
             unreadThreads={showContext ? undefined : unreadThreads}
             onJumpToUnreadThread={handleJumpToUnreadThread}
-            onOpenThread={id => {
-              if (id === threadLocator) return;
-              navigate(`${location.pathname}?thread=${encodeURIComponent(id)}`, {
-                replace: Boolean(threadLocator),
-                state: threadLocator ? location.state : {...location.state, fromThreadTimeline: true},
-              });
-            }}
-            onCloseLocatedThread={() => location.state?.fromThreadTimeline
-              ? navigate(-1) : navigate(location.pathname, {replace: true, state: location.state})}
+            onOpenThread={openThread}
+            onCloseLocatedThread={closeThread}
             cooperationAgent={messagesQuery.isSuccess && !messagesQuery.isFetching && hasMoreHistory === false && messagesQuery.data.items.length === 0 ? cooperationAgent : undefined}
             returnNavigation={location.state?.personalAgentReturn && personalBinding && !isPersonalConversation
               ? <button type="button" onClick={()=>navigate(`/chat/${encodeURIComponent(personalBinding.conversation_id)}`)}>{t('pa.return','← 返回个人助手')}</button>
@@ -2115,6 +2132,8 @@ export function ChatWorkspacePage() {
                   : undefined
             }
           />
+        ) : savedChat ? (
+          <DesktopPendingHistory chat={savedChat} root={threadLocator} onOpen={openThread} onClose={closeThread}/>
         ) : conversationId ? (
           <PendingConversationPane isMobile={isMobile} conversation={localConversations.find(chat => chat.id === conversationId)}
             selfUserId={selfUserId}>
