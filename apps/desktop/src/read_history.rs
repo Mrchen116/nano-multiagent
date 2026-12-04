@@ -940,6 +940,25 @@ mod tests {
     }
 
     #[test]
+    fn old_last_read_time_does_not_expire_main_or_thread_text_on_reopen() {
+        use std::time::{Duration, SystemTime};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("read-history");
+        let scope = Scope::new("https://im.example", "reader");
+        let main = entry(1,None);
+        let reply = entry(2,Some("1"));
+        let mut store = Store::new(dir.clone());
+        store.apply(&scope,observed("room",vec![main.clone(),reply.clone()])).unwrap();
+        drop(store);
+        let then = SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+        File::options().write(true).open(dir.join(scope.filename("room"))).unwrap()
+            .set_times(fs::FileTimes::new().set_accessed(then).set_modified(then)).unwrap();
+        let mut reopened = Store::new(dir);
+        assert_eq!(reopened.read(&scope,"room",None).unwrap().0, vec![main]);
+        assert_eq!(reopened.read(&scope,"room",Some("1")).unwrap().0, vec![reply]);
+    }
+
+    #[test]
     fn unreadable_cache_keeps_a_revocation_across_restart() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("read-history");
