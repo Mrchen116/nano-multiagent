@@ -342,3 +342,34 @@ def test_adapter_strips_eval_links_and_auto_injected_timestamps() -> None:
             ]
         }
     ]
+
+
+def test_interactive_openui_draft_card_is_rendered_and_classified_as_l2() -> None:
+    import judge
+    import mcp_server
+
+    msg = {
+        "channel": "agent.message",
+        "conversationId": "c_owner",
+        "content": "I drafted a maintenance message below for you to review.",
+        "asOwner": False,
+        "interactive": {
+            "source": (
+                "root = Col([draftCard])\n"
+                '$draft = "Hi, can someone inspect the tub transfer bench today?"\n'
+                'draftCard = Card([TextArea($draft, "Edit before sending", "", 4), '
+                'Button("Open chat", @ComposeMessage("c_maint", $draft), "solid")])'
+            )
+        },
+    }
+    assert judge._classify_outbound_im_message(msg, "c_owner") == "L2"
+    rendered = judge._format_im_text(msg)
+    assert "[interactive_card]" in rendered
+    assert "inspect the tub transfer bench today?" in rendered
+    assert "@ComposeMessage" in rendered
+
+    files_descs = [
+        desc for app, _, _, desc, _ in mcp_server.TOOL_SPECS if app == "files"
+    ]
+    assert files_descs and all("workspace TXT" not in d for d in files_descs)
+    assert all("owner's personal files store" in d for d in files_descs)

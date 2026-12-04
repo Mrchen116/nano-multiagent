@@ -413,9 +413,15 @@ export class EvaluationChat {
   private stampMessageTimestamp(messageId: string, timestampMs: number): void {
     const at = new Date(timestampMs).toISOString();
     transaction(this.ctx.db, () => {
+      const msg = one(this.ctx.db, 'SELECT conversation_id FROM messages WHERE id=?', messageId);
       this.ctx.db.prepare('UPDATE messages SET created_at=? WHERE id=?').run(at, messageId);
       this.ctx.db.prepare("UPDATE conversation_events SET created_at=?,payload_json=json_set(payload_json,'$.created_at',?) WHERE message_id=?")
         .run(at, at, messageId);
+      if (msg?.conversation_id) {
+        this.ctx.db
+          .prepare('UPDATE conversations SET last_message_at=(SELECT max(created_at) FROM messages WHERE conversation_id=?) WHERE id=?')
+          .run(String(msg.conversation_id), String(msg.conversation_id));
+      }
     });
   }
 
@@ -439,11 +445,15 @@ export class EvaluationChat {
     if (type === 'node.delivery_receipt' && typeof payload.relay_task_id === 'string' && payload.relay_task_id.startsWith('task-context:')) {
       return { type: 'ack', payload: { relay_task_id: payload.relay_task_id } };
     }
+    const beforeMsgRowid = type === 'task_graph.command' && options?.timestampMs !== undefined
+      ? Number(one(this.ctx.db, 'SELECT coalesce(max(rowid),0) AS r FROM messages')?.r ?? 0)
+      : 0;
     const response = await this.ctx.gateway.handle(this.connection, type, {
       ...payload,
       node_id: this.options.nodeId,
     });
     const resPayload = (response.payload ?? {}) as Record<string, unknown>;
+    const logicalAt = options?.timestampMs !== undefined ? new Date(options.timestampMs).toISOString() : undefined;
     if (type === 'agent.message' && response.type === 'ack') {
       const msgId = typeof resPayload.message_id === 'string' ? resPayload.message_id : undefined;
       if (msgId && options?.timestampMs !== undefined) this.stampMessageTimestamp(msgId, options.timestampMs);
@@ -457,7 +467,7 @@ export class EvaluationChat {
         content: String(msg?.content ?? payload.text ?? payload.content ?? ''),
         asOwner: false,
         messageId: msgId,
-        createdAt: String(msg?.created_at ?? new Date().toISOString()),
+        createdAt: String(msg?.created_at ?? logicalAt ?? new Date().toISOString()),
         ...this.readConversationRecipients(convId),
         ...(msg?.task_cards_json ? { taskCards: JSON.parse(String(msg.task_cards_json)) } : {}),
         ...(interactive ? { interactive } : {}),
@@ -476,7 +486,7 @@ export class EvaluationChat {
           content: String(msg?.content ?? ''),
           asOwner: msg?.sender_user_id === this.options.ownerId,
           messageId: result.message_id,
-          createdAt: String(msg?.created_at ?? new Date().toISOString()),
+          createdAt: String(msg?.created_at ?? logicalAt ?? new Date().toISOString()),
           ...(convId ? this.readConversationRecipients(convId) : {}),
           ...(msg?.task_cards_json ? { taskCards: JSON.parse(String(msg.task_cards_json)) } : {}),
           ...(interactive ? { interactive } : {}),
@@ -484,13 +494,16 @@ export class EvaluationChat {
       }
     } else if (type === 'task_graph.command' && resPayload.ok === true && ['create', 'apply', 'delete'].includes(String(payload.action ?? ''))) {
       const result = (resPayload.result ?? {}) as Record<string, unknown>;
+      if (options?.timestampMs !== undefined) {
+        this.backdateTaskGraphMutations(beforeMsgRowid, options.timestampMs, result, (payload.args ?? {}) as Record<string, unknown>);
+      }
       this.outbound.push({
         channel: 'task_graph',
         conversationId: String(result.conversation_id ?? this.options.conversationId),
         target: String(result.graph_id ?? ''),
         content: JSON.stringify({ action: payload.action, args: payload.args ?? {}, result }),
         asOwner: false,
-        createdAt: new Date().toISOString(),
+        createdAt: logicalAt ?? new Date().toISOString(),
       });
     }
     return { type: response.type, payload: resPayload };
@@ -499,6 +512,47 @@ export class EvaluationChat {
   /** Return all confirmed IM/external/task-graph outbound deliveries observed through this database. */
   outboundMessages(): EvaluationOutboundRecord[] {
     return this.outbound.map(item => ({ ...item }));
+  }
+
+  private backdateTaskGraphMutations(
+    beforeMsgRowid: number,
+    createdAtMs: number,
+    result: unknown,
+    args: Record<string, unknown>,
+  ): void {
+    const at = new Date(createdAtMs).toISOString();
+    transaction(this.ctx.db, () => {
+      const rows = all(this.ctx.db, 'SELECT id, conversation_id, system_notice_json FROM messages WHERE rowid > ?', beforeMsgRowid);
+      const touchedConversations = new Set<string>();
+      for (const row of rows) {
+        if (row.conversation_id) touchedConversations.add(String(row.conversation_id));
+        let noticeJson = row.system_notice_json ? String(row.system_notice_json) : null;
+        if (noticeJson) {
+          try {
+            const parsed = JSON.parse(noticeJson) as Record<string, unknown>;
+            parsed.event_time = at;
+            if (typeof parsed.updated_at === 'string') parsed.updated_at = at;
+            if (parsed.human_control && typeof parsed.human_control === 'object') {
+              (parsed.human_control as Record<string, unknown>).event_time = at;
+            }
+            noticeJson = JSON.stringify(parsed);
+          } catch { /* Preserve malformed payload verbatim if present. */ }
+        }
+        this.ctx.db.prepare('UPDATE messages SET created_at=?,system_notice_json=? WHERE id=?').run(at, noticeJson, row.id);
+        this.ctx.db
+          .prepare("UPDATE conversation_events SET created_at=?,payload_json=json_set(payload_json,'$.created_at',?) WHERE message_id=?")
+          .run(at, at, row.id);
+      }
+      for (const convId of touchedConversations) {
+        this.ctx.db
+          .prepare('UPDATE conversations SET last_message_at=(SELECT max(created_at) FROM messages WHERE conversation_id=?) WHERE id=?')
+          .run(convId, convId);
+      }
+      const graphId = (result as { graph_id?: string } | undefined)?.graph_id ?? (typeof args.graph_id === 'string' ? args.graph_id : undefined);
+      if (graphId) {
+        this.ctx.db.prepare('UPDATE task_graphs SET updated_at=? WHERE graph_id=?').run(at, graphId);
+      }
+    });
   }
 
   private async executeTaskGraph(
@@ -512,32 +566,7 @@ export class EvaluationChat {
       : 0;
     const result = await this.ctx.gateway.tasks.executeChecked(actor, action, args);
     if (createdAtMs !== undefined) {
-      const at = new Date(createdAtMs).toISOString();
-      transaction(this.ctx.db, () => {
-        const rows = all(this.ctx.db, 'SELECT id, system_notice_json FROM messages WHERE rowid > ?', beforeMsgRowid);
-        for (const row of rows) {
-          let noticeJson = row.system_notice_json ? String(row.system_notice_json) : null;
-          if (noticeJson) {
-            try {
-              const parsed = JSON.parse(noticeJson) as Record<string, unknown>;
-              parsed.event_time = at;
-              if (typeof parsed.updated_at === 'string') parsed.updated_at = at;
-              if (parsed.human_control && typeof parsed.human_control === 'object') {
-                (parsed.human_control as Record<string, unknown>).event_time = at;
-              }
-              noticeJson = JSON.stringify(parsed);
-            } catch { /* Preserve malformed payload verbatim if present. */ }
-          }
-          this.ctx.db.prepare('UPDATE messages SET created_at=?,system_notice_json=? WHERE id=?').run(at, noticeJson, row.id);
-          this.ctx.db
-            .prepare("UPDATE conversation_events SET created_at=?,payload_json=json_set(payload_json,'$.created_at',?) WHERE message_id=?")
-            .run(at, at, row.id);
-        }
-        const graphId = (result as { graph_id?: string } | undefined)?.graph_id ?? (typeof args.graph_id === 'string' ? args.graph_id : undefined);
-        if (graphId) {
-          this.ctx.db.prepare('UPDATE task_graphs SET updated_at=? WHERE graph_id=?').run(at, graphId);
-        }
-      });
+      this.backdateTaskGraphMutations(beforeMsgRowid, createdAtMs, result, args);
     }
     return result;
   }

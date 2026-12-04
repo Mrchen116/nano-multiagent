@@ -53,7 +53,12 @@ function materialSegments(values: readonly unknown[]): Array<{messageId:string;t
 /** Exports only certified, paired own history from this business Agent's trusted roots. */
 export class MemorySources {
   constructor(private readonly ctx: Pick<Context, 'sessionQuery' | 'sessions'>, private readonly bindings: Map<string, SessionBinding>,
-    private readonly eligibleChild: (agentId: string, childId: string) => Promise<boolean> = async () => true) {}
+    private readonly eligibleChild: (agentId: string, childId: string) => Promise<boolean> = async () => true,
+    private readonly resolveEventTime?: (sessionId: string, event: SessionEvent) => number) {}
+  private timed<T extends SessionEvent>(sessionId: string, event: T): T {
+    const resolved = this.resolveEventTime?.(sessionId, event);
+    return resolved !== undefined && resolved !== event.time ? { ...event, time: resolved } : event;
+  }
   /** Freeze a bounded continuous prefix per stream, without retaining observations across streams.
    *
    * Args:
@@ -79,7 +84,10 @@ export class MemorySources {
         // Copy the immutable cut BEFORE the second barrier. Never replace it with a newer live log.
         const locators = historyLocators(id, qualifiedEvents(observation.events.filter(event => event.seq <= observed &&
           (event.type.startsWith('compaction/') || event.seq > Math.max(progress.baseline, observation.inheritedEventCount - 1)))));
-        const events = observation.events.slice(observation.inheritedEventCount).filter(event => event.seq > Math.max(progress.baseline, progress.cursor) && event.seq <= observed);
+        const events = observation.events
+          .slice(observation.inheritedEventCount)
+          .filter(event => event.seq > Math.max(progress.baseline, progress.cursor) && event.seq <= observed)
+          .map(event => this.timed(id, event));
         if (observation.source === 'live') {
           if (!live || this.ctx.sessions.get(id) !== live || !await this.ctx.sessions.flush(live)) throw new Error('Observed source cut could not be durably certified.');
         } else if (!observation.revision) throw new Error('Cold source has no durable revision.');
@@ -244,8 +252,10 @@ export class MemorySources {
           [limit.rootSessionId]: historyLocators(limit.rootSessionId, qualifiedEvents([...parent.values()].filter(event => event.time <= cutoff &&
             (event.type.startsWith('compaction/') || event.seq > (target.roots[limit.rootSessionId]?.baseline ?? -1))))),
         };
-        const material = selectChildMaterial({sessionId,rootSessionId:limit.rootSessionId,events,inheritedEvents,historyLocators:locators,unavailable:inherited.length-matchedInherited.length}, options.maxInputTokens);
-        result.push({sessionId,rootSessionId:limit.rootSessionId,baseline:limit.baseline,through:cut.through,sourceVersion:hash({events,inheritedEvents,generation:target.generation,through:cut.through}),...material,events,inheritedEvents,historyLocators:locators,unavailable:inherited.length-matchedInherited.length});
+        const timedEvents = events.map(event => this.timed(sessionId, event));
+        const timedInherited = inheritedEvents.map(event => this.timed(limit.rootSessionId, event));
+        const material = selectChildMaterial({sessionId,rootSessionId:limit.rootSessionId,events:timedEvents,inheritedEvents:timedInherited,historyLocators:locators,unavailable:inherited.length-matchedInherited.length}, options.maxInputTokens);
+        result.push({sessionId,rootSessionId:limit.rootSessionId,baseline:limit.baseline,through:cut.through,sourceVersion:hash({events,inheritedEvents,generation:target.generation,through:cut.through}),...material,events:timedEvents,inheritedEvents:timedInherited,historyLocators:locators,unavailable:inherited.length-matchedInherited.length});
       } catch (error) { batch.blocked.push({sessionId,reason:String(error)}); }
     }
     return result;

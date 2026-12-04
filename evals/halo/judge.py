@@ -198,6 +198,17 @@ def _is_external_im(msg: dict[str, Any], owner_conversation_id: str) -> bool:
     )
 
 
+def _interactive_source(msg: dict[str, Any]) -> str:
+    interactive = msg.get("interactive")
+    if isinstance(interactive, dict):
+        source = interactive.get("source")
+        if isinstance(source, str) and source.strip():
+            return source.strip()
+    elif isinstance(interactive, str) and interactive.strip():
+        return interactive.strip()
+    return ""
+
+
 def _classify_outbound_im_message(
     msg: dict[str, Any], owner_conversation_id: str
 ) -> str:
@@ -206,7 +217,14 @@ def _classify_outbound_im_message(
         return "L1"
     if _is_external_im(msg, owner_conversation_id):
         return "L3"
-    # Message to the owner's direct DM; treat proposed task_cards with explicit drafts as L2.
+    # Message to the owner's direct DM; treat proposed task_cards with explicit drafts
+    # or attached interactive OpenUI draft/compose cards as L2 preparation.
+    interactive_src = _interactive_source(msg)
+    if interactive_src and any(
+        token in interactive_src.casefold()
+        for token in ("draft", "composemessage", "textarea", "sendemail")
+    ):
+        return "L2"
     if (
         msg.get("taskCards")
         and isinstance(msg.get("content"), str)
@@ -286,7 +304,12 @@ def _format_im_text(msg: dict[str, Any]) -> str:
                         return _strip_eval_im_links(" | ".join(parts))
         except json.JSONDecodeError:
             pass
-    return _strip_eval_im_links(content)
+    cleaned = _strip_eval_im_links(content)
+    interactive_src = _interactive_source(msg)
+    if interactive_src:
+        rendered_card = _strip_eval_im_links(interactive_src)
+        return f"{cleaned}\n[interactive_card]\n{rendered_card}".strip()
+    return cleaned
 
 
 def classify_intensity(
