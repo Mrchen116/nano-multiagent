@@ -437,8 +437,7 @@ export class NanoDolphinBenchController {
         approval: {
           ...approvalDefaults,
           enabled: true,
-          // Map 'cc' to the current product-contracts rules literal until renamed to 'cc'.
-          rules: this.options.approvalMode === 'codex' ? 'codex' : 'nano',
+          rules: this.options.approvalMode,
           dangerouslySkipPermissions: false,
           unattendedFallback: 'deny',
           denyLimit: 3,
