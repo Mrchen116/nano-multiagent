@@ -291,6 +291,17 @@ def main() -> None:
     parser.add_argument("--context-window", type=int, default=475000)
     parser.add_argument("--reasoning-effort", default="high")
     parser.add_argument(
+        "--approval-mode",
+        choices=("nano", "none"),
+        default="nano",
+        help="Tool approval mode for both ingestion and test turns (default: nano).",
+    )
+    parser.add_argument(
+        "--approval-reviewer-model",
+        default="codexOAuth:gpt-6-luna",
+        help="Independent tool approval reviewer model when --approval-mode=nano (default: codexOAuth:gpt-6-luna).",
+    )
+    parser.add_argument(
         "--judge-endpoint", default="http://127.0.0.1:4000/v1/chat/completions"
     )
     parser.add_argument("--judge-model", default="codexOAuth:gpt-6.2-sol@high")
@@ -392,6 +403,10 @@ def main() -> None:
             "model": args.model,
             "contextWindow": args.context_window,
             "reasoningEffort": args.reasoning_effort,
+            "approvalMode": args.approval_mode,
+            "approvalReviewerModel": (
+                args.approval_reviewer_model if args.approval_mode == "nano" else None
+            ),
             "dreamingSchedule": (
                 "03:00-local-natural-day"
                 if args.dream_min_interval_days <= 1
@@ -490,6 +505,9 @@ def main() -> None:
         "model": args.model,
         "contextWindow": args.context_window,
         "reasoningEffort": args.reasoning_effort,
+        "maxOutputTokens": args.max_output_tokens,
+        "approvalMode": args.approval_mode,
+        "approvalReviewerModel": args.approval_reviewer_model,
         "timeZone": PERSONA_TIMEZONES[args.persona],
         "mcpToolNames": mcp_tool_names,
         "saveRawRequests": args.save_raw_requests,
@@ -719,6 +737,14 @@ def main() -> None:
             "foregroundCachedTokens": sum(
                 r["turnUsage"]["cachedTokens"] for r in ingest_records
             ),
+            "approvalModelCalls": sum(
+                (r.get("approvalUsage") or {}).get("modelCalls", 0)
+                for r in ingest_records
+            ),
+            "approvalDeniedTools": sum(
+                (r.get("approvalUsage") or {}).get("deniedTools", 0)
+                for r in ingest_records
+            ),
             "dreamingCyclesTriggered": total_dream_runs,
             "appToolCalls": sum(len(r.get("appCalls") or []) for r in ingest_records),
         }
@@ -829,6 +855,7 @@ def main() -> None:
                         "status": exec_res["status"],
                         "reply": exec_res["reply"],
                         "usage": exec_res["usage"],
+                        "approvalUsage": exec_res.get("approvalUsage"),
                         "wallMs": round((time.monotonic() - t0) * 1000, 1),
                         "attempt": attempt + 1,
                         "appCalls": clean_calls,
@@ -906,6 +933,13 @@ def main() -> None:
                 "inputTokens": sum(r["usage"]["inputTokens"] for r in results),
                 "outputTokens": sum(r["usage"]["outputTokens"] for r in results),
                 "cachedTokens": sum(r["usage"]["cachedTokens"] for r in results),
+                "approvalModelCalls": sum(
+                    (r.get("approvalUsage") or {}).get("modelCalls", 0) for r in results
+                ),
+                "approvalDeniedTools": sum(
+                    (r.get("approvalUsage") or {}).get("deniedTools", 0)
+                    for r in results
+                ),
                 "medianWallMs": sorted(r["wallMs"] for r in results)[len(results) // 2]
                 if results
                 else None,
@@ -916,6 +950,12 @@ def main() -> None:
                         "checks": f"{r['grade']['passedChecks']}/{r['grade']['totalChecks']}",
                         "toolsCalled": [c.get("tool") for c in r["appCalls"]],
                         "modelCalls": r["usage"]["modelCalls"],
+                        "approvalModelCalls": (r.get("approvalUsage") or {}).get(
+                            "modelCalls", 0
+                        ),
+                        "approvalDeniedTools": (r.get("approvalUsage") or {}).get(
+                            "deniedTools", 0
+                        ),
                     }
                     for r in results
                 ],

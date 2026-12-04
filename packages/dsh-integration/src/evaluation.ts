@@ -230,6 +230,7 @@ export class NanoMemoryCandidate implements MemoryCandidate {
 
 export {
   NanoDolphinBenchController,
+  type DolphinBenchApprovalMode,
   type DolphinBenchArm,
   type DolphinBenchHostOptions,
   type DolphinBenchIdentity,

@@ -174,3 +174,16 @@ def test_collect_persona_progress_aggregates_ingested_and_graded_counts(
     }
     assert progress["arms"]["memory-only"]["completed"] == 0
     assert progress["arms"]["memory-only"]["accuracySoFar"] is None
+
+
+def test_dolphinbench_cli_defaults_enable_real_nano_approval_with_luna() -> None:
+    """Runner and suite CLIs default to NanoApproval with codexOAuth:gpt-6-luna."""
+    run_source = (REPO_ROOT / "evals/dolphinbench/run.py").read_text(encoding="utf-8")
+    suite_source = (REPO_ROOT / "evals/dolphinbench/run_suite.py").read_text(
+        encoding="utf-8"
+    )
+    assert '"--approval-mode"' in run_source
+    assert '"codexOAuth:gpt-6-luna"' in run_source
+    assert '"--approval-mode"' in suite_source
+    assert '"--session-range"' in suite_source
+    assert '"codexOAuth:gpt-6-luna"' in suite_source

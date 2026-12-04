@@ -1,5 +1,6 @@
 import { evaluationApps } from './mcp-apps.js';
 import { listenForEvaluationControl, capEvaluationOutput } from './control.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
@@ -96,9 +97,11 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
     appendFileSync(join(config.audit, 'timeline.jsonl'), JSON.stringify({ logicalTime, ...event }) + '\n');
 
   let turnCalls = 0, turnInput = 0, turnOutput = 0, turnCached = 0, turnDenied = 0;
+  let approvalCalls = 0, approvalInput = 0, approvalOutput = 0, approvalCached = 0, approvalDenied = 0;
   let dreamCalls = 0, dreamInput = 0, dreamOutput = 0, dreamCached = 0;
   let turnCallLimit = config.limits.maxModelCalls;
   let budgetExhausted = false;
+  const insideApprovalStream = new AsyncLocalStorage<boolean>();
 
   const activeChildren = new Set<string>();
   let wakeIdleCheck: (() => void) | undefined;
@@ -149,27 +152,49 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
   }, { prepend: true });
 
   ctx.on('llm/stream', async function* (options, next) {
+    // Standalone retry middleware re-enters llm/stream per attempt; count only the outer stream.
+    if (insideApprovalStream.getStore()) {
+      yield* next();
+      return;
+    }
     const isDream = inDreaming;
-    if (!isDream && turnCalls >= turnCallLimit) {
+    // Standalone NanoApproval / personal-security reviewers invoke llm.stream without a sessionId.
+    const isApproval = !isDream && !options.sessionId;
+    if (!isDream && !isApproval && turnCalls >= turnCallLimit) {
       budgetExhausted = true;
       throw new Error(`Evaluation per-turn model-call budget exhausted (${turnCallLimit})`);
     }
-    if (isDream) dreamCalls++; else turnCalls++;
+    if (isDream) dreamCalls++;
+    else if (isApproval) approvalCalls++;
+    else turnCalls++;
     if (config.saveRawRequests) {
       appendFileSync(join(config.audit, 'requests.jsonl'), JSON.stringify({
-        logicalTime, stage: isDream ? 'dreaming' : config.stage, sessionId: options.sessionId,
+        logicalTime, stage: isDream ? 'dreaming' : isApproval ? 'approval' : config.stage,
+        sessionId: options.sessionId, model: options.model,
         toolCount: Array.isArray(options.tools) ? options.tools.length : 0, maxTokens: options.maxTokens,
         messages: options.messages,
       }) + '\n');
     }
-    for await (const chunk of next()) {
+    const stream = isApproval ? insideApprovalStream.run(true, () => next()) : next();
+    const iter = stream[Symbol.asyncIterator]();
+    for (;;) {
+      const step = isApproval ? await insideApprovalStream.run(true, () => iter.next()) : await iter.next();
+      if (step.done) break;
+      const chunk = step.value;
       if (chunk.type === 'usage') {
-        const u = chunk.usage as { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cachedTokens?: number };
-        const cached = u.cacheReadTokens ?? u.cachedTokens ?? 0;
+        const u = chunk.usage as {
+          inputTokens?: number; outputTokens?: number;
+          cacheReadInputTokens?: number; cacheReadTokens?: number; cachedTokens?: number;
+        };
+        const cached = u.cacheReadInputTokens ?? u.cacheReadTokens ?? u.cachedTokens ?? 0;
         if (isDream) {
           dreamInput += u.inputTokens ?? 0;
           dreamOutput += u.outputTokens ?? 0;
           dreamCached += cached;
+        } else if (isApproval) {
+          approvalInput += u.inputTokens ?? 0;
+          approvalOutput += u.outputTokens ?? 0;
+          approvalCached += cached;
         } else {
           turnInput += u.inputTokens ?? 0;
           turnOutput += u.outputTokens ?? 0;
@@ -178,6 +203,19 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
       }
       yield chunk;
     }
+  }, { prepend: true });
+
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    const decision = await next();
+    const info = decision.kind === 'deny' ? (decision as { info?: { name?: string; code?: string } }).info : undefined;
+    if (decision.kind === 'deny' && info?.name === 'NanoApprovalDenied') {
+      approvalDenied++;
+      appendFileSync(
+        join(config.audit, 'approval-denied.jsonl'),
+        JSON.stringify({ logicalTime, name: exec.name, args: exec.arguments, reason: decision.reason, code: info.code }) + '\n',
+      );
+    }
+    return decision;
   }, { prepend: true });
 
   ctx.tools.guard(execution => {
@@ -383,6 +421,7 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
       const { maxModelCalls, timestamp } = value as { maxModelCalls?: number; timestamp: number };
       logicalTime = Math.max(logicalTime, timestamp);
       turnCalls = 0; turnInput = 0; turnOutput = 0; turnCached = 0; turnDenied = 0;
+      approvalCalls = 0; approvalInput = 0; approvalOutput = 0; approvalCached = 0; approvalDenied = 0;
       budgetExhausted = false;
       turnCallLimit = maxModelCalls ?? config.limits.maxModelCalls;
       return { ok: true };
@@ -406,6 +445,13 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
           outputTokens: turnOutput,
           cachedTokens: turnCached,
           deniedTools: turnDenied,
+        },
+        approvalUsage: {
+          modelCalls: approvalCalls,
+          inputTokens: approvalInput,
+          outputTokens: approvalOutput,
+          cachedTokens: approvalCached,
+          deniedTools: approvalDenied,
         },
         dreamUsage: {
           modelCalls: dreamCalls,
