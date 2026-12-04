@@ -8,7 +8,7 @@ export function policyAsset(name: string): Promise<string> {
   if (!loaded.has(name)) loaded.set(name, readFile(new URL(name, assets), 'utf8'));
   return loaded.get(name)!;
 }
-export function parseNanoDecision(text: string): ReviewDecision | undefined {
+export function parseCcDecision(text: string): ReviewDecision | undefined {
   const clean = text.replace(/<thinking>[\s\S]*?<\/thinking>/g, '').replace(/<thinking>[\s\S]*$/, '');
   const block = /<block>(yes|no)\b(?:<\/block>)?/i.exec(clean)?.[1]?.toLowerCase();
   if (!block) return;

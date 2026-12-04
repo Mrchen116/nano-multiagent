@@ -10,7 +10,7 @@ import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 it('limits workspace file exemption to ordinary lexical and real targets, including new paths', async () => {
   const root = await mkdtemp(join(tmpdir(), 'approval-paths-'));
   const cwd = join(root, '.nanoassistant/workspaces/agent');
-  const policy = { ...approvalDefaults, rules: 'nano' as const, globalRoot: root };
+  const policy = { ...approvalDefaults, rules: 'cc' as const, globalRoot: root };
   const allows = (file_path: string, name = 'write', overrides = {}) => workspaceFileAllowed(cwd, name, { file_path }, { ...policy, ...overrides });
   try {
     await mkdir(join(cwd, '.git'), { recursive: true });
@@ -63,7 +63,7 @@ export function apply(ctx) {
     await prepareProfile(home, [{ id: 'llm-pi-ai', config: { providers: { fixture: { api: 'openai-completions', baseURL: 'http://127.0.0.1:9', apiKeyEnv: 'NANO_TEST_KEY', models: [{ id: 'fixture' }] } } } }, { insert: [{ id: 'workspace-approval-fixture', name: join(home, 'fixture.mjs') }] }]);
     client = new RuntimeClient({ home, cwd: workspace, env: { NANO_TEST_KEY: 'fixture' } });
     registerNoopTaskHosts(client);
-    await client.rpc.request('initialize', { protocol: 1, agents: [{ agentId: 'agent', revision: '1', provider: 'fixture', model: 'fixture', mode: 'global', toolAllowlist: ['write'], approval: { ...approvalDefaults, rules: 'nano', globalRoot: home } }], bindings: [] });
+    await client.rpc.request('initialize', { protocol: 1, agents: [{ agentId: 'agent', revision: '1', provider: 'fixture', model: 'fixture', mode: 'global', toolAllowlist: ['write'], approval: { ...approvalDefaults, rules: 'cc', globalRoot: home } }], bindings: [] });
     await client.rpc.request('session.ensure', { sessionId: 'test', agentId: 'agent', revision: '1', ownerId: 'owner', cwd: workspace });
     for (const [id, path] of [['ordinary', 'proof.txt'], ['blocked', 'blocked.txt'], ['outside', join(home, 'outside.txt')], ['symlink', 'looks-local.txt']]) {
       await submitOwnerText(client, 'test', id, path);

@@ -312,7 +312,7 @@ export class NanoApproval extends Service {
         : baseInherited;
       const request = { exec, config, sources: this.sources, inherited, messageContext, reviewer, worker: !!checkWorkerEvidence };
       result = policy.rules === 'codex' ? await this.ctx.codexApproval.review(request)
-        : policy.rules === 'nano' ? await this.ctx.ccApproval.review(request) : await classify(this.ctx, request);
+        : policy.rules === 'cc' ? await this.ctx.ccApproval.review(request) : await classify(this.ctx, request);
     } catch (error) { return unavailable(error); }
     if (exec.signal.aborted) return { kind: 'cancel' };
     const { decision: verdict, usage, source, metadata } = result;

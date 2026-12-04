@@ -242,7 +242,7 @@ describe("agent create workspace selection", () => {
 
 it("confirms inheritance for the selected workspace and clears the previous label while changing it", async () => {
   const user = userEvent.setup();
-  apiMocks.getNodeApprovalRulesMock.mockImplementation(async (_node: string, path: string) => ({inherited_approval_rules: path === "/srv/custom-cc" ? "nano" : "codex"}));
+  apiMocks.getNodeApprovalRulesMock.mockImplementation(async (_node: string, path: string) => ({inherited_approval_rules: path === "/srv/custom-cc" ? "cc" : "codex"}));
   renderCreatePage();
   await fillIdentity("approval-check");
   await screen.findByRole("option", {name: "Follow node (Codex)"});

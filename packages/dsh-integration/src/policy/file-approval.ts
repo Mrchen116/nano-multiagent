@@ -82,7 +82,7 @@ async function resolvedTarget(path: string, resolveReal: (path: string) => Promi
  *   policy: Frozen approval configuration.
  */
 export async function workspaceFileAllowed(cwd: WorkspaceLocation, name: string, args: unknown, policy: ApprovalConfiguration): Promise<boolean> {
-  if (!policy.enabled || policy.rules !== 'nano' || !['write', 'edit', 'apply_patch'].includes(name)
+  if (!policy.enabled || policy.rules !== 'cc' || !['write', 'edit', 'apply_patch'].includes(name)
     || [policy.allow, policy.softDeny, policy.hardDeny].some(rules => rules.some(rule => rule !== '$defaults'))) return false;
   const extracted = extractTargetPaths(name, args);
   if (!extracted || extracted.sandboxPermissions !== undefined) return false;

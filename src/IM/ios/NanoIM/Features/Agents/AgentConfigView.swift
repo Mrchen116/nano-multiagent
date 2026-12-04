@@ -164,7 +164,7 @@ struct AgentConfigView: View {
                 let labels = data["models"].agentArray.map { $0["display_name"].stringValue ?? $0["name"].agentString }.joined(separator: " · ")
                 if !labels.isEmpty { LabeledContent(L("已知模型", "Reported models"), value: labels) }
                 if let inherited = data["inherited_approval_rules"].stringValue {
-                    LabeledContent(L("继承的审批规则", "Inherited approval"), value: ["nano": "CC", "codex": "Codex", "dsh": "DSH"][inherited] ?? inherited)
+                    LabeledContent(L("继承的审批规则", "Inherited approval"), value: ["cc": "CC", "codex": "Codex", "dsh": "DSH"][inherited] ?? inherited)
                 }
                 DisclosureGroup(L("已报告的能力", "Reported capabilities")) {
                     ForEach(["tools", "skills", "features"], id: \.self) { field in
@@ -333,7 +333,7 @@ struct AgentEditorFields: View {
         } }
         if showModels { Section(L("审批模式", "Approval mode")) {
             let rules = customApprovalWorkspace ? approvalRules : capabilities?.inherited_approval_rules
-            let inherited = ["nano": "CC", "codex": "Codex", "dsh": "DSH"][rules ?? ""] ?? L("待电脑确认", "Awaiting computer")
+            let inherited = ["cc": "CC", "codex": "Codex", "dsh": "DSH"][rules ?? ""] ?? L("待电脑确认", "Awaiting computer")
             Picker(L("审查方式", "Review strategy"), selection: $draft.approval_mode) {
                 Text(L("沿用电脑", "Use computer setting") + " · " + inherited).tag("")
                 Text("CC").tag("cc")
