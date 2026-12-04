@@ -327,12 +327,18 @@ private struct ChatUsageView: View {
                 }
                 if let used = usage["context_used"].intValue, let window = usage["context_window"].intValue, window > 0 {
                     let fraction = Double(used) / Double(window)
-                    ProgressView(value: min(1, fraction)).tint(fraction >= 0.9 ? .red : fraction >= 0.7 ? .orange : .teal)
+                    ProgressView(value: min(1, fraction)).tint(fraction >= 0.9 ? .red : fraction >= 0.7 ? .orange : NanoTheme.accent)
                         .accessibilityLabel(L("上下文占用", "Context utilization"))
                     Text(String(format: "%.0f%%", fraction * 100))
                     if fraction >= 0.7 { Text(L("上下文接近上限，可压缩上下文或新建会话。", "Context is approaching its limit. Compact it or start a new conversation.")) }
                 }
-            }.padding(10).background(.teal.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            }
+            .padding(10)
+            .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(NanoTheme.border, lineWidth: 1)
+            }
         } label: { Text(count("total") + " tokens") }
     }
     private func count(_ key: String) -> String { usage[key].intValue?.formatted() ?? L("未报告", "Unreported") }
@@ -517,14 +523,10 @@ struct ChatPermissionCard: View {
             }
         }
         .padding(12)
-        .background(
-            isPendingActionable ? NanoTheme.butter.opacity(0.24) : NanoTheme.surface,
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
         .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(isPendingActionable ? Color.orange.opacity(0.32) : NanoTheme.border, lineWidth: 1)
+                .strokeBorder(isPendingActionable ? NanoTheme.accent.opacity(0.26) : NanoTheme.border, lineWidth: 1)
         }
         .textSelection(.disabled)
         .sheet(isPresented: $showReasonSheet) { reasonSheet }

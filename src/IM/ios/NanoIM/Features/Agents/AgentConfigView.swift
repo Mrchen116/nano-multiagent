@@ -1428,7 +1428,7 @@ func agentFeatureName(_ key: String) -> String {
     case "plugin_management": return L("插件开发与管理", "Plugin development & management")
     case "task_graph": return L("任务图", "Task graphs")
     case "proactive_planning": return L("主动筹划", "Proactive planning")
-    case "dreaming": return L("Dreaming · 自动整理记忆", "Dreaming · Automatic memory organization")
+    case "dreaming": return L("自动整理记忆", "Auto memory")
     case "cron_scheduling": return L("定时任务", "Scheduled jobs")
     case "heartbeat": return L("心跳", "Heartbeat")
     default: return key
@@ -1438,17 +1438,17 @@ func agentFeatureName(_ key: String) -> String {
 func agentFeatureSubtitle(_ key: String, personal: Bool = false, workMode: String = "global") -> String? {
     switch key {
     case "proactive_planning" where personal:
-        return L("在对话安静后静默复盘目标进展、建立「待拍板」提议卡，并在合适时机按需提供准备要点。关闭后停止自动复盘与提议立卡；你明确交办的任务与自行设定的定时提醒照常运行。",
-                 "Silently reviews goal progress after quiet periods, proposes candidate cards, and prepares notes when helpful. Turning this off stops automatic quiet reviews and proposals; tasks and reminders you explicitly set continue to run.")
+        return L("在对话空闲时自动整理进展，并提出下一步建议。",
+                 "Automatically summarizes progress and suggests next steps between chats.")
     case "proactive_planning":
-        return L("在各协作会话安静后原位记账任务进展，并在凌晨 Dreaming 后结合 ROLE.md 在原群或 1 对 1 面板挂出有界「待拍板」提议卡（常规提议静默挂板不发早安问候，仅急需备料或时效风险发工作时段提醒）。关闭后停止自动记账与夜间唤醒；明确交办的任务与既有定时安排照常运行。",
-                 "Silently updates task progress in each originating chat after activity settles, then surfaces bounded Proposed cards on the originating group or 1-on-1 board after Dreaming (silent by default with no morning greetings; working-hours nudges only for urgent prep or role-scoped risks). Explicit tasks and schedules continue to run when off.")
+        return L("自动跟进会话进展，并在任务面板提出待确认建议。",
+                 "Tracks chat progress and suggests next-step tasks for your review.")
     case "task_graph" where personal || workMode == "global":
-        return L("承载单卡事项与长线目标脉络（主动筹划开启时需保持启用）。",
-                 "Powers single-card tasks and multi-stage goal graphs (required while Proactive planning is on).")
+        return L("管理任务清单与长线目标（开启主动筹划时需保持启用）。",
+                 "Manage tasks and long-term goals (required while Proactive planning is on).")
     case "dreaming":
-        return L("定期更新长期记忆。关闭后仍可读取已有记忆，也可请求手动整理。",
-                 "Periodically update long-term memory. When off, existing memories remain readable and you can request manual organization.")
+        return L("定期沉淀长期记忆，关闭后仍可手动整理。",
+                 "Periodically updates long-term memory; manual updates remain available when off.")
     default:
         return nil
     }

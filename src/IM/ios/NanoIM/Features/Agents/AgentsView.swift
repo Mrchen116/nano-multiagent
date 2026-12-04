@@ -105,56 +105,48 @@ struct AgentsView: View {
     }
 
     private func personalEntry(_ assistant: NativePersonalAgentState.Binding) -> some View {
-        HStack(spacing: 12) {
-            NavigationLink {
-                PersonalAgentManagementView(client: client, agentID: assistant.agent_id)
-            } label: {
-                HStack(spacing: 12) {
-                    AvatarView(id: .personal(assistant), size: 46)
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(L("我的个人助手", "My personal assistant"))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(NanoTheme.accent)
-                            if let scope = scopeTag(assistant.collaboration_scope) {
-                                CrewdenStatusPill(text: scope.title, tone: scope.tone)
-                            }
+        NavigationLink {
+            PersonalAgentManagementView(client: client, agentID: assistant.agent_id)
+        } label: {
+            HStack(spacing: 12) {
+                AvatarView(id: .personal(assistant), size: 46)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(L("我的个人助手", "My personal assistant"))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(NanoTheme.accent)
+                        if let scope = scopeTag(assistant.collaboration_scope) {
+                            CrewdenStatusPill(text: scope.title, tone: scope.tone)
                         }
-                        Text(assistant.display_name)
-                            .font(.system(.headline, design: .rounded, weight: .bold))
-                            .foregroundStyle(NanoTheme.ink)
-                            .lineLimit(1)
-                        Text(L("管理设置与观察范围", "Manage settings & scope"))
-                            .font(.caption)
-                            .foregroundStyle(NanoTheme.muted)
-                            .lineLimit(1)
                     }
-                    Spacer(minLength: 2)
+                    Text(assistant.display_name)
+                        .font(.system(.headline, design: .rounded, weight: .bold))
+                        .foregroundStyle(NanoTheme.ink)
+                        .lineLimit(1)
+                    Text(L("管理设置与观察范围", "Manage settings & scope"))
+                        .font(.caption)
+                        .foregroundStyle(NanoTheme.muted)
+                        .lineLimit(1)
                 }
-                .contentShape(Rectangle())
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(NanoTheme.muted.opacity(0.65))
             }
-            .accessibilityIdentifier("personal-agent-settings")
-            .accessibilityHint(L("打开个人助手配置", "Open personal assistant settings"))
-
-            if let chat = assistant.conversation_id {
-                Button { onOpenChat(chat) } label: {
-                    Image(systemName: "bubble.left.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(width: 40, height: 40)
-                        .background(NanoTheme.surface, in: Circle())
-                        .foregroundStyle(NanoTheme.accent)
-                        .overlay(Circle().strokeBorder(NanoTheme.accent.opacity(0.18), lineWidth: 1))
-                }
-                .accessibilityLabel(L("和\(assistant.display_name)聊天", "Chat with \(assistant.display_name)"))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(NanoTheme.softAccent.opacity(0.75), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(NanoTheme.accent.opacity(0.18), lineWidth: 1)
             }
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .background(NanoTheme.softAccent.opacity(0.75), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(NanoTheme.accent.opacity(0.18), lineWidth: 1)
+        .accessibilityIdentifier("personal-agent-settings")
+        .accessibilityHint(L("打开个人助手配置", "Open personal assistant settings"))
+        .accessibilityAction(named: L("发消息", "Message")) {
+            if let chat = assistant.conversation_id { onOpenChat(chat) }
         }
     }
 
@@ -164,8 +156,8 @@ struct AgentsView: View {
         let isOpening = openingChatAgentID == id
         let subtitleParts: [String] = {
             var parts: [String] = []
-            if let owner = contact.owner_display_name {
-                parts.append(owned ? L("我管理的", "Mine") : owner)
+            if !owned, let owner = contact.owner_display_name, !owner.isEmpty {
+                parts.append(owner)
             }
             if let node = contact.node_name, !node.isEmpty {
                 parts.append(node)
@@ -173,91 +165,74 @@ struct AgentsView: View {
             return parts
         }()
 
-        // Keep NavigationLink and quick-chat Button as siblings with NavigationLink first so UI tests
-        // matching the assistant's name still open AgentProfileView reliably.
-        return HStack(spacing: 10) {
-            NavigationLink {
-                AgentProfileView(client: client, user: user, contact: contact, onOpenChat: onOpenChat)
-            } label: {
-                HStack(alignment: .center, spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(assistantPaper(id, contact.avatar_variant))
-                            .frame(width: 44, height: 44)
-                        AvatarView(id: .contact(contact), size: 36)
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        if let status = contact.status {
-                            Circle()
-                                .fill(status == "online" ? Color.green : Color.secondary)
-                                .frame(width: 9, height: 9)
-                                .overlay(Circle().stroke(NanoTheme.surface, lineWidth: 1.5))
-                                .offset(x: 2, y: 2)
-                                .accessibilityLabel(settingsStatus(status))
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        if typeSize.isAccessibilitySize {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(contact.display_name)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(NanoTheme.ink)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                if let scope = scopeTag(contact.collaboration_scope) {
-                                    CrewdenStatusPill(text: scope.title, tone: scope.tone)
-                                }
-                            }
-                        } else {
-                            HStack(spacing: 6) {
-                                Text(contact.display_name)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(NanoTheme.ink)
-                                    .lineLimit(1)
-                                if let scope = scopeTag(contact.collaboration_scope) {
-                                    CrewdenStatusPill(text: scope.title, tone: scope.tone)
-                                }
-                            }
-                        }
-                        if !subtitleParts.isEmpty {
-                            Text(subtitleParts.joined(separator: " · "))
-                                .font(.caption)
-                                .foregroundStyle(NanoTheme.muted)
-                                .lineLimit(1)
-                        }
-                        AgentLifecycleControls(client: client, agentID: id, canManage: false, online: contact.status == "online", compact: true)
-                    }
-                    Spacer(minLength: 2)
+        return NavigationLink {
+            AgentProfileView(client: client, user: user, contact: contact, onOpenChat: onOpenChat)
+        } label: {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(assistantPaper(id, contact.avatar_variant))
+                        .frame(width: 44, height: 44)
+                    AvatarView(id: .contact(contact), size: 36)
                 }
-                .padding(.vertical, 10)
-                .padding(.leading, 14)
-                .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+                .overlay(alignment: .bottomTrailing) {
+                    if let status = contact.status {
+                        Circle()
+                            .fill(status == "online" ? Color.green : Color.secondary)
+                            .frame(width: 9, height: 9)
+                            .overlay(Circle().stroke(NanoTheme.surface, lineWidth: 1.5))
+                            .offset(x: 2, y: 2)
+                            .accessibilityLabel(settingsStatus(status))
+                    }
+                }
 
-            Button {
-                Task { await openDirectChat(contact) }
-            } label: {
-                Group {
-                    if isOpening {
-                        ProgressView().controlSize(.mini).tint(NanoTheme.accent)
+                VStack(alignment: .leading, spacing: 3) {
+                    if typeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(contact.display_name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(NanoTheme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let scope = scopeTag(contact.collaboration_scope) {
+                                CrewdenStatusPill(text: scope.title, tone: scope.tone)
+                            }
+                        }
                     } else {
-                        Image(systemName: "bubble.left.fill")
-                            .font(.subheadline.weight(.semibold))
+                        HStack(spacing: 6) {
+                            Text(contact.display_name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(NanoTheme.ink)
+                                .lineLimit(1)
+                            if let scope = scopeTag(contact.collaboration_scope) {
+                                CrewdenStatusPill(text: scope.title, tone: scope.tone)
+                            }
+                        }
                     }
+                    if !subtitleParts.isEmpty {
+                        Text(subtitleParts.joined(separator: " · "))
+                            .font(.caption)
+                            .foregroundStyle(NanoTheme.muted)
+                            .lineLimit(1)
+                    }
+                    AgentLifecycleControls(client: client, agentID: id, canManage: false, online: contact.status == "online", compact: true)
                 }
-                .foregroundStyle(NanoTheme.accent)
-                .frame(width: 38, height: 38)
-                .background(NanoTheme.softAccent, in: Circle())
-                .overlay(Circle().strokeBorder(NanoTheme.accent.opacity(0.16), lineWidth: 1))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+                Spacer(minLength: 4)
+                if isOpening {
+                    ProgressView().controlSize(.mini).tint(NanoTheme.muted)
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(NanoTheme.muted.opacity(0.5))
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(openingChatAgentID != nil)
-            .padding(.trailing, 8)
-            .accessibilityLabel(L("和\(contact.display_name)聊天", "Chat with \(contact.display_name)"))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAction(named: L("发消息", "Message")) {
+            Task { await openDirectChat(contact) }
         }
     }
 

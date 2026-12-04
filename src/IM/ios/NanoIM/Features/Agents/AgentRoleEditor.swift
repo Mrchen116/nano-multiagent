@@ -52,7 +52,7 @@ struct AgentRoleEditor: View {
         CrewdenSection(
             L("角色约定", "Role agreement"),
             trailing: L("单独保存", "Saved separately"),
-            footer: L("记录长期职责、目标和分工；独立于下方主配置保存，后续请求与 Dreaming 整理会采用已保存的约定。", "Long-term responsibilities, goals, and boundaries. Saved independently from main settings below and used by future requests and Dreaming."),
+            footer: L("记录长期职责、目标和分工，独立于下方主配置保存。", "Long-term responsibilities, goals, and boundaries. Saved independently from main settings below."),
             contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)
         ) {
             VStack(alignment: .leading, spacing: 10) {
