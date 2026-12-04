@@ -230,6 +230,8 @@
     "offline": "offline"
   },
   "settings": {
+    "pageLoadFailed": "Could not load this settings page.",
+    "reloadPage": "Reload page",
     "nav": {
       "agents": "Agents",
       "nodes": "Nodes",

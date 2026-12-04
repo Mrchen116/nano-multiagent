@@ -1,5 +1,5 @@
 import { createBrowserRouter, Link, Navigate, RouteObject, useMatch, useRouteError } from "react-router-dom";
-import {lazy, Suspense} from 'react';
+import {lazy, Suspense, useEffect, useState} from 'react';
 
 import { App } from "./App";
 import { BindConfirmPage } from "../features/chat/bind-confirm-page";
@@ -20,10 +20,55 @@ import { useIsMobile } from "../hooks/use-is-mobile";
 import { useTranslation } from "../i18n";
 
 // Agent pages should not download the chat editor and task graph renderer.
+const AgentCreatePage = lazy(() => import("../features/settings/agents/agent-create-page").then(m => ({default: m.AgentCreatePage})));
+const AgentProfilePage = lazy(() => import("../features/settings/agents/agent-profile-page").then(m => ({default: m.AgentProfilePage})));
+const NodesPage = lazy(() => import("../features/settings/nodes/nodes-page").then(m => ({default: m.NodesPage})));
+const CompanyMembersPage = lazy(() => import("../features/settings/company/company-members-page").then(m => ({default: m.CompanyMembersPage})));
+const PoliciesPage = lazy(() => import("../features/settings/policies/policies-page").then(m => ({default: m.PoliciesPage})));
+const AccountPage = lazy(() => import("../features/settings/account/account-page").then(m => ({default: m.AccountPage})));
 const ModelsPage=lazy(()=>import('../features/settings/models/models-page').then(m=>({default:m.ModelsPage})));
 const OnboardingPage=lazy(()=>import('../features/onboarding/onboarding-page').then(m=>({default:m.OnboardingPage})));
 const TaskGraphsPage=lazy(()=>import('../features/tasks/task-graphs-page').then(m=>({default:m.TaskGraphsPage})));
-const ChatWorkspacePage=lazy(()=>import('../features/chat/chat-workspace-page').then(m=>({default:m.ChatWorkspacePage})));
+type ChatPage = typeof import('../features/chat/chat-workspace-page').ChatWorkspacePage;
+let loadedChatPage: ChatPage | undefined;
+
+/** Start evaluating the route while the authenticated shell mounts. */
+export function preloadChatRoute() {
+  return import('../features/chat/chat-workspace-page').then(module => {
+    loadedChatPage = module.ChatWorkspacePage;
+    return loadedChatPage;
+  });
+}
+
+function ChatEntry() {
+  const [Page, setPage] = useState<ChatPage | undefined>(() => loadedChatPage);
+  const [error, setError] = useState<Error>();
+  useEffect(() => {
+    if (Page) return;
+    let mounted = true;
+    // Show the route as soon as its module is ready, without a Suspense reveal delay.
+    preloadChatRoute().then(component => { if (mounted) setPage(() => component); },
+      cause => { if (mounted) setError(cause); });
+    return () => { mounted = false; };
+  }, [Page]);
+  if (error) throw error;
+  return Page ? <Page /> : null;
+}
+
+function SettingsLoading() {
+  const {t} = useTranslation();
+  return <p role="status">{t('common.loading')}</p>;
+}
+
+function SettingsImportError() {
+  const error = useRouteError();
+  const {t} = useTranslation();
+  if (!(error instanceof Error) || !/dynamically imported module|module script|loading chunk|preload css/i.test(error.message)) throw error;
+  return <section role="alert"><p>{t('settings.pageLoadFailed')}</p>
+    <button type="button" className="tasks-button" onClick={() => window.location.reload()}>{t('settings.reloadPage')}</button>
+  </section>;
+}
+
 
 function browserLacksLookbehind() {
   try {
@@ -76,8 +121,8 @@ export const appRoutes: RouteObject[] = [
       </RequireAuth>
     ),
     children: [
-      { path: "chat", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense>, errorElement: <ChatRouteError /> },
-      { path: "chat/:conversationId", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense>, errorElement: <ChatRouteError /> },
+      { path: "chat", element: <ChatEntry />, errorElement: <ChatRouteError /> },
+      { path: "chat/:conversationId", element: <ChatEntry />, errorElement: <ChatRouteError /> },
       { path: "people", element: <PeopleDirectoryPage /> },
       { path: "me", element: <MePage /> },
       { path: "tasks", element: <Suspense fallback={null}><TaskGraphsPage /></Suspense> },
@@ -99,11 +144,13 @@ export const appRoutes: RouteObject[] = [
               },
               {
                 path: "new",
-                lazy: async () => ({Component: (await import("../features/settings/agents/agent-create-page")).AgentCreatePage})
+                element: <Suspense fallback={<SettingsLoading />}><AgentCreatePage /></Suspense>,
+                errorElement: <SettingsImportError />
               },
               {
                 path: ":agentId",
-                lazy: async () => ({Component: (await import("../features/settings/agents/agent-profile-page")).AgentProfilePage})
+                element: <Suspense fallback={<SettingsLoading />}><AgentProfilePage /></Suspense>,
+                errorElement: <SettingsImportError />
               }
             ]
           },
@@ -112,23 +159,28 @@ export const appRoutes: RouteObject[] = [
             children: [
               {
                 index: true,
-                lazy: async () => ({Component: (await import("../features/settings/nodes/nodes-page")).NodesPage})
+                element: <Suspense fallback={<SettingsLoading />}><NodesPage /></Suspense>,
+                errorElement: <SettingsImportError />
               },
               {
                 path: ":nodeId/agents/new",
-                lazy: async () => ({Component: (await import("../features/settings/agents/agent-create-page")).AgentCreatePage})
+                element: <Suspense fallback={<SettingsLoading />}><AgentCreatePage /></Suspense>,
+                errorElement: <SettingsImportError />
               }
             ]
           },
           { path: "models", element: <Suspense fallback={null}><ModelsPage /></Suspense> },
-          { path: "company", lazy: async () => ({Component: (await import("../features/settings/company/company-members-page")).CompanyMembersPage}) },
+          { path: "company", element: <Suspense fallback={<SettingsLoading />}><CompanyMembersPage /></Suspense>,
+          errorElement: <SettingsImportError /> },
           {
             path: "policies",
-            lazy: async () => ({Component: (await import("../features/settings/policies/policies-page")).PoliciesPage})
+            element: <Suspense fallback={<SettingsLoading />}><PoliciesPage /></Suspense>,
+            errorElement: <SettingsImportError />
           },
           {
             path: "account",
-            lazy: async () => ({Component: (await import("../features/settings/account/account-page")).AccountPage})
+            element: <Suspense fallback={<SettingsLoading />}><AccountPage /></Suspense>,
+            errorElement: <SettingsImportError />
           }
         ]
       }

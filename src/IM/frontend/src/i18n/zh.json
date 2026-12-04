@@ -230,6 +230,8 @@
     "offline": "离线"
   },
   "settings": {
+    "pageLoadFailed": "未能加载这个设置页面。",
+    "reloadPage": "重新加载页面",
     "nav": {
       "agents": "智能体",
       "nodes": "节点",
