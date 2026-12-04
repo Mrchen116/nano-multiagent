@@ -123,9 +123,7 @@ impl TauriUiCoordinator {
             }
             // IM rotates refresh tokens. Finish an already accepted exchange before
             // exiting, or the next cold start may reuse a token the server retired.
-            state.finishing_session.store(true, Ordering::SeqCst);
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            let _refresh = tokio::time::timeout(remaining,state.refresh_lock.lock()).await;
+            state.finish_auth_for_exit(deadline.saturating_duration_since(std::time::Instant::now())).await;
             let _ = std::fs::remove_file(state.paths.host_state_path());
             handle.exit(0);
         });

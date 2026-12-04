@@ -93,11 +93,17 @@ pub struct HostSharedState {
     pub shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     pub node_lifecycle: Arc<Mutex<()>>,
     pub refresh_lock: tokio::sync::Mutex<()>,
-    pub finishing_session: std::sync::atomic::AtomicBool,
+    finishing_session: std::sync::atomic::AtomicBool,
     pub updater: crate::updater::DesktopUpdaterController,
 }
 
 impl HostSharedState {
+    /// Let an accepted rotating-token exchange persist its result within the quit budget.
+    pub async fn finish_auth_for_exit(&self, remaining: Duration) {
+        self.finishing_session.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _refresh = tokio::time::timeout(remaining, self.refresh_lock.lock()).await;
+    }
+
     /// Hold the session read lock through a notification side effect so a switch cannot overtake it.
     pub(crate) fn with_notification_session(&self, expected: &ActiveDaemonSession, action: impl FnOnce()) {
         let current = self.session_tx.borrow();

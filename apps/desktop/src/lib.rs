@@ -419,8 +419,7 @@ fn acquire_instance_or_forward(
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        stop_all_managed_local_nodes(paths, cli.dev_repo_root.as_deref());
-        return Ok(None);
+        return Err("Desktop did not finish stopping before the deadline".into());
     }
     if forward_to_running_instance(paths, cli)? {
         return Ok(None);
@@ -474,6 +473,7 @@ pub fn run_from_env() -> Result<(), String> {
             if let Some(rx) = running.take_shutdown_receiver() {
                 let _ = rx.await;
             }
+            running.state.finish_auth_for_exit(DESKTOP_QUIT_GRACE).await;
             let _ = fs::remove_file(paths.host_state_path());
             Ok(())
         });
