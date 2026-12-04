@@ -1552,7 +1552,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const lower = rowAt(q.from_cursor, 0);
     const rows = limit === undefined
       ? all(db, "SELECT id FROM messages WHERE conversation_id=? AND thread_root_id=? ORDER BY rowid", id, root)
-      : all(db, "SELECT id,rowid FROM messages WHERE conversation_id=? AND thread_root_id=? AND rowid>=? AND rowid<? ORDER BY rowid DESC LIMIT ?", id, root, lower, before, limit + 1);
+      : all(db, "SELECT id,rowid FROM messages INDEXED BY messages_thread_page WHERE conversation_id=? AND thread_root_id=? AND rowid>=? AND rowid<? ORDER BY rowid DESC LIMIT ?", id, root, lower, before, limit + 1);
     const hasOlder = limit !== undefined && rows.length > limit;
     if (hasOlder) rows.pop();
     if (limit !== undefined) rows.reverse();

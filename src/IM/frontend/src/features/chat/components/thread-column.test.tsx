@@ -179,3 +179,25 @@ it("retains the earliest loaded reply when a new reply advances the live page", 
   expect(screen.getByText("Row 2")).toBeInTheDocument();
   expect(requests.slice(start)).toHaveLength(1);
 });
+
+it("pins the first historical cursor only after an in-flight live refresh settles", async () => {
+  const page = (from:number,to:number) => ({root,following:true,next_before:from>1 ? "proposal:"+from : null,
+    items:Array.from({length:to-from+1},(_,i)=>({type:"message",message:message("Reply "+(from+i))}))});
+  let finish!: (p: ReturnType<typeof page>) => void;
+  vi.mocked(authFetchJson).mockResolvedValueOnce(page(17,31))
+    .mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;})).mockResolvedValueOnce(page(3,17));
+  const client=createTestQueryClient();
+  render(withQueryClient(client,<ThreadColumn conversation={group} selfUserId="me" isMobile={false}
+    rootId={root.id} onSent={()=>{}} onClose={()=>{}} mentionCandidates={[]}
+    renderAvatar={renderAvatar} renderBody={item=>item.content} renderQuote={item=>item.content}/>));
+  await screen.findByText("Reply 31");
+  act(()=>{void client.invalidateQueries({queryKey:["chat","thread",group.id,root.id,"me"],exact:true});});
+  const earlier=screen.getByRole("button",{name:/earlier replies|更早回复/i});
+  await waitFor(()=>expect(earlier).toBeDisabled());
+  await act(async()=>finish(page(18,32)));
+  await waitFor(()=>expect(earlier).toBeEnabled());
+  fireEvent.click(earlier);
+  expect(await screen.findByText("Reply 17")).toBeVisible();
+  expect(screen.getByText("Reply 18")).toBeVisible();
+  expect(String(vi.mocked(authFetchJson).mock.lastCall?.[0])).toContain("proposal%3A18");
+});

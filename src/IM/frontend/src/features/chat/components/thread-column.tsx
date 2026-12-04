@@ -150,6 +150,9 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
   }
   function loadOlder() {
     if (!nextCursor || fetchingOlder || cursors.includes(nextCursor)) return;
+    // The first historical cursor must match the live page that settles.
+    if (!cursors.length && (queryClient.getQueryState(key)?.fetchStatus === "fetching" ||
+      queryClient.getQueryData<ThreadPage>(key)?.next_before !== nextCursor)) return;
     const pane = scrollerRef.current;
     const rows = pane?.querySelectorAll<HTMLElement>(".chat-thread-message[id], .chat-bubble-system[id]");
     const first = rows && Array.from(rows).find(row => row.id !== `thread-message-${rootId}` && row.getBoundingClientRect().bottom >= pane!.getBoundingClientRect().top);
@@ -183,7 +186,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
       node.scrollTop = node.scrollHeight;
       markVisibleTail();
     }
-  }, [latest.data, pageCount, pendingTarget, nextCursor, fetchingOlder, olderError?.error]);
+  }, [latest.data, pageCount, pendingTarget, nextCursor, fetchingOlder, latest.isFetching, olderError?.error]);
   useLayoutEffect(() => {
     document.addEventListener("visibilitychange", markVisibleTail);
     return () => document.removeEventListener("visibilitychange", markVisibleTail);
@@ -320,7 +323,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
       <div className="chat-pane-message-list">
         {data && <>{bubble(data.root)}
           {(() => { const replyCount = data.root.thread?.reply_count ?? data.items.filter(item => !item.message.system_notice).length; return <div className="chat-thread-replies" role="separator">{t("chat.messagePane.threadCount", {n: replyCount, count: replyCount})}</div>; })()}
-          {nextCursor && !olderError && <button type="button" className="tasks-button" disabled={fetchingOlder} onClick={loadOlder}>
+          {nextCursor && !olderError && <button type="button" className="tasks-button" disabled={fetchingOlder || (!cursors.length && latest.isFetching)} onClick={loadOlder}>
             {t(fetchingOlder ? "common.loading" : "chat.messagePane.olderReplies")}
           </button>}
           {data.items.map(item => bubble(item.message))}
