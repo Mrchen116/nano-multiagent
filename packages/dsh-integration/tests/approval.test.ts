@@ -1,19 +1,19 @@
 import { submitOwnerText } from './helpers/native-session.js';
 import { expect, it } from 'vitest';
-import { parseNanoDecision, parseDshDecision, buildPolicy } from '../src/policy/rules.js';
+import { parseCcDecision, parseDshDecision, buildPolicy } from '../src/policy/rules.js';
 import { approvalDefaults } from '../../product-contracts/src/approval.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 it('parses only valid verdicts and keeps malformed reviews distinct from denials', () => {
-  expect(parseNanoDecision('<thinking><block>yes</block></thinking><block>no</block>')).toEqual({ behavior: 'allow', reason: 'Allowed by classifier' });
-  expect(parseNanoDecision('<block>yes</block><reason>scope missing</reason>')).toEqual({ behavior: 'deny', reason: 'scope missing' });
-  expect(parseNanoDecision('maybe')).toBeUndefined();
+  expect(parseCcDecision('<thinking><block>yes</block></thinking><block>no</block>')).toEqual({ behavior: 'allow', reason: 'Allowed by classifier' });
+  expect(parseCcDecision('<block>yes</block><reason>scope missing</reason>')).toEqual({ behavior: 'deny', reason: 'scope missing' });
+  expect(parseCcDecision('maybe')).toBeUndefined();
   expect(parseDshDecision('{"risk":"high","decision":"allow"}')).toBeUndefined();
   expect(parseDshDecision('{"risk":"medium","decision":"allow"}')).toMatchObject({ behavior: 'allow' });
 });
 
 it('uses one selected rule set and inserts configured rule text without interpreting it', async () => {
-  const config = { ...approvalDefaults, rules: 'nano' as const, globalRoot: '/owner/.nanoassistant', allow: ['$defaults', 'Keep <nano_workspace_root> literal in this custom rule'] };
+  const config = { ...approvalDefaults, rules: 'cc' as const, globalRoot: '/owner/.nanoassistant', allow: ['$defaults', 'Keep <nano_workspace_root> literal in this custom rule'] };
   const nano = await buildPolicy(config, '/workspace');
   expect(nano).toContain('Keep <nano_workspace_root> literal in this custom rule');
   expect(nano).toContain('/workspace/.nanoassistant');
@@ -46,7 +46,7 @@ export function apply(ctx){const steps=new Set();ctx.on('tools/pre-execute',(exe
       if(call.method==='send_message'){sent.push(call.args.target);return{status:'sent'};}
       throw new Error('Unexpected product request');
     });
-    const cases=[['owner-global','global','nano'],['owner-single','single_thread','nano'],['owner-dsh','global','dsh'],['owner-blocked','global','nano'],['user','global','nano'],['group','global','nano'],['unknown','global','nano']] as const;
+    const cases=[['owner-global','global','cc'],['owner-single','single_thread','cc'],['owner-dsh','global','dsh'],['owner-blocked','global','cc'],['user','global','cc'],['group','global','cc'],['unknown','global','cc']] as const;
     const agents=cases.map(([agentId,mode,rules])=>({agentId,knowledge:{memoryMode:'legacy'},revision:'1',mode,provider:'fixture',model:'fixture',toolAllowlist:['send_message'],approval:{...approvalDefaults,globalRoot:home,rules,denyLimit:20,alwaysAllowTools:['send_message']}}));
     await client.rpc.request('initialize',{protocol:1,agents,bindings:[]});
     for(const [agentId] of cases){
@@ -98,7 +98,7 @@ export function apply(ctx) {
   });
 }`);
   const agents = ['allow', 'threshold', 'fault', 'global', 'system', 'dsh', 'reject', 'cancel', 'timeout'].map(agentId => ({ agentId, knowledge: {memoryMode: 'legacy'}, revision: '1', provider: 'fixture', model: 'main-model', features: {intelligent_ui:false,task_graph:false,memory_curation:false,skill_creation:false}, mode: agentId === 'global' ? 'global' : 'single_thread',
-    approval: { ...approvalDefaults, globalRoot: home, askTimeoutSec: agentId === 'timeout' ? 0.05 : 600, rules: agentId === 'dsh' ? 'dsh' : 'nano', denyLimit: agentId === 'dsh' ? 1 : 3, reviewer: { provider: 'fixture', model: 'review-model' } } }));
+    approval: { ...approvalDefaults, globalRoot: home, askTimeoutSec: agentId === 'timeout' ? 0.05 : 600, rules: agentId === 'dsh' ? 'dsh' : 'cc', denyLimit: agentId === 'dsh' ? 1 : 3, reviewer: { provider: 'fixture', model: 'review-model' } } }));
   try {
     await prepareProfile(home, [{ id: 'llm-pi-ai', config: { providers: { fixture: { api: 'openai-completions', baseURL: 'http://127.0.0.1:9', apiKeyEnv: 'NANO_TEST_KEY', models: [{ id: 'main-model' }, { id: 'review-model', reasoningEfforts: { low: 'low' } }] } } } }, { insert: [{ id: 'approval-fixture', name: join(home, 'fixture.mjs') }] }]);
     client = new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' }, onLog: text => { logs += text; } });
@@ -125,7 +125,7 @@ export function apply(ctx) {
         await client.rpc.request('approval.answer', { requestId: original.requestId, decision: 'allowed-once' });
         await update;
         const observation = await client.rpc.request('session.observe', { sessionId }) as { approvals: Record<string, unknown>[] };
-        expect(observation.approvals.filter(row => row.source === 'classifier_block').every(row => row.rules === 'nano')).toBe(true);
+        expect(observation.approvals.filter(row => row.source === 'classifier_block').every(row => row.rules === 'cc')).toBe(true);
         expect(observation.approvals.at(-1)).toMatchObject({ source: 'human', decision: 'allow', callId: 'threshold-2' });
         await expect(client.rpc.request('approval.answer', { requestId: original.requestId, decision: 'allowed-once' })).rejects.toThrow('no longer pending');
       }
@@ -227,7 +227,7 @@ export function apply(ctx) {
       toolAllowlist: agentId === 'hidden' ? [] : toolAllowlist,
       features: { task_graph: true, skill_creation: true, memory_curation: false, cron_scheduling: true },
       knowledge: { memoryMode: 'legacy', enabled: false, globalSkillRoot: join(home, 'skills') },
-      approval: { ...approvalDefaults, enabled: !['manual','screenshot-manual'].includes(agentId), globalRoot: home, rules: agentId === 'dsh' ? 'dsh' : 'nano' },
+      approval: { ...approvalDefaults, enabled: !['manual','screenshot-manual'].includes(agentId), globalRoot: home, rules: agentId === 'dsh' ? 'dsh' : 'cc' },
     }));
     client = new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' }, onLog: text => { logs += text; } });
     registerNoopTaskHosts(client);
@@ -329,7 +329,7 @@ export function apply(ctx){
       throw new Error('Unexpected product call: ' + call.method);
     });
     const agents = ['normal', 'overflow'].map(agentId => ({ agentId, revision: '1', mode: 'global', provider: 'fixture', model: 'main', toolAllowlist: ['inbox', 'send_message', 'fixture_effect'],
-      knowledge: { memoryMode: 'legacy', enabled: false, globalSkillRoot: join(home, 'skills') }, approval: { ...approvalDefaults, rules: 'nano', globalRoot: home, reviewer: { provider: 'fixture', model: agentId === 'normal' ? 'review' : 'tiny' } } }));
+      knowledge: { memoryMode: 'legacy', enabled: false, globalSkillRoot: join(home, 'skills') }, approval: { ...approvalDefaults, rules: 'cc', globalRoot: home, reviewer: { provider: 'fixture', model: agentId === 'normal' ? 'review' : 'tiny' } } }));
     await client.rpc.request('initialize', { protocol: 1, agents, bindings: [] });
     for (const config of agents) {
       await client.rpc.request('session.ensure', { sessionId: config.agentId, agentId: config.agentId, revision: '1', ownerId: 'owner', cwd: home });
@@ -358,15 +358,26 @@ it.each([
   [{efforts:[{id:'high'},{id:'max'}],defaultEffort:'high'},'high'],
   [{efforts:[{id:'low'},{id:'high'}],defaultEffort:'high'},'low'],
   [undefined,undefined],
-])('preserves Nano review stages and evidence with supported model effort: %j',async(reasoning,expected)=>{
+])('preserves CC review stages and evidence with supported model effort: %j',async(reasoning,expected)=>{
   const {classify}=await import('../src/policy/classifier.js');
   const calls:any[]=[];
   const ctx={llm:{resolveModelInfo:async()=>({context:{contextWindow:100000},reasoning}),stream:async function*(options:any){calls.push(options);yield {type:'block-end',index:0,block:{type:'text',text:'<block>yes</block><reason>missing authority</reason>'}};yield {type:'finish',reason:{kind:'stop'}};}}};
-  const result=await classify(ctx as any,{exec:{agent:{session:{header:{cwd:'/tmp'}}},signal:new AbortController().signal},config:{mode:'global',approval:{...approvalDefaults,rules:'nano',globalRoot:'/tmp'}},sources:{transcript:async()=>'COMPLETE_HUMAN_EVIDENCE'},inherited:[],reviewer:{provider:'unchanged-provider',model:'unchanged-reviewer'}} as any);
+  const result=await classify(ctx as any,{exec:{agent:{session:{header:{cwd:'/tmp'}}},signal:new AbortController().signal},config:{mode:'global',approval:{...approvalDefaults,rules:'cc',globalRoot:'/tmp'}},sources:{transcript:async()=>'COMPLETE_HUMAN_EVIDENCE'},inherited:[],reviewer:{provider:'unchanged-provider',model:'unchanged-reviewer'}} as any);
   expect(result.decision.behavior).toBe('deny');
   expect(calls).toHaveLength(2);
   for(const call of calls){
     expect(call).toMatchObject({provider:'unchanged-provider',model:'unchanged-reviewer',reasoningEffort:expected});
     expect(call.messages[0].content[0].text).toContain('COMPLETE_HUMAN_EVIDENCE');
   }
+});
+
+it('normalizes legacy nano audit rows to cc and includes Role Agreement allow guidance in CC policy', async () => {
+  const { approvalAuditSchema } = await import('../src/policy/audit.js');
+  const parsed = approvalAuditSchema.parse(
+    { time: 1, callId: 'c1', tool: 'write', source: 'classifier_allow', decision: 'allow', reason: '', consecutive: 0, total: 0, rules: 'nano' },
+  );
+  expect(parsed.rules).toBe('cc');
+  const policy = await buildPolicy({ ...approvalDefaults, rules: 'cc', globalRoot: '/owner/.nanoassistant' }, '/repo');
+  expect(policy).toContain('Role Agreement:');
+  expect(policy).toContain('/repo/.nanoassistant/ROLE.md');
 });

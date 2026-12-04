@@ -127,7 +127,7 @@ export class NodeConfiguration {
     const canonical = canonicalAgentConfiguration(agent);
     const workspace = agent.workspace_root!;
     const approval = this.inheritedApproval(workspace);
-    if (canonical.approval_mode !== null) approval.rules = canonical.approval_mode === 'cc' ? 'nano' : 'codex';
+    if (canonical.approval_mode !== null) approval.rules = canonical.approval_mode;
     const evolution = this.evolution(workspace);
     if (this.value.llm.tool_approval_model) {
       const reviewer = this.value.llm.providers.find(provider => provider.models.some(model => model.name === this.value.llm.tool_approval_model));

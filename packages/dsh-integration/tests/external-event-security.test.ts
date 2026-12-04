@@ -131,7 +131,7 @@ export function apply(ctx) {
         },
         approval: {
           enabled: true,
-          rules: 'nano' as const,
+          rules: 'cc' as const,
           unattendedFallback: 'allow' as const,
           reviewer: { provider: 'missing-provider', model: 'missing-model' },
         },

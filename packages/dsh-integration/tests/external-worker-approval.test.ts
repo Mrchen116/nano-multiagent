@@ -86,7 +86,7 @@ export function apply(ctx) {
     runtime.onNotification((method,data)=>{if(method==='approval.request') cards.push(data as typeof cards[number]);});
     await runtime.request('initialize',{protocol:1,bindings:[],agents:(['codex','antigravity'] as const).map(workerRuntime=>({
       agentId:workerRuntime,knowledge:{memoryMode:'legacy'},revision:'1',mode:'global',provider:'fixture',model:'main',workerRuntime,
-      approval:{...approvalDefaults,globalRoot:home,rules:'nano',denyLimit:1,unattendedFallback:workerRuntime==='antigravity'?'allow':'deny',reviewer:{provider:'fixture',model:'review'}},
+      approval:{...approvalDefaults,globalRoot:home,rules:'cc',denyLimit:1,unattendedFallback:workerRuntime==='antigravity'?'allow':'deny',reviewer:{provider:'fixture',model:'review'}},
     }))});
     const submit=async (sessionId:string,inputId:string,channel:string,text:string)=>{
       await runtime.request('session.submit',{sessionId,inputId,mode:'followup',content:[{type:'text',text}],

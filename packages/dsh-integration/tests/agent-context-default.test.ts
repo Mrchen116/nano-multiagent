@@ -86,7 +86,7 @@ it('gives a private Personal Agent the same default context tools without busine
   } finally { if (client) await client.shutdown().catch(() => {}); await rm(home,{recursive:true,force:true}); }
 }, 15_000);
 
-it.each(['nano','codex','dsh'] as const)('allows bounded internal context operations with %s Auto off while retaining child business denial', async (rules) => {
+it.each(['cc','codex','dsh'] as const)('allows bounded internal context operations with %s Auto off while retaining child business denial', async (rules) => {
   const home = await mkdtemp(join(tmpdir(), 'nano-context-approval-'));
   let client: RuntimeClient | undefined; let logs = '';
   try {

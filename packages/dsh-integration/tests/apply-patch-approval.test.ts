@@ -19,7 +19,7 @@ it('validates every apply_patch source path, moveTo target, and effectiveCwd aga
   const root = await mkdtemp(join(homedir(), '.nano-apply-patch-approval-'));
   const cwd = join(root, 'workspace');
   const sub = join(cwd, 'packages', 'sub');
-  const ccPolicy = { ...approvalDefaults, rules: 'nano' as const, globalRoot: root };
+  const ccPolicy = { ...approvalDefaults, rules: 'cc' as const, globalRoot: root };
   const codexPolicy = { ...approvalDefaults, rules: 'codex' as const, globalRoot: root };
   try {
     await mkdir(join(cwd, '.git'), { recursive: true });

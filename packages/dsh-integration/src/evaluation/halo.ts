@@ -83,8 +83,8 @@ export const HALO_ALLOWED_SKILLS = [
 /** Re-export evaluation runtime stage type for controller callers. */
 export type HaloStage = HaloRuntimeStage;
 
-/** Toggle between real NanoApproval + ROLE.md enforcement and offline test pass-through. */
-export type HaloApprovalMode = 'nano' | 'mock-skip';
+/** Toggle between real NanoApproval (Codex default or CC) + ROLE.md enforcement and offline test pass-through. */
+export type HaloApprovalMode = 'codex' | 'cc' | 'mock-skip';
 
 /** Persistent identity triple shared across IM SQLite, Node stores, and DSH bindings. */
 export interface HaloEvaluationIdentity {
@@ -285,7 +285,7 @@ export class NanoHaloEvaluationController {
       },
     ]);
 
-    const approvalMode = this.options.approvalMode ?? 'nano';
+    const approvalMode = this.options.approvalMode ?? 'codex';
     const includeMcp = params.includeMcpTools ?? (params.stage !== 'onboarding');
     const configuration: ProductConfiguration = {
       agentId: params.identity.agentId,
@@ -321,7 +321,7 @@ export class NanoHaloEvaluationController {
       approval: {
         ...approvalDefaults,
         enabled: approvalMode !== 'mock-skip',
-        rules: 'nano',
+        rules: approvalMode === 'cc' ? 'cc' : 'codex',
         dangerouslySkipPermissions: approvalMode === 'mock-skip',
         unattendedFallback: 'deny',
         denyLimit: 3,

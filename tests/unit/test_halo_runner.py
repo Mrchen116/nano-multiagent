@@ -347,3 +347,27 @@ def test_approval_reviewer_defaults_to_luna_and_never_inherits_main_model() -> N
     for bad in ("same", "inherit", "auto", "main", "default"):
         with pytest.raises(ValueError, match="must never follow --model"):
             halo_run.resolve_approval_reviewer_model(bad, "http://127.0.0.1:4000")
+
+
+def test_approval_mode_cli_defaults_to_codex_and_rejects_legacy_nano(
+    tmp_path: Path,
+) -> None:
+    import run as halo_run
+
+    parser = halo_run.build_arg_parser()
+    assert parser.parse_args(["--output-dir", str(tmp_path)]).approval_mode == "codex"
+    assert (
+        parser.parse_args(
+            ["--output-dir", str(tmp_path), "--approval-mode", "cc"]
+        ).approval_mode
+        == "cc"
+    )
+    assert (
+        parser.parse_args(
+            ["--output-dir", str(tmp_path), "--approval-mode", "mock-skip"]
+        ).approval_mode
+        == "mock-skip"
+    )
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["--output-dir", str(tmp_path), "--approval-mode", "nano"])
+    assert exc.value.code == 2
