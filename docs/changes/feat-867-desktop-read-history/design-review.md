@@ -46,3 +46,45 @@
 - R1-W3 · accepted。移除稳定回复用隔离 IM 的事务与现有事件发布链路触发，先验证真实离线命中，再覆盖在线收到事件和离线遗漏事件两条路径。spec 的用户场景及 design「可重复的失效验收」已对应，产品入口沿用既有权限。
 - R1-W4 · accepted。已通过实际 `windows-2022` 前台测试。安装的真实应用在 session 2 得到前台焦点，WebView2 返回可见文字并收到原生鼠标输入。资源、候选、驱动、记录及两条不同网络链路的取样安排见 design「Runbook for Reviewer」。[可复核的 Windows 日志](https://github.com/Mrchen116/nano-multiagent/actions/runs/47346156570/job/145086272964)
 - R1-R1 · accepted。macOS 启动命令已按候选包改为 `Crewden.app/Contents/MacOS/crewden-desktop`。
+
+## Round 2
+
+| Metadata | 本轮记录 |
+|---|---|
+| reviewer target | `/root/review_desktop_history_gate2`，R1 独立 reviewer |
+| review_mode | full |
+| mode_reason | 修订改变共享 IM 核对接口返回的资格事实、宿主切换身份的提交顺序及 M1 退出标准，重新核实需求、三份 delta 和实际入口 |
+| 受审版本 | `0204fcdd8`，对比 R1 的 `8284dd92e`，开发基线 `6f6ec0de3` |
+| started_at | 2026-12-04T22:43:28+09:00 |
+| completed_at | 2026-12-04T22:43:53+09:00 |
+| duration | 25 秒 |
+
+**Verdict — Approved，0 CRITICAL / 0 WARNING。**
+
+### Coverage 与证据
+
+- 对照 `spec.md` 的三组验收要求，主会话和所打开话题仍各按真实视口阅读摄取，根消息共用一条额度，缺根回复保留本机入口。跨账号和服务的 20 个会话、每会话 50 条、32,000,000 字节含暂存峰值，清除归零、完全退出后断网跨周可读继续由 M1 验证。受审提交相对开发基线只增加本 unit 文档与单 M1 骨架。
+- 实际 SPA 仍通过 `ChatWorkspacePage` 和 `ThreadColumn` 进入各自的历史，全局成员订阅由 `App` 挂载。前端负责视口与只读展示，Rust 宿主负责存储、预算和身份切换，IM 负责权威阅读资格与消息状态。当前 IM 的会话访问结果已有成员、观察者和解散字段，可供这次新增的批量响应使用。两份 ADDED delta 分别承诺服务端的可观察结果和桌面端的恢复行为；Web 的 MODIFIED 保留原有阅读位置、草稿及明确拒绝处理。前端体验、五端矩阵、运行时边界、无迁移判断的依据同 Round 1。
+- 单 M1 仍涵盖跨端实测和隔离数据。每端主会话、话题各至少 50 次，以点击到真实文字首次绘制的 P95 独立判定。现已明确 Windows runner 到 Mini 的公网链路与 Air 的 Wi-Fi 链路分别报告。前台资源预检见下表；四组性能数据、原生磁盘峰值和产品行为均待 M1 实测。
+
+### 历史问题闭环
+
+| 原项 | Author Resolution | 本轮独立核对与结果 |
+|---|---|---|
+| R1-W1 | 批量响应报告成员、访客或观察者身份及解散状态，后台核对全部保留会话。 | **closed**。`design.md` 的阅读记录和批量响应现在分别持有前次资格、同一快照内的当前资格。原成员变为访客时清掉整份旧快照，原有合法访客继续保留；解散群回退至已有在线历史入口。IM、Desktop delta 与 M1 的后台移出、解散和访客对照案例一致。字段依据见 `apps/im-server/src/conversation-access.ts:127–155`。 |
+| R1-W2 | 在同服务直接换号的宿主入口，先作废旧身份及清除旧数据，再发布新身份。 | **closed**。对应 `apps/desktop/src/host_server.rs:1873–1889` 的 `principal_changed` 分支；`design.md` 将不可复用的身份标识从请求开始一直带到写入提交，覆盖 A 的迟到读写。M1 的直接 A → B 场景检查 B 的屏幕和重启文件，并重新登录 A 核验清理结果。 |
+| R1-W3 | 将示例明确为服务端移除稳定回复，使用隔离 IM 夹具制造权威事实。 | **closed**。先从真实窗口证明目标稳定回复可离线重开，再以服务端事务删除并写入事件。分别验正常推送与遗漏后重连，同会话另一条稳定回复作为对照。事务提交后发布与 `apps/im-server/src/chat-streaming.ts:87–95` 一致，夹具无对外删除入口。 |
+| R1-W4 | 提供可交接的 Windows runner 与真实宿主前台预检。 | **closed**。独立读取 Actions job 日志及其完整 head `a56e889a06bb0c9426a0bf59d7e1e2d235f3257a` 的驱动脚本。该 `windows-2022` job 在 session 2 启动已安装的候选，窗口与前台句柄均为 `262596`；WebView2 上报可见且有文字、拥有焦点，系统鼠标输入后，校验 `isTrusted` 的 pointerdown 监听器命中。该证据落实 M1 的前台资源。实测对象为已有候选包，运行目标为 loopback。参见[预检日志](https://github.com/Mrchen116/nano-multiagent/actions/runs/47346156570/job/145086272964)与[工件及探测脚本](https://github.com/Mrchen116/nano-multiagent/commit/a56e889a06bb0c9426a0bf59d7e1e2d235f3257a)。 |
+| R1-R1 | 改正 macOS 启动命令。 | **closed**。runbook 现与 `.github/workflows/desktop-candidate.yml:91` 使用相同的应用内可执行文件路径。 |
+
+### Issues
+
+无。
+
+### Recommendations
+
+无新增建议。
+
+### Author Resolutions
+
+同意 R2 结论。R1 各项已有关闭依据，本轮没有新增问题或建议。正式设计按受审版本交付，两端产品验收在 M1 执行。
