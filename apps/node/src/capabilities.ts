@@ -1,5 +1,5 @@
 import {definitionsForRole, featureClosure, fixedTools} from '@nano/product-contracts/capabilities';
-import type { AgentConfiguration } from "@nano/product-contracts";
+import type { AgentConfiguration, WorkerRuntimeCatalogItem } from "@nano/product-contracts";
 import type { NodeConfigurationFile } from "./configuration.js";
 
 interface Catalog {
@@ -24,6 +24,7 @@ export function projectCapabilities(
   catalog: Catalog,
   node: NodeConfigurationFile,
   agent?: AgentConfiguration,
+  workerRuntimesCatalog?: readonly WorkerRuntimeCatalogItem[],
 ) {
   const workflowEnabled =
     catalog.tools.some((tool) => tool.name === "workflow") &&
@@ -41,6 +42,8 @@ export function projectCapabilities(
     config_sync: true,
     channel_bootstrap: true,
     platform_default_model: node.llm.default_model,
+    tool_approval_model: node.llm.tool_approval_model ?? null,
+    ...(workerRuntimesCatalog ? { worker_runtimes: [...workerRuntimesCatalog] } : {}),
     models: node.llm.providers.flatMap((provider) =>
       provider.models.map((model) => ({
         name: model.name,
@@ -68,7 +71,7 @@ export function projectCapabilities(
         : {}),
     })),
     skills: catalog.skills
-      .filter(skill => skill.name !== 'skill-creator' && (skill.name !== 'nano-proactive-care' || !agent || agent.mode === 'global'))
+      .filter(skill => skill.name !== 'skill-creator' && (!['nano-proactive-care', 'nano-event-source-development'].includes(skill.name) || !agent || agent.mode === 'global'))
       .map((skill) => ({
         name: skill.name,
         description: skill.description,
@@ -77,7 +80,7 @@ export function projectCapabilities(
         default_on: skill.source === "global" || (skill.source === "builtin" && (
           skill.name === "nano-memory"
           || (skill.name === "nano-role-agreement" && agent?.knowledge?.memoryMode !== "legacy")
-          || (skill.name === "nano-proactive-care" && (!agent || agent.mode === "global"))
+          || ((skill.name === "nano-proactive-care" || skill.name === "nano-event-source-development") && (!agent || agent.mode === "global"))
           || (skill.name === "tripai-skill" && !!agent?.personal))),
       })),
     fixed_tools: fixedTools(agent?.mode, agent?.personal ? 'personal' : 'root', catalog.tools.some(tool => tool.name === 'new_context')),

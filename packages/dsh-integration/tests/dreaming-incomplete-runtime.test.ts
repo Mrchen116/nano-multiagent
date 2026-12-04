@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -98,7 +99,7 @@ export function apply(ctx) {
       await client.rpc.request('initialize', { protocol: 1, agents: [{ agentId: 'a', workspace: home, revision: '1', provider: 'fixture', model: 'test', features: { dreaming: false }, toolAllowlist: ['read', 'write', 'edit', 'memory_maintenance'], knowledge: { dreaming: { maxInputTokens: 24000 } } }], bindings: [binding] });
       await client.rpc.request('session.ensure', binding);
       const submit = async (id: string) => {
-        await client!.rpc.request('session.submit', { sessionId: 'root', inputId: id, mode: 'followup', content: [{ type: 'text', text: id }], source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: id } });
+        await submitOwnerText(client!, 'root', id, id);
         await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId: id }) as { terminal?: unknown }).terminal, { timeout: 15000 }).toBeTruthy();
       };
       await submit('experience-one'); await submit('experience-two'); await submit('before');
@@ -206,9 +207,12 @@ export function apply(ctx) {
         expect(JSON.stringify(feedback[0].messages)).toContain('knowledge/second.md');
         expect(await readFile(join(memory,'knowledge/second.md'),'utf8')).toBe('Updated detail after status feedback.');
         expect(execFileSync('git', ['status', '--porcelain'], {cwd:memory,encoding:'utf8'})).toBe('');
-        expect(execFileSync('git', ['rev-list', '--count', 'HEAD'], {cwd:memory,encoding:'utf8'}).trim()).toBe('2');
-        expect(execFileSync('git', ['log', '-1', '--format=%s'], {cwd:memory,encoding:'utf8'}).trim()).toBe('Consolidate related memories');
+        expect(execFileSync('git', ['rev-list', '--count', 'HEAD'], {cwd:memory,encoding:'utf8'}).trim()).toBe('3');
+        expect(execFileSync('git', ['log', '-1', '--format=%s'], {cwd:memory,encoding:'utf8'}).trim()).toBe('chore(memory): refresh _index.md');
         expect(execFileSync('git', ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'], {cwd:memory,encoding:'utf8'}).trim().split('\n'))
+          .toEqual(['_index.md']);
+        expect(execFileSync('git', ['log', '-1', '--format=%s', 'HEAD~1'], {cwd:memory,encoding:'utf8'}).trim()).toBe('Consolidate related memories');
+        expect(execFileSync('git', ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD~1'], {cwd:memory,encoding:'utf8'}).trim().split('\n'))
           .toEqual(['knowledge/new.md', 'knowledge/second.md']);
       }
       if (['unread-write', 'failed-read-write'].includes(mode)) expect(maintenance.at(-1).messages.some((message: any) => message.role === 'tool' && message.isError)).toBe(true);

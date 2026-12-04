@@ -1,3 +1,4 @@
+use crate::generated_desktop_local::LocalAdminCommand;
 use crate::config::{
     append_host_log, append_private_jsonl, sha256_hex, write_private_json, DesktopPaths,
     DesktopUiActiveFile, DesktopUiOriginPointer, StoredSessionsFile,
@@ -6,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -595,7 +596,7 @@ pub fn stop_all_managed_local_nodes(paths: &DesktopPaths, dev_repo_root: Option<
                 paths,
                 &bundle,
                 &im_origin,
-                "lifecycle",
+                LocalAdminCommand::Lifecycle,
                 Some(&session.owner_id),
                 None,
                 Some(&json!({ "action": "stop", "preserve_user_stopped": true })),
@@ -676,6 +677,74 @@ fn mark_seed_ready(root: &Path, contents: &[u8]) -> Result<(), String> {
     fs::write(&path, contents).map_err(|e| format!("Write seed marker {}: {e}", path.display()))
 }
 
+pub(crate) fn run_bundle_layout(
+    node: &Path, layout: &Path, phase: &str, paths: &[&Path],
+) -> io::Result<std::process::Output> {
+    let mut cmd = Command::new(node);
+    configure_hidden_command(&mut cmd);
+    cmd.arg(layout).arg(phase).args(paths).output()
+}
+
+pub(crate) enum RuntimeArchive {
+    InstallerSeed,
+    HotUpdate,
+}
+
+impl RuntimeArchive {
+    pub(crate) fn install(self, archive: &Path, runtimes_dir: &Path, target: &Path) -> Result<(), String> {
+        if target.join(".ready").is_file() {
+            return Ok(());
+        }
+        // A published Windows junction owns this backing directory for the lifetime of the runtime.
+        let prefix = match self {
+            Self::InstallerSeed => "seed-content-",
+            Self::HotUpdate => "ota-rt-",
+        };
+        let backing = tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir_in(runtimes_dir)
+            .map_err(|e| match self {
+                Self::InstallerSeed => format!("Create runtime directory in {}: {e}", runtimes_dir.display()),
+                Self::HotUpdate => e.to_string(),
+            })?;
+        let stage = backing.path();
+        extract_tar_gz(archive, stage)?;
+        let node = stage.join(standalone_node_rel_path());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if node.is_file() {
+                let _ = fs::set_permissions(&node, fs::Permissions::from_mode(0o755));
+            }
+        }
+        let layout = stage.join("layout.mjs");
+        if layout.is_file() {
+            let out = run_bundle_layout(&node, &layout, "runtime", &[stage, target])
+                .map_err(|e| match self {
+                    Self::InstallerSeed => format!("Run {} with {}: {e}", layout.display(), node.display()),
+                    Self::HotUpdate => e.to_string(),
+                })?;
+            if !out.status.success() {
+                return Err(format!("runtime layout.mjs failed: {}", String::from_utf8_lossy(&out.stderr)));
+            }
+        }
+        match self {
+            Self::InstallerSeed => mark_seed_ready(stage, b"")?,
+            Self::HotUpdate => fs::write(stage.join(".ready"), b"").map_err(|e| e.to_string())?,
+        }
+        if !target.join(".ready").is_file() {
+            #[cfg(windows)]
+            {
+                publish_seed_runtime(stage, target)?;
+                let _ = backing.keep();
+            }
+            #[cfg(not(windows))]
+            publish_seed_directory(stage, target)?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn publish_seed_directory(stage: &Path, target: &Path) -> Result<(), String> {
     let mut result = fs::rename(stage, target);
     if cfg!(windows) {
@@ -727,12 +796,23 @@ pub fn ensure_seed_bundle_installed(
     ensure_seed_bundle_installed_with_available_bytes(paths, seed_archives_dir, None)
 }
 
+/// Prepare an overwriting installer before it replaces the currently installed shell.
+pub(crate) fn prepare_installer_seed(
+    paths: &DesktopPaths,
+    seed_archives_dir: Option<&Path>,
+) -> Result<(), String> {
+    ensure_seed_bundle_installed_inner(paths, seed_archives_dir, None, cfg!(windows))
+        .map_err(annotate_seed_error)?
+        .ok_or_else(|| "Installer seed bundle missing".to_string())?;
+    Ok(())
+}
+
 pub(crate) fn ensure_seed_bundle_installed_with_available_bytes(
     paths: &DesktopPaths,
     seed_archives_dir: Option<&Path>,
     override_available_bytes: Option<u64>,
 ) -> Result<Option<PathBuf>, String> {
-    ensure_seed_bundle_installed_inner(paths, seed_archives_dir, override_available_bytes)
+    ensure_seed_bundle_installed_inner(paths, seed_archives_dir, override_available_bytes, false)
         .map_err(annotate_seed_error)
 }
 
@@ -740,6 +820,7 @@ fn ensure_seed_bundle_installed_inner(
     paths: &DesktopPaths,
     seed_archives_dir: Option<&Path>,
     override_available_bytes: Option<u64>,
+    preparing_installer: bool,
 ) -> Result<Option<PathBuf>, String> {
     let Some(seed_dir) = default_seed_archives_dir(seed_archives_dir) else {
         return Ok(None);
@@ -845,55 +926,24 @@ fn ensure_seed_bundle_installed_inner(
     cache_seed_asset(&seed_dir.join(app_name), &cached_app, app_sha)?;
 
     let final_runtime_root = runtimes_dir.join(runtime_sha);
-    if !final_runtime_root.join(".ready").is_file() {
-        // A published Windows junction owns this backing directory for the life of
-        // the runtime. A later install must never recycle it, even after PID reuse.
-        let backing = tempfile::Builder::new()
-            .prefix("seed-content-")
-            .tempdir_in(&runtimes_dir)
-            .map_err(|e| format!("Create runtime directory in {}: {e}", runtimes_dir.display()))?;
-        let stage = backing.path();
-        extract_tar_gz(&cached_rt, stage)?;
-        let node_bin = stage.join(standalone_node_rel_path());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if node_bin.is_file() {
-                let _ = fs::set_permissions(&node_bin, fs::Permissions::from_mode(0o755));
-            }
-        }
-        let layout = stage.join("layout.mjs");
-        if layout.is_file() {
-            let mut cmd = Command::new(&node_bin);
-            configure_hidden_command(&mut cmd);
-            let out = cmd
-                .arg(&layout)
-                .arg("runtime")
-                .arg(stage)
-                .arg(&final_runtime_root)
-                .output()
-                .map_err(|e| format!("Run {} with {}: {e}", layout.display(), node_bin.display()))?;
-            if !out.status.success() {
-                return Err(format!(
-                    "runtime layout.mjs failed: {}",
-                    String::from_utf8_lossy(&out.stderr)
-                ));
-            }
-        }
-        mark_seed_ready(stage, b"")?;
-        if !final_runtime_root.join(".ready").is_file() {
-            #[cfg(windows)]
-            {
-                publish_seed_runtime(stage, &final_runtime_root)?;
-                let _ = backing.keep();
-            }
-            #[cfg(not(windows))]
-            publish_seed_directory(stage, &final_runtime_root)?;
-        }
-    }
+    RuntimeArchive::InstallerSeed.install(&cached_rt, &runtimes_dir, &final_runtime_root)?;
 
-    let node_bin = final_runtime_root.join(standalone_node_rel_path());
-    let layout = final_runtime_root.join("layout.mjs");
+    // Setup cannot launch through the previous installation's per-user runtime junction.
+    // Run these two files from the verified package and keep the published runtime path for links.
+    let installer_tools = if preparing_installer {
+        let tools = tempfile::Builder::new()
+            .prefix("crewden-setup-")
+            .tempdir()
+            .map_err(|e| format!("Create installer layout directory: {e}"))?;
+        extract_tar_members(&cached_rt, tools.path(), &[standalone_node_rel_path(), "layout.mjs"])?;
+        Some(tools)
+    } else {
+        None
+    };
+    let tools = installer_tools.as_ref()
+        .map_or(final_runtime_root.as_path(), |dir| dir.path());
+    let node_bin = tools.join(standalone_node_rel_path());
+    let layout = tools.join("layout.mjs");
     let app_extract = versions_dir.join(format!(".seed-app-extract-{}", std::process::id()));
     let version_stage = versions_dir.join(format!(".seed-ver-stage-{}", std::process::id()));
     let _ = fs::remove_dir_all(&app_extract);
@@ -902,17 +952,10 @@ fn ensure_seed_bundle_installed_inner(
     create_seed_directory(&version_stage)?;
 
     extract_tar_gz(&cached_app, &app_extract)?;
-    let mut cmd = Command::new(&node_bin);
-    configure_hidden_command(&mut cmd);
-    let out = cmd
-        .arg(&layout)
-        .arg("version")
-        .arg(&version_stage)
-        .arg(&final_version_root)
-        .arg(&final_runtime_root)
-        .arg(&app_extract)
-        .output()
-        .map_err(|e| format!("Run {} with {}: {e}", layout.display(), node_bin.display()))?;
+    let out = run_bundle_layout(
+        &node_bin, &layout, "version",
+        &[&version_stage, &final_version_root, &final_runtime_root, &app_extract],
+    ).map_err(|e| format!("Run {} with {}: {e}", layout.display(), node_bin.display()))?;
     let _ = fs::remove_dir_all(&app_extract);
     if !out.status.success() {
         let _ = fs::remove_dir_all(&version_stage);
@@ -949,6 +992,10 @@ fn ensure_seed_bundle_installed_inner(
 }
 
 pub(crate) fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<(), String> {
+    extract_tar_members(archive, dest, &[])
+}
+
+fn extract_tar_members(archive: &Path, dest: &Path, members: &[&str]) -> Result<(), String> {
     let tar_bin = if cfg!(target_os = "windows") {
         PathBuf::from(r"C:\Windows\System32\tar.exe")
     } else {
@@ -966,6 +1013,7 @@ pub(crate) fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<(), String> 
         .arg(archive)
         .arg("-C")
         .arg(dest)
+        .args(members)
         .output()
         .map_err(|e| format!("Extract {} to {}: {e}", archive.display(), dest.display()))?;
     if !out.status.success() {
@@ -1131,7 +1179,7 @@ pub fn run_local_admin_sync(
     paths: &DesktopPaths,
     bundle: &ActiveBundlePaths,
     im_origin: &str,
-    subcommand: &str,
+    subcommand: LocalAdminCommand,
     owner_id: Option<&str>,
     log_query: Option<&str>,
     stdin_payload: Option<&Value>,
@@ -1139,11 +1187,11 @@ pub fn run_local_admin_sync(
     let mut cmd = Command::new(&bundle.node_bin);
     configure_hidden_command(&mut cmd);
     cmd.arg(&bundle.cli_js).arg("local-admin");
-    if subcommand == "supervise" {
-        // Earlier active bundles accept inspect and ignore the extra positional.
-        cmd.args(["inspect", "supervision"]);
-    } else {
-        cmd.arg(subcommand);
+    cmd.args(subcommand.argv());
+    let empty = json!({});
+    let input = stdin_payload.unwrap_or(&empty);
+    if !subcommand.valid_input(input) {
+        return Err(format!("Invalid local-admin {subcommand:?} request"));
     }
     cmd.arg("--origin").arg(im_origin);
     if let Some(owner) = owner_id {
@@ -1178,11 +1226,7 @@ pub fn run_local_admin_sync(
         .spawn()
         .map_err(|e| format!("Failed to spawn local-admin ({}): {}", bundle.node_bin.display(), e))?;
     if let Some(mut stdin) = child.stdin.take() {
-        let bytes = match stdin_payload {
-            Some(v) => serde_json::to_vec(v).unwrap_or_else(|_| b"{}".to_vec()),
-            None => b"{}".to_vec(),
-        };
-        let _ = stdin.write_all(&bytes);
+        serde_json::to_writer(&mut stdin, input).map_err(|_| "Cannot write local-admin request".to_string())?;
     }
     let output = child
         .wait_with_output()
@@ -1192,11 +1236,18 @@ pub fn run_local_admin_sync(
 
     if let Some(last_line) = stdout_str.lines().rev().find(|l| l.trim_start().starts_with('{')) {
         if let Ok(parsed) = serde_json::from_str::<Value>(last_line) {
-            let ok = parsed["ok"].as_bool().unwrap_or(false);
-            let status = parsed["status"].as_u64().unwrap_or(if ok { 200 } else { 500 }) as u16;
+            let ok = parsed["ok"] == true;
+            let valid = if ok {
+                output.status.success() && crate::generated_desktop_local::valid_admin_success(&parsed)
+                    && subcommand.valid_output(&parsed["data"])
+            } else {
+                output.status.code() == Some(2) && crate::generated_desktop_local::valid_admin_failure(&parsed)
+            };
+            if !valid { return Err(format!("Invalid local-admin {subcommand:?} response")); }
+            let status = parsed["status"].as_u64().unwrap() as u16;
             if ok {
                 let mut body = parsed["data"].clone();
-                if matches!(subcommand, "inspect" | "supervise") && matches!(body["ownership"].as_str(), Some("managed_online" | "managed_stopped")) {
+                if matches!(subcommand, LocalAdminCommand::Inspect | LocalAdminCommand::Supervise) && matches!(body["ownership"].as_str(), Some("managed_online" | "managed_stopped")) {
                     let task = body.as_object_mut().and_then(|obj| obj.remove("scheduled_at_login"));
                     let enabled = task.as_ref().and_then(Value::as_bool) == Some(true)
                         || (body["autostart"] == true && crate::autostart::get_desktop_login_autostart(paths));
@@ -1323,6 +1374,47 @@ pub fn open_external_url(paths: &DesktopPaths, raw_url: &str) -> Result<(), Stri
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+fn start_windows_upgrade(installer: &Path, desktop: &Path) -> Result<std::process::Child, String> {
+    use std::io::{BufRead, BufReader};
+
+    // Setup closes this host during overwrite. A sibling of Setup can wait for its
+    // exit code and reopen the installed executable in the original user context.
+    let system_root = std::env::var_os("SystemRoot").ok_or("Missing Windows system directory")?;
+    let mut cmd = Command::new(
+        PathBuf::from(system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+    );
+    configure_hidden_command(&mut cmd);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        r#"
+$ErrorActionPreference = 'Stop'
+$setup = [System.Diagnostics.Process]::Start($env:CREWDEN_UPGRADE_INSTALLER)
+[Console]::Out.WriteLine('started')
+$setup.WaitForExit()
+if ($setup.ExitCode -eq 0) { Start-Process -FilePath $env:CREWDEN_UPGRADE_DESKTOP }
+exit $setup.ExitCode
+"#,
+    ])
+    .env("CREWDEN_UPGRADE_INSTALLER", installer)
+    .env("CREWDEN_UPGRADE_DESKTOP", desktop)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped());
+    let mut helper = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start upgrade: {e}"))?;
+    let mut ack = String::new();
+    BufReader::new(helper.stdout.take().expect("piped helper stdout"))
+        .read_line(&mut ack)
+        .map_err(|e| format!("Failed to confirm installer launch: {e}"))?;
+    if ack.trim_end() != "started" {
+        return Err("Windows could not open the verified installer".to_string());
+    }
+    Ok(helper)
+}
+
 /// Re-verify SHA-256 of a downloaded Desktop platform installer (`.dmg` or `.exe`) and launch/open it safely.
 pub fn launch_verified_installer(
     paths: &DesktopPaths,
@@ -1360,10 +1452,8 @@ pub fn launch_verified_installer(
 
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = Command::new(installer_path);
-        configure_hidden_command(&mut cmd);
-        cmd.spawn()
-            .map_err(|e| format!("Failed to start installer: {e}"))?;
+        let desktop = std::env::current_exe().map_err(|e| e.to_string())?;
+        start_windows_upgrade(installer_path, &desktop)?;
         return Ok(());
     }
 
@@ -1375,6 +1465,38 @@ pub fn launch_verified_installer(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_upgrade_reopens_desktop_only_after_successful_setup() {
+        use std::time::{Duration, Instant};
+
+        let dir = tempdir().unwrap();
+        let setup = dir.path().join("Test Setup.cmd");
+        let desktop = dir.path().join("Test Desktop.cmd");
+        let reopened = dir.path().join("reopened");
+        fs::write(&desktop, "@echo off\r\necho opened>\"%~dp0reopened\"\r\n").unwrap();
+
+        for exit_code in [2, 4, 0] {
+            fs::write(&setup, format!("@exit /b {exit_code}\r\n")).unwrap();
+            // A cancelled or failed setup must never try to start a desktop, even
+            // if the installed path is missing after an interrupted overwrite.
+            let missing = dir.path().join("missing desktop.exe");
+            let target = if exit_code == 0 { &desktop } else { &missing };
+            let mut helper = start_windows_upgrade(&setup, target).unwrap();
+            assert_eq!(helper.wait().unwrap().code(), Some(exit_code));
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !reopened.is_file() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            reopened.is_file(),
+            "successful update did not reopen the desktop"
+        );
+        fs::remove_file(&setup).unwrap();
+        assert!(start_windows_upgrade(&setup, &desktop).is_err());
+    }
 
     #[test]
     fn advances_active_pointers_on_new_installer_seed_while_preserving_ota_updates_and_clearing_stale_defaults() {

@@ -1,3 +1,4 @@
+import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
 vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: () => () => undefined}));
 /**
  * Prompt preview reflects features-based heartbeat/cron state.
@@ -6,10 +7,8 @@ vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: () => () =
  * so the rendered prompt matches the current toggle state.
  */
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
 import { vi } from "vitest";
 
 const apiMocks = vi.hoisted(() => ({
@@ -52,17 +51,13 @@ vi.mock("./im-agent-config-api", async (importOriginal) => ({
   promptPreview: apiMocks.promptPreviewMock,
 }));
 
+import type { AgentFeature } from "./im-agent-config-api";
 import { AgentDetailPage } from "./agent-detail-page";
+import { agentSummary, confirmedSettingsRead, nodeCapabilities } from "../../../test/agent-settings-fixtures";
 
 function renderDetailPage() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
-        <AgentDetailPage />
-      </MemoryRouter>
-    </QueryClientProvider>
-  );
+  const queryClient = createTestQueryClient();
+  return render(withMemoryRouter(queryClient, <AgentDetailPage />));
 }
 
 // Capability features that include heartbeat + cron_scheduling.
@@ -89,7 +84,7 @@ const TOOL_OPTIONAL = { name: "cron", description: "Cron scheduling", default_on
 
 function makeAgentState(opts: {
   configFeatures?: Record<string, boolean>;
-  capFeatures?: object[];
+  capFeatures?: AgentFeature[];
   heartbeat?: object;
   // cron field removed from AgentConfig; enable lives in features["cron_scheduling"].
 } = {}) {
@@ -113,36 +108,18 @@ function makeAgentState(opts: {
       updated_at: "2026-03-13T10:00:00Z",
       ...(opts.heartbeat !== undefined ? { heartbeat: opts.heartbeat } : {}),
     },
-    capabilities: {
-      node_id: "node-1",
-      node_name: "MacBook",
-      node_status: "online",
-      capabilities_updated_at: "2026-03-13T10:00:00Z",
-      skills: [],
+    capabilities: nodeCapabilities({
       tools: [TOOL_DEFAULT, TOOL_OPTIONAL],
-      model_options: [],
-      platform_default_model: null,
       features: opts.capFeatures ?? [HB_CAP_FEATURE, CRON_CAP_FEATURE],
-    },
-    ready: true, liveCapabilities: true, pendingOperation: null,
-    display: {source: "current", captured_at: null, data: null, error: null},
-    owningNode: null,
+    }),
+    ...confirmedSettingsRead(),
   };
 }
 
 beforeEach(() => {
   apiMocks.listNodesMock.mockResolvedValue([]);
   apiMocks.listAgentSummariesMock.mockResolvedValue([
-    {
-      agent_id: "agent-preview-1",
-      display_name: "Preview Agent",
-      owner_id: "owner-1",
-      description: "",
-      profile_version: 1,
-      default_model: null,
-      workspace_root: "",
-      workspace_is_default: false,
-    },
+    agentSummary({ agent_id: "agent-preview-1", display_name: "Preview Agent" }),
   ]);
   apiMocks.listAgentsMock.mockResolvedValue([]);
 });

@@ -89,3 +89,29 @@ it('publishes the directory badge only for a confirmed stop in the current gener
   update.run('enabled','disabled',2,'a');
   expect(await badge()).toBe(false);
 });
+
+it('pages by human, searches unseen owners by username or visible assistant, and rechecks visibility', async () => {
+  const {db,get,agent} = setup();
+  const insert = db.prepare(`INSERT INTO users(id,username,display_name,owner_id,password_hash,membership_status,created_at)
+    VALUES(?,?,?,?,'registered','active','2026-01-01')`);
+  const ids = Array.from({length:55}, (_, i) => 'p' + String(i).padStart(2,'0'));
+  for (const id of ids) insert.run(id,id,'A teammate','owner-' + id);
+  agent('linked','company:default','owner-p54');
+  agent('secret','company:default','owner-p54','owner_only');
+  db.prepare("UPDATE users SET avatar_version='photo-v1' WHERE id='p54'").run();
+  const first = (await get('/im/v1/people')).json();
+  expect(first.items.map((row:any) => row.person.user_id)).toEqual(ids.slice(0,50));
+  const next = (await get('/im/v1/people?cursor=' + first.next_cursor)).json();
+  expect(next.items.map((row:any) => row.person.user_id)).toEqual([...ids.slice(50),'u2','u1']);
+  expect(next.next_cursor).toBeNull();
+  const matched = (await get('/im/v1/people?q=' + encodeURIComponent('älpha linked'))).json().items;
+  expect(matched).toEqual([{person:{kind:'human',user_id:'p54',display_name:'A teammate',username:'p54',avatar_version:'photo-v1'},
+    agents:[(await get('/im/v1/contacts/linked')).json()]}]);
+  expect((await get('/im/v1/people?q=%40P54')).json().items).toEqual(matched);
+  expect((await get('/im/v1/people?q=secret')).json().items).toEqual([]);
+  db.prepare("UPDATE agent_profiles SET collaboration_scope='owner_only' WHERE agent_id='linked'").run();
+  expect((await get('/im/v1/people?q=linked')).json().items).toEqual([]);
+  db.prepare("UPDATE users SET membership_status='suspended' WHERE id='p54'").run();
+  expect((await get('/im/v1/people?q=%40P54')).json().items).toEqual([]);
+  expect((await get('/im/v1/people?cursor=invalid')).statusCode).toBe(400);
+});

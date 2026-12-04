@@ -1,45 +1,20 @@
-import { afterEach, expect, it } from "vitest";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, it, onTestFinished } from "vitest";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import sharp from "sharp";
 import WebSocket from "ws";
-import { createServer } from "../src/server.js";
+import { createServerFixture } from "./server-fixture.js";
 import { TaskGraphService } from "../src/task-graphs.js";
 
-const cleanups: Array<() => unknown | Promise<unknown>> = [];
-afterEach(async () => {
-  for (const close of cleanups.splice(0).reverse()) await close();
-});
-
-async function createFixture(listen = false) {
-  const dir = mkdtempSync(join(tmpdir(), "im-user-avatar-"));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  const app = await createServer({
-    dbPath: join(dir, "im.db"),
-    publicUrl: "http://127.0.0.1:18080",
-    jwtSecret: "user-avatar-test-secret-32-chars!!",
-  });
-  cleanups.push(() => app.close());
-  const baseUrl = listen ? await app.listen({ host: "127.0.0.1", port: 0 }) : "http://127.0.0.1:18080";
-  const register = async (name: string) => app.im.identity.register(name, "password-123", name);
-  const req = (token: string, method: any, url: string, payload?: any, headers?: Record<string, string>) =>
-    app.inject({
-      method,
-      url,
-      payload,
-      headers: { authorization: `Bearer ${token}`, ...headers },
-    });
-  return { app, db: app.im.db, dir, baseUrl, register, req };
-}
+const publicUrl = "http://127.0.0.1:18080";
 
 async function makePng(width = 320, height = 240, color = { r: 210, g: 110, b: 90 }): Promise<Buffer> {
   return sharp({ create: { width, height, channels: 3, background: color } }).png().toBuffer();
 }
 
 it("normalizes static uploads up to 5 MiB into 256x256 EXIF-free WebP, projects to human exits only, and cleans up on replace or delete", async () => {
-  const { app, db, dir, register, req } = await createFixture();
+  const { app, db, dir, register, request: req } = await createServerFixture(publicUrl);
   const admin = await register("admin");
   app.im.identity.initializeCompany(admin.user.id);
   const alice = await register("alice");
@@ -147,7 +122,7 @@ it("normalizes static uploads up to 5 MiB into 256x256 EXIF-free WebP, projects 
 });
 
 it("rejects empty, oversized, animated, mismatched, corrupt, and >4096px images while preserving existing avatar", async () => {
-  const { register, req } = await createFixture();
+  const { register, request: req } = await createServerFixture(publicUrl);
   const user = await register("validator");
   const valid = await makePng(128, 128);
   const initial = (await req(user.access_token, "PUT", "/im/v1/me/avatar", valid, { "content-type": "image/png" })).json();
@@ -169,7 +144,7 @@ it("rejects empty, oversized, animated, mismatched, corrupt, and >4096px images 
 });
 
 it("serializes concurrent PUT and DELETE for the same user and enforces selfManagedAuth visibility matrix", async () => {
-  const { app, db, dir, register, req } = await createFixture();
+  const { app, db, dir, register, request: req } = await createServerFixture(publicUrl);
   const admin = await register("admin");
   app.im.identity.initializeCompany(admin.user.id);
   const member = await register("member");
@@ -282,7 +257,8 @@ it("serializes concurrent PUT and DELETE for the same user and enforces selfMana
 });
 
 it("isolates external shadow senders, broadcasts user.profile_updated, and keeps PA authorizationGuard invariant across avatar edits", async () => {
-  const { app, db, baseUrl, register, req } = await createFixture(true);
+  const { app, db, register, request: req } = await createServerFixture(publicUrl);
+  const baseUrl = await app.listen({ host: "127.0.0.1", port: 0 });
   const admin = await register("owner");
   app.im.identity.initializeCompany(admin.user.id);
   const peer = await register("colleague");
@@ -293,10 +269,10 @@ it("isolates external shadow senders, broadcasts user.profile_updated, and keeps
 
   // Connect WebSockets for peer (visible) and outsider (not visible).
   const openWs = async (token: string) => {
-    const ticket = (await req(token, "POST", "/im/v1/auth/ws-ticket")).json().ticket;
+    const ticket = (await req(token, "POST", "/im/v1/auth/ws-ticket", {})).json().ticket;
     const wsUrl = baseUrl.replace(/^http/, "ws") + `/im/ws/user?ticket=${encodeURIComponent(ticket)}`;
-    const ws = new WebSocket(wsUrl, { headers: { origin: "http://127.0.0.1:18080" } });
-    cleanups.push(() => ws.close());
+    const ws = new WebSocket(wsUrl, { headers: { origin: publicUrl } });
+    onTestFinished(() => ws.close());
     const events: any[] = [];
     ws.on("message", raw => events.push(JSON.parse(String(raw))));
     await new Promise<void>((resolve, reject) => {

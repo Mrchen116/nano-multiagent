@@ -1,15 +1,18 @@
-import { typedRuntimeRequest } from '@nano/product-contracts/runtime-rpc';
 import { appendFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
 import { Socket } from 'node:net';
-import { mkdir, mkdtemp, readFile, writeFile, cp, lstat, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { EvaluationHistory, EvaluationQuestion, EvaluationLimits, EvaluationUsage, MemoryCandidate, PreparationResult, EvaluationAnswer, RuntimePort, AgentConfiguration as ProductConfiguration } from '@nano/product-contracts';
+import type { EvaluationHistory, EvaluationQuestion, EvaluationLimits, EvaluationUsage, MemoryCandidate, PreparationResult, EvaluationAnswer, AgentConfiguration as ProductConfiguration } from '@nano/product-contracts';
 import { prepareProfile, RuntimeClient } from './client.js';
 import { RpcPeer } from './rpc.js';
 import { contextTools } from './agent-context.js';
 import { hash } from './evaluation/history.js';
+import {
+  copyPreparedMemory, evaluationDeliveries, evaluationModelAndOwner, evaluationProductPort, evaluationSession,
+  freshEvaluationIdentity, registerEvaluationProduct,
+  type EvaluationIdentity, type EvaluationProductCallbacks, type EvaluationProductInput,
+} from './evaluation/product-host.js';
 import type { AgentConfiguration, SessionBinding } from './index.js';
 
 export interface NanoEvaluationOptions {
@@ -22,31 +25,25 @@ export interface NanoEvaluationOptions {
   /** Packaged product guidance supplied by the composition root, never private owner skills. */
   builtinSkillsRoot: string;
   /** Product composition supplied by the runner, keeping PA dependencies outside the runtime package. */
-  createProduct(options: { configuration: ProductConfiguration; binding: SessionBinding; runtime: RuntimePort; directory: string;
-    nodeId: string; startTime: number; chatSnapshot?: string;
-    deliver(text: string): Promise<void> }): NanoEvaluationProduct;
+  createProduct(options: EvaluationProductInput & { chatSnapshot?: string; deliver(text: string): Promise<void> }): NanoEvaluationProduct;
   knowledge?: AgentConfiguration['knowledge'];
   reasoningEffort?: string;
   allowModelCalls: boolean;
   /** Used by deterministic integration tests, not a CLI injection point. */
   environment?: NodeJS.ProcessEnv;
 }
-export interface NanoEvaluationProduct {
+export interface NanoEvaluationProduct extends EvaluationProductCallbacks {
   /** Import an arrived segment and return its stored IM message IDs in original order. */
   importSession(session: EvaluationHistory['sessions'][number]): string[];
   /** Seal a consistent chat database for independent cold answer copies. */
   snapshot(path: string): Promise<void>;
   /** Admit a question through the product and return its actual wake input ID. */
   submit(question: EvaluationQuestion): Promise<string>;
-  /** Use the product's pre-step source synchronization and consumption receipts. */
-  taskContext: { prepare(value: unknown): Promise<unknown>; commit(value: unknown): Promise<unknown> };
-  call(value: unknown): Promise<unknown>;
   close(): Promise<void>;
 }
-interface Identity { nodeId: string; agentId: string; ownerId: string; bindingId: string; conversationId: string; rootSessionId: string }
 interface Audit { requests: string; deniedTools: number; importedSessions: number; importedMessages: number; usage: EvaluationUsage }
 interface Running { client: RuntimeClient; peer: RpcPeer; socket: Socket; socketDir: string; dir: string; workspace: string; rootSessionId: string; binding: SessionBinding; product?: NanoEvaluationProduct; audit?: Audit; stopping?: Promise<void> }
-interface Prepared { workspace: string; chatSnapshot: string; identity: Identity }
+interface Prepared { workspace: string; chatSnapshot: string; identity: EvaluationIdentity }
 
 /** Exercise Nano's native memory services while keeping benchmark control data outside them. */
 export class NanoMemoryCandidate implements MemoryCandidate {
@@ -69,9 +66,7 @@ export class NanoMemoryCandidate implements MemoryCandidate {
     this.stopped = false;
     const started = Date.now();
     let run: Running | undefined;
-    const bindingId = randomUUID();
-    const identity: Identity = { nodeId: randomUUID(), agentId: `pa_${bindingId.replaceAll('-', '').slice(0, 12)}`, ownerId: randomUUID(), bindingId,
-      conversationId: `c_${randomUUID().replaceAll('-', '').slice(0, 12)}`, rootSessionId: randomUUID() };
+    const identity = freshEvaluationIdentity();
     const sources = [identity.conversationId];
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -91,7 +86,7 @@ export class NanoMemoryCandidate implements MemoryCandidate {
       await this.stop(run);
       if (result.status !== 'ready') return { status: result.status, receipt, reason: result.reason ?? 'Memory preparation incomplete' };
       const workspace = join(run.dir, 'prepared');
-      await copyMemory(run.workspace, workspace);
+      await copyPreparedMemory(run.workspace, workspace, 'required');
       const preparedRef = join(run.dir, 'prepared.json');
       await writeFile(preparedRef, JSON.stringify({ workspace, chatSnapshot, identity } satisfies Prepared));
       return { status: 'ready', preparedRef, receipt };
@@ -179,14 +174,14 @@ export class NanoMemoryCandidate implements MemoryCandidate {
     if (this.active === run) this.active = undefined;
   }
 
-  private async launch(stage: 'prepare' | 'answer', identity: Identity, limits: EvaluationLimits,
+  private async launch(stage: 'prepare' | 'answer', identity: EvaluationIdentity, limits: EvaluationLimits,
     history?: EvaluationHistory, prepared?: Prepared): Promise<Running> {
-    const { nodeId, agentId, ownerId, bindingId, conversationId, rootSessionId } = identity;
+    const { nodeId, agentId, ownerId, conversationId, rootSessionId } = identity;
     await mkdir(this.options.root, { recursive: true });
     const dir = await mkdtemp(join(resolve(this.options.root), `${stage}-`));
     const home = join(dir, 'runtime'), workspace = join(dir, 'workspace');
     await mkdir(home); await mkdir(workspace);
-    if (prepared) await copyMemory(prepared.workspace, workspace);
+    if (prepared) await copyPreparedMemory(prepared.workspace, workspace, 'required');
     const socketDir = await mkdtemp(join(tmpdir(), 'nme-')), socketPath = join(socketDir, 'control');
     await prepareProfile(home, [...this.options.providerPatch, { insert: [{ id: 'nano-memory-evaluation',
       name: '@nano/dsh-integration/evaluation/runtime', config: { socket: socketPath, workspace, agentId, ownerId, rootSessionId, conversationId, stage, audit: dir, limits,
@@ -197,20 +192,17 @@ export class NanoMemoryCandidate implements MemoryCandidate {
       onLog: text => appendFileSync(join(dir, 'runtime.log'), text) });
     const socket = new Socket();
     // Install ownership before any awaited runtime initialization, so deadlines can kill it.
-    const binding = { sessionId: rootSessionId, agentId, ownerId, cwd: workspace, revision: '1' };
-    const run: Running = { client, socket, peer: new RpcPeer(socket, socket), dir, socketDir, workspace, rootSessionId, binding };
+    const binding = evaluationSession(identity, workspace);
+    const run: Running = { client, socket, peer: RpcPeer.open('evaluation', socket, socket), dir, socketDir, workspace, rootSessionId, binding };
     this.active = run;
-    const deliveries: string[] = [];
+    const { deliver } = evaluationDeliveries(dir);
     await writeFile(join(dir, 'deliveries.json'), '[]');
-    client.rpc.handle('product.call', value => run.product!.call(value));
-    client.rpc.handle('product.task_context.prepare', value => run.product!.taskContext.prepare(value));
-    client.rpc.handle('product.task_context.commit', value => run.product!.taskContext.commit(value));
+    registerEvaluationProduct(client.rpc, () => run.product!);
     run.peer.handle('history.append', value => run.product!.importSession(value as EvaluationHistory['sessions'][number]));
     try {
       if (this.stopped) throw new Error('Evaluation cancelled');
-      const configuration: ProductConfiguration = { agentId, workspace, revision: '1', mode: 'global', provider: this.options.provider,
-        model: this.options.model, reasoningEffort: this.options.reasoningEffort, maxTokens: limits.maxOutputTokens,
-        personal: { bindingId, ownerId, conversationId, epoch: 1 },
+      const configuration: ProductConfiguration = { agentId, workspace, revision: '1', mode: 'global',
+        ...evaluationModelAndOwner(this.options, limits.maxOutputTokens, identity),
         features: { dreaming: stage === 'prepare', skill_creation: false, task_graph: false, heartbeat: false, cron_scheduling: false },
         skillRoots: [{ path: this.options.builtinSkillsRoot, source: 'builtin' }],
         skillSelection: { mode: 'explicit_allowlist', names: ['nano-memory', 'nano-interactive-ui'] },
@@ -223,9 +215,9 @@ export class NanoMemoryCandidate implements MemoryCandidate {
             ...this.options.knowledge?.dreaming,
           },
         } };
-      run.product = this.options.createProduct({ configuration, binding, runtime: {request: typedRuntimeRequest(client.rpc.request.bind(client.rpc)), onNotification: client.rpc.onNotification.bind(client.rpc)}, directory: dir,
+      run.product = this.options.createProduct({ configuration, binding, runtime: evaluationProductPort(client.rpc), directory: dir,
         nodeId, startTime: history?.sessions[0]?.timestamp ?? 0, chatSnapshot: prepared?.chatSnapshot,
-        deliver: async text => { deliveries.push(text); await writeFile(join(dir, 'deliveries.json'), JSON.stringify(deliveries)); } });
+        deliver });
       await client.rpc.request('initialize', { protocol: 1, agents: [configuration],
         bindings: [binding] });
       await new Promise<void>((resolveConnect, reject) => {
@@ -236,21 +228,9 @@ export class NanoMemoryCandidate implements MemoryCandidate {
   }
 }
 
-async function copyMemory(sourceWorkspace: string, targetWorkspace: string) {
-  const source = join(sourceWorkspace, '.nanoassistant/memory');
-  // The answer file tools never receive symlinks back into the source runtime.
-  const check = async (path: string): Promise<void> => {
-    const info = await lstat(path); if (info.isSymbolicLink()) throw new Error('Prepared memory contains a symlink');
-    if (info.isDirectory()) for (const name of await readdir(path)) if (name !== '.git') await check(join(path, name));
-  };
-  await check(source);
-  await mkdir(join(targetWorkspace, '.nanoassistant/maintenance'), { recursive: true });
-  await cp(source, join(targetWorkspace, '.nanoassistant/memory'), { recursive: true, filter: path => !path.split('/').includes('.git') });
-  await cp(join(sourceWorkspace, '.nanoassistant/maintenance/documents.json'), join(targetWorkspace, '.nanoassistant/maintenance/documents.json'));
-}
-
 export {
   NanoDolphinBenchController,
+  type DolphinBenchApprovalMode,
   type DolphinBenchArm,
   type DolphinBenchHostOptions,
   type DolphinBenchIdentity,
@@ -258,6 +238,7 @@ export {
 export {
   NanoHaloEvaluationController,
   freezeHaloColdSnapshot,
+  HALO_LOCAL_PREP_TOOLS,
   HALO_MCP_TOOLS,
   HALO_READ_TOOLS,
   HALO_WRITE_TOOLS,

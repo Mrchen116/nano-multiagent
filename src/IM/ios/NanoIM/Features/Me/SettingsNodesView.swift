@@ -121,7 +121,14 @@ struct SettingsNodeView: View {
                         LabeledContent(L("版本", "Version"), value: node.version)
                     }
                 }
-                Section { NavigationLink { ModelServicesView(client: client, nodeID: node.node_id) } label: { Label(L("模型服务", "Model services"), systemImage: "square.stack.3d.up") } }
+                Section {
+                    NavigationLink { ModelServicesView(client: client, nodeID: node.node_id) } label: { Label(L("模型服务", "Model services"), systemImage: "square.stack.3d.up") }
+                    NavigationLink {
+                        NodeRuntimeSettingsView(client: client, node: node, canManage: canManage)
+                    } label: {
+                        Label(L("后台执行引擎与审批模型", "Execution engines & approval model"), systemImage: "cpu")
+                    }
+                }
                 if let update = node.update {
                     ComputerUpdateSection(client: client, nodeID: node.id, update: update, canManage: canManage, refresh: refresh)
                 }

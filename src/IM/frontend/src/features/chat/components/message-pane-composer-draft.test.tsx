@@ -1,13 +1,15 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withQueryClient } from "../../../test/query-providers";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { StrictMode, type ComponentProps } from "react";
+import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
+import { setDesktopBootContextForTest } from "../../../desktop/desktop-context";
 import { setLanguage } from "../../../i18n";
 import type { Conversation } from "../chat-types";
-import { forgetComposerConversation, restoreComposerMembership, type ComposerSnapshot } from "./composer-draft-store";
-import { MessagePane } from "./message-pane";
+import { composerStoreFor, forgetComposerConversation, resetComposerStores, restoreComposerMembership, subscribeComposerStore, type ComposerSnapshot } from "./composer-draft-store";
+import type { MessagePaneProps } from "./message-pane";
+import { pane, plannerConversation } from "./message-pane-test-fixture";
 import { registerDraftHandle, unregisterDraftHandle } from '../interaction-background';
 
 vi.mock("../../settings/agents/im-agent-config-api", async importOriginal => ({
@@ -15,40 +17,13 @@ vi.mock("../../settings/agents/im-agent-config-api", async importOriginal => ({
   getAgentRole: vi.fn().mockResolvedValue({content:"",version:null}),
 }));
 
-const CONV_A: Conversation = {
-  id: "c1",
-  title: "Planner",
-  participants: [{ type: "agent", id: "a-planner", display_name: "Planner" }],
-  participant_ids: ["a-planner"],
-  type: "direct",
-  direct_kind: "agent",
-  owner_id: "u1",
-  creator_id: "u1",
-  is_pinned: false,
-  is_muted: false,
-  unread_count: 0,
-  last_message_preview: null,
-  last_message_at: null,
-  created_at: "2026-01-01T00:00:00Z"
-};
+const CONV_A = plannerConversation();
 
 const CONV_B: Conversation = {
   ...CONV_A,
   id: "c2",
   title: "Writer"
 };
-
-function pane(conversation: Conversation, extra: Partial<ComponentProps<typeof MessagePane>> = {}) {
-  return (
-    <MessagePane
-      conversation={conversation}
-      messages={[]}
-      mentionCandidates={[]}
-      onSend={() => {}}
-      {...extra}
-    />
-  );
-}
 
 describe("MessagePane composer drafts are per conversation", () => {
   it("does not carry an unsent draft into another conversation", async () => {
@@ -140,19 +115,44 @@ describe("MessagePane composer drafts are per conversation", () => {
     });
   });
 
+  it("keeps another account's editor and send slot independent while an earlier send is pending", async () => {
+    let confirm!: () => void;
+    const first = vi.fn(() => new Promise<void>(resolve => { confirm = resolve; }));
+    const second = vi.fn().mockResolvedValue(undefined);
+    const view = render(pane(CONV_A, {selfUserId: "alice", onSend: first}));
+    fireEvent.change(screen.getByRole("textbox"), {target: {value: "Alice's message"}});
+    fireEvent.submit(screen.getByRole("textbox").closest("form")!);
+    await waitFor(() => expect(first).toHaveBeenCalledTimes(1));
+    view.rerender(pane(CONV_A, {selfUserId: "bob", onSend: second}));
+    expect(screen.getByRole("textbox")).toBeEnabled();
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    fireEvent.change(screen.getByRole("textbox"), {target: {value: "Bob's message"}});
+    await act(async () => { confirm(); });
+    expect(screen.getByRole("textbox")).toHaveValue("Bob's message");
+    fireEvent.submit(screen.getByRole("textbox").closest("form")!);
+    await waitFor(() => expect(second).toHaveBeenCalledWith("Bob's message", [], undefined, expect.any(String)));
+  });
+
   it("keeps a completed upload on the conversation that started it", async () => {
     let resolveUpload: (attachment: { url: string; content_type: string; file_name: string }) => void = () => {};
     const uploadAttachment = vi.fn(() => new Promise<{ url: string; content_type: string; file_name: string }>((resolve) => {
       resolveUpload = resolve;
     }));
-    const { rerender } = render(pane(CONV_A, { uploadAttachment }));
+    const store = new Map<string, ComposerSnapshot>();
+    const revisions: Array<[string, string | undefined]> = [];
+    const unsubscribe = subscribeComposerStore(store, id => {
+      const saved = store.get(id);
+      if (saved?.uploads?.[0]) revisions.push([saved.uploads[0].status, saved.revision]);
+    });
+    const props = {composerStore: store, uploadAttachment};
+    const { rerender } = render(pane(CONV_A, props));
     const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
     fireEvent.drop(composer.closest("[data-dragging]") as HTMLElement, {
       dataTransfer: { files: [new File(["img"], "shot.png", { type: "image/png" })], types: ["Files"] }
     });
     await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(1));
 
-    rerender(pane(CONV_B, { uploadAttachment }));
+    rerender(pane(CONV_B, props));
     resolveUpload({
       url: "http://im.local/im/uploads/shot.png",
       content_type: "image/png",
@@ -162,8 +162,32 @@ describe("MessagePane composer drafts are per conversation", () => {
       expect(screen.queryByRole("button", { name: "Remove shot.png" })).not.toBeInTheDocument();
     });
 
-    rerender(pane(CONV_A, { uploadAttachment }));
+    rerender(pane(CONV_A, props));
     expect(await screen.findByRole("button", { name: "Remove shot.png" })).toBeInTheDocument();
+    unsubscribe();
+    expect(revisions.map(([status]) => status)).toEqual(["queued", "uploading", "ready"]);
+    expect(revisions[1][1]).toBe(revisions[0][1]);
+    expect(revisions[2][1]).not.toBe(revisions[0][1]);
+  });
+
+  it("restores edits made in the Desktop composer and keeps the same draft revision when dismissing slash", () => {
+    setDesktopBootContextForTest({ imOrigin: "https://drafts.test", contextEpoch: 2, platform: "darwin-arm64" });
+    try {
+      const view = render(pane(CONV_A, {selfUserId: "me"}));
+      fireEvent.change(screen.getByRole("textbox"), {target: {value: "/"}});
+      const revision = composerStoreFor("me").get(CONV_A.id)!.revision;
+      expect(revision).toEqual(expect.any(String));
+      fireEvent.keyDown(window, {key: "Escape"});
+      const key = "crewden:composer-drafts::https://drafts.test::2::me";
+      const saved = sessionStorage.getItem(key)!;
+      expect(JSON.parse(saved)[CONV_A.id]).toMatchObject({draft: "/", revision, slashDismissed: true});
+      view.unmount();
+      resetComposerStores();
+      sessionStorage.setItem(key, saved);
+      render(pane(CONV_A, {selfUserId: "me"}));
+      expect(screen.getByRole("textbox")).toHaveValue("/");
+      expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    } finally { setDesktopBootContextForTest(undefined); }
   });
 
   it("does not clear text edited while the submitted message waits for its card save", async () => {
@@ -347,8 +371,8 @@ it("keeps failed files across chats and sends only text without consuming attach
 it("fills a first PA example without sending or replacing an existing draft", async () => {
   setLanguage('en');
   const onSend = vi.fn();
-  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
-  const withGuide = (conversation:Conversation, extra:Partial<ComponentProps<typeof MessagePane>>={}) => <QueryClientProvider client={client}>{pane(conversation,extra)}</QueryClientProvider>;
+  const client = createTestQueryClient();
+  const withGuide = (conversation:Conversation, extra:Partial<MessagePaneProps>={}) => withQueryClient(client, pane(conversation,extra));
   const cooperationAgent = {id:"a-planner",name:"Planner",personal:true,online:true};
   const {rerender,unmount} = render(withGuide(CONV_A, { cooperationAgent, onSend}));
   const example='I have an idea I haven’t quite figured out. Help me think it through. Start by asking what I want to do, one question at a time.';
@@ -382,8 +406,11 @@ it("disables cooperation prompts while an attachment is uploading or waiting to 
   setLanguage('en');
   let rejectUpload!: (reason: Error) => void;
   const uploadAttachment = vi.fn(() => new Promise<{url:string}>((_resolve,reject) => { rejectUpload=reject; }));
-  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
-  const {unmount} = render(<QueryClientProvider client={client}>{pane(CONV_A,{cooperationAgent:{id:"a-planner",name:"Planner",personal:true,online:true},uploadAttachment})}</QueryClientProvider>);
+  const client = createTestQueryClient();
+  const {unmount} = render(withQueryClient(
+    client,
+    pane(CONV_A,{cooperationAgent:{id:"a-planner",name:"Planner",personal:true,online:true},uploadAttachment}),
+  ));
   const example=/Untangle an idea/;
   expect(await screen.findByRole('button',{name:example})).toBeEnabled();
   fireEvent.drop(screen.getByRole('textbox').closest('[data-dragging]')!,{

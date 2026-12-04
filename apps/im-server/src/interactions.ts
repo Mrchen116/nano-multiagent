@@ -1,3 +1,4 @@
+import { chatHttp } from '@nano/product-contracts/im-chat-http';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import { mergeStatements } from '@openuidev/lang-core';
 import type { FastifyRequest } from 'fastify';
@@ -6,6 +7,7 @@ import { body, fail, now, one, params, transaction, type ImContext, type Row } f
 import { agentAvailable } from './identity.js';
 import { conversationAccess } from './conversation-access.js';
 import { InteractiveSourceError, interactionState, validateInteractiveSource, type InteractiveSchema } from './interactive-source.js';
+import { syncMessageFts } from './lexical-search.js';
 
 /** Own immutable UI records, private drafts, and viewer-specific submission identity. */
 export class Interactions {
@@ -84,6 +86,7 @@ export class Interactions {
     const {searchText, previewTitle, ...actionRegistry} = registry;
     this.db.prepare('INSERT INTO message_interactive(message_id,format,catalog_version,source,registry_json,search_text,preview_title,supersedes_message_id,publication_json) VALUES(?,?,?,?,?,?,?,?,?)')
       .run(id, value.format, value.catalog_version, value.source, JSON.stringify(actionRegistry), searchText, previewTitle, value.supersedes_message_id ?? null, publication);
+    syncMessageFts(this.db, id);
   }
   /** Read only the authenticated viewer's draft after ordinary conversation access. */
   readDraft(req: FastifyRequest): Row {
@@ -107,7 +110,7 @@ export class Interactions {
     this.ctx.messaging.access(p, cid, undefined, 'write');
     const source = this.source(mid, cid); this.writable(source);
     const {state} = this.state(source, b.state);
-    if (!Number.isSafeInteger(b.expected_draft_revision) || b.expected_draft_revision < 0) fail(422, 'expected_draft_revision required');
+    if (!chatHttp.saveInteractionDraft.body.shape.expected_draft_revision.safeParse(b.expected_draft_revision).success) fail(422, 'expected_draft_revision required');
     transaction(this.db, () => {
       this.db.prepare('INSERT OR IGNORE INTO interaction_drafts(source_message_id,user_id) VALUES(?,?)').run(mid, p.id);
       const changed = this.db.prepare('UPDATE interaction_drafts SET draft_revision=draft_revision+1,state_json=?,updated_at=?,submission_message_id=NULL WHERE source_message_id=? AND user_id=? AND draft_revision=?')
@@ -159,8 +162,11 @@ export class Interactions {
   copy(ids: Map<string, string>): void {
     for (const [oldId, newId] of ids) {
       const old = one(this.db, 'SELECT * FROM message_interactive WHERE message_id=?', oldId);
-      if (old) this.db.prepare('INSERT INTO message_interactive(message_id,format,catalog_version,source,registry_json,search_text,preview_title,supersedes_message_id,superseded_by,read_only) VALUES(?,?,?,?,?,?,?,?,?,1)').run(newId, old.format, old.catalog_version, old.source, old.registry_json, old.search_text, old.preview_title,
-        ids.get(old.supersedes_message_id) ?? null, ids.get(old.superseded_by) ?? null);
+      if (old) {
+        this.db.prepare('INSERT INTO message_interactive(message_id,format,catalog_version,source,registry_json,search_text,preview_title,supersedes_message_id,superseded_by,read_only) VALUES(?,?,?,?,?,?,?,?,?,1)').run(newId, old.format, old.catalog_version, old.source, old.registry_json, old.search_text, old.preview_title,
+          ids.get(old.supersedes_message_id) ?? null, ids.get(old.superseded_by) ?? null);
+        syncMessageFts(this.db, newId);
+      }
       const reply = one(this.db, 'SELECT interaction_reply_json FROM messages WHERE id=?', newId)?.interaction_reply_json;
       if (reply) {
         const snapshot = JSON.parse(reply);

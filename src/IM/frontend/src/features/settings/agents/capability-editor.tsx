@@ -16,7 +16,7 @@ import {
   type PluginToolCatalogEntry,
 } from "@nano/product-contracts/capabilities";
 import { useTranslation } from "../../../i18n";
-import { getAgentCapabilityUsage, type CapabilitySnapshot, type PluginText } from "./im-agent-config-api";
+import { getAgentCapabilityUsage, type AgentAllowlistOption, type CapabilitySnapshot, type PluginText } from "./im-agent-config-api";
 
 export function localizePluginText(text: PluginText | null | undefined, language: string): string | undefined {
   if (!text) return undefined;
@@ -53,6 +53,22 @@ export function capabilityCatalog(
     };
   }
   return { ...baseCatalog, fixed_tools: fixed, plugin_tools: pluginTools };
+}
+
+/** Project the selected and fixed tools into the editor, including names missing from the live catalog. */
+export function agentToolChoices(tools: AgentAllowlistOption[], effective: string[], fixed: string[], missing: string[] = []) {
+  const allowsPlugins = effective.includes("plugin_manager");
+  const unlisted = [...missing, ...fixed.filter(name => !tools.some(tool => tool.name === name))];
+  return {
+    selected: [...new Set([...effective, ...fixed])].filter(name => name !== "memory"),
+    fixed,
+    options: [
+      ...tools.map(tool => tool.source_group === "workspace"
+        ? { ...tool, enabled: fixed.includes(tool.name) || (allowsPlugins && tool.enabled !== false) }
+        : tool),
+      ...unlisted.map(name => ({ name })),
+    ],
+  };
 }
 
 export function restoreBlockedCapabilities<T extends CapabilityDraft>(
@@ -209,14 +225,6 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
     if (!latest.current) return;
     void apply([{ kind: "tool", name, enabled }]);
   }
-  function tools(names: string[]) {
-    if (!latest.current) return;
-    const current = latest.current;
-    const effectivePersonal = personal || Boolean(current.personal_agent);
-    const catalog = capabilityCatalog(caps, current.work_mode, effectivePersonal, current, i18n.language);
-    const selected = [...new Set([...effectiveSelectedTools(current, catalog), ...catalog.fixed_tools])];
-    void apply([...new Set([...selected, ...names])].filter(n => selected.includes(n) !== names.includes(n)).map(name => ({ kind: "tool", name, enabled: names.includes(name) })));
-  }
   function skills(disabled: string[]) {
     if (!latest.current) return;
     const current = latest.current;
@@ -230,5 +238,5 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
     setDraft(current => current ? restoreBlockedCapabilities(current, blocks, caps, personal) : current);
     show(blocks); return true;
   }
-  return { apply, toggleTool, tools, skills, reject, toast: toast ? <CapabilityToast {...toast} /> : null };
+  return { apply, toggleTool, skills, reject, toast: toast ? <CapabilityToast {...toast} /> : null };
 }

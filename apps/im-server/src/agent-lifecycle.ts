@@ -1,3 +1,5 @@
+import { settingsHttp } from '@nano/product-contracts/im-settings-http';
+import { jsonRouteOptions } from './json-response.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
 import type { FastifyInstance } from 'fastify';
@@ -71,7 +73,7 @@ export class AgentLifecycles {
    */
   change(agentId:string,userId:string,input:Row,retry=false):AgentLifecycleSnapshot {
     if(typeof input.request_id!=='string'||!input.request_id.trim()||input.request_id.length>200)fail(422,'request_id_required');
-    if(!retry&&(typeof input.enabled!=='boolean'||!Number.isInteger(input.expected_revision)))fail(422,'invalid_lifecycle_change');
+    if(!retry&&!settingsHttp.changeLifecycle.bodySchema.safeParse(input).success)fail(422,'invalid_lifecycle_change');
     const intent=retry?'retry':input.enabled?'enabled':'disabled';
     let withdrawals: ReturnType<typeof revokeLostTaskContextAccess> = [];
     const state=transaction(this.ctx.db,()=>{
@@ -93,6 +95,9 @@ export class AgentLifecycles {
         const unsupported=connection&&!connection.agent_lifecycle_v1;
         this.ctx.db.prepare(`UPDATE agent_lifecycle SET desired=?,revision=?,disabled_through_revision=?,request_id=?,actor_user_id=?,requested_at=?,observed=?,confirmed_at=NULL,error_code=?,error_detail=? WHERE agent_id=?`).run(
           intent,revision,intent==='disabled'?revision:current.disabled_through_revision,input.request_id,userId,now(),intent==='enabled'?'enabling':unsupported?'stop_unconfirmed':'stopping',unsupported?'node_upgrade_required':null,unsupported?'Update this node to confirm all managed execution has stopped':null,agentId);
+        if(intent==='disabled') {
+          this.ctx.db.prepare("UPDATE agent_event_deliveries SET status='dropped_disabled',delivered_at=? WHERE agent_id=? AND status='queued'").run(now(),agentId);
+        }
         withdrawals=revokeLostTaskContextAccess(this.ctx.db,before,userId);
       }
       if(retry&&current.observed==='stop_unconfirmed'&&current.error_code!=='node_upgrade_required') {
@@ -158,12 +163,13 @@ export function registerAgentLifecycleRoutes(app:FastifyInstance,ctx:ImContext):
     if(write&&(user.username.startsWith('agent:')||user.owner_id!==profile.owner_id))fail(403,'agent_owner_required');
     return {user,profile};
   };
-  app.get('/im/v1/agents/:agent_id/lifecycle',async(req,reply)=>{
+  app.route({...jsonRouteOptions(settingsHttp.lifecycle), handler: async(req,reply)=>{
     reply.header('Cache-Control','private, no-store');const {user,profile}=authorize(req,false);
     const state=lifecycle(ctx.db,profile.agent_id);
     return user.owner_id===profile.owner_id?state:{...state,error_detail:null,process_instance_id:null};
-  });
-  for(const [method,url,retry] of [['PUT','/im/v1/agents/:agent_id/lifecycle',false],['POST','/im/v1/agents/:agent_id/lifecycle/retry',true]] as const)app.route({method,url,handler:async(req,reply)=>{
+  }});
+  for(const operation of [settingsHttp.changeLifecycle,settingsHttp.retryLifecycle])app.route({...jsonRouteOptions(operation),handler:async(req,reply)=>{
+    const retry = operation === settingsHttp.retryLifecycle;
     const {user,profile}=authorize(req,true),state=service.change(profile.agent_id,user.id,body(req),retry);
     reply.header('Cache-Control','private, no-store').code(state.applied_revision===state.revision&&state.observed===state.desired?200:202);return state;
   }});

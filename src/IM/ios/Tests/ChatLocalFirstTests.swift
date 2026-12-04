@@ -21,8 +21,7 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testOfflineColdStartPaintsStoredContentAndKeepsItOnFailure() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a", "b"], messages: 2)
+        let (store, stub) = try await seededStore(conversations: ["a", "b"], messages: 2)
         store.resetProjection()
         // The next launch has no process state; only the partition is available.
         await store.loadSeed()
@@ -41,11 +40,10 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testFirstSnapshotIsTheOnlyAuthorityForAbsence() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a", "b"], messages: 0)
+        let (store, stub) = try await seededStore(conversations: ["a", "b"], messages: 0)
         // A `/conversations` page that omits `b` says nothing about access to `b`.
         // A real list response is `{"items": [...]}`; encode the row instead of inventing a page type.
-        let row = try JSONSerialization.jsonObject(with: JSONEncoder().encode(try conversation("a")))
+        let row = try JSONSerialization.jsonObject(with: wireFixture(try conversation("a")))
         await stub.setList(try JSONSerialization.data(withJSONObject: ["items": [row]]))
         await store.loadConversations()
         XCTAssertEqual(store.conversations.map(\.id).sorted(), ["a", "b"])
@@ -53,8 +51,7 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testColdStartNeverResendsAPendingAttempt() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a"], messages: 0)
+        let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
         try await seedPending(store)
         await store.recoverPending()
         let posts = await stub.postPaths()
@@ -65,17 +62,16 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testMembershipRenameRechecksWithoutClearingTheTimeline() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["chat"], messages: 3)
-        await stub.setDetail(try JSONEncoder().encode(try conversation("chat", title: "Original")))
+        let (store, stub) = try await seededStore(conversations: ["chat"], messages: 3)
+        await stub.setDetail(try wireFixture(try conversation("chat", title: "Original")))
         await store.openConversation("chat")
         XCTAssertEqual(store.inspectedConversation?.title, "Original", "Exercise the detail projection used by the open conversation view")
         XCTAssertEqual(store.timelines["chat"]?.count, 3)
         // A read acknowledgement can carry metadata captured before the rename.
-        await stub.hold("/im/v1/conversations/chat/read", body: try JSONEncoder().encode(try conversation("chat", title: "Original")))
+        await stub.hold("/im/v1/conversations/chat/read", body: try wireFixture(try conversation("chat", title: "Original")))
         let read = Task { await store.markRead("chat", messageID: "m3") }
         await stub.waitUntilHeld()
-        await stub.setDetail(try JSONEncoder().encode(try conversation("chat", title: "Renamed")))
+        await stub.setDetail(try wireFixture(try conversation("chat", title: "Renamed")))
 
         await store.consume(try membershipEvent("chat"))
         XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1", "m2", "m3"], "a rename must not empty the timeline")
@@ -100,12 +96,11 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testUnchangedReadAcknowledgementDoesNotInvalidateTheTimelineView() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["chat"], messages: 1)
-        await stub.setDetail(try JSONEncoder().encode(try conversation("chat")))
+        let (store, stub) = try await seededStore(conversations: ["chat"], messages: 1)
+        await stub.setDetail(try wireFixture(try conversation("chat")))
         await store.openConversation("chat")
         let value = try XCTUnwrap(store.conversations.first)
-        await stub.hold("/im/v1/conversations/chat/read", body: try JSONEncoder().encode(value))
+        await stub.hold("/im/v1/conversations/chat/read", body: try wireFixture(value))
         let read = Task { await store.markRead("chat", messageID: "m1") }
         await stub.waitUntilHeld()
         withObservationTracking {
@@ -127,8 +122,7 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testMembershipRemovalRevokesAndWritesATombstone() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["chat"], messages: 2)
+        let (store, stub) = try await seededStore(conversations: ["chat"], messages: 2)
         try await seedPending(store, conversation: "chat", key: "k")
         await store.loadChat("chat")
         await stub.setDetail(nil, status: 403)
@@ -149,8 +143,7 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testMembershipCheckFailureDecidesNothing() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["chat"], messages: 1)
+        let (store, stub) = try await seededStore(conversations: ["chat"], messages: 1)
         await stub.failDetail(URLError(.timedOut))
 
         await store.consume(try membershipEvent("chat"))
@@ -166,9 +159,8 @@ final class ChatLocalFirstTests: XCTestCase {
 
     func testLateListAndDetailCannotUndoNewerSnapshotRevocation() async throws {
         for path in ["/im/v1/conversations", "/im/v1/conversations/chat"] {
-            let (store, stub) = try await makeStore()
-            await seed(store, conversations: ["chat"], messages: 1)
-            let row = try JSONEncoder().encode(try conversation("chat", title: "Old"))
+            let (store, stub) = try await seededStore(conversations: ["chat"], messages: 1)
+            let row = try wireFixture(try conversation("chat", title: "Old"))
             let body = path.hasSuffix("/chat") ? row : Data("{\"items\":[\(String(decoding: row, as: UTF8.self))]}".utf8)
             await stub.hold(path, body: body)
             let request = Task {
@@ -194,10 +186,9 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testLatePageCannotFallBackToMemoryAfterPartitionCloses() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["chat"], messages: 0)
-        let row = try JSONEncoder().encode(TimelineItem(type: "message", message: try message(1, conversation: "chat")))
-        await stub.hold("/im/v1/conversations/chat/messages", body: Data("{\"items\":[\(String(decoding: row, as: UTF8.self))]}".utf8))
+        let (store, stub) = try await seededStore(conversations: ["chat"], messages: 0)
+        let row = try wireFixture(TimelineItem(type: "message", message: try message(1, conversation: "chat")))
+        await stub.hold("/im/v1/conversations/chat/messages", body: Data("{\"next_before_message_id\":null,\"items\":[\(String(decoding: row, as: UTF8.self))]}".utf8))
         let request = Task { await store.loadChat("chat") }
         await stub.waitUntilHeld()
         let repository = try XCTUnwrap(store.repository)
@@ -208,8 +199,7 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testDiscardSurvivesProjectionResetAndRepositoryReopen() async throws {
-        let (store, _) = try await makeStore()
-        await seed(store, conversations: ["chat"], messages: 2)
+        let (store, _) = try await seededStore(conversations: ["chat"], messages: 2)
         await store.consume(try JSONDecoder().decode(UserEvent.self, from: Data("""
             {"op":"event","event_id":10,"event_type":"message.discarded","data":{"conversation_id":"chat","message_id":"m2"}}
             """.utf8)))
@@ -222,9 +212,8 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testCachedChatEntryPaintsBeforeDetailResponse() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["chat"], messages: 2)
-        await stub.hold("/im/v1/conversations/chat", body: try JSONEncoder().encode(try conversation("chat")))
+        let (store, stub) = try await seededStore(conversations: ["chat"], messages: 2)
+        await stub.hold("/im/v1/conversations/chat", body: try wireFixture(try conversation("chat")))
         let entry = Task { await store.openConversation("chat") }
         await stub.waitUntilHeld()
         XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1", "m2"], "detail timeouts must not gate local history")
@@ -233,12 +222,11 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testMembershipFailureCanRetryWithoutReconnect() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["chat"], messages: 1)
+        let (store, stub) = try await seededStore(conversations: ["chat"], messages: 1)
         await stub.setDetail(nil, status: 503)
         await store.consume(try membershipEvent("chat"))
         XCTAssertTrue(store.checkingAccess.contains("chat"))
-        await stub.setDetail(try JSONEncoder().encode(try conversation("chat")))
+        await stub.setDetail(try wireFixture(try conversation("chat")))
         await store.retryAccess("chat")
         XCTAssertFalse(store.checkingAccess.contains("chat"))
         XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1"])
@@ -246,15 +234,14 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testMembershipFailureAutomaticallyRecoversFromFullSyncWithoutReconnect() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["chat"], messages: 1)
+        let (store, stub) = try await seededStore(conversations: ["chat"], messages: 1)
         store.selectedID = "chat"
         store.connection = .offline(attempt: 2, nextRetryAt: nil)
         let transportSince = store.continuity.transportSince
         await stub.failMessages(URLError(.timedOut))
         await store.loadChat("chat")
         await stub.setDetail(nil, status: 503)
-        let row = try JSONSerialization.jsonObject(with: JSONEncoder().encode(try conversation("chat")))
+        let row = try JSONSerialization.jsonObject(with: wireFixture(try conversation("chat")))
         await stub.hold("/im/v1/sync", body: try JSONSerialization.data(withJSONObject: ["items": [row], "max_event_id": 20]))
         await store.consume(try membershipEvent("chat"))
         await stub.waitUntilHeld()
@@ -278,7 +265,7 @@ final class ChatLocalFirstTests: XCTestCase {
 
     func testFullSyncDoesNotPublishOnlineBeforeASocketTicketReturns() async throws {
         let (store, stub) = try await makeStore()
-        let row = try JSONSerialization.jsonObject(with: JSONEncoder().encode(try conversation("chat")))
+        let row = try JSONSerialization.jsonObject(with: wireFixture(try conversation("chat")))
         await stub.setSync(try JSONSerialization.data(withJSONObject: ["items": [row], "max_event_id": 20]))
         // Invalid ticket body ensures releasing the canceled task cannot open a real socket.
         await stub.hold("/im/v1/auth/ws-ticket", body: Data("{}".utf8))
@@ -292,8 +279,7 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testFullSyncClearsACardLedgerLeftBehindAnExistingRevocation() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["chat"], messages: 0)
+        let (store, stub) = try await seededStore(conversations: ["chat"], messages: 0)
         let repository = try XCTUnwrap(store.repository)
         let context = try await repository.writeContext()
         try await repository.revoke("chat", reason: .snapshotAbsent, write: context)
@@ -318,8 +304,7 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testSnapshotCleanupFailureBlocksOldContentAndRetriesEveryConfirmedRevocation() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a", "b"], messages: 1)
+        let (store, stub) = try await seededStore(conversations: ["a", "b"], messages: 1)
         let repository = try XCTUnwrap(store.repository)
         let fixture = try DatabaseQueue(path: repository.location.databaseURL.path)
         try await fixture.write { db in
@@ -347,9 +332,8 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testOlderPendingReloadCannotClearANewWriterThatFinishedAfterItsSnapshot() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a"], messages: 0)
-        let gate = PendingReadGate()
+        let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
+        let gate = ChatReadGate()
         let reload = Task {
             await store.reloadPending { repository in
                 let snapshot = try await repository.pendingAttempts()
@@ -372,11 +356,10 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testOlderPendingReloadCannotRestoreAnAttemptThatWasJustResolved() async throws {
-        let (store, _) = try await makeStore()
-        await seed(store, conversations: ["a"], messages: 0)
+        let (store, _) = try await seededStore(conversations: ["a"], messages: 0)
         try await seedPending(store)
         await store.reloadPending()
-        let gate = PendingReadGate()
+        let gate = ChatReadGate()
         let reload = Task {
             await store.reloadPending { repository in
                 let snapshot = try await repository.pendingAttempts()
@@ -396,11 +379,10 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testOverlappingDraftFlushesKeepTheNewerConversationSnapshot() async throws {
-        let (store, _) = try await makeStore()
-        await seed(store, conversations: ["a", "b"], messages: 0)
+        let (store, _) = try await seededStore(conversations: ["a", "b"], messages: 0)
         store.setDraft("a", "a0")
         store.setDraft("b", "b0")
-        let gate = PendingReadGate()
+        let gate = ChatReadGate()
         let older = Task {
             await store.flushDrafts { repository, id, body, reply in
                 if id == "a" { await gate.enter() }
@@ -424,10 +406,9 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testSendWaitsForOlderMultiConversationFlushBeforeMovingDraftToPending() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a", "b"], messages: 0)
+        let (store, stub) = try await seededStore(conversations: ["a", "b"], messages: 0)
         store.setDraft("a", "a0"); store.setDraft("b", "b0")
-        let gate = PendingReadGate()
+        let gate = ChatReadGate()
         let flushing = Task {
             await store.flushDrafts { repository, id, body, reply in
                 if id == "a" { await gate.enter() }
@@ -454,8 +435,7 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testFailedDraftClearRemainsQueuedAndDoesNotReappearFromRetrySeed() async throws {
-        let (store, _) = try await makeStore()
-        await seed(store, conversations: ["a"], messages: 0)
+        let (store, _) = try await seededStore(conversations: ["a"], messages: 0)
         let repository = try XCTUnwrap(store.repository)
         try await repository.setDraft("a", body: "previous saved draft")
         await store.loadSeed()
@@ -479,10 +459,9 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testSuccessfulEmptyPageFinishesFirstLoadInsteadOfSpinningForever() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a"], messages: 0)
+        let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
         XCTAssertEqual(store.timelinePhase("a"), .loadingFirst)
-        await stub.hold("/im/v1/conversations/a/messages", body: Data(#"{"items":[]}"#.utf8))
+        await stub.hold("/im/v1/conversations/a/messages", body: Data(#"{"items":[],"next_before_message_id":null}"#.utf8))
         let loading = Task { await store.loadChat("a") }
         await stub.waitUntilHeld()
         XCTAssertEqual(store.timelinePhase("a"), .loadingFirst)
@@ -502,10 +481,9 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 
     func testPartialPageWithoutTrimmingShowsNetworkBoundaryAfterStoreReset() async throws {
-        let (store, stub) = try await makeStore()
-        await seed(store, conversations: ["a"], messages: 0)
+        let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
         let items = try (1...2).map { TimelineItem(type: "message", message: try message($0, conversation: "a")) }
-        await stub.setMessages(try JSONEncoder().encode(MessagePage(items: items, next_before_message_id: "m1")))
+        await stub.setMessages(try wireFixture(MessagePage(items: items, next_before_message_id: "m1")))
         await store.loadChat("a")
         XCTAssertEqual(store.timelines["a"]?.count, 2)
         XCTAssertEqual(store.before["a"], "m1")
@@ -521,12 +499,18 @@ final class ChatLocalFirstTests: XCTestCase {
 
     // MARK: - Helpers
 
+    func seededStore(conversations: [String], messages: Int) async throws -> (ChatStore, StubTransport) {
+        let (store, stub) = try await makeStore()
+        await seed(store, conversations: conversations, messages: messages)
+        return (store, stub)
+    }
+
     func makeStore() async throws -> (ChatStore, StubTransport) {
         let base = try XCTUnwrap(root)
         let partition = ChatPartition(origin: origin, userID: user.id)
         let pair = TokenPair(access_token: "access", refresh_token: "refresh", user: user)
-        let transport = StubTransport(pair: try JSONEncoder().encode(pair))
-        let session = Session(baseURL: origin, transport: transport, credentials: TestCredentials(),
+        let transport = StubTransport(pair: try pair.responseFixture())
+        let session = Session(baseURL: origin, transport: transport, credentials: DiscardingCredentials(),
                               sendAttempts: SendAttemptStore(directory: base.appendingPathComponent("legacy")))
         _ = try await session.login(username: "user", password: "test")
         let client = IMClient(baseURL: origin, session: session)
@@ -583,7 +567,7 @@ final class ChatLocalFirstTests: XCTestCase {
     }
 }
 
-private actor PendingReadGate {
+actor ChatReadGate {
     private var entered = false
     private var released = false
     private var reader: CheckedContinuation<Void, Never>?
@@ -613,7 +597,7 @@ actor StubTransport: HTTPTransport {
     private var postRequests: [URLRequest] = []
     private var postObserver: (@Sendable () -> Void)?
     private var messageReads = 0
-    private var messageData = Data(#"{"items":[]}"#.utf8)
+    private var messageData = Data(#"{"items":[],"next_before_message_id":null}"#.utf8)
     private var messagePages: [String: Data] = [:]
     private var messageFailure: URLError?
     private var heldPath: String?
@@ -658,9 +642,9 @@ actor StubTransport: HTTPTransport {
             return (body, response(url, status))
         }
         if url.path == "/im/v1/auth/me" {
-            return (try JSONEncoder().encode(JSONDecoder().decode(TokenPair.self, from: pair).user), response(url, 200))
+            return (try wireFixture(JSONDecoder().decode(TokenPair.self, from: pair).user), response(url, 200))
         }
-        if url.path == "/im/v1/auth/ws-ticket" { return (Data(#"{"ticket":"test-ticket"}"#.utf8), response(url, 200)) }
+        if url.path == "/im/v1/auth/ws-ticket" { return (Data(#"{"ticket":"test-ticket","expires_in":60}"#.utf8), response(url, 200)) }
         if url.path.contains("/auth/") { return (pair, response(url, 200)) }
         if url.path == "/im/v1/sync" { return (syncData, response(url, 200)) }
         if url.path.hasSuffix("/messages") {
@@ -689,10 +673,4 @@ actor StubTransport: HTTPTransport {
     private func response(_ url: URL, _ status: Int) -> HTTPURLResponse {
         HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: [:])!
     }
-}
-
-private struct TestCredentials: CredentialStore {
-    func load() throws -> StoredSession? { nil }
-    func save(_ value: StoredSession) throws {}
-    func remove() throws {}
 }

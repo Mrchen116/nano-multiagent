@@ -1,3 +1,4 @@
+import { workExecutionLinks } from './work-execution-links.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { decodeWorkEvent, workRedactedType, type DecodedWorkEvent, type WorkAppendBatch, type WorkAppendAck, type WorkSessionFields, type WorkWorkerFields } from '@nano/product-contracts';
 import { all, one, now, fail, transaction } from './context.js';
@@ -16,7 +17,7 @@ type SessionMetadata = Partial<WorkSessionFields & Omit<WorkWorkerFields, 'paren
 const workerDetailEvents = new Set(['turn_started', 'message', 'tool_start', 'tool_end', 'turn_end']);
 
 const workItemPreviewBytes = 4 * 1024;
-const previewIdentityFields = ['id', 'call_id', 'tool_call_id', 'message_id', 'source_session_id', 'source_worker_id', 'target_worker_id', 'child_session_id'] as const;
+const previewIdentityFields = ['id', 'call_id', 'tool_call_id', 'message_id', 'source_session_id', 'source_worker_id', 'target_worker_id', 'child_session_id', 'created_agent_id'] as const;
 const previewFields = [
   ...previewIdentityFields, 'name', 'tool_name', 'label', 'emoji', 'role', 'status', 'duration_ms',
   'reason', 'source_kind', 'text', 'output',
@@ -291,11 +292,19 @@ export class WorkRecords {
         }
         if (fact?.type === "session_linked") {
           if (fact.payload.parent_session_id !== e.session_id) fail(403, "scope_not_allowed");
-          this.register(e.root_agent_id, fact.payload.child_session_id, node, {
-            ...fact.payload,
-            scope: fact.payload.workflow_run_id ? "workflow" : "subagent",
-            parent_session_id: e.session_id,
-          }, !available);
+          if (e.payload.child_turn_id && e.payload.parent_tool_call_id) {
+            // A per-wake edge is independent of session registration. Repeated
+            // wakes must preserve the worker's original dispatch and runtime.
+            const child = one(this.db, 'SELECT root_agent_id,node_id,parent_session_id FROM agent_work_sessions WHERE session_id=?', fact.payload.child_session_id);
+            if (child && (child.root_agent_id !== e.root_agent_id || child.node_id !== node || child.parent_session_id !== e.session_id))
+              fail(409, 'session_identity_conflict');
+          } else {
+            this.register(e.root_agent_id, fact.payload.child_session_id, node, {
+              ...fact.payload,
+              scope: fact.payload.workflow_run_id ? "workflow" : "subagent",
+              parent_session_id: e.session_id,
+            }, !available);
+          }
         }
         if (!available) { through = e.seq; continue; }
         const result = this.db
@@ -574,7 +583,7 @@ export class WorkRecords {
    *   Public items and the next page cursor.
    */
   items(root: string, session: string, turn: string, after = 0, limit = 100, afterRevision?: number, watermarked = false, preview = false): WorkItemsPage {
-    this.session(root, session);
+    const registered = this.session(root, session);
     const order = afterRevision === undefined ? 'seq' : 'revision';
     // Older tools can predate stored previews. Project only the visible page's
     // compact headers in SQLite without transferring raw results or reindexing history.
@@ -606,7 +615,7 @@ export class WorkRecords {
       watermarked ? one(this.db, 'SELECT MAX(revision) AS n FROM agent_work_items WHERE session_id=? AND turn_id=?', session, turn)?.n ?? 0 : undefined;
     return {
       ...(revision === undefined ? {} : {revision}),
-      items: rows.slice(0, limit).map(row => this.itemView(root, row, watermarked || afterRevision !== undefined, preview)),
+      items: rows.slice(0, limit).map(row => this.itemView(root, row, registered.scope, watermarked || afterRevision !== undefined, preview)),
       next_cursor: rows.length > limit ? String(last![order]) : null,
     };
   }
@@ -621,13 +630,13 @@ export class WorkRecords {
    *   The same complete item shape as the existing full page.
    */
   item(root: string, session: string, turn: string, id: string): WorkItemView {
-    this.session(root, session);
+    const registered = this.session(root, session);
     const row = one(this.db, 'SELECT * FROM agent_work_items WHERE session_id=? AND turn_id=? AND item_id=?', session, turn, id) as WorkItemRecord | undefined;
     if (!row) fail(404, 'work_item_not_found');
-    return this.itemView(root, row, true);
+    return this.itemView(root, row, registered.scope, true);
   }
 
-  private itemView(root: string, row: WorkPreviewRow, includeLink: boolean, preview = false): WorkItemView {
+  private itemView(root: string, row: WorkPreviewRow, scope: string, includeLink: boolean, preview = false): WorkItemView {
     const payload: WorkItemData = row.payload === null ? {} : JSON.parse(row.payload);
     const call = payload.id ?? payload.call_id ?? payload.tool_call_id ??
       (preview && row.item_id.startsWith('tool:') ? row.item_id.slice('tool:'.length) : undefined);
@@ -663,15 +672,28 @@ export class WorkRecords {
         }
       }
     }
+    const execution = scope !== 'worker' && row.kind === 'tool' && row.item_id.startsWith('tool:')
+      ? workExecutionLinks(this.db, root, row, payload, !!row.detail_deferred) : {};
     const linked = includeLink && row.kind === 'tool' && typeof call === 'string' && this.exactChild(root, row.session_id, call);
     const item: WorkItemView = {
       item_id: row.item_id, seq: row.seq, kind: row.kind, observed_at: row.observed_at, revision: row.revision, payload,
+      ...execution,
       ...(linked ? {has_exact_child: true} : {}),
       ...(row.detail_deferred ? {detail_deferred: true} : {}),
     };
     if (preview && Buffer.byteLength(JSON.stringify(item)) > workItemPreviewBytes) {
       item.detail_deferred = true;
       item.payload = {};
+      // Leave room for the tool header. Large parallel launches keep all links
+      // on the exact item and only complete, usable targets in its preview.
+      if (item.execution_links) {
+        let remaining = workItemPreviewBytes - 1024 - Buffer.byteLength(JSON.stringify({...item, execution_links:[]}));
+        item.execution_links = item.execution_links.filter(link => {
+          remaining -= Buffer.byteLength(JSON.stringify(link)) + 1;
+          return remaining >= 0;
+        });
+        if (!item.execution_links.length) delete item.execution_links;
+      }
       const budget = workItemPreviewBytes - Buffer.byteLength(JSON.stringify(item)) + 2;
       item.payload = previewPayload(payload, budget);
     }
@@ -760,9 +782,21 @@ export class WorkRecords {
   focus(root: string, messageId: string, separate = false): WorkFocus | null {
     const row = this.replyTurn(root, messageId);
     if (!row) return null;
+    return this.focusedTurn(root, row.scope, row, separate);
+  }
+
+  /** Read the exact recorded wake of an authorized session, with deferred item bodies. */
+  executionFocus(root: string, session: string, turn: string): WorkFocus {
+    const {scope} = this.session(root, session);
+    const row = one(this.db, 'SELECT * FROM agent_work_turns WHERE session_id=? AND turn_id=?', session, turn) as WorkTurnRecord | undefined;
+    if (!row) fail(404, 'work_turn_not_found');
+    return this.focusedTurn(root, scope, row, true);
+  }
+
+  private focusedTurn(root: string, scope: string, row: WorkTurnRecord, separate: boolean): WorkFocus {
     const newer = one(this.db, "SELECT turn_id FROM agent_work_turns WHERE session_id=? AND seq>? ORDER BY seq ASC LIMIT 1", row.session_id, row.seq);
     const older = one(this.db, "SELECT turn_id FROM agent_work_turns WHERE session_id=? AND seq<? ORDER BY seq DESC LIMIT 1", row.session_id, row.seq);
-    return {turn: this.turnView(root, row.scope, row, true, separate), newer_turn_id: newer?.turn_id ?? null, older_turn_id: older?.turn_id ?? null};
+    return {turn: this.turnView(root, scope, row, true, separate), newer_turn_id: newer?.turn_id ?? null, older_turn_id: older?.turn_id ?? null};
   }
 
   /** Read the committed revision used for client invalidation.
@@ -778,6 +812,15 @@ export class WorkRecords {
       root,
     ) as {n: number};
     return row.n;
+  }
+  /** Return indexed watermarks for new native launches, child turns and first worker detail. */
+  linkRevisions(root: string) {
+    const worker = one(this.db, `SELECT json_extract(payload,'$.worker_records_revision') AS revision
+      FROM agent_work_sessions WHERE root_agent_id=? AND ${detailedWorker}
+      ORDER BY json_extract(payload,'$.worker_records_revision') DESC LIMIT 1`, root)?.revision ?? 0;
+    const launch = one(this.db, `SELECT revision FROM agent_work_events WHERE root_agent_id=?
+      AND type IN ('session_linked','turn_started','turn_start','session_registered') ORDER BY revision DESC LIMIT 1`, root)?.revision ?? 0;
+    return {worker_records_revision:worker, execution_links_revision:Math.max(worker, launch)};
   }
   /** Assemble stored Work without inferring live connection or synchronization state.
    * Args:
@@ -833,9 +876,7 @@ export class WorkRecords {
       ...(combinedBefore !== undefined ? {timeline: 'combined' as const} : {}),
       root_agent_id: root,
       main_session_id: main,
-      worker_records_revision:one(this.db, `SELECT json_extract(payload,'$.worker_records_revision') AS revision
-        FROM agent_work_sessions WHERE root_agent_id=? AND ${detailedWorker}
-        ORDER BY json_extract(payload,'$.worker_records_revision') DESC LIMIT 1`, root)?.revision ?? 0,
+      ...this.linkRevisions(root),
       ...(messageId ? {focus: reply ? {session_id: reply.session_id, turn_id: reply.turn_id} : null} : {}),
       revision: this.revision(root),
       latest_main_usage: latest,

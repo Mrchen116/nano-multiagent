@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+
 import type { AgentConfiguration, SessionBinding } from '@nano/product-contracts';
 import { InboxStore, KnowledgeUpdates, NodeStore } from '@nano/personal-assistant';
 import { RuntimePartitions, type PartitionRuntime, type RuntimePartition } from '../src/runtime-partitions.js';
@@ -9,6 +10,7 @@ class Host implements PartitionRuntime {
   handlers = new Map<string,(params:unknown)=>unknown>();
   result: Record<string, unknown> = {
     'configuration.apply': {effective:true},
+    'model.setup.snapshot': {providers:{},records:{}},
     'session.observe': {status:'idle',events:[],modelRuns:[],modelVersion:'1',approvals:[],throughSeq:-1,durable:true},
     'session.export': {path:'/tmp/export'},
     'session.submit': {accepted:true,pending:true,durable:true},
@@ -16,6 +18,7 @@ class Host implements PartitionRuntime {
     'knowledge.acknowledge': {acknowledged:true},
   };
   async start() {this.available=true;}
+  async resumeAfterDependency(needed: () => boolean) { if (!this.available && needed()) await this.start(); }
   async shutdown(){this.available=false;}
   async request(method:string,params:unknown){if(!this.available)throw new Error('offline');this.calls.push({method,params});return this.result[method] ?? {};}
   onNotification(listener:(method:string,value:unknown)=>void){this.listeners.add(listener);return()=>{this.listeners.delete(listener);};}
@@ -235,4 +238,49 @@ it('rejects a malformed fork reply before recording the new session lineage',asy
   await expect(runtime.product.request('session.fork',{sessionId:'root-pa',messageId:'m',operationId:'fork'})).rejects.toThrow('idMap');
   await expect(runtime.product.request('session.observe',{sessionId:'untrusted-session'})).rejects.toThrow();
   expect(pa.calls.map(call=>call.method)).toEqual(['session.fork']);
+});
+
+it('waits for every owned partition to finish stopping before reporting a failure',async()=>{
+  const {runtime,ordinary,pa}=fixture();
+  const drain=Promise.withResolvers<void>();
+  ordinary.shutdown=async()=>{throw new Error('unconfirmed exit');};
+  pa.shutdown=async()=>{await drain.promise;};
+  let settled=false;
+  const stopped=runtime.shutdown().catch(error=>{settled=true;return error;});
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  expect(settled).toBe(false);drain.resolve();
+  await expect(stopped).resolves.toMatchObject({message:'unconfirmed exit'});
+});
+
+it('wakes only a still-enabled PA blocked on its model snapshot and stops after the snapshot succeeds', async () => {
+  const enabled = new Set(['target', 'other']);
+  const hosts = new Map<string, Host>();
+  const runtime = new RuntimePartitions({
+    agents: [config('target', true), config('other', true)], allowed: id => enabled.has(id),
+    bindings: () => [], onError: error => { throw error; },
+    create: p => {const host = new Host(); hosts.set(p.key, host); return host;},
+  });
+  await runtime.start();
+  const ordinary = hosts.get('ordinary')!, target = runtime.forAgent('target');
+  const targetHost = hosts.get(target.key)!, other = hosts.get(runtime.forAgent('other').key)!;
+  ordinary.available = false;
+  targetHost.available = false;
+  other.available = false; // This sibling failed for an unrelated reason.
+  await expect(runtime.personalModelSnapshot(target)).rejects.toThrow('offline');
+
+  ordinary.available = true;
+  enabled.delete('target');
+  await runtime.resumeModelDependents(() => true);
+  expect(target.runtime.available).toBe(false);
+  enabled.add('target');
+  await runtime.resumeModelDependents(() => false);
+  expect(target.runtime.available).toBe(false);
+  await runtime.resumeModelDependents(() => true);
+  expect(target.runtime.available).toBe(true);
+  expect(other.available).toBe(false);
+
+  await runtime.personalModelSnapshot(target);
+  targetHost.available = false; // A later unrelated crash retains the normal restart limit.
+  await runtime.resumeModelDependents(() => true);
+  expect(target.runtime.available).toBe(false);
 });

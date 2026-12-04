@@ -10,13 +10,13 @@ import re
 import sys
 
 from anthropic_sse_compaction_recording import _sse_text
+from anthropic_sse_http import RecordingHandler, append_record
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
+class Handler(RecordingHandler):
     def do_POST(self) -> None:  # noqa: N802
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        with open(os.environ["NANO_FIXTURE_RECORD_PATH"], "a") as output:
-            output.write(json.dumps(body, ensure_ascii=False) + "\n")
+        body = self.read_json()
+        append_record(os.environ["NANO_FIXTURE_RECORD_PATH"], body, encoding=None)
         messages = json.dumps(body.get("messages"), ensure_ascii=False)
         if "FIXTURE_GROUP_B" in messages:
             reply = "GROUP_B_RECEIVED"
@@ -32,13 +32,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             self.send_error(422, "unexpected request outside group fixture")
             return
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.end_headers()
+        self.start_sse()
         self.wfile.write(_sse_text(reply, input_tokens=100))
-
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
-        return
 
 
 if __name__ == "__main__":

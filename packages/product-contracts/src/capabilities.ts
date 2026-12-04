@@ -1,3 +1,5 @@
+import {z} from 'zod';
+
 /** Browser-safe declarations shared by configuration clients and owners. */
 export interface FeatureDependency {
   key: string;
@@ -22,6 +24,14 @@ export interface CapabilityBlock {
   required_by?: string[];
   plugin?: string;
 }
+export const capabilityBlock = z.object({
+  code: z.enum(['required_by_feature','fixed_capability','provided_by_plugin','plugin_requires_manager',
+    'active_tasks','active_schedules','capability_busy','capability_unavailable']),
+  target: z.object({kind:z.enum(['feature','tool','skill']), name:z.string()}),
+  required_by: z.array(z.string()).optional(),
+  plugin: z.string().optional(),
+}) satisfies z.ZodType<CapabilityBlock>;
+
 export interface CapabilityDraft {
   features?: Record<string, boolean>;
   tool_allowlist?: string[];
@@ -115,7 +125,7 @@ export function featureClosure(features: Record<string, boolean> = {}, definitio
  */
 export function fixedTools(mode: string | undefined, role: 'root' | 'personal' | 'subagent' = 'root', contextEnabled = true): string[] {
   return [
-    ...(mode === 'global' && role !== 'subagent' ? ['inbox', 'conversations', 'read_messages', 'search_messages', 'threads', 'send_message', 'download_attachment', 'delegate_worker', 'read_worker', ...(role === 'personal' ? ['personal_sources', 'send_user_message'] : [])] : []),
+    ...(mode === 'global' && role !== 'subagent' ? ['inbox', 'conversations', 'read_messages', 'search_messages', 'threads', 'send_message', 'download_attachment', 'delegate_worker', 'read_worker', 'events', 'propose_event_source', ...(role === 'personal' ? ['personal_sources', 'send_user_message'] : [])] : []),
     ...(contextEnabled ? [...contextWindowTools] : []),
   ];
 }

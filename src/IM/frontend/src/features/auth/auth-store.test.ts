@@ -1,19 +1,9 @@
+import { testAuthUser } from "../../test/auth-user";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AUTH_STORAGE_KEY, useAuthStore } from "./auth-store";
 
-const SAMPLE_USER = {
-  id: "user-1",
-  username: "alex",
-  display_name: "Alex",
-  owner_id: "user-1",
-  locale: "en",
-  default_entry_node_id: null,
-  membership_status: "active" as const,
-  is_company_admin: true,
-  owned_node_ids: [],
-  created_at: ""
-};
+const SAMPLE_USER = testAuthUser("user-1", "alex", "Alex");
 
 describe("auth-store", () => {
   beforeEach(() => {

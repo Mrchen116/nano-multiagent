@@ -1,21 +1,5 @@
 import Foundation
 
-struct AuthUser: Codable, Sendable, Equatable {
-    var id: String
-    var username: String
-    var display_name: String
-    var avatar_version: String? = nil
-    var owner_id: String
-    var locale: String
-    var membership_status: String
-    var is_company_admin: Bool
-    var default_entry_node_id: String?
-    var owned_node_ids: [String]
-    var created_at: String
-    var personal_space_enabled: Bool?
-    var accountEnabled: Bool { personal_space_enabled == true || membership_status == "active" }
-}
-
 struct Contact: Codable, Identifiable, Sendable, Hashable {
     var user_id: String
     var kind: String
@@ -58,24 +42,39 @@ struct APIError: Error, LocalizedError, Sendable {
     var code: String? = nil
     var blocks: [CapabilityBlock] = []
     var errorDescription: String? {
+        if let code {
+            switch code {
+            case "invalid_credentials": return L("用户名、邮箱或密码不正确。", "Incorrect username, email, or password.")
+            case "invalid_email_code": return L("验证码不正确或已过期，请重新获取。", "Verification code is invalid or expired. Please request a new one.")
+            case "email_code_required": return L("请输入 6 位邮箱验证码。", "Please enter the 6-digit email verification code.")
+            case "email_already_exists": return L("该邮箱已被其他账号使用。", "This email is already used by another account.")
+            case "invalid_email": return L("请输入有效的邮箱地址。", "Please enter a valid email address.")
+            case "email_required": return L("当前服务器要求通过邮箱验证码注册。", "This server requires email verification to register.")
+            case "invite_code_required": return L("当前服务器需要邀请码才能注册。", "An invite code is required to register on this server.")
+            case "invite_code_invalid": return L("邀请码无效、已过期或已用完。", "Invite code is invalid, expired, or has reached its usage limit.")
+            case "registration_closed": return L("当前服务器已关闭公开注册，请联系管理员。", "Public registration is disabled on this server. Contact your administrator.")
+            case "current_password_required": return L("请输入当前密码。", "Please enter your current password.")
+            case "invalid_current_password": return L("当前密码不正确。", "Current password is incorrect.")
+            case "last_auth_method": return L("请先设置密码或绑定其他登录方式，再解绑当前方式。", "Set a password or link another sign-in method before unlinking this one.")
+            case "email_unverified_conflict": return L("该邮箱对应账号尚未验证邮箱，请先用密码登录并在账号安全中绑定。", "An unverified account with this email already exists. Sign in with password first and link it in Account Security.")
+            case "missing_verified_email": return L("第三方账号未提供已验证邮箱，无法完成登录。", "The OAuth provider did not return a verified email address.")
+            case "oauth_already_linked": return L("该第三方账号已绑定其他 Crewden 账号。", "This third-party account is already linked to another Crewden account.")
+            case "oauth_state_invalid": return L("第三方授权已过期或无效，请重试。", "Authorization expired or invalid. Please try again.")
+            case "oauth_cancelled": return L("已取消第三方登录。", "Third-party sign-in was cancelled.")
+            case "provider_error": return L("第三方登录暂时失败，请稍后重试。", "Third-party sign-in failed. Please try again.")
+            case "oauth_code_invalid": return L("登录凭据已失效，请重新发起第三方登录。", "Sign-in code expired. Please sign in again.")
+            case "email_auth_disabled": return L("当前服务器未开启邮件服务，请联系管理员处理。", "Email service is not enabled on this server. Contact your administrator.")
+            case "member_suspended": return L("该成员已被停用，请先恢复状态后再生成重置链接。", "This member is suspended. Restore membership before creating a reset link.")
+            default: break
+            }
+        }
         switch detail {
-        case "invalid credentials": L("用户名或密码不正确。", "Incorrect username or password.")
-        case "username already exists": L("这个用户名已有人使用，换一个试试。", "That username is taken. Try another.")
-        case "username uses a reserved runtime identity": L("这个用户名无法使用，换一个试试。", "That username is unavailable. Try another.")
-        case "password must be at least 8 characters": L("密码至少需要 8 个字符。", "Use at least 8 characters for your password.")
-        case "password must be at most 72 UTF-8 bytes": L("密码太长了，请缩短后重试。", "This password is too long. Shorten it and try again.")
-        default: detail
+        case "invalid credentials": return L("用户名、邮箱或密码不正确。", "Incorrect username, email, or password.")
+        case "username already exists": return L("这个用户名已有人使用，换一个试试。", "That username is taken. Try another.")
+        case "username uses a reserved runtime identity": return L("这个用户名无法使用，换一个试试。", "That username is unavailable. Try another.")
+        case "password must be at least 8 characters": return L("密码至少需要 8 个字符。", "Use at least 8 characters for your password.")
+        case "password must be at most 72 UTF-8 bytes": return L("密码太长了，请缩短后重试。", "This password is too long. Shorten it and try again.")
+        default: return detail
         }
     }
-}
-
-struct TokenPair: Codable, Sendable {
-    let access_token: String
-    let refresh_token: String
-    let user: AuthUser
-}
-
-struct StoredSession: Codable, Sendable {
-    let refresh_token: String
-    let user: AuthUser
 }

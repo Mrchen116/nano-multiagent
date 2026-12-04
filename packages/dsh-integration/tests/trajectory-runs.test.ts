@@ -133,6 +133,12 @@ it('records exact ordinary/fork bounds and parallel/nested causal links, then re
     await expect.poll(async () => ((await f.client().rpc.request('session.observe', { sessionId: 'root' })) as any).status, { timeout: 15000 }).toBe('idle');
     const runs = await f.runs();
     expect(runs, f.logs()).toHaveLength(2);
+    const descendants = await workDescendants(f.client().rpc, {sessionId:'root'});
+    for (const run of runs) {
+      expect(descendants.find(row => row.id === run.sessionId)?.toolLaunches).toEqual([
+        {runId:run.runId, callId:run.callId, turn:expect.any(Number)},
+      ]);
+    }
     const rootEvents = await f.events('root');
     for (const run of runs) {
       expect(run).toMatchObject({ parentSessionId: 'root', kind: 'tool', delegation: 'background', state: 'completed', stopReason: 'completed' });
@@ -189,6 +195,10 @@ it('keeps a continuable residency open across messages and records separate cold
     expect(second).toMatchObject({ sessionId: first!.sessionId, kind: 'tool', delegation: 'background' });
     expect(second.startSeq).toBeGreaterThan(ended!.endSeq!);
     expect(second.launchSeq).toBeGreaterThan(first!.launchSeq!);
+    const descendants = await workDescendants(f.client().rpc, {sessionId:'root'});
+    const launches = descendants.find(row => row.id === second.sessionId)?.toolLaunches;
+    expect(launches?.map(launch => launch.runId)).toEqual([first!.runId, second.runId]);
+    expect(launches![1]!.turn).toBeGreaterThan(launches![0]!.turn);
     await f.submit(`drain:${first!.sessionId}`);
     expect((await f.runs()).every(run => run.state === 'completed')).toBe(true);
   } catch (error) { throw new Error(`${error}\n${f.logs()}`, { cause: error }); }

@@ -1,9 +1,9 @@
+import { localBridgeRequests, localBridgeReplies, localPingReply } from '@nano/product-contracts/desktop-local-wire';
 import { access, constants, lstat, readFile, realpath } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { homedir, hostname } from 'node:os';
+import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import {
   extractDesktopProxySettings,
   isBlockedDesktopOpenPath,
@@ -13,8 +13,8 @@ import {
   type DesktopLocalConfigInput,
   type DesktopLocalInspectResponse,
   type DesktopWorkerProbeItem,
-} from '@nano/product-contracts';
-import { findWindowsWorker } from '@nano/dsh-integration/client';
+} from '@nano/product-contracts/desktop-local';
+import { normalizeNodeWorkerRuntimes, type WorkerRuntime, type WorkerRuntimeCatalogItem } from '@nano/product-contracts/worker-runtimes';
 import { bootstrapNode } from './bootstrap.js';
 import {
   BrowserPairingRequestError,
@@ -25,51 +25,36 @@ import {
 import { NodeConfiguration, type NodeConfigurationFile } from './configuration.js';
 import { bindDevice } from './device-binding.js';
 import { applyGatewayEnvironment, atomicPrivate, browserPairingFile, gatewayState, manageGateway, processBirth } from './lifecycle.js';
-import { localNodeBridgeEndpoint } from './local-bridge.js';
-import { isPathWithinRoot } from './platform-io.js';
+import { isPathWithinRoot, localNodeBridgeEndpoint } from './platform-io.js';
+import { buildServicePath, buildWorkerProbeEnv, configuredWorkerPath, splitServicePath } from './service-path.js';
 import { windowsHost } from './windows-platform.js';
+import {
+  buildWorkerRuntimeCatalog,
+  readWorkerModelsCache,
+  WorkerModelCatalogManager,
+  type WorkerModelProberDeps,
+} from './worker-models.js';
 import net from 'node:net';
 
-export class LocalAdminHttpError extends Error {
-  constructor(
-    readonly status: number,
-    readonly errorCode: string,
-    message: string,
-    readonly details?: Record<string, unknown>,
-  ) {
-    super(message);
-  }
-}
-
-/** Resolve the connection `config.yaml` path for one IM origin without creating files on disk. */
-export function connectionConfigPathForOrigin(origin: string, explicitConfigPath?: string): string {
-  if (explicitConfigPath) return resolve(explicitConfigPath);
-  const url = new URL(origin);
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
-    throw new LocalAdminHttpError(400, 'invalid_origin', 'Use the HTTP(S) address of your Nano IM service');
-  }
-  const root = resolve(process.env.NANO_INSTALL_ROOT ?? join(homedir(), '.nanoassistant'));
-  const connection = createHash('sha256').update(url.origin).digest('hex').slice(0, 16);
-  return resolve(join(root, 'connections', connection, 'config.yaml'));
-}
+import {connectionConfigPathForOrigin, LocalAdminHttpError, type LocalInspectInput} from './local-connection.js';
+export {connectionConfigPathForOrigin, inspectLocalNode, LocalAdminHttpError} from './local-connection.js';
 
 export const desktopActiveFilePath = (configPath: string) => join(dirname(configPath), '.desktop-active.json');
 
-const DEFAULT_SERVICE_PATH = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
-
-/** Probe local CLI worker runtimes using the configured worker search path. */
+/** Probe local CLI worker runtimes using the unified service search path. */
 export async function probeDesktopWorkers(candidatePath?: string): Promise<DesktopWorkerProbeItem[]> {
-  const mergedSegments = [
-    ...(candidatePath ? candidatePath.split(delimiter) : []),
-    ...DEFAULT_SERVICE_PATH.split(delimiter),
-    ...(process.env.PATH ? process.env.PATH.split(delimiter) : []),
-  ]
-    .map(segment => segment.trim())
-    .filter(Boolean);
-  const uniqueDirs = [...new Set(mergedSegments)];
+  const uniqueDirs = splitServicePath(
+    buildServicePath({
+      configuredPath: candidatePath,
+      basePath: process.env.PATH,
+    }),
+  );
 
   const findBinary = async (binary: string): Promise<string | null> => {
-    if (process.platform === 'win32') return findWindowsWorker(binary, candidatePath ?? process.env.PATH ?? '');
+    if (process.platform === 'win32') {
+      const {findWindowsWorker} = await import('@nano/dsh-integration/client');
+      return findWindowsWorker(binary, candidatePath ?? process.env.PATH ?? '');
+    }
     for (const dir of uniqueDirs) {
       const full = join(dir, binary);
       try {
@@ -126,7 +111,7 @@ async function pingBridgeActiveTasks(configPath: string): Promise<number> {
     }, 600);
     let buf = '';
     socket.once('connect', () => {
-      socket.write(JSON.stringify({ id: 'ping', method: 'local.ping' }) + '\n');
+      socket.write(JSON.stringify({ id: 'ping', method: localBridgeRequests.ping.shape.method.value }) + '\n');
     });
     socket.on('data', chunk => {
       buf += chunk.toString('utf8');
@@ -134,8 +119,8 @@ async function pingBridgeActiveTasks(configPath: string): Promise<number> {
       if (nl !== -1) {
         clearTimeout(timer);
         try {
-          const parsed = JSON.parse(buf.slice(0, nl));
-          resolvePromise(Number(parsed?.result?.active_tasks ?? 0));
+          const parsed = localPingReply.parse(JSON.parse(buf.slice(0, nl)));
+          resolvePromise(parsed.id === 'ping' ? parsed.result.active_tasks : 0);
         } catch {
           resolvePromise(0);
         }
@@ -147,6 +132,246 @@ async function pingBridgeActiveTasks(configPath: string): Promise<number> {
       resolvePromise(0);
     });
   });
+}
+
+async function requestBridgeWorkerSnapshot(
+  configPath: string,
+  ownerId: string,
+  timeoutMs = 1_000,
+): Promise<WorkerRuntimeCatalogItem[] | null> {
+  const endpoint = localNodeBridgeEndpoint(configPath);
+  return new Promise<WorkerRuntimeCatalogItem[] | null>(resolvePromise => {
+    const socket = net.connect(endpoint);
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolvePromise(null);
+    }, timeoutMs);
+    let buf = '';
+    socket.once('connect', () => {
+      socket.write(JSON.stringify({ id: 'worker-snapshot', method: localBridgeRequests.workerSnapshot.shape.method.value, ownerId }) + '\n');
+    });
+    socket.on('data', chunk => {
+      buf += chunk.toString('utf8');
+      const nl = buf.indexOf('\n');
+      if (nl !== -1) {
+        clearTimeout(timer);
+        try {
+          const reply = localBridgeReplies.workerSnapshot.parse(JSON.parse(buf.slice(0, nl)));
+          resolvePromise(reply.id === 'worker-snapshot' ? reply.result.worker_runtimes : null);
+        } catch {
+          resolvePromise(null);
+        }
+        socket.end();
+      }
+    });
+    socket.on('error', () => {
+      clearTimeout(timer);
+      resolvePromise(null);
+    });
+  });
+}
+
+async function requestBridgeRefreshWorkers(
+  configPath: string,
+  ownerId: string,
+  timeoutMs = 18_000,
+): Promise<WorkerRuntimeCatalogItem[] | null> {
+  const endpoint = localNodeBridgeEndpoint(configPath);
+  return new Promise<WorkerRuntimeCatalogItem[] | null>(resolvePromise => {
+    const socket = net.connect(endpoint);
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolvePromise(null);
+    }, timeoutMs);
+    let buf = '';
+    socket.once('connect', () => {
+      socket.write(JSON.stringify({ id: 'refresh-workers', method: localBridgeRequests.refreshWorkers.shape.method.value, ownerId }) + '\n');
+    });
+    socket.on('data', chunk => {
+      buf += chunk.toString('utf8');
+      const nl = buf.indexOf('\n');
+      if (nl !== -1) {
+        clearTimeout(timer);
+        try {
+          const reply = localBridgeReplies.refreshWorkers.parse(JSON.parse(buf.slice(0, nl)));
+          resolvePromise(reply.id === 'refresh-workers' ? reply.result.worker_runtimes : null);
+        } catch {
+          resolvePromise(null);
+        }
+        socket.end();
+      }
+    });
+    socket.on('error', () => {
+      clearTimeout(timer);
+      resolvePromise(null);
+    });
+  });
+}
+
+function sameEnvironment(
+  left: Record<string, string> | undefined,
+  right: Record<string, string> | undefined,
+): boolean {
+  const a = left ?? {};
+  const b = right ?? {};
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every(key => Object.prototype.hasOwnProperty.call(b, key) && a[key] === b[key]);
+}
+
+type BridgeRuntimeUpdateOutcome =
+  | { ok: true; worker_runtimes: WorkerRuntimeCatalogItem[]; tool_approval_model: string | null }
+  | { ok: false; status: number; code: string; message: string };
+
+async function requestBridgeUpdateRuntimeSettings(
+  configPath: string,
+  ownerId: string,
+  patch: { worker_runtimes?: WorkerRuntime[]; tool_approval_model?: string | null },
+  timeoutMs = 10_000,
+): Promise<BridgeRuntimeUpdateOutcome | null> {
+  const endpoint = localNodeBridgeEndpoint(configPath);
+  return new Promise<BridgeRuntimeUpdateOutcome | null>(resolvePromise => {
+    const socket = net.connect(endpoint);
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolvePromise(null);
+    }, timeoutMs);
+    let buf = '';
+    socket.once('connect', () => {
+      socket.write(
+        JSON.stringify({
+          id: 'update-runtime-settings',
+          method: localBridgeRequests.updateRuntimeSettings.shape.method.value,
+          ownerId,
+          ...patch,
+        }) + '\n',
+      );
+    });
+    socket.on('data', chunk => {
+      buf += chunk.toString('utf8');
+      const nl = buf.indexOf('\n');
+      if (nl !== -1) {
+        clearTimeout(timer);
+        try {
+          const frame: unknown = JSON.parse(buf.slice(0, nl));
+          const success = localBridgeReplies.updateRuntimeSettings.safeParse(frame);
+          const failure = localBridgeReplies.failure.safeParse(frame);
+          if (success.success && success.data.id === 'update-runtime-settings') {
+            resolvePromise({ok:true, ...success.data.result});
+          } else if (failure.success && failure.data.id === 'update-runtime-settings') {
+            const {code, message} = failure.data;
+            const status =
+              code === 'foreign_owner'
+                ? 403
+                : code === 'node_updating'
+                  ? 409
+                  : code === 'invalid_worker_runtimes' ||
+                      code === 'unregistered_approval_model' ||
+                      code === 'invalid_node_runtime_settings'
+                    ? 422
+                    : 500;
+            resolvePromise({
+              ok: false,
+              status,
+              code,
+              message,
+            });
+          } else {
+            resolvePromise(null);
+          }
+        } catch {
+          resolvePromise(null);
+        }
+        socket.end();
+      }
+    });
+    socket.on('error', () => {
+      clearTimeout(timer);
+      resolvePromise(null);
+    });
+  });
+}
+
+function catalogToDesktopProbeItems(catalog: readonly WorkerRuntimeCatalogItem[]): DesktopWorkerProbeItem[] {
+  return catalog.map(item => ({
+    runtime: item.runtime,
+    available: item.available,
+    resolved_path: item.resolved_path,
+    detail: item.detail,
+    model_probe_status: item.model_probe_status,
+    default_model: item.default_model,
+    models: item.models,
+    checked_at: item.checked_at,
+  }));
+}
+
+/** Annotate live Gateway worker catalog items when a CLI exists locally on disk but is missing from the running Gateway's PATH. */
+export function annotateRestartRequiredWorkers(
+  liveCatalog: readonly WorkerRuntimeCatalogItem[],
+  localProbes: readonly DesktopWorkerProbeItem[],
+): DesktopWorkerProbeItem[] {
+  return catalogToDesktopProbeItems(liveCatalog).map(item => {
+    if (item.runtime === 'dsh' || item.available) return item;
+    const local = localProbes.find(probe => probe.runtime === item.runtime);
+    if (local?.available && local.resolved_path) {
+      return {
+        ...item,
+        available: false,
+        resolved_path: local.resolved_path,
+        restart_required: true,
+        detail: `已检测到 · ${local.resolved_path}（当前运行中的节点进程尚未加载该路径，重启节点后生效）`,
+      };
+    }
+    return item;
+  });
+}
+
+/** Refresh local worker model catalogs via the running daemon bridge, falling back to local probing when stopped. */
+export async function refreshLocalNodeWorkers(input: {
+  origin: string;
+  ownerId: string;
+  configPath?: string;
+  proberDeps?: WorkerModelProberDeps;
+}): Promise<{ worker_runtimes: WorkerRuntimeCatalogItem[]; workers: DesktopWorkerProbeItem[]; delegated_to_daemon: boolean }> {
+  const configPath = connectionConfigPathForOrigin(input.origin, input.configPath);
+  if (!existsSync(configPath)) {
+    throw new LocalAdminHttpError(404, 'not_bound', 'This computer is not connected yet');
+  }
+  const config = await NodeConfiguration.read(configPath);
+  if (!input.ownerId || config.value.node.user_id !== input.ownerId) {
+    throw new LocalAdminHttpError(403, 'foreign_owner', 'This computer belongs to another account');
+  }
+  const environment = config.value.gateway?.environment;
+  const workerPath = configuredWorkerPath(environment);
+  const beforeState = await gatewayState(config.path);
+  const live = Boolean(beforeState && (await processBirth(beforeState.pid)) === beforeState.process_start);
+  if (live) {
+    const [delegated, localProbes] = await Promise.all([
+      requestBridgeRefreshWorkers(config.path, input.ownerId),
+      probeDesktopWorkers(workerPath),
+    ]);
+    if (delegated) {
+      return {
+        worker_runtimes: delegated,
+        workers: annotateRestartRequiredWorkers(delegated, localProbes),
+        delegated_to_daemon: true,
+      };
+    }
+  }
+  const manager = new WorkerModelCatalogManager(
+    () => config.ownerRoot,
+    () => config.value,
+    () => probeDesktopWorkers(workerPath),
+    () => buildWorkerProbeEnv(environment),
+    input.proberDeps,
+  );
+  const refreshed = await manager.refresh();
+  return {
+    worker_runtimes: refreshed,
+    workers: catalogToDesktopProbeItems(refreshed),
+    delegated_to_daemon: false,
+  };
 }
 
 async function readLogTail(configPath: string, query?: string, maxLines = 200): Promise<string[]> {
@@ -169,31 +394,18 @@ async function readLogTail(configPath: string, query?: string, maxLines = 200): 
 async function disableStandaloneWindowsTaskIfPresent(configPath: string): Promise<void> {
   if (process.platform !== 'win32' || process.env.NANO_TEST_AUTOSTART_DIR) return;
   try {
-    await windowsHost('retire-standalone', configPath, '0', '');
+    await windowsHost('retire-standalone', {config:configPath});
   } catch {
     // Best-effort cleanup when taking over a feat-781 lightweight node.
   }
 }
 
 /** Inspect local node status, configuration, workers, and logs with strict `owner_id` isolation. */
-export async function inspectLocalNode(input: {
-  origin: string;
-  ownerId?: string;
-  configPath?: string;
-  logQuery?: string;
-  supervisionOnly?: boolean;
-  browserDeps?: BrowserPairingDeps;
-}): Promise<DesktopLocalInspectResponse> {
-  const configPath = connectionConfigPathForOrigin(input.origin, input.configPath);
-  if (!existsSync(configPath)) {
-    return { ownership: 'unbound', node_name: hostname() };
-  }
+export async function inspectConfiguredLocalNode(input: LocalInspectInput, configPath: string): Promise<DesktopLocalInspectResponse> {
   const config = await NodeConfiguration.read(configPath);
   const value = config.value;
   const environment = value.gateway?.environment;
-  const workerPath = process.platform === 'win32'
-    ? Object.entries(environment ?? {}).findLast(([key]) => key.toUpperCase() === 'PATH')?.[1]
-    : environment?.PATH;
+  const workerPath = configuredWorkerPath(environment);
   const nodeName = value.node.node_name ?? value.node.node_id ?? hostname();
   if (input.supervisionOnly && (!value.node.user_id || !value.im_service.token)) {
     return { ownership: 'unbound', node_name: nodeName };
@@ -249,11 +461,17 @@ export async function inspectLocalNode(input: {
   if (input.supervisionOnly) return loginStatus;
   const activeTasks = live ? await pingBridgeActiveTasks(configPath) : 0;
   const { proxy, userEnvironment } = extractDesktopProxySettings(value.gateway?.environment);
-  const [workers, browser, logs] = await Promise.all([
+  const [liveCatalog, rawWorkers, cache, browser, logs] = await Promise.all([
+    live ? requestBridgeWorkerSnapshot(configPath, input.ownerId) : Promise.resolve(null),
     probeDesktopWorkers(workerPath),
+    readWorkerModelsCache(config.ownerRoot),
     inspectDailyBrowserStatus(browserPairingFile(configPath, value.node), undefined, input.browserDeps),
     readLogTail(configPath, input.logQuery),
   ]);
+  const workerRuntimesList = config.enabledWorkerRuntimes();
+  const workers = liveCatalog
+    ? annotateRestartRequiredWorkers(liveCatalog, rawWorkers)
+    : catalogToDesktopProbeItems(buildWorkerRuntimeCatalog(value, rawWorkers, cache));
   return {
     ...loginStatus,
     node_id: value.node.node_id,
@@ -264,7 +482,8 @@ export async function inspectLocalNode(input: {
     connected: live ? Boolean(rawState?.connected) : false,
     active_tasks: activeTasks,
     ...(live && rawState ? { pid: rawState.pid, ...(rawState.runtime_pid ? { runtime_pid: rawState.runtime_pid } : {}) } : {}),
-    worker_runtime: value.gateway?.worker_runtime ?? 'dsh',
+    worker_runtime: workerRuntimesList[0] ?? 'dsh',
+    worker_runtimes: workerRuntimesList,
     workers,
     browser,
     proxy,
@@ -292,7 +511,7 @@ export async function connectLocalNode(input: {
   accessToken: string;
   confirmTransfer?: boolean;
   configPath?: string;
-  activeMetadata?: { sha256?: string; version?: string; version_root?: string; ui_root?: string };
+  activeMetadata?: { sha256?: string | null; version?: string; version_root?: string; ui_root?: string };
 }): Promise<{ ok: true; node_id: string; node_name: string; ready: boolean; autostart: boolean; pid?: number }> {
   if (!input.ownerId || !input.accessToken) {
     throw new LocalAdminHttpError(401, 'unauthorized', 'Sign in before connecting this computer');
@@ -311,9 +530,11 @@ export async function connectLocalNode(input: {
     );
   }
 
-  // Stop any existing running instance under the shared lifecycle lock before takeover or re-binding.
-  await manageGateway(config.path, value, 'stop');
-  await disableStandaloneWindowsTaskIfPresent(config.path);
+  // A retry from the same owner must not restart a cold runtime that already claimed this binding.
+  if (!sameOwnerBound || !existsSync(desktopActiveFilePath(config.path))) {
+    await manageGateway(config.path, value, 'stop');
+    await disableStandaloneWindowsTaskIfPresent(config.path);
+  }
 
   if (!sameOwnerBound) {
     try {
@@ -348,7 +569,7 @@ export async function connectLocalNode(input: {
     updated_at: new Date().toISOString(),
   });
   applyGatewayEnvironment(refreshed.value, refreshed.path);
-  const started = await manageGateway(refreshed.path, refreshed.value, 'start');
+  const started = await manageGateway(refreshed.path, refreshed.value, 'ensure-started');
   return {
     ok: true,
     node_id: refreshed.value.node.node_id,
@@ -470,12 +691,24 @@ export async function updateLocalNodeConfig(input: {
     delete nextLlm.tool_approval_model;
   }
 
+  let normalizedWorkerRuntimes: ReturnType<typeof normalizeNodeWorkerRuntimes>;
+  try {
+    normalizedWorkerRuntimes = normalizeNodeWorkerRuntimes(
+      input.update.worker_runtimes,
+      input.update.worker_runtime,
+    );
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    throw new LocalAdminHttpError(422, classifyConfigValidationCode(msg), msg);
+  }
+
   const nextValue: NodeConfigurationFile = {
     ...config.value,
     llm: nextLlm,
     gateway: {
       ...(config.value.gateway ?? {}),
-      worker_runtime: input.update.worker_runtime,
+      worker_runtimes: normalizedWorkerRuntimes,
+      worker_runtime: normalizedWorkerRuntimes[0],
       environment: mergedEnvironment,
     },
   };
@@ -489,6 +722,23 @@ export async function updateLocalNodeConfig(input: {
 
   const beforeState = await gatewayState(config.path);
   const wasRunning = Boolean(beforeState && (await processBirth(beforeState.pid)) === beforeState.process_start);
+  const envChanged = !sameEnvironment(config.value.gateway?.environment, mergedEnvironment);
+
+  // Hot-apply worker_runtimes and/or tool_approval_model without restarting the running daemon when proxy/env did not change.
+  if (wasRunning && !envChanged) {
+    const bridged = await requestBridgeUpdateRuntimeSettings(config.path, input.ownerId, {
+      worker_runtimes: normalizedWorkerRuntimes,
+      tool_approval_model: nextLlm.tool_approval_model ?? null,
+    });
+    if (bridged) {
+      if (!bridged.ok) {
+        throw new LocalAdminHttpError(bridged.status, bridged.code, bridged.message);
+      }
+      return { ok: true, restarted: false, running: true };
+    }
+    // Bridge socket unreachable/timed out: fall through to local file persist + restart gate below.
+  }
+
   if (wasRunning && !input.update.confirm_restart) {
     const activeTasks = await pingBridgeActiveTasks(config.path);
     if (activeTasks > 0) {

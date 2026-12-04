@@ -9,6 +9,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from contextlib import contextmanager
@@ -192,12 +193,9 @@ def sign_candidate(candidate, target, identity, profile):
     verify_hash(candidate / DMG, candidate_manifest["installer"])
     with tempfile.TemporaryDirectory(dir=target.parent) as work:
         tmp = Path(work)
-        stage = tmp / "volume"
-        stage.mkdir()
-        app = stage / "Crewden.app"
+        app = tmp / "Crewden.app"
         with mounted(candidate / DMG, tmp) as source:
             run("ditto", source, app)
-        os.symlink("/Applications", stage / "Applications")
         seed = app / "Contents/Resources/seed-archives"
         verify_hash(seed / DESC, candidate_manifest)
         desc = read_json(seed / DESC)
@@ -219,17 +217,7 @@ def sign_candidate(candidate, target, identity, profile):
         run("ditto", "-c", "-k", "--keepParent", app, tmp / "app.zip")
         notarize(tmp / "app.zip", app, profile)
         dmg = release / DMG
-        run(
-            "hdiutil",
-            "create",
-            "-volname",
-            "Crewden Desktop",
-            "-srcfolder",
-            stage,
-            "-format",
-            "UDZO",
-            dmg,
-        )
+        run(sys.executable, Path(__file__).with_name("build-dmg.py"), app, dmg)
         sign(dmg, identity, "--identifier", "work.crewden.desktop.dmg")
         notarize(dmg, dmg, profile)
         manifest["installer"].update(metadata(dmg))

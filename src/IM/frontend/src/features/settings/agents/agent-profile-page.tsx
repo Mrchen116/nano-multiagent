@@ -1,4 +1,4 @@
-import { AgentExecutionDeletedError, workBase, workRequest } from "./agent-work-api";
+import { AgentExecutionDeletedError, workReads, workRequest } from "./agent-work-api";
 import { AgentDeletionStatus, useAgentDeletion } from "./agent-deletion";
 import { AgentLifecycleAction, AgentLifecycleStatus, useAgentLifecycle } from './agent-lifecycle';
 import "./agent-settings.css";
@@ -49,15 +49,12 @@ export function AgentProfilePage() {
     queryKey: ["agent-work", agentId, "historical", scope, messageId],
     enabled: query.isSuccess && !agent && !!agentId && workRequested,
     retry: false,
-    queryFn: ({signal}) => workRequest(
-      scope
-        ? `${workBase(agentId!)}/sessions/${encodeURIComponent(scope)}/turns?view=summary`
-        : `${workBase(agentId!)}?view=summary${messageId ? `&message_id=${encodeURIComponent(messageId)}` : ""}`,
-      signal
-    ),
+    queryFn: ({signal}) => scope
+      ? workRequest(workReads.turns(agentId!,scope,{view:'summary'}),signal)
+      : workRequest(workReads.view(agentId!,{view:'summary',message_id:messageId || undefined}),signal),
   });
   const stopped = lifecycle.query.data;
-  const deletion = useAgentDeletion(agentId ?? "", query.isSuccess && (!!agent
+  const deletion = useAgentDeletion(agentId ?? "", query.data !== undefined && (!!agent
     ? isOwner && agent.role !== "personal" && workRequested && stopped?.desired === "disabled" && stopped.observed === "disabled" && stopped.applied_revision === stopped.revision
     : !workRequested && !!self), !workRequested);
   const deletionState = deletion.query.data?.operation?.state;
@@ -94,7 +91,8 @@ export function AgentProfilePage() {
     </section>;
   }
   if (query.isPending || (query.isSuccess && !agent && (historical.isFetching || deletion.query.isFetching))) return <section className="im-agent-panel im-agent-settings im-create-state"><p>{t("common.loading")}</p></section>;
-  if (query.isError) return <section className="im-agent-panel im-agent-settings im-create-state"><p role="alert">{t("agents.loadError")}</p><button className="im-settings-action" onClick={() => void query.refetch()}>{t("agents.retry")}</button></section>;
+  // Keep already-loaded agent detail / editor mounted during transient background poll errors.
+  if (query.isError && !agent) return <section className="im-agent-panel im-agent-settings im-create-state"><p role="alert">{t("agents.loadError")}</p><button className="im-settings-action" onClick={() => void query.refetch()}>{t("agents.retry")}</button></section>;
   if (!agent) return <section className="im-agent-panel im-agent-settings im-create-state"><p role="status">{t("agents.unavailablePrivate")}</p><Link className="im-settings-action" to="/settings/agents">{t("agents.title")}</Link></section>;
   const canViewWork = agent.work_mode === "global" && (agent.role !== "personal" || isOwner);
   const work = canViewWork && workRequested;
@@ -141,6 +139,7 @@ export function AgentProfilePage() {
           </div>
         </div>
         <AgentLifecycleStatus lifecycle={lifecycle} online={agent.status === "online"} />
+        {query.isError && <p role="status" className="im-agent-footer-status">{t("computers.stale")} <button type="button" className="im-settings-action" onClick={() => void query.refetch()}>{t("agents.retry")}</button></p>}
         {(send.isError || messageOwner.isError) && <p role="alert" className="im-agent-footer-status error">{t("chat.contacts.failed")}</p>}
         <nav
           className="im-agent-settings-tabs"
@@ -152,6 +151,7 @@ export function AgentProfilePage() {
               {id: "overview", label: t("agents.detail.sections.overview")},
               {id: "config", label: t("agents.detail.sections.config")},
               {id: "channels", label: t("agents.detail.sections.channels")},
+              ...(agent.work_mode === "global" ? [{id: "events", label: t("agents.detail.sections.events")}] : []),
               {id: "skills", label: t("agents.detail.sections.skills")},
               {id: "plugins", label: t("agents.detail.sections.plugins")},
               {id: "sessions", label: t("agents.detail.sections.sessions")},

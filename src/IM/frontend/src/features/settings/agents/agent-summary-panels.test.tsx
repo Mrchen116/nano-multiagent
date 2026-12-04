@@ -1,7 +1,6 @@
-import {QueryClient, QueryClientProvider} from "@tanstack/react-query";
+import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
 import {render, screen} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import {MemoryRouter} from "react-router-dom";
 import {beforeEach, expect, it, vi} from "vitest";
 import {setLanguage} from "../../../i18n";
 import type {Conversation} from "../../chat/chat-types";
@@ -17,9 +16,7 @@ function conversation(id: string, patch: Partial<Conversation> = {}): Conversati
 }
 
 function mount() {
-  return render(<QueryClientProvider client={new QueryClient({defaultOptions: {queries: {retry: false}}})}>
-    <MemoryRouter><AgentSessionsPanel agentId="agent-a" /></MemoryRouter>
-  </QueryClientProvider>);
+  return render(withMemoryRouter(createTestQueryClient(), <AgentSessionsPanel agentId="agent-a" />));
 }
 
 beforeEach(() => {setLanguage("en"); vi.resetAllMocks();});

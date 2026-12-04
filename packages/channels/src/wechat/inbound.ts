@@ -1,4 +1,5 @@
 import { basename, extname } from 'node:path';
+import { commonAttachmentMimeType } from '@nano/product-contracts';
 import type { WeChatInboundMessage, WeChatInboundPart, WeChatInboundTransformContext } from './connection.js';
 import { decryptAesEcb, parseWeChatAesKey, readBoundedResponseBytes } from './crypto.js';
 import {
@@ -21,47 +22,6 @@ export const MAX_WECHAT_MESSAGE_MEDIA_BYTES = 40 * 1024 * 1024;
 
 const MEDIA_DOWNLOAD_TIMEOUT_MS = 30_000;
 
-const EXTENSION_MIME: Record<string, string> = {
-  '.pdf': 'application/pdf',
-  '.txt': 'text/plain',
-  '.log': 'text/plain',
-  '.md': 'text/markdown',
-  '.markdown': 'text/markdown',
-  '.json': 'application/json',
-  '.csv': 'text/csv',
-  '.tsv': 'text/tab-separated-values',
-  '.yaml': 'text/yaml',
-  '.yml': 'text/yaml',
-  '.xml': 'application/xml',
-  '.html': 'text/html',
-  '.htm': 'text/html',
-  '.zip': 'application/zip',
-  '.gz': 'application/gzip',
-  '.tgz': 'application/gzip',
-  '.tar': 'application/x-tar',
-  '.py': 'text/plain',
-  '.ts': 'text/plain',
-  '.tsx': 'text/plain',
-  '.js': 'text/javascript',
-  '.mjs': 'text/javascript',
-  '.sh': 'text/plain',
-  '.sql': 'text/plain',
-  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav',
-  '.m4a': 'audio/mp4',
-  '.amr': 'audio/amr',
-  '.mp4': 'video/mp4',
-  '.webm': 'video/webm',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-};
-
 function sanitizeWeChatFileName(rawName: string | undefined, fallback: string): string {
   const cleaned = basename((rawName ?? '').replace(/\\/g, '/').trim())
     .replace(/[\x00-\x1f\x7f<>:"/\\|?*]+/g, '_')
@@ -74,7 +34,10 @@ function sanitizeWeChatFileName(rawName: string | undefined, fallback: string): 
 }
 
 function inferWeChatMimeType(fileName: string, fallback = 'application/octet-stream'): string {
-  return EXTENSION_MIME[extname(fileName).toLowerCase()] ?? fallback;
+  const suffix = extname(fileName).toLowerCase();
+  if (suffix === '.amr') return 'audio/amr';
+  if (suffix === '.m4a') return 'audio/mp4';
+  return commonAttachmentMimeType(suffix) ?? fallback;
 }
 
 /** Wraps raw little-endian PCM samples in a standard 44-byte RIFF/WAVE header.

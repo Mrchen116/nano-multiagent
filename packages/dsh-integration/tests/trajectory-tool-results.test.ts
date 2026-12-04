@@ -1,12 +1,11 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { submitOwnerText } from './helpers/native-session.js';
 import { expect, it } from 'vitest';
-import { prepareProfile, RuntimeClient } from '../lib/client.js';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
+import { RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 it('streams redacted live toolResults/watch values for resident sessions and returns available=false on cold sessions without waking them', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'trajectory-tool-results-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('trajectory-tool-results-');
   let client: RuntimeClient | undefined;
   let logs = '';
   const secretPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -19,13 +18,13 @@ it('streams redacted live toolResults/watch values for resident sessions and ret
   const scope = { observerId: 'obs-1', rootAgentId: 'a', rootSessionId: binding.sessionId, sessionId: binding.sessionId, ownerId: 'owner', nodeId: 'node', nodeEpoch: 1 };
 
   const start = async () => {
-    client = new RuntimeClient({ home, cwd: home, onLog: text => { logs += text; } });
+    client = startClient({ onLog: text => { logs += text; } });
     registerNoopTaskHosts(client);
     await client.rpc.request('initialize', config);
   };
 
   try {
-    await writeFile(join(home, 'fixture.mjs'), `import { appendFile } from 'node:fs/promises';
+    await installTestPlugin('tool-results-fixture', 'fixture.mjs', `import { appendFile } from 'node:fs/promises';
 export const name = 'tool-results-fixture';
 export const inject = ['tools', 'llm', 'agents'];
 export function apply(ctx) {
@@ -58,16 +57,9 @@ export function apply(ctx) {
     yield { type: 'finish', reason: { kind: 'stop' } };
   });
 }`);
-    await prepareProfile(home, [{ insert: [{ id: 'tool-results-fixture', name: join(home, 'fixture.mjs') }] }]);
     await start();
     await client!.rpc.request('session.ensure', binding);
-    await client!.rpc.request('session.submit', {
-      sessionId: binding.sessionId,
-      inputId: 'turn-1',
-      mode: 'followup',
-      content: [{ type: 'text', text: 'Run inline image tool' }],
-      source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: 'turn-1' },
-    });
+    await submitOwnerText(client!, binding.sessionId, 'turn-1', 'Run inline image tool');
     await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: binding.sessionId, inputId: 'turn-1' }) as { terminal?: { kind: string } }).terminal?.kind).toBe('completed');
 
     const observed = await client!.rpc.request('session.observe', { sessionId: binding.sessionId }) as { events: { seq: number; type: string }[] };
@@ -111,7 +103,6 @@ export function apply(ctx) {
   } catch (error) {
     throw new Error(`${String(error)}\n${logs}`, { cause: error });
   } finally {
-    await client?.shutdown();
-    await rm(home, { recursive: true, force: true });
+    await removeHome(client, 'shutdown');
   }
 }, 30_000);

@@ -340,11 +340,11 @@ it('preserves fixed context, plugin bundle attribution, and pre-feat-791 plugin_
 
 it('resolves approval for the owned node and exact target workspace', async () => {
   const {app,ctx}=setup();
-  ctx.gateway.request=vi.fn(async()=>({inherited_approval_rules:'nano',private_config:'never expose'}));
+  ctx.gateway.request=vi.fn(async()=>({inherited_approval_rules:'cc',private_config:'never expose'}));
   try {
     const result=await app.inject('/im/v1/nodes/n/approval?workspace_root=%2Fcustom%20space');
     expect(result.statusCode,result.body).toBe(200);
-    expect(result.json()).toEqual({inherited_approval_rules:'nano'});
+    expect(result.json()).toEqual({inherited_approval_rules:'cc'});
     expect(ctx.gateway.request).toHaveBeenCalledWith('n','node.approval.resolve',{workspace_root:'/custom space'});
     expect((await app.inject('/im/v1/nodes/n/approval')).statusCode).toBe(422);
     expect((await app.inject('/im/v1/nodes/unknown/approval?workspace_root=%2Fcustom')).statusCode).toBe(404);
@@ -458,4 +458,50 @@ it('invalidates catalog at setup start and again when asynchronous login publish
     await setupRequest('status');await settings();expect(catalogCalls).toBe(2);
     revision='new';await setupRequest('status');await settings();expect(catalogCalls).toBe(3);
   } finally {await app.close();}
+});
+
+it.each(['notification', 'status'])('preserves the refresh for a committed model revision when %s arrives first', async first => {
+  const {Gateway} = await import('../src/gateway.js');
+  const {registerOnboardingRoutes} = await import('../src/onboarding.js');
+  const {app, ctx, connection} = setup();
+  registerOnboardingRoutes(app, ctx, '/unused');
+  const gateway = new Gateway(ctx);
+  gateway.nodes.set('n', connection);
+
+  let revision = 'old';
+  const signals: AbortSignal[] = [];
+  let finish!: () => void;
+  const worker = new Promise<void>(resolve => { finish = resolve; });
+  let enter!: () => void;
+  const started = new Promise<void>(resolve => { enter = resolve; });
+  ctx.gateway.request = async (_node, action, _payload, signal) => {
+    if (action === 'node.setup.request') return {revision};
+    if (revision === 'new') {
+      signals.push(signal!);
+      enter();
+      await worker;
+    }
+    return {capabilities: {...capabilities, models: [{name: revision}]}};
+  };
+  const status = () => app.inject({method: 'POST', url: '/im/v1/nodes/n/setup', payload: {action: 'status'}});
+  const notify = () => gateway.handle(connection, 'node.capabilities.changed', {node_id: 'n', model_revision: revision});
+  const catalog = () => app.inject('/im/v1/nodes/n/capabilities').then(response => response.json());
+
+  try {
+    await status();
+    expect((await catalog()).models).toMatchObject([{name: 'old'}]);
+    revision = 'new';
+    await (first === 'notification' ? notify() : status());
+    const read = catalog();
+    await started;
+    await (first === 'notification' ? status() : notify());
+    await new Promise(resolve => setImmediate(resolve));
+    finish();
+    expect((await read).models).toMatchObject([{name: 'new'}]);
+    expect(signals).toHaveLength(1);
+    expect(signals[0].aborted).toBe(false);
+  } finally {
+    finish();
+    await app.close();
+  }
 });

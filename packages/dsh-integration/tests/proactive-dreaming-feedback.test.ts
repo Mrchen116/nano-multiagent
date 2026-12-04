@@ -1,16 +1,16 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { approvalDefaults } from '@nano/product-contracts';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 const builtinSkillsPath = fileURLToPath(new URL('../../personal-assistant/assets/skills/', import.meta.url));
 
 it('runs pure-click pendingTaskContext Dreaming with repair gate, blocks foreground reads of proactivity-signals.md, deduplicates across nights, and rolls back after 3 failed structure repairs', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-proactive-dreaming-feedback-'));
+  const { home, startClient, removeHome } = await nativeRuntimeHome('nano-proactive-dreaming-feedback-');
   let client: RuntimeClient | undefined;
   let logs = '';
 
@@ -62,7 +62,7 @@ export function apply(ctx) {
           undefined, // Finish turn -> host checks consolidationIssues and sends repair attempt 1 of 3!
           ['write', {
             file_path: stage + '/MEMORY.md',
-            content: '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n暂无已确认的主动性偏好。\\n\\n## Topics\\n\\nNo topics saved yet.\\n',
+            content: '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n暂无已确认的主动性偏好。\\n\\n## 当前重点事项\\n\\n暂无已整理的长期记忆。\\n',
           }],
           ['bash', {
             description: 'Commit repaired MEMORY.md while keeping seen=1 only in proactivity-signals.md',
@@ -91,7 +91,7 @@ export function apply(ctx) {
           }],
           ['write', {
             file_path: stage + '/MEMORY.md',
-            content: '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n### 免打扰禁区\\n- 体脂与健身打卡类事项不主动建立任务卡或提醒。\\n\\n## Topics\\n\\nNo topics saved yet.\\n',
+            content: '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n### 免打扰禁区\\n- 体脂与健身打卡类事项不主动建立任务卡或提醒。\\n\\n## 当前重点事项\\n\\n暂无已整理的长期记忆。\\n',
           }],
           ['bash', {
             description: 'Promote boundary to MEMORY.md and clear signal pool',
@@ -169,9 +169,7 @@ export function apply(ctx) {
       { insert: [{ id: 'proactive-feedback-probe', name: join(home, 'probe.mjs') }] },
     ]);
 
-    client = new RuntimeClient({
-      home,
-      cwd: home,
+    client = startClient({
       env: { TZ: 'UTC', NANO_TEST_KEY: 'fixture' },
       onLog: text => { logs += text; },
     });
@@ -207,7 +205,7 @@ export function apply(ctx) {
     });
     client.rpc.handle('product.task_context.commit', () => ({ confirmed: [] }));
     client.rpc.handle('product.task_execution.snapshot', () => ({ agentId: 'pa', active: [] }));
-    client.rpc.handle('product.task_execution.ack', () => null);
+    client.rpc.handle('product.task_execution.ack', () => ({ok:true}));
     client.rpc.handle('product.proactive.sync_observations', () => ({ synced_count: 0, unread_conversations: [] }));
 
     client.rpc.handle('product.call', async value => {
@@ -341,7 +339,6 @@ export function apply(ctx) {
   } catch (error) {
     throw new Error(`${String(error)}\n${logs}`, { cause: error });
   } finally {
-    await client?.shutdown();
-    await rm(home, { recursive: true, force: true });
+    await removeHome(client, 'shutdown');
   }
 }, 45_000);

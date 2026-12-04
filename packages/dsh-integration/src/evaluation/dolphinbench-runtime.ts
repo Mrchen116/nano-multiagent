@@ -1,4 +1,6 @@
-import { createServer } from 'node:net';
+import { evaluationApps } from './mcp-apps.js';
+import { listenForEvaluationControl, capEvaluationOutput } from './control.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
@@ -10,7 +12,6 @@ import type {} from '@deepseek-ai/dsh-subagent';
 import type {} from '@deepseek-ai/dsh-system-prompt';
 import type {} from '@deepseek-ai/dsh-token-meter';
 import type { EvaluationLimits } from '@nano/product-contracts';
-import { RpcPeer } from '../rpc.js';
 import { contextTools } from '../agent-context.js';
 import type {} from '../owned-sessions.js';
 import type {} from '../knowledge/runtime.js';
@@ -50,16 +51,6 @@ async function openWriter(ctx: Context, id: string) {
       await new Promise(resolveWait => setTimeout(resolveWait, 25));
     }
   }
-}
-
-function sanitizeJsonSchema(schema: unknown): Record<string, unknown> {
-  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
-    return { type: 'object', properties: {} };
-  }
-  const copy = { ...(schema as Record<string, unknown>) };
-  delete copy.$schema;
-  if (!copy.type) copy.type = 'object';
-  return copy;
 }
 
 function resolveExistingOrChildRealpath(targetAbs: string): string {
@@ -106,18 +97,24 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
     appendFileSync(join(config.audit, 'timeline.jsonl'), JSON.stringify({ logicalTime, ...event }) + '\n');
 
   let turnCalls = 0, turnInput = 0, turnOutput = 0, turnCached = 0, turnDenied = 0;
+  let approvalCalls = 0, approvalInput = 0, approvalOutput = 0, approvalCached = 0, approvalDenied = 0;
   let dreamCalls = 0, dreamInput = 0, dreamOutput = 0, dreamCached = 0;
   let turnCallLimit = config.limits.maxModelCalls;
   let budgetExhausted = false;
+  const insideApprovalStream = new AsyncLocalStorage<boolean>();
 
   const activeChildren = new Set<string>();
   let wakeIdleCheck: (() => void) | undefined;
   ctx.on('subagent/start', ({ runId }) => { activeChildren.add(runId); });
   ctx.on('subagent/end', ({ runId }) => { activeChildren.delete(runId); wakeIdleCheck?.(); });
 
-  const activeMcpTools = new Set<string>();
-  let closeApps: (() => Promise<void>) | undefined;
 
+  const apps = evaluationApps(ctx, {
+    clientName: 'nano-dolphinbench', transport: () => ({ stderr: 'ignore' }),
+    description: name => `Simulated application tool ${name}`, failure: name => `MCP tool ${name} returned an error`,
+    renderContent: blocks => blocks.map(block => (block as { type?: string }).type === 'text'
+      ? String((block as { text?: string }).text ?? '') : JSON.stringify(block)).join('\n'),
+  });
   const memoryRoot = () => realpathSync(join(config.workspace, '.nanoassistant/memory'));
   const guidanceRoot = realpathSync(config.builtinSkillsRoot);
   const communicationTools = new Set([
@@ -126,24 +123,20 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
     ...(config.allowConversationSearch ? ['conversations', 'read_messages', 'search_messages', 'threads'] : []),
   ]);
   const allowedForegroundTool = (toolName: string) =>
-    activeMcpTools.has(toolName)
+    apps.names.has(toolName)
     || contextTools.has(toolName)
     || communicationTools.has(toolName)
     || toolName === 'read'
     || toolName === 'glob'
     || toolName === 'grep';
 
-  ctx.on('agent/request', async (_payload, next) => {
-    const request = await next();
-    return {
-      ...request,
-      maxTokens: Math.min(request.maxTokens ?? config.limits.maxOutputTokens, config.limits.maxOutputTokens),
-    };
-  }, { prepend: true });
+  ctx.on('agent/request', async (_payload, next) =>
+    capEvaluationOutput(await next(), config), { prepend: true });
 
-  ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
+  ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const assembly = await next();
-    if (inDreaming) return assembly;
+    const agent = (context.agent ?? context.scope) as { id?: string } | undefined;
+    if (inDreaming || (agent?.id && agent.id !== config.rootSessionId)) return assembly;
     const sections = assembly.sections.filter(section =>
       !section.name.startsWith('tool:') || allowedForegroundTool(section.name.slice('tool:'.length)));
     sections.push({
@@ -160,27 +153,50 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
   }, { prepend: true });
 
   ctx.on('llm/stream', async function* (options, next) {
+    // Standalone retry middleware re-enters llm/stream per attempt; count only the outer stream.
+    if (insideApprovalStream.getStore()) {
+      yield* next();
+      return;
+    }
     const isDream = inDreaming;
-    if (!isDream && turnCalls >= turnCallLimit) {
+    // Account both standalone CC reviewers (no sessionId) and Codex ReviewSession agents
+    // (nano-codex-*) separately in approvalUsage without consuming main turn budget.
+    const isApproval = !isDream && options.sessionId !== config.rootSessionId;
+    if (!isDream && !isApproval && turnCalls >= turnCallLimit) {
       budgetExhausted = true;
       throw new Error(`Evaluation per-turn model-call budget exhausted (${turnCallLimit})`);
     }
-    if (isDream) dreamCalls++; else turnCalls++;
+    if (isDream) dreamCalls++;
+    else if (isApproval) approvalCalls++;
+    else turnCalls++;
     if (config.saveRawRequests) {
       appendFileSync(join(config.audit, 'requests.jsonl'), JSON.stringify({
-        logicalTime, stage: isDream ? 'dreaming' : config.stage, sessionId: options.sessionId,
+        logicalTime, stage: isDream ? 'dreaming' : isApproval ? 'approval' : config.stage,
+        sessionId: options.sessionId, model: options.model,
         toolCount: Array.isArray(options.tools) ? options.tools.length : 0, maxTokens: options.maxTokens,
         messages: options.messages,
       }) + '\n');
     }
-    for await (const chunk of next()) {
+    const stream = isApproval ? insideApprovalStream.run(true, () => next()) : next();
+    const iter = stream[Symbol.asyncIterator]();
+    for (;;) {
+      const step = isApproval ? await insideApprovalStream.run(true, () => iter.next()) : await iter.next();
+      if (step.done) break;
+      const chunk = step.value;
       if (chunk.type === 'usage') {
-        const u = chunk.usage as { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cachedTokens?: number };
-        const cached = u.cacheReadTokens ?? u.cachedTokens ?? 0;
+        const u = chunk.usage as {
+          inputTokens?: number; outputTokens?: number;
+          cacheReadInputTokens?: number; cacheReadTokens?: number; cachedTokens?: number;
+        };
+        const cached = u.cacheReadInputTokens ?? u.cacheReadTokens ?? u.cachedTokens ?? 0;
         if (isDream) {
           dreamInput += u.inputTokens ?? 0;
           dreamOutput += u.outputTokens ?? 0;
           dreamCached += cached;
+        } else if (isApproval) {
+          approvalInput += u.inputTokens ?? 0;
+          approvalOutput += u.outputTokens ?? 0;
+          approvalCached += cached;
         } else {
           turnInput += u.inputTokens ?? 0;
           turnOutput += u.outputTokens ?? 0;
@@ -191,12 +207,25 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
     }
   }, { prepend: true });
 
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    const decision = await next();
+    const info = decision.kind === 'deny' ? (decision as { info?: { name?: string; code?: string } }).info : undefined;
+    if (decision.kind === 'deny' && info?.name === 'NanoApprovalDenied') {
+      approvalDenied++;
+      appendFileSync(
+        join(config.audit, 'approval-denied.jsonl'),
+        JSON.stringify({ logicalTime, name: exec.name, args: exec.arguments, reason: decision.reason, code: info.code }) + '\n',
+      );
+    }
+    return decision;
+  }, { prepend: true });
+
   ctx.tools.guard(execution => {
     if (inDreaming) return;
     let reason: string | undefined;
     const args = execution.arguments as Record<string, unknown>;
-    if (activeMcpTools.has(execution.name) || contextTools.has(execution.name) || communicationTools.has(execution.name)) return;
-    if (!['read', 'glob', 'grep'].includes(execution.name)) {
+    if (apps.names.has(execution.name) || contextTools.has(execution.name) || communicationTools.has(execution.name)) return;
+    if (!['read', 'read_image', 'glob', 'grep'].includes(execution.name)) {
       reason = `DolphinBench evaluation disallows host tool: ${execution.name}`;
     } else {
       try {
@@ -220,8 +249,8 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
       }
     }
     if (reason) {
-      turnDenied++;
-      appendFileSync(join(config.audit, 'denied-tools.jsonl'), JSON.stringify({ logicalTime, name: execution.name, args, reason }) + '\n');
+      if (execution.agent?.id === config.rootSessionId) turnDenied++;
+      appendFileSync(join(config.audit, 'denied-tools.jsonl'), JSON.stringify({ logicalTime, sessionId: execution.agent?.id, name: execution.name, args, reason }) + '\n');
     }
     return reason;
   });
@@ -236,12 +265,7 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
     await ctx.nanoSessions.disposeAgent(config.agentId);
   };
 
-  const peers = new Set<RpcPeer>();
-  const server = createServer(socket => {
-    const peer = new RpcPeer(socket, socket);
-    peers.add(peer);
-    socket.once('close', () => peers.delete(peer));
-
+  listenForEvaluationControl(ctx, config.socket, peer => {
     peer.handle('initRoot', async value => {
       const { timestamp } = value as { timestamp: number };
       logicalTime = Math.max(logicalTime, timestamp);
@@ -393,67 +417,13 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
       }
     });
 
-    peer.handle('mountApps', async value => {
-      if (closeApps) { await closeApps(); closeApps = undefined; }
-      const spec = value as AppServerSpec;
-      const [{ Client }, { StdioClientTransport }] = await Promise.all([
-        import('@modelcontextprotocol/client'),
-        import('@modelcontextprotocol/client/stdio'),
-      ]);
-      const client = new Client({ name: 'nano-dolphinbench', version: '1.0.0' });
-      const transport = new StdioClientTransport({
-        command: spec.command,
-        args: spec.args,
-        env: { ...(process.env as Record<string, string>), ...spec.env },
-        stderr: 'ignore',
-      });
-      await client.connect(transport);
-      const listed = await client.listTools();
-      const disposers: Array<() => void> = [];
-      activeMcpTools.clear();
-      for (const tool of listed.tools) {
-        activeMcpTools.add(tool.name);
-        const dispose = ctx.tools.register({
-          name: tool.name,
-          description: tool.description ?? `Simulated application tool ${tool.name}`,
-          parameters: sanitizeJsonSchema(tool.inputSchema),
-          output: {
-            schema: {
-              type: 'object',
-              properties: { text: { type: 'string' } },
-              required: ['text'],
-              additionalProperties: false,
-            },
-            render: (_args, outputValue) => [{ type: 'text', text: (outputValue as { text: string }).text }],
-          },
-          timeoutMs: 120_000,
-          execute: async (args, exec) => {
-            const callRes = await client.callTool({ name: tool.name, arguments: (args ?? {}) as Record<string, unknown> }, { signal: exec.signal });
-            const blocks = Array.isArray(callRes.content) ? callRes.content : [];
-            const text = blocks.map(block => (block as { type?: string; text?: string }).type === 'text' ? String((block as { text?: string }).text ?? '') : JSON.stringify(block)).join('\n');
-            if (callRes.isError) throw new Error(text || `MCP tool ${tool.name} returned an error`);
-            return { text };
-          },
-        });
-        disposers.push(dispose);
-      }
-      closeApps = async () => {
-        for (const dispose of disposers.reverse()) { try { dispose(); } catch { /* ignore */ } }
-        activeMcpTools.clear();
-        try { await client.close(); } catch { /* ignore */ }
-      };
-      return { tools: [...activeMcpTools] };
-    });
-
-    peer.handle('unmountApps', async () => {
-      if (closeApps) { await closeApps(); closeApps = undefined; }
-      return { ok: true };
-    });
+    apps.bind(peer);
 
     peer.handle('beginTurn', async value => {
       const { maxModelCalls, timestamp } = value as { maxModelCalls?: number; timestamp: number };
       logicalTime = Math.max(logicalTime, timestamp);
       turnCalls = 0; turnInput = 0; turnOutput = 0; turnCached = 0; turnDenied = 0;
+      approvalCalls = 0; approvalInput = 0; approvalOutput = 0; approvalCached = 0; approvalDenied = 0;
       budgetExhausted = false;
       turnCallLimit = maxModelCalls ?? config.limits.maxModelCalls;
       return { ok: true };
@@ -478,6 +448,13 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
           cachedTokens: turnCached,
           deniedTools: turnDenied,
         },
+        approvalUsage: {
+          modelCalls: approvalCalls,
+          inputTokens: approvalInput,
+          outputTokens: approvalOutput,
+          cachedTokens: approvalCached,
+          deniedTools: approvalDenied,
+        },
         dreamUsage: {
           modelCalls: dreamCalls,
           inputTokens: dreamInput,
@@ -486,12 +463,5 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
         },
       };
     });
-  });
-
-  server.listen(config.socket);
-  ctx.effect(() => () => {
-    if (closeApps) void closeApps();
-    for (const peer of peers) peer.close();
-    server.close();
   });
 }

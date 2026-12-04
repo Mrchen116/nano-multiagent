@@ -11,6 +11,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -171,25 +172,13 @@ def main() -> None:
             check=True,
         )
 
-        dmg_stage = tmp / "dmg-root"
-        dmg_stage.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(app_bundle, dmg_stage / "Crewden.app", symlinks=True)
-        os.symlink("/Applications", dmg_stage / "Applications")
-
         final_dmg = out_dir / "Crewden-Desktop-arm64.dmg"
-        final_dmg.unlink(missing_ok=True)
         subprocess.run(
             [
-                "/usr/bin/hdiutil",
-                "create",
-                "-volname",
-                "Crewden Desktop",
-                "-srcfolder",
-                str(dmg_stage),
-                "-ov",
-                "-format",
-                "UDZO",
-                str(final_dmg),
+                sys.executable,
+                ROOT / "packaging/desktop/macos/build-dmg.py",
+                app_bundle,
+                final_dmg,
             ],
             check=True,
         )

@@ -60,19 +60,19 @@
 | Mac mini | `mac-mini` | `http://127.0.0.1:8011` | `~/Repos/LLM_Bridge` → `http://100.88.34.122:4000` |
 | MacBook Air | `macbook-air` | `https://im.nanoim.win` | `~/Repos/LLM_PROXY` → `:4000` |
 
-各机使用各自的 `~/.nanoassistant/config.yaml`，保留独立设备密钥与已绑定的节点运行凭据。普通发布不重新 bind，也不恢复旧账号密码认证方式。`node.user_id` 对齐与飞书影子会话验收步骤见 skill 验证清单。
+Mini 的生产 IM 与 Gateway 使用固定 detached checkout `~/.nanoassistant/prod-main/nano-multiagent`；Gateway LaunchAgent 使用 `~/.nanoassistant/config.yaml`。部署核对精确 SHA、进程与 checkout 的对应关系。
 
-两机 Gateway 均由 `node apps/node/lib/cli.js --foreground --config …` 的 LaunchAgent 管理，并各自启动官方 DSH 子进程。Mini 从固定 detached `~/.nanoassistant/prod-main/nano-multiagent` 运行（普通 Git worktree）；MacBook Air 从固定 detached `~/.codex/worktrees/prod-main/nano-multiagent` 运行（由 Codex 管理）。部署只切换该 checkout 的精确 Git SHA，不另建带 SHA 的目录；开发主仓保留已有改动。以 plist、live cwd 和 `.gateway-state.json` 为实际路径依据，不硬编码另一台机器的 checkout。持久状态位于 `~/.nanoassistant/.dsh-runtime/<node_id>/`，workspace 仍在原位置。
+Air 的生产 Gateway 已由 `/Applications/Crewden.app` 接管。官网连接配置位于 `~/.nanoassistant/connections/bf4c20a43cff4202/config.yaml`，原设备密钥、owner、DSH 状态和工作区继续用于 `macbook-air`。登录项启动 Desktop，Desktop 从 `~/Library/Application Support/CrewdenDesktop/` 中的激活版本启动 Gateway 与 DSH。日常从个人菜单检查更新，在「电脑」页查看本机是否在线就绪。Air 已移除旧生产源码工作树，迁移前的数据快照按备份保留策略保存。[首次交接与恢复](../../.agents/skills/prod-fleet-deploy/references/runbook.md#air-从源码节点迁移到-desktop)
 
 Mini 的现有 LLM Bridge 为免密代理；Node 配置显式使用非秘密占位 `api_key: nano-local-proxy`，供原生 provider 完成配置。它不是身份凭据，也不能替代其他需要认证的上游密钥；不要为了获得 loopback 默认值改写已验证的代理地址。
 
 ### Node 运行时
 
-两机 Nano 统一使用官方 Node.js 24.22.1 LTS，安装在 `~/.local/share/nano-runtime/node-v24.22.1-darwin-arm64/`；下载包必须与官方 SHA256 清单一致。该版本已包含 [2026-10-21 安全修复](https://nodejs.org/en/blog/release/v24.22.1)，包括 Brotli 解码修复。官方二进制内置 Brotli，不能仅凭 `process.versions.brotli` 的 `1.2.0` 字符串判断是否有补丁；核对发行包哈希、补丁新增的 `zlib.constants.BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH === -17`，以及 live process 未加载 Homebrew Brotli 动态库。
+Mini 的源码服务使用官方 Node.js 24.22.1 LTS，安装在 `~/.local/share/nano-runtime/node-v24.22.1-darwin-arm64/`；下载包必须与官方 SHA256 清单一致。该版本已包含 [2026-10-21 安全修复](https://nodejs.org/en/blog/release/v24.22.1)，包括 Brotli 解码修复。官方二进制内置 Brotli，不能仅凭 `process.versions.brotli` 的 `1.2.0` 字符串判断是否有补丁；核对发行包哈希、补丁新增的 `zlib.constants.BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH === -17`，以及 live process 未加载 Homebrew Brotli 动态库。
 
-IM launcher 和 Gateway LaunchAgent 使用该目录下 `bin/node` 的绝对路径；两机 `gateway.environment.PATH` 将该 `bin` 放在已有 PATH 前，供 DSH 与其子进程使用。Gateway 自启定义由实际运行 CLI 的 `process.execPath` 生成，因此升级时必须用新 Node 执行 `apps/node/lib/cli.js restart --config …`。重启后同时核对 IM、Gateway、DSH 的实际可执行文件与新 PID，不以终端 `node -v` 代替。安装/启停步骤见 [部署操作单](../../.claude/skills/prod-fleet-deploy/references/runbook.md#node-运行时升级)。
+Mini 的 IM launcher 和 Gateway LaunchAgent 使用该目录下 `bin/node` 的绝对路径；其 `gateway.environment.PATH` 将该 `bin` 放在已有 PATH 前，供 DSH 与其子进程使用。Gateway 自启定义由实际运行 CLI 的 `process.execPath` 生成，因此升级时必须用新 Node 执行 `apps/node/lib/cli.js restart --config …`。重启后同时核对 IM、Gateway、DSH 的实际可执行文件与新 PID，不以终端 `node -v` 代替。安装/启停步骤见 [部署操作单](../../.claude/skills/prod-fleet-deploy/references/runbook.md#node-运行时升级)。
 
-Air 的 `gateway.startup_timeout_seconds` 为 `600`，用于等待既有 DSH 会话的解压和重放；启动超过默认等待时间时，CLI 可能回退到普通后台进程。验收必须确认 LaunchAgent 已加载且其 PID 与 ready state 相同，不能只检查后台进程已上线。
+Air 的 `gateway.startup_timeout_seconds` 为 `600`，用于等待既有 DSH 会话的解压和重放。启动后按[可用性判断](#可用性判断)核对 Desktop 受管 Gateway 和 DSH 的状态。
 
 ### 公网代理出口
 
@@ -92,7 +92,7 @@ Air 的 `gateway.startup_timeout_seconds` 为 `600`，用于等待既有 DSH 会
 | 源站 / worker | `127.0.0.1:8011` / 1 |
 | 生产数据库 | Mini `~/.nanoassistant/im-data/im_service.sqlite3` |
 | 附件 | 同一 `im-data/` 下的 `message-images/` 与 `uploads/`，保留目录内容及元数据 |
-| 安装包清单 | Mini `~/.nanoassistant/node-release/manifest.json`（`IM_NODE_RELEASE_DIR`），保留已发布版本；下载仍跳转清单中的 Release URL |
+| 安装包清单 | Mini `~/.nanoassistant/node-release/`（`IM_NODE_RELEASE_DIR`）整组选择官网安装版本，所有入口使用同一 Release 及源码 SHA；[切换与验收](../../.agents/skills/prod-fleet-deploy/references/runbook.md#官网安装入口验收) |
 | Tunnel LaunchAgent | `io.github.mrchen116.nano-multiagent.public-tunnel` |
 | Tunnel | `nano-im-public`，配置 `~/.cloudflared/nano-im-public.yml` |
 | Tunnel supervisor | 仓库 `scripts/prod_tunnel.py` 安装到 `~/.nanoassistant/bin/prod-tunnel.py`，原 LaunchAgent 使用独立 `~/.nanoassistant/runtime/tunnel-venv/bin/python` 启动 |
@@ -128,7 +128,8 @@ Air 的 `gateway.startup_timeout_seconds` 为 `600`，用于等待既有 DSH 会
 
 | 任务 | 去做 |
 |---|---|
-| 全量更新代码并重启舰队 | 触发 `prod-fleet-deploy` 完整闭环 |
+| 更新 Mini 的 IM、Web 或 Gateway | 按指定范围从已验证的源码 SHA 构建并部署 |
+| 更新 Air | 从 Desktop 检查更新，按该 IM 提供的 Mac 发行清单升级；在「电脑」页核对原节点在线 |
 | 只重启 IM / 某一侧 Gateway / LLM 代理 | 同一 skill 的「局部动作」表 |
 | 改 Gateway 配置 | 目标机先 `stop`，改 config，再启动；运行中直接编辑可能被 token 回写覆盖，细节见 [`gateway.md`](gateway.md) |
 | 排障 | [`troubleshooting.md`](troubleshooting.md)；结合两边 `gateway.log` 与 IM `~/.nanoassistant/public-im.log` |
@@ -143,7 +144,7 @@ mini 的 IM 签名密钥是生产持久状态：`~/.nanoassistant/im-jwt-secret`
 2. 经官网认证的 `GET /im/v1/nodes` 中两个生产节点均为 `online` 且心跳新鲜；真实浏览器实时连接正常。
 3. IM/Tunnel LaunchAgent 正常、源站只监听 Mini `127.0.0.1:8011`；MacBook Air 无 IM `:8011`。
 4. 两边 `node.user_id` 等于 `GET /im/v1/me` 的用户 id；gateway 日志无持续的 `configured node owner differs`。
-5. 两边 LaunchAgent 均已加载；plist、live process 与 `.gateway-state.json` 都指向本次部署的 checkout 和同一 PID/process birth，`ready=true` 且 `runtime_pid` 为存活的 DSH 子进程。MacBook Air 旧 production worktree 只能在这些证据成立后清理。
+5. Mini 核对源码 Gateway LaunchAgent、checkout 与真实进程；Air 核对 Desktop 登录项、当前激活发行包、唯一受管 Gateway 和旧自启入口退役。两者的 state 都应与进程 PID/process birth 对应，`ready=true`、`connected=true`，且 `runtime_pid` 为存活的 DSH 子进程。
 
 ## 飞书
 
@@ -159,8 +160,8 @@ Gateway YAML 的 `node.execution_access_address` 可选，填写执行设备供�
 
 ## 固定生产 checkout 与 DSH profile
 
-Mini 复用主仓固定路径；MacBook Air 长期复用上文的 prod-main。更新前记录旧 SHA、确认生产 checkout 干净并停止其 Gateway，再切到经 CI 验证的目标 SHA、安装锁定依赖、构建并启动；失败时停止候选，切回记录的旧 SHA 并重新安装/构建。回退涉及数据库时仍须遵守对应迁移的恢复契约，不能仅回退代码。
+Mini 的源码服务复用上文固定生产 checkout。更新前记录旧 SHA、确认生产 checkout 干净并停止其 Gateway，再切到经 CI 验证的目标 SHA、安装锁定依赖、构建并启动；失败时停止候选，切回记录的旧 SHA 并重新安装/构建。回退涉及数据库时仍须遵守对应迁移的恢复契约，不能仅回退代码。
 
 每个节点的持久 DSH profile 位于 `~/.nanoassistant/.dsh-runtime/<node_id>/profiles/nano/`。启动时由 Nano 生成插件与 provider 配置，并核对 dsh-integration、dsh-base 两个依赖软链接，过期或悬空链接更新到当前安装；正确链接保留，同名普通文件/目录明确报错且不覆盖。不能通过删除整个 DSH_HOME 修复路径；会话、配置、工作区和设备身份继续持久保留。
 
-已有带 SHA 的运行目录首次切换时，先停止旧 Gateway，再使用固定 checkout 启动，核对 LaunchAgent、live cwd、runtime profile 的依赖目标和 ready 状态后才回收旧目录。Codex 管理的 worktree 使用应用工具创建/归档；不直接改名导致应用附件元数据悬空。操作顺序见 [部署 runbook](../../.claude/skills/prod-fleet-deploy/references/runbook.md#固定生产-worktree)。
+源码服务从带 SHA 的运行目录首次切换时，先停止旧 Gateway，再使用固定 checkout 启动，核对 LaunchAgent、live cwd、runtime profile 的依赖目标和 ready 状态后才回收旧目录。Codex 管理的 worktree 使用应用工具创建/归档；不直接改名导致应用附件元数据悬空。操作顺序见 [部署 runbook](../../.claude/skills/prod-fleet-deploy/references/runbook.md#固定生产-worktree)。

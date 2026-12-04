@@ -92,6 +92,14 @@ enum WorkerRuntimeContract: String, Codable, CaseIterable, Sendable, Hashable {
     case antigravity
 }
 
+/// Freshness state of a worker runtime discovered model catalog.
+enum WorkerModelProbeStatusContract: String, Codable, CaseIterable, Sendable, Hashable {
+    case ready
+    case cached
+    case unavailable
+    case unprobed
+}
+
 /// Confirmed per-recipient message delivery/read progress.
 enum MessageReceiptStatusContract: String, Codable, CaseIterable, Sendable, Hashable {
     case sent
@@ -105,7 +113,447 @@ enum UserNotificationKindContract: String, Codable, CaseIterable, Sendable, Hash
     case mention
     case messageCompleted = "message_completed"
     case chatPermission = "chat_permission"
-    case workPermission = "work_permission"
+}
+
+extension IMHTTPRoute {
+    static let queries: [String: QueryFields] = [
+        "GET /im/v1/company/members": .init(required: [], optional: ["cursor"]),
+        "GET /im/v1/people": .init(required: [], optional: ["q", "cursor"]),
+        "GET /im/v1/contacts": .init(required: [], optional: ["q", "kind", "cursor"]),
+        "GET /im/v1/messages/search": .init(required: ["q"], optional: ["kind", "limit", "cursor"]),
+        "GET /im/v1/conversations": .init(required: [], optional: ["scope", "agent_id"]),
+        "GET /im/v1/conversations/:conversation_id": .init(required: [], optional: ["agent_id"]),
+        "GET /im/v1/conversations/:conversation_id/messages": .init(required: [], optional: ["limit", "before_message_id", "view", "agent_id"]),
+        "POST /im/v1/conversations/:conversation_id/messages": .init(required: [], optional: ["agent_id"]),
+        "GET /im/v1/conversations/:conversation_id/commands": .init(required: [], optional: ["agent_id"]),
+        "GET /im/v1/conversations/:conversation_id/messages/:message_id/context": .init(required: ["direction"], optional: []),
+        "GET /im/v1/conversations/:conversation_id/messages/:message_id": .init(required: [], optional: ["agent_id"]),
+        "GET /im/v1/conversations/:conversation_id/threads/:root_id": .init(required: [], optional: ["agent_id"]),
+        "GET /im/v1/conversations/:conversation_id/unread-threads": .init(required: [], optional: ["agent_id"]),
+        "POST /im/v1/conversations/:conversation_id/external-incoming": .init(required: [], optional: ["agent_id"]),
+        "GET /im/v1/conversations/:conversation_id/images": .init(required: ["agent_id", "upload_key"], optional: ["lifecycle_revision"]),
+        "GET /im/v1/conversations/:conversation_id/attachments": .init(required: ["agent_id", "upload_key"], optional: ["lifecycle_revision"]),
+        "POST /im/v1/conversations/:conversation_id/images": .init(required: ["file_name"], optional: ["agent_id", "lifecycle_revision", "external_incoming", "screenshot", "file"]),
+        "POST /im/v1/conversations/:conversation_id/attachments": .init(required: ["file_name"], optional: ["agent_id", "lifecycle_revision", "external_incoming", "screenshot", "file"]),
+        "GET /im/v1/conversations/:conversation_id/images/:image_id": .init(required: [], optional: ["agent_id", "filename"]),
+        "GET /im/v1/conversations/:conversation_id/attachments/:resource_id": .init(required: [], optional: ["agent_id", "filename"]),
+        "POST /im/v1/uploads": .init(required: ["file_name", "conversation_id"], optional: ["agent_id", "lifecycle_revision", "external_incoming", "screenshot", "file"]),
+        "GET /im/v1/users/:user_id/avatar": .init(required: [], optional: ["v"]),
+        "GET /im/v1/sync": .init(required: [], optional: ["view"]),
+        "GET /im/v1/nodes": .init(required: [], optional: ["include"]),
+        "GET /im/v1/nodes/:node_id/approval": .init(required: ["workspace_root"], optional: []),
+        "GET /im/v1/agents/:agent_id/config": .init(required: [], optional: ["source"]),
+        "GET /im/v1/agents/:agent_id/settings": .init(required: [], optional: ["view"]),
+        "DELETE /im/v1/agents/:agent_id/channels/:channel_id": .init(required: ["channel_revision"], optional: []),
+        "GET /im/v1/agents/:agent_id/work": .init(required: [], optional: ["view", "timeline", "catalog", "before_seq", "before_turn", "message_id", "limit"]),
+        "GET /im/v1/agents/:agent_id/work/activity": .init(required: [], optional: ["after_session", "limit"]),
+        "GET /im/v1/agents/:agent_id/work/delegation": .init(required: [], optional: ["window", "limit", "after_session", "until"]),
+        "GET /im/v1/agents/:agent_id/work/focus": .init(required: ["message_id"], optional: ["catalog"]),
+        "GET /im/v1/agents/:agent_id/work/sessions": .init(required: [], optional: ["after_session", "parent_session_id", "tool_call_id", "child_agent_id", "historical", "limit"]),
+        "GET /im/v1/agents/:agent_id/work/sessions/:session_id/turns": .init(required: [], optional: ["before_turn", "view", "catalog", "limit"]),
+        "GET /im/v1/agents/:agent_id/work/sessions/:session_id/controls": .init(required: [], optional: ["after_seq", "limit"]),
+        "GET /im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id/items": .init(required: [], optional: ["after_seq", "after_revision", "view", "catalog", "limit"]),
+        "GET /im/v1/task-graphs": .init(required: [], optional: ["assignee_type", "assignee_id", "conversation_id", "query", "limit", "cursor", "statuses"]),
+        "GET /im/v1/task-graphs/focus": .init(required: [], optional: ["assignee_type", "assignee_id", "conversation_id", "query", "limit", "cursor", "scope", "section"]),
+        "GET /im/v1/task-graphs/nodes": .init(required: [], optional: ["refs"]),
+        "GET /im/v1/task-graphs/:graph_id": .init(required: [], optional: ["scope_id", "view"]),
+        "GET /im/v1/task-graphs/:graph_id/runtime": .init(required: ["node_id"], optional: []),
+        "GET /im/v1/intelligent-ui/api/wiki": .init(required: ["title"], optional: []),
+        "GET /im/v1/intelligent-ui/api/image-search": .init(required: ["q"], optional: []),
+        "GET /im/v1/intelligent-ui/api/street-route": .init(required: ["coords"], optional: []),
+        "GET /im/ws/user": .init(required: ["ticket"], optional: []),
+        "GET /im/ws/agent-trajectory": .init(required: ["ticket", "agent_id", "session_id"], optional: []),
+        "GET /im/ws/node-trajectory": .init(required: ["ticket"], optional: []),
+        "GET /im/v1/agents/:agent_id/event-sources/:source_id/recent": .init(required: [], optional: ["limit"]),
+        "GET /im/v1/auth/oauth/:provider/start": .init(required: [], optional: ["client", "return_to", "invite_code", "locale"]),
+        "GET /im/v1/auth/oauth/:provider/callback": .init(required: [], optional: ["code", "state", "error", "error_description"]),
+    ]
+    static let maxParamLength = 100
+    static let generated: [IMHTTPRoute] = [
+        .init("/im/v1/agents", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/bind", ["POST": .json]),
+        .init("/im/v1/people", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/contacts", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations", ["GET": .none, "HEAD": .none, "POST": .json]),
+        .init("/im/v1/me", ["GET": .none, "HEAD": .none, "PATCH": .json]),
+        .init("/im/v1/message-receipts", ["POST": .json]),
+        .init("/im/v1/nodes", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/onboarding", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/personal-agent", ["GET": .none, "HEAD": .none, "POST": .json, "PATCH": .json]),
+        .init("/im/v1/policies", ["GET": .none, "HEAD": .none, "PATCH": .json]),
+        .init("/im/v1/sync", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/task-graphs", ["GET": .none, "HEAD": .none, "POST": .json]),
+        .init("/im/v1/uploads", ["POST": .binary]),
+        .init("/im/v1/attachments/capacity", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/auth/config", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/auth/login", ["POST": .json]),
+        .init("/im/v1/auth/logout", ["POST": .json]),
+        .init("/im/v1/auth/me", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/auth/refresh", ["POST": .json]),
+        .init("/im/v1/auth/register", ["POST": .json]),
+        .init("/im/v1/auth/ws-ticket", ["POST": .json]),
+        .init("/im/v1/company/invites", ["GET": .none, "HEAD": .none, "POST": .json]),
+        .init("/im/v1/company/join", ["POST": .json]),
+        .init("/im/v1/company/members", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/distill-prompt", ["POST": .json]),
+        .init("/im/v1/device-binding/accept", ["POST": .json]),
+        .init("/im/v1/device-binding/cancel", ["POST": .json]),
+        .init("/im/v1/device-binding/commit", ["POST": .json]),
+        .init("/im/v1/device-binding/decline", ["POST": .json]),
+        .init("/im/v1/device-binding/inspect", ["POST": .json]),
+        .init("/im/v1/device-binding/prepare", ["POST": .json]),
+        .init("/im/v1/device-binding/prove", ["POST": .json]),
+        .init("/im/v1/device-binding/recover", ["POST": .json]),
+        .init("/im/v1/device-binding/recover-device", ["POST": .json]),
+        .init("/im/v1/device-binding/start", ["POST": .json]),
+        .init("/im/v1/gateway/identity", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/image-delivery/target", ["POST": .json]),
+        .init("/im/v1/me/avatar", ["PUT": .binary, "DELETE": .none]),
+        .init("/im/v1/me/password", ["POST": .json]),
+        .init("/im/v1/me/security", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/me/timezone", ["PATCH": .json]),
+        .init("/im/v1/messages/search", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/node-update/report", ["POST": .json]),
+        .init("/im/v1/personal-agent/blocked-contacts", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/personal-agent/incidents", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/personal-agent/policy", ["PATCH": .json]),
+        .init("/im/v1/personal-agent/sources", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/public/install", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/task-graphs/focus", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/task-graphs/nodes", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/auth/email-code/send", ["POST": .json]),
+        .init("/im/v1/auth/oauth/exchange", ["POST": .json]),
+        .init("/im/v1/auth/password-reset/confirm", ["POST": .json]),
+        .init("/im/v1/conversations/external/find-or-create", ["POST": .json]),
+        .init("/im/v1/intelligent-ui/api/image-search", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/intelligent-ui/api/street-route", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/intelligent-ui/api/wiki", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/me/email/confirm", ["POST": .json]),
+        .init("/im/v1/me/email/send-code", ["POST": .json]),
+        .init("/im/v1/auth/password-reset/link/confirm", ["POST": .json]),
+        .init("/im/v1/auth/password-reset/link/inspect", ["POST": .json]),
+        .init("/im/v1/gateway/work-sync/journals/:journal_id", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/gateway/work-sync/journals/:journal_id/events", ["POST": .json]),
+        .init("/im/v1/gateway/work-sync/journals/:journal_id/events/:seq/parts/:part", ["PUT": .json]),
+        .init("/im/v1/me/oauth/:provider", ["DELETE": .none]),
+        .init("/im/v1/personal-agent/blocked-contacts/:actorId", ["DELETE": .none]),
+        .init("/im/v1/personal-agent/incidents/:id", ["POST": .json]),
+        .init("/im/v1/auth/oauth/:provider/callback", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/auth/oauth/:provider/start", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/company/invites/:invite_id/revoke", ["POST": .json]),
+        .init("/im/v1/company/members/:user_id/password-reset-link", ["POST": .json]),
+        .init("/im/v1/me/oauth/:provider/start", ["POST": .json]),
+        .init("/im/v1/company/members/:user_id/:action", ["POST": .json]),
+        .init("/im/v1/contacts/:user_id", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/:conversation_id", ["GET": .none, "HEAD": .none, "PATCH": .json, "DELETE": .none]),
+        .init("/im/v1/task-graphs/:graph_id", ["GET": .none, "HEAD": .none, "DELETE": .json]),
+        .init("/im/v1/agents/:agent_id/capabilities", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/capability-usage", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/channels", ["GET": .none, "HEAD": .none, "POST": .json]),
+        .init("/im/v1/agents/:agent_id/config", ["GET": .none, "HEAD": .none, "PATCH": .json]),
+        .init("/im/v1/agents/:agent_id/deletion", ["GET": .none, "HEAD": .none, "POST": .json]),
+        .init("/im/v1/agents/:agent_id/event-sources", ["GET": .none, "HEAD": .none, "POST": .json]),
+        .init("/im/v1/event-source-proposals/:proposal_id/confirm", ["POST": .json]),
+        .init("/im/v1/event-source-proposals/:proposal_id/cancel", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/heartbeat-md", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/lifecycle", ["GET": .none, "HEAD": .none, "PUT": .json]),
+        .init("/im/v1/agents/:agent_id/plugins", ["GET": .none, "HEAD": .none, "POST": .json]),
+        .init("/im/v1/agents/:agent_id/prompt-preview", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/role", ["GET": .none, "HEAD": .none, "PUT": .json]),
+        .init("/im/v1/agents/:agent_id/settings", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/work", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/:conversation_id/attachments", ["GET": .none, "HEAD": .none, "POST": .binary]),
+        .init("/im/v1/conversations/:conversation_id/commands", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/:conversation_id/external-incoming", ["POST": .json]),
+        .init("/im/v1/conversations/:conversation_id/fork", ["POST": .json]),
+        .init("/im/v1/conversations/:conversation_id/images", ["GET": .none, "HEAD": .none, "POST": .binary]),
+        .init("/im/v1/conversations/:conversation_id/join", ["POST": .json]),
+        .init("/im/v1/conversations/:conversation_id/messages", ["GET": .none, "HEAD": .none, "POST": .json]),
+        .init("/im/v1/conversations/:conversation_id/participants", ["POST": .json]),
+        .init("/im/v1/conversations/:conversation_id/read", ["POST": .json]),
+        .init("/im/v1/conversations/:conversation_id/task-activity", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/:conversation_id/unread-threads", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/nodes/:node_id/agents", ["POST": .json]),
+        .init("/im/v1/nodes/:node_id/approval", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/nodes/:node_id/browser", ["POST": .json]),
+        .init("/im/v1/nodes/:node_id/capabilities", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/nodes/:node_id/config", ["PATCH": .json]),
+        .init("/im/v1/nodes/:node_id/prompt-preview", ["POST": .json]),
+        .init("/im/v1/nodes/:node_id/runtime-settings", ["PATCH": .json]),
+        .init("/im/v1/nodes/:node_id/setup", ["POST": .json]),
+        .init("/im/v1/nodes/:node_id/update", ["POST": .json]),
+        .init("/im/v1/task-graphs/:graph_id/apply", ["POST": .json]),
+        .init("/im/v1/task-graphs/:graph_id/runtime", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/users/:user_id/avatar", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/cron/jobs", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/deletion/retry", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/lifecycle/retry", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/skills/migrate", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/skills/usage", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/trajectory/authorize", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/trajectory/authorize-attachment", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/trajectory/prepare", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/work/activity", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/work/delegation", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/work/focus", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/work/sessions", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/workspace/authorize", ["POST": .json]),
+        .init("/im/v1/conversations/:conversation_id/interaction-background/discard", ["POST": .json]),
+        .init("/im/v1/nodes/:node_id/workers/refresh", ["POST": .json]),
+        .init("/im/v1/nodes/:node_id/update/cancel", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/channels/wechat/setup", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/cron/jobs/:job_id", ["DELETE": .none]),
+        .init("/im/v1/agents/:agent_id/settings/sections/:section", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/work/permissions/:request_id", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/work/sessions/:session_id", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/work/sessions/:session_id/controls", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/work/sessions/:session_id/turns", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id/items", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id/items/:item_id", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/channels/:channel_id", ["PATCH": .json, "DELETE": .none]),
+        .init("/im/v1/agents/:agent_id/event-sources/:source_id", ["PUT": .json, "DELETE": .none]),
+        .init("/im/v1/conversations/:conversation_id/attachments/:resource_id", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/:conversation_id/external-agent-messages/:shadow_message_id", ["PUT": .json]),
+        .init("/im/v1/conversations/:conversation_id/images/:image_id", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/:conversation_id/message-attempts/:key", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/:conversation_id/messages/:message_id", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/:conversation_id/participants/:user_id", ["DELETE": .none]),
+        .init("/im/v1/conversations/:conversation_id/permissions/:request_id", ["POST": .json]),
+        .init("/im/v1/conversations/:conversation_id/threads/:root_id", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/event-sources/:source_id/rotate-token", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/event-sources/:source_id/retry", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/event-sources/:source_id/recent", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/:conversation_id/messages/:message_id/context", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state", ["GET": .none, "HEAD": .none, "PUT": .json]),
+        .init("/im/v1/conversations/:conversation_id/threads/:root_id/follow", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/channel-removals/:channel_id/actions/retry", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/channels/:channel_id/actions/reconnect", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/event-sources/:source_id/oauth/gmail/start", ["POST": .json]),
+    ]
+}
+
+struct IMQuery: Sendable {
+    let items: [URLQueryItem]
+    static let empty = Self([])
+
+    private init(_ pairs: [(String, String?)]) {
+        items = pairs.compactMap { key, value in value.map { URLQueryItem(name: key, value: $0) } }
+    }
+
+    static func eventsRecent(limit: String? = nil) -> Self {
+        Self([("limit", limit)])
+    }
+    static func channelsRemove(channel_revision: String) -> Self {
+        Self([("channel_revision", channel_revision)])
+    }
+    static func controlSettings(view: String? = nil) -> Self {
+        Self([("view", view)])
+    }
+    static func controlNodeApproval(workspace_root: String) -> Self {
+        Self([("workspace_root", workspace_root)])
+    }
+    static func chatListContacts(q: String? = nil, kind: String? = nil, cursor: String? = nil) -> Self {
+        Self([("q", q), ("kind", kind), ("cursor", cursor)])
+    }
+    static func chatListConversations(scope: String? = nil, agent_id: String? = nil) -> Self {
+        Self([("scope", scope), ("agent_id", agent_id)])
+    }
+    static func chatSearchMessages(q: String, kind: String? = nil, limit: String? = nil, cursor: String? = nil) -> Self {
+        Self([("q", q), ("kind", kind), ("limit", limit), ("cursor", cursor)])
+    }
+    static func chatListMessages(limit: String? = nil, before_message_id: String? = nil, view: String? = nil, agent_id: String? = nil) -> Self {
+        Self([("limit", limit), ("before_message_id", before_message_id), ("view", view), ("agent_id", agent_id)])
+    }
+    static func chatRelayUserSocket(ticket: String) -> Self {
+        Self([("ticket", ticket)])
+    }
+    static func identityMembers(cursor: String? = nil) -> Self {
+        Self([("cursor", cursor)])
+    }
+    static func mediaUpload(file_name: String, conversation_id: String, agent_id: String? = nil, lifecycle_revision: String? = nil, external_incoming: String? = nil, screenshot: String? = nil, file: String? = nil) -> Self {
+        Self([("file_name", file_name), ("conversation_id", conversation_id), ("agent_id", agent_id), ("lifecycle_revision", lifecycle_revision), ("external_incoming", external_incoming), ("screenshot", screenshot), ("file", file)])
+    }
+    static func mediaReadAvatar(v: String? = nil) -> Self {
+        Self([("v", v)])
+    }
+    static func tasksFocus(assignee_type: String? = nil, assignee_id: String? = nil, conversation_id: String? = nil, query: String? = nil, limit: String? = nil, cursor: String? = nil, scope: String? = nil, section: String? = nil) -> Self {
+        Self([("assignee_type", assignee_type), ("assignee_id", assignee_id), ("conversation_id", conversation_id), ("query", query), ("limit", limit), ("cursor", cursor), ("scope", scope), ("section", section)])
+    }
+    static func tasksNodes(refs: String? = nil) -> Self {
+        Self([("refs", refs)])
+    }
+    static func tasksGet(scope_id: String? = nil, view: String? = nil) -> Self {
+        Self([("scope_id", scope_id), ("view", view)])
+    }
+    static func tasksRuntime(node_id: String) -> Self {
+        Self([("node_id", node_id)])
+    }
+    static func workView(view: String? = nil, timeline: String? = nil, catalog: String? = nil, before_seq: String? = nil, before_turn: String? = nil, message_id: String? = nil, limit: String? = nil) -> Self {
+        Self([("view", view), ("timeline", timeline), ("catalog", catalog), ("before_seq", before_seq), ("before_turn", before_turn), ("message_id", message_id), ("limit", limit)])
+    }
+    static func workActivity(after_session: String? = nil, limit: String? = nil) -> Self {
+        Self([("after_session", after_session), ("limit", limit)])
+    }
+    static func workDelegation(window: String? = nil, limit: String? = nil, after_session: String? = nil, until: String? = nil) -> Self {
+        Self([("window", window), ("limit", limit), ("after_session", after_session), ("until", until)])
+    }
+    static func workFocus(message_id: String, catalog: String? = nil) -> Self {
+        Self([("message_id", message_id), ("catalog", catalog)])
+    }
+    static func workCatalog(after_session: String? = nil, parent_session_id: String? = nil, tool_call_id: String? = nil, child_agent_id: String? = nil, historical: String? = nil, limit: String? = nil) -> Self {
+        Self([("after_session", after_session), ("parent_session_id", parent_session_id), ("tool_call_id", tool_call_id), ("child_agent_id", child_agent_id), ("historical", historical), ("limit", limit)])
+    }
+    static func workTurns(before_turn: String? = nil, view: String? = nil, catalog: String? = nil, limit: String? = nil) -> Self {
+        Self([("before_turn", before_turn), ("view", view), ("catalog", catalog), ("limit", limit)])
+    }
+    static func workControls(after_seq: String? = nil, limit: String? = nil) -> Self {
+        Self([("after_seq", after_seq), ("limit", limit)])
+    }
+    static func workItems(after_seq: String? = nil, after_revision: String? = nil, view: String? = nil, catalog: String? = nil, limit: String? = nil) -> Self {
+        Self([("after_seq", after_seq), ("after_revision", after_revision), ("view", view), ("catalog", catalog), ("limit", limit)])
+    }
+}
+
+extension IMNativeOperation {
+    static let eventsList = Self("events.list", "GET", "/im/v1/agents/:agent_id/event-sources")
+    static let eventsUpdate = Self("events.update", "PUT", "/im/v1/agents/:agent_id/event-sources/:source_id")
+    static let eventsRemove = Self("events.remove", "DELETE", "/im/v1/agents/:agent_id/event-sources/:source_id")
+    static let eventsRetry = Self("events.retry", "POST", "/im/v1/agents/:agent_id/event-sources/:source_id/retry")
+    static let eventsRecent = Self("events.recent", "GET", "/im/v1/agents/:agent_id/event-sources/:source_id/recent")
+    static let eventsCancel = Self("events.cancel", "POST", "/im/v1/event-source-proposals/:proposal_id/cancel")
+    static let channelsList = Self("channels.list", "GET", "/im/v1/agents/:agent_id/channels")
+    static let channelsCreate = Self("channels.create", "POST", "/im/v1/agents/:agent_id/channels")
+    static let channelsEdit = Self("channels.edit", "PATCH", "/im/v1/agents/:agent_id/channels/:channel_id")
+    static let channelsRemove = Self("channels.remove", "DELETE", "/im/v1/agents/:agent_id/channels/:channel_id")
+    static let channelsReconnect = Self("channels.reconnect", "POST", "/im/v1/agents/:agent_id/channels/:channel_id/actions/reconnect")
+    static let channelsRetryRemoval = Self("channels.retryRemoval", "POST", "/im/v1/agents/:agent_id/channel-removals/:channel_id/actions/retry")
+    static let controlRefreshWorkers = Self("control.refreshWorkers", "POST", "/im/v1/nodes/:node_id/workers/refresh")
+    static let controlUpdateRuntimeSettings = Self("control.updateRuntimeSettings", "PATCH", "/im/v1/nodes/:node_id/runtime-settings")
+    static let controlNodes = Self("control.nodes", "GET", "/im/v1/nodes")
+    static let controlConfig = Self("control.config", "GET", "/im/v1/agents/:agent_id/config")
+    static let controlConfigure = Self("control.configure", "PATCH", "/im/v1/agents/:agent_id/config")
+    static let controlCreate = Self("control.create", "POST", "/im/v1/nodes/:node_id/agents")
+    static let controlSettings = Self("control.settings", "GET", "/im/v1/agents/:agent_id/settings")
+    static let controlNodeApproval = Self("control.nodeApproval", "GET", "/im/v1/nodes/:node_id/approval")
+    static let controlNodeCatalog = Self("control.nodeCatalog", "GET", "/im/v1/nodes/:node_id/capabilities")
+    static let controlNodePreview = Self("control.nodePreview", "POST", "/im/v1/nodes/:node_id/prompt-preview")
+    static let controlAgentPreview = Self("control.agentPreview", "POST", "/im/v1/agents/:agent_id/prompt-preview")
+    static let controlRole = Self("control.role", "GET", "/im/v1/agents/:agent_id/role")
+    static let controlSaveRole = Self("control.saveRole", "PUT", "/im/v1/agents/:agent_id/role")
+    static let controlHeartbeat = Self("control.heartbeat", "GET", "/im/v1/agents/:agent_id/heartbeat-md")
+    static let controlDeleteJob = Self("control.deleteJob", "DELETE", "/im/v1/agents/:agent_id/cron/jobs/:job_id")
+    static let controlCapabilityUsage = Self("control.capabilityUsage", "GET", "/im/v1/agents/:agent_id/capability-usage")
+    static let controlManagePlugins = Self("control.managePlugins", "POST", "/im/v1/agents/:agent_id/plugins")
+    static let sectionsPlugins = Self("sections.plugins", "GET", "/im/v1/agents/:agent_id/settings/sections/:section", section: "plugins")
+    static let sectionsCron = Self("sections.cron", "GET", "/im/v1/agents/:agent_id/settings/sections/:section", section: "cron")
+    static let sectionsUsage = Self("sections.usage", "GET", "/im/v1/agents/:agent_id/settings/sections/:section", section: "usage")
+    static let chatListContacts = Self("chat.listContacts", "GET", "/im/v1/contacts")
+    static let chatListConversations = Self("chat.listConversations", "GET", "/im/v1/conversations")
+    static let chatGetConversation = Self("chat.getConversation", "GET", "/im/v1/conversations/:conversation_id")
+    static let chatCreateConversation = Self("chat.createConversation", "POST", "/im/v1/conversations")
+    static let chatUpdateConversation = Self("chat.updateConversation", "PATCH", "/im/v1/conversations/:conversation_id")
+    static let chatDeleteConversation = Self("chat.deleteConversation", "DELETE", "/im/v1/conversations/:conversation_id")
+    static let chatJoinConversation = Self("chat.joinConversation", "POST", "/im/v1/conversations/:conversation_id/join")
+    static let chatAddParticipants = Self("chat.addParticipants", "POST", "/im/v1/conversations/:conversation_id/participants")
+    static let chatRemoveParticipant = Self("chat.removeParticipant", "DELETE", "/im/v1/conversations/:conversation_id/participants/:user_id")
+    static let chatMarkConversationRead = Self("chat.markConversationRead", "POST", "/im/v1/conversations/:conversation_id/read")
+    static let chatForkConversation = Self("chat.forkConversation", "POST", "/im/v1/conversations/:conversation_id/fork")
+    static let chatCreateDistillPrompt = Self("chat.createDistillPrompt", "POST", "/im/v1/conversations/distill-prompt")
+    static let chatGetConversationCommands = Self("chat.getConversationCommands", "GET", "/im/v1/conversations/:conversation_id/commands")
+    static let chatSearchMessages = Self("chat.searchMessages", "GET", "/im/v1/messages/search")
+    static let chatListMessages = Self("chat.listMessages", "GET", "/im/v1/conversations/:conversation_id/messages")
+    static let chatGetMessageDetail = Self("chat.getMessageDetail", "GET", "/im/v1/conversations/:conversation_id/messages/:message_id")
+    static let chatCreateMessage = Self("chat.createMessage", "POST", "/im/v1/conversations/:conversation_id/messages")
+    static let chatLookupMessageAttempt = Self("chat.lookupMessageAttempt", "GET", "/im/v1/conversations/:conversation_id/message-attempts/:key")
+    static let chatReadInteractionDraft = Self("chat.readInteractionDraft", "GET", "/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state")
+    static let chatSaveInteractionDraft = Self("chat.saveInteractionDraft", "PUT", "/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state")
+    static let chatDiscardInteractionBackground = Self("chat.discardInteractionBackground", "POST", "/im/v1/conversations/:conversation_id/interaction-background/discard")
+    static let chatRelayWsTicket = Self("chatRelay.wsTicket", "POST", "/im/v1/auth/ws-ticket")
+    static let chatRelaySync = Self("chatRelay.sync", "GET", "/im/v1/sync")
+    static let chatRelayReceipts = Self("chatRelay.receipts", "POST", "/im/v1/message-receipts")
+    static let chatRelayUnreadThreads = Self("chatRelay.unreadThreads", "GET", "/im/v1/conversations/:conversation_id/unread-threads")
+    static let chatRelayThread = Self("chatRelay.thread", "GET", "/im/v1/conversations/:conversation_id/threads/:root_id")
+    static let chatRelayFollow = Self("chatRelay.follow", "POST", "/im/v1/conversations/:conversation_id/threads/:root_id/follow")
+    static let chatRelayPermission = Self("chatRelay.permission", "POST", "/im/v1/conversations/:conversation_id/permissions/:request_id")
+    static let deviceInspect = Self("device.inspect", "POST", "/im/v1/device-binding/inspect")
+    static let deviceAccept = Self("device.accept", "POST", "/im/v1/device-binding/accept")
+    static let deviceDecline = Self("device.decline", "POST", "/im/v1/device-binding/decline")
+    static let identityConfig = Self("identity.config", "GET", "/im/v1/auth/config")
+    static let identitySendEmailCode = Self("identity.sendEmailCode", "POST", "/im/v1/auth/email-code/send")
+    static let identityRegister = Self("identity.register", "POST", "/im/v1/auth/register")
+    static let identityLogin = Self("identity.login", "POST", "/im/v1/auth/login")
+    static let identityConfirmPasswordReset = Self("identity.confirmPasswordReset", "POST", "/im/v1/auth/password-reset/confirm")
+    static let identityOauthExchange = Self("identity.oauthExchange", "POST", "/im/v1/auth/oauth/exchange")
+    static let identityRefresh = Self("identity.refresh", "POST", "/im/v1/auth/refresh")
+    static let identityLogout = Self("identity.logout", "POST", "/im/v1/auth/logout")
+    static let identityMe = Self("identity.me", "GET", "/im/v1/auth/me")
+    static let identitySecurity = Self("identity.security", "GET", "/im/v1/me/security")
+    static let identityChangePassword = Self("identity.changePassword", "POST", "/im/v1/me/password")
+    static let identitySendBindEmailCode = Self("identity.sendBindEmailCode", "POST", "/im/v1/me/email/send-code")
+    static let identityConfirmBindEmail = Self("identity.confirmBindEmail", "POST", "/im/v1/me/email/confirm")
+    static let identityStartOAuthLink = Self("identity.startOAuthLink", "POST", "/im/v1/me/oauth/:provider/start")
+    static let identityUnlinkOAuth = Self("identity.unlinkOAuth", "DELETE", "/im/v1/me/oauth/:provider")
+    static let identityJoin = Self("identity.join", "POST", "/im/v1/company/join")
+    static let identityMembers = Self("identity.members", "GET", "/im/v1/company/members")
+    static let identityChangeMember = Self("identity.changeMember", "POST", "/im/v1/company/members/:user_id/:action")
+    static let identityCreateMemberResetLink = Self("identity.createMemberResetLink", "POST", "/im/v1/company/members/:user_id/password-reset-link")
+    static let identityInvites = Self("identity.invites", "GET", "/im/v1/company/invites")
+    static let identityCreateInvite = Self("identity.createInvite", "POST", "/im/v1/company/invites")
+    static let identityRevokeInvite = Self("identity.revokeInvite", "POST", "/im/v1/company/invites/:invite_id/revoke")
+    static let mediaCapacity = Self("media.capacity", "GET", "/im/v1/attachments/capacity")
+    static let mediaUpload = Self("media.upload", "POST", "/im/v1/uploads")
+    static let mediaReadImage = Self("media.readImage", "GET", "/im/v1/conversations/:conversation_id/images/:image_id")
+    static let mediaReadFile = Self("media.readFile", "GET", "/im/v1/conversations/:conversation_id/attachments/:resource_id")
+    static let mediaSetAvatar = Self("media.setAvatar", "PUT", "/im/v1/me/avatar")
+    static let mediaDeleteAvatar = Self("media.deleteAvatar", "DELETE", "/im/v1/me/avatar")
+    static let mediaReadAvatar = Self("media.readAvatar", "GET", "/im/v1/users/:user_id/avatar")
+    static let onboardingOnboarding = Self("onboarding.onboarding", "GET", "/im/v1/onboarding")
+    static let onboardingSetup = Self("onboarding.setup", "POST", "/im/v1/nodes/:node_id/setup")
+    static let personalState = Self("personal.state", "GET", "/im/v1/personal-agent")
+    static let personalCreate = Self("personal.create", "POST", "/im/v1/personal-agent")
+    static let personalRename = Self("personal.rename", "PATCH", "/im/v1/personal-agent")
+    static let personalPolicy = Self("personal.policy", "PATCH", "/im/v1/personal-agent/policy")
+    static let personalIncidents = Self("personal.incidents", "GET", "/im/v1/personal-agent/incidents")
+    static let personalDecide = Self("personal.decide", "POST", "/im/v1/personal-agent/incidents/:id")
+    static let personalBlocks = Self("personal.blocks", "GET", "/im/v1/personal-agent/blocked-contacts")
+    static let personalUnblock = Self("personal.unblock", "DELETE", "/im/v1/personal-agent/blocked-contacts/:actorId")
+    static let resourcesWiki = Self("resources.wiki", "GET", "/im/v1/intelligent-ui/api/wiki")
+    static let resourcesImages = Self("resources.images", "GET", "/im/v1/intelligent-ui/api/image-search")
+    static let resourcesStreet = Self("resources.street", "GET", "/im/v1/intelligent-ui/api/street-route")
+    static let settingsAccount = Self("settings.account", "GET", "/im/v1/me")
+    static let settingsUpdateAccount = Self("settings.updateAccount", "PATCH", "/im/v1/me")
+    static let settingsTimezone = Self("settings.timezone", "PATCH", "/im/v1/me/timezone")
+    static let settingsPolicies = Self("settings.policies", "GET", "/im/v1/policies")
+    static let settingsUpdatePolicies = Self("settings.updatePolicies", "PATCH", "/im/v1/policies")
+    static let settingsNodeConfig = Self("settings.nodeConfig", "PATCH", "/im/v1/nodes/:node_id/config")
+    static let settingsLifecycle = Self("settings.lifecycle", "GET", "/im/v1/agents/:agent_id/lifecycle")
+    static let settingsChangeLifecycle = Self("settings.changeLifecycle", "PUT", "/im/v1/agents/:agent_id/lifecycle")
+    static let settingsRetryLifecycle = Self("settings.retryLifecycle", "POST", "/im/v1/agents/:agent_id/lifecycle/retry")
+    static let settingsDeletion = Self("settings.deletion", "GET", "/im/v1/agents/:agent_id/deletion")
+    static let settingsDeleteAgent = Self("settings.deleteAgent", "POST", "/im/v1/agents/:agent_id/deletion")
+    static let settingsRetryDeletion = Self("settings.retryDeletion", "POST", "/im/v1/agents/:agent_id/deletion/retry")
+    static let nodeUpdateBegin = Self("nodeUpdate.begin", "POST", "/im/v1/nodes/:node_id/update")
+    static let nodeUpdateCancel = Self("nodeUpdate.cancel", "POST", "/im/v1/nodes/:node_id/update/cancel")
+    static let tasksFocus = Self("tasks.focus", "GET", "/im/v1/task-graphs/focus")
+    static let tasksNodes = Self("tasks.nodes", "GET", "/im/v1/task-graphs/nodes")
+    static let tasksGet = Self("tasks.get", "GET", "/im/v1/task-graphs/:graph_id")
+    static let tasksActivity = Self("tasks.activity", "GET", "/im/v1/conversations/:conversation_id/task-activity")
+    static let tasksRuntime = Self("tasks.runtime", "GET", "/im/v1/task-graphs/:graph_id/runtime")
+    static let tasksCreate = Self("tasks.create", "POST", "/im/v1/task-graphs")
+    static let tasksApply = Self("tasks.apply", "POST", "/im/v1/task-graphs/:graph_id/apply")
+    static let tasksDelete = Self("tasks.delete", "DELETE", "/im/v1/task-graphs/:graph_id")
+    static let workView = Self("work.view", "GET", "/im/v1/agents/:agent_id/work")
+    static let workActivity = Self("work.activity", "GET", "/im/v1/agents/:agent_id/work/activity")
+    static let workDelegation = Self("work.delegation", "GET", "/im/v1/agents/:agent_id/work/delegation")
+    static let workFocus = Self("work.focus", "GET", "/im/v1/agents/:agent_id/work/focus")
+    static let workCatalog = Self("work.catalog", "GET", "/im/v1/agents/:agent_id/work/sessions")
+    static let workSession = Self("work.session", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id")
+    static let workTurns = Self("work.turns", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id/turns")
+    static let workTurn = Self("work.turn", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id")
+    static let workControls = Self("work.controls", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id/controls")
+    static let workItems = Self("work.items", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id/items")
+    static let workItem = Self("work.item", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id/items/:item_id")
 }
 
 /// Server-projected per-recipient notification directive on `/im/ws/user`.

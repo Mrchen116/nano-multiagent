@@ -1,3 +1,5 @@
+import { readImQuery } from '@nano/product-contracts/im-http-routes';
+import { resourceHttp } from '@nano/product-contracts/im-service-http';
 // Street geometry between stops, from the public OSRM demo server. Runs on the
 // server so the browser makes a same-origin request and results are cached.
 // OSRM's driving profile is a road overview, not walking or transit directions.
@@ -7,7 +9,7 @@ const MAX_STOPS = 25;
 
 export async function GET(req: Request) {
   // "lng,lat;lng,lat;..." with at least two valid points.
-  const coords = new URL(req.url).searchParams.get("coords") ?? "";
+  const coords = readImQuery(resourceHttp.street.route, new URL(req.url).searchParams).coords ?? "";
   const points = coords.split(";").map((pair) => pair.split(",").map(Number));
   const valid = points.length >= 2 && points.length <= MAX_STOPS
     && points.every(([lng, lat, ...rest]) => !rest.length && Math.abs(lng) <= 180 && Math.abs(lat) <= 90);

@@ -8,20 +8,11 @@ import { Link, Navigate } from "react-router-dom";
 
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useTranslation } from "../../../i18n";
-import { authFetchJson } from "../../auth/auth-fetch";
+import type { CompanyMember, MemberAction } from '@nano/product-contracts/im-identity-http';
+import { changeMember, listMembers } from "../../auth/member-api";
+import { createMemberResetLink } from "../../auth/auth-api";
 import { useAuthStore } from "../../auth/auth-store";
-
-type Member = {
-  id: string;
-  username: string;
-  display_name: string;
-  avatar_version?: string | null;
-  membership_status: "pending" | "active" | "suspended";
-  is_company_admin: boolean;
-  node_count: number;
-  agent_count: number;
-};
-type MemberPage = { members: Member[]; next_cursor: string | null };
+import { CompanyInvitesCard } from "./company-invites-card";
 
 const statusStyles = {
   active: "company-status--active",
@@ -34,23 +25,36 @@ export function CompanyMembersPage() {
   const isMobile = useIsMobile();
   const currentUser = useAuthStore(s => s.user);
   const client = useQueryClient();
-  const [target, setTarget] = useState<Member | null>(null);
+  const [target, setTarget] = useState<CompanyMember | null>(null);
+  const [resetDialog, setResetDialog] = useState<{ name: string; url: string } | null>(null);
+  const [resetCopied, setResetCopied] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const query = useInfiniteQuery({
     queryKey: ["company", "members"],
     initialPageParam: "",
     enabled: Boolean(currentUser?.is_company_admin && currentUser.membership_status === "active"),
-    queryFn: ({ pageParam }) => authFetchJson<MemberPage>(`/im/v1/company/members?cursor=${encodeURIComponent(pageParam)}`),
+    queryFn: ({ pageParam }) => listMembers(pageParam),
     getNextPageParam: last => last.next_cursor ?? undefined
   });
   const change = useMutation({
-    mutationFn: ({ id, action }: { id: string; action: "approve" | "suspend"; name: string }) =>
-      authFetchJson(`/im/v1/company/members/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
+    mutationFn: ({ id, action }: { id: string; action: MemberAction; name: string }) =>
+      changeMember(id, action),
     onSuccess: async (_, variables) => {
       setTarget(null);
       setFeedback(t(variables.action === "approve" ? "company.approvedFeedback" : "company.suspendedFeedback", { name: variables.name }));
       await client.invalidateQueries({ queryKey: ["company", "members"] });
     }
+  });
+  const resetLinkMutation = useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) =>
+      createMemberResetLink(id).then((res) => ({ name, url: res.reset_url })),
+    onSuccess(result) {
+      setResetCopied(false);
+      setResetDialog(result);
+    },
+    onError() {
+      setFeedback(null);
+    },
   });
   if (!currentUser?.is_company_admin || currentUser.membership_status !== "active") return <Navigate to="/chat" replace />;
 
@@ -87,6 +91,7 @@ export function CompanyMembersPage() {
         </header>
         {feedback && <p role="status" className="m-0 rounded-[10px] bg-[var(--im-success-soft)] px-4 py-3 text-[13px] text-[var(--im-success-text)]">{feedback}</p>}
         {change.isError && !target && <p role="alert" className="m-0 text-[13px] text-im-danger">{mutationError}</p>}
+        {resetLinkMutation.isError && <p role="alert" className="m-0 text-[13px] text-im-danger">{t("company.updateFailed")}</p>}
         <div className="company-directory">
           <div className="company-columns company-column-headings" aria-hidden="true">
             <span className="company-member-heading">{t("company.member")}</span><span>{t("company.role")}</span><span>{t("company.status")}</span><span className="company-actions-heading">{t("company.actions")}</span>
@@ -112,6 +117,19 @@ export function CompanyMembersPage() {
                     <span className="company-mobile-role">{t(member.is_company_admin ? "company.admin" : "company.member")}</span>
                   </div>
                   <div className="company-member-actions">
+                    {(member.membership_status === "active" || member.membership_status === "pending") && (
+                      <button
+                        type="button"
+                        className="company-action"
+                        disabled={resetLinkMutation.isPending}
+                        onClick={() => {
+                          setFeedback(null);
+                          resetLinkMutation.mutate({ id: member.id, name });
+                        }}
+                      >
+                        {t("company.resetLinkAction")}
+                      </button>
+                    )}
                     {member.membership_status === "pending" && <button className="company-action company-action--approve" disabled={change.isPending} onClick={() => { setFeedback(null); change.mutate({ id: member.id, action: "approve", name }); }}>{t("company.approve")}</button>}
                     {member.membership_status === "active" && <button aria-label={t("company.suspend")} className="company-action company-action--suspend" disabled={change.isPending} onClick={() => { change.reset(); setFeedback(null); setTarget(member); }}>{t("company.suspendAction")}</button>}
                   </div>
@@ -121,7 +139,39 @@ export function CompanyMembersPage() {
           </ul>
           {query.hasNextPage && <div className="border-t border-im-border px-5 py-3 text-center"><button className="im-btn im-btn-muted" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>{t("company.more")}</button></div>}
         </div>
+        <CompanyInvitesCard />
       </div>
+      <Dialog.Root open={Boolean(resetDialog)} onOpenChange={open => { if (!open) setResetDialog(null); }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-[var(--im-overlay)]" />
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-32px)] max-w-[480px] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-[14px] border border-im-border bg-white p-6 shadow-[var(--im-shadow-strong)]">
+            <Dialog.Title className="m-0 text-[18px] font-bold">{t("company.resetLinkTitle")}</Dialog.Title>
+            <Dialog.Description className="m-0 text-[13px] leading-6 text-im-text-muted">
+              {t("company.resetLinkDescription", { name: resetDialog?.name ?? "" })}
+            </Dialog.Description>
+            <input
+              readOnly
+              className="im-input w-full font-mono text-[12px]"
+              value={resetDialog?.url ?? ""}
+              onFocus={e => e.currentTarget.select()}
+            />
+            {resetCopied && <p role="status" className="m-0 text-[13px] text-[var(--im-success-text)]">{t("company.resetLinkCopied")}</p>}
+            <div className="flex justify-end gap-2 border-t border-im-border pt-4">
+              <button type="button" className="im-btn im-btn-muted" onClick={() => setResetDialog(null)}>{t("common.close")}</button>
+              <button
+                type="button"
+                className="im-btn im-btn-primary"
+                onClick={() => {
+                  if (!resetDialog) return;
+                  void navigator.clipboard?.writeText(resetDialog.url).then(() => setResetCopied(true)).catch(() => {});
+                }}
+              >
+                {resetCopied ? t("auth.common.copied") : t("company.resetLinkCopy")}
+              </button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
       <Dialog.Root open={Boolean(target)} onOpenChange={open => { if (!open) closeDialog(); }}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-50 bg-[var(--im-overlay)]" />

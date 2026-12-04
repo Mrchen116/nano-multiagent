@@ -1,0 +1,47 @@
+import { z } from 'zod';
+import { publicInstall } from './im-bootstrap.js';
+import { imJsonOperation } from './im-json-operation.js';
+import { nodeCommands } from './node-rpc.js';
+
+const text = z.string();
+const modelProtocol = z.enum(['openai-completions', 'anthropic-messages', 'openai-responses']);
+const input = z.array(z.enum(['text','image']));
+const setup = nodeCommands['node.setup.request'];
+const statusFields = setup.result.shape;
+const model = statusFields.services.unwrap().element.shape.models.element;
+const service = statusFields.services.unwrap().element.extend({
+  native: z.boolean(), source: text, display_name: text, credential_stored: z.boolean(), protocol: modelProtocol.optional(),
+});
+const catalog = statusFields.catalog.unwrap().element.extend({
+  display_name: text,
+  models: z.array(statusFields.catalog.unwrap().element.shape.models.element.extend({inputModalities: input.optional()})),
+});
+const status = z.object({
+  revision: text, services: z.array(service), models: statusFields.models.unwrap(), catalog: z.array(catalog),
+  default_model: text, workspace_base: text, catalog_error: statusFields.catalog_error,
+  operation: statusFields.operation, error: statusFields.error,
+});
+const node = z.object({node_id: text, node_name: text, alias: text.nullable(), status: text});
+const agent = z.object({
+  agent_id: text, display_name: text, node_id: text.nullable(), default_model: text.nullable(),
+  workspace_root: text.nullable(), work_mode: text,
+});
+const browser = nodeCommands['node.browser.request'];
+const fields = browser.result.shape;
+export const onboardingHttp = {
+  onboarding: imJsonOperation('/im/v1/onboarding', 'GET', z.object({nodes:z.array(node), agents:z.array(agent), install:publicInstall.schema})),
+  setup: imJsonOperation('/im/v1/nodes/:node_id/setup', 'POST', status, setup.input),
+  browser: imJsonOperation('/im/v1/nodes/:node_id/browser', 'POST',
+    z.object({browser:fields.browser.unwrap(), opened:fields.opened}), browser.input),
+  install: imJsonOperation('/im/v1/public/install', 'GET', publicInstall.schema),
+};
+export type ModelProtocol = z.output<typeof modelProtocol>;
+export type ServiceModel = z.output<typeof model>;
+export type ModelService = z.output<typeof service>;
+export type CatalogProvider = z.output<typeof catalog>;
+export type SetupError = z.output<typeof statusFields.error> & {};
+export type SetupStatus = z.output<typeof status>;
+export type SetupInput = z.input<typeof setup.input>;
+export type OnboardingNode = z.output<typeof node>;
+export type OnboardingAgent = z.output<typeof agent>;
+export type OnboardingState = z.output<typeof onboardingHttp.onboarding.response>;

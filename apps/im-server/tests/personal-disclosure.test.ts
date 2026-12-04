@@ -1,3 +1,4 @@
+import {checkGatewayReply} from '@nano/product-contracts/im-chat-http';
 import { expect, it, vi } from 'vitest';
 import { fixture } from './control-fixture.js';
 import { personalFixture, recordOwnerNotice } from './personal-fixture.js';
@@ -65,11 +66,14 @@ it('claims a frozen external delivery once and requires an actual provider recei
  expect(proposal.evidence.recipient_ids).toEqual(['feishu:app:dm:sender']);
  const verdict=service.actions.review(principal,{...args,proposal_ref:proposal.proposal_ref,payload_digest:proposal.payload_digest,evidence_digest:proposal.evidence_digest,verdict:{decision:'allow'}});
  const claim=service.actions.commit(principal,{...args,proposal_ref:proposal.proposal_ref,verdict_ref:verdict.verdict_ref});
+ checkGatewayReply('pa.action.commit',{type:'pa.action.commit.result',payload:{ok:true,result:claim}},args);
  expect(claim).toMatchObject({state:'sending',payload:{content:'Wednesday?',transport:{destination:{chat_id:'oc_123'}}}});
  expect(service.actions.commit(principal,{...args,proposal_ref:proposal.proposal_ref,verdict_ref:verdict.verdict_ref}).state).toBe('unknown');
  expect(db.prepare("SELECT count(*) n FROM messages WHERE conversation_id='peer'").get()).toEqual({n:0});
  expect(()=>service.actions.complete(principal,{...args,proposal_ref:proposal.proposal_ref,state:'confirmed'})).toThrow('provider_receipt_required');
- expect(service.actions.complete(principal,{...args,proposal_ref:proposal.proposal_ref,state:'confirmed',provider_message_id:'om_actual'})).toEqual({state:'confirmed',provider_message_id:'om_actual'});
+ const settled=service.actions.complete(principal,{...args,proposal_ref:proposal.proposal_ref,state:'confirmed',provider_message_id:'om_actual'});
+ checkGatewayReply('pa.action.complete',{type:'pa.action.complete.result',payload:{ok:true,result:settled}},args);
+ expect(settled).toEqual({state:'confirmed',provider_message_id:'om_actual'});
  const nextArgs={...args,request_key:'next-external',conversation_id:'peer',content:'Still Wednesday?',transport:{kind:'feishu',destination:{app_id:'app',source_id:'feishu:app:dm:sender',chat_id:'oc_123'}}};
  const next=service.actions.prepare(principal,nextArgs),allowed=service.actions.review(principal,{...args,proposal_ref:next.proposal_ref,payload_digest:next.payload_digest,evidence_digest:next.evidence_digest,verdict:{decision:'allow'}});
  db.prepare("INSERT INTO pa_contact_blocks VALUES('binding','external:peer:sender')").run();

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useAuthStore } from "../features/auth/auth-store";
 import { useTranslation } from "../i18n";
 import { switchDesktopServer } from "./desktop-api";
-import { classifyDesktopImOrigin, getDesktopImOrigin, isDesktopClient } from "./desktop-context";
+import { updateDesktopBootContext, classifyDesktopImOrigin, getDesktopImOrigin, isDesktopClient } from "./desktop-context";
 import "./desktop.css";
 
 /** Inline server-origin switcher rendered inside Login/Register cards on Crewden Desktop. */
@@ -50,16 +50,16 @@ export function DesktopServerBar() {
     setError(null);
     try {
       const updated = await switchDesktopServer(check.normalizedOrigin);
-      useAuthStore.getState().clear();
-      if (window.__CREWDEN_DESKTOP__) {
-        window.__CREWDEN_DESKTOP__ = {
-          ...window.__CREWDEN_DESKTOP__,
-          imOrigin: updated.im_origin,
-          contextEpoch: updated.context_epoch,
-          pendingServerSwitch: null,
-          deepLinkError: null,
-        };
-      }
+      // Preserve the outgoing server's origin-scoped offline caches when switching servers.
+      useAuthStore.getState().clear({ preservePersistence: true });
+      updateDesktopBootContext({
+        imOrigin: updated.im_origin,
+        contextEpoch: updated.context_epoch,
+        pendingServerSwitch: null,
+        deepLinkError: null,
+        hasStoredSession: undefined,
+        cachedUser: null,
+      });
       window.location.assign("/login");
     } catch (err) {
       setError(err instanceof Error ? err.message : text("无法切换服务地址", "Could not switch server address"));

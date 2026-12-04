@@ -55,7 +55,7 @@ jobs:
         working-directory: src
         shell: pwsh
         run: |
-          pnpm install --frozen-lockfile
+          pnpm install --frozen-lockfile --config.package-import-method=copy
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           pnpm --filter '@nano/node...' -r --if-present build
       - name: Exercise desktop-discovered CLI workers

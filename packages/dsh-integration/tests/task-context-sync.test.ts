@@ -51,7 +51,7 @@ export function apply(ctx){const attempted=new Set();ctx.on('llm/stream',async f
   const client=()=>{
     const current=new RuntimeClient({home,cwd:home,onLog:text=>{logs+=text;}});
     current.rpc.handle('product.call',()=>{state.productCalls++;return {ok:true,result:{}};});
-    current.rpc.handle('product.task_execution.ack',()=>null);
+    current.rpc.handle('product.task_execution.ack',()=>({ok:true}));
     current.rpc.handle('product.task_execution.snapshot',async()=>{state.snapshotReads++;return state.completeAfter!==undefined&&(await calls()).length>=state.completeAfter?empty:state.snapshot;});
     current.rpc.handle('product.task_context.prepare',async value=>{
       state.prepareReads++;expect(value).toMatchObject({agentId:'a',sessionId:'s',ownerId:'o'});

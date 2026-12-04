@@ -4,33 +4,123 @@ struct AuthView: View {
     @Bindable var model: AppModel
     @State private var server = ""
     @State private var username = ""
+    @State private var email = ""
+    @State private var emailCode = ""
+    @State private var inviteCode = ""
     @State private var password = ""
     @State private var displayName = ""
     @State private var register = false
     @State private var connectionSettings = false
+    @State private var forgotPasswordPresented = false
+    @State private var codeSending = false
+    @State private var codeCooldownUntil: Date?
+    @State private var infoMessage: String?
     @State private var now = Date()
     @AppStorage("nano.locale") private var locale = "zh"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private enum Field { case username, password, name }
+    private enum Field { case username, email, code, invite, password, name }
     @FocusState private var field: Field?
 
+    private var config: IMAuthConfig {
+        model.authConfig ?? IMAuthConfig(
+            registration_mode: "open",
+            email_enabled: false,
+            email_verification_required: false,
+            password_reset_mode: "admin",
+            oauth_providers: []
+        )
+    }
+
     private var coolingDown: Bool { (model.retryUntil ?? .distantPast) > now }
+    private var codeCooldownRemaining: Int {
+        guard let until = codeCooldownUntil else { return 0 }
+        return max(0, Int(ceil(until.timeIntervalSince(now))))
+    }
+    private var registrationAllowed: Bool { config.registration_mode != "closed" }
+    private var requiresEmailRegistration: Bool { register && config.email_verification_required }
+    private var requiresInviteCode: Bool { register && config.registration_mode == "invite" }
+
+    private func sendRegistrationCode() {
+        guard !codeSending && codeCooldownRemaining == 0 else { return }
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedEmail.isEmpty else { field = .email; return }
+        if requiresInviteCode && inviteCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            field = .invite
+            return
+        }
+        codeSending = true
+        model.error = nil
+        infoMessage = nil
+        Task {
+            defer { codeSending = false }
+            do {
+                let seconds = try await model.sendEmailCode(
+                    server: server,
+                    purpose: "register",
+                    email: trimmedEmail,
+                    inviteCode: requiresInviteCode ? inviteCode : nil,
+                    locale: locale
+                )
+                codeCooldownUntil = Date().addingTimeInterval(TimeInterval(seconds))
+                infoMessage = L("验证码已发送至你的邮箱，15 分钟内有效。", "Verification code sent to your email (valid for 15 minutes).")
+                field = .code
+            } catch {
+                model.error = error.localizedDescription
+            }
+        }
+    }
 
     private func submit() {
         guard !model.busy && !coolingDown else { return }
+        infoMessage = nil
+        if register {
+            if !registrationAllowed {
+                model.error = L("当前服务器已关闭公开注册，请联系管理员。", "Public registration is disabled on this server. Contact your administrator.")
+                return
+            }
+            if requiresInviteCode && inviteCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                field = .invite
+                return
+            }
+            if requiresEmailRegistration {
+                if email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { field = .email; return }
+                if emailCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { field = .code; return }
+            } else if username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                field = .username
+                return
+            }
+            if password.unicodeScalars.count < 8 { field = .password; return }
+            field = nil
+            Task {
+                await model.authenticate(
+                    server: server,
+                    username: requiresEmailRegistration ? "" : username,
+                    password: password,
+                    displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : displayName,
+                    register: true,
+                    email: requiresEmailRegistration ? email : nil,
+                    emailCode: requiresEmailRegistration ? emailCode : nil,
+                    inviteCode: requiresInviteCode ? inviteCode : nil
+                )
+                if model.user != nil { password = "" }
+            }
+            return
+        }
+
         if username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { field = .username; return }
-        if register && displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { field = .name; return }
-        if password.isEmpty || (register && password.unicodeScalars.count < 8) { field = .password; return }
+        if password.isEmpty { field = .password; return }
         field = nil
         Task {
-            await model.authenticate(server: server, username: username, password: password, displayName: register ? displayName : nil)
+            await model.authenticate(server: server, username: username, password: password, displayName: nil, register: false)
             if model.user != nil { password = "" }
         }
     }
 
     private func switchMode() {
+        guard registrationAllowed || register else { return }
         field = nil
         model.error = nil
+        infoMessage = nil
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { register.toggle() }
     }
 
@@ -71,24 +161,140 @@ struct AuthView: View {
                     }
                     VStack(alignment: .leading, spacing: 16) {
                         ViewThatFits(in: .horizontal) {
-                            HStack { formTitle; Spacer(minLength: 12); modeButton }
-                            VStack(alignment: .leading, spacing: 4) { formTitle; modeButton }
+                            HStack {
+                                formTitle
+                                Spacer(minLength: 12)
+                                if registrationAllowed || register { modeButton }
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                formTitle
+                                if registrationAllowed || register { modeButton }
+                            }
                         }
+
+                        if let configError = model.authConfigError {
+                            HStack(spacing: 8) {
+                                Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange)
+                                Text(configError).font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                Button(L("重试", "Retry")) {
+                                    Task { await model.loadAuthConfig(server: server) }
+                                }.font(.caption.weight(.semibold))
+                            }
+                            .padding(12)
+                            .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+                        }
+
+                        if requiresInviteCode {
+                            VStack(spacing: 0) {
+                                inputRow(symbol: "ticket", active: field == .invite) {
+                                    TextField(L("输入邀请码", "Enter invite code"), text: $inviteCode)
+                                        .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                                        .focused($field, equals: .invite).submitLabel(.next)
+                                        .onSubmit { field = requiresEmailRegistration ? .email : .username }
+                                }
+                            }
+                            .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 16))
+                        }
+
+                        if !config.oauth_providers.isEmpty {
+                            VStack(spacing: 10) {
+                                ForEach(config.oauth_providers, id: \.self) { provider in
+                                    Button {
+                                        if requiresInviteCode && inviteCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                            model.error = L("请先输入有效邀请码，再继续第三方注册。", "Enter an invite code before continuing with third-party sign-up.")
+                                            field = .invite
+                                            return
+                                        }
+                                        field = nil
+                                        Task {
+                                            await model.authenticateOAuth(
+                                                server: server,
+                                                provider: provider,
+                                                inviteCode: requiresInviteCode ? inviteCode : nil,
+                                                locale: locale
+                                            )
+                                        }
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: provider == "google" ? "globe" : "chevron.left.forwardslash.chevron.right")
+                                                .font(.subheadline.weight(.semibold))
+                                            Text(provider == "google"
+                                                 ? L("使用 Google 继续", "Continue with Google")
+                                                 : L("使用 GitHub 继续", "Continue with GitHub"))
+                                                .font(.subheadline.weight(.semibold))
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 13)
+                                        .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 14))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 14)
+                                                .stroke(NanoTheme.border, lineWidth: 1)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(model.busy)
+                                }
+                            }
+                            HStack(spacing: 10) {
+                                Rectangle().fill(NanoTheme.border).frame(height: 1)
+                                Text(L("或", "or")).font(.caption).foregroundStyle(NanoTheme.muted)
+                                Rectangle().fill(NanoTheme.border).frame(height: 1)
+                            }
+                        }
+
                         VStack(spacing: 0) {
-                            inputRow(symbol: "person", active: field == .username) {
-                                TextField(L("输入用户名", "Enter your username"), text: $username)
+                            if requiresEmailRegistration {
+                                inputRow(symbol: "envelope", active: field == .email) {
+                                    TextField(L("输入邮箱地址", "Enter your email"), text: $email)
+                                        .keyboardType(.emailAddress)
+                                        .textContentType(.emailAddress)
+                                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                        .focused($field, equals: .email).submitLabel(.next)
+                                        .onSubmit { field = .code }
+                                }
+                                Divider().padding(.leading, 47)
+                                inputRow(symbol: "number", active: field == .code) {
+                                    HStack(spacing: 8) {
+                                        TextField(L("6 位邮箱验证码", "6-digit code"), text: $emailCode)
+                                            .keyboardType(.numberPad)
+                                            .textContentType(.oneTimeCode)
+                                            .focused($field, equals: .code)
+                                        Button(codeCooldownRemaining > 0
+                                               ? "\(codeCooldownRemaining)s"
+                                               : (codeSending ? L("发送中…", "Sending…") : L("发送验证码", "Send code"))) {
+                                            sendRegistrationCode()
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(NanoTheme.accent)
+                                        .disabled(codeSending || codeCooldownRemaining > 0 || email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    }
+                                }
+                                Divider().padding(.leading, 47)
+                            } else {
+                                inputRow(symbol: "person", active: field == .username) {
+                                    TextField(
+                                        (!register && config.email_enabled)
+                                            ? L("输入用户名或邮箱", "Username or email")
+                                            : L("输入用户名", "Enter your username"),
+                                        text: $username
+                                    )
+                                    .keyboardType((!register && config.email_enabled) ? .emailAddress : .default)
                                     .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
                                     .focused($field, equals: .username).submitLabel(.next)
                                     .onSubmit { field = register ? .name : .password }
+                                }
+                                Divider().padding(.leading, 47)
                             }
-                            Divider().padding(.leading, 47)
+
                             if register {
                                 inputRow(symbol: "face.smiling", active: field == .name) {
-                                    TextField(L("其他人看到的名字", "Name shown to others"), text: $displayName)
+                                    TextField(L("显示名称（可选）", "Display name (optional)"), text: $displayName)
                                         .focused($field, equals: .name).submitLabel(.next).onSubmit { field = .password }
                                 }
                                 Divider().padding(.leading, 47)
                             }
+
                             inputRow(symbol: "lock", active: field == .password) {
                                 SecureField(L("输入密码", "Enter your password"), text: $password)
                                     .textContentType(register ? .newPassword : .password)
@@ -96,9 +302,29 @@ struct AuthView: View {
                             }
                         }
                         .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 16))
+
                         if register {
                             Text(L("密码至少 8 个字符", "Use at least 8 characters for your password"))
                                 .font(.footnote).foregroundStyle(NanoTheme.muted)
+                        } else {
+                            HStack {
+                                if !registrationAllowed {
+                                    Text(L("当前服务器已关闭公开注册", "Public registration is disabled on this server"))
+                                        .font(.caption).foregroundStyle(NanoTheme.muted)
+                                }
+                                Spacer()
+                                Button(L("忘记密码？", "Forgot password?")) {
+                                    forgotPasswordPresented = true
+                                }
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(NanoTheme.accent)
+                            }
+                        }
+
+                        if let infoMessage {
+                            Label(infoMessage, systemImage: "checkmark.circle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(.green)
                         }
                         if let error = model.error { ErrorNotice(message: error) }
                         Button(action: submit) {
@@ -124,9 +350,17 @@ struct AuthView: View {
             }
             .background(NanoTheme.surface).foregroundStyle(NanoTheme.ink).toolbar(.hidden, for: .navigationBar)
             .scrollDismissesKeyboard(.interactively)
-            .onAppear { server = model.client.baseURL.absoluteString }
-            .task(id: model.retryUntil) {
-                while let until = model.retryUntil, now < until {
+            .onAppear {
+                server = model.client.baseURL.absoluteString
+                Task { await model.loadAuthConfig(server: server) }
+            }
+            .onChange(of: model.authConfig?.registration_mode) { _, nextMode in
+                if nextMode == "closed" && register {
+                    register = false
+                }
+            }
+            .task(id: cooldownTickerKey) {
+                while (model.retryUntil ?? .distantPast) > now || (codeCooldownUntil ?? .distantPast) > now {
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
                     now = Date()
                 }
@@ -136,11 +370,33 @@ struct AuthView: View {
                     Form { TextField(L("服务地址", "Server URL"), text: $server).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled() }
                         .navigationTitle(L("连接设置", "Connection settings")).navigationBarTitleDisplayMode(.inline)
                         .toolbar {
-                            ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { connectionSettings = false } }
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button(L("完成", "Done")) {
+                                    connectionSettings = false
+                                    Task { await model.loadAuthConfig(server: server) }
+                                }
+                            }
                         }
                 }.presentationDetents([.medium, .large])
             }
+            .sheet(isPresented: $forgotPasswordPresented) {
+                ForgotPasswordSheet(
+                    model: model,
+                    server: server,
+                    passwordResetMode: config.password_reset_mode,
+                    locale: locale,
+                    onResetSuccess: {
+                        forgotPasswordPresented = false
+                        infoMessage = L("密码已重置，请使用新密码登录。", "Password updated. Sign in with your new password.")
+                        model.error = nil
+                    }
+                )
+            }
         }
+    }
+
+    private var cooldownTickerKey: String {
+        "\(model.retryUntil?.timeIntervalSince1970 ?? 0)-\(codeCooldownUntil?.timeIntervalSince1970 ?? 0)"
     }
 
     private var formTitle: some View {
@@ -164,6 +420,123 @@ struct AuthView: View {
             Image(systemName: symbol).frame(width: 19).foregroundStyle(active ? NanoTheme.accent : NanoTheme.muted)
             content().padding(.vertical, 16)
         }.padding(.horizontal, 16)
+    }
+}
+
+private struct ForgotPasswordSheet: View {
+    @Bindable var model: AppModel
+    let server: String
+    let passwordResetMode: String
+    let locale: String
+    let onResetSuccess: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var email = ""
+    @State private var code = ""
+    @State private var newPassword = ""
+    @State private var step = 1
+    @State private var busy = false
+    @State private var cooldownUntil: Date?
+    @State private var now = Date()
+    @State private var notice: String?
+    @State private var error: String?
+
+    private var cooldownRemaining: Int {
+        guard let until = cooldownUntil else { return 0 }
+        return max(0, Int(ceil(until.timeIntervalSince(now))))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if passwordResetMode != "email" {
+                    Section {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label(L("请联系管理员重置密码", "Contact your administrator to reset your password"), systemImage: "person.badge.key")
+                                .font(.headline)
+                            Text(L("当前服务器未开启邮件找回功能。请联系团队或服务器管理员为你生成一次性密码重置链接，然后在浏览器中打开完成重置。", "Email password recovery is not enabled on this server. Ask your administrator to generate a one-time password reset link for your account."))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 6)
+                    }
+                } else {
+                    if let error { Section { ErrorNotice(message: error) } }
+                    if let notice {
+                        Section {
+                            Label(notice, systemImage: "envelope.badge.checkmark")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Section(L("邮箱验证", "Email verification")) {
+                        TextField(L("输入已绑定邮箱", "Enter your verified email"), text: $email)
+                            .keyboardType(.emailAddress)
+                            .textContentType(.emailAddress)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button(cooldownRemaining > 0
+                               ? L("重新发送（\(cooldownRemaining)s）", "Resend (\(cooldownRemaining)s)")
+                               : (busy && step == 1 ? L("发送中…", "Sending…") : L("发送重置验证码", "Send reset code"))) {
+                            Task { await sendCode() }
+                        }
+                        .disabled(busy || cooldownRemaining > 0 || email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if step >= 2 {
+                        Section(L("设置新密码", "Set a new password")) {
+                            TextField(L("6 位验证码", "6-digit code"), text: $code)
+                                .keyboardType(.numberPad)
+                                .textContentType(.oneTimeCode)
+                            SecureField(L("新密码（至少 8 位）", "New password (8+ characters)"), text: $newPassword)
+                                .textContentType(.newPassword)
+                            Button(busy ? L("提交中…", "Resetting…") : L("重置密码", "Reset password")) {
+                                Task { await confirmReset() }
+                            }
+                            .disabled(busy || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || newPassword.unicodeScalars.count < 8)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(L("忘记密码", "Forgot password"))
+            .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("关闭", "Close")) { dismiss() }
+                }
+            }
+            .task(id: cooldownUntil) {
+                while let until = cooldownUntil, now < until {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    now = Date()
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    @MainActor private func sendCode() async {
+        busy = true; error = nil
+        defer { busy = false }
+        do {
+            let seconds = try await model.sendEmailCode(server: server, purpose: "password_reset", email: email, locale: locale)
+            cooldownUntil = Date().addingTimeInterval(TimeInterval(seconds))
+            step = 2
+            notice = L("如果该邮箱已绑定账号，我们已发送 6 位验证码。请检查收件箱。", "If an account is linked to this email, we sent a 6-digit verification code.")
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    @MainActor private func confirmReset() async {
+        busy = true; error = nil
+        defer { busy = false }
+        do {
+            try await model.confirmPasswordReset(server: server, email: email, code: code, newPassword: newPassword)
+            onResetSuccess()
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }
 

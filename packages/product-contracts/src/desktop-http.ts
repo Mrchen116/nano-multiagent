@@ -1,0 +1,168 @@
+import {validateHttpQuery, type HttpQueryFields} from './im-http-query.js';
+import { nodeUpdateHttp } from './im-node-update-http.js';
+import {z} from 'zod';
+import {desktopUpdaterSnapshot} from './desktop-local.js';
+import {desktopBootPayload, localAdminCommands} from './desktop-local-wire.js';
+import {trajectoryHttp} from './im-trajectory-http.js';
+import type { DesktopBrowserActionInput, DesktopLocalConfigInput, DesktopUpdaterDismissInput, DesktopUpdaterPreferencesInput } from './desktop-local.js';
+import { imHttpRequestBody, imHttpRoutes, type ImHttpRouteTemplate } from './im-http-routes.js';
+import { identityHttp, type LoginInput, type RegisterInput } from './im-identity-http.js';
+
+type Method = 'GET' | 'POST' | 'PUT' | 'ANY';
+type BodyMode = 'none' | 'json' | 'optional-json' | 'proxy';
+
+function route<const M extends Method, const P extends string, const B extends BodyMode>(method: M, path: P extends `/desktop/v1/${string}` ? never : P, body: B) {
+  return { method, path, body } as const;
+}
+
+function jsonRoute<const M extends Method, const P extends `/desktop/v1/${string}`, const B extends BodyMode, S extends z.ZodType>(
+  method: M, path: P, body: B, response: S,
+) {
+  return {method, path, body, response} as const;
+}
+const ok = z.object({ok: z.literal(true)});
+const context = z.object({
+  im_origin: z.string(), context_epoch: z.number().int(), platform: desktopBootPayload.shape.platform,
+  seed_ready: z.boolean(), seed_error: z.string().nullable(), seed_error_guidance: z.string().nullable(),
+  host_log_path: z.string(), pending_server_switch: desktopBootPayload.shape.pendingServerSwitch.unwrap(),
+  deep_link_error: z.string().nullable(),
+});
+const attention = ok.extend({route: z.string(), navigate_to: z.string().nullable()});
+const inspect = localAdminCommands.inspect.output.omit({scheduled_at_login: true});
+const connect = localAdminCommands.connect.output.extend({ownership: z.literal('managed_online')});
+const trajectory = z.discriminatedUnion('mode', [
+  z.object({mode:z.literal('remote')}), z.object({mode:z.literal('local'), ticket:z.string().min(1)}),
+]);
+
+/** Loopback host operations, including the authentication overrides, transparent proxies and static fallback. */
+export const desktopHttp = {
+  bootstrap: route('GET', '/desktop/bootstrap', 'none'),
+  internalStatus: route('GET', '/desktop/internal/status', 'none'),
+  internalReload: route('POST', '/desktop/internal/reload-assets', 'none'),
+  internalDeepLink: route('POST', '/desktop/internal/deep-link', 'json'),
+  internalAttention: route('POST', '/desktop/internal/window-attention', 'json'),
+  internalShutdown: route('POST', '/desktop/internal/shutdown', 'none'),
+  context: jsonRoute('GET', '/desktop/v1/context', 'none', context),
+  attention: jsonRoute('POST', '/desktop/v1/attention', 'json', attention),
+  updater: jsonRoute('GET', '/desktop/v1/updater', 'none', desktopUpdaterSnapshot),
+  updaterCheck: jsonRoute('POST', '/desktop/v1/updater/check', 'optional-json', desktopUpdaterSnapshot),
+  updaterPreferences: jsonRoute('PUT', '/desktop/v1/updater/preferences', 'json', desktopUpdaterSnapshot),
+  updaterApply: jsonRoute('POST', '/desktop/v1/updater/apply', 'json', desktopUpdaterSnapshot),
+  updaterCancel: jsonRoute('POST', '/desktop/v1/updater/cancel', 'json', desktopUpdaterSnapshot),
+  updaterOpenInstaller: jsonRoute('POST', '/desktop/v1/updater/open-installer', 'json', desktopUpdaterSnapshot),
+  updaterDismiss: jsonRoute('POST', '/desktop/v1/updater/dismiss', 'json', desktopUpdaterSnapshot),
+  switchServer: jsonRoute('PUT', '/desktop/v1/server', 'json', context),
+  dismissPendingServer: jsonRoute('POST', '/desktop/v1/server/pending/dismiss', 'none', ok),
+  seedRetry: jsonRoute('POST', '/desktop/v1/seed/retry', 'none', context),
+  openExternal: jsonRoute('POST', '/desktop/v1/open-external', 'json', ok),
+  localInspect: jsonRoute('GET', '/desktop/v1/local-node/inspect', 'none', inspect),
+  localProbeWorkers: jsonRoute('POST', '/desktop/v1/local-node/probe-workers', 'json', localAdminCommands['probe-workers'].output),
+  localRefreshWorkers: jsonRoute('POST', '/desktop/v1/local-node/refresh-workers', 'optional-json', localAdminCommands['refresh-workers'].output),
+  localBrowser: jsonRoute('POST', '/desktop/v1/local-node/browser', 'json', localAdminCommands.browser.output),
+  localConnect: jsonRoute('POST', '/desktop/v1/local-node/connect', 'json', connect),
+  localLifecycle: jsonRoute('POST', '/desktop/v1/local-node/lifecycle', 'json', inspect),
+  localConfig: jsonRoute('PUT', '/desktop/v1/local-node/config', 'json', inspect.extend({restarted: z.boolean()})),
+  workspaceOpen: jsonRoute('POST', '/desktop/v1/workspace/open', 'json', localAdminCommands['resolve-workspace'].output),
+  trajectoryPrepare: jsonRoute('POST', '/desktop/v1/trajectory/prepare', 'json', trajectory),
+  trajectorySocket: route('GET', '/desktop/ws/trajectory', 'none'),
+  authLogin: route(identityHttp.login.route.method, identityHttp.login.route.url, 'json'),
+  authRegister: route(identityHttp.register.route.method, identityHttp.register.route.url, 'json'),
+  authRefresh: route(identityHttp.refresh.route.method, identityHttp.refresh.route.url, 'optional-json'),
+  authLogout: route(identityHttp.logout.route.method, identityHttp.logout.route.url, 'optional-json'),
+  imWebSocketProxy: route('GET', '/im/ws/*path', 'none'),
+  imHttpProxy: route('ANY', '/im/*path', 'proxy'),
+  staticFallback: route('GET', '<fallback>', 'none'),
+} as const;
+
+/** All local query consumers; wildcard proxies forward the IM request unchanged. */
+export const desktopQueries = {
+  bootstrap: {required:['nonce'], optional:['next','_cb']},
+  localInspect: {required:[], optional:['log_query']},
+  trajectorySocket: {required:['ticket','agent_id','session_id'], optional:[]},
+} as const satisfies Partial<Record<keyof typeof desktopHttp, HttpQueryFields>>;
+
+type QueryOperation = keyof typeof desktopQueries;
+type LocalQuery<K extends QueryOperation> = Record<(typeof desktopQueries)[K]['required'][number], string>
+  & Partial<Record<(typeof desktopQueries)[K]['optional'][number], string>>;
+
+export function desktopQueryPath<K extends QueryOperation>(operation: K, fields: LocalQuery<NoInfer<K>>): string {
+  const path = desktopHttp[operation].path;
+  const query = new URLSearchParams();
+  for (const [key,value] of Object.entries<string | undefined>(fields)) if (value !== undefined) query.set(key,value);
+  validateHttpQuery(desktopQueries[operation], query, path);
+  return query.size ? path + '?' + query : path;
+}
+
+function upstream<P extends ImHttpRouteTemplate, M extends (typeof imHttpRoutes)[NoInfer<P>]['methods'][number]>(path: P, method: M) {
+  return {path, method, body: imHttpRequestBody(method, path)};
+}
+
+/** Fixed upstream operations issued by the Desktop host independently of WebView forwarding. */
+export const desktopUpstreamHttp = {
+  imMe: upstream(identityHttp.me.route.url, identityHttp.me.route.method),
+  workspaceAuthorize: upstream(trajectoryHttp.workspace.route.url, trajectoryHttp.workspace.route.method),
+  trajectoryAuthorize: upstream(trajectoryHttp.authorize.route.url, trajectoryHttp.authorize.route.method),
+  attachmentAuthorize: upstream(trajectoryHttp.attachment.route.url, trajectoryHttp.attachment.route.method),
+  sync: upstream('/im/v1/sync', 'GET'),
+  conversations: upstream('/im/v1/conversations', 'GET'),
+  wsTicket: upstream('/im/v1/auth/ws-ticket', 'POST'),
+  userSocket: upstream('/im/ws/user', 'GET'),
+  nodes: upstream('/im/v1/nodes', 'GET'),
+  nodeUpdate: upstream(nodeUpdateHttp.begin.route.url, nodeUpdateHttp.begin.route.method),
+  cancelNodeUpdate: upstream(nodeUpdateHttp.cancel.route.url, nodeUpdateHttp.cancel.route.method),
+  windowsManifest: upstream('/install/manifest.desktop-win32-x64.json', 'GET'),
+  macManifest: upstream('/install/manifest.desktop-darwin-arm64.json', 'GET'),
+} as const;
+
+type EmptyAction = Record<string, never>;
+type Attention = {current_route?: string; has_unsaved_form?: boolean; window_visible?: boolean; loaded_ui_sha?: string};
+interface Bodies {
+  internalDeepLink: {url?: string | null; route?: string};
+  internalAttention: Attention;
+  attention: Attention;
+  updaterCheck: {manual?: boolean};
+  updaterPreferences: DesktopUpdaterPreferencesInput;
+  updaterApply: EmptyAction;
+  updaterCancel: EmptyAction;
+  updaterOpenInstaller: EmptyAction;
+  updaterDismiss: DesktopUpdaterDismissInput;
+  switchServer: {im_origin: string};
+  openExternal: {url: string};
+  localRefreshWorkers: EmptyAction;
+  localProbeWorkers: {extra_path?: string; path?: string};
+  localBrowser: DesktopBrowserActionInput;
+  localConnect: {confirm_transfer?: boolean; node_name?: string};
+  localLifecycle: {action: 'start' | 'stop' | 'restart' | 'autostart'; enabled?: boolean};
+  localConfig: DesktopLocalConfigInput;
+  workspaceOpen: {agent_id: string; path: string; action: 'open' | 'reveal'};
+  trajectoryPrepare: {agent_id: string; session_id: string};
+  authLogin: LoginInput;
+  authRegister: RegisterInput;
+  authRefresh: EmptyAction;
+  authLogout: EmptyAction;
+}
+
+type Operations = typeof desktopHttp;
+export type DesktopHttpOperation = keyof Operations;
+type FixedOperation = Exclude<DesktopHttpOperation, 'staticFallback' | 'imWebSocketProxy' | 'imHttpProxy'>;
+type JsonOperation = {[K in FixedOperation]: Operations[K]['body'] extends 'json' | 'optional-json' ? K : never}[FixedOperation];
+type BodyArgs<K extends FixedOperation> = K extends JsonOperation
+  ? Operations[K]['body'] extends 'optional-json' ? [body?: Bodies[K]] : [body: Bodies[K]]
+  : [];
+
+export type DesktopJsonOperation = {[K in FixedOperation]: Operations[K] extends {response:z.ZodType} ? K : never}[FixedOperation];
+export type DesktopReply<K extends DesktopJsonOperation> = z.output<Operations[K]['response']>;
+type RequestParts<K extends FixedOperation> = {path: Operations[K]['path']; init: RequestInit};
+
+/** Build the loopback request using its declared method and operation-specific JSON input. */
+export function desktopRequest<K extends DesktopJsonOperation>(operation: K, ...args: BodyArgs<NoInfer<K>>): RequestParts<K> & {response:Operations[K]['response']};
+export function desktopRequest<K extends FixedOperation>(operation: K, ...args: BodyArgs<NoInfer<K>>): RequestParts<K>;
+export function desktopRequest<K extends FixedOperation>(operation: K, ...args: BodyArgs<NoInfer<K>>) {
+  const route = desktopHttp[operation];
+  const {path, method} = route;
+  const body = args[0];
+  const init: RequestInit = body === undefined ? {method} : {
+    method, headers: {'content-type': 'application/json'}, body: JSON.stringify(body),
+  };
+  return 'response' in route ? {path, init, response:route.response} : {path, init};
+}

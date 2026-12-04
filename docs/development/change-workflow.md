@@ -30,13 +30,24 @@
 
 PR 触及共享契约（`packages/product-contracts`）、共享向量（`src/IM/shared`）、`apps/im-server` 客户端接口/事件或 `src/IM/frontend/src` 时，各受影响端须同步修改或由关联 unit 的《五端对齐矩阵》声明 `shared` / `platform-exempt`；符合“不建 unit”的小修或 Bugfix lite 若无需多端同步，须在提交说明或 PR 正文中声明 `Platform-Parity-Exempt: <具体理由>`。
 
+### 随包内置 Skill 同步
+
+产品随包内置 Skills 位于 [`packages/personal-assistant/assets/skills/`](../../packages/personal-assistant/assets/skills/)，属于模型与用户可见的产品契约面。设计阶段须识别本次改动是否影响随包内置 Skills，收尾前完成同步并在审查中核对：
+
+- **必须核对的触发条件**：变更新增、重命名、移除或改变了用户/Agent 可见的工具参数、Feature 依赖、配置项、工作模式、协作/权限边界、外部渠道或主动机制。
+- **核对范围**：
+  - 对应专项 Skill（如 `nano-agent-creation`、`nano-memory`、`nano-ongoing-work`、`nano-plugin-development`、`nano-proactive-care`、`nano-role-agreement`、`cua-driver` 等）是否与最新工具 schema、运行边界及提示分工一致；
+  - 跨功能产品手册 [`nanoassistant-docs`](../../packages/personal-assistant/assets/skills/nanoassistant-docs/SKILL.md) 及其受影响 `references/*.md` 是否需要同步，避免保留已下线概念或过时配置指引；
+  - 由前端 OpenUI 目录生成的 `nano-interactive-ui` 须改源并重新生成（由前端 `pretest` 的 `check:interactive-assets` 自动防漂移，不手改生成产物）。
+- **审查归属**：涉及随包内置 Skill 内容修改时，按 [Nano Agent Context Engineering](agent-context-engineering.md) 在本次审查安排中纳入 `agent-context-review`（可与代码审查合并）。
+
 ## 阶段 4：selected validation gates
 
 按 [通用审查阶段](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#阶段-4selected-validation-gates) 和本次风险选择证据。涉及真实产品时遵循 [运行隔离和回收](worktree-runtime.md)。需要真实团队旅程时，复用 [固定日常验收模板](worktree-runtime.md#固定日常验收模板) 的 P/E/Q + PA 阵容，通过 `--profile daily` 按需求独立起栈。给审查者交接版本、`.e2e-daily.json` 和本次场景增量。
 
 ## 收尾
 
-本地 CI 以 [当前 CI 工作流](../../.github/workflows/ci.yml) 为准，按实际 job 命令执行。PR 的独立 job `Change unit is archived` 与后端测试并行，检查符合 unit 分支格式的 change 已归档。CI 和 [文档检查](../../scripts/docs-check) 都在 Nano checkout 内运行。远端 CI 结束后交棒给人审查和合并。
+本地 CI 以 [当前 CI 工作流](../../.github/workflows/ci.yml) 为准，按实际 job 命令执行。涉及受影响产品面时确认已按 [随包内置 Skill 同步](#随包内置-skill-同步) 完成更新。PR 的独立 job `Change unit is archived` 与后端测试并行，检查符合 unit 分支格式的 change 已归档。CI 和 [文档检查](../../scripts/docs-check) 都在 Nano checkout 内运行。远端 CI 结束后交棒给人审查和合并。
 
 ### PR 合入后的 worktree 清理
 

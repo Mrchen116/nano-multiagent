@@ -1,3 +1,5 @@
+import type { TaskGraphOperation } from '@nano/product-contracts/im-task-http';
+import { randomUuid } from "../../random-uuid";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Link2, MoreHorizontal, Pencil, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -9,12 +11,14 @@ import { useTranslation } from "../../i18n";
 import { TaskGraphLink } from "./task-graph-link";
 import {
   isTaskPrereqBlocked,
-  writeTaskGraph,
+  applyTaskOperations,
+  deleteTaskGraph,
   type TaskGraph,
   type TaskNode,
   type TaskStatus,
 } from "./task-graphs-api";
 import { actorName, TaskCounts } from "./task-progress";
+import { TaskProposalActions } from "./task-proposal-actions";
 import { TaskStatusBadge } from "./task-status-badge";
 import { TaskAssigneePill, TaskWaitInfo } from "./task-wait";
 import type { TaskEditTarget } from "./task-editor";
@@ -194,15 +198,8 @@ function TaskDetailDrawerContent({
     ? graph.nodes.find(candidate => candidate.id === node.selected_candidate_id)
     : undefined;
 
-  const applyOp = (operations: Record<string, unknown>[]) =>
-    onAct(() =>
-      writeTaskGraph(`/${encodeURIComponent(graph.graph_id)}/apply`, {
-        base_revision: graph.revision,
-        request_key: crypto.randomUUID(),
-        change_note: "",
-        operations,
-      }),
-    );
+  const applyOp = (operations: TaskGraphOperation[]) =>
+    onAct(() => applyTaskOperations(graph, operations));
 
   const conversation = graph.conversation;
   const assigneeDisplayName = actorName(node.assignee);
@@ -350,15 +347,11 @@ function TaskDetailDrawerContent({
                 disabled={busy}
                 onClick={() =>
                   void onAct(async () => {
-                    await writeTaskGraph(
-                      `/${encodeURIComponent(graph.graph_id)}`,
-                      {
+                    await deleteTaskGraph(graph.graph_id, {
                         base_revision: graph.revision,
-                        request_key: crypto.randomUUID(),
+                        request_key: randomUuid(),
                         node_id: node.id,
-                      },
-                      "DELETE",
-                    );
+                      });
                     onClose();
                     if (node.id === graph.root_node_id) onDeletedRoot?.();
                   })
@@ -521,36 +514,14 @@ function TaskDetailDrawerContent({
       <div className="tasks-drawer-foot">
         <div className="tasks-drawer-action-row">
           {isProposal && node.can_edit && (
-            <>
-              <button
-                type="button"
-                className="tasks-pill-btn tasks-pill-btn--primary"
-                disabled={busy}
-                onClick={() => void applyOp([{ op: "approve_task", node_id: node.id }])}
-              >
-                {t(prereqBlocked ? "tasks.focus.approveQueue" : "tasks.focus.approveStart")}
-              </button>
-              <button
-                type="button"
-                className="tasks-pill-btn tasks-pill-btn--stash"
-                disabled={busy}
-                onClick={() =>
-                  void applyOp([{ op: "update_task", node_id: node.id, patch: { status: "backlog" } }])
-                }
-              >
-                {t("tasks.focus.stashAction")}
-              </button>
-              <button
-                type="button"
-                className="tasks-pill-btn tasks-pill-btn--ghost"
-                disabled={busy}
-                onClick={() =>
-                  void applyOp([{ op: "update_task", node_id: node.id, patch: { status: "closed" } }])
-                }
-              >
-                {t("tasks.focus.dismissProposal")}
-              </button>
-            </>
+            <TaskProposalActions
+              nodeId={node.id}
+              disabled={busy}
+              prereqBlocked={prereqBlocked}
+              t={t}
+              closeLabel="tasks.focus.dismissProposal"
+              onAction={operation => void applyOp([operation])}
+            />
           )}
 
           {isStashed && node.can_edit && (
@@ -584,12 +555,7 @@ function TaskDetailDrawerContent({
                   disabled={busy}
                   onClick={() =>
                     void onAct(async () => {
-                      await writeTaskGraph(`/${encodeURIComponent(graph.graph_id)}/apply`, {
-                        base_revision: graph.revision,
-                        request_key: crypto.randomUUID(),
-                        change_note: "",
-                        operations: [{ op: "update_task", node_id: node.id, patch: { mode: "dag" } }],
-                      });
+                      await applyTaskOperations(graph, [{ op: "update_task", node_id: node.id, patch: { mode: "dag" } }]);
                       onEnter(node);
                     })
                   }

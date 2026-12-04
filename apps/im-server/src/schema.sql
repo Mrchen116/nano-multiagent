@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS agent_profiles (
     profile_version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
-, is_stale INTEGER NOT NULL DEFAULT 0, staled_at TEXT, features_json TEXT NOT NULL DEFAULT '{}', heartbeat_json TEXT);
+, is_stale INTEGER NOT NULL DEFAULT 0, staled_at TEXT, features_json TEXT NOT NULL DEFAULT '{}', heartbeat_json TEXT, worker_policy_json TEXT);
 CREATE TABLE IF NOT EXISTS agent_create_operations (
     operation_id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -784,6 +784,9 @@ CREATE INDEX IF NOT EXISTS agent_work_items_latest_tool
 CREATE INDEX IF NOT EXISTS agent_work_events_dreaming
   ON agent_work_events(root_agent_id,revision DESC,session_id,turn_id)
   WHERE type IN ('turn_started','turn_start') AND json_extract(payload,'$.origin')='dreaming';
+CREATE INDEX IF NOT EXISTS agent_work_launch_call ON agent_work_events(root_agent_id,session_id,json_extract(payload,'$.parent_tool_call_id'),revision) WHERE type='session_linked';
+CREATE INDEX IF NOT EXISTS agent_work_link_readiness ON agent_work_events(root_agent_id,revision DESC)
+  WHERE type IN ('session_linked','turn_started','turn_start','session_registered');
 CREATE INDEX IF NOT EXISTS agent_work_events_worker_window ON agent_work_events(root_agent_id,observed_at,session_id)
   WHERE type='worker_state';
 CREATE INDEX IF NOT EXISTS agent_work_sessions_first_detail
@@ -846,3 +849,233 @@ CREATE TABLE IF NOT EXISTS conversation_execution_cleanup (
   conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
   revision INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS event_source_manifest_heads (
+  node_id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  manifest_revision INTEGER NOT NULL DEFAULT 0,
+  applied_manifest_revision INTEGER NOT NULL DEFAULT 0,
+  last_apply_error_json TEXT,
+  applied_at TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_event_sources (
+  source_id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  source_type TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  secret_envelope_json TEXT,
+  secret_key_id TEXT,
+  secret_revision INTEGER NOT NULL DEFAULT 0,
+  webhook_token_hash TEXT,
+  webhook_token_salt TEXT,
+  webhook_token_preview TEXT,
+  source_revision INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_event_sources_agent ON agent_event_sources(agent_id, created_at);
+CREATE INDEX IF NOT EXISTS agent_event_sources_node ON agent_event_sources(node_id, owner_id);
+
+CREATE TABLE IF NOT EXISTS agent_event_source_removals (
+  source_id TEXT PRIMARY KEY,
+  removal_token TEXT NOT NULL UNIQUE,
+  owner_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  source_type TEXT NOT NULL,
+  deleted_source_revision INTEGER NOT NULL,
+  deletion_manifest_revision INTEGER NOT NULL,
+  apply_state TEXT NOT NULL,
+  apply_error_code TEXT,
+  apply_error_message TEXT,
+  applied_at TEXT,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_event_source_status (
+  source_id TEXT PRIMARY KEY,
+  node_id TEXT NOT NULL,
+  observed_revision INTEGER NOT NULL DEFAULT 0,
+  runtime_incarnation TEXT NOT NULL DEFAULT '',
+  status_sequence INTEGER NOT NULL DEFAULT 0,
+  runtime_state TEXT NOT NULL DEFAULT 'starting',
+  error_code TEXT,
+  error_message TEXT,
+  last_activity_at TEXT,
+  rejected_count INTEGER NOT NULL DEFAULT 0,
+  last_rejected_at TEXT,
+  last_alert_key TEXT,
+  received_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_event_deliveries (
+  delivery_id TEXT PRIMARY KEY,
+  source_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  lifecycle_revision INTEGER NOT NULL,
+  external_event_id TEXT NOT NULL,
+  delivery_mode TEXT NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  payload_json TEXT,
+  occurred_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued',
+  created_at TEXT NOT NULL,
+  delivered_at TEXT,
+  UNIQUE(source_id, external_event_id)
+);
+CREATE INDEX IF NOT EXISTS agent_event_deliveries_queue ON agent_event_deliveries(node_id, status, created_at);
+CREATE INDEX IF NOT EXISTS agent_event_deliveries_agent ON agent_event_deliveries(agent_id, status);
+
+CREATE TABLE IF NOT EXISTS agent_event_recent (
+  id TEXT PRIMARY KEY,
+  source_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  external_event_id TEXT NOT NULL,
+  delivery_mode TEXT NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL,
+  occurred_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_event_recent_source ON agent_event_recent(source_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS event_source_proposals (
+  proposal_id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  node_epoch INTEGER NOT NULL,
+  request_key TEXT NOT NULL,
+  source_message_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target_source_id TEXT,
+  source_type TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  draft_json TEXT NOT NULL,
+  summary_items_json TEXT NOT NULL,
+  status TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  resolved_at TEXT,
+  created_source_id TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(agent_id, request_key)
+);
+CREATE INDEX IF NOT EXISTS event_source_proposals_message ON event_source_proposals(message_id);
+CREATE INDEX IF NOT EXISTS event_source_proposals_pending ON event_source_proposals(status, expires_at);
+
+CREATE TABLE IF NOT EXISTS oauth_pending_states (
+  state_token TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  redirect_origin TEXT,
+  expires_at TEXT NOT NULL,
+  consumed_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_oauth_accounts (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL CHECK(provider IN ('google','github')),
+  provider_user_id TEXT NOT NULL,
+  provider_email TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(provider, provider_user_id),
+  UNIQUE(user_id, provider)
+);
+CREATE INDEX IF NOT EXISTS user_oauth_accounts_user ON user_oauth_accounts(user_id);
+
+CREATE TABLE IF NOT EXISTS auth_email_codes (
+  id TEXT PRIMARY KEY,
+  purpose TEXT NOT NULL CHECK(purpose IN ('register','password_reset','bind_email')),
+  email TEXT NOT NULL,
+  user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 5,
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auth_email_codes_lookup ON auth_email_codes(purpose, email, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS auth_password_reset_links (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_by TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auth_password_reset_links_user ON auth_password_reset_links(user_id);
+
+CREATE TABLE IF NOT EXISTS auth_invite_codes (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  note TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL,
+  max_uses INTEGER,
+  use_count INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER,
+  revoked_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auth_oauth_states (
+  state_hash TEXT PRIMARY KEY,
+  provider TEXT NOT NULL CHECK(provider IN ('google','github')),
+  intent TEXT NOT NULL CHECK(intent IN ('login','link')),
+  client_type TEXT NOT NULL CHECK(client_type IN ('web','ios')),
+  code_verifier TEXT,
+  user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+  return_to TEXT,
+  invite_code TEXT,
+  locale TEXT NOT NULL DEFAULT 'en',
+  nonce_hash TEXT,
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auth_oauth_exchanges (
+  code_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client_type TEXT NOT NULL CHECK(client_type IN ('web','ios')),
+  is_new_user INTEGER NOT NULL DEFAULT 0,
+  return_to TEXT,
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+  message_id UNINDEXED,
+  content_tokens,
+  interactive_tokens,
+  tokenize = 'porter unicode61'
+);
+CREATE TABLE IF NOT EXISTS messages_fts_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS trg_messages_fts_delete
+AFTER DELETE ON messages
+BEGIN
+  DELETE FROM messages_fts WHERE message_id = OLD.id;
+END;

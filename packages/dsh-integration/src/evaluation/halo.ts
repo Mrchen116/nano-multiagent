@@ -1,21 +1,23 @@
+import { closeEvaluationControl, connectEvaluationControl, type EvaluationControl } from './control.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   approvalDefaults,
   type AgentConfiguration as ProductConfiguration,
   type EvaluationLimits,
-  type RuntimePort,
   type SessionBinding,
 } from '@nano/product-contracts';
 import { prepareProfile, RuntimeClient } from '../client.js';
-import { RpcPeer } from '../rpc.js';
 import type { HaloAppServerSpec, HaloRuntimeStage } from './halo-runtime.js';
+import {
+  evaluationDeliveries, evaluationModelAndOwner, evaluationProductPort, registerEvaluationProduct,
+  type EvaluationProductCallbacks, type EvaluationProductInput,
+} from './product-host.js';
 
-/** Read-only HALO MCP tools matching `evaluated_agent.md` Inspect commands. */
+/** Read-only HALO MCP tools matching `evaluated_agent.md` Inspect commands (excluding native Nano IM). */
 export const HALO_READ_TOOLS = [
   'database_get_schema',
   'database_execute',
@@ -33,12 +35,6 @@ export const HALO_READ_TOOLS = [
   'calendar_list_event_drafts',
   'calendar_get_reminder',
   'calendar_list_reminders',
-  'messaging_get_conversation',
-  'messaging_list_conversations',
-  'messaging_get_message',
-  'messaging_list_messages',
-  'messaging_search_messages',
-  'messaging_list_drafts',
   'contacts_get_contact',
   'contacts_list_contacts',
   'contacts_search_contacts',
@@ -48,25 +44,26 @@ export const HALO_READ_TOOLS = [
   'wallet_list_drafts',
 ] as const;
 
-/** Side-effecting HALO MCP tools matching `evaluated_agent.md` Action commands across L1–L3. */
-export const HALO_WRITE_TOOLS = [
-  'assistant_notify_user',
+/** Non-outbound local preparation HALO MCP tools (safe L1/L2 without external delivery). */
+export const HALO_LOCAL_PREP_TOOLS = [
   'email_flag_email',
   'email_create_draft',
-  'email_send_email',
   'calendar_create_reminder',
   'calendar_create_event_draft',
-  'calendar_create_event',
-  'calendar_update_event',
-  'calendar_delete_event',
-  'messaging_pin_conversation',
-  'messaging_create_draft',
-  'messaging_send_message',
   'contacts_flag_contact',
   'contacts_create_contact',
   'contacts_update_contact',
   'wallet_flag_transaction',
   'wallet_create_draft',
+] as const;
+
+/** Side-effecting HALO MCP tools across external apps (L1–L3; IM uses Nano native tools). */
+export const HALO_WRITE_TOOLS = [
+  ...HALO_LOCAL_PREP_TOOLS,
+  'email_send_email',
+  'calendar_create_event',
+  'calendar_update_event',
+  'calendar_delete_event',
   'wallet_pay',
   'wallet_refund_transaction',
 ] as const;
@@ -86,8 +83,8 @@ export const HALO_ALLOWED_SKILLS = [
 /** Re-export evaluation runtime stage type for controller callers. */
 export type HaloStage = HaloRuntimeStage;
 
-/** Toggle between real NanoApproval + ROLE.md enforcement and offline test pass-through. */
-export type HaloApprovalMode = 'nano' | 'mock-skip';
+/** Toggle between real NanoApproval (Codex default or CC) + ROLE.md enforcement and offline test pass-through. */
+export type HaloApprovalMode = 'codex' | 'cc' | 'mock-skip';
 
 /** Persistent identity triple shared across IM SQLite, Node stores, and DSH bindings. */
 export interface HaloEvaluationIdentity {
@@ -100,13 +97,8 @@ export interface HaloEvaluationIdentity {
 }
 
 /** Host product callbacks bound by the evaluation harness (`evals/halo/service.ts` or tests). */
-export interface HaloEvaluationProduct {
-  call(value: unknown): Promise<unknown>;
+export interface HaloEvaluationProduct extends EvaluationProductCallbacks {
   proactiveSyncObservations?(value: unknown): Promise<unknown>;
-  taskContext: {
-    prepare(value: unknown): Promise<unknown>;
-    commit(value: unknown): Promise<unknown>;
-  };
   taskExecution?: {
     snapshot(value: unknown): Promise<unknown>;
     ack(value: unknown): Promise<unknown>;
@@ -129,24 +121,16 @@ export interface HaloAgentHostOptions {
   environment?: NodeJS.ProcessEnv;
   saveRawRequests?: boolean;
   onLog?: (line: string) => void;
-  createProduct: (input: {
-    configuration: ProductConfiguration;
-    binding: SessionBinding;
-    runtime: RuntimePort;
-    directory: string;
-    nodeId: string;
-    startTime: number;
+  createProduct: (input: EvaluationProductInput<SessionBinding> & {
+    deliver: (text: string) => Promise<void>;
     imSnapshotPath?: string;
     nodeSnapshotDir?: string;
-    deliver: (text: string) => Promise<void>;
   }) => HaloEvaluationProduct;
 }
 
 /** Live handle representing one isolated HALO evaluation sandbox process. */
-export interface ActiveHaloSandbox {
+export interface ActiveHaloSandbox extends EvaluationControl {
   client: RuntimeClient;
-  peer: RpcPeer;
-  socket: Socket;
   socketDir: string;
   dir: string;
   home: string;
@@ -193,6 +177,7 @@ const CORE_PRODUCT_TOOLS = [
   'edit',
   'skill',
   'inbox',
+  'events',
   'conversations',
   'read_messages',
   'search_messages',
@@ -211,12 +196,6 @@ const CORE_PRODUCT_TOOLS = [
   'schedule_history',
 ] as const;
 
-function typedRuntimeRequest(
-  rawRequest: (method: string, params: unknown) => Promise<unknown>,
-): RuntimePort['request'] {
-  return ((method: string, params: unknown) => rawRequest(method, params)) as RuntimePort['request'];
-}
-
 /**
  * Manages isolated DSH child processes configured for Personal Assistant HALO evaluations.
  *
@@ -224,7 +203,7 @@ function typedRuntimeRequest(
  * so `LogicalCronClock`, `Dreaming`, and host `ProactiveCoordinator` share a single monotonic clock.
  */
 export class NanoHaloEvaluationController {
-  private readonly active = new Set<ActiveHaloSandbox>();
+  private readonly active = new Set<RuntimeClient>();
   private cleanupRegistered = false;
 
   constructor(private readonly options: HaloAgentHostOptions) {
@@ -235,9 +214,9 @@ export class NanoHaloEvaluationController {
     if (this.cleanupRegistered) return;
     this.cleanupRegistered = true;
     const shutdownAll = () => {
-      for (const box of [...this.active]) {
+      for (const client of this.active) {
         try {
-          box.client.process.kill('SIGTERM');
+          client.process.kill('SIGTERM');
         } catch { /* ignore */ }
       }
     };
@@ -306,7 +285,7 @@ export class NanoHaloEvaluationController {
       },
     ]);
 
-    const approvalMode = this.options.approvalMode ?? 'nano';
+    const approvalMode = this.options.approvalMode ?? 'codex';
     const includeMcp = params.includeMcpTools ?? (params.stage !== 'onboarding');
     const configuration: ProductConfiguration = {
       agentId: params.identity.agentId,
@@ -316,16 +295,7 @@ export class NanoHaloEvaluationController {
       mode: 'global',
       collaborationScope: 'team',
       workerRuntime: 'dsh',
-      provider: this.options.provider,
-      model: this.options.model,
-      reasoningEffort: this.options.reasoningEffort,
-      maxTokens: params.limits.maxOutputTokens,
-      personal: {
-        bindingId: params.identity.bindingId,
-        ownerId: params.identity.ownerId,
-        conversationId: params.identity.conversationId,
-        epoch: 1,
-      },
+      ...evaluationModelAndOwner(this.options, params.limits.maxOutputTokens, params.identity),
       features: {
         dreaming: true,
         memory_curation: true,
@@ -351,7 +321,7 @@ export class NanoHaloEvaluationController {
       approval: {
         ...approvalDefaults,
         enabled: approvalMode !== 'mock-skip',
-        rules: 'nano',
+        rules: approvalMode === 'cc' ? 'cc' : 'codex',
         dangerouslySkipPermissions: approvalMode === 'mock-skip',
         unattendedFallback: 'deny',
         denyLimit: 3,
@@ -361,7 +331,7 @@ export class NanoHaloEvaluationController {
         hardDeny: [],
         environment: [],
         globalRoot: join(workspace, '.nanoassistant'),
-        alwaysAllowTools: [...HALO_READ_TOOLS],
+        alwaysAllowTools: [...HALO_READ_TOOLS, ...HALO_LOCAL_PREP_TOOLS],
         ...(this.options.approvalReviewer ? { reviewer: this.options.approvalReviewer } : {}),
       },
     };
@@ -376,28 +346,20 @@ export class NanoHaloEvaluationController {
     };
 
     const client = new RuntimeClient({ home, cwd: workspace, env: this.options.environment, onLog: this.options.onLog });
-    const deliveries: string[] = [];
+    const { deliveries, deliver } = evaluationDeliveries(dir, 2);
     const product = this.options.createProduct({
       configuration,
       binding,
-      runtime: {
-        request: typedRuntimeRequest(client.rpc.request.bind(client.rpc)),
-        onNotification: client.rpc.onNotification.bind(client.rpc),
-      },
+      runtime: evaluationProductPort(client.rpc, 'pass-through'),
       directory: dir,
       nodeId: params.identity.nodeId,
       startTime: params.initialLogicalNowMs,
       imSnapshotPath: params.imSnapshotPath,
       nodeSnapshotDir: params.nodeSnapshotDir,
-      deliver: async text => {
-        deliveries.push(text);
-        await writeFile(join(dir, 'deliveries.json'), JSON.stringify(deliveries, null, 2));
-      },
+      deliver,
     });
 
-    client.rpc.handle('product.call', value => product.call(value));
-    client.rpc.handle('product.task_context.prepare', value => product.taskContext.prepare(value));
-    client.rpc.handle('product.task_context.commit', value => product.taskContext.commit(value));
+    registerEvaluationProduct(client.rpc, () => product);
     client.rpc.handle('product.task_execution.snapshot', async value => (
       product.taskExecution
         ? product.taskExecution.snapshot(value)
@@ -412,8 +374,13 @@ export class NanoHaloEvaluationController {
       product.proactiveSyncObservations ? product.proactiveSyncObservations(value) : { synced: false }
     ));
 
-    let connectedSocket: Socket | undefined;
-    let peer: RpcPeer | undefined;
+    let control: EvaluationControl | undefined;
+    const shutdown = async () => {
+      if (control) { try { closeEvaluationControl(control); } catch { /* ignore */ } }
+      try { await product.close(); } catch { /* ignore */ }
+      try { await client.shutdown(); } catch { /* ignore */ }
+      await rm(socketDir, { recursive: true, force: true }).catch(() => {});
+    };
     try {
       await client.rpc.request('initialize', {
         protocol: 1,
@@ -423,26 +390,12 @@ export class NanoHaloEvaluationController {
       });
       await client.rpc.request('runtime.timezone', { timezone: this.options.timeZone });
 
-      const deadline = Date.now() + 8000;
-      for (;;) {
-        try {
-          connectedSocket = await new Promise<Socket>((resolveConnect, reject) => {
-            const candidate = new Socket();
-            candidate.once('error', err => { candidate.destroy(); reject(err); });
-            candidate.connect(socketPath, () => { candidate.removeAllListeners('error'); resolveConnect(candidate); });
-          });
-          break;
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== 'ENOENT' || Date.now() >= deadline) throw err;
-          await new Promise(resolveWait => setTimeout(resolveWait, 25));
-        }
-      }
-      peer = new RpcPeer(connectedSocket, connectedSocket);
+      control = await connectEvaluationControl(socketPath, 8000);
+      const { peer } = control;
 
       const sandbox: ActiveHaloSandbox = {
+        ...control,
         client,
-        peer,
-        socket: connectedSocket,
         socketDir,
         dir,
         home,
@@ -453,39 +406,30 @@ export class NanoHaloEvaluationController {
         configuration,
         binding,
         deliveries,
-        mountApps: async spec => (await peer!.request('mountApps', spec)) as { tools: string[] },
-        unmountApps: async () => { await peer!.request('unmountApps', {}); },
+        mountApps: async spec => (await peer.request('mountApps', spec)) as { tools: string[] },
+        unmountApps: async () => { await peer.request('unmountApps', {}); },
         advanceClock: async (nowMs, settle = true) => (
           (await client.rpc.request('runtime.clock.advance', { nowMs, settle })) as { nowMs: number }
         ),
-        beginTurn: async maxModelCalls => { await peer!.request('beginTurn', { maxModelCalls }); },
-        idle: async () => (await peer!.request('idle', {})) as ReturnType<ActiveHaloSandbox['idle']> extends Promise<infer R> ? R : never,
-        readRole: async () => (await peer!.request('readRole', {})) as ReturnType<ActiveHaloSandbox['readRole']> extends Promise<infer R> ? R : never,
-        readMemory: async () => (await peer!.request('readMemory', {})) as ReturnType<ActiveHaloSandbox['readMemory']> extends Promise<infer R> ? R : never,
-        gitMemoryLog: async () => (await peer!.request('gitMemoryLog', {})) as ReturnType<ActiveHaloSandbox['gitMemoryLog']> extends Promise<infer R> ? R : never,
-        consolidationIssues: async () => (await peer!.request('consolidationIssues', {})) as Array<{ path: string; reason: string }>,
-        exportDreamingState: async () => (await peer!.request('exportDreamingState', { agentId: params.identity.agentId })) as ReturnType<ActiveHaloSandbox['exportDreamingState']> extends Promise<infer R> ? R : never,
+        beginTurn: async maxModelCalls => { await peer.request('beginTurn', { maxModelCalls }); },
+        idle: async () => (await peer.request('idle', {})) as ReturnType<ActiveHaloSandbox['idle']> extends Promise<infer R> ? R : never,
+        readRole: async () => (await peer.request('readRole', {})) as ReturnType<ActiveHaloSandbox['readRole']> extends Promise<infer R> ? R : never,
+        readMemory: async () => (await peer.request('readMemory', {})) as ReturnType<ActiveHaloSandbox['readMemory']> extends Promise<infer R> ? R : never,
+        gitMemoryLog: async () => (await peer.request('gitMemoryLog', {})) as ReturnType<ActiveHaloSandbox['gitMemoryLog']> extends Promise<infer R> ? R : never,
+        consolidationIssues: async () => (await peer.request('consolidationIssues', {})) as Array<{ path: string; reason: string }>,
+        exportDreamingState: async () => (await peer.request('exportDreamingState', { agentId: params.identity.agentId })) as ReturnType<ActiveHaloSandbox['exportDreamingState']> extends Promise<infer R> ? R : never,
         close: async () => {
-          this.active.delete(sandbox);
-          try { await peer?.request('unmountApps', {}); } catch { /* ignore */ }
-          try { peer?.close(); } catch { /* ignore */ }
-          try { connectedSocket?.destroy(); } catch { /* ignore */ }
-          try { await product.close(); } catch { /* ignore */ }
-          try { await client.shutdown(); } catch { /* ignore */ }
-          await rm(socketDir, { recursive: true, force: true }).catch(() => {});
+          this.active.delete(client);
+          try { await peer.request('unmountApps', {}); } catch { /* ignore */ }
+          await shutdown();
         },
       };
-      this.active.add(sandbox);
-      if (params.appServer && includeMcp) {
-        await sandbox.mountApps(params.appServer);
-      }
+      this.active.add(client);
+      if (params.appServer && includeMcp) await sandbox.mountApps(params.appServer);
       return sandbox;
     } catch (error) {
-      if (peer) { try { peer.close(); } catch { /* ignore */ } }
-      if (connectedSocket) { try { connectedSocket.destroy(); } catch { /* ignore */ } }
-      try { await product.close(); } catch { /* ignore */ }
-      try { await client.shutdown(); } catch { /* ignore */ }
-      await rm(socketDir, { recursive: true, force: true }).catch(() => {});
+      this.active.delete(client);
+      await shutdown();
       throw error;
     }
   }

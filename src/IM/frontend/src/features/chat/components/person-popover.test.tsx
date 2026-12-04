@@ -1,7 +1,6 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguage } from "../../../i18n";
@@ -100,23 +99,22 @@ describe("PersonPopover in MessagePane", () => {
       })
     ];
 
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = createTestQueryClient();
     const { container } = render(
-      <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <MessagePane
-            conversation={GROUP_CONV}
-            messages={messages}
-            selfUserId="u-self"
-            contacts={CONTACTS}
-            onStartDirectChat={onStartDirectChat}
-            mentionCandidates={[
-              { user_id: "u-lin", display_name: "Lin Xia", initials: "LX", status: "online" }
-            ]}
-            onSend={onSend}
-          />
-        </MemoryRouter>
-      </QueryClientProvider>
+      withMemoryRouter(
+        client,
+        <MessagePane
+          conversation={GROUP_CONV}
+          messages={messages}
+          selfUserId="u-self"
+          contacts={CONTACTS}
+          onStartDirectChat={onStartDirectChat}
+          mentionCandidates={[
+            { user_id: "u-lin", display_name: "Lin Xia", initials: "LX", status: "online" }
+          ]}
+          onSend={onSend}
+        />,
+      )
     );
 
     // Quote preview inside <Link className="chat-message-quote"> must NOT nest a <button>.
@@ -155,75 +153,70 @@ describe("PersonPopover in MessagePane", () => {
   });
 
   it("never renders a colleague card trigger for external unmapped surrogate senders", () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = createTestQueryClient();
     render(
-      <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <MessagePane
-            conversation={GROUP_CONV}
-            messages={[
-              msg({
-                id: "m-ext-surrogate",
-                // Surrogate sender_user_id matches real colleague u-lin, distinguished by external: avatar_id!
-                sender_user_id: "u-lin",
-                sender: {
-                  type: "user",
-                  id: "u-lin",
-                  user_id: "u-lin",
-                  display_name: "External Visitor",
-                  avatar_id: "external:feishu:ou_abc"
-                },
-                content: "From Feishu"
-              })
-            ]}
-            selfUserId="u-self"
-            contacts={CONTACTS}
-            onStartDirectChat={vi.fn()}
-            mentionCandidates={[]}
-            onSend={vi.fn()}
-          />
-        </MemoryRouter>
-      </QueryClientProvider>
+      withMemoryRouter(
+        client,
+        <MessagePane
+          conversation={GROUP_CONV}
+          messages={[
+            msg({
+              id: "m-ext-surrogate",
+              // Surrogate sender_user_id matches real colleague u-lin, distinguished by external: avatar_id!
+              sender_user_id: "u-lin",
+              sender: {
+                type: "user",
+                id: "u-lin",
+                user_id: "u-lin",
+                display_name: "External Visitor",
+                avatar_id: "external:feishu:ou_abc"
+              },
+              content: "From Feishu"
+            })
+          ]}
+          selfUserId="u-self"
+          contacts={CONTACTS}
+          onStartDirectChat={vi.fn()}
+          mentionCandidates={[]}
+          onSend={vi.fn()}
+        />,
+      )
     );
 
     expect(screen.queryByRole("button", { name: /View .* card/i })).toBeNull();
   });
 
-  it("inserts @mention into the thread composer rather than the main timeline when opened inside ThreadColumn", async () => {
+  it.each(["avatar", "mention"])("inserts @mention into the thread composer from the thread %s", async trigger => {
     const user = userEvent.setup();
     const rootMsg = msg({ id: "m-root", content: 'Thread root mentioning <mention type="user" target_id="u-lin"/>' });
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         if (String(input).includes("/threads/m-root")) {
-          return new Response(
-            JSON.stringify({ root: rootMsg, following: true, items: [] }),
-            { status: 200, headers: { "Content-Type": "application/json" } }
-          );
+          return Response.json({ root: rootMsg, following: true, items: [] });
         }
         return new Response(null, { status: 404 });
       })
     );
 
     try {
-      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const client = createTestQueryClient();
       const { container } = render(
-        <QueryClientProvider client={client}>
-          <MemoryRouter>
-            <MessagePane
-              conversation={GROUP_CONV}
-              messages={[rootMsg]}
-              initialThreadId="m-root"
-              selfUserId="u-self-thread"
-              contacts={CONTACTS}
-              onStartDirectChat={vi.fn()}
-              mentionCandidates={[
-                { user_id: "u-lin", display_name: "Lin Xia", initials: "LX", status: "online" }
-              ]}
-              onSend={vi.fn()}
-            />
-          </MemoryRouter>
-        </QueryClientProvider>
+        withMemoryRouter(
+          client,
+          <MessagePane
+            conversation={GROUP_CONV}
+            messages={[rootMsg]}
+            initialThreadId="m-root"
+            selfUserId="u-self-thread"
+            contacts={CONTACTS}
+            onStartDirectChat={vi.fn()}
+            mentionCandidates={[
+              { user_id: "u-lin", display_name: "Lin Xia", initials: "LX", status: "online" }
+            ]}
+            onSend={vi.fn()}
+          />,
+        )
       );
 
       const threadCol = await waitFor(() => {
@@ -231,8 +224,14 @@ describe("PersonPopover in MessagePane", () => {
         expect(el).not.toBeNull();
         return el as HTMLElement;
       });
-      const mentionChip = await within(threadCol).findByRole("button", { name: "@Lin Xia" });
-      await user.click(mentionChip);
+      const button = await within(threadCol).findByRole("button", { name: trigger === "avatar" ? "View Lin Xia’s card" : "@Lin Xia" });
+      await user.click(button);
+      expect(await screen.findByRole("dialog", { name: "Lin Xia" })).toBeVisible();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog", { name: "Lin Xia" })).not.toBeInTheDocument();
+      expect(threadCol).toBeVisible();
+      expect(button).toHaveFocus();
+      await user.click(button);
 
       const dialog = await screen.findByRole("dialog", { name: "Lin Xia" });
       await user.click(within(dialog).getByRole("button", { name: "@ Mention" }));

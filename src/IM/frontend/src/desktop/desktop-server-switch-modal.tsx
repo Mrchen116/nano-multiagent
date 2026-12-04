@@ -1,8 +1,10 @@
+import {desktopWindowEvents} from '@nano/product-contracts/window-bridge';
 import { useCallback, useEffect, useState } from "react";
 import { useAuthStore } from "../features/auth/auth-store";
 import { useTranslation } from "../i18n";
 import { dismissPendingDesktopServerSwitch, getDesktopContext, switchDesktopServer } from "./desktop-api";
 import {
+  updateDesktopBootContext,
   getDesktopBootContext,
   getDesktopImOrigin,
   isDesktopClient,
@@ -32,15 +34,12 @@ export function DesktopServerSwitchModal() {
       const ctx = await getDesktopContext();
       setPendingSwitch(ctx.pending_server_switch ?? null);
       setDeepLinkError(ctx.deep_link_error ?? null);
-      if (window.__CREWDEN_DESKTOP__) {
-        window.__CREWDEN_DESKTOP__ = {
-          ...window.__CREWDEN_DESKTOP__,
-          imOrigin: ctx.im_origin,
-          contextEpoch: ctx.context_epoch,
-          pendingServerSwitch: ctx.pending_server_switch ?? null,
-          deepLinkError: ctx.deep_link_error ?? null,
-        };
-      }
+      updateDesktopBootContext({
+        imOrigin: ctx.im_origin,
+        contextEpoch: ctx.context_epoch,
+        pendingServerSwitch: ctx.pending_server_switch ?? null,
+        deepLinkError: ctx.deep_link_error ?? null,
+      });
     } catch {
       // Ignore transient loopback check errors during initial boot.
     }
@@ -52,10 +51,10 @@ export function DesktopServerSwitchModal() {
     const onUpdate = () => {
       void refreshContext();
     };
-    window.addEventListener("crewden:host-context-updated", onUpdate);
+    window.addEventListener(desktopWindowEvents.context, onUpdate);
     window.addEventListener("focus", onUpdate);
     return () => {
-      window.removeEventListener("crewden:host-context-updated", onUpdate);
+      window.removeEventListener(desktopWindowEvents.context, onUpdate);
       window.removeEventListener("focus", onUpdate);
     };
   }, [refreshContext]);
@@ -74,13 +73,10 @@ export function DesktopServerSwitchModal() {
     } finally {
       setPendingSwitch(null);
       setDeepLinkError(null);
-      if (window.__CREWDEN_DESKTOP__) {
-        window.__CREWDEN_DESKTOP__ = {
-          ...window.__CREWDEN_DESKTOP__,
-          pendingServerSwitch: null,
-          deepLinkError: null,
-        };
-      }
+      updateDesktopBootContext({
+        pendingServerSwitch: null,
+        deepLinkError: null,
+      });
       setBusy(false);
     }
   }
@@ -91,16 +87,16 @@ export function DesktopServerSwitchModal() {
     setActionError(null);
     try {
       const updated = await switchDesktopServer(pendingSwitch.target_origin);
-      useAuthStore.getState().clear();
-      if (window.__CREWDEN_DESKTOP__) {
-        window.__CREWDEN_DESKTOP__ = {
-          ...window.__CREWDEN_DESKTOP__,
-          imOrigin: updated.im_origin,
-          contextEpoch: updated.context_epoch,
-          pendingServerSwitch: null,
-          deepLinkError: null,
-        };
-      }
+      // Preserve the outgoing server's origin-scoped offline caches when switching servers.
+      useAuthStore.getState().clear({ preservePersistence: true });
+      updateDesktopBootContext({
+        imOrigin: updated.im_origin,
+        contextEpoch: updated.context_epoch,
+        pendingServerSwitch: null,
+        deepLinkError: null,
+        hasStoredSession: undefined,
+        cachedUser: null,
+      });
       setPendingSwitch(null);
       window.location.assign("/login");
     } catch (err) {

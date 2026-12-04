@@ -15,7 +15,13 @@ import type { AgentConfiguration, SessionBinding } from '../index.js';
 import type { DocumentMemory } from './document-memory.js';
 import { MemorySources, commitSourceRange, selectChildMaterial, renderSessionMaterials, type ChildMaterial, type CycleTarget, type FrozenBatch } from './memory-sources.js';
 import { dreamingDomain, dreamingStageTitles, type DreamingOwner, type DreamingPendingTaskContext, type DreamingRun, type TaskSummary } from './dreaming-state.js';
-import { proactivityPolicyLimit, type MemoryDocuments } from './memory-documents.js';
+import {
+  legacyInitialSeedMarker,
+  memoryInitialSeedMarker,
+  proactivityPolicyLimit,
+  type MemoryDocuments,
+} from './memory-documents.js';
+import { MEMORY_INDEX_FILENAME } from './memory-index.js';
 import { atomicWrite } from './files.js';
 import { runDreamingAgent, memoryDigest } from './dreaming-agent.js';
 import { dreamingInputLimit, estimateInputTokens, type DreamingInput } from './dreaming-budget.js';
@@ -151,14 +157,23 @@ function hasHumanTaskSignal(
   return false;
 }
 
-async function isInitialSeedMemory(library: MemoryDocuments): Promise<boolean> {
+/** Determine whether a memory repository still holds only its initial empty seed.
+ *
+ * Ignores `MEMORY.md`, `knowledge/proactivity-signals.md`, and host-managed `_index.md`,
+ * and recognizes both current and legacy initial seed markers.
+ */
+export async function isInitialSeedMemory(library: MemoryDocuments): Promise<boolean> {
   if (await library.entryIssue()) return true;
   const versions = await library.versions();
-  if (Object.keys(versions).some(path => path !== 'MEMORY.md' && path !== 'knowledge/proactivity-signals.md')) {
+  if (
+    Object.keys(versions).some(
+      path => path !== 'MEMORY.md' && path !== 'knowledge/proactivity-signals.md' && path !== MEMORY_INDEX_FILENAME,
+    )
+  ) {
     return false;
   }
   const entry = await readFile(join(library.root, 'MEMORY.md'), 'utf8').catch(() => '');
-  return !entry.trim() || entry.includes('No topics saved yet.');
+  return !entry.trim() || entry.includes(memoryInitialSeedMarker) || entry.includes(legacyInitialSeedMarker);
 }
 
 /** Estimate substantive conversational/reply tokens across frozen units, excluding protocol check shells. */
@@ -228,16 +243,24 @@ export class Dreaming {
   private stopped = false;
   private now = () => Date.now();
   private hostClock = false;
+  // When a host logical clock is installed (evaluations), capture logical timestamps per session
+  // event so Dreaming does not project host wall-clock SessionEvent.time into daily timelines.
+  private readonly logicalEventTimes = new Map<string, Map<number, number>>();
   private readonly timer: ReturnType<typeof setInterval>;
   constructor(private readonly ctx: Context, private readonly documents: DocumentMemory, private readonly options: Options,
     private readonly readRole?: (config: AgentConfiguration) => Promise<string | undefined>) {
     this.domain = ctx.storageDomain.open(dreamingDomain);
-    this.sources = new MemorySources(ctx, options.bindings, async (agentId, childId) => {
-      // Workflow children persist their scoped configuration. Ordinary workers (including old
-      // ones without an override) are outside Dreaming; maintenance has its own catalog.
-      const config = await options.childConfiguration(childId) ?? this.configuration(agentId);
-      return config?.mode !== 'global' || config.modelRouteFrozen === true;
-    });
+    this.sources = new MemorySources(
+      ctx,
+      options.bindings,
+      async (agentId, childId) => {
+        // Workflow children persist their scoped configuration. Ordinary workers (including pinned-model
+        // DSH workers and older ones without an override) are outside Dreaming; maintenance has its own catalog.
+        const config = await options.childConfiguration(childId) ?? this.configuration(agentId);
+        return config?.mode !== 'global' || (config.modelRouteFrozen === true && !config.pinnedWorkerModel);
+      },
+      (sessionId, event) => (this.hostClock ? (this.logicalEventTimes.get(sessionId)?.get(event.seq) ?? this.now()) : event.time),
+    );
     documents.run = (agent, requestRef, importLegacy) => this.start(agent, false, requestRef, importLegacy);
     ctx.on('agent/created', async ({ agent }) => {
       const binding = options.bindings.get(agent.id);
@@ -252,6 +275,11 @@ export class Dreaming {
       }
     });
     ctx.on('session/event', (session, event) => {
+      if (this.hostClock) {
+        let bySeq = this.logicalEventTimes.get(session.id);
+        if (!bySeq) { bySeq = new Map(); this.logicalEventTimes.set(session.id, bySeq); }
+        bySeq.set(event.seq, this.now());
+      }
       const binding = options.bindings.get(session.id);
       if (!binding) return;
       if (event.type === 'user/message' || event.type === 'tool/result') this.recordActivity(binding.agentId);

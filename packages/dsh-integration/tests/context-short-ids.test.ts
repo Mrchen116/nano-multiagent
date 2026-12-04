@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -42,7 +43,7 @@ export function apply(ctx){
       await client.rpc.request('session.ensure',binding);
     };
     const submit = async (id:string) => {
-      await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId:id,mode:'followup',content:[{type:'text',text:id}],source:{kind:'human',actorId:'owner',channel:'test',messageId:id}});
+      await submitOwnerText(client!, binding.sessionId, id, id);
       await expect.poll(async()=>((await client!.rpc.request('session.lookup',{sessionId:binding.sessionId,inputId:id})) as {terminal?:unknown}).terminal).toMatchObject({kind:'completed'});
     };
     const requests = async () => (await readFile(join(home,'requests.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line) as Array<{role:string;toolCallId?:string;source:{kind:string};content:Array<{type:string;text?:string}>}>);

@@ -26,6 +26,8 @@ export interface WorkSessionFields extends WorkCommonFields {
 export interface WorkLinkFields extends WorkCommonFields {
   parent_session_id: string;
   child_session_id: string;
+  parent_tool_call_id?: string;
+  child_turn_id?: string;
   maintenance_kind?: 'dreaming';
   maintenance_stage?: DreamingWorkStage;
   workflow_run_id?: string;
@@ -74,6 +76,7 @@ export interface DreamingWorkMetrics {
   usage?: {total_tokens: number};
 }
 export interface WorkToolFields extends WorkCommonFields {
+  related_session_ids?: string[];
   call_id?: string;
   tool_call_id?: string;
   tool_name?: string;

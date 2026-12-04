@@ -4,6 +4,7 @@ import type { ChatConnection } from './chat-streaming.js';
 import { all, fail, one, transaction, type ImContext } from './context.js';
 import { agentAvailable, ownerAccount } from './identity.js';
 import { requireLifecycle } from './agent-lifecycle.js';
+import { syncMessageFts } from './lexical-search.js';
 
 const outcomeLabels: Record<string, string> = {
   allow_once: '已允许本次操作', deny: '已拒绝', cancelled: '已取消', unavailable: '审批不可用', timed_out: '已超时',
@@ -97,6 +98,7 @@ export class WorkerPermissionCards {
       const text = `${card.question}\n\n${outcomeLabels[decision]}`;
       messaging.records.permissions(message.id, [card], false);
       db.prepare('UPDATE messages SET content=? WHERE id=?').run(text, message.id);
+      syncMessageFts(db, message.id);
       db.prepare('UPDATE worker_permission_cards SET pending_until=NULL WHERE message_id=?').run(message.id);
       return [
         messaging.records.chatEvent(message.conversation_id, message.id, {type:'permission.resolved', data:{...card, permission_request:card}}, 'completed', false),

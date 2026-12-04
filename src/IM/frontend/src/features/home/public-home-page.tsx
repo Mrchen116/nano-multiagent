@@ -22,6 +22,8 @@ export function PublicHomePage({ restoreSession = false }: { restoreSession?: bo
   const [stage, setStage] = useState(2);
   const user = useAuthStore(s => s.user);
   const hydrated = useAuthStore(s => s.hydrated);
+  const hydrationError = useAuthStore(s => s.hydrationError);
+  const sessionMode = useAuthStore(s => s.sessionMode);
   const { materials } = usePublicInstallMaterials();
   const scene = (key: string) => text(`scenes.${stages[stage]}.${key}`);
   const desktop = isDesktopClient();
@@ -36,8 +38,8 @@ export function PublicHomePage({ restoreSession = false }: { restoreSession?: bo
       el.scrollIntoView({ behavior: reduced ? 'instant' : 'smooth', block: 'start' });
     }
   }, [location.hash]);
-  if ((restoreSession || desktop) && hydrated && user) return <Navigate to={accountEnabled(user) ? '/chat' : '/membership'} replace />;
-  if (desktop && hydrated && !user) return <Navigate to="/login" replace />;
+  if ((restoreSession || desktop) && (hydrated || sessionMode === "offline_cached") && user) return <Navigate to={accountEnabled(user) ? '/chat' : '/membership'} replace />;
+  if (desktop && !user && (hydrated || hydrationError)) return <Navigate to="/login" replace />;
 
   function watch() {
     document.getElementById('teamwork')?.scrollIntoView({

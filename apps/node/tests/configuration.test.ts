@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, writeFile, rm, stat, symlink, realpath } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { agentConfigurationFingerprint, canonicalAgentConfiguration, workerRuntimes } from '@nano/product-contracts';
 import {builtinSkillsRoot, personalSkillsRoot} from '@nano/personal-assistant';
 import { NodeConfiguration, type NodeConfigurationFile } from '../src/configuration.js';
@@ -67,6 +67,7 @@ it.each([false, true])('uses the advertised workspace base for creation and conf
     expect(template).toBe(join(base, '{agent_id}'));
     const created = await config.resolve(canonicalAgentConfiguration({ agent_id: 'new', features: {intelligent_ui:false,task_graph:false,dreaming:false} }), true);
     expect(created.workspace_root).toBe(template.replace('{agent_id}', 'new'));
+    expect(config.isFreshDefaultWorkspace('new')).toBe(true);
     // Runtime preparation mounts the workspace before the candidate is persisted.
     expect((await stat(created.workspace_root!)).isDirectory()).toBe(true);
     expect(config.current('new')).toBeUndefined();
@@ -75,6 +76,9 @@ it.each([false, true])('uses the advertised workspace base for creation and conf
     expect((await NodeConfiguration.read(path)).current('new')?.workspace_root).toBe(created.workspace_root);
     const explicit = await config.resolve(canonicalAgentConfiguration({ agent_id: 'explicit', features: {intelligent_ui:false,task_graph:false,dreaming:false}, workspace_root: join(home, 'explicit') }), true);
     expect(explicit.workspace_root).toBe(join(home, 'explicit'));
+    expect(config.isFreshDefaultWorkspace('explicit')).toBe(false);
+    config.releaseWorkspace('new');
+    expect(config.isFreshDefaultWorkspace('new')).toBe(false);
     expect((await stat(explicit.workspace_root!)).isDirectory()).toBe(true);
     expect(config.current('explicit')).toBeUndefined();
   } finally { await rm(home, { recursive: true, force: true }); }
@@ -102,6 +106,8 @@ it('serializes Agent saves against model removal and rejects stale model edits',
     const llm = {default_model: 'base', providers: [{name: 'p', models: [{name: 'base'}, {name: 'extra'}]}]};
     await writeFile(path, JSON.stringify({node: {}, agents: [], llm}));
     const config = await NodeConfiguration.read(path);
+    const changed = vi.fn();
+    config.onModelsChanged = changed;
     const next = {...llm, providers: [{name: 'p', models: [{name: 'base'}]}]};
     const agent = canonicalAgentConfiguration({agent_id: 'new', workspace_root: home, default_model: 'extra'});
     const saved = config.persist(agent);
@@ -112,6 +118,8 @@ it('serializes Agent saves against model removal and rejects stale model edits',
     const revision = config.modelRevision;
     await config.persistModels(next, revision);
     await expect(config.persistModels(llm, revision)).rejects.toThrow(/changed/);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(changed).toHaveBeenCalledWith(config.modelRevision);
     // An Agent validated before removal must still be checked when its queued write runs.
     await expect(config.persist(agent)).rejects.toThrow(/extra/);
     expect((await NodeConfiguration.read(path)).current('new')?.default_model).toBe('base');
@@ -130,19 +138,19 @@ it('serializes Agent saves against model removal and rejects stale model edits',
 });
 
 
-it.each([undefined, 'nano', 'dsh'] as const)('persists per-Agent approval overrides with node rules %s', async nodeRules => {
+it.each([undefined, 'cc', 'nano', 'dsh'] as const)('persists per-Agent approval overrides with node rules %s', async nodeRules => {
   const home = await mkdtemp(join(tmpdir(), 'nano-approval-mode-'));
   try {
     const path = join(home, 'node.json');
     await writeFile(join(home, 'config.yaml'), `auto_mode:\n  enabled: false\n${nodeRules ? `  rules: ${nodeRules}\n` : ''}`);
-    const inheritedRules = nodeRules ?? 'codex';
+    const inheritedRules = nodeRules === 'nano' ? 'cc' : (nodeRules ?? 'codex');
     await writeFile(path, JSON.stringify({node: {}, gateway: {environment: {NANO_OWNER_CONFIG_ROOT: home}}, agents: [{agent_id: 'a', workspace_root: home}], llm: {default_model: 'test', providers: [{name: 'test', models: [{name: 'test'}]}]}}));
     const config = await NodeConfiguration.read(path);
     const original = config.current('a')!;
     expect(original.approval_mode).toBeNull();
     const inherited = config.runtime(original);
     expect(inherited.approval).toMatchObject({rules: inheritedRules, enabled: false});
-    for (const [mode, rules] of [['cc', 'nano'], ['codex', 'codex'], [null, inheritedRules]] as const) {
+    for (const [mode, rules] of [['cc', 'cc'], ['codex', 'codex'], [null, inheritedRules]] as const) {
       await config.persist(canonicalAgentConfiguration({...original, approval_mode: mode}));
       const restored = await NodeConfiguration.read(path);
       expect(restored.current('a')?.approval_mode).toBe(mode);

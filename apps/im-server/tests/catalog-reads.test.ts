@@ -1,5 +1,10 @@
+import Fastify from 'fastify';
 import {afterEach, expect, it, vi} from 'vitest';
-import {CatalogReads} from '../src/catalog-reads.js';
+import {registerControlRoutes} from '../src/control-routes.js';
+import {inspectionTimeouts} from '@nano/product-contracts';
+import {CatalogReads, catalogReads} from '../src/catalog-reads.js';
+import {readNodeCapabilitiesRaw} from '../src/agent-creation.js';
+import {fixture, connectFixtureGateway} from './control-fixture.js';
 
 afterEach(() => vi.useRealTimers());
 const scope = {owner_id:'owner',node_id:'node',agent_id:'agent',node_epoch:1,workspace_root:'/workspace',profile_version:1,connection:{}};
@@ -10,11 +15,17 @@ it('shares refreshes, preserves capture time on hits and refreshes expired data'
   const reads=new CatalogReads(), pending=deferred<any>();
   const load=vi.fn(()=>pending.promise);
   const first=reads.read(scope,load), second=reads.read(scope,load);
+  expect(reads.peek(scope)).toBeUndefined();
   pending.resolve({models:[],skills:[],tools:[]});
   const [a,b]=await Promise.all([first,second]); expect(a).toBe(b); expect(load).toHaveBeenCalledTimes(1);
+  expect(reads.peek(scope)).toBe(a);
+  expect(reads.peek({...scope, connection:{}})).toBeUndefined();
+  expect(reads.peek({...scope, node_epoch:2})).toBeUndefined();
+  expect(reads.peek({...scope, owner_id:'another-owner'})).toBeUndefined();
   await vi.advanceTimersByTimeAsync(299999);
   expect((await reads.read(scope,load)).captured_at).toBe(a.captured_at);
   await vi.advanceTimersByTimeAsync(1);
+  expect(reads.peek(scope)).toBeUndefined();
   expect((await reads.read(scope,load)).captured_at).not.toBe(a.captured_at); expect(load).toHaveBeenCalledTimes(2);
 });
 
@@ -72,4 +83,91 @@ it('retains a Windows catalog refresh across a cold worker start',async()=>{
   await vi.advanceTimersByTimeAsync(12_000);
   pending.resolve({tools:[]});
   expect((await read).current()).toBe(true);
+});
+
+it.each([false, true])('shares a superseding refresh while respecting the original caller deadline (expires=%s)', async expires => {
+  vi.useFakeTimers();
+  const f = fixture();
+  connectFixtureGateway(f).managedWindows = true;
+  const old = deferred<any>(), fresh = deferred<any>();
+  let freshSignal: AbortSignal | undefined;
+  const request = vi.spyOn(f.ctx.gateway, 'request')
+    .mockImplementationOnce(() => old.promise)
+    .mockImplementationOnce((_node, _command, _input, signal) => {
+      freshSignal = signal;
+      return fresh.promise;
+    });
+  const read = () => readNodeCapabilitiesRaw(f.ctx, 'n', 'o1');
+  let firstError: unknown;
+  const first = read().catch(error => { firstError = error; });
+  await vi.advanceTimersByTimeAsync(inspectionTimeouts(true).rpcMs - 10);
+  catalogReads(f.ctx).invalidateNode('n');
+  await vi.advanceTimersByTimeAsync(0);
+  const later = read();
+  expect(request).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(expires ? 10 : 9);
+  if (expires) expect(firstError).toMatchObject({statusCode:504});
+  expect(freshSignal?.aborted).toBe(false);
+  fresh.resolve({capabilities:{models:[],skills:[],tools:[]}});
+  expect(await later).toMatchObject({tools:[]});
+  if (expires) await first;
+  else expect(await first).toMatchObject({tools:[]});
+});
+
+it('adds only a confirmed catalog to the requesting owner’s opted-in node directory', async () => {
+  const f = fixture();
+  const connection = connectFixtureGateway(f);
+  const app = Fastify();
+  registerControlRoutes(app, f.ctx);
+  const url = '/im/v1/nodes?include=creation_capabilities';
+  const rpc = vi.spyOn(f.ctx.gateway, 'request');
+  try {
+    expect((await app.inject(url)).json()[0]).not.toHaveProperty('creation_capabilities');
+    await catalogReads(f.ctx).read({owner_id:'o1', node_id:'n', node_epoch:1, connection},
+      async () => ({models:['provider:model'], tools:[], skills:[]}));
+    const live = await app.inject('/im/v1/nodes/n/capabilities');
+    expect(live.statusCode).toBe(200);
+    const directory = await app.inject(url);
+    expect(directory.headers['cache-control']).toBe('private, no-store');
+    expect(directory.json()[0].creation_capabilities).toEqual(live.json());
+    expect((await app.inject('/im/v1/nodes')).json()[0]).not.toHaveProperty('creation_capabilities');
+    expect((await app.inject({url, headers:{'x-user':'u2'}})).json()).toEqual([]);
+    expect(rpc).not.toHaveBeenCalled();
+  } finally {
+    await app.close();
+  }
+});
+
+it('retries GET /im/v1/agents/:agent_id/capabilities once when mid-flight node invalidation supersedes it on the same connection', async () => {
+  const f = fixture();
+  connectFixtureGateway(f);
+  const app = Fastify();
+  registerControlRoutes(app, f.ctx);
+  const firstPending = deferred<any>();
+  let enteredFirst!: () => void;
+  const startedFirst = new Promise<void>(resolve => { enteredFirst = resolve; });
+  const rpc = vi.spyOn(f.ctx.gateway, 'request')
+    .mockImplementationOnce(async () => {
+      enteredFirst();
+      return firstPending.promise;
+    })
+    .mockImplementationOnce(async () => ({
+      capabilities: { models: [{ name: 'openai:gpt-5.4' }], skills: [], tools: [] },
+    }));
+  try {
+    const responsePromise = app.inject('/im/v1/agents/a/capabilities');
+    await startedFirst;
+    catalogReads(f.ctx).invalidateNode('n');
+    const response = await responsePromise;
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toMatchObject({
+      agent_id: 'a',
+      node_id: 'n',
+      models: [{ name: 'openai:gpt-5.4' }],
+    });
+    expect(rpc).toHaveBeenCalledTimes(2);
+    firstPending.resolve({ capabilities: { models: [], skills: [], tools: [] } });
+  } finally {
+    await app.close();
+  }
 });

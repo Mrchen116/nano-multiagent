@@ -1,6 +1,8 @@
+import type { PersonalDelegation } from './personal-agent.js';
 import type { InteractionSnapshot, MessageInteractive } from './interactive-types.js';
 import type { WorkerRuntime } from './worker-runtimes.js';
 import type { TaskCardRef } from './task-graphs.js';
+import type { ChatEventSourceProposal } from './event-sources.js';
 
 /** Stable chat presentation fields; provider/tool-specific contents remain opaque. */
 export interface ChatAttachment {url?: string; content_type?: string; file_name?: string; attachment_id?: string; local_path?: string; [field: string]: unknown}
@@ -44,7 +46,7 @@ export interface ChatPermission {
   tool_input?: unknown;
   [field: string]: unknown;
 }
-export interface ChatProcessItem {item_id:string;kind?:string;run_id?:string;draft_id?:string;text?:string;source?:string;status?:string;predecessor_message_id?:string|null;successor_message_id?:string;source_messages?:unknown[];[field:string]:unknown}
+export type ChatProcessItem = import('zod').output<typeof import('./chat-codec.js').replyProcessItem>;
 export interface ChatThinking {seq: number; text: string}
 export interface ChatUsage {context_used?:number;context_window?:number;output?:number;total?:number;cache_read_tokens?:number;cache_total_input_tokens?:number;[metric:string]:unknown}
 interface StreamCommon {
@@ -62,7 +64,7 @@ export interface ChatTurnStart extends StreamCommon {
   shadow_message_id?: string; idempotency_key?: string;
   background_returns?: unknown[];
   external_reply?: string;
-  reply_process_transition?: {predecessor_message_id?: string | null; run_id?: string; include_handoff?: boolean; source_messages?: unknown[]};
+  reply_process_transition?: {predecessor_message_id?: string | null; run_id: string; include_handoff?: boolean; source_messages?: {message_id:string;sender:string;timestamp:string}[]};
 }
 export interface WorkerPermissionRequest extends StreamCommon {
   kind: 'worker_permission_request';
@@ -151,6 +153,13 @@ export interface MessageReceipt {
   status: MessageReceiptStatus;
 }
 
+export interface UnreadThreadSummary {
+  root_message_id: string;
+  unread_count: number;
+  root_created_at: string;
+  latest_reply_at: string;
+}
+
 export interface ChatMessage {
   id: string; conversation_id: string; sender_user_id: string; sender_type: string; lifecycle_revision: number | null;
   content: string; delivery_status: string; created_at: string; timezone: string | null; elapsed_ms: number | null; kernel_message_id: string | null;
@@ -160,19 +169,20 @@ export interface ChatMessage {
   thread_root_message_id?: string;
   thread?: {
     reply_count: number;
+    unread_count?: number;
     recent_replies?: {id: string; sender_user_id: string; display_name: string; preview: string}[];
     latest_preview?: string;
     latest_at?: string;
     participants?: {id: string; display_name: string; actor?: ChatActor}[];
   };
   attachments: ChatAttachment[]; task_cards?: TaskCardRef[]; tool_calls: ChatToolCall[]; thinking: ChatThinking[]; background_returns: unknown[];
-  reply_process: ChatProcessItem[]; permission_requests: ChatPermission[]; token_usage: ChatUsage | null;
+  reply_process: ChatProcessItem[]; permission_requests: ChatPermission[]; event_source_proposals?: ChatEventSourceProposal[]; token_usage: ChatUsage | null;
   system_notice: unknown; interaction_reply: InteractionSnapshot | null; interactive?: MessageInteractive;
   update_wait?: 'updating' | 'recovery_required' | null;
   receipts_requested?: true;
   receipts?: MessageReceipt[];
   pa_agent_id?: string;
-  delegation?: {agent_id: string; authorized_by: string; display_name: string; label: string};
+  delegation?: Pick<PersonalDelegation, 'agent_id' | 'authorized_by' | 'display_name' | 'label'>;
   /** Internal non-enumerable projection details, never copied into client JSON. */
   awaiting_permission_at?: string | null;
   sender_source_id?: string | null;
@@ -197,5 +207,6 @@ export type ChatEvent =
   | {type: 'thinking.segment'; data: ChatThinking & {segment: ChatThinking}}
   | {type: 'tool_call.upserted' | 'tool_call.completed'; data: {tool_call: ChatToolCall}}
   | {type: 'permission.request' | 'permission.resolved'; data: ChatPermission & {permission_request: ChatPermission}}
+  | {type: 'event_source.proposal.resolved'; data: {proposal: ChatEventSourceProposal; message_id: string; conversation_id: string}}
   | {type: 'reply_process.upserted'; data: {item: ChatProcessItem}}
   | {type: 'run.heartbeat'; data: {source?: string}};

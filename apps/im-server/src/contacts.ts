@@ -1,10 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { all, type Row } from './context.js';
-import { canAccessSpace, canCollaborateWithAgent } from './identity.js';
+import { all, fail, type ImContext, type Row } from './context.js';
+import { canAccessSpace, canCollaborateWithAgent, humanUserSql } from './identity.js';
 
 const batchSize = 100;
 
-function candidates(db: DatabaseSync, where: string, args: string[]): Row[] {
+function candidates(db: DatabaseSync, where: string, args: string[], limit = batchSize): Row[] {
   return all(db, `SELECT u.id AS user_id,u.username AS username,u.membership_status AS membership_status,u.avatar_version AS user_avatar_version,
       CASE WHEN ap.agent_id IS NULL THEN 'human' ELSE 'agent' END AS kind,
       COALESCE(ap.display_name,u.display_name) AS display_name,ap.avatar_variant,ap.agent_id,ap.owner_id,ap.space_id,
@@ -18,9 +18,9 @@ function candidates(db: DatabaseSync, where: string, args: string[]): Row[] {
     LEFT JOIN nodes n ON n.node_id=ap.node_id
     LEFT JOIN agent_lifecycle l ON l.agent_id=ap.agent_id
     LEFT JOIN personal_agent_bindings pb ON pb.agent_id=ap.agent_id
-    WHERE ((u.password_hash IS NOT NULL AND u.password_hash!='' AND ap.agent_id IS NULL)
+    WHERE ((${humanUserSql('u')} AND ap.agent_id IS NULL)
       OR (ap.agent_id IS NOT NULL AND ap.is_stale=0)) AND ${where}
-    ORDER BY u.id LIMIT ${batchSize}`, ...args);
+    ORDER BY u.id LIMIT ?`, ...args, limit);
 }
 
 function visible(db: DatabaseSync, viewer: Row, rows: Row[]): Row[] {
@@ -52,6 +52,72 @@ function visible(db: DatabaseSync, viewer: Row, rows: Row[]): Row[] {
       collaboration_scope,status:row.status,work_mode:row.work_mode,lifecycle_disabled:!!row.lifecycle_disabled};
     return {...contact,collaboration_scope,...(owner_user_id ? {owner_user_id} : {}),owner_display_name,lifecycle_disabled:!!row.lifecycle_disabled};
   });
+}
+
+const peoplePageSize = 50;
+type PeoplePosition = { name: string; id: string };
+
+function peoplePosition(cursor: string): PeoplePosition {
+  try {
+    const { name, id } = JSON.parse(Buffer.from(cursor, 'base64url').toString());
+    if (typeof name === 'string' && typeof id === 'string') return { name, id };
+  } catch { /* Invalid cursors use the normal request error below. */ }
+  return fail(400, 'invalid_cursor');
+}
+
+/** Read a page of visible people with all their visible assistants.
+ *
+ * Args:
+ *   db: IM database.
+ *   viewer: Current authenticated account.
+ *   options: A name, username or assistant search and an optional continuation.
+ * Returns:
+ *   Matching people in display order, with the viewer last and a continuation when available.
+ */
+export function peoplePage(db: DatabaseSync, viewer: Row, options: {q?: string; cursor?: string}): Row {
+  const items: {person: Row; agents: Row[]}[] = [];
+  const term = options.q?.trim().toLowerCase() ?? '';
+  const usernameTerm = term.replace(/^@/, '');
+  let position = options.cursor ? peoplePosition(options.cursor) : undefined;
+
+  while (items.length <= peoplePageSize) {
+    // Move the viewer behind teammates. The ID breaks name ties at page boundaries.
+    const after = position ? 'AND (u.id=?, u.display_name COLLATE NOCASE, u.id) > (?, ?, ?)' : '';
+    const afterArgs = position ? [viewer.id, Number(position.id === viewer.id), position.name, position.id] : [];
+    const people = all(db, `SELECT u.id AS user_id, u.display_name, u.username, u.owner_id, u.avatar_version
+      FROM users u WHERE ${humanUserSql('u')}
+      AND (u.id=? OR (u.membership_status='active' AND ?='active')) ${after}
+      ORDER BY u.id=?, u.display_name COLLATE NOCASE, u.id LIMIT ?`,
+      viewer.id, viewer.membership_status, ...afterArgs, viewer.id, peoplePageSize + 1);
+    if (!people.length) break;
+    const ownerIds = [...new Set(people.map(person => person.owner_id))];
+    const agents = candidates(db, `u.username IN (
+      SELECT 'agent:' || agent_id FROM agent_profiles WHERE owner_id IN (SELECT value FROM json_each(?))
+    )`, [JSON.stringify(ownerIds)], -1);
+    const byOwner = new Map<string, Row[]>();
+    for (const agent of visible(db, viewer, agents)) {
+      const ownerId = agent.owner_user_id ?? agent.owner_id;
+      const siblings = byOwner.get(ownerId);
+      if (siblings) siblings.push(agent);
+      else byOwner.set(ownerId, [agent]);
+    }
+    for (const { owner_id: _owner, ...person } of people) {
+      const linked = byOwner.get(person.user_id) ?? [];
+      if (term && !person.display_name.toLowerCase().includes(term)
+        && !(usernameTerm && person.username.toLowerCase().includes(usernameTerm))
+        && !linked.some(agent => agent.display_name.toLowerCase().includes(term))) continue;
+      items.push({person: {kind:'human', ...person}, agents:linked});
+      if (items.length > peoplePageSize) break;
+    }
+    if (people.length <= peoplePageSize) break;
+    const last = people[people.length - 1]!;
+    position = {name:last.display_name, id:last.user_id};
+  }
+
+  if (items.length <= peoplePageSize) return {items, next_cursor:null};
+  items.pop();
+  const last = items[items.length - 1]!.person;
+  return {items, next_cursor:Buffer.from(JSON.stringify({name:last.display_name, id:last.user_id})).toString('base64url')};
 }
 
 /** Read one contact with the same visibility and projection as the directory.
@@ -99,4 +165,16 @@ export function contactPage(db: DatabaseSync, viewer: Row, options: {cursor?: st
     cursor = batch.at(-1)!.user_id;
   }
   return {items:result.slice(0,50),next_cursor:result.length > 50 ? result[49]!.user_id : null};
+}
+
+
+/** Ask connected team members to refresh their scoped directory after a visibility change. */
+export function broadcastContactDirectoryChange(ctx: ImContext): void {
+  const online = Array.from(ctx.gateway?.browsers ?? [], browser => browser.userId);
+  if (!online.length) return;
+  const audience = all(ctx.db, `SELECT id FROM users WHERE membership_status='active'
+    AND id IN (SELECT value FROM json_each(?))`, JSON.stringify(online));
+  if (audience.length) ctx.gateway.broadcast(audience.map(row => row.id), {
+    op: 'event', event_type: 'contacts.changed', data: {},
+  });
 }

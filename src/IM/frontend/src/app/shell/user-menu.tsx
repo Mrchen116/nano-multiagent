@@ -10,7 +10,7 @@ import {
   useDesktopUpdater,
 } from "../../desktop/use-desktop-updater";
 import { useAuthStore } from "../../features/auth/auth-store";
-import { listNodes } from "../../features/settings/im-settings-api";
+import { createNodesQuery } from "../../features/settings/agents/agent-create-queries";
 import { Avatar } from "../../features/chat/components/avatar";
 import { UserMenuIcon } from "./user-menu-icons";
 
@@ -18,6 +18,7 @@ import { UserMenuIcon } from "./user-menu-icons";
 export function UserMenu() {
   const { t } = useTranslation();
   const user = useAuthStore((s) => s.user);
+  const hasAccessToken = useAuthStore((s) => Boolean(s.accessToken));
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [languageOpen, setLanguageOpen] = useState(false);
@@ -26,7 +27,7 @@ export function UserMenu() {
   const lang = getCurrentLanguage();
   const desktopMode = isDesktopClient();
   const desktopUpdater = useDesktopUpdater();
-  const nodesQuery = useQuery({ queryKey: ["settings", "nodes"], queryFn: listNodes, staleTime: 30_000 });
+  const nodesQuery = useQuery({ ...createNodesQuery, enabled: Boolean(user && hasAccessToken) });
   const ownedNodes = (nodesQuery.data ?? []).filter((n) => user?.owned_node_ids?.includes(n.node_id));
   const onlineCount = ownedNodes.filter((n) => n.status === "online").length;
 

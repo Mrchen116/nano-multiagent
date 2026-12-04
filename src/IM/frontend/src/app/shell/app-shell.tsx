@@ -1,3 +1,5 @@
+import {desktopWindowEvents, desktopShellReady, desktopNavigation} from '@nano/product-contracts/window-bridge';
+import { useNodeDirectoryEvents } from "../../features/settings/nodes/use-node-directory-events";
 import { PropsWithChildren, useEffect } from "react";
 import { Link, NavLink, useLocation, useMatch, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -29,34 +31,35 @@ import { UserMenu } from "./user-menu";
  * Children are rendered inside the content area; routing is the caller's concern.
  */
 export function AppShell({ children }: PropsWithChildren) {
+  useNodeDirectoryEvents();
   const isMobile = useIsMobile();
   const conversationMatch = useMatch("/chat/:conversationId");
   const isMobileConversation = isMobile && Boolean(conversationMatch);
   const { t } = useTranslation();
-  const authed = useAuthStore((s) => Boolean(s.user));
+  const authedOnline = useAuthStore((s) => Boolean(s.user && s.accessToken));
   const navigate = useNavigate();
   useDesktopAttentionReporter();
 
   useEffect(() => {
     if (!isDesktopClient()) return;
-    (window as unknown as { __CREWDEN_SHELL_READY__?: boolean }).__CREWDEN_SHELL_READY__ = true;
+    (window as Window & {[desktopShellReady]?:boolean})[desktopShellReady] = true;
     const onNavigate = (event: Event) => {
-      const target = (event as CustomEvent<string>).detail;
-      if (typeof target === "string" && target.startsWith("/")) {
-        navigate(target);
+      const target = desktopNavigation.safeParse((event as CustomEvent<unknown>).detail);
+      if (target.success && target.data.startsWith("/")) {
+        navigate(target.data);
       }
     };
-    window.addEventListener("crewden:navigate", onNavigate);
+    window.addEventListener(desktopWindowEvents.navigate, onNavigate);
     return () => {
-      (window as unknown as { __CREWDEN_SHELL_READY__?: boolean }).__CREWDEN_SHELL_READY__ = false;
-      window.removeEventListener("crewden:navigate", onNavigate);
+      (window as Window & {[desktopShellReady]?:boolean})[desktopShellReady] = false;
+      window.removeEventListener(desktopWindowEvents.navigate, onNavigate);
     };
   }, [navigate]);
 
   const { data: conversations } = useQuery({
     queryKey: ["chat", "conversations"],
     queryFn: listConversations,
-    enabled: authed,
+    enabled: authedOnline,
     staleTime: 10_000
   });
   const conversationsWithLocalUnread = useLocalUnreadFeedback(conversations ?? []);

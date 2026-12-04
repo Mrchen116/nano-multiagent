@@ -19,7 +19,7 @@ it('freezes initial memory without forcing maintenance when no automatic cycle h
     const audit = JSON.parse(await readFile(result.receipt.evidenceRef, 'utf8'));
     expect(audit.result.details).toMatchObject({ active: false, backlog: { state: 'pending' } });
     const prepared = JSON.parse(await readFile(result.preparedRef, 'utf8'));
-    expect(await readFile(join(prepared.workspace, '.nanoassistant/memory/MEMORY.md'), 'utf8')).toContain('No topics saved yet');
+    expect(await readFile(join(prepared.workspace, '.nanoassistant/memory/MEMORY.md'), 'utf8')).toContain('暂无已整理的长期记忆。');
   } finally { await candidate.close(); await rm(root, { recursive: true, force: true }); }
 }, 60000);
 

@@ -1,21 +1,11 @@
+import { testAuthUser } from "../../test/auth-user";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { authFetch, authFetchJson } from "./auth-fetch";
 import { i18n } from "../../i18n";
 import { useAuthStore } from "./auth-store";
 
-const SAMPLE_USER = {
-  id: "user-1",
-  username: "alex",
-  display_name: "Alex",
-  owner_id: "user-1",
-  locale: "en",
-  default_entry_node_id: null,
-  membership_status: "active" as const,
-  is_company_admin: true,
-  owned_node_ids: [],
-  created_at: ""
-};
+const SAMPLE_USER = testAuthUser("user-1", "alex", "Alex");
 
 function makeResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -159,5 +149,42 @@ describe("authFetch", () => {
     expect(err).toBeInstanceOf(Error);
     expect((err as { status?: number; code?: string }).status).toBe(504);
     expect((err as { status?: number; code?: string }).code).toBe("node_capabilities_timeout");
+  });
+
+  it("awaits the initial single-flight refresh during offline_cached reload before sending, while short-circuiting when offlineRecovering", async () => {
+    const fresh = accessToken(300);
+    useAuthStore.setState({
+      user: SAMPLE_USER,
+      accessToken: null,
+      hydrated: true,
+      sessionMode: "offline_cached",
+      offlineRecovering: false,
+      offlineRetryAt: null,
+    });
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(makeResponse(200, { access_token: fresh, user: SAMPLE_USER }))
+      .mockResolvedValueOnce(makeResponse(200, { items: [] }));
+
+    const res = await authFetch("/im/v1/company/members");
+    expect(res.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/im/v1/auth/refresh");
+    expect(new Headers((fetchMock.mock.calls[1]?.[1] as RequestInit).headers).get("Authorization")).toBe(`Bearer ${fresh}`);
+  });
+
+  it("returns a retryable 503 instead of leaking 401 when refresh fails transiently on network error", async () => {
+    useAuthStore.getState().setSession({
+      access_token: "expired",
+      user: SAMPLE_USER,
+    });
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(makeResponse(401, { detail: "expired" }))
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+    const res = await authFetch("/im/v1/conversations/c1");
+    expect(res.status).toBe(503);
+    expect(useAuthStore.getState().user?.id).toBe(SAMPLE_USER.id);
+    expect(useAuthStore.getState().accessToken).toBe("expired");
   });
 });

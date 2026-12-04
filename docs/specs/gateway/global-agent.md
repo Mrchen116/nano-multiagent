@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Global Agent Specification
 
-> 对齐: feat-822
+> 对齐: feat-860
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 
 ## Purpose
@@ -377,30 +377,31 @@ Global / PA 主 Agent 通过固定只读工具 `read_worker` 统一查看自己�
 
 ### Requirement: Agent 可搜索并回查允许访问的聊天历史
 
-主 Agent 能在当前可访问的 IM 已同步消息历史中，按精确文本或多个字面线索搜索，并组合聊天、发送人和时间范围；可按相关性或最新时间排序，未指定时间不默认排除旧历史。结果保留实际发送者、来源、时间和可继续读取的定位，权限与 Inbox 消费语义沿用现有规则。
+主 Agent 能在当前可访问的 IM 已同步消息历史中，按零向量双语词法查询（SQLite FTS5 `porter unicode61` 配合中英双语预分词及精确子串兜底）、可选同义/跨语种补充表达（`alternates`，至多 6 条，经 RRF 融合）或多个线索（`keywords`）搜索，并组合聊天、发送人和时间范围；可按相关性（温和兼顾近因，团队真人与数字员工发言平权，仅 `system` 系统通知降权）或最新时间排序，未指定时间不默认排除旧历史。搜索默认返回围绕命中位置截取的轻量预览片段，完整正文与前后文继续通过 `read_messages` 获取；结果保留实际发送者、来源、时间和可继续读取的定位，权限与 Inbox 消费语义沿用现有规则。
 
-#### Scenario: 多线索和准确文本
-- **WHEN** Agent 根据用户的中文关键词或准确编号回溯历史
-- **THEN** 它可以查到含多个分散线索的消息，也可以按完整准确文本查找；结果按相关性优先展示，较新弱匹配不会仅凭时间压过较早的明确匹配
-- **AND** 卡片初始视图中的公开文字参与匹配。命中后返回完整卡片及其来源。
+#### Scenario: 多线索、双语词法、可选 alternates 融合与准确文本
+- **WHEN** Agent 根据用户的中文双字词、英文词形/连字符变体、准确编号/邮箱/URL，或在 `query` 外附带可选 `alternates`（至多 6 条非空同义或跨语种表达）回溯历史
+- **THEN** 单条查询表达按词元与精确子串兜底命中中英文及词形变体消息，多线索或 `alternates` 各自独立召回并经 RRF 融合排序；高区分度核心词命中排在仅命中高频常见词的长回复之前，默认相关性排序在不新增复杂时间参数的前提下温和兼顾较新消息，且较新弱匹配不会仅凭时间压过较早的明确匹配
+- **AND** 默认相关性排序中，真人与其他数字员工及 Agent 自身的发言处于同一平权档位（长回复依靠相关性长度归一化自然抑噪），仅 `system` 系统提示类消息排在同等相关度的正常成员消息之后
+- **AND** 卡片初始视图中的公开文字参与匹配。命中后返回完整卡片及其来源；传入不合法 `alternates`（非字符串数组、超 6 条、含空白串、与 `keywords` 同时提供、缺少 `query` 或用于非 `search` 动作）时拒绝并报参数错误
 
 #### Scenario: 最近和筛选
-- **WHEN** Agent 按聊天、发送人和时间组合条件搜索并选择最新优先
-- **THEN** 返回符合全部条件的消息，较新结果在前；不指定时间时较旧匹配仍可查到
+- **WHEN** Agent 按聊天、发送人和时间组合条件搜索并选择最新优先，或仅按参与者/时间范围无查询词筛选
+- **THEN** 返回符合全部条件的消息，较新结果在前（`system` 系统通知仍排在同等相关条件正常成员消息之后）；不指定时间时较旧匹配仍可查到；Dreaming 附带 `memory_after`/`memory_cutoff` 时仍在排序和分页前严格执行截止时间版本过滤
 
 #### Scenario: 来源和前后文
 - **WHEN** Agent 找到相关消息并按结果定位回查
-- **THEN** 它能辨认真正的发送者和来源、取得原消息及同一聊天的前后文，并保留个人助手的可读来源和主人可读性事实
+- **THEN** 它能辨认真正的发送者和来源、通过 `read_messages(message_id / around_message_id)` 取得原消息完整正文及同一聊天的前后文，并保留个人助手的可读来源和主人可读性事实
 
 #### Scenario: 分页与当前权限
-- **WHEN** 结果需要继续读取，或结果来源的权限在续页前被撤销
-- **THEN** Agent 可继续查看允许访问的快照结果；不可再访问的内容不再返回，权限变化不使其他仍可访问结果被误认为已查完
+- **WHEN** 结果需要继续读取（含带 `alternates` 的续页或升级前已发出的旧版分页游标），或结果来源的权限在续页前被撤销
+- **THEN** Agent 可继续查看允许访问的快照结果（新分页快照完整保留 `alternates` 条件，既有旧版游标向后兼容）；不可再访问的内容不再返回，权限变化不使其他仍可访问结果被误认为已查完
 
-#### Scenario: 完整与分段消息
-- **WHEN** 搜索或回查返回完整消息，或因结果预算只返回消息的一部分
-- **THEN** 完整内容无需重复的完整状态标记；部分内容能被辨认，并能判断是否需要继续读取以及前面是否还有未获得的部分
-- **AND** 同一页收到的同一消息正文和附件描述保持顺序，完整取得附件描述不等同已读取附件内容
-- **AND** 纯 UI 消息作为一条完整消息返回卡片内容与来源，正文和附件可为空
+#### Scenario: 完整与分段消息及搜索片段预览
+- **WHEN** 搜索或回查返回完整消息、因结果预算按分片返回消息的一部分，或 `search_messages` 命中超过 `1,200` 字符的长消息
+- **THEN** 完整内容无需重复的完整状态标记（模型可见输出继续省略冗余 `complete_message` 字段）；分页分片内容能通过分片标记辨认是否需要继续读取及前后缺失范围
+- **AND** `search_messages` 命中超过 `1,200` 字符的长消息时，默认围绕命中位置截取不超过 `1,200` 字符的轻量预览片段（裁剪处加省略号并标记 `snippet_truncated: true`），使单页 `24,000` 字符预算能稳定呈现多条不同命中，且该预览不被指令留存层误判为完整人类指令或畸形分页分片；需要全文时通过 `read_messages(message_id=...)` 完整读取
+- **AND** 同一页收到的同一消息正文和附件描述保持顺序，完整取得附件描述不等同已读取附件内容；纯 UI 消息作为一条完整消息返回卡片内容与来源，正文和附件可为空
 
 #### Scenario: 结果为空或历史不可用
 - **WHEN** 已同步 IM 范围内没有匹配，或查询/所需来源不可用
@@ -492,7 +493,7 @@ Global/PA 不按话题新建主 session，但 Agent 工具侧将话题作为一�
 
 #### Scenario: 历史读取与搜索透出话题地址，Agent 可管理关注
 - **WHEN** Agent 调用 `read_messages(target="c_xxx")` 读主时间线、调用 `read_messages(target="c_xxx:yyyyyyyy")` 读话题、或调用 `search_messages` 命中话题回复
-- **THEN** 主时间线有回复的根消息带 `thread: { target, reply_count, latest_at }`；读话题返回根消息与回复；搜索命中话题直接返回话题 `target`
+- **THEN** 主时间线有回复的根消息带 `thread: { target, reply_count, latest_at }`；读话题返回根消息与回复；搜索命中话题直接返回话题 `target` 与围绕命中位置截取的轻量预览片段（超长消息标注 `snippet_truncated: true` 并可继续用 `read_messages(message_id=...)` 拉取完整正文）
 - **AND** Agent 可通过 `threads(list/follow/unfollow)` 查看或管理关注；取消关注时话题内留一行人类可见提示，后续再被 @ 或引用自动恢复关注并附带提醒
 
 ### Requirement: 全局数字员工围绕岗位职责执行两阶段静默运转、原会话归属与低噪触达
@@ -521,3 +522,32 @@ Global/PA 不按话题新建主 session，但 Agent 工具侧将话题作为一�
 - **GIVEN** 全局数字员工的主会话由原生 `schedule` 定时唤醒准备发送跟进或风险提醒
 - **WHEN** 团队成员此前已在原群聊、话题、私聊（含尚未到达十分钟普通群合并提醒窗口的新消息）或任务面板中先行修复、回复或完结了该事项
 - **THEN** 宿主在进入模型首步前刷新本地未读收件箱摘要，并在存在未读会话或话题时提示主会话先读取相关未读内容；配合目标会话/话题自身的发送前复核（`held_for_revalidation`），主会话核实最新进展后原位收口对应任务并静默结束，不发送滞后的马后炮提醒
+
+### Requirement: Global / PA 主 Agent 可按需选择允许的 Worker 运行时、模型与推理强度，默认省略且越权/不可用明确拒绝
+
+Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="start")`）时，支持在所属节点已开放且本 Agent 允许的运行时、模型与推理强度范围内按任务显式指定 `runtime`、`model` 与 `reasoning_effort`；工具定义与静态系统提示词保持稳定以维持主会话 Prompt Cache Prefix，动态运行上下文仅列出极简引擎摘要（每引擎一行名称、状态、默认模型及定制标记，不平铺模型数组或数量），需要挑选非默认模型或推理强度时按需调用 `delegate_worker(action="list_runtimes", runtime?, search?)` 获取精选短列表与支持强度（支持 `search` 检索完整目录）；常规任务引导默认不填 `runtime`、`model` 与 `reasoning_effort`（沿用默认首选运行时与该引擎的有效默认模型/强度）；任何越权、已被节点关闭、本机不可用、超白名单模型或不被该模型支持的 `reasoning_effort` 请求均返回固定结构化 JSON 拒绝对象（附当前允许且可用的 `available_workers` 清单），绝不静默降级；配置缩减不中断已在运行中的既有 Worker。
+
+> 既有条款承接说明：本 Requirement 细化并承接 `docs/specs/gateway/global-agent.md` 中 `Scenario: 机器级派工与中断恢复` 的多引擎运行语义——执行引擎由“节点开放集合 × Agent 允许策略 × 本次派发选择”共同确定（未定制时默认沿用节点开放引擎，首选优先 DSH）。
+
+#### Scenario: 常规任务默认省略引擎、模型与推理强度，自动沿用默认首选与默认配置
+- **GIVEN** 某个 Global / PA 主 Agent 允许使用多个执行引擎并存在默认首选引擎
+- **WHEN** 用户交办常规任务且未要求特定引擎、模型或推理强度，主 Agent 调用 `delegate_worker(action="start", label, message)` 省略 `runtime`、`model` 与 `reasoning_effort`
+- **THEN** 后台 Worker 自动运行在该 Agent 的默认首选引擎及其有效默认模型与推理强度上（若该引擎配置了收紧模型白名单，始终使用已校验属于白名单的默认模型并透传，绝不击穿白名单）
+- **AND** 工具返回、工作视图与 `read_worker` 摘要如实展示该 Worker 的 `runtime`、解析后的 `model`（可用时）以及显式指定/覆盖的 `reasoning_effort`
+
+#### Scenario: 任务契合或用户点名时显式选用已允许引擎且默认不填模型与推理强度
+- **GIVEN** 某个 Global / PA 主 Agent 同时允许使用内置 DSH 与至少一个本机可用的外部 CLI 引擎（Codex / Claude Code / Antigravity）
+- **WHEN** 用户明确点名目标引擎或任务明显更契合该引擎，主 Agent 传入 `runtime=<target>` 且未传 `model` 与 `reasoning_effort`
+- **THEN** 后台 Worker 在目标引擎上启动，并自动使用该目标引擎的有效默认模型与默认推理强度，不擅自切换高价模型或高档推理强度
+- **AND** 同一 Global / PA 主 Agent 并行或先后派发到不同引擎的多个 Worker 互不干扰，均可在既有统一工作视图与 `read_worker` 中按各自引擎、模型与状态追踪
+
+#### Scenario: 确有需要或用户指定时按需查询可用目录并在允许范围内显式指定模型与推理强度
+- **GIVEN** 某个 Global / PA 主 Agent 允许目标引擎，且请求模型满足以下校验口径：内置 DSH 必须属于节点已注册模型；有非空模型白名单时必须属于白名单；外部 CLI 无白名单且模型探测 `ready` 时必须属于已探测集合；外部 CLI 无白名单且 `model_probe_status` 为 `unavailable` / `unprobed`（无可用列表可核验）时允许透传由目标 CLI 自身校验执行（若为 `cached` 则优先核验缓存或显式覆盖模型）；若同时指定或覆盖 `reasoning_effort`，当目标模型已声明支持的强度列表时须属于该列表
+- **WHEN** 主 Agent 按需调用 `delegate_worker(action="list_runtimes", runtime?, search?)` 查看候选模型与各模型支持的 `reasoning_efforts`，随后调用 `delegate_worker(action="start", label, message, runtime?, model?, reasoning_effort?)`
+- **THEN** 内置 DSH Worker 以独立于父级配置 revision 的冻结模型路由（不继承父级 `modelFallbacks`，不受根切换模型 `syncTree` 改写）绑定该模型与推理强度并在节点重启恢复后保持一致（若原模型随后从节点移除则在恢复时明确报错）；外部 CLI Worker 将模型与推理强度透传给对应 CLI 会话执行（Codex `thread/start` + `turn/start` `effort`、Claude `--model` + `--effort`、Antigravity `session/set_config_option` `model` + `thought_level`）
+
+#### Scenario: 越权、节点关闭、超白名单、非法推理强度或本机不可用时返回结构化拒绝清单且不强杀既有 Worker
+- **GIVEN** 某个 Global / PA 主 Agent 仅被允许使用指定引擎子集、某引擎收紧了模型白名单，或某已勾选引擎随后被节点关闭/在本机卸载不可用
+- **WHEN** 主 Agent 尝试派发到未允许/已关闭/不可用的引擎（含默认首选已被节点关闭且省略 `runtime` 的情况）、超出模型白名单或不存在的模型、目标模型不支持的 `reasoning_effort`，或在默认首选为 DSH 时附带 `computer_request_ref` 且未指定外部 CLI 引擎
+- **THEN** 工具返回固定结构化拒绝 JSON（`{ ok: false, code, message, available_workers }`），不静默改用其他引擎、模型或推理强度执行
+- **AND** 若节点或 Agent 配置随后缩减并移除了某引擎，该 Agent 此前已启动并运行中的对应引擎 Worker 不被强行中止，`delegate_worker(send / stop)` 与 `read_worker` 继续正常工作

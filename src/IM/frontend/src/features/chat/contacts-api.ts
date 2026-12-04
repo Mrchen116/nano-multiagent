@@ -1,26 +1,9 @@
+import { chatRequest, type ChatResult } from '@nano/product-contracts/im-chat-http';
 import { authFetchJson } from "../auth/auth-fetch";
 import type { Actor } from "./chat-types";
 
 /** Public chat identity; management configuration is deliberately separate. */
-export interface Contact {
-  user_id: string;
-  kind: "human" | "agent";
-  username?: string;
-  role?: "personal";
-  lifecycle_disabled?: boolean;
-  avatar_variant?: number | null;
-  avatar_version?: string | null;
-  display_name: string;
-  agent_id?: string;
-  owner_id?: string;
-  owner_user_id?: string;
-  space_id?: string;
-  owner_display_name?: string;
-  node_name?: string;
-  status?: "online" | "offline";
-  work_mode?: "global" | "single_thread";
-  collaboration_scope?: "team" | "project" | "owner_only";
-}
+export type Contact = ChatResult<'getContact'>;
 
 export function contactActor(contact: Contact): Actor {
   return {
@@ -29,20 +12,39 @@ export function contactActor(contact: Contact): Actor {
   };
 }
 
-export async function listContacts(q = "", kind?: Contact["kind"]): Promise<Contact[]> {
+/** Project an authorized directory entry for the shared avatar renderer. */
+export function contactAvatarActor(contact: Contact): Actor {
+  return {
+    ...contactActor(contact), user_id:contact.user_id, display_name:contact.display_name,
+    role:contact.role, avatar_variant:contact.avatar_variant, avatar_version:contact.avatar_version,
+  };
+}
+
+/** Fetch one page of people and their visible assistants.
+ *
+ * Args:
+ *   q: Name, username or assistant name to match.
+ *   cursor: Server continuation for the selected query.
+ *   signal: Active query's cancellation signal.
+ */
+export async function listPeople(q: string, cursor: string | undefined, signal: AbortSignal): Promise<ChatResult<'listPeople'>> {
+  const request = chatRequest('listPeople', {query:{q, cursor}});
+  return request.decode(await authFetchJson(request.path, {...request.init, signal}));
+}
+
+export async function listContacts(q = "", kind?: Contact["kind"], signal?: AbortSignal): Promise<Contact[]> {
   const items: Contact[] = [];
   let cursor: string | null = null;
   do {
-    const params = new URLSearchParams({ q });
-    if (kind) params.set("kind", kind);
-    if (cursor) params.set("cursor", cursor);
-    const page: { items: Contact[]; next_cursor: string | null } = await authFetchJson(`/im/v1/contacts?${params}`);
+    const request = chatRequest('listContacts',{query:{q,kind,cursor:cursor ?? undefined}});
+    const page: ChatResult<'listContacts'> = request.decode(await authFetchJson(request.path,{...request.init, signal}));
     items.push(...page.items);
     cursor = page.next_cursor;
   } while (cursor);
   return items;
 }
 
-export function getContact(userId: string): Promise<Contact> {
-  return authFetchJson(`/im/v1/contacts/${encodeURIComponent(userId)}`);
+export async function getContact(userId: string): Promise<Contact> {
+  const request = chatRequest('getContact',{params:{user_id:userId}});
+  return request.decode(await authFetchJson(request.path,request.init));
 }

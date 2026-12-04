@@ -6,19 +6,30 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { FileSystem } from '@deepseek-ai/dsh-fs';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { atomicWrite } from './files.js';
+import { findMissingHardAnchors } from './memory-anchors.js';
+import {
+  buildMemoryIndex,
+  hasSecondaryCatalogPages,
+  MEMORY_INDEX_FILENAME,
+} from './memory-index.js';
 
 export const memoryEntryLimit = 8000;
 export const proactiveEntrySectionLimit = 2000;
+export const dynamicFocusSectionLimit = 2500;
 export const proactivitySignalsLimit = 4000;
 export const proactivitySignalsMaxItems = 20;
 export const proactivityPolicyLimit = 6000;
 export const topicPageLimit = 16000;
 export const historyPageLimit = 32000;
+export const memoryInitialSeedMarker = '暂无已整理的长期记忆。';
+export const legacyInitialSeedMarker = 'No topics saved yet.';
 export type MemoryConsolidationRole = 'personal' | 'global_expert' | 'single_thread_expert';
 
 const personalTopDirectories = new Set(['entities', 'knowledge', 'workstreams', 'timeline']);
 const expertTopDirectories = new Set(['entities', 'knowledge', 'projects', 'work-history']);
 const proactiveSectionTitles = new Set(['主动性与介入偏好', 'Proactive & Intervention Preferences']);
+const personalDynamicFocusTitles = new Set(['当前重点事项', 'Current Focus', 'Active Workstreams']);
+const expertDynamicFocusTitles = new Set(['当前项目焦点', 'Current Project Focus', 'Active Projects']);
 const canonicalProactiveBucketKey: Record<string, string> = {
   '积极盯紧与提前备料': 'follow_through',
   'Proactive Follow-Through & Preparation': 'follow_through',
@@ -126,10 +137,10 @@ export class MemoryDocuments {
     const entry = await fs.resolve(join(owner.root, 'MEMORY.md'));
     if (!await fs.stat(entry)) {
       const seed = normalizedRole === 'personal'
-        ? '# Personal memory\n\nDurable understanding of the owner, their relationships, preferences and workstreams.\n\n## 主动性与介入偏好\n\n暂无已确认的主动性偏好。\n\n## Topics\n\nNo topics saved yet.\n'
+        ? `# Personal memory\n\nDurable understanding of the owner, their relationships, preferences and workstreams.\n\n## 主动性与介入偏好\n\n暂无已确认的主动性偏好。\n\n## 当前重点事项\n\n${memoryInitialSeedMarker}\n`
         : normalizedRole === 'global_expert'
-          ? '# Expert memory\n\nDomain knowledge, environments, collaboration by audience, and verified work experience. No requester is implicitly the owner.\n\n## 主动性与介入偏好\n\n暂无已确认的主动性偏好。\n\n## Topics\n\nNo topics saved yet.\n'
-          : '# Expert memory\n\nDomain knowledge, environments, collaboration by audience, and verified work experience. No requester is implicitly the owner.\n\n## Topics\n\nNo topics saved yet.\n';
+          ? `# Expert memory\n\nDomain knowledge, environments, collaboration by audience, and verified work experience. No requester is implicitly the owner.\n\n## 主动性与介入偏好\n\n暂无已确认的主动性偏好。\n\n## 当前项目焦点\n\n${memoryInitialSeedMarker}\n`
+          : `# Expert memory\n\nDomain knowledge, environments, collaboration by audience, and verified work experience. No requester is implicitly the owner.\n\n## 当前项目焦点\n\n${memoryInitialSeedMarker}\n`;
       await fs.writeText(entry, seed, { kind: 'createIfAbsent' }, undefined, owner.writePolicy());
     }
     // Exclude the entire private tree from an enclosing repository before initializing ours.
@@ -139,6 +150,7 @@ export class MemoryDocuments {
       if (!text.split('\n').includes('.nanoassistant/')) await writeFile(path, `${text}\n.nanoassistant/\n`);
     } catch { /* A workspace need not be a Git repository. */ }
     const git = join(owner.root, '.git');
+    let gitReady = true;
     try { await readFile(join(git, 'HEAD')); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -147,10 +159,25 @@ export class MemoryDocuments {
         await command(owner.root, ['init', '--quiet']);
         await owner.recordVersion('MEMORY.md', content);
       } catch (error) {
+        gitReady = false;
         owner.state.receipts.initial_entry = { operationId: 'initial_entry', path: 'MEMORY.md', beforeHash: null,
           afterHash: digest(content), saved: true, versionRecorded: false, error: String(error) };
         await owner.save();
       }
+    }
+    // Fail-soft lazy backfill of host-managed _index.md for legacy clean writable repos.
+    if (gitReady && fs.sandboxMode !== 'read-only') {
+      try {
+        const indexMissing = await lstat(join(owner.root, MEMORY_INDEX_FILENAME))
+          .then(() => false, err => (err as NodeJS.ErrnoException).code === 'ENOENT');
+        if (
+          indexMissing
+          && (await owner.gitChanges()).length === 0
+          && await hasSecondaryCatalogPages(owner.root, normalizedRole)
+        ) {
+          await owner.syncMemoryIndex();
+        }
+      } catch { /* Never block foreground open on lazy index backfill. */ }
     }
     await owner.refresh();
     try {
@@ -275,15 +302,64 @@ export class MemoryDocuments {
       return 'MEMORY.md is missing from the repository root';
     }
   }
+  /** Discard any unauthorized working-tree or staged edits to host-managed `_index.md`. */
+  async discardIndexWorkingTreeChanges(): Promise<void> {
+    const changes = await this.gitChanges();
+    if (!changes.some(change => change.path === MEMORY_INDEX_FILENAME)) return;
+    const env = this.gitEnvironment();
+    const inHead = await command(this.root, ['cat-file', '-e', `HEAD:${MEMORY_INDEX_FILENAME}`], undefined, env)
+      .then(() => true, () => false);
+    await command(this.root, ['reset', 'HEAD', '--', MEMORY_INDEX_FILENAME], undefined, env).catch(() => {});
+    if (inHead) {
+      await command(this.root, ['checkout', 'HEAD', '--', MEMORY_INDEX_FILENAME], undefined, env);
+    } else {
+      await rm(join(this.root, MEMORY_INDEX_FILENAME), { force: true });
+    }
+    this.dirty.add(MEMORY_INDEX_FILENAME);
+  }
+
+  /** Deterministically regenerate and commit host-managed `_index.md` without LLM tokens.
+   *
+   * Throws directly on I/O or Git infrastructure failures so callers never bounce a
+   * forbidden-file repair request back to Dreaming.
+   */
+  syncMemoryIndex(): Promise<{ changed: boolean; commit?: string }> {
+    return this.serial(async () => {
+      const indexAbs = join(this.root, MEMORY_INDEX_FILENAME);
+      const existingOnDisk = await readFile(indexAbs, 'utf8').catch(error => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+      });
+      const hasSecondary = await hasSecondaryCatalogPages(this.root, this.role);
+      if (!hasSecondary && existingOnDisk === null) {
+        return { changed: false };
+      }
+      const nextContent = await buildMemoryIndex(this.root, this.role);
+      const env = this.gitEnvironment();
+      const headContent = await command(this.root, ['show', `HEAD:${MEMORY_INDEX_FILENAME}`], undefined, env, { raw: true })
+        .catch(() => null);
+      if (existingOnDisk === nextContent && headContent === nextContent) {
+        return { changed: false };
+      }
+      await atomicWrite(indexAbs, nextContent);
+      const commit = await this.recordVersion(MEMORY_INDEX_FILENAME, nextContent, 'chore(memory): refresh _index.md\n');
+      this.dirty.add(MEMORY_INDEX_FILENAME);
+      await this.refresh();
+      return { changed: true, commit };
+    });
+  }
+
   /** Report repository issues that the current Dreaming Agent can repair. */
   async repositoryIssues(): Promise<Array<{path: string; reason: string; status?: string}>> {
-    const issues: Array<{path: string; reason: string; status?: string}> = (await this.gitChanges()).map(({path,status}) =>
-      ({path,status,reason:'Uncommitted change'}));
+    // Host-managed _index.md is refreshed deterministically after validation; exempt it to prevent deadlocks.
+    const issues: Array<{path: string; reason: string; status?: string}> = (await this.gitChanges())
+      .filter(({path}) => path !== MEMORY_INDEX_FILENAME)
+      .map(({path,status}) => ({path,status,reason:'Uncommitted change'}));
     // Porcelain status omits ignored files, even when they are formal memory pages.
     const ignored = splitNul(await command(this.root, ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'],
       undefined, this.gitEnvironment(), {raw:true}));
     for (const path of ignored) {
-      if (path.endsWith('.md')) issues.push({path,reason:'Ignored Markdown file is not recorded in Git'});
+      if (path !== MEMORY_INDEX_FILENAME && path.endsWith('.md')) issues.push({path,reason:'Ignored Markdown file is not recorded in Git'});
     }
     const entryIssue = await this.entryIssue();
     if (entryIssue) issues.push({path:'MEMORY.md',reason:entryIssue});
@@ -293,7 +369,7 @@ export class MemoryDocuments {
     }
     const walk = async (directory: string) => {
       for (const item of await readdir(join(this.root, directory), {withFileTypes:true})) {
-        if (!directory && (item.name === '.git' || item.name === 'MEMORY.md')) continue;
+        if (!directory && (item.name === '.git' || item.name === 'MEMORY.md' || item.name === MEMORY_INDEX_FILENAME)) continue;
         const path = join(directory, item.name);
         if (item.name.startsWith('.')) issues.push({path,reason:'Expected a regular Markdown file'});
         else if (item.isDirectory()) await walk(path);
@@ -304,18 +380,22 @@ export class MemoryDocuments {
     return issues;
   }
 
-  /** Validate structure, proactive quotas, touched-page caps, and relative Markdown links at consolidation completion.
+  /** Validate structure, proactive/dynamic quotas, touched-page caps, hard anchors, and relative Markdown links.
    *
    * Args:
    *   beforeVersions: Optional pre-batch file hashes so untouched legacy pages do not block unrelated consolidations.
    *   initialDirtyPaths: Optional paths already uncommitted at batch start that must also satisfy page caps if committed.
+   *   startHead: Optional starting Git commit SHA for full-repo hard-anchor survival diff checks.
    */
   async consolidationIssues(
     beforeVersions?: DocumentVersions,
     initialDirtyPaths?: ReadonlySet<string>,
+    startHead?: string,
   ): Promise<Array<{ path: string; reason: string }>> {
     const issues: Array<{ path: string; reason: string }> = [];
     const allowedTop = this.role === 'personal' ? personalTopDirectories : expertTopDirectories;
+    const completedPrefix = this.role === 'personal' ? 'workstreams/completed/' : 'projects/completed/';
+    const dynamicFocusTitles = this.role === 'personal' ? personalDynamicFocusTitles : expertDynamicFocusTitles;
     for (const item of await readdir(this.root, { withFileTypes: true })) {
       if (item.name === '.git') continue;
       if (item.isDirectory() && !allowedTop.has(item.name)) {
@@ -331,6 +411,7 @@ export class MemoryDocuments {
       for (const item of await readdir(join(this.root, directory), { withFileTypes: true })) {
         if (item.name.startsWith('.')) continue;
         const rel = directory ? `${directory}/${item.name}` : item.name;
+        if (rel === MEMORY_INDEX_FILENAME) continue;
         const abs = join(this.root, rel);
         if (item.isDirectory()) {
           await collectMarkdown(rel);
@@ -342,63 +423,111 @@ export class MemoryDocuments {
     };
     await collectMarkdown('');
 
+    const contentByPath = new Map<string, string>();
+    for (const relPath of regularMarkdownPaths.sort()) {
+      contentByPath.set(relPath, await readFile(join(this.root, relPath), 'utf8'));
+    }
+
     let entryForbidsSignalsReported = false;
     const supportsProactiveCalibration = this.role === 'personal' || this.role === 'global_expert';
-    if (supportsProactiveCalibration && !await this.entryIssue()) {
-      const entryText = await readFile(join(this.root, 'MEMORY.md'), 'utf8');
-      if (entryText.includes('proactivity-signals.md')) {
-        entryForbidsSignalsReported = true;
-        issues.push({ path: 'MEMORY.md', reason: 'MEMORY.md must never link to or reference knowledge/proactivity-signals.md' });
-      }
-      const tree = fromMarkdown(entryText);
-      const matchingDepthOther = tree.children.filter(node => node.type === 'heading' && node.depth !== 2 && proactiveSectionTitles.has(astText(node).trim()));
-      const matchingH2Indices = tree.children.flatMap((node, index) =>
-        node.type === 'heading' && node.depth === 2 && proactiveSectionTitles.has(astText(node).trim()) ? [index] : []);
-      if (matchingDepthOther.length > 0 && matchingH2Indices.length === 0) {
-        issues.push({ path: 'MEMORY.md', reason: 'The proactive calibration section in MEMORY.md must be an H2 ("## 主动性与介入偏好") heading' });
-      } else if (matchingH2Indices.length === 0) {
-        issues.push({ path: 'MEMORY.md', reason: `${this.role === 'personal' ? 'Personal' : 'Global expert'} MEMORY.md must include the "## 主动性与介入偏好" (or "## Proactive & Intervention Preferences") section` });
-      } else if (matchingH2Indices.length > 1) {
-        issues.push({ path: 'MEMORY.md', reason: `${this.role === 'personal' ? 'Personal' : 'Global expert'} MEMORY.md must contain only one "## 主动性与介入偏好" section` });
-      } else {
-        const startIdx = matchingH2Indices[0]!;
-        let endIdx = tree.children.length;
-        for (let i = startIdx + 1; i < tree.children.length; i++) {
-          const child = tree.children[i]!;
-          if (child.type === 'heading' && child.depth <= 2) {
-            endIdx = i;
-            break;
-          }
-        }
-        const sectionStart = tree.children[startIdx]!.position?.start.offset ?? 0;
-        const sectionEnd = endIdx < tree.children.length
-          ? (tree.children[endIdx]!.position?.start.offset ?? entryText.length)
-          : entryText.length;
-        const sectionLength = entryText.slice(sectionStart, sectionEnd).trimEnd().length;
-        if (sectionLength > proactiveEntrySectionLimit) {
-          issues.push({
-            path: 'MEMORY.md',
-            reason: `MEMORY.md proactive section "## ${astText(tree.children[startIdx]!).trim()}" has ${sectionLength} UTF-16 code units; limit is ${proactiveEntrySectionLimit}. Keep only concise trigger-level boundaries and quiet hours here, move detailed proactive playbooks to knowledge/proactivity-policy.md, and place passive task/reply SOPs under Topics, knowledge/, or entities/`,
-          });
-        }
-        const seenBuckets = new Set<string>();
-        for (let i = startIdx + 1; i < endIdx; i++) {
-          const sub = tree.children[i]!;
-          if (sub.type !== 'heading') continue;
-          const title = astText(sub).trim();
-          if (sub.depth !== 3) {
-            issues.push({ path: 'MEMORY.md', reason: `Proactive section only allows H3 ("###") bucket headings; found H${sub.depth} "${title}"` });
-          } else if (!(title in canonicalProactiveBucketKey)) {
+    const hasValidEntry = !await this.entryIssue();
+    if (hasValidEntry) {
+      const entryText = contentByPath.get('MEMORY.md') ?? await readFile(join(this.root, 'MEMORY.md'), 'utf8');
+      const entryTree = fromMarkdown(entryText);
+      const entryTouched = beforeVersions === undefined
+        || beforeVersions['MEMORY.md'] !== digest(entryText)
+        || Boolean(initialDirtyPaths?.has('MEMORY.md'));
+
+      if (entryTouched) {
+        for (let i = 0; i < entryTree.children.length; i++) {
+          const node = entryTree.children[i]!;
+          if (node.type !== 'heading' || node.depth !== 2) continue;
+          const title = astText(node).trim();
+          if (title.toLowerCase() === 'topics') {
             issues.push({
               path: 'MEMORY.md',
-              reason: `Unsupported proactive H3 bucket "${title}"; use only 积极盯紧与提前备料, 低打扰挂卡与静默跟进, 免打扰禁区, 触达时机与汇总方式`,
+              reason: `Legacy "## ${title}" heading is retired on touched MEMORY.md; organize entries into modular H2 sections (stable profile/preferences, ${this.role === 'personal' ? '## 当前重点事项' : '## 当前项目焦点'} <= ${dynamicFocusSectionLimit} code units, and core index links)`,
             });
-          } else {
-            const bucketKey = canonicalProactiveBucketKey[title]!;
-            if (seenBuckets.has(bucketKey)) {
-              issues.push({ path: 'MEMORY.md', reason: `Duplicate proactive H3 bucket "${title}" in MEMORY.md` });
+            continue;
+          }
+          if (dynamicFocusTitles.has(title)) {
+            let endIdx = entryTree.children.length;
+            for (let j = i + 1; j < entryTree.children.length; j++) {
+              const child = entryTree.children[j]!;
+              if (child.type === 'heading' && child.depth <= 2) {
+                endIdx = j;
+                break;
+              }
             }
-            seenBuckets.add(bucketKey);
+            const sectionStart = node.position?.start.offset ?? 0;
+            const sectionEnd = endIdx < entryTree.children.length
+              ? (entryTree.children[endIdx]!.position?.start.offset ?? entryText.length)
+              : entryText.length;
+            const sectionLength = entryText.slice(sectionStart, sectionEnd).trimEnd().length;
+            if (sectionLength > dynamicFocusSectionLimit) {
+              issues.push({
+                path: 'MEMORY.md',
+                reason: `MEMORY.md dynamic focus section "## ${title}" has ${sectionLength} UTF-16 code units; limit is ${dynamicFocusSectionLimit}. Move detailed progress into ${this.role === 'personal' ? 'workstreams/' : 'projects/'} and keep only top active pointers here`,
+              });
+            }
+          }
+        }
+      }
+
+      if (supportsProactiveCalibration) {
+        if (entryText.includes('proactivity-signals.md')) {
+          entryForbidsSignalsReported = true;
+          issues.push({ path: 'MEMORY.md', reason: 'MEMORY.md must never link to or reference knowledge/proactivity-signals.md' });
+        }
+        const matchingDepthOther = entryTree.children.filter(node => node.type === 'heading' && node.depth !== 2 && proactiveSectionTitles.has(astText(node).trim()));
+        const matchingH2Indices = entryTree.children.flatMap((node, index) =>
+          node.type === 'heading' && node.depth === 2 && proactiveSectionTitles.has(astText(node).trim()) ? [index] : []);
+        if (matchingDepthOther.length > 0 && matchingH2Indices.length === 0) {
+          issues.push({ path: 'MEMORY.md', reason: 'The proactive calibration section in MEMORY.md must be an H2 ("## 主动性与介入偏好") heading' });
+        } else if (matchingH2Indices.length === 0) {
+          issues.push({ path: 'MEMORY.md', reason: `${this.role === 'personal' ? 'Personal' : 'Global expert'} MEMORY.md must include the "## 主动性与介入偏好" (or "## Proactive & Intervention Preferences") section` });
+        } else if (matchingH2Indices.length > 1) {
+          issues.push({ path: 'MEMORY.md', reason: `${this.role === 'personal' ? 'Personal' : 'Global expert'} MEMORY.md must contain only one "## 主动性与介入偏好" section` });
+        } else {
+          const startIdx = matchingH2Indices[0]!;
+          let endIdx = entryTree.children.length;
+          for (let i = startIdx + 1; i < entryTree.children.length; i++) {
+            const child = entryTree.children[i]!;
+            if (child.type === 'heading' && child.depth <= 2) {
+              endIdx = i;
+              break;
+            }
+          }
+          const sectionStart = entryTree.children[startIdx]!.position?.start.offset ?? 0;
+          const sectionEnd = endIdx < entryTree.children.length
+            ? (entryTree.children[endIdx]!.position?.start.offset ?? entryText.length)
+            : entryText.length;
+          const sectionLength = entryText.slice(sectionStart, sectionEnd).trimEnd().length;
+          if (sectionLength > proactiveEntrySectionLimit) {
+            issues.push({
+              path: 'MEMORY.md',
+              reason: `MEMORY.md proactive section "## ${astText(entryTree.children[startIdx]!).trim()}" has ${sectionLength} UTF-16 code units; limit is ${proactiveEntrySectionLimit}. Keep only concise trigger-level boundaries and quiet hours here, move detailed proactive playbooks to knowledge/proactivity-policy.md, and place passive task/reply SOPs under ${this.role === 'personal' ? 'workstreams/' : 'projects/'}, knowledge/, or entities/`,
+            });
+          }
+          const seenBuckets = new Set<string>();
+          for (let i = startIdx + 1; i < endIdx; i++) {
+            const sub = entryTree.children[i]!;
+            if (sub.type !== 'heading') continue;
+            const title = astText(sub).trim();
+            if (sub.depth !== 3) {
+              issues.push({ path: 'MEMORY.md', reason: `Proactive section only allows H3 ("###") bucket headings; found H${sub.depth} "${title}"` });
+            } else if (!(title in canonicalProactiveBucketKey)) {
+              issues.push({
+                path: 'MEMORY.md',
+                reason: `Unsupported proactive H3 bucket "${title}"; use only 积极盯紧与提前备料, 低打扰挂卡与静默跟进, 免打扰禁区, 触达时机与汇总方式`,
+              });
+            } else {
+              const bucketKey = canonicalProactiveBucketKey[title]!;
+              if (seenBuckets.has(bucketKey)) {
+                issues.push({ path: 'MEMORY.md', reason: `Duplicate proactive H3 bucket "${title}" in MEMORY.md` });
+              }
+              seenBuckets.add(bucketKey);
+            }
           }
         }
       }
@@ -409,7 +538,7 @@ export class MemoryDocuments {
       if (!supportsProactiveCalibration) {
         issues.push({ path: signalsRel, reason: 'knowledge/proactivity-signals.md is only supported for personal assistant and global expert memory repositories' });
       } else {
-        const signalsText = await readFile(join(this.root, signalsRel), 'utf8');
+        const signalsText = contentByPath.get(signalsRel)!;
         if (signalsText.length > proactivitySignalsLimit) {
           issues.push({
             path: signalsRel,
@@ -464,7 +593,7 @@ export class MemoryDocuments {
           reason: 'knowledge/proactivity-policy.md is only supported for personal assistant and global expert memory repositories',
         });
       } else {
-        const policyText = await readFile(join(this.root, policyRel), 'utf8');
+        const policyText = contentByPath.get(policyRel)!;
         if (policyText.length > proactivityPolicyLimit) {
           issues.push({
             path: policyRel,
@@ -475,7 +604,7 @@ export class MemoryDocuments {
     }
 
     for (const relPath of regularMarkdownPaths.sort()) {
-      const content = await readFile(join(this.root, relPath), 'utf8');
+      const content = contentByPath.get(relPath)!;
       if (
         relPath !== 'MEMORY.md'
         && relPath !== 'knowledge/proactivity-signals.md'
@@ -486,17 +615,18 @@ export class MemoryDocuments {
           || Boolean(initialDirtyPaths?.has(relPath));
         if (touched) {
           const topDir = relPath.split('/')[0]!;
-          if (topDir === 'timeline' || topDir === 'work-history') {
+          const isCompletedPage = relPath.startsWith(completedPrefix);
+          if (topDir === 'timeline' || topDir === 'work-history' || isCompletedPage) {
             if (content.length > historyPageLimit) {
               issues.push({
                 path: relPath,
-                reason: `${relPath} has ${content.length} UTF-16 code units; history page limit is ${historyPageLimit}. Condense or split historical records while retaining verifiable pointers`,
+                reason: `${relPath} has ${content.length} UTF-16 code units; ${isCompletedPage ? 'completed archive' : 'history'} page limit is ${historyPageLimit}. Condense or split historical records while retaining verifiable pointers`,
               });
             }
           } else if (allowedTop.has(topDir) && content.length > topicPageLimit) {
             issues.push({
               path: relPath,
-              reason: `${relPath} has ${content.length} UTF-16 code units; topic page limit is ${topicPageLimit}. Keep only current state, active constraints, and key decision pointers here, and move chronological logs to ${this.role === 'personal' ? 'timeline/daily/' : 'work-history/'}`,
+              reason: `${relPath} has ${content.length} UTF-16 code units; topic page limit is ${topicPageLimit}. Split large active topics into focused subpages in place under ${topDir}/ and move concluded matters to ${completedPrefix}, rather than dumping topic overflow into ${this.role === 'personal' ? 'timeline/daily/' : 'work-history/'}`,
             });
           }
         }
@@ -543,6 +673,50 @@ export class MemoryDocuments {
         }
       }
     }
+
+    // Full-repo hard-anchor survival diff check against startHead for touched pre-existing active topic pages.
+    if (startHead) {
+      const env = this.gitEnvironment();
+      const isSurvivingPage = (rel: string): boolean => {
+        if (rel === 'knowledge/proactivity-signals.md') return false;
+        const top = rel.split('/')[0]!;
+        return this.role === 'personal'
+          ? (top === 'entities' || top === 'knowledge' || top === 'workstreams')
+          : (top === 'entities' || top === 'knowledge' || top === 'projects');
+      };
+      const isActiveTopicPage = (rel: string): boolean => isSurvivingPage(rel) && !rel.startsWith(completedPrefix);
+      const startPaths = splitNul(
+        await command(this.root, ['ls-tree', '-r', '--name-only', '-z', startHead], undefined, env, { raw: true }).catch(() => ''),
+      );
+      const touchedBeforeContents = new Map<string, string>();
+      for (const rel of startPaths) {
+        if (!rel.endsWith('.md') || !isActiveTopicPage(rel)) continue;
+        const currentText = contentByPath.get(rel);
+        const potentiallyChanged = currentText === undefined
+          || beforeVersions === undefined
+          || beforeVersions[rel] !== digest(currentText)
+          || Boolean(initialDirtyPaths?.has(rel));
+        if (!potentiallyChanged) continue;
+        const beforeText = await command(this.root, ['show', `${startHead}:${rel}`], undefined, env, { raw: true }).catch(() => undefined);
+        if (beforeText !== undefined && (currentText === undefined || beforeText !== currentText)) {
+          touchedBeforeContents.set(rel, beforeText);
+        }
+      }
+      if (touchedBeforeContents.size > 0) {
+        const currentSurvivingContents = new Map<string, string>();
+        for (const [rel, text] of contentByPath) {
+          if (isSurvivingPage(rel)) currentSurvivingContents.set(rel, text);
+        }
+        const batchCommitMessages = await command(this.root, ['log', '--format=%B', `${startHead}..HEAD`], undefined, env).catch(() => '');
+        issues.push(...findMissingHardAnchors({
+          touchedBeforeContents,
+          currentSurvivingContents,
+          batchCommitMessages,
+          currentByPath: contentByPath,
+        }));
+      }
+    }
+
     return issues;
   }
   private gitHead(): Promise<string> {
@@ -607,7 +781,9 @@ export class MemoryDocuments {
     return this.serial(async () => {
       await this.refresh();
       const versions = await this.versions();
-      const changed = [...new Set([...Object.keys(before), ...Object.keys(versions)])].filter(path => before[path] !== versions[path]).sort();
+      const changed = [...new Set([...Object.keys(before), ...Object.keys(versions)])]
+        .filter(path => path !== MEMORY_INDEX_FILENAME && before[path] !== versions[path])
+        .sort();
       const receiptPaths = new Set([...changed,...Object.values(this.state.receipts)
         .filter(receipt => receipt.saved && !receipt.versionRecorded && (versions[receipt.path] ?? null) === receipt.afterHash)
         .map(receipt => receipt.path)]);
@@ -685,7 +861,7 @@ export class MemoryDocuments {
   private gitEnvironment(index = join(this.root, '.git/index')) {
     return { GIT_DIR: join(this.root, '.git'), GIT_WORK_TREE: this.root, GIT_INDEX_FILE: index, GIT_AUTHOR_NAME: 'Nano Memory', GIT_AUTHOR_EMAIL: 'memory@localhost', GIT_COMMITTER_NAME: 'Nano Memory', GIT_COMMITTER_EMAIL: 'memory@localhost' };
   }
-  private async recordVersion(path: string, content: string): Promise<string> {
+  private async recordVersion(path: string, content: string, message = `Record ${path}\n`): Promise<string> {
     const index = join(this.root, '.git', `nano-index-${randomUUID()}`);
     const env = this.gitEnvironment(index);
     try {
@@ -694,7 +870,7 @@ export class MemoryDocuments {
       const blob = await command(this.root, ['hash-object', '-w', '--stdin'], content, env);
       await command(this.root, ['update-index', '--add', '--cacheinfo', '100644', blob, path], undefined, env);
       const tree = await command(this.root, ['write-tree'], undefined, env);
-      const commit = await command(this.root, ['commit-tree', tree, ...(parent ? ['-p', parent] : [])], `Record ${path}\n`, env);
+      const commit = await command(this.root, ['commit-tree', tree, ...(parent ? ['-p', parent] : [])], message, env);
       await command(this.root, ['update-ref', 'HEAD', commit, parent ?? '0'.repeat(40)], undefined, env);
       // Update only this path in the ordinary index; unrelated manual files stay untracked.
       await command(this.root, ['update-index', '--add', '--cacheinfo', '100644', blob, path], undefined, { ...env, GIT_INDEX_FILE: join(this.root, '.git/index') });

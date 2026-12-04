@@ -594,43 +594,12 @@ struct TasksView: View {
             if canWrite {
                 HStack(spacing: 8) {
                     if item.status == "proposed" {
-                        Button {
-                            Task { await approve(item) }
-                        } label: {
-                            Text(item.isPrereqBlocked ? L("批准立项", "Approve to queue") : L("批准开工", "Approve & start"))
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(NanoTheme.accent, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isBusy)
-
-                        Button {
-                            Task { await updateStatus(item, status: "backlog", toast: L("已收进「先存着」：\(item.title)", "Stashed: \(item.title)")) }
-                        } label: {
-                            Text(L("先存着", "Stash"))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color(red: 0.36, green: 0.32, blue: 0.21))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(Color("Butter").opacity(0.55), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isBusy)
-
-                        Button {
-                            Task { await updateStatus(item, status: "closed", toast: L("已关闭：\(item.title)", "Closed: \(item.title)")) }
-                        } label: {
-                            Text(L("关闭", "Close"))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(NanoTheme.muted)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isBusy)
+                        TaskProposalButtons(
+                            placement: .desk, prereqBlocked: item.isPrereqBlocked, busy: isBusy,
+                            approve: { Task { await approve(item) } },
+                            stash: { Task { await updateStatus(item, status: "backlog", toast: L("已收进「先存着」：\(item.title)", "Stashed: \(item.title)")) } },
+                            close: { Task { await updateStatus(item, status: "closed", toast: L("已关闭：\(item.title)", "Closed: \(item.title)")) } }
+                        )
                     } else if item.status == "in_review" {
                         Button {
                             Task { await updateStatus(item, status: "done", toast: L("已确认完成：\(item.title)", "Completed: \(item.title)")) }

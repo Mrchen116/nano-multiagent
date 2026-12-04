@@ -1,20 +1,32 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { CapabilityState } from '../src/capability-state.js';
 import { ToolSelection } from '../src/capabilities.js';
 import { isOfficialDeepSeekRoute, searchProviders } from '../src/web.js';
 import { featureDependencies } from '@nano/product-contracts/capabilities';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 const offFeatures = Object.fromEntries(featureDependencies.map(f => [f.key, false]));
 const legacyFeatures = Object.fromEntries(featureDependencies.filter(f => f.key !== 'plugin_management').map(f => [f.key, false]));
 
+it('honors cancellation between reading DuckDuckGo HTML and parsing it',async()=>{
+  const abort=new AbortController(), response=new Response();
+  vi.spyOn(response,'text').mockImplementation(async()=>{abort.abort();return '<form action="/anomaly"></form>';});
+  const fetch=vi.spyOn(globalThis,'fetch').mockResolvedValue(response);
+  try {
+    const provider=searchProviders({}).find(provider=>provider.id==='duckduckgo')!;
+    await expect(provider.search({query:'fixture'},abort.signal)).rejects.toMatchObject({name:'AbortError'});
+  } finally {fetch.mockRestore();}
+});
+
 it('exposes cordis_inspect_* in catalog, preserves pre-feat-791 plugin_manager continuity, supports standalone inspect selection, and locks on withdrawal', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'cordis-inspect-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('cordis-inspect-');
   const workspaceDev = join(home, 'workspace-dev');
   const workspaceStandalone = join(home, 'workspace-standalone');
   const workspacePlain = join(home, 'workspace-plain');
@@ -24,7 +36,7 @@ it('exposes cordis_inspect_* in catalog, preserves pre-feat-791 plugin_manager c
     await mkdir(workspaceDev, { recursive: true });
     await mkdir(workspaceStandalone, { recursive: true });
     await mkdir(workspacePlain, { recursive: true });
-    await writeFile(join(home, 'fixture.mjs'), `import { writeFile } from 'node:fs/promises';
+    await installTestPlugin('inspect-fixture', 'fixture.mjs', `import { writeFile } from 'node:fs/promises';
 export const name = 'inspect-fixture';
 export const inject = ['llm', 'tools'];
 export function apply(ctx) {
@@ -45,8 +57,7 @@ export function apply(ctx) {
     void writeFile(process.env.DSH_HOME + '/' + exec.callId + '.json', JSON.stringify(result));
   });
 }`);
-    await prepareProfile(home, [{ insert: [{ id: 'inspect-fixture', name: join(home, 'fixture.mjs') }] }]);
-    client = new RuntimeClient({ home, cwd: workspaceDev, onLog: text => { logs += text; } });
+    client = startClient({ cwd: workspaceDev, onLog: text => { logs += text; } });
     registerNoopTaskHosts(client);
     await client.rpc.request('initialize', {
       protocol: 1,
@@ -77,13 +88,7 @@ export function apply(ctx) {
     expect(plainCaps.tools).not.toContain('cordis_inspect_query');
 
     // Execute without dangerouslySkipPermissions to prove safeTools fast-allows read-only inspect tools.
-    await client.rpc.request('session.submit', {
-      sessionId: 's-dev',
-      inputId: 'run-inspect',
-      mode: 'followup',
-      content: [{ type: 'text', text: 'Inspect runtime' }],
-      source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: 'run-inspect' },
-    });
+    await submitOwnerText(client, 's-dev', 'run-inspect', 'Inspect runtime');
     await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 's-dev', inputId: 'run-inspect' }) as { terminal?: { kind: string } }).terminal?.kind).toBe('completed');
     const listResult = JSON.parse(await readFile(join(home, 'list-call.json'), 'utf8'));
     const queryResult = JSON.parse(await readFile(join(home, 'query-call.json'), 'utf8'));
@@ -141,8 +146,7 @@ export function apply(ctx) {
   } catch (error) {
     throw new Error(`${String(error)}\n${logs}`, { cause: error });
   } finally {
-    await client?.shutdown();
-    await rm(home, { recursive: true, force: true });
+    await removeHome(client, 'shutdown');
   }
 }, 30_000);
 

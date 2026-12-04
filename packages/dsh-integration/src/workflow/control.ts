@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { sortedJsonUtf8 } from '@nano/product-contracts/serialization';
 import type { ObjectJsonSchema } from "@deepseek-ai/dsh-tools";
 import { createHash } from "node:crypto";
@@ -42,6 +43,7 @@ interface Configuration {
 interface Active {
   abort?: AbortController;
   restart: boolean;
+  start: Configuration['start'];
   stopped: boolean;
   settled?: Promise<void>;
   settle?: () => void;
@@ -53,6 +55,9 @@ export class WorkflowControl {
   private stopped = false;
   private slots = 0;
   private completion = 0;
+  // Guest RPC and resumed promises may run outside the host tool invocation.
+  // Preserve the launcher's async context for exactly the attempt that it starts.
+  private readonly start: Configuration['start'];
   private readonly active = new Map<number, Active>();
   private readonly tasks = new Set<Promise<unknown>>();
   private readonly waiters = new Set<() => void>();
@@ -65,6 +70,7 @@ export class WorkflowControl {
   >();
   private replayDraining = false;
   constructor(private readonly config: Configuration) {
+    this.start = AsyncLocalStorage.bind(config.start);
     this.prefix = [];
     for (const call of config.previous ?? []) {
       if (call.ordinal !== this.prefix.length + 1 || call.state !== "completed")
@@ -108,6 +114,7 @@ export class WorkflowControl {
       this.calls[ordinal - 1]?.state !== "running"
     )
       throw new Error("Only a running child can be restarted");
+    entry.start = AsyncLocalStorage.bind(this.config.start);
     entry.restart = true;
     entry.abort.abort();
     await entry.settled;
@@ -158,7 +165,7 @@ export class WorkflowControl {
     }
     this.replayOpen = false;
     void this.releaseReplay();
-    const entry: Active = { restart: false, stopped: false };
+    const entry: Active = { restart: false, stopped: false, start:this.start };
     this.active.set(call.ordinal, entry);
     let acquired = false;
     try {
@@ -200,7 +207,7 @@ export class WorkflowControl {
         let outcome: { value: unknown; success: boolean; error?: string } | undefined;
         let failure: unknown;
         try {
-          child = await this.config.start(
+          child = await entry.start(
             call.prompt,
             call.options,
             entry.abort.signal,

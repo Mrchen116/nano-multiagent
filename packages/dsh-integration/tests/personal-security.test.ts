@@ -1,16 +1,18 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { mkdtemp, mkdir, readFile, writeFile, rm, cp } from 'node:fs/promises';
+import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createServer} from 'node:http';
 import { expect, it } from 'vitest';
 import { reviewPersonal } from '../lib/personal-security.js';
-import { parsePersonalBatchDecisions, parsePersonalDecision, personalReviewAction, personalReviewImages, personalReviewPolicy } from '../src/personal-security.js';
+import { apply as applyPersonalTools, parsePersonalBatchDecisions, parsePersonalDecision, personalReviewAction, personalReviewImages, personalReviewPolicy } from '../src/personal-security.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { approvalDefaults } from '../../product-contracts/src/approval.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
-it.each(['nano', 'codex'] as const)('keeps %s ordinary approval inside effective history while PA delivery retains its product boundary',async(rules)=>{
+it.each(['cc', 'codex'] as const)('keeps %s ordinary approval inside effective history while PA delivery retains its product boundary',async(rules)=>{
  const home=await mkdtemp(join(tmpdir(),'pa-owner-approval-'));let client:RuntimeClient|undefined;let logs='';
  try {
   await writeFile(join(home,'fixture.mjs'),`import{appendFile}from'node:fs/promises';
@@ -253,12 +255,10 @@ it('loads creation guidance on demand while preserving the actual serialized too
    {name:'agent_creation',input:{action:'create',request_key:'owner-create',source_message_id:'owner-create',configuration:{agent_id:'coach'}}},
    undefined,{name:'agent_creation',input:{action:'options'}},undefined,{name:'agent_creation',input:{action:'options'}}];
   const tool=steps[attempt];
-  res.writeHead(200,{'content-type':'text/event-stream'});
-  const emit=(type:string,data:object)=>res.write(`event: ${type}\ndata: ${JSON.stringify({type,...data})}\n\n`);
-  emit('message_start',{message:{id:`step-${attempt}`,type:'message',role:'assistant',model:'fixture',content:[],stop_reason:null,usage:{input_tokens:20,output_tokens:0}}});
-  emit('content_block_start',{index:0,content_block:tool?{type:'tool_use',id:`call-${attempt}`,name:tool.name,input:{}}:{type:'text',text:'Created coach'}});
-  if(tool)emit('content_block_delta',{index:0,delta:{type:'input_json_delta',partial_json:JSON.stringify(tool.input)}});
-  emit('content_block_stop',{index:0});emit('message_delta',{delta:{stop_reason:tool?'tool_use':'end_turn'},usage:{output_tokens:5}});emit('message_stop',{});res.end();
+  const reply = beginAnthropicReply(res, `step-${attempt}`);
+  if (tool) reply.blocks([{type:'tool_use',id:`call-${attempt}`,...tool}]);
+  else reply.text('Created coach');
+  reply.finish(tool?'tool_use':'end_turn',5,{});
  });
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
  let client:RuntimeClient|undefined;let logs='';
@@ -274,7 +274,7 @@ it('loads creation guidance on demand while preserving the actual serialized too
    features:{intelligent_ui:false,task_graph:false,dreaming:false,cron_scheduling:false,heartbeat:false},approval:{dangerouslySkipPermissions:true}};
   await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[]});
   await client.rpc.request('session.ensure',{sessionId:'root',agentId:'pa',ownerId:'owner',revision:'1',cwd:home});
-  await client.rpc.request('session.submit',{sessionId:'root',inputId:'owner-create',mode:'followup',content:[{type:'text',text:'Create the agreed coach.'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'owner-create'}});
+  await submitOwnerText(client, 'root', 'owner-create', 'Create the agreed coach.');
   await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'root',inputId:'owner-create'}) as any).terminal,{timeout:10000}).toBeTruthy();
   expect(requests).toHaveLength(4);
   expect(requests.every(request=>JSON.stringify(request.tools)===JSON.stringify(requests[0].tools))).toBe(true);
@@ -286,7 +286,7 @@ it('loads creation guidance on demand while preserving the actual serialized too
   expect(JSON.stringify(requests[3].messages)).toContain('created');
   expect(calls.map(call=>call.method)).toEqual(['agent_creation','agent_creation']);
   const submit=async(id:string)=>{
-   await client!.rpc.request('session.submit',{sessionId:'root',inputId:id,mode:'followup',content:[{type:'text',text:'Query creation options.'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:id}});
+   await submitOwnerText(client!, 'root', id, 'Query creation options.');
    await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'root',inputId:id}) as any).terminal,{timeout:10000}).toBeTruthy();
   };
   await client.rpc.request('configuration.apply',{...config,revision:'2',toolAllowlist:['skill']});
@@ -485,4 +485,46 @@ it('projects recipient Agent downstream_exposure and unreadable attachment prove
     frozen,
   );
   expect(admittedImages).toEqual([{ type: 'image', mediaType: 'image/png', data: pngBytes.toString('base64') }]);
+});
+
+it('builds lean disclosure evidence without static PA prompt boilerplate or duplicate runtime-context snapshots', async () => {
+  const { buildDisclosureEvidence } = await import('../src/personal-security.js');
+  const snapshot = '# Memory\nPrivate fact: salary=100k';
+  const rows = [
+    { context: snapshot, origin: { kind: 'runtime-context' } },
+    { user: 'Send the summary', origin: { kind: 'human' } },
+  ];
+  const deduped = buildDisclosureEvidence({ scopeId: 'scope-a', contextSnapshot: snapshot, rows });
+  expect(deduped).toHaveLength(2);
+  expect(deduped.filter(row => (row.origin as any)?.kind === 'runtime-context')).toHaveLength(1);
+  expect(JSON.stringify(deduped)).not.toContain('agent_instructions');
+
+  const injected = buildDisclosureEvidence({
+    scopeId: 'scope-b',
+    contextSnapshot: snapshot,
+    rows: [{ user: 'Only user row', origin: { kind: 'human' } }],
+    multiScope: true,
+  });
+  expect(injected).toHaveLength(2);
+  expect(injected[0]).toEqual({ context: snapshot, origin: { kind: 'runtime-context' }, session_id: 'scope-b' });
+  expect(injected[1]).toEqual({ user: 'Only user row', origin: { kind: 'human' }, session_id: 'scope-b' });
+});
+
+it('instructs only the root PA concisely to share conversation_url once on initial/new reports without repeating on follow-ups', () => {
+  const sections: Array<{ name: string; text: (ctx: { agent?: { parent?: unknown } }) => string }> = [];
+  const fakeCtx = {
+    systemPrompt: { section: (s: any) => sections.push(s) },
+    tools: { register: () => {} },
+    nanoProduct: { call: async () => ({}) },
+  };
+  applyPersonalTools(fakeCtx as any, { personal: { bindingId: 'b1', ownerId: 'u1', conversationId: 'c1' } } as any);
+  const paSection = sections.find(s => s.name === 'nano-personal-agent')!;
+  const rootText = paSection.text({ agent: { session: { id: 'root', header: { origin: 'main' } } } as any });
+  const childText = paSection.text({ agent: { session: { id: 'child', header: { origin: 'subagent' } } } as any });
+
+  expect(rootText).toContain('optional owner_can_read/conversation_url for other chats');
+  expect(rootText).toContain('include conversation_url (when owner_can_read=true) once');
+  expect(rootText).toContain('do not repeat the same link across follow-up turns');
+  expect(rootText).toContain('When owner_can_read=false');
+  expect(childText).not.toContain('conversation_url');
 });

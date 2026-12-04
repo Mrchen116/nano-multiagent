@@ -12,17 +12,71 @@
 
 在 IM 进程的受保护启动环境设置 `IM_OPENAI_TRANSCRIPTION_API_KEY`，重启该实例即可向已获准使用它的账号提供语音输入。使用享受 API 额度的 OpenAI organization 下的项目 key，并允许服务访问 `https://api.openai.com/v1/audio/transcriptions`。账号额度领取方式见 [OpenAI 说明](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions)。每段最多录制 60 秒，使用 `gpt-transcribe` 按音频时长计费。客户端继续使用自己的 IM 登录会话。
 
+## 内网部署与 Windows 首次连接
+
+1. 在 Linux 上检出与所选 Windows Desktop 安装包配套的发布标签，再按 [README 的构建和管理员初始化步骤](../../README.md#自行部署-im) 构建 IM 与 Web。定制候选包应配套使用同一源码。仅根据仓库默认分支部署，可能得到尚未提供 Desktop 安装接口的旧服务。
+2. 从该版本成功的 `Publish Node installer` 运行取得 `node-manifest-X.Y.Z` artifact，将其中的 `manifest.desktop-win32-x64.json` 放入 IM 的发布目录。例如，设好所选运行的 `RUN_ID` 和版本号 `VERSION` 后，在 Linux 上执行：
+
+   ```bash
+   export IM_NODE_RELEASE_DIR="$PWD/dist/node-release"
+   gh run download "$RUN_ID" --repo Mrchen116/nano-multiagent \
+     --name "node-manifest-$VERSION" --dir "$IM_NODE_RELEASE_DIR"
+   ```
+
+3. 使用 Windows 能访问的地址启动服务。以下示例将 `192.168.1.10` 替换为 Linux 的实际内网 IP；明确选择私网明文 HTTP 时才设置 `IM_ALLOW_PRIVATE_HTTP=1`。使用 HTTPS 反向代理时，将 `IM_PUBLIC_URL` 设为实际 HTTPS 地址。
+
+   ```bash
+   IM_LAN_IP=192.168.1.10
+   export IM_PUBLIC_URL="http://$IM_LAN_IP:8011"
+   export IM_ALLOW_PRIVATE_HTTP=1
+   pnpm im serve --host "$IM_LAN_IP" --port 8011
+   ```
+
+4. 从 Windows 打开 `IM_PUBLIC_URL`。首页提供 Windows 下载。若缺少下载按钮，在浏览器访问该服务器的 `/im/v1/public/install`：应返回 JSON，且 `desktop_win32_x64` 含安装包地址和指向当前 IM 的 `connect_url`。接口不存在时核对服务版本；该字段为空时核对发布清单、`IM_PUBLIC_URL` 和私网 HTTP 开关。
+5. 安装 Desktop 后返回同一下载页，点击「安装后连接此 IM」，在客户端中核对目标地址并确认。随后在客户端注册或登录，按向导绑定这台 Windows、连接模型、创建助手。若沿用通用包，Windows 需要能访问安装器的下载地址；缺少 WebView2 的电脑还需能下载微软运行环境，离线电脑可由管理员预装 WebView2。
+
+### 选择 Desktop 更新源
+
+通用 Windows 安装包和公网 IM 默认使用官方 GitHub Release。使用上面的正式清单即可。已经使用平铺静态镜像的部署仍可按原来的 `-BaseUrl` 构建和放置文件。
+
+#### 在 Linux IM 上发布 Windows Desktop
+
+在 Linux IM 的启动环境中配置独立的下载目录、清单目录与 Windows 实际可访问的稳定软件源。示例沿用上面的内网地址和私网 HTTP 设置。HTTPS 部署使用对应的 HTTPS 地址。
+
+```bash
+export IM_DOWNLOAD_DIR=/srv/crewden/downloads
+export IM_NODE_RELEASE_DIR=/srv/crewden/manifests
+export IM_RELEASE_BASE_URL="${IM_PUBLIC_URL%/}/downloads/"
+```
+
+让 IM 用户可读取两个目录，并以新配置启动 IM。选择要发布的源码和版本后，在匹配的 Windows 构建机运行下面的命令。示例中所选版本为 `2.3.0`，Windows 和 Linux 使用同一个软件下载根地址。
+
+```powershell
+pnpm install --frozen-lockfile
+./scripts/build-desktop-windows.ps1 -Version 2.3.0 -DefaultImOrigin http://192.168.1.10:8011 -BaseUrl http://192.168.1.10:8011/downloads/ -VersionedReleaseBase
+```
+
+将完整的 `dist/desktop-windows-release/` 目录传到 Linux 上的暂存位置。在同一 Linux 环境运行发布命令，操作账号需要下载目录与清单目录的写权限。也可通过 `--download-dir`、`--manifest-dir` 和 `--base-url` 显式传入这三项配置。
+
+```bash
+python3 scripts/publish-desktop-release.py --source /srv/crewden/incoming/desktop-windows-release
+```
+
+命令先检查六个候选文件。验证通过后，将安装包、描述符和两份归档放入固定的版本目录，逐个从实际下载地址匿名读取并核对大小和 SHA-256。运行中的 IM 会用自己的发布源与私网配置读取暂存清单，确认可以给客户端提供这一版本后，工具才切换正式清单。输出列出四个下载结果、版本和生效清单路径。缺件或校验失败时，按报错的文件补齐原始候选并重跑；线上读回失败时先检查下载地址和 IM 的目录读取权限，再重跑。同一版本可重复发布相同文件；要更换内容，构建并发布新版本。保留旧版本目录供已有下载完成。需要回到既有版本时，重新发布该版本的完整原始候选。
+
+首次使用私有源时从 IM 安装这个私有包；若电脑已有只信任官方源的通用包，先覆盖安装一次私有包。`desktop-defaults.json` 随安装器提供稳定信任根，后续 `vX.Y.Z/` 或源码候选 `node-<40 位 SHA>/` 都使用这个根。公网或官方域名使用 HTTPS；私网明文 HTTP 需要受支持的私网 IP 或 `.local` 主机和 `IM_ALLOW_PRIVATE_HTTP=1`。使用独立静态服务器的内网也可将下载目录指向其静态根，使用实际镜像基址运行同一发布命令，并以 IM_PUBLIC_URL 或 --im-url 指定运行中 IM 的地址。
+
 ## 发布首次安装包
 
 `pnpm build` 生成本地候选 `dist/node-release/manifest.candidate.json` 与 `nano-node.tgz`，不会发布 GitHub Release，也不会生成可部署的 `manifest.json`。不要把候选清单改名后用于正式安装入口。
 
-只有用户明确要求“发包/发布安装包/创建 Release”时才执行以下步骤；合并、构建、部署、重启或“更新到最新代码”均不隐含发包授权。普通部署保留当前已验证的 `manifest.json`，不因服务源码 SHA 改变而更换安装版本。切换 checkout 时将现有清单带到新的 `IM_NODE_RELEASE_DIR`；缺失时保留“未发布”状态，不能为补齐清单自行发包。若服务变更与已发布安装包存在已确认的不兼容，报告差异并请求用户决定，不能自动发布。
+只有用户明确要求“发包/发布安装包/创建 Release”时才执行以下步骤；合并、构建、部署、重启或“更新到最新代码”均不隐含发包授权。纯源码维护和服务重启沿用当前选定的整组安装清单。切换 checkout 时将整组清单带到新的 `IM_NODE_RELEASE_DIR`；缺失时保留“未发布”状态，不能为补齐清单自行发包。若服务变更与已发布安装包存在已确认的不兼容，报告差异并请求用户决定，不能自动发布。
 
 选择已通过 CI 的完整源码 SHA，在 [Publish Node installer](../../.github/workflows/node-release.yml) 工作流中显式填写 `commit` 与 `version`。版本采用 `X.Y.Z`（例如 `0.2.0`，不含 `v` 前缀）；版本未确定时先确认，不用 SHA 代替、不自动递增。工作流构建并测试固定源码，再发布标题 `Nano Node vX.Y.Z`、tag `vX.Y.Z` 及资产 `nano-node.tgz`。支持 Windows 的源码还会构建 `Crewden-Setup-x64.exe`、`windows-x64.json`、`windows-runtime-x64.zip` 和 `windows-app-x64.zip`。源码 SHA 保留在 Release 说明和清单的 `source_commit`，清单 `version` 为版本号。同一版本不能覆盖；现有 `node-<SHA>` Release 不改名、不删除，仍可由旧清单安装。
 
-发布后工作流匿名下载并校验实际包体，成功才生成 `manifest.json` 和适用的 `manifest.win32-x64.json`，保存到本次运行的 `node-manifest-X.Y.Z` artifact。
+GitHub 根据版本和发布日期自动选择 Latest。发布后工作流匿名下载并校验实际包体，成功才生成 `manifest.json` 和适用的 `manifest.win32-x64.json`，保存到本次运行的 `node-manifest-X.Y.Z` artifact。
 
-明确发布并选择该版本作为安装入口后，从成功运行下载原始 `manifest.json`，备份当前清单并原子替换到 IM 的 `IM_NODE_RELEASE_DIR`；未配置该变量时默认使用 IM checkout 的 `dist/node-release`。核对版本号、源码 SHA、固定下载地址和 SHA-256。IM 只需这份清单，包体留在 GitHub。普通服务更新或回退继续保留所选安装版本，不自动切换清单。
+正式升级已发布版本时，从成功运行下载整组原始清单，备份当前选择并成组切换到 IM 的 `IM_NODE_RELEASE_DIR`；未配置该变量时默认使用 IM checkout 的 `dist/node-release`。核对版本号、源码 SHA、固定下载地址和 SHA-256。IM 只需这份清单，包体留在 GitHub。官网切换与回退均按[官网安装入口验收](../../.agents/skills/prod-fleet-deploy/references/runbook.md#官网安装入口验收)验证所有公开入口同版。
 
 Windows x64 安装入口单独读取同目录的 `manifest.win32-x64.json`；macOS Apple Silicon 与 Windows x64 的 Crewden Desktop 桌面客户端分别读取同目录的 `manifest.desktop-darwin-arm64.json` 与 `manifest.desktop-win32-x64.json`（均随 `Publish Node installer` 工作流的 `node-manifest-X.Y.Z` 一并校验产出）。在隔离实例中选择候选时，核对平台、源码 SHA、安装器和对应描述文件的大小及 SHA-256，保留前一份验证过的清单。正式启用时使用对应 Release 实际下载验证后的清单。若只需撤回某一平台下载入口，撤下对应清单即可；官网多端下载区中 iOS 入口默认展示「即将上线」，待上架 App Store 或 TestFlight 后可通过环境变量 `IM_IOS_DOWNLOAD_URL`（仅接受 `https://` 地址）点亮跳转。
 
@@ -35,6 +89,8 @@ IM 提供 `/install.sh` 与 `/install/manifest.json`，旧 `/install/nano-node.t
 Crewden Desktop 支持 macOS 15.0 及以上的 Apple Silicon Mac。v2.2.0 的历史 DMG 使用 ad-hoc 应用签名，缺少公证票据。发布带 Mac 桌面端的新版本时，所选源码 SHA 必须包含支持 `verify --mode` 的 bugfix-811 产物检查。历史资产保持原版本。
 
 PR 生成 `unsigned-test` 内测 artifact；发布工作流默认选择 `macos_distribution=unnotarized`，生成按版本校验的对外 DMG，与 Windows 和 Node 一起发布，无需 Apple 付费账号或签名凭据。两条路径均挂载最终 DMG，对照包内和 OTA 归档，检查 arm64 系统下限，并从 DMG 拷出 app 验证首启及默认 DSH 健康。发布器拒收内测包或与所选模式不符的包。用户可在下载入口打开安装说明。安装说明和发行说明展示「未经 Apple 公证」。
+
+本地生成候选或公证 DMG 前，在打包所用的 Python 环境执行 `python3 -m pip install -r packaging/desktop/macos/requirements.txt` 安装 Finder 布局构建工具。
 
 在 Apple Silicon Mac 上可用 Python 3.11+ 独立复核同一批产物，成功后外部清单记录所选渠道：
 
@@ -94,3 +150,25 @@ pnpm pa stop --config ~/.nanoassistant/config.yaml
 ```
 
 先停节点，让 DSH 排空和刷盘，再在 IM 终端按 Ctrl-C。macOS 登录自启、PID/birth 身份校验、降级处理与恢复见 [Gateway 操作](gateway.md)；消息不通按 [排障顺序](troubleshooting.md) 保存首个错误。
+
+## 认证配置与本机密码重置
+
+IM 默认以零配置自部署模式启动（`IM_REGISTRATION_MODE=open`、`IM_MAILER_PROVIDER=none`，不启用第三方登录）。按需通过以下环境变量开启注册策略、邮件发信与 Google / GitHub 登录（部分配置缺失时服务启动会立即报错）：
+
+| 环境变量 | 说明 |
+|---|---|
+| `IM_REGISTRATION_MODE` | `open`（默认，开放注册）\| `invite`（仅限有效邀请码）\| `closed`（关闭公开注册） |
+| `IM_MAILER_PROVIDER` | `none`（默认）\| `resend` \| `smtp`；非 `none` 时必须同时设置 `IM_MAIL_FROM` |
+| `IM_MAIL_FROM` | 发件人，例如 `Crewden <noreply@mail.example.com>` |
+| `RESEND_API_KEY` | `IM_MAILER_PROVIDER=resend` 时必填，仅放部署环境，不入库 |
+| `IM_SMTP_HOST` / `IM_SMTP_PORT` / `IM_SMTP_SECURE` / `IM_SMTP_USER` / `IM_SMTP_PASS` | `IM_MAILER_PROVIDER=smtp` 时必填 `IM_SMTP_HOST`（端口默认 `587`） |
+| `IM_OAUTH_GOOGLE_CLIENT_ID` / `IM_OAUTH_GOOGLE_CLIENT_SECRET` | 成对配置后启用 Google 登录，回调 URL 为 `${IM_PUBLIC_URL}/im/v1/auth/oauth/google/callback` |
+| `IM_OAUTH_GITHUB_CLIENT_ID` / `IM_OAUTH_GITHUB_CLIENT_SECRET` | 成对配置后启用 GitHub 登录，回调 URL 为 `${IM_PUBLIC_URL}/im/v1/auth/oauth/github/callback` |
+
+未配置发信服务的自部署实例中，公司管理员可在成员管理页为本公司成员生成 15 分钟一次性重置链接；若运维或单人自部署需要从服务器本机直接生成重置链接，执行：
+
+```bash
+IM_PUBLIC_URL=https://your-im.example.com pnpm im create-reset-link --username <username>
+# 或按邮箱：
+IM_PUBLIC_URL=https://your-im.example.com pnpm im create-reset-link --email <email>
+```

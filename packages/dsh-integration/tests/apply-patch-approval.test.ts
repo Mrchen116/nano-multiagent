@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,7 +19,7 @@ it('validates every apply_patch source path, moveTo target, and effectiveCwd aga
   const root = await mkdtemp(join(homedir(), '.nano-apply-patch-approval-'));
   const cwd = join(root, 'workspace');
   const sub = join(cwd, 'packages', 'sub');
-  const ccPolicy = { ...approvalDefaults, rules: 'nano' as const, globalRoot: root };
+  const ccPolicy = { ...approvalDefaults, rules: 'cc' as const, globalRoot: root };
   const codexPolicy = { ...approvalDefaults, rules: 'codex' as const, globalRoot: root };
   try {
     await mkdir(join(cwd, '.git'), { recursive: true });
@@ -132,13 +133,7 @@ export function apply(ctx) {
     expect(explicitCaps.tools).not.toContain('apply_patch');
 
     const submit = async (id: string, patch: string) => {
-      await client!.rpc.request('session.submit', {
-        sessionId: 's-default',
-        inputId: id,
-        mode: 'followup',
-        content: [{ type: 'text', text: patch }],
-        source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: id },
-      });
+      await submitOwnerText(client!, 's-default', id, patch);
       await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 's-default', inputId: id }) as { terminal?: unknown }).terminal).toBeTruthy();
     };
 
@@ -156,13 +151,7 @@ export function apply(ctx) {
       ['mem-add', addPatch('.nanoassistant/memory/MEMORY.md', 'forged')],
       ['mem-move', movePatch('note.txt', '.nanoassistant/memory/pwn.md', 'draft', 'forged')],
     ] as const) {
-      await client.rpc.request('session.submit', {
-        sessionId: 's-doc',
-        inputId: id,
-        mode: 'followup',
-        content: [{ type: 'text', text: patch }],
-        source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: id },
-      });
+      await submitOwnerText(client, 's-doc', id, patch);
       await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 's-doc', inputId: id }) as { terminal?: unknown }).terminal).toBeTruthy();
     }
     const docObs = await client.rpc.request('session.observe', { sessionId: 's-doc' }) as { events: { type: string; data: any }[] };

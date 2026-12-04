@@ -343,3 +343,56 @@ it('indexes IM sources only from actual IM calls while retaining lookalike tool 
   expect(sourceConversations(qualifiedEvents(events as never))).toEqual(batch.conversations);
   expect(batch.text).toContain(body('read-room'));
 });
+
+it('retains child fork provenance and logical cutoffs when snapshot remaps future wall-clock times', async () => {
+  const hostNow = Date.UTC(2026, 11, 4, 3, 45, 0);
+  const logical = new Map<string, Map<number, number>>([
+    ['s', new Map([[0, 110], [1, 120], [2, 125], [3, 130]])],
+    ['child', new Map([[2, 140], [3, 150], [4, 160]])],
+  ]);
+  const atHost = (e: any, offset: number) => ({ ...e, time: hostNow + offset });
+  const root: any[] = [
+    atHost(human(0, 'Must be refundable; budget 5000'), 10),
+    atHost(event(1, 'step/end'), 20),
+    atHost(event(2, 'subagent/catalog', { mode: 'continuable', childId: 'child', childCreatedAt: 125 }), 25),
+    atHost(event(3, 'step/end'), 30),
+  ];
+  const child: any[] = [
+    ...root.slice(0, 2),
+    atHost(human(2, 'Compare using those conditions'), 40),
+    atHost(event(3, 'assistant/message', { message: { content: [{ type: 'text', text: 'Compared two hotels; not booked.' }] } }), 50),
+    atHost(event(4, 'step/end'), 60),
+  ];
+  const ctx = {
+    sessions: { get: () => undefined },
+    sessionQuery: {
+      observeSession: async (id: string) => {
+        const events = structuredClone(id === 's' ? root : child);
+        return {
+          source: 'prepared',
+          revision: 'disk',
+          header: id === 's' ? { cwd: '/owner', origin: 'root' } : { cwd: '/task', origin: 'subagent', parentSession: 's' },
+          inheritedEventCount: id === 's' ? 0 : 2,
+          events,
+          cursor: events.at(-1).seq,
+          [Symbol.dispose]: () => {},
+        };
+      },
+    },
+  };
+  const sources = new MemorySources(
+    ctx as never,
+    new Map([['s', { sessionId: 's', agentId: 'a', ownerId: 'owner', cwd: '/owner', revision: '1' }]]),
+    async () => true,
+    (sid, ev) => logical.get(sid)?.get(ev.seq) ?? 160,
+  );
+  const target = await sources.freezeTarget('a', streams, 100);
+  expect(target.roots.s?.time).toBe(130);
+  expect(target.children.child?.time).toBe(160);
+  const childOnly = await sources.freeze('a', { s: { baseline: -1, cursor: 3 } }, { maxInputTokens: 2000, target });
+  const tasks = await sources.children('a', target, childOnly, { maxInputTokens: 2000 });
+  expect(tasks).toHaveLength(1);
+  expect(tasks[0]?.unavailable).toBe(0);
+  expect(tasks[0]?.text).toContain('Must be refundable');
+  expect(tasks[0]?.text).toContain('not booked');
+});

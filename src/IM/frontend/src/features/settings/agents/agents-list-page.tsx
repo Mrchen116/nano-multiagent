@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import "./agent-settings.css";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { useIsMobile } from "../../../hooks/use-is-mobile";
@@ -10,6 +10,8 @@ import { PersonalAgentEntry, configuredPersonalAgent, usePersonalAgentEntry } fr
 import { useAgentStatusBroadcastConsumer } from "./agent-status-ws-consumer";
 import { listPublicAgents } from "./public-agents";
 import { useAuthStore } from "../../auth/auth-store";
+
+import { createNodesQuery, creationStateQuery, defaultCreationNode } from "./agent-create-queries";
 
 export function AgentsListPage() {
   const isMobile = useIsMobile();
@@ -26,6 +28,13 @@ export function AgentsListPage() {
   const personal = usePersonalAgentEntry();
   const personalBinding = configuredPersonalAgent(personal.data);
   const nodes: [] = [];
+  const client = useQueryClient();
+  const directory = useQuery(createNodesQuery);
+  const defaultNode = defaultCreationNode(directory.data);
+  const onlineDefaultId = defaultNode?.status === "online" ? defaultNode.node_id : undefined;
+  useEffect(() => {
+    if (onlineDefaultId) void client.prefetchQuery(creationStateQuery(onlineDefaultId));
+  }, [client, onlineDefaultId]);
   const newAgentPath = "/settings/agents/new";
   const errorDetail =
     agentsQuery.error instanceof Error
@@ -40,28 +49,34 @@ export function AgentsListPage() {
   return (
     <section className="im-agent-panel im-agent-settings im-agent-directory" data-testid="agents-list">
       <header className="im-settings-list-header">
-        <h1>{t("agents.title")}{agentsQuery.isSuccess && <span className="im-settings-count">{otherAgents.length + Number(Boolean(personalBinding))}</span>}</h1>
+        <h1>{t("agents.title")}{agentsQuery.data !== undefined && <span className="im-settings-count">{otherAgents.length + Number(Boolean(personalBinding))}</span>}</h1>
         <Link className="im-settings-action" to={newAgentPath}>{t("agents.newButton")}</Link>
       </header>
       <input type="search" className="im-input im-settings-search" aria-label={t("agents.search")} placeholder={t("agents.search")} value={search} onChange={e => setSearch(e.target.value)} />
       <div className="im-directory-content">
         <PersonalAgentEntry state={personal.data} failed={personal.isError} search={search} agent={agents.find(agent => agent.agent_id === personalBinding?.agent_id)} isMobile={isMobile} isActive={activeAgentId === personalBinding?.agent_id} onRetry={() => void personal.refetch()} onSelect={id => navigate(`/settings/agents/${encodeURIComponent(id)}`)} />
         {agentsQuery.isLoading ? <p className="im-settings-empty">{t("common.loading")}</p>
-          : agentsQuery.isError ? <div className="im-settings-empty" role="alert">
+          : agentsQuery.isError && agentsQuery.data === undefined ? <div className="im-settings-empty" role="alert">
             <p>{t("agents.loadError")}</p>
             {errorDetail && <p className="im-agent-field-help">{errorDetail}</p>}
             <button type="button" className="im-settings-action" onClick={() => void agentsQuery.refetch()}>{t("agents.retry")}</button>
           </div>
-          : agents.length === 0 ? <div className="im-settings-empty">
-            <p>{t("agents.empty.title")}</p>
-            <Link className="im-settings-action" to="/settings/nodes">{t("agents.openNodes")}</Link>
-          </div>
           : <>
-            {queryText && !visibleAgents.length && !personalMatches && <p className="im-settings-empty">{t("agents.redesign.noAgents")}</p>}
-            <nav className="im-directory-agents" aria-label={t("agents.title")}>
-              {visibleAgents.map(agent => <AgentRow key={agent.agent_id} agent={agent} nodes={nodes} nodesPending={false}
-                isActive={agent.agent_id === activeAgentId} isMobile={isMobile} onSelect={id => navigate(`/settings/agents/${id}`)} />)}
-            </nav>
+            {agentsQuery.isError && <div className="im-settings-feedback" role="status">
+              <p>{t("computers.stale")}</p>
+              <button type="button" className="im-settings-action" onClick={() => void agentsQuery.refetch()}>{t("agents.retry")}</button>
+            </div>}
+            {agents.length === 0 ? <div className="im-settings-empty">
+              <p>{t("agents.empty.title")}</p>
+              <Link className="im-settings-action" to="/settings/nodes">{t("agents.openNodes")}</Link>
+            </div>
+            : <>
+              {queryText && !visibleAgents.length && !personalMatches && <p className="im-settings-empty">{t("agents.redesign.noAgents")}</p>}
+              <nav className="im-directory-agents" aria-label={t("agents.title")}>
+                {visibleAgents.map(agent => <AgentRow key={agent.agent_id} agent={agent} nodes={nodes} nodesPending={false}
+                  isActive={agent.agent_id === activeAgentId} isMobile={isMobile} onSelect={id => navigate(`/settings/agents/${id}`)} />)}
+              </nav>
+            </>}
           </>}
       </div>
     </section>

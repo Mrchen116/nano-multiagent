@@ -16,7 +16,7 @@ export function NativeAttachmentImage({index, alt, onVisibility}: {
     let objectUrl: string | undefined;
     void nativeRequest({type: 'attachment-image', index}).then(value => {
       if (!active) return;
-      const image = value as {data: string; mime: string};
+      const image = value;
       if (!/^image\/(?:png|jpeg|gif|webp)$/.test(image.mime)) throw new Error('Unsupported attachment image');
       const bytes = Uint8Array.from(atob(image.data), character => character.charCodeAt(0));
       objectUrl = URL.createObjectURL(new Blob([bytes], {type: image.mime}));

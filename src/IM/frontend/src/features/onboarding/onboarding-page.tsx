@@ -1,7 +1,8 @@
+import { randomUuid } from "../../random-uuid";
 import { AvatarPicker, AvatarPreview, avatarVariantFor } from "../chat/components/avatar-picker";
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { desktopScopedKey, isDesktopClient } from '../../desktop/desktop-context';
@@ -13,12 +14,19 @@ import { OnboardingWelcome } from './onboarding-welcome';
 import { ProductHeader } from '../home/product-header';
 import { getCurrentLanguage, useTranslation } from '../../i18n';
 import { useAuthStore } from '../auth/auth-store';
-import { createPersonalAgent, getPersonalAgent } from '../personal-agent/personal-agent-api';
+import { createPersonalAgent, getPersonalAgent, type CreatePersonalAgent, type PersonalAgentBinding } from '../personal-agent/personal-agent-api';
 import { ModelServicesPanel, type LiftedModelPrimaryAction } from '../settings/models/model-services-panel';
 import { getOnboarding, setupNode } from './onboarding-api';
 import { bindingTargetKey } from './binding-target';
 import { InstallPlatformPicker, suggestedPlatform, WindowsInstallPanel } from './windows-install';
 import './onboarding.css';
+
+type CreationSubmission = {userId: string; bindingId?: string; input: CreatePersonalAgent};
+
+function isPendingConfirmation(error: unknown) {
+  const http = error as {status?: number; code?: string} | null;
+  return http?.status === 503 && http.code === 'config_apply_pending';
+}
 
 /** First-run progress is reconstructed from the user's actual node and model state. */
 export function OnboardingPage() {
@@ -46,7 +54,7 @@ export function OnboardingPage() {
   }, [targetKey]);
   const [started, setStarted] = useState(Boolean(draft.started));
   const [installExpanded, setInstallExpanded] = useState(false);
-  const [requestKey, setRequestKey] = useState<string>(() => draft.requestKey ?? crypto.randomUUID());
+  const [requestKey, setRequestKey] = useState<string>(() => draft.requestKey ?? randomUuid());
   const [nodeId, setNodeId] = useState<string>(draft.nodeId ?? '');
   const [name, setName] = useState<string>(draft.name ?? text('小助理', 'My assistant'));
   const [avatar, setAvatar] = useState<number>(draft.avatar ?? avatarVariantFor(user.id));
@@ -73,47 +81,79 @@ export function OnboardingPage() {
   const configured = !!setup.data?.default_model && setup.data.models.some(m => m.model === setup.data?.default_model);
   const existingAgent = personal.data?.binding;
   const suggestedStep = node?.status !== 'online' ? 0 : existingAgent ? 3 : configured ? 2 : 1;
-  const step = node?.status !== 'online' && (viewStep !== 1 || bindingTarget !== null || reconnectId) ? 0 : viewStep ?? suggestedStep;
   useEffect(() => { if (currentNodeId && !nodeId) setNodeId(currentNodeId); }, [currentNodeId, nodeId]);
   useEffect(() => { if (viewStep === null && setup.data && !configured && !existingAgent && node?.status === 'online') setViewStep(1); }, [viewStep, setup.data, configured, existingAgent, node?.status]);
   const operation = setup.data?.operation;
   const working = operation?.state === 'waiting' || operation?.state === 'testing';
-  useDesktopUnsavedForm(editingModel || working || (step === 2 && !existingAgent));
-  const create = useMutation({
-    mutationFn: () => {
-      const displayName = existingAgent?.display_name ?? name.trim();
-      if (!node || !displayName) throw new Error('not ready');
-      const samePendingDraft = personal.data?.creation?.request_key === requestKey;
-      const effectiveScope = existingAgent
-        ? (existingAgent.collaboration_scope ?? personal.data?.creation?.collaboration_scope ?? (samePendingDraft && draft.collaborationScope ? scope : undefined))
-        : scope;
-      const pending = personal.data?.creation;
-      let key = pending?.request_key ?? requestKey;
-      if (pending && existingAgent) {
-        setName(displayName);
-        if (effectiveScope) setScope(effectiveScope);
-        if (existingAgent.avatar_variant != null) setAvatar(existingAgent.avatar_variant);
-        if (node.node_id !== existingAgent.node_id) {
-          // A new key lets the server replace an orphan after reconciling any outstanding receipt.
-          key = samePendingDraft ? crypto.randomUUID() : requestKey;
-          setRequestKey(key);
-        }
+  function submit() {
+    const displayName = existingAgent?.display_name ?? name.trim();
+    if (!node || !displayName) return;
+    const samePendingDraft = personal.data?.creation?.request_key === requestKey;
+    const effectiveScope = existingAgent
+      ? (existingAgent.collaboration_scope ?? personal.data?.creation?.collaboration_scope ?? (samePendingDraft && draft.collaborationScope ? scope : undefined))
+      : scope;
+    const pending = personal.data?.creation;
+    let key = pending?.request_key ?? requestKey;
+    if (pending && existingAgent) {
+      setName(displayName);
+      if (effectiveScope) setScope(effectiveScope);
+      if (existingAgent.avatar_variant != null) setAvatar(existingAgent.avatar_variant);
+      if (node.node_id !== existingAgent.node_id) {
+        // A new key lets the server replace an orphan after reconciling any outstanding receipt.
+        key = samePendingDraft ? randomUuid() : requestKey;
+        setRequestKey(key);
       }
-      const variant = existingAgent?.avatar_variant ?? (!existingAgent || samePendingDraft ? avatar : undefined);
-      return createPersonalAgent({
-        request_key: key,
-        node_id: node.node_id,
-        display_name: displayName,
-        ...(effectiveScope ? { collaboration_scope: effectiveScope } : {}),
-        ...(variant === undefined ? {} : {avatar_variant:variant}),
-      });
+    }
+    const variant = existingAgent?.avatar_variant ?? (!existingAgent || samePendingDraft ? avatar : undefined);
+    const input = {
+      request_key: key, node_id: node.node_id, display_name: displayName,
+      ...(effectiveScope ? { collaboration_scope: effectiveScope } : {}),
+      ...(variant === undefined ? {} : {avatar_variant:variant}),
+    };
+    const bindingId = existingAgent?.node_id === node.node_id && pending?.request_key === key ? existingAgent.binding_id : undefined;
+    create.mutate({userId: user.id, bindingId, input});
+  }
+  const create = useMutation({
+    mutationFn: ({input}: CreationSubmission) => createPersonalAgent(input),
+    onError: (error, {userId, input}) => {
+      if (!input.confirm_binding_id || !isPendingConfirmation(error)) {
+        return cache.invalidateQueries({queryKey:['personal-agent', userId]});
+      }
     },
-    onError: () => cache.invalidateQueries({queryKey:['personal-agent',user.id]}),
-    onSuccess: async result => {
+    onSuccess: async () => {
       await Promise.all([cache.invalidateQueries({queryKey:['personal-agent']}),cache.invalidateQueries({queryKey:['onboarding',user.id]}),cache.invalidateQueries({queryKey:['chat']}),cache.invalidateQueries({queryKey:['contacts']})]);
-      if (result.binding?.status === 'active') navigate(`/chat/${result.binding.conversation_id}`);
     },
   });
+  const step = node?.status !== 'online' && (viewStep !== 1 || bindingTarget !== null || reconnectId) ? 0
+    : existingAgent && existingAgent.node_id === currentNodeId && viewStep === 2 ? 3 : viewStep ?? suggestedStep;
+  const submitted = create.variables;
+  const following = !!submitted && submitted.userId === user.id && (step === 2 || step === 3)
+    && node?.status === 'online' && currentNodeId === submitted.input.node_id && personal.isSuccess && state.isSuccess;
+  const matchesSubmission = (binding: PersonalAgentBinding, key: string | undefined) => !!submitted
+    && binding.owner_id === user.owner_id && binding.node_id === submitted.input.node_id && key === submitted.input.request_key
+    && (!submitted.bindingId || binding.binding_id === submitted.bindingId);
+  const confirming = following && existingAgent?.status === 'pending'
+    && matchesSubmission(existingAgent, personal.data?.creation?.request_key) && isPendingConfirmation(create.error);
+  const active = create.data?.binding;
+  const currentBindingMatches = !existingAgent || (existingAgent.binding_id === active?.binding_id
+    && matchesSubmission(existingAgent, personal.data?.creation?.request_key ?? existingAgent.request_key));
+  const chat = active?.status === 'active' && matchesSubmission(active, active.request_key) && currentBindingMatches
+    ? active.conversation_id : undefined;
+  const lastConfirmedRead = useRef<number>(0);
+  const {mutate, reset} = create;
+  useEffect(() => {
+    if (!submitted) return;
+    if (!following) {
+      reset();
+    } else if (chat) {
+      navigate(`/chat/${chat}`);
+    } else if (confirming && existingAgent && personal.dataUpdatedAt > lastConfirmedRead.current) {
+      // Confirm once per fresh status poll. A pending confirmation waits for the next scheduled read.
+      lastConfirmedRead.current = personal.dataUpdatedAt;
+      mutate({...submitted, bindingId: existingAgent.binding_id, input: {...submitted.input, confirm_binding_id: existingAgent.binding_id}});
+    }
+  }, [submitted, following, confirming, existingAgent, personal.dataUpdatedAt, chat, mutate, reset, navigate]);
+  useDesktopUnsavedForm(editingModel || working || (step === 2 && !existingAgent));
   useEffect(() => { localStorage.setItem(draftKey, JSON.stringify({requestKey,nodeId:currentNodeId??'',name,started,avatar,collaborationScope:scope})); }, [draftKey,requestKey,currentNodeId,name,started,avatar,scope]);
   const install = state.data?.install;
   const dualDesktopAware = hasDesktopInstallAwareness(install);
@@ -137,8 +177,8 @@ export function OnboardingPage() {
     catch { setCopied(false); setCopyError(true); }
   }
   const setupLink = `${window.location.origin}/onboarding`;
-  const showWelcome = !started && bindingTarget === null && state.isSuccess && state.data.nodes.length === 0 && personal.isSuccess && !existingAgent;
-  const completed = [node?.status === 'online', node?.status === 'online' && setup.isSuccess && configured, existingAgent?.status === 'active'];
+  const showWelcome = !started && bindingTarget === null && state.data !== undefined && state.data.nodes.length === 0 && personal.data !== undefined && !existingAgent;
+  const completed = [node?.status === 'online', node?.status === 'online' && setup.data !== undefined && configured, existingAgent?.status === 'active'];
   const stepHints = [text('助手工作的地方', 'A place for your assistant to work'), text('接入你已有的模型服务', 'Use a model service you have'), text('起个名字，开始合作', 'Give it a name and begin')];
   const title = [text('连接电脑', 'Connect computer'), text('连接模型', 'Connect model'), text('创建个人助手', 'Create personal assistant')];
   const error = (message: string) => <p className="onboarding-error" role="alert">{message}</p>;
@@ -161,10 +201,11 @@ export function OnboardingPage() {
   return <div className="onboarding-screen product-entry">
     <ProductHeader page="setup" accountName={user.display_name} />
     {showWelcome ? <OnboardingWelcome name={user.display_name} onStart={() => setStarted(true)} /> : <main className="onboarding-main"><div className="onboarding-layout"><aside><div className="onboarding-intro"><span>{text('首次设置', 'Getting started')}<span className="onboarding-mobile-step">{text(`步骤 ${Math.min(step + 1, 3)} / 3`, `Step ${Math.min(step + 1, 3)} of 3`)}</span></span><h1>{text('一起把助手\n准备好。', 'Get your\nassistant ready.')}</h1><p>{text('完成这三步，开始和你的长期个人助手对话。', 'Three steps to your first conversation with a long-term personal assistant.')}</p></div>
-      <ol className="onboarding-steps">{title.map((label, i) => <li key={label} aria-current={i === Math.min(step,2) ? 'step' : undefined} className={i === Math.min(step,2) ? 'active' : completed[i] ? 'done' : ''}><span>{completed[i] ? '✓' : i + 1}</span><div><strong>{label}</strong><small>{stepHints[i]}</small></div></li>)}</ol><p className="onboarding-note">{text('助手在连接的电脑上执行任务、保存工作文件。执行时需要保持电脑在线。', 'Your assistant runs tasks and saves work files on the connected computer. Keep it online while work runs.')}<br /><br />{text('已完成的设置会保留，随时可以回来继续。', 'Completed setup is saved. Come back whenever you are ready.')}</p>{state.isSuccess && state.data.nodes.length === 0 && bindingTarget === null && !existingAgent && <button className="onboarding-intro-return" onClick={() => setStarted(false)}>{text('重新查看使用介绍', 'Review the introduction')}</button>}<Link className="onboarding-skip" to="/chat">{text('稍后继续，返回个人空间', 'Continue later, open your space')} <span aria-hidden="true">↗</span></Link></aside>
+      <ol className="onboarding-steps">{title.map((label, i) => <li key={label} aria-current={i === Math.min(step,2) ? 'step' : undefined} className={i === Math.min(step,2) ? 'active' : completed[i] ? 'done' : ''}><span>{completed[i] ? '✓' : i + 1}</span><div><strong>{label}</strong><small>{stepHints[i]}</small></div></li>)}</ol><p className="onboarding-note">{text('助手在连接的电脑上执行任务、保存工作文件。执行时需要保持电脑在线。', 'Your assistant runs tasks and saves work files on the connected computer. Keep it online while work runs.')}<br /><br />{text('已完成的设置会保留，随时可以回来继续。', 'Completed setup is saved. Come back whenever you are ready.')}</p>{state.data !== undefined && state.data.nodes.length === 0 && bindingTarget === null && !existingAgent && <button className="onboarding-intro-return" onClick={() => setStarted(false)}>{text('重新查看使用介绍', 'Review the introduction')}</button>}<Link className="onboarding-skip" to="/chat">{text('稍后继续，返回个人空间', 'Continue later, open your space')} <span aria-hidden="true">↗</span></Link></aside>
         <section className="onboarding-card" aria-live="polite">
-          {state.isPending ? <div className="onboarding-card-body"><p>{text('正在准备你的空间…', 'Loading your space…')}</p></div> : state.error ? <div className="onboarding-card-body">{error(text('暂时无法读取设置进度。你的数据仍会保留。', 'Setup progress could not be loaded. Your data is preserved.'))}<button className="onboarding-secondary" onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div> : <>
+          {state.isPending ? <div className="onboarding-card-body"><p>{text('正在准备你的空间…', 'Loading your space…')}</p></div> : !state.data && state.error ? <div className="onboarding-card-body">{error(text('暂时无法读取设置进度。你的数据仍会保留。', 'Setup progress could not be loaded. Your data is preserved.'))}<button className="onboarding-secondary" onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div> : <>
           <div className="onboarding-card-body">
+          {state.isError && state.data && <div className="onboarding-error" role="status"><p>{text('暂时无法刷新设置进度，已填写的内容会保留。', 'Could not refresh setup progress. Your input is preserved.')}</p><button type="button" className="onboarding-link" onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div>}
           {personal.isError && <div className="onboarding-error" role="alert"><p>{text('暂时无法确认个人助手状态，已填写的内容会保留。', 'We couldn’t check your personal assistant. Your input is preserved.')}</p><button className="onboarding-link" onClick={() => void personal.refetch()}>{text('重新检查助手状态', 'Retry assistant status')}</button></div>}
           {step === 0 && <><span className="onboarding-card-eyebrow">{text('第一步 · 工作环境', 'Your computer')}</span><h2>{text('连接你的工作电脑', 'Connect your computer')}</h2><p className="onboarding-sub">{text('在这台电脑上安装 Crewden 电脑端，让助手可以执行任务、处理文件。', 'Install the Crewden computer client on the computer where your assistant will run tasks and work with files.')}</p>
 
@@ -265,12 +306,12 @@ export function OnboardingPage() {
             {personal.isPending && <p role="status" className="onboarding-detail">{text('正在确认个人助手状态…', 'Checking your personal assistant…')}</p>}
             {setup.isError && <div className="onboarding-error" role="alert"><p>{text('暂时无法确认模型连接，请重新检查。', 'We couldn’t confirm the model connection. Please check again.')}</p><button className="onboarding-link" onClick={() => void setup.refetch()}>{text('重新检查模型', 'Check model again')}</button></div>}
           </>}
-          {step === 3 && <>{create.isError && error(createErrorMessage)}<span className="onboarding-chip">{text('我的个人助手','My personal assistant')}</span><h2>{existingAgent?.display_name || name}</h2><p className="onboarding-sub">{existingAgent && !personal.data?.creation ?text('继续交代目标、查看进展，或直接问一件过去的事。','Continue your goals, check progress, or ask about a past conversation.'):text('助手正在准备，创建信息已保存。','Your assistant is getting ready. Its setup is saved.')}</p></>}
+          {step === 3 && <>{create.isError && !confirming && error(createErrorMessage)}<span className="onboarding-chip">{text('我的个人助手','My personal assistant')}</span><h2>{existingAgent?.display_name || name}</h2><p className="onboarding-sub">{existingAgent && !personal.data?.creation ?text('继续交代目标、查看进展，或直接问一件过去的事。','Continue your goals, check progress, or ask about a past conversation.'):text('助手正在准备，创建信息已保存。','Your assistant is getting ready. Its setup is saved.')}</p></>}
           </div>
           {step === 0 && node?.status === 'online' && <div className="onboarding-footer"><span />{next(configured ? 2 : 1)}</div>}
           {step === 1 && <div className="onboarding-footer"><button type="button" className="onboarding-link" onClick={() => setViewStep(0)}>{text('← 返回', '← Back')}</button>{editingModel ? (step2PrimaryAction ? <button type="submit" form={step2PrimaryAction.formId} className="onboarding-primary" disabled={step2PrimaryAction.disabled}>{step2PrimaryAction.label}</button> : null) : next(2, !configured || working || node?.status !== 'online')}</div>}
-          {step === 2 && <div className="onboarding-footer"><button type="button" className="onboarding-link" onClick={() => setViewStep(1)}>{text('← 返回', '← Back')}</button><button type="button" className="onboarding-primary" disabled={!name.trim() || !configured || setup.isError || !personal.isSuccess || create.isPending || node?.status !== 'online'} onClick={() => create.mutate()}>{create.isPending ? text('正在创建…', 'Creating…') : create.error ? text('核对并重试', 'Check and retry') : text('创建个人助手', 'Create personal assistant')}</button></div>}
-          {step === 3 && <div className="onboarding-footer"><Link to="/settings/agents">{text('管理助手','Manage assistants')}</Link>{existingAgent && !personal.data?.creation ? <button type="button" className="onboarding-primary" onClick={()=>navigate(`/chat/${existingAgent.conversation_id}`)}>{text('打开个人助手 →','Open personal assistant →')}</button> : <button type="button" className="onboarding-primary" disabled={!personal.data?.creation || create.isPending || node?.status !== 'online'} onClick={()=>create.mutate()}>{create.isPending ? text('正在准备…','Preparing…') : text('重新准备','Retry setup')}</button>}</div>}
+          {step === 2 && <div className="onboarding-footer"><button type="button" className="onboarding-link" onClick={() => setViewStep(1)}>{text('← 返回', '← Back')}</button><button type="button" className="onboarding-primary" disabled={!name.trim() || !configured || setup.isError || !personal.isSuccess || create.isPending || node?.status !== 'online'} onClick={submit}>{create.isPending ? text('正在创建…', 'Creating…') : create.error ? text('核对并重试', 'Check and retry') : text('创建个人助手', 'Create personal assistant')}</button></div>}
+          {step === 3 && <div className="onboarding-footer"><Link to="/settings/agents">{text('管理助手','Manage assistants')}</Link>{existingAgent && !personal.data?.creation ? <button type="button" className="onboarding-primary" onClick={()=>navigate(`/chat/${existingAgent.conversation_id}`)}>{text('打开个人助手 →','Open personal assistant →')}</button> : <button type="button" className="onboarding-primary" disabled={!personal.data?.creation || create.isPending || confirming || node?.status !== 'online'} onClick={submit}>{create.isPending || confirming ? text('正在准备…','Preparing…') : text('重新准备','Retry setup')}</button>}</div>}
 
           </>}
         </section>

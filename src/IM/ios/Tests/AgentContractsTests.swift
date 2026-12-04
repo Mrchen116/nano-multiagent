@@ -211,6 +211,98 @@ struct AgentContractsTests {
         #expect(projConv.write_blocked_reason == "agent_project_restricted")
     }
 
+    @Test func workerPolicyDecodesSerializesAndValidatesNodeSubsetsAndWhitelistCoupling() throws {
+        let capsJSON = #"{"node_id":"n","models":[{"name":"deepseek:chat","provider":"deepseek"}],"skills":[],"tools":[],"features":[],"platform_default_model":"deepseek:chat","worker_runtimes":[{"runtime":"dsh","enabled":true,"available":true,"resolved_path":null,"detail":"Ready","model_probe_status":"ready","default_model":"deepseek:chat","models":[{"id":"deepseek:chat","is_default":true}]},{"runtime":"codex","enabled":true,"available":true,"resolved_path":"/bin/codex","detail":"Found","model_probe_status":"ready","default_model":"gpt-5.4","models":[{"id":"gpt-5.4","is_default":true,"reasoning_efforts":["low","high","xhigh"],"default_reasoning_effort":"low"},{"id":"o4-mini","reasoning_efforts":["low","medium"]}]},{"runtime":"claude","enabled":false,"available":true,"resolved_path":"/bin/claude","detail":"Found","model_probe_status":"ready","default_model":"claude-sonnet-4-6","models":[]}]}"#
+        let caps = try JSONDecoder().decode(AgentCapabilities.self, from: Data(capsJSON.utf8))
+        #expect(caps.worker_runtimes?.count == 3)
+
+        // Inherited global agent serializes worker_policy: null
+        var draft = AgentDraft()
+        draft.display_name = "Dev"
+        draft.work_mode = "global"
+        #expect(draft.payload(version: 1)["worker_policy"] == .null)
+        #expect(draft.workerPolicyValidationError(capabilities: caps) == nil)
+
+        // Single-thread omits worker_policy
+        draft.work_mode = "single_thread"
+        #expect(draft.payload(version: 1)["worker_policy"] == nil)
+
+        // Customized global policy with revoked claude blocks validation
+        draft.work_mode = "global"
+        draft.worker_policy = AgentWorkerPolicy(allowed_runtimes: ["dsh", "claude"], default_runtime: "claude", runtime_models: nil)
+        #expect(draft.revokedWorkerRuntimes(capabilities: caps) == ["claude"])
+        #expect(draft.workerPolicyValidationError(capabilities: caps) != nil)
+
+        // Whitelist excluding runtime default without explicit default_model blocks validation
+        draft.worker_policy = AgentWorkerPolicy(
+            allowed_runtimes: ["dsh", "codex"],
+            default_runtime: "codex",
+            runtime_models: ["codex": WorkerRuntimeModelPolicy(default_model: nil, allowed_models: ["o4-mini"])]
+        )
+        #expect(draft.workerPolicyValidationError(capabilities: caps) != nil)
+
+        // Adding matching default_model passes validation and encodes properly
+        draft.worker_policy = AgentWorkerPolicy(
+            allowed_runtimes: ["dsh", "codex"],
+            default_runtime: "codex",
+            runtime_models: ["codex": WorkerRuntimeModelPolicy(default_model: "o4-mini", allowed_models: ["o4-mini"])]
+        )
+        #expect(draft.workerPolicyValidationError(capabilities: caps) == nil)
+        let encoded = try JSONEncoder().encode(draft.payload(version: 2))
+        let body = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let wp = try #require(body["worker_policy"] as? [String: Any])
+        #expect(wp["default_runtime"] as? String == "codex")
+        #expect(wp["allowed_runtimes"] as? [String] == ["dsh", "codex"])
+
+        // DSH allowlist validation honors Agent's own default_model when it differs from platform default (F3)
+        draft.default_model = "deepseek:reasoner"
+        draft.worker_policy = AgentWorkerPolicy(
+            allowed_runtimes: ["dsh"],
+            default_runtime: "dsh",
+            runtime_models: ["dsh": WorkerRuntimeModelPolicy(default_model: nil, allowed_models: ["deepseek:reasoner"])]
+        )
+        #expect(draft.workerPolicyValidationError(capabilities: caps) == nil)
+        draft.default_model = "deepseek:chat"
+        #expect(draft.workerPolicyValidationError(capabilities: caps) != nil)
+
+        // Reasoning effort validation rejects unsupported level and accepts supported level
+        draft.worker_policy = AgentWorkerPolicy(
+            allowed_runtimes: ["dsh", "codex"],
+            default_runtime: "codex",
+            runtime_models: ["codex": WorkerRuntimeModelPolicy(default_model: "o4-mini", allowed_models: nil, reasoning_effort: "xhigh")]
+        )
+        #expect(draft.workerPolicyValidationError(capabilities: caps) != nil)
+        draft.worker_policy = AgentWorkerPolicy(
+            allowed_runtimes: ["dsh", "codex"],
+            default_runtime: "codex",
+            runtime_models: ["codex": WorkerRuntimeModelPolicy(default_model: "gpt-5.4", allowed_models: nil, reasoning_effort: "xhigh")]
+        )
+        #expect(draft.workerPolicyValidationError(capabilities: caps) == nil)
+    }
+
+    @Test func nodeRuntimeSettingsDecodesToolApprovalModelAndEncodesCanonicalPayload() throws {
+        let capsJSON = #"{"node_id":"n1","models":[{"name":"deepseek:chat","provider":"deepseek"}],"skills":[],"tools":[],"features":[],"platform_default_model":"deepseek:chat","tool_approval_model":"deepseek:chat","worker_runtimes":[{"runtime":"dsh","enabled":true,"available":true,"resolved_path":null,"detail":"Ready","model_probe_status":"ready","default_model":"deepseek:chat","models":[]}]}"#
+        let caps = try JSONDecoder().decode(AgentCapabilities.self, from: Data(capsJSON.utf8))
+        #expect(caps.tool_approval_model == "deepseek:chat")
+
+        let respJSON = #"{"node_id":"n1","worker_runtimes":[{"runtime":"dsh","enabled":true,"available":true,"resolved_path":null,"detail":"Ready","model_probe_status":"ready","default_model":"deepseek:chat","models":[]}],"tool_approval_model":null}"#
+        let resp = try JSONDecoder().decode(NodeRuntimeSettingsResponse.self, from: Data(respJSON.utf8))
+        #expect(resp.node_id == "n1")
+        #expect(resp.tool_approval_model == nil)
+        #expect(resp.worker_runtimes.count == 1)
+
+        var draft = NodeRuntimeSettingsDraft(worker_runtimes: [], tool_approval_model: "")
+        #expect(draft.validationError != nil)
+
+        draft.worker_runtimes = ["codex", "dsh"]
+        #expect(draft.validationError == nil)
+        let clearedPayload = draft.payload()
+        #expect(clearedPayload["worker_runtimes"] == .array([.string("dsh"), .string("codex")]))
+        #expect(clearedPayload["tool_approval_model"] == .null)
+
+        draft.tool_approval_model = "deepseek:chat"
+        #expect(draft.payload()["tool_approval_model"] == .string("deepseek:chat"))
+    }
 }
 
 @Test func previewUsesUnsavedHeartbeatAndCronSwitches() {

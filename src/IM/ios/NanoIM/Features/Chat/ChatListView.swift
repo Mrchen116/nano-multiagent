@@ -29,8 +29,13 @@ struct ChatListView: View {
         return "\(sender): \(content)"
     }
     var filtered: [Conversation] {
-        store.conversations.filter { (category == "all" || $0.category == category) && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || (preview($0) ?? "").localizedCaseInsensitiveContains(search)) }
-            .sorted { a, b in a.is_pinned != b.is_pinned ? a.is_pinned : (a.last_message_at ?? a.created_at) > (b.last_message_at ?? b.created_at) }
+        let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return store.conversations.filter {
+            if category == "all" && trimmed.isEmpty && $0.is_observer == true { return false }
+            return (category == "all" || $0.category == category)
+                && (trimmed.isEmpty || $0.title.localizedCaseInsensitiveContains(trimmed) || (preview($0) ?? "").localizedCaseInsensitiveContains(trimmed))
+        }
+        .sorted { a, b in a.is_pinned != b.is_pinned ? a.is_pinned : (a.last_message_at ?? a.created_at) > (b.last_message_at ?? b.created_at) }
     }
     var body: some View {
         List {
@@ -190,7 +195,7 @@ struct ChatListView: View {
                         Text(chat.flatMap(preview) ?? emptyPrompt)
                             .font(.subheadline).foregroundStyle(NanoTheme.ink.opacity(0.8)).lineLimit(2)
                         Spacer(minLength: 0)
-                        if let count = chat?.unread_count, count > 0 { unreadBadge(count) }
+                        if let chat { unreadSegmentsBadge(chat) }
                     }
                 }
             }
@@ -236,7 +241,7 @@ struct ChatListView: View {
                         Text(preview(chat) ?? L("开始聊天", "Start a conversation"))
                             .font(.subheadline).foregroundStyle(NanoTheme.muted).lineLimit(1)
                         Spacer(minLength: 0)
-                        if chat.unread_count > 0 { unreadBadge(chat.unread_count) }
+                        unreadSegmentsBadge(chat)
                     }
                 }
             }.padding(.vertical, 8).frame(minHeight: 60).contentShape(Rectangle())
@@ -246,11 +251,45 @@ struct ChatListView: View {
             .modifier(ChatRowActions(chat: chat, patch: patch))
     }
 
-    private func unreadBadge(_ count: Int) -> some View {
-        Text(count > 99 ? "99+" : String(count)).font(.caption2.bold()).monospacedDigit()
-            .foregroundStyle(Color("Surface")).padding(.horizontal, 5).frame(minWidth: 20, minHeight: 20)
-            .background(NanoTheme.accent, in: Capsule())
-            .accessibilityLabel(L("\(count) 条未读", "\(count) unread"))
+    @ViewBuilder
+    private func unreadSegmentsBadge(_ chat: Conversation) -> some View {
+        let segments = chat.unreadSegments()
+        if segments.main > 0 || segments.threads > 0 {
+            let mainText = segments.main > 99 ? "99+" : String(segments.main)
+            let threadText = L("话题 \(segments.threads)", segments.threads == 1 ? "1 thread" : "\(segments.threads) threads")
+            let isThreadOnly = segments.main == 0 && segments.threads > 0
+            let foreground: Color = chat.is_muted
+                ? NanoTheme.muted
+                : (isThreadOnly ? NanoTheme.accent : Color("Surface"))
+            let background: Color = chat.is_muted
+                ? NanoTheme.muted.opacity(0.18)
+                : (isThreadOnly ? NanoTheme.accent.opacity(0.14) : NanoTheme.accent)
+            HStack(spacing: 3) {
+                if segments.main > 0 {
+                    Text(mainText).monospacedDigit()
+                }
+                if segments.main > 0 && segments.threads > 0 {
+                    Text("·").opacity(0.75)
+                }
+                if segments.threads > 0 {
+                    Text(threadText)
+                }
+            }
+            .font(.caption2.bold())
+            .lineLimit(1)
+            .fixedSize()
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 6)
+            .frame(minWidth: 20, minHeight: 20)
+            .background(background, in: Capsule())
+            .accessibilityLabel(
+                segments.main > 0 && segments.threads > 0
+                    ? L("\(segments.main) 条未读，\(threadText)", "\(segments.main) unread, \(threadText)")
+                    : segments.threads > 0
+                        ? threadText
+                        : L("\(segments.main) 条未读", "\(segments.main) unread")
+            )
+        }
     }
 
     /// A3. A first load with nothing to show must not claim "no conversations" — it may be the
@@ -353,8 +392,14 @@ struct DistillView: View {
         let sources = candidates.filter { selected.contains($0.id) }
         guard Set(sources.compactMap(\.source_node_id)).count == 1 else { error = L("来源必须属于同一设备。", "Sources must belong to one device."); return }
         struct Source: Encodable, Sendable { let conversation_id: String; let source_agent_id: String }
-        struct Body: Encodable, Sendable { let sources: [Source]; let execution_agent_id: String; let target_scope: String }
-        struct Result: Decodable, Sendable { let conversation: Conversation; let prompt: String }
+        struct Body: Encodable, Sendable, IMHTTPBody {
+            static let imRequests: Set<IMNativeOperation> = [.chatCreateDistillPrompt]
+            let sources: [Source]; let execution_agent_id: String; let target_scope: String
+        }
+        struct Result: Decodable, Sendable, IMHTTPReply {
+            static let imReplies: Set<IMNativeOperation> = [.chatCreateDistillPrompt]
+            let conversation: Conversation; let prompt: String
+        }
         busy = true; error = nil; defer { busy = false }
         do {
             let nodes: [AgentNode] = try await store.client.get("/im/v1/nodes")

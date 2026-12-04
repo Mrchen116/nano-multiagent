@@ -10,7 +10,6 @@ const CANDIDATE_EVENT_TYPES = new Set([
   'message.sent',
   'message.completed',
   'permission.request',
-  'agent.work.updated',
 ]);
 
 /** Fast O(1) check skipping delta, thinking, tool-call, heartbeat, and presence frames. */
@@ -118,16 +117,6 @@ interface PrefetchedMessageRow {
   in_owner_direct: number;
 }
 
-interface PrefetchedWorkAgent {
-  agent_id: string;
-  owner_id: string;
-  node_id: string;
-  display_name: string | null;
-  main_session_id: string | null;
-  latest_turn_id: string | null;
-  latest_turn_status: string | null;
-}
-
 interface BatchSnapshot {
   conversations: Map<string, Row>;
   participants: Map<string, { is_muted: boolean; unread_count: number }>;
@@ -135,12 +124,12 @@ interface BatchSnapshot {
   externalOwnerByConv: Map<string, string | undefined>;
   messages: Map<string, PrefetchedMessageRow>;
   threadDeliveries: Map<string, Set<string>>;
-  viewerOwnerIds: Map<string, string>;
-  workAgents: Map<string, PrefetchedWorkAgent>;
 }
 
+const mentionTag = /<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g;
+
 function hasViewerMention(content: string, viewerId: string): boolean {
-  for (const match of content.matchAll(/<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g)) {
+  for (const match of content.matchAll(mentionTag)) {
     if (match[1] === viewerId) return true;
   }
   return false;
@@ -148,15 +137,12 @@ function hasViewerMention(content: string, viewerId: string): boolean {
 
 function formatPreviewText(content: string, members: readonly Row[]): string | undefined {
   if (!content) return undefined;
-  const names = new Map(members.map(user => [String(user.id), String(user.display_name || user.id)]));
-  const rendered = content
-    .replace(
-      /<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g,
-      (_tag, targetId: string) => `@${names.get(targetId) || 'unknown'}`,
-    )
-    .replace(/\s+/g, ' ')
-    .trim();
-  return rendered ? rendered.slice(0, 160) : undefined;
+  if (content.includes('<mention')) {
+    const names = new Map<string, string>();
+    for (const user of members) names.set(String(user.id), String(user.display_name || user.id));
+    content = content.replace(mentionTag, (_tag, id: string) => `@${names.get(id) || 'unknown'}`);
+  }
+  return content.replace(/\s+/g, ' ').trim().slice(0, 160) || undefined;
 }
 
 function buildConversationRoute(conversationId: string, threadRootId?: string): string {
@@ -192,24 +178,17 @@ function prefetchBatchSnapshot(
     externalOwnerByConv: new Map(),
     messages: new Map(),
     threadDeliveries: new Map(),
-    viewerOwnerIds: new Map(),
-    workAgents: new Map(),
   };
   if (!userIds.length || !frames.length) return snapshot;
 
   const convIds = new Set<string>();
   const msgIds = new Set<string>();
-  const workAgentIds = new Set<string>();
   for (const frame of frames) {
     if (!isNotificationCandidateEventType(frame.event_type)) continue;
     const cid = extractConversationId(frame);
     if (cid) convIds.add(cid);
     const mid = extractMessageId(frame);
     if (mid) msgIds.add(mid);
-    if (frame.event_type === 'agent.work.updated') {
-      const aid = typeof frame.data?.agent_id === 'string' ? frame.data.agent_id : undefined;
-      if (aid) workAgentIds.add(aid);
-    }
   }
 
   const userJson = JSON.stringify(userIds);
@@ -307,32 +286,6 @@ function prefetchBatchSnapshot(
     }
   }
 
-  if (workAgentIds.size > 0) {
-    for (const u of all(
-      db,
-      'SELECT id, owner_id FROM users WHERE id IN (SELECT value FROM json_each(?))',
-      userJson,
-    )) {
-      snapshot.viewerOwnerIds.set(u.id, u.owner_id);
-    }
-    for (const row of all(
-      db,
-      `SELECT ap.agent_id, ap.owner_id, ap.node_id, ap.display_name,
-              ws.session_id AS main_session_id,
-              (SELECT wt.turn_id FROM agent_work_turns wt WHERE wt.session_id=ws.session_id ORDER BY wt.seq DESC LIMIT 1) AS latest_turn_id,
-              (SELECT json_extract(wt.payload, '$.status') FROM agent_work_turns wt WHERE wt.session_id=ws.session_id ORDER BY wt.seq DESC LIMIT 1) AS latest_turn_status
-       FROM agent_profiles ap
-       LEFT JOIN agent_work_sessions ws
-         ON ws.root_agent_id=ap.agent_id
-        AND ws.scope='global_main'
-        AND coalesce(json_extract(ws.payload, '$.retired'), 0)=0
-       WHERE ap.agent_id IN (SELECT value FROM json_each(?)) AND ap.is_stale=0`,
-      JSON.stringify([...workAgentIds]),
-    ) as unknown as PrefetchedWorkAgent[]) {
-      snapshot.workAgents.set(row.agent_id, row);
-    }
-  }
-
   return snapshot;
 }
 
@@ -346,39 +299,6 @@ function projectSingleHint(
   if (!isNotificationCandidateEventType(eventType)) return undefined;
   const data = (frame.data ?? {}) as Record<string, unknown>;
   const replayedField = options.replayed ? ({ replayed: true as const }) : {};
-
-  if (eventType === 'agent.work.updated') {
-    const agentId = typeof data.agent_id === 'string' ? data.agent_id : '';
-    const revision = data.revision ?? 0;
-    const work = snapshot.workAgents.get(agentId);
-    const targetRoute = `/settings/agents/${encodeURIComponent(agentId)}?view=work`;
-    const viewerOwner = snapshot.viewerOwnerIds.get(viewerId);
-    const online = work ? (options.isNodeOnline ? options.isNodeOnline(work.node_id) : true) : false;
-    let mainExecution = work?.latest_turn_status ?? 'idle';
-    if (['completed', 'failed', 'interrupted'].includes(mainExecution)) mainExecution = 'idle';
-    if (!online && ['running', 'waiting_permission'].includes(mainExecution)) mainExecution = 'unknown';
-
-    const eligible = Boolean(
-      work &&
-        viewerOwner &&
-        work.owner_id === viewerOwner &&
-        online &&
-        mainExecution === 'waiting_permission',
-    );
-    return {
-      eligible,
-      ...replayedField,
-      ...(eligible ? { kind: 'work_permission' as const } : {}),
-      dedupe_key: eligible
-        ? `work-perm:${agentId}:${work!.main_session_id ?? 'main'}:${work!.latest_turn_id ?? revision}`
-        : `work:${agentId}:${revision}`,
-      is_muted: false,
-      mentions_viewer: false,
-      ...(agentId ? { agent_id: agentId } : {}),
-      ...(work?.display_name || agentId ? { sender_name: work?.display_name || agentId } : {}),
-      target_route: targetRoute,
-    };
-  }
 
   const cid = extractConversationId(frame) ?? '';
   const mid = extractMessageId(frame) ?? '';
@@ -467,7 +387,7 @@ function projectSingleHint(
       (typeof data.agent_id === 'string' && data.agent_id) ||
       (typeof nested?.agent_id === 'string' && nested.agent_id) ||
       undefined;
-    const eligible = Boolean(cid && status === 'pending' && threadAllowed);
+    const eligible = Boolean(cid && participant && status === 'pending' && threadAllowed);
     return {
       eligible,
       ...(eligible ? { kind: 'chat_permission' as const } : {}),
@@ -484,7 +404,7 @@ function projectSingleHint(
     senderType === 'system' ||
     data.system_notice != null ||
     (storedMsg?.system_notice_json != null && storedMsg.system_notice_json !== 'null');
-  if (hasSystemNotice || !cid) {
+  if (hasSystemNotice || !cid || !participant) {
     return { eligible: false, dedupe_key: dedupeKey, ...baseFields };
   }
 
@@ -511,38 +431,14 @@ function projectSingleHint(
     'completed';
   const previewText = formatPreviewText(rawContent, members);
 
-  if (eventType === 'message.completed') {
-    if (senderType === 'user' || deliveryStatus === 'failed' || hasPermissionCards || !threadAllowed) {
-      return { eligible: false, dedupe_key: dedupeKey, ...baseFields };
-    }
-    return {
-      eligible: true,
-      kind: 'message_completed',
-      dedupe_key: dedupeKey,
-      ...baseFields,
-      ...(previewText ? { preview_text: previewText } : {}),
-      ...(hasInteractiveCard ? { has_interactive_card: true } : {}),
-      ...(attachmentName ? { attachment_name: attachmentName } : {}),
-    };
-  }
-
-  // `message.created` or legacy `message.sent`
-  if (senderType === 'agent') {
-    if (deliveryStatus !== 'completed' || hasPermissionCards || !threadAllowed) {
-      return { eligible: false, dedupe_key: dedupeKey, ...baseFields };
-    }
-    return {
-      eligible: true,
-      kind: 'message_completed',
-      dedupe_key: dedupeKey,
-      ...baseFields,
-      ...(previewText ? { preview_text: previewText } : {}),
-      ...(hasInteractiveCard ? { has_interactive_card: true } : {}),
-      ...(attachmentName ? { attachment_name: attachmentName } : {}),
-    };
-  }
-
-  if (senderType === 'user') {
+  let kind: UserNotificationKind | undefined;
+  if (eventType === 'message.completed' || senderType === 'agent') {
+    // A slim completion frame may omit its sender and final delivery status.
+    const complete = eventType === 'message.completed'
+      ? senderType !== 'user' && deliveryStatus !== 'failed'
+      : deliveryStatus === 'completed';
+    if (complete && !hasPermissionCards && threadAllowed) kind = 'message_completed';
+  } else if (senderType === 'user') {
     const senderSourceId =
       (typeof data.sender_source_id === 'string' && data.sender_source_id) ||
       storedMsg?.sender_source_id ||
@@ -557,22 +453,21 @@ function projectSingleHint(
         Boolean(storedMsg?.in_owner_direct);
       isSelfAuthored = isOwnerMirror;
     }
-    if (isSelfAuthored || contextOnly || !threadAllowed) {
-      return { eligible: false, dedupe_key: dedupeKey, ...baseFields };
+    if (!isSelfAuthored && !contextOnly && threadAllowed) {
+      kind = mentionsViewer ? 'mention' : 'human_message';
     }
-    const kind: UserNotificationKind = mentionsViewer ? 'mention' : 'human_message';
-    return {
-      eligible: true,
-      kind,
-      dedupe_key: dedupeKey,
-      ...baseFields,
-      ...(previewText ? { preview_text: previewText } : {}),
-      ...(hasInteractiveCard ? { has_interactive_card: true } : {}),
-      ...(attachmentName ? { attachment_name: attachmentName } : {}),
-    };
   }
 
-  return { eligible: false, dedupe_key: dedupeKey, ...baseFields };
+  if (!kind) return { eligible: false, dedupe_key: dedupeKey, ...baseFields };
+  return {
+    eligible: true,
+    kind,
+    dedupe_key: dedupeKey,
+    ...baseFields,
+    ...(previewText ? { preview_text: previewText } : {}),
+    ...(hasInteractiveCard ? { has_interactive_card: true } : {}),
+    ...(attachmentName ? { attachment_name: attachmentName } : {}),
+  };
 }
 
 /** Batch-project per-recipient `notification_hint` directives for a single broadcast frame. */

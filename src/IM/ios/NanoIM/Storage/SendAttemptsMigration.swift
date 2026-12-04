@@ -11,10 +11,6 @@ extension ChatRepository {
     static let sendAttemptMigrationKey = "migration.send_attempts_v1"
     static let sendAttemptMigrationSource = "send_attempts_v1"
 
-    static func itemKey(conversationID: String, sourceMessageID: String?, attemptKey: String) -> String {
-        "\(conversationID)\n\(sourceMessageID ?? "")\n\(attemptKey)"
-    }
-
     static func importSendAttempts(db: Database, partition: ChatPartition, legacyAttemptRoot: URL, now: Date,
                                    policy: ChatAttemptPersistence.Policy) throws {
         let marker = try String.fetchOne(db, sql: "SELECT value FROM cache_meta WHERE key=?", arguments: [sendAttemptMigrationKey])
@@ -36,8 +32,7 @@ extension ChatRepository {
                 // open can import the unchanged request after storage becomes readable.
                 throw error
             }
-            let key = itemKey(conversationID: attempt.conversationID,
-                              sourceMessageID: attempt.sourceMessageID, attemptKey: attempt.draft.key)
+            let key = attempt.storageKey
             guard policy.purgeGeneration == nil, policy.conversationCleanups[attempt.conversationID] == nil else {
                 try record(db: db, key: key, outcome: "excluded", detail: "durable cleanup policy", now: now)
                 continue

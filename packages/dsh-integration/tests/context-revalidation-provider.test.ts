@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -66,18 +67,9 @@ it.each([
       { type: 'tool_use', id: 'creator-' + cell, name: 'skill', input: { name: 'skill-creator' } },
       ...(!legacy ? [{ type: 'tool_use', id: 'read-' + cell, name: 'read', input: { file_path: page } }] : []),
     ] : [{ type: 'text', text: summarizing ? 'CONTROLLED_NATIVE_SUMMARY_' + cell : 'CONTROLLED_DONE_' + cell }];
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
-    const emit = (type: string, data: object) => res.write(
-      'event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n');
-    emit('message_start', { message: { id: 'fixture-' + requests.length, type: 'message', role: 'assistant', model: 'fixture',
-      content: [], stop_reason: null, usage: { input_tokens: 100, output_tokens: 0 } } });
-    blocks.forEach((block, index) => {
-      emit('content_block_start', { index, content_block: block.type === 'tool_use' ? { ...block, input: {} } : block });
-      if ('input' in block) emit('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } });
-      emit('content_block_stop', { index });
-    });
-    emit('message_delta', { delta: { stop_reason: calls ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 10 } });
-    emit('message_stop', {}); res.end();
+    const reply = beginAnthropicReply(res, 'fixture-' + requests.length, { inputTokens: 100 });
+    reply.blocks(blocks);
+    reply.finish(calls ? 'tool_use' : 'end_turn', 10);
   });
   const identity = (request: any) => expect(request).toMatchObject({ agentId: 'wire-revalidation', ownerId: 'wire-owner', sessionId: binding.sessionId });
   const observe = () => client!.rpc.request('session.observe', { sessionId: binding.sessionId }) as Promise<{ status: string; events: Event[] }>;
@@ -186,7 +178,7 @@ it.each([
           inputId:item.inputId,consumedSeq:item.consumedSeq,status:'consumed',
         }))};
       });
-      runtime.rpc.handle('product.task_execution.ack', () => null);
+      runtime.rpc.handle('product.task_execution.ack', () => ({ok:true}));
       runtime.rpc.handle('product.task_execution.snapshot', request => {
         identity(request); snapshotCalls++;
         return (armed ? { kind: 'continue', tasks: [{ graph_id: 'wire-graph', node_id: 'wire-node', title: taskTitle, status: 'doing', revision: wakeRevision,

@@ -1,8 +1,8 @@
+import { createExternalChannels, channelConnection } from './external-channel-fixture.js';
 import {afterEach, expect, it, vi} from 'vitest';
 import {decodeChatStream, type AgentConfiguration, type RuntimePort} from '@nano/product-contracts';
 import {NodeStore} from '../src/store.js';
 import {WorkerApprovals} from '../src/worker-approvals.js';
-import {ExternalChannels} from '../src/external.js';
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanup.splice(0)) await close(); });
@@ -97,16 +97,15 @@ it('keeps a Feishu group trigger and its IM shadow separate from both Worker car
   const updateCard = vi.fn(async () => {});
   const im = vi.fn(async (path: string, _options?: RequestInit) => ({id: path.includes('find-or-create') ? 'shadow' : 'mirror'}));
   const externalAnswer = vi.fn(async () => {});
-  const external = new ExternalChannels(':memory:', {
-    nodeId: 'node', ownerId: 'owner', store, relay: {ready: true, request: relay}, im, onError: error => {throw error;},
+  const external = createExternalChannels(':memory:', {
+    nodeId: 'node', store, relay: {ready: true, request: relay}, im, onError: error => {throw error;},
     receive: async input => {
       expect(input.metadata.channel).toBe('feishu');
       notify('approval.request', request);
     },
     permission: externalAnswer,
   });
-  external.add('agent', {config: {appId: 'app', ownerOpenId: 'feishu-owner'}, send, updateCard,
-    reaction: async () => undefined, image: async () => ({data: Buffer.alloc(0), mediaType: 'image/png'})});
+  external.add('agent', channelConnection({config: {appId: 'app', ownerOpenId: 'feishu-owner'}, send, updateCard}));
   try {
     await external.receive('agent', {messageId: 'trigger', chatId: 'group', senderId: 'member', isGroup: true, mentioned: true,
       time: '1000', parts: [{type: 'text', text: 'Please check'}]});

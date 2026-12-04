@@ -1,5 +1,11 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { globSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { domains } from './contract-inventory/im-domains.js';
+import { build } from 'esbuild';
+import { renderWindowsHostContract, renderWindowsInstallerArguments } from './render-windows-host-contract.js';
+import { getImQueryFields, imHttpQueries, imHttpRoutes, imHttpRequestBody, imHttpMaxParamLength } from '../packages/product-contracts/src/im-http-routes.ts';
+import ts from 'typescript';
 import {
   CLIENT_CONTRACT_ENUM_SPECS,
   type ClientContractEnumSpec,
@@ -8,6 +14,38 @@ import {
 const ROOT = resolve(import.meta.dirname, '..');
 const SWIFT_OUT = resolve(ROOT, 'src/IM/ios/NanoIM/Client/GeneratedContracts.swift');
 const RUST_OUT = resolve(ROOT, 'apps/desktop/src/generated_contracts.rs');
+
+// The host decoders intentionally accept strings beyond the typed Web conversation types
+// and a nullable Boolean for the Web's replay-only true literal.
+const hintSourcePath = resolve(ROOT, 'packages/product-contracts/src/client-parity.ts');
+const hintSource = ts.createSourceFile(hintSourcePath, await readFile(hintSourcePath, 'utf8'), ts.ScriptTarget.Latest);
+const hints = hintSource.statements.filter(ts.isInterfaceDeclaration).filter(node => node.name.text === 'UserStreamNotificationHint');
+const [hint] = hints;
+if (hints.length !== 1 || !hint || hint.heritageClauses?.length) {
+  throw new Error('Expected one directly declared UserStreamNotificationHint');
+}
+
+function nativeHintTypes(name: string, type: ts.TypeNode): [string, string] {
+  if (type.kind === ts.SyntaxKind.StringKeyword ||
+      name === 'conversation_type' && ts.isUnionTypeNode(type) && type.types.every(item => ts.isLiteralTypeNode(item) && ts.isStringLiteral(item.literal))) {
+    return ['String', 'String'];
+  }
+  if (type.kind === ts.SyntaxKind.BooleanKeyword ||
+      name === 'replayed' && ts.isLiteralTypeNode(type) && type.literal.kind === ts.SyntaxKind.TrueKeyword) return ['Bool', 'bool'];
+  if (name === 'conversation_unread' && type.kind === ts.SyntaxKind.NumberKeyword) return ['Int', 'u64'];
+  if (type.getText(hintSource) === 'UserNotificationKind') {
+    return ['WireEnum<UserNotificationKindContract>', 'WireEnum<UserNotificationKindContract>'];
+  }
+  throw new Error('Unsupported notification field type: ' + type.getText(hintSource));
+}
+
+const hintFields = hint.members.map(member => {
+  if (!ts.isPropertySignature(member) || !ts.isIdentifier(member.name) || !member.type) {
+    throw new Error('Unsupported notification field declaration');
+  }
+  const [swift, rust] = nativeHintTypes(member.name.text, member.type);
+  return {name: member.name.text, swift, rust, optional: Boolean(member.questionToken)};
+});
 
 function toCamelCase(raw: string): string {
   const parts = raw.split(/[-_]+/).filter(Boolean);
@@ -39,6 +77,81 @@ function renderSwiftEnum(spec: ClientContractEnumSpec): string {
   return `/// ${spec.doc}
 enum ${spec.name}: String, Codable, CaseIterable, Sendable, Hashable {
 ${cases}
+}`;
+}
+
+const swiftDirectory = resolve(ROOT, 'src/IM/ios/NanoIM');
+const nativeSource = globSync('**/*.swift', {cwd:swiftDirectory})
+  .filter(file => resolve(swiftDirectory,file) !== SWIFT_OUT)
+  .map(file => readFileSync(resolve(swiftDirectory,file),'utf8')).join('\n');
+
+function renderSwiftHttpOperations(): string {
+  const declarations: string[] = [];
+  const used = new Set([...nativeSource.matchAll(/\.([A-Za-z]\w*)/g)].map(match => match[1]));
+  for (const [domain, group] of Object.entries(domains)) {
+    for (const [name, operation] of Object.entries(group)) {
+      const route = 'route' in operation ? operation.route : operation;
+      if (!route.url.startsWith('/im/v1/')) continue;
+      const key = domain + name.split(/[-_]/).map(part => part[0].toUpperCase() + part.slice(1)).join('');
+      if (!used.has(key)) continue;
+      // The section selector is an actual path parameter with a different response for each value.
+      const section = domain === 'sections' ? ', section: "' + name + '"' : '';
+      declarations.push(`    static let ${key} = Self("${domain}.${name}", "${route.method}", "${route.url}"${section})`);
+    }
+  }
+  return 'extension IMNativeOperation {\n' + declarations.join('\n') + '\n}';
+}
+
+function renderSwiftHttpRoutes(): string {
+  const rows = Object.entries(imHttpRoutes).filter(([path, route]) => path.startsWith('/im/') && !('websocket' in route));
+  // Fastify gives literal path segments priority over parameters at the same depth.
+  const precedence = (path: string) => path.split('/').map(segment => segment === '*' ? '2' : segment.startsWith(':') ? '1' : '0').join('');
+  rows.sort(([a], [b]) => precedence(a).localeCompare(precedence(b)));
+  const entries = rows.map(([path, route]) => {
+    const methods = route.methods.map(method => {
+      const mode = imHttpRequestBody(method, path as keyof typeof imHttpRoutes);
+      return `"${method}": .${mode}`;
+    });
+    return `        .init("${path}", [${methods.join(', ')}]),`;
+  });
+  const queries = Object.entries(imHttpQueries).filter(([operation]) => operation.includes(' /im/')).map(([operation, rule]) => {
+    const list = (values: readonly string[]) => '[' + values.map(value => JSON.stringify(value)).join(', ') + ']';
+    return `        "${operation}": .init(required: ${list(rule.required)}, optional: ${list(rule.optional)}),`;
+  });
+  const builders: string[] = [];
+  for (const [domain, group] of Object.entries(domains)) {
+    for (const [name, operation] of Object.entries(group)) {
+      const route = 'route' in operation ? operation.route : operation;
+      const key = domain + name[0].toUpperCase() + name.slice(1);
+      if (!nativeSource.includes('IMQuery.' + key + '(')) continue;
+      const fields = getImQueryFields(route.method,route.url);
+      const all = [...fields.required,...fields.optional];
+      const args = all.map(key => key + (fields.required.includes(key) ? ': String' : ': String? = nil'));
+      const pairs = all.map(key => '("' + key + '", ' + key + ')');
+      builders.push(`    static func ${key}(${args.join(', ')}) -> Self {
+        Self([${pairs.join(', ')}])
+    }`);
+    }
+  }
+  return `extension IMHTTPRoute {
+    static let queries: [String: QueryFields] = [
+${queries.join('\n')}
+    ]
+    static let maxParamLength = ${imHttpMaxParamLength}
+    static let generated: [IMHTTPRoute] = [
+${entries.join('\n')}
+    ]
+}
+
+struct IMQuery: Sendable {
+    let items: [URLQueryItem]
+    static let empty = Self([])
+
+    private init(_ pairs: [(String, String?)]) {
+        items = pairs.compactMap { key, value in value.map { URLQueryItem(name: key, value: $0) } }
+    }
+
+${builders.join('\n')}
 }`;
 }
 
@@ -90,26 +203,13 @@ enum WireEnum<Known: RawRepresentable & CaseIterable & Sendable & Hashable>: Cod
 
 ${enums}
 
+${renderSwiftHttpRoutes()}
+
+${renderSwiftHttpOperations()}
+
 /// Server-projected per-recipient notification directive on \`/im/ws/user\`.
 struct UserStreamNotificationHint: Codable, Sendable, Equatable {
-    var eligible: Bool
-    var replayed: Bool?
-    var kind: WireEnum<UserNotificationKindContract>?
-    var dedupe_key: String
-    var is_muted: Bool
-    var mentions_viewer: Bool
-    var conversation_id: String?
-    var conversation_type: String?
-    var conversation_title: String?
-    var conversation_unread: Int?
-    var thread_root_message_id: String?
-    var agent_id: String?
-    var sender_name: String?
-    var preview_text: String?
-    var has_interactive_card: Bool?
-    var attachment_name: String?
-    var tool_name: String?
-    var target_route: String
+${hintFields.map(({name, swift, optional}) => `    var ${name}: ${swift}${optional ? '?' : ''}`).join('\n')}
 }
 `;
 }
@@ -177,42 +277,24 @@ ${enums}
 /// Server-projected per-recipient notification directive on \`/im/ws/user\`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserStreamNotificationHint {
-    pub eligible: bool,
-    #[serde(default)]
-    pub replayed: Option<bool>,
-    #[serde(default)]
-    pub kind: Option<WireEnum<UserNotificationKindContract>>,
-    pub dedupe_key: String,
-    pub is_muted: bool,
-    pub mentions_viewer: bool,
-    #[serde(default)]
-    pub conversation_id: Option<String>,
-    #[serde(default)]
-    pub conversation_type: Option<String>,
-    #[serde(default)]
-    pub conversation_title: Option<String>,
-    #[serde(default)]
-    pub conversation_unread: Option<u64>,
-    #[serde(default)]
-    pub thread_root_message_id: Option<String>,
-    #[serde(default)]
-    pub agent_id: Option<String>,
-    #[serde(default)]
-    pub sender_name: Option<String>,
-    #[serde(default)]
-    pub preview_text: Option<String>,
-    #[serde(default)]
-    pub has_interactive_card: Option<bool>,
-    #[serde(default)]
-    pub attachment_name: Option<String>,
-    #[serde(default)]
-    pub tool_name: Option<String>,
-    pub target_route: String,
+${hintFields.map(({name, rust, optional}) => optional
+  ? `    #[serde(default)]\n    pub ${name}: Option<${rust}>,`
+  : `    pub ${name}: ${rust},`).join('\n')}
 }
 `;
 }
 
+// JavaScriptCore evaluates only this bundled function; no network APIs or application code are loaded.
+const nativeValidator = await build({
+  absWorkingDir: ROOT, entryPoints: ['packages/product-contracts/src/native-http-validation.ts'],
+  bundle: true, write: false, platform: 'browser', target: 'safari17', format: 'iife',
+  globalName: 'IMWire', minify: true, legalComments: 'eof',
+});
+
 const outputs: ReadonlyArray<readonly [string, string]> = [
+  [resolve(ROOT, 'packaging/desktop/windows/WindowsHostArgs.generated.iss'), renderWindowsInstallerArguments()],
+  [resolve(ROOT, 'packaging/windows-host/WindowsHostContract.generated.cs'), renderWindowsHostContract()],
+  [resolve(ROOT,'src/IM/ios/NanoIM/Resources/NativeHTTPValidation.js'), nativeValidator.outputFiles[0]!.text],
   [SWIFT_OUT, renderSwift()],
   [RUST_OUT, renderRust()],
 ];

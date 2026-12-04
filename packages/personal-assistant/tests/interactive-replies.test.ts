@@ -1,9 +1,10 @@
+import { createSingleThread } from './agent-test-ports.js';
+import { agentSessionStores, agentStores, createGlobalAgent } from './global-agent-fixture.js';
 import { expect, it } from 'vitest';
 import type { RelayInput } from '@nano/product-contracts';
 import { NodeStore } from '../src/store.js';
-import { SingleThread } from '../src/single-thread.js';
 import { InboxStore } from '../src/inbox.js';
-import { GlobalAgent, type ProductCall } from '../src/global-agent.js';
+import { type ProductCall } from '../src/global-agent.js';
 import { RelayDeliveryError } from '@nano/channels';
 import { toolPresentation } from '../src/presentation.js';
 import type { RuntimeEvent } from '@nano/product-contracts';
@@ -13,16 +14,15 @@ const input: RelayInput = { agent_id:'a',conversation_id:'c',relay_task_id:'choi
     source_message_id:'card',source_summary:'确认要发给林悦的消息',agent_id:'a',state:{},fields:[{name:'draft',label:'草稿',value:'林悦，周六11点断桥见'}],
   }} };
 it('returns compact upstream diagnostics for recovery and allows a corrected new publication', async () => {
-  const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');
-  store.bind({agentId:'a',sessionId:'main',conversationId:'c',ownerId:'owner',cwd:'/tmp',revision:'1'});
+  const { store, inbox } = agentSessionStores({agentId:'a',sessionId:'main',conversationId:'c',ownerId:'owner',cwd:'/tmp',revision:'1'});
   const detail={code:'invalid_interactive_source',message:'Correct the errors and retry.',errors:[{source:'parser',code:'type-mismatch',component:'Title',statementId:'heading',path:'/size',message:'Invalid size',hint:'Use sm or md'}]};
   let attempts=0;
-  const product=new GlobalAgent({nodeId:'n',ownerId:'owner',store,inbox,agents:[{agentId:'a',revision:'1',provider:'test',model:'test',mode:'single_thread'}],
-    runtime:{onNotification:()=>()=>{},request:async()=>({events:[],durable:true})},
+  const product=createGlobalAgent({nodeId:'n',store,inbox,agents:[{agentId:'a',revision:'1',provider:'test',model:'test',mode:'single_thread'}],
+    runtime:{request:async()=>({events:[],durable:true})},
     relay:{async request(type){if(type==='agent.session.ensure')throw new Error('invalid_scope');if(type==='agent.message'){
       if(++attempts===1)throw new RelayDeliveryError('rejected','rejected','invalid_interactive_source',detail);
       return {type:'ack',payload:{message_id:'fixed',conversation_id:'c'}};
-    }return {type:'result',payload:{ok:true,result:{type:'direct',channel:'web'}}};}},image:async()=>'',onError:error=>{throw error;}});
+    }return {type:'result',payload:{ok:true,result:{type:'direct',channel:'web'}}};}}});
   const interactive={format:'openui',catalog_version:'nano-iui-1',source:'root = Title("Hello", "huge")'};
   const call:ProductCall={method:'send_message',args:{target:'current',text:'Summary',interactive},operationId:'invalid',callId:'invalid',sessionId:'main',rootSessionId:'main',agentId:'a',ownerId:'owner'};
   try {
@@ -38,9 +38,8 @@ it.each([
   {incoming:{...input,message:{...input.message,content:'',interaction_reply:undefined,interactive:{format:'openui',catalog_version:'nano-iui-1',source:'root = Col([Text("周六11点断桥见")])',supersedes_message_id:'previous-card',read_only:true}}}, expected:'周六11点断桥见', label:'Interactive UI content from the message sender'},
 ])('preserves public message content and $label in both Relay and Global Inbox', async ({incoming,expected,label}) => {
   const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');const submissions:any[]=[];
-  const product=new SingleThread({nodeId:'n',ownerId:'owner',store,agents:[{agentId:'a',revision:'1',mode:'single_thread',provider:'test',model:'test',workspace:'/tmp'}],
-    runtime:{onNotification:()=>()=>{},async request(method,args){if(method==='session.submit')submissions.push(args);if(method==='session.lookup')return{accepted:false};return{events:[],durable:true};}},
-    relay:{request:async()=>({type:'ack',payload:{}})},image:async()=>'',onError:error=>{throw error;}});
+  const product=createSingleThread({nodeId:'n',store,agents:[{agentId:'a',revision:'1',mode:'single_thread',provider:'test',model:'test',workspace:'/tmp'}],
+    runtime:{async request(method,args){if(method==='session.submit')submissions.push(args);if(method==='session.lookup')return{accepted:false};return{events:[],durable:true};}}});
   try{
     await product.receive(incoming);inbox.receive(incoming,true);
     const page=inbox.read('a','main','read',{target:'c'});
@@ -55,11 +54,11 @@ it.each([
   }finally{await product.stop();store.close();inbox.close();}
 });
 it.each([['web',''],['web','摘要'],['feishu','摘要']])('publishes immutable UI identities for %s with optional text %j', async (channel,text) => {
-  const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');const sent:any[]=[];
+  const { store, inbox } = agentStores();const sent:any[]=[];
   store.bind({agentId:'a',sessionId:'main',conversationId:'c',ownerId:'owner',cwd:'/tmp',revision:'1'});
   const agents=[{agentId:'a',revision:'1',provider:'test',model:'test',mode:'single_thread' as const,features:{intelligent_ui:true}}];
-  const product=new GlobalAgent({nodeId:'n',ownerId:'owner',store,inbox,agents,runtime:{onNotification:()=>()=>{},request:async()=>({events:[],durable:true})},
-    relay:{async request(type,payload){if(type==='agent.session.ensure')throw new Error('invalid_scope');if(type==='agent.message'){sent.push(payload);return{type:'ack',payload:{message_id:'card',conversation_id:'c'}};}return{type:'result',payload:{ok:true,result:{type:'direct',channel}}};}},image:async()=>'',onError:error=>{throw error;}});
+  const product=createGlobalAgent({nodeId:'n',store,inbox,agents,runtime:{request:async()=>({events:[],durable:true})},
+    relay:{async request(type,payload){if(type==='agent.session.ensure')throw new Error('invalid_scope');if(type==='agent.message'){sent.push(payload);return{type:'ack',payload:{message_id:'card',conversation_id:'c'}};}return{type:'result',payload:{ok:true,result:{type:'direct',channel}}};}}});
   store.recordEvents('main',[{seq:1,time:1,type:'tool/call',data:{turn:1,callId:'send-card',name:'send_message',arguments:'{}'}}]);
   const interactive={format:'openui',catalog_version:'nano-iui-1',source:'root = Stack([TextContent("选项")])'};
   const call:ProductCall={method:'send_message',args:{target:'current',text,interactive},operationId:'send-card',callId:'send-card',sessionId:'main',rootSessionId:'main',agentId:'a',ownerId:'owner'};
@@ -73,9 +72,9 @@ it.each([['web',''],['web','摘要'],['feishu','摘要']])('publishes immutable 
 });
 it('closes a delivered interactive reply without streaming or publishing its closing sentinel', async () => {
   const store=new NodeStore(':memory:','owner');const frames:any[]=[];let submitted=false;let events:any[]=[];let notify:any;
-  const product=new SingleThread({nodeId:'n',ownerId:'owner',store,agents:[{agentId:'a',revision:'1',mode:'single_thread',provider:'test',model:'test',workspace:'/tmp'}],
+  const product=createSingleThread({nodeId:'n',store,agents:[{agentId:'a',revision:'1',mode:'single_thread',provider:'test',model:'test',workspace:'/tmp'}],
     runtime:{onNotification(listener){notify=listener;return()=>{};},async request(method){if(method==='session.submit')submitted=true;if(method==='session.lookup')return{accepted:submitted,turn:1};return{events,durable:true};}},
-    relay:{async request(_type,payload){frames.push(payload);return{type:'ack',payload:{message_id:'process'}};}},image:async()=>'',onError:error=>{throw error;}});
+    relay:{async request(_type,payload){frames.push(payload);return{type:'ack',payload:{message_id:'process'}};}}});
   try {
     await product.receive({...input,metadata:{conversation_type:'direct'}});
     const sessionId=store.bindingFor('a','c')!.sessionId;
@@ -97,9 +96,8 @@ it('supplies private background as optional non-authorizing data in both agent m
   const store=new NodeStore(':memory:','owner'),inbox=new InboxStore(':memory:');const submissions:any[]=[];
   const background={source_message_id:'card',source_summary:'对比',agent_id:'a',state:{'$step':'2'},fields:[{name:'step',label:'步骤',value:'2'}]};
   const natural={...input,message:{...input.message,content:'为什么这一步不同？',interaction_reply:undefined},metadata:{conversation_type:'direct',interaction_contexts:[background]}};
-  const product=new SingleThread({nodeId:'n',ownerId:'owner',store,agents:[{agentId:'a',revision:'1',mode:'single_thread',provider:'test',model:'test',workspace:'/tmp'}],
-    runtime:{onNotification:()=>()=>{},async request(method,args){if(method==='session.submit')submissions.push(args);if(method==='session.lookup')return{accepted:false};return{events:[],durable:true};}},
-    relay:{request:async()=>({type:'ack',payload:{}})},image:async()=>'',onError:error=>{throw error;}});
+  const product=createSingleThread({nodeId:'n',store,agents:[{agentId:'a',revision:'1',mode:'single_thread',provider:'test',model:'test',workspace:'/tmp'}],
+    runtime:{async request(method,args){if(method==='session.submit')submissions.push(args);if(method==='session.lookup')return{accepted:false};return{events:[],durable:true};}}});
   try{
     await product.receive(natural);inbox.receive(natural,true);
     const page=inbox.read('a','main','natural-read',{target:'c'});
@@ -111,15 +109,14 @@ it('supplies private background as optional non-authorizing data in both agent m
 });
 
 it.each(['unknown','not-sent'] as const)('publishes screenshot attachments and preserves %s dispatch receipts', async delivery => {
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
-  store.bind({agentId:'a', sessionId:'main', conversationId:'c', ownerId:'owner', cwd:'/tmp', revision:'1'});
+  const { store, inbox } = agentSessionStores({agentId:'a', sessionId:'main', conversationId:'c', ownerId:'owner', cwd:'/tmp', revision:'1'});
   const image = {url:'/im/v1/conversations/c/images/one', content_type:'image/png', file_name:'before.png'};
   const sent: Record<string, unknown>[] = [];
   let uploads = 0;
   let receiptAvailable = false;
-  const product = new GlobalAgent({nodeId:'n', ownerId:'owner', store, inbox,
+  const product = createGlobalAgent({nodeId:'n', store, inbox,
     agents:[{agentId:'a', revision:'1', provider:'test', model:'test', mode:'single_thread'}],
-    runtime:{onNotification:()=>()=>{}, request:async()=>({events:[], durable:true})},
+    runtime:{ request:async()=>({events:[], durable:true})},
     relay:{async request(type, payload) {
       if (type === 'agent.message') {
         sent.push(payload);
@@ -127,9 +124,7 @@ it.each(['unknown','not-sent'] as const)('publishes screenshot attachments and p
       }
       if (type === 'agent.message.status') return {type:'ack', payload:{found:receiptAvailable, message_id:'m', conversation_id:'c'}};
       return {type:'result', payload:{ok:true, result:{type:'direct', channel:'web'}}};
-    }},
-    image:async()=>'', uploadScreenshot:async () => { uploads++; return image; },
-    onError:error=>{throw error;},
+    }}, uploadScreenshot:async () => { uploads++; return image; },
   });
   const interactive = {format:'openui', catalog_version:'nano-iui-1', source:'root = AttachmentImage(1, "Before")'};
   const call: ProductCall = {method:'send_message', args:{target:'current', text:'Before', local_images:['/tmp/before.png'], interactive},

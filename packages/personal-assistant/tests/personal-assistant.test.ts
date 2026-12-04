@@ -28,7 +28,10 @@ function fixture(decision = 'deny', uploadScreenshot?: ScreenshotUploader) {
     if(type==='pa.action.commit')result={state:'confirmed',message_id:'m',conversation_id:'c_peer'};
     return {type:type+'.result',payload:{ok:true,result}};
   }};
-  const pa=new PersonalAssistant({nodeId:'node',ownerId:'owner',agents:[config],store,inbox,runtime,relay,uploadScreenshot,onError:()=>{}});
+  const pa = new PersonalAssistant({
+    nodeId: 'node', ownerId: 'owner', agents: [config], store, inbox, runtime, relay, uploadScreenshot,
+    queryConversation: (_, args) => relay.request('conversation.query', args), onError: () => {},
+  });
   const call:ProductCall={method:'send_message',args:{target:'conversation:c_peer',text:'Private budget'},operationId:'op',callId:'tool',sessionId:'main',rootSessionId:'main',agentId:'pa',ownerId:'owner'};
   return {pa,store,inbox,config,binding,calls,reviews,call,runtime,relay};
 }
@@ -247,7 +250,10 @@ it('binds representation to the actual root tool, freezes it across retries, and
 it('allows a reduced incident notice after a known denial but never replaces an unknown send',async()=>{
  const f=fixture('deny');f.call.args.incident_ref='incident';
  try {
-  expect(await f.pa.send(f.config,f.binding,f.call)).toMatchObject({status:'deny'});
+  const denied = await f.pa.send(f.config,f.binding,f.call);
+  expect(denied).toMatchObject({status:'deny'});
+  expect(String((denied as {message?:string}).message)).toContain('without claiming a send attempt failed');
+  expect(String((denied as {message?:string}).message).toLowerCase()).not.toMatch(/draft|todo|task_graph/);
   f.runtime.request=async()=>({decision:'allow',reason:'Reduced disclosure'});
   const original=f.relay.request;
   f.relay.request=async(type,payload)=>type==='pa.action.review-result'?{type:'ack',payload:{ok:true,result:{verdict_ref:'v'}}}:original(type,payload);
@@ -327,6 +333,7 @@ it('stages PA local_files privately in owner DM before review and reconciles unk
   const f = fixture('allow');
   const pa = new PersonalAssistant({
     nodeId: 'node', ownerId: 'owner', agents: [f.config], store: f.store, inbox: f.inbox, runtime: f.runtime, relay: f.relay,
+    queryConversation: (_, args) => f.relay.request('conversation.query', args),
     uploadAttachment: async request => {
       expect(request).toMatchObject({ agentId: 'pa', conversationId: 'c_owner', path: '/tmp/metrics.csv' });
       uploads++;
@@ -356,5 +363,40 @@ it('stages PA local_files privately in owner DM before review and reconciles unk
     expect(f.reviews).toHaveLength(1);
     await expect(pa.send(f.config, f.binding, call)).resolves.toMatchObject({ status: 'sent', message_id: 'm-csv' });
     expect(uploads).toBe(1);
+  } finally { f.inbox.close(); f.store.close(); }
+});
+
+it('projects and clears personal_owner_can_read and personal_conversation_url from trusted pa.source.admit', async () => {
+  const f = fixture();
+  let admitPayload: Record<string, unknown> = {
+    allowed: true, is_owner: false, delivery: 'participant', conversation_type: 'direct', channel: 'web',
+    owner_can_read: true, conversation_url: 'https://im.example/chat/c_peer',
+  };
+  f.relay.request = async (type, payload) => {
+    f.calls.push({ type, payload });
+    return { type: `${type}.result`, payload: { ok: true, result: admitPayload } };
+  };
+  try {
+    const input: any = {
+      relay_task_id: 'rt-1', agent_id: 'pa', conversation_id: 'c_peer',
+      message: { id: 'm-1', sender_user_id: 'bob', sender_type: 'user', content: 'Hi PA', attachments: [] },
+      metadata: { personal_owner_can_read: false, personal_conversation_url: 'https://stale.invalid/chat/old' },
+    };
+    expect(await f.pa.source(f.config, input)).toBe(true);
+    expect(input.metadata.personal_owner_can_read).toBe(true);
+    expect(input.metadata.personal_conversation_url).toBe('https://im.example/chat/c_peer');
+
+    admitPayload = {
+      allowed: true, is_owner: false, delivery: 'participant', conversation_type: 'group', channel: 'web',
+      owner_can_read: false, conversation_url: 'https://should-be-ignored.invalid/chat/c_peer',
+    };
+    expect(await f.pa.source(f.config, input)).toBe(true);
+    expect(input.metadata.personal_owner_can_read).toBe(false);
+    expect(input.metadata.personal_conversation_url).toBeUndefined();
+
+    admitPayload = { allowed: true, is_owner: true, delivery: 'participant', conversation_type: 'direct', channel: 'web' };
+    expect(await f.pa.source(f.config, input)).toBe(true);
+    expect(input.metadata.personal_owner_can_read).toBeUndefined();
+    expect(input.metadata.personal_conversation_url).toBeUndefined();
   } finally { f.inbox.close(); f.store.close(); }
 });

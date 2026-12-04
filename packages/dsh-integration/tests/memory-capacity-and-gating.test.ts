@@ -1,17 +1,17 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { approvalDefaults } from '@nano/product-contracts';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 const builtinSkillsPath = fileURLToPath(new URL('../../personal-assistant/assets/skills/', import.meta.url));
 
 it('deduplicates <updated-formal-memory> and <proactive-policy> within a window and enforces Dreaming minSourceTokens, agent-task non-bypass, maxDeferDays, and silent-vacation cycle advancement', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-memory-capacity-gating-'));
+  const { home, startClient, removeHome } = await nativeRuntimeHome('nano-memory-capacity-gating-');
   let client: RuntimeClient | undefined;
   let logs = '';
 
@@ -44,8 +44,8 @@ export function apply(ctx) {
 
       if (runNo === 1) {
         // Night 1 (initial seed bypass): First attempt violates 2,000-char proactive section cap -> repair splits playbook into knowledge/proactivity-policy.md!
-        const oversizedProactive = '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n### 积极盯紧与提前备料\\n- ' + '细则'.repeat(1050) + '\\n\\n## Topics\\n\\n- Owner: 林默（偏好简洁结论先行）。\\n';
-        const validEntry = '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n### 积极盯紧与提前备料\\n- 跨天待办与晨报巡检（详见 [主动策略细则](knowledge/proactivity-policy.md)）。\\n\\n### 触达时机与汇总方式\\n- 22:00–08:30 静默，09:00 合并晨报。\\n\\n## Topics\\n\\n- Owner: 林默（偏好简洁结论先行）。\\n';
+        const oversizedProactive = '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n### 积极盯紧与提前备料\\n- ' + '细则'.repeat(1050) + '\\n\\n## 用户画像与稳定偏好\\n\\n- Owner: 林默（偏好简洁结论先行）。\\n';
+        const validEntry = '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n### 积极盯紧与提前备料\\n- 跨天待办与晨报巡检（详见 [主动策略细则](knowledge/proactivity-policy.md)）。\\n\\n### 触达时机与汇总方式\\n- 22:00–08:30 静默，09:00 合并晨报。\\n\\n## 用户画像与稳定偏好\\n\\n- Owner: 林默（偏好简洁结论先行）。\\n';
         const policyDoc = '# 主动策略细则\\n\\n- 晨报合并待拍板卡与当日最高优事项，单条不超过 5 点。\\n';
         const calls = [
           ['read', { file_path: stage + '/MEMORY.md' }],
@@ -78,7 +78,7 @@ export function apply(ctx) {
         ['read', { file_path: stage + '/MEMORY.md' }],
         ['write', {
           file_path: stage + '/MEMORY.md',
-          content: '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n### 积极盯紧与提前备料\\n- 跨天待办与晨报巡检（详见 [主动策略细则](knowledge/proactivity-policy.md)）。\\n\\n### 触达时机与汇总方式\\n- 22:00–08:30 静默，09:00 合并晨报。\\n\\n## Topics\\n\\n- Owner: 林默（偏好简洁结论先行；批次 #' + runNo + ' 已合入）。\\n',
+          content: '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n### 积极盯紧与提前备料\\n- 跨天待办与晨报巡检（详见 [主动策略细则](knowledge/proactivity-policy.md)）。\\n\\n### 触达时机与汇总方式\\n- 22:00–08:30 静默，09:00 合并晨报。\\n\\n## 用户画像与稳定偏好\\n\\n- Owner: 林默（偏好简洁结论先行；批次 #' + runNo + ' 已合入）。\\n',
         }],
         ['bash', {
           description: 'Commit consolidated update',
@@ -106,15 +106,13 @@ export function apply(ctx) {
       { insert: [{ id: 'capacity-gating-probe', name: join(home, 'probe.mjs') }] },
     ]);
 
-    client = new RuntimeClient({
-      home,
-      cwd: home,
+    client = startClient({
       env: { TZ: 'UTC', NANO_TEST_KEY: 'fixture' },
       onLog: text => { logs += text; },
     });
 
     registerNoopTaskHosts(client);
-    client.rpc.handle('product.task_execution.ack', () => null);
+    client.rpc.handle('product.task_execution.ack', () => ({ok:true}));
     client.rpc.handle('product.proactive.sync_observations', () => ({ synced_count: 0, unread_conversations: [] }));
 
     let unconsumedPending: Array<{ messageId: string; conversationId: string; timeMs: number; text: string }> = [];
@@ -248,7 +246,7 @@ export function apply(ctx) {
     expect(textOf('day2-review-2')).not.toContain('<updated-formal-memory');
     expect(textOf('day2-review-2')).toContain('单条不超过 3 点');
     expect(textOf('day2-review-3')).not.toContain('<proactive-policy>');
-    expect(textOf('day2-review-4')).toContain('No topics saved yet.');
+    expect(textOf('day2-review-4')).toContain('暂无已整理的长期记忆。');
     expect(textOf('day2-review-4')).toContain('<proactive-policy>\n(none)\n</proactive-policy>');
     expect(textOf('day2-review-5')).not.toContain('<updated-formal-memory');
     expect(textOf('day2-review-5')).not.toContain('<proactive-policy>');
@@ -304,7 +302,6 @@ export function apply(ctx) {
   } catch (error) {
     throw new Error(`${String(error)}\n${logs}`, { cause: error });
   } finally {
-    await client?.shutdown();
-    await rm(home, { recursive: true, force: true });
+    await removeHome(client, 'shutdown');
   }
 }, 60_000);

@@ -1,28 +1,31 @@
-import { cp, mkdtemp, mkdir, writeFile, readFile, rm, readdir } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { submitOwnerText } from './helpers/native-session.js';
+import { cp, mkdir, writeFile, readFile, rm, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 const contextTools = ['get_context_remaining', 'history', 'new_context', 'notes'];
 
 it('keeps empty business tools and Skills empty while retaining context management, and restores a subset', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-capabilities-')); let client: RuntimeClient | undefined; let logs = '';
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-capabilities-');
+  let client: RuntimeClient | undefined;
+  let logs = '';
   const root = join(home, 'skills'); await mkdir(join(root, 'local-skill'), { recursive: true });
   await writeFile(join(root, 'local-skill', 'SKILL.md'), '---\nname: local-skill\ndescription: Selected test guidance\n---\nLOCAL_SKILL_BODY');
   const config = { agentId: 'a', knowledge: {memoryMode: 'legacy'}, revision: '1', provider: 'deepseek-official', model: 'deepseek-flash', toolAllowlist: [] as string[],
     skillSelection: { mode: 'explicit_allowlist', names: [] as string[] }, skillRoots: [{ path: root, source: 'workspace' }], features: { intelligent_ui: false, task_graph: false, memory_curation: false, skill_creation: false, cron_scheduling: false, heartbeat: false } };
   try {
-    await writeFile(join(home, 'hang.mjs'), `export const name = 'hang'; export const inject = ['llm']; export function apply(ctx) { ctx.on('llm/stream', async function* (options) { if (options.signal.aborted) return; await new Promise(resolve => options.signal.addEventListener('abort', resolve, { once: true })); }); }`);
-    await prepareProfile(home, [{ insert: [{ id: 'hang', name: join(home, 'hang.mjs') }] }]); client = new RuntimeClient({ home, cwd: home, onLog: text => { logs += text; } });
+    await installTestPlugin('hang', 'hang.mjs', `export const name = 'hang'; export const inject = ['llm']; export function apply(ctx) { ctx.on('llm/stream', async function* (options) { if (options.signal.aborted) return; await new Promise(resolve => options.signal.addEventListener('abort', resolve, { once: true })); }); }`);
+    client = startClient({ onLog: text => { logs += text; } });
     registerNoopTaskHosts(client);
     await client.rpc.request('initialize', { protocol: 1, agents: [config, { ...config, agentId: 'g', mode: 'global' }, { ...config, agentId: 'b', toolAllowlist: undefined, skillSelection: { mode: 'default_discovery', names: [] } }], bindings: [] });
     for (const agentId of ['a', 'b', 'g']) await client.rpc.request('session.ensure', { sessionId: `session-${agentId}`, agentId, revision: '1', ownerId: 'owner', cwd: home });
     const read = (id: string) => client!.rpc.request('session.capabilities', { sessionId: `session-${id}` }) as Promise<{ tools: string[]; skills: { name: string }[]; prompt: unknown }>;
     expect((await read('a')).tools.sort()).toEqual(contextTools);
-    expect((await read('g')).tools.sort()).toEqual([...contextTools, 'conversations', 'download_attachment', 'inbox', 'read_messages', 'read_worker', 'search_messages', 'send_message', 'threads', 'delegate_worker'].sort());
+    expect((await read('g')).tools.sort()).toEqual([...contextTools, 'conversations', 'download_attachment', 'events', 'inbox', 'propose_event_source', 'read_messages', 'read_worker', 'search_messages', 'send_message', 'threads', 'delegate_worker'].sort());
     expect((await read('g')).tools).not.toContain('list_agents');
     expect((await read('g')).tools).not.toContain('interrupt_agent');
     expect((await read('a')).skills).toEqual([]);
@@ -47,7 +50,7 @@ it('keeps empty business tools and Skills empty while retaining context manageme
     expect(selectedPreview.skills.map(skill=>skill.name)).toEqual(selected.skills.map(skill=>skill.name));
 
     expect((await read('b')).tools).toContain('task_graph');
-    await client.rpc.request('session.submit', { sessionId: 'session-a', inputId: 'busy', mode: 'followup', content: [{ type: 'text', text: 'wait' }], source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: 'busy' } });
+    await submitOwnerText(client, 'session-a', 'busy', 'wait');
     await expect.poll(async () => (await client!.rpc.request('session.observe', { sessionId: 'session-a' }) as { status: string }).status).toBe('running');
     let renamed = false;
     const rename = client.rpc.request('configuration.apply', { ...config, revision: '2-renamed', toolAllowlist: ['read', 'skill'], skillSelection: { mode: 'explicit_allowlist', names: ['local-skill'] } }).then(() => { renamed = true; });
@@ -67,11 +70,13 @@ it('keeps empty business tools and Skills empty while retaining context manageme
     expect(JSON.stringify((await read('a')).prompt)).toContain('AFTER_IDLE_581');
     await client.shutdown(); client = undefined;
   } catch (error) { throw new Error(`${String(error)}\n${logs}`, { cause: error }); }
-  finally { if (client) { client.process.kill('SIGKILL'); await client.exited; } await rm(home, { recursive: true, force: true }); }
+  finally { await removeHome(client, 'SIGKILL'); }
 }, 40_000);
 
 it('shadows owner tools in one workspace, constrains actual dispatch, and rebuilds after restart', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-extension-')); let client: RuntimeClient | undefined; let logs = '';
+  const { home, startClient, removeHome } = await nativeRuntimeHome('nano-extension-');
+  let client: RuntimeClient | undefined;
+  let logs = '';
   const global = join(home, 'global.json'); const workspace = join(home, 'workspace.json');
   const ptcHref = JSON.stringify(new URL('../node_modules/@deepseek-ai/dsh-tool-executor-ptc/lib/index.js', import.meta.url).href);
   await writeFile(join(home, 'plugin.mjs'), `import * as PtcExecutor from ${ptcHref};
@@ -118,7 +123,7 @@ export function apply(ctx) {
   try {
     await prepareProfile(home, [{ insert: [{ id: 'fixture-probe', name: join(home, 'probe.mjs') }] }]);
     for (let run = 0; run < 2; run++) {
-      client = new RuntimeClient({ home, cwd: home, onLog: text => { logs += text; } });
+      client = startClient({ onLog: text => { logs += text; } });
       registerNoopTaskHosts(client);
       await client.rpc.request('initialize', { protocol: 1, agents, bindings: run ? bindings : [] });
       for (const binding of bindings) await client.rpc.request('session.ensure', binding);
@@ -142,11 +147,13 @@ export function apply(ctx) {
       for (const binding of bindings) await rm(join(home, binding.sessionId + '.json'));
     }
   } catch (error) { throw new Error(`${String(error)}\n${logs}`, { cause: error }); }
-  finally { if (client) { client.process.kill('SIGKILL'); await client.exited; } await rm(home, { recursive: true, force: true }); }
+  finally { await removeHome(client, 'SIGKILL'); }
 }, 25_000);
 
  it('discovers copied skills in the same session while disabled names survive reload', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-skill-import-')); let client: RuntimeClient | undefined; let logs = '';
+  const { home, startClient, removeHome } = await nativeRuntimeHome('nano-skill-import-');
+  let client: RuntimeClient | undefined;
+  let logs = '';
   const root = join(home, 'skills'); await mkdir(root);
   const writeSkill = async (name: string) => { await mkdir(join(root, name), {recursive:true}); await writeFile(join(root, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Import fixture\n---\nBODY_${name}`); };
   await writeSkill('blocked');
@@ -156,7 +163,7 @@ export function apply(ctx) {
   try {
     await prepareProfile(home,[{insert:[{id:'load',name:join(home,'load.mjs')}]}]);
     for(let restart=0;restart<2;restart++) {
-      client=new RuntimeClient({home,cwd:home,onLog:text=>{logs+=text;}});
+      client=startClient({ onLog:text=>{logs+=text;} });
       registerNoopTaskHosts(client);
       await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:restart?[binding]:[]});
       await client.rpc.request('session.ensure',binding);
@@ -166,7 +173,7 @@ export function apply(ctx) {
       await expect.poll(skills,{timeout:10000}).toContain('imported');
       for(const name of ['imported','blocked']) {
         const inputId=`${restart}-${name}`;
-        await client.rpc.request('session.submit',{sessionId:'imports',inputId,mode:'followup',content:[{type:'text',text:name}],source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId}});
+        await submitOwnerText(client, 'imports', inputId, name);
         await expect.poll(async()=>((await client!.rpc.request('session.lookup',{sessionId:'imports',inputId})) as {terminal?:unknown}).terminal).toBeTruthy();
         const observed=await client.rpc.request('session.observe',{sessionId:'imports'}) as {events:{type:string;data:{message?:{toolCallId:string;isError?:boolean;content:unknown}}}[]};
         const result=observed.events.findLast(e=>e.type==='tool/result')?.data.message;
@@ -176,16 +183,16 @@ export function apply(ctx) {
       await client.shutdown();client=undefined;
     }
   } catch(error){throw new Error(`${String(error)}\n${logs}`,{cause:error});}
-  finally {if(client){client.process.kill('SIGKILL');await client.exited;}await rm(home,{recursive:true,force:true});}
+  finally { await removeHome(client, 'SIGKILL'); }
 },30000);
 
 it('rejects withdrawal during a native tool execution without blocking unrelated capabilities', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-capability-busy-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-capability-busy-');
   let client: RuntimeClient | undefined;
   const config = {agentId: 'busy', revision: '1', workspace: home, provider: 'deepseek-official', model: 'deepseek-flash',
     features: {intelligent_ui: false, task_graph: false, memory_curation: false, skill_creation: false, cron_scheduling: false, heartbeat: false}, toolAllowlist: ['fixture_hold', 'read']};
   try {
-    await writeFile(join(home, 'fixture.mjs'), `import {writeFile,access} from 'node:fs/promises';
+    await installTestPlugin('capability-busy', 'fixture.mjs', `import {writeFile,access} from 'node:fs/promises';
 export const name='capability-busy'; export const inject=['tools','llm']; export function apply(ctx) {
  ctx.tools.register({name:'fixture_hold',description:'Held operation',parameters:{type:'object',properties:{}},output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:value}]},execute:async(_args,exec)=>{
   await writeFile(process.env.DSH_HOME+'/entered','yes');
@@ -194,12 +201,11 @@ export const name='capability-busy'; export const inject=['tools','llm']; export
  }});
  let called=false;ctx.on('llm/stream',async function*(){if(!called){called=true;yield{type:'block-end',index:0,block:{type:'tool-call',id:'hold',name:'fixture_hold',arguments:'{}'}};yield{type:'finish',reason:{kind:'tool-calls'}};}else{yield{type:'block-end',index:0,block:{type:'text',text:'done'}};yield{type:'finish',reason:{kind:'stop'}};}});
 }`);
-    await prepareProfile(home, [{insert: [{id: 'capability-busy', name: join(home, 'fixture.mjs')}]}]);
-    client = new RuntimeClient({home, cwd: home});
+    client = startClient();
     registerNoopTaskHosts(client);
     await client.rpc.request('initialize', {protocol: 1, agents: [config], bindings: []});
     await client.rpc.request('session.ensure', {agentId: 'busy', revision: '1', sessionId: 'busy-session', ownerId: 'owner', cwd: home});
-    await client.rpc.request('session.submit', {sessionId: 'busy-session', inputId: 'work', mode: 'followup', content: [{type:'text',text:'Execute the selected tool'}], source:{kind:'human',actorId:'owner',channel:'test',messageId:'work'}});
+    await submitOwnerText(client, 'busy-session', 'work', 'Execute the selected tool');
     await expect.poll(async () => (await client!.rpc.request('configuration.usage', {agentId:'busy'}) as {busy: unknown[]}).busy).toContainEqual({kind:'tool', name:'fixture_hold'});
     expect(await client.rpc.request('configuration.prepare', {operationId:'withdraw',fingerprint:'2',config:{...config,revision:'2',toolAllowlist:['read']}})).toMatchObject({ready:false,blocks:[{code:'capability_busy',target:{kind:'tool',name:'fixture_hold'}}]});
     expect(await client.rpc.request('configuration.prepare', {operationId:'other',fingerprint:'3',config:{...config,revision:'3',toolAllowlist:['fixture_hold']}})).toMatchObject({ready:true});
@@ -207,11 +213,11 @@ export const name='capability-busy'; export const inject=['tools','llm']; export
     await writeFile(join(home,'release'),'yes');
     await expect.poll(async () => (await client!.rpc.request('configuration.usage', {agentId:'busy'}) as {busy: unknown[]}).busy).toEqual([]);
     await client.shutdown(); client = undefined;
-  } finally { if (client) {client.process.kill('SIGKILL'); await client.exited;} await rm(home, {recursive:true,force:true}); }
+  } finally { await removeHome(client, 'SIGKILL'); }
 }, 30_000);
 
 it('keeps the packaged skill creator loadable across selections without exposing a user replacement or enabling tools', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-fixed-skill-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-fixed-skill-');
   let client: RuntimeClient | undefined;
   let logs = '';
   const root = join(home, 'skills');
@@ -225,14 +231,13 @@ it('keeps the packaged skill creator loadable across selections without exposing
       await mkdir(join(directory, name), {recursive: true});
       await writeFile(join(directory, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Skill selection fixture\n---\n${body}`);
     }
-    await writeFile(join(home, 'load.mjs'), `export const name='fixed-skill-probe'; export const inject=['llm'];
+    await installTestPlugin('fixed-skill-probe', 'load.mjs', `export const name='fixed-skill-probe'; export const inject=['llm'];
 export function apply(ctx) { const seen=new Set(); ctx.on('llm/stream', async function* (options) {
  const last=options.messages.findLast(m=>m.role==='user' && m.source?.kind==='user');
  if(seen.has(last.id)){yield {type:'block-end',index:0,block:{type:'text',text:'done'}};yield {type:'finish',reason:{kind:'stop'}};return;}
  seen.add(last.id);yield {type:'block-end',index:0,block:{type:'tool-call',id:last.id+'-load',name:'skill',arguments:JSON.stringify({name:'skill-creator'})}};yield {type:'finish',reason:{kind:'tool-calls'}};
 }); }`);
-    await prepareProfile(home, [{insert: [{id: 'fixed-skill-probe', name: join(home, 'load.mjs')}]}]);
-    client = new RuntimeClient({home, cwd: home, onLog: text => { logs += text; }});
+    client = startClient({ onLog: text => { logs += text; } });
     registerNoopTaskHosts(client);
     const agents = ['explicit_allowlist', 'explicit_denylist', 'default_discovery'].map((mode, i) => ({
       agentId: `fixed-${i}`, workspace: join(home, `owner-${i}`), revision: '1', provider: 'deepseek-official', model: 'deepseek-flash',
@@ -255,7 +260,7 @@ export function apply(ctx) { const seen=new Set(); ctx.on('llm/stream', async fu
       const catalog = await client.rpc.request('configuration.catalog', {agentId: config.agentId, cwd: home}) as {skills: {name: string}[]};
       expect(catalog.skills.map(skill => skill.name)).toContain('optional');
       expect(catalog.skills.map(skill => skill.name)).not.toContain('skill-creator');
-      await client.rpc.request('session.submit', {sessionId, inputId: sessionId, mode: 'followup', content: [{type: 'text', text: 'Load the creator'}], source: {kind: 'human', actorId: 'owner', channel: 'test', messageId: sessionId}});
+      await submitOwnerText(client, sessionId, sessionId, 'Load the creator');
       await expect.poll(async () => (await client!.rpc.request('session.lookup', {sessionId, inputId: sessionId}) as {terminal?: unknown}).terminal).toBeTruthy();
       const observed = await client.rpc.request('session.observe', {sessionId}) as {events: {type: string; data: {message?: {isError?: boolean; content: unknown}}}[]};
       const result = observed.events.findLast(event => event.type === 'tool/result')?.data.message;
@@ -268,21 +273,20 @@ export function apply(ctx) { const seen=new Set(); ctx.on('llm/stream', async fu
     await client.shutdown(); client = undefined;
     await expect(readFile(join(builtin, '.usage.json'), 'utf8')).rejects.toMatchObject({code: 'ENOENT'});
   } catch (error) { throw new Error(`${String(error)}\n${logs}`, {cause: error}); }
-  finally { if (client) {client.process.kill('SIGKILL'); await client.exited;} await rm(home, {recursive: true, force: true}); }
+  finally { await removeHome(client, 'SIGKILL'); }
 }, 30_000);
 
 it('reclaims temporary catalog Sessions without adding them to the execution home', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-catalog-lifecycle-'));
+  const { home, startClient, removeHome } = await nativeRuntimeHome('nano-catalog-lifecycle-');
   let client: RuntimeClient | undefined;
   try {
     await prepareProfile(home);
-    client = new RuntimeClient({home, cwd:home});
+    client = startClient();
     await client.rpc.request('initialize', {protocol:1, agents:[{agentId:'a',revision:'1',provider:'deepseek-official',model:'deepseek-flash'}], bindings:[]});
     for (let i=0; i<3; i++) await client.rpc.request('configuration.catalog', {agentId:'a',cwd:home});
     const sessions = await readdir(join(home,'sessions'), {recursive:true}).catch(error => {if(error.code==='ENOENT')return [];throw error;});
     expect(sessions.filter(name=>/(^|[/\\])preview-/.test(name))).toEqual([]);
   } finally {
-    if(client){client.process.kill('SIGKILL');await client.exited;}
-    await rm(home,{recursive:true,force:true});
+    await removeHome(client, 'SIGKILL');
   }
 }, 30_000);

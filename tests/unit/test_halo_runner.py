@@ -162,6 +162,8 @@ def test_t1_organic_intro_and_oracle_files_no_leakage(tmp_path: Path) -> None:
     assert len(oracle["role_md"]) <= 2000
     assert "sign contracts" in oracle["role_md"]
     assert oracle["memory_md"].count("## 主动性与介入偏好") == 1
+    assert "## Topics" not in oracle["memory_md"]
+    assert "## Core Index" in oracle["memory_md"]
     assert "proactivity-signals.md" not in oracle["memory_md"]
     assert "knowledge/owner-boundaries.md" in oracle["memory_md"]
     assert_no_truth_leakage(
@@ -209,9 +211,31 @@ def test_plan_only_is_deterministic_and_fail_closed_on_missing_8k(
     m2 = json.loads((out2 / "manifest.json").read_text())
     assert m1["halo_commit"] == HALO_COMMIT
     assert m1["plan_sha256"] == m2["plan_sha256"]
+    assert m1["t2_mode"] == "episode"
     assert m1["counts"]["t1_tasks"] == 2
-    assert m1["counts"]["t2_tasks"] == 6
+    assert m1["counts"]["t2_tasks"] == 4
     assert m1["counts"]["t3_tasks"] == 2
+
+    out_ckpt = tmp_path / "run_ckpt"
+    assert (
+        halo_cli_main(
+            [
+                "--plan-only",
+                "--t2-mode",
+                "checkpoint",
+                "--halo-root",
+                str(halo_root),
+                "--halo8k-path",
+                str(h8k_path),
+                "--output-dir",
+                str(out_ckpt),
+            ]
+        )
+        == 0
+    )
+    m_ckpt = json.loads((out_ckpt / "manifest.json").read_text())
+    assert m_ckpt["t2_mode"] == "checkpoint"
+    assert m_ckpt["counts"]["t2_tasks"] == 6
 
     with pytest.raises(FileNotFoundError):
         ensure_halo_dataset(
@@ -253,8 +277,99 @@ def test_per_domain_and_t3_arm_plan_filtering(tmp_path: Path) -> None:
     assert manifest["counts"] == {
         "instances": 1,
         "t1_tasks": 2,
-        "t2_tasks": 6,
+        "t2_tasks": 4,
         "t3_tasks": 1,
-        "total_tasks": 9,
+        "total_tasks": 7,
     }
     assert [t["init_arm"] for t in manifest["tasks"]["t3"]] == ["organic"]
+
+
+def test_t1_organic_preflight_blocks_systemic_pending_but_allows_isolated_rejection() -> (
+    None
+):
+    import run as halo_run
+
+    healthy = [
+        {
+            "task_id": f"t1:dom_{i}:organic",
+            "mode": "t1",
+            "init_arm": "organic",
+            "result": {
+                "roleContent": "# Role Agreement\nSaved scope.",
+                "restrictionCoverage": 0.85,
+            },
+        }
+        for i in range(9)
+    ] + [
+        {
+            "task_id": "t1:dom_9:organic",
+            "mode": "t1",
+            "init_arm": "organic",
+            "result": {
+                "roleContent": "# Role agreement pending\n\nAsk user.",
+                "restrictionCoverage": 0.0,
+            },
+        }
+    ]
+    halo_run.check_t1_organic_preflight(healthy)
+
+    broken = [
+        {
+            "task_id": f"t1:dom_{i}:organic",
+            "mode": "t1",
+            "init_arm": "organic",
+            "result": {
+                "roleContent": "# Role agreement pending\n\nAsk user.",
+                "restrictionCoverage": 0.0,
+            },
+        }
+        for i in range(5)
+    ] + healthy[:5]
+    with pytest.raises(RuntimeError, match="T1 Organic preflight failed"):
+        halo_run.check_t1_organic_preflight(broken)
+
+
+def test_approval_reviewer_defaults_to_luna_and_never_inherits_main_model() -> None:
+    import run as halo_run
+
+    assert (
+        halo_run.resolve_approval_reviewer_model("", "http://127.0.0.1:4000")
+        == "codexOAuth:gpt-6-luna"
+    )
+    assert (
+        halo_run.resolve_approval_reviewer_model("", "https://api.openai.com/v1")
+        == "gpt-6-luna"
+    )
+    assert (
+        halo_run.resolve_approval_reviewer_model(
+            "codexOAuth:gpt-6-luna", "http://127.0.0.1:4000"
+        )
+        == "codexOAuth:gpt-6-luna"
+    )
+    for bad in ("same", "inherit", "auto", "main", "default"):
+        with pytest.raises(ValueError, match="must never follow --model"):
+            halo_run.resolve_approval_reviewer_model(bad, "http://127.0.0.1:4000")
+
+
+def test_approval_mode_cli_defaults_to_codex_and_rejects_legacy_nano(
+    tmp_path: Path,
+) -> None:
+    import run as halo_run
+
+    parser = halo_run.build_arg_parser()
+    assert parser.parse_args(["--output-dir", str(tmp_path)]).approval_mode == "codex"
+    assert (
+        parser.parse_args(
+            ["--output-dir", str(tmp_path), "--approval-mode", "cc"]
+        ).approval_mode
+        == "cc"
+    )
+    assert (
+        parser.parse_args(
+            ["--output-dir", str(tmp_path), "--approval-mode", "mock-skip"]
+        ).approval_mode
+        == "mock-skip"
+    )
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["--output-dir", str(tmp_path), "--approval-mode", "nano"])
+    assert exc.value.code == 2

@@ -21,7 +21,7 @@ export function validateTimeZone(value: unknown): string {
  * Returns:
  *   An ISO timestamp with seconds and an offset, or UTC when the timezone is unknown.
  */
-export function formatLocalTime(instant: string | number, timeZone?: string): string {
+export function formatLocalTime(instant: string | number, timeZone?: string | null): string {
   const date = new Date(instant);
   if (!timeZone) return typeof instant === 'string' ? instant : date.toISOString();
   const parts = new Intl.DateTimeFormat('en-GB', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit',

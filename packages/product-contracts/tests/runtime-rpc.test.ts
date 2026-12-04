@@ -3,6 +3,7 @@ import {
   decodeRuntimeInput, decodeRuntimeResult, dispatchRuntime, isRuntimeMethod, runtimeMethods,
   typedRuntimeRequest, type RuntimeHandlerMap,
 } from '../src/runtime-rpc.js';
+import { checkProductCall } from '../src/runtime-product-call.js';
 
 // Product methods registered in the parent of refactor-783, including the direct stopped-host Work reader.
 const baseline = [
@@ -11,7 +12,7 @@ const baseline = [
   'session.work.check', 'session.work.root', 'session.work.children', 'session.work.child', 'session.work.targets',
   'session.work.workers.confirm', 'schedule.command', 'schedule.evidence', 'schedule.wait.inspect',
   'task.context.passive', 'task.execution.block', 'task.execution.changed',
-  'runtime.timezone', 'runtime.clock.advance',
+  'runtime.timezone', 'runtime.clock.advance', 'runtime.workers.catalog.updated', 'runtime.approval.reviewer.updated',
   'knowledge.facts', 'knowledge.acknowledge', 'knowledge.sources.pending', 'knowledge.sources.sync',
   'workflow.pending', 'workflow.acknowledge', 'approval.answer', 'configuration.selection', 'pa.review',
 ];
@@ -94,5 +95,16 @@ describe('runtime RPC', () => {
     expect(decodeRuntimeResult('pa.review', reviewInput, overflowReview)).toBe(overflowReview);
     expect(() => decodeRuntimeResult('pa.review', reviewInput, {...batchReview, decisions: [{id: 'm1', decision: 'invalid', reason: 'x'}]})).toThrow('decisions');
     expect(() => decodeRuntimeResult('pa.review', reviewInput, {...overflowReview, error_code: 'other'})).toThrow('error_code');
+  });
+
+  it('validates search_messages alternates in product call envelopes', () => {
+    expect(() => checkProductCall('input', {
+      method: 'search_messages',
+      args: { query: 'deploy', alternates: ['发布', 'rollout'] },
+    }, undefined)).not.toThrow();
+    expect(() => checkProductCall('input', {
+      method: 'search_messages',
+      args: { query: 'deploy', alternates: [''] },
+    }, undefined)).toThrow('search_messages input');
   });
 });

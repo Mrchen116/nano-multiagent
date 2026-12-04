@@ -1,7 +1,7 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withDataRouter } from "../../../test/query-providers";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { createMemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiMocks = vi.hoisted(() => ({
@@ -31,11 +31,10 @@ vi.mock("./im-agent-config-api", () => ({
 }));
 
 import { AgentCreatePage } from "./agent-create-page";
+import { agentNode } from "../../../test/agent-settings-fixtures";
 
 function renderCreatePage() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+  const queryClient = createTestQueryClient();
   const router = createMemoryRouter(
     [
       {
@@ -46,38 +45,17 @@ function renderCreatePage() {
     ],
     { initialEntries: ["/settings/nodes/node-1/agents/new"] },
   );
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
-  );
+  return render(withDataRouter(queryClient, router));
 }
 
 beforeEach(() => {
   apiMocks.getNodeApprovalRulesMock.mockResolvedValue({inherited_approval_rules: "codex"});
   apiMocks.listAgentSummariesMock.mockResolvedValue([]);
   apiMocks.listNodesMock.mockResolvedValue([
-    {
-      node_id: "node-1",
-      owner_id: "owner-1",
-      node_name: "MacBook",
-      alias: "MacBook",
-      status: "online",
-      last_heartbeat_at: "2026-08-07T00:00:00Z",
-      agent_count: 0,
-      version: "1.0.0",
-    },
+    agentNode({ alias: "MacBook", last_heartbeat_at: "2026-08-07T00:00:00Z" }),
   ]);
   apiMocks.getNodeCreateStateMock.mockResolvedValue({
-    node: {
-      node_id: "node-1",
-      owner_id: "owner-1",
-      node_name: "MacBook",
-      status: "online",
-      last_heartbeat_at: "2026-08-07T00:00:00Z",
-      agent_count: 0,
-      version: "1.0.0",
-    },
+    node: agentNode({ last_heartbeat_at: "2026-08-07T00:00:00Z" }),
     capabilities: {
       node_id: "node-1",
       node_name: "MacBook",
@@ -264,7 +242,7 @@ describe("agent create workspace selection", () => {
 
 it("confirms inheritance for the selected workspace and clears the previous label while changing it", async () => {
   const user = userEvent.setup();
-  apiMocks.getNodeApprovalRulesMock.mockImplementation(async (_node: string, path: string) => ({inherited_approval_rules: path === "/srv/custom-cc" ? "nano" : "codex"}));
+  apiMocks.getNodeApprovalRulesMock.mockImplementation(async (_node: string, path: string) => ({inherited_approval_rules: path === "/srv/custom-cc" ? "cc" : "codex"}));
   renderCreatePage();
   await fillIdentity("approval-check");
   await screen.findByRole("option", {name: "Follow node (Codex)"});

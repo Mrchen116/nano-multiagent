@@ -1,3 +1,4 @@
+import { agentStores, createGlobalAgent } from './global-agent-fixture.js';
 import { describe, expect, it } from 'vitest';
 import {
   ProactiveCoordinator, formatZonedIso, isProactivePlanningEnabled,
@@ -6,7 +7,6 @@ import {
 } from '../src/index.js';
 import { InboxStore } from '../src/inbox.js';
 import { NodeStore } from '../src/store.js';
-import { GlobalAgent } from '../src/global-agent.js';
 import { TaskContext } from '../src/task-context.js';
 
 function makePaConfig(overrides: Partial<AgentConfiguration> = {}): AgentConfiguration {
@@ -198,8 +198,7 @@ describe('ProactiveCoordinator', () => {
   });
 
   it('drives non-PA global digital employees with role-calibrated wakes, user-message watermarks, and stateless pendingTaskContext refresh', async () => {
-    const store = new NodeStore(':memory:', 'owner');
-    const inbox = new InboxStore(':memory:');
+    const { store, inbox } = agentStores();
     store.setOwnerTimezone('Asia/Shanghai');
 
     const globalEmp: AgentConfiguration = { agentId: 'q', mode: 'global', workspace: '/tmp/q', revision: '1', provider: 'fixture', model: 'fixture', features: { task_graph: true } };
@@ -258,10 +257,10 @@ describe('ProactiveCoordinator', () => {
       onNotification: () => () => {},
       request: async (method: string) => method === 'session.work.children' ? { children: [] } : { events: [], durable: true, status: 'idle', accepted: true },
     };
-    const product = new GlobalAgent({
-      nodeId: 'node-1', ownerId: 'owner', agents: [globalEmp], store, inbox,
+    const product = createGlobalAgent({
+      nodeId: 'node-1', agents: [globalEmp], store, inbox,
       onProactiveActivity: agentId => coordinator.recordActivity(agentId),
-      runtime: mockRuntime, relay: mockRelay, image: async () => '', onError: error => { throw error; },
+      runtime: mockRuntime, relay: mockRelay,
     });
     product.attachTaskContext(new TaskContext({ nodeId: 'node-1', ownerId: 'owner', agents: [globalEmp], store, inbox, runtime: mockRuntime, relay: mockRelay, refreshSources: async () => {} }));
 
@@ -294,8 +293,7 @@ describe('ProactiveCoordinator', () => {
   });
 
   it('projects PA knowledge.sources.sync allowed/excluded IDs to short c_xxxxxx refs matching pendingTaskContext', async () => {
-    const store = new NodeStore(':memory:', 'owner');
-    const inbox = new InboxStore(':memory:');
+    const { store, inbox } = agentStores();
     const rawOwnerDm = 'conv-personal-owner-long-id-000000001';
     const rawAllowedGrp = 'conv-shared-group-long-id-00000000002';
     const rawExcludedGrp = 'conv-excluded-group-long-id-000000003';
@@ -359,9 +357,9 @@ describe('ProactiveCoordinator', () => {
         return { type: 'result', payload: { ok: true, result: { items: [] } } };
       },
     };
-    const product = new GlobalAgent({
-      nodeId: 'node-1', ownerId: 'owner', agents: [paCfg], store, inbox,
-      runtime: mockRuntime, relay: mockRelay, image: async () => '', onError: error => { throw error; },
+    const product = createGlobalAgent({
+      nodeId: 'node-1', agents: [paCfg], store, inbox,
+      runtime: mockRuntime, relay: mockRelay,
     });
     product.attachTaskContext(new TaskContext({
       nodeId: 'node-1', ownerId: 'owner', agents: [paCfg], store, inbox, runtime: mockRuntime, relay: mockRelay,

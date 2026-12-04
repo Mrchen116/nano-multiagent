@@ -10,6 +10,7 @@
 | HALO Proactivity | PA 冷启动建档对比（Organic vs Oracle）、HALO-8K 单点榜单对齐与多天连续主动/拒访演化 | [halo/](halo/README.md) |
 | Spec/design alignment | 比较需求对齐工作流的用户对齐负担与最终产物质量；当前包含 8 个历史回归和前瞻 pilot case | [spec_design_alignment/](spec_design_alignment/README.md) |
 | Agent 内部协作 | Global Agent 的独立派工、同主题续派和授权问答 | [agent_coordination/](agent_coordination/README.md) |
+| PA 出站披露审核 | 23 个正反对照 case 覆盖团队/项目 Agent、不可读附件、代发/草稿、视觉图片、私有记忆、外部注入与多轮复审 | [pa_disclosure_review/](pa_disclosure_review/README.md) |
 
 记忆评测的方法研究位于 feat-677：[DolphinBench](../docs/changes/archive/feat-677-memory-evaluation/dolphinbench-methods.md) 关注 PA 将偏好用于行动，[FrontierMemory](../docs/changes/archive/feat-677-memory-evaluation/frontiermemory-methods.md) 关注历史经验对专家任务的帮助。DolphinBench 已提供可恢复执行入口；FrontierMemory 仍是研究材料。
 
@@ -24,3 +25,22 @@
 除非 case 明确要测试特殊配置，评测按被测产品角色的新建默认值启用工具、Feature 和 Skill。复用产品的能力清单、固定工具、Feature 依赖和 Skill 发现规则。A/B 记录实际生效的配置，除实验变量外保持一致。特殊配置在运行前写明差异和原因，结果单独标记适用范围。
 
 依赖项目知识的 case，应在对应项目的独立仓库快照中运行，保留源码、AGENTS.md 和项目技能。两个候选从相同版本开始，工作区彼此独立。运行前核验工作目录和实际加载的项目指令。评分答案、回放脚本和其他评测控制资产放在候选工作区之外。
+
+## 评测集 README 固定契约
+
+为避免长期维护时遗忘“数据集形态、官方打分逻辑、真实产品接线差异、单题怎么跑通、能否与外界对比”，每个评测集目录（`evals/<suite>/README.md`，排除公共可视化工具 `evals/ui/`）须维护以下 **9 个固定二级标题**（顺序一致）：
+
+1. `## 1. 评测定位与目的` — 测什么/不测什么，以及与相近评测集的边界。
+2. `## 2. 数据集结构与输入形态` — 上游来源与锁定 commit（或自建来源）、规模表、明确输入形态（是否有外部推送事件、单聊/多群、应用状态重置方式）。
+3. `## 3. 官方评测逻辑与评分方式` — 官方执行流程、评分机制（机械断言 / LLM Judge / 混合）、分母与重试规则、官方模型/Judge 配置。
+4. `## 4. 官方评测结果 / 业界参考` — 官方或业界参考成绩表；内部自建回归集显式写明“无外部公开榜单”。
+5. `## 5. Nano 接线架构与产品差异` — 固定对照表，列清 IM/消息通道、外部事件源、外部应用工具、自动审批模型、会话窗口/时钟、防泄密与隔离 6 项相对真实产品的接线与差异原因。
+6. `## 6. 端到端单题走查示例` — 取一条真实 Case，按时间顺序完整演示从输入进入、记忆/上下文流转、审批与工具调用到最终评分判定通过/失败的全链路。
+7. `## 7. Nano 实验设计与运行方式` — 消融组、标准切片、默认任务/审批/Judge 模型配置与开箱命令。
+8. `## 8. 对外可比性与 Nano 历史基线账本` — 哪些切片仅作内部 A/B、满足什么条件可与外界横比，以及关键历史基线记录表。
+9. `## 9. 接线与口径变更记录` — 每次调整接线、审批/默认模型、切片或评分口径时追加日期记录。
+
+维护规则：
+- 引入新评测集并准备开跑前，必须按上述 9 节写齐 `evals/<suite>/README.md`；
+- 后续改动评测接线、默认模型或评分口径时，必须同步更新对应 README 的第 5、6、7、8、9 节；
+- 结构完整性由 [test_eval_suite_readme_contract.py](../tests/contract/test_eval_suite_readme_contract.py) 自动验收（存量未迁移套件记录在收缩式白名单中，随改造逐个迁出；新增套件默认强制校验）。

@@ -6,7 +6,7 @@ import './auth-page.css';
 type AuthPageFrameProps = PropsWithChildren<{
   intent?: 'login' | 'register' | 'membership';
   title: string;
-  subtitle: string;
+  subtitle: ReactNode;
   footer: ReactNode;
 }>;
 

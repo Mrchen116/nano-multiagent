@@ -101,12 +101,8 @@ actor Session {
                     policy.conversationCleanups[$0.conversationID] == nil
                 }
             }
-            let existing = Set(attempts.map { ChatRepository.itemKey(conversationID: $0.conversationID,
-                                                                     sourceMessageID: $0.sourceMessageID, attemptKey: $0.draft.key) })
-            attempts += try persistence.loadHandoffs().map(\.attempt).filter {
-                !existing.contains(ChatRepository.itemKey(conversationID: $0.conversationID,
-                                                          sourceMessageID: $0.sourceMessageID, attemptKey: $0.draft.key))
-            }
+            let existing = Set(attempts.map(\.storageKey))
+            attempts += try persistence.loadHandoffs().map(\.attempt).filter { !existing.contains($0.storageKey) }
             return attempts
         }
     }
@@ -153,20 +149,151 @@ actor Session {
         }
     }
 
+    func fetchAuthConfig() async throws -> IMAuthConfig {
+        let request = try makeRequest(path: IMNativeOperation.identityConfig.template, method: "GET", body: .none, operations: IMAuthConfig.imReplies)
+        let (data, _) = try await Self.perform(request, transport: transport)
+        try IMHTTPRoute.validateReply(data, path: IMNativeOperation.identityConfig.template, method: "GET", operations: IMAuthConfig.imReplies)
+        return try JSONDecoder().decode(IMAuthConfig.self, from: data)
+    }
+
+    func sendEmailCode(purpose: String, email: String, inviteCode: String? = nil, locale: String = "zh") async throws -> IMEmailCodeReceipt {
+        let trimmedInvite = inviteCode?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = IMSendEmailCodeBody(
+            purpose: purpose,
+            email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+            invite_code: trimmedInvite?.isEmpty == false ? trimmedInvite : nil,
+            locale: locale
+        )
+        let request = try authRequest(.identitySendEmailCode, body: body)
+        let (data, _) = try await Self.perform(request, transport: transport)
+        try IMHTTPRoute.validateReply(data, path: IMNativeOperation.identitySendEmailCode.template, method: "POST", operations: [.identitySendEmailCode])
+        return try JSONDecoder().decode(IMEmailCodeReceipt.self, from: data)
+    }
+
+    func confirmPasswordReset(email: String, code: String, newPassword: String) async throws {
+        let body = IMConfirmPasswordResetBody(
+            email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+            code: code.trimmingCharacters(in: .whitespacesAndNewlines),
+            new_password: newPassword
+        )
+        let request = try authRequest(.identityConfirmPasswordReset, body: body)
+        let (data, _) = try await Self.perform(request, transport: transport)
+        try IMHTTPRoute.validateReply(data, path: IMNativeOperation.identityConfirmPasswordReset.template, method: "POST", operations: IMOKReceipt.imReplies)
+        _ = try JSONDecoder().decode(IMOKReceipt.self, from: data)
+    }
+
     func login(username: String, password: String, displayName: String? = nil, locale: String = "zh") async throws -> AuthUser {
+        if let displayName {
+            return try await register(username: username, password: password, displayName: displayName, locale: locale)
+        }
         // Legacy JSON is a read-only migration source; the controller owns durable cleanup.
         invalidateRequests()
         let expected = generation
         stored = nil; access = nil; termination = nil
         try credentials.remove()
-        var fields = ["username": username, "password": password]
-        if let displayName { fields["display_name"] = displayName; fields["locale"] = locale }
-        let path = displayName == nil ? "/im/v1/auth/login" : "/im/v1/auth/register"
-        let request = try makeRequest(path: path, method: "POST", body: JSONEncoder().encode(fields))
+        let request = try authRequest(.identityLogin, body: IMLoginBody(username: username, password: password))
         let (data, _) = try await tracked(request, expected: expected)
-        let pair = try JSONDecoder().decode(TokenPair.self, from: data)
+        let pair = try TokenPair.decode(data, for: .identityLogin)
         try install(pair, expected: expected)
         return pair.user
+    }
+
+    func register(
+        username: String? = nil,
+        email: String? = nil,
+        emailCode: String? = nil,
+        inviteCode: String? = nil,
+        password: String,
+        displayName: String? = nil,
+        locale: String = "zh"
+    ) async throws -> AuthUser {
+        invalidateRequests()
+        let expected = generation
+        stored = nil; access = nil; termination = nil
+        try credentials.remove()
+        let clean: (String?) -> String? = { value in
+            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+            return trimmed
+        }
+        let body = IMRegistrationBody(
+            username: clean(username),
+            password: password,
+            display_name: clean(displayName),
+            locale: locale,
+            email: clean(email),
+            email_code: clean(emailCode),
+            invite_code: clean(inviteCode)
+        )
+        let request = try authRequest(.identityRegister, body: body)
+        let (data, _) = try await tracked(request, expected: expected)
+        let pair = try TokenPair.decode(data, for: .identityRegister)
+        try install(pair, expected: expected)
+        return pair.user
+    }
+
+    func exchangeOAuth(code: String) async throws -> IMOAuthExchangeReply {
+        invalidateRequests()
+        let expected = generation
+        stored = nil; access = nil; termination = nil
+        try credentials.remove()
+        let request = try authRequest(.identityOauthExchange, body: IMOAuthExchangeBody(code: code, client: "ios"))
+        let (data, _) = try await tracked(request, expected: expected)
+        try IMHTTPRoute.validateReply(data, path: IMNativeOperation.identityOauthExchange.template, method: "POST", operations: IMOAuthExchangeReply.imReplies)
+        let reply = try JSONDecoder().decode(IMOAuthExchangeReply.self, from: data)
+        try install(reply.tokenPair, expected: expected)
+        return reply
+    }
+
+    /// Rotates credentials in place after password change so this device stays signed in without purging local chat storage.
+    func changePassword(currentPassword: String?, newPassword: String) async throws -> AuthUser {
+        let expected = generation
+        if stored == nil { stored = try credentials.load() }
+        guard stored != nil else { throw APIError(status: 401, detail: L("请重新登录。", "Please sign in again.")) }
+        if access == nil { _ = try await refresh() }
+        guard generation == expected else { throw CancellationError() }
+        let trimmedCurrent = currentPassword.flatMap { $0.isEmpty ? nil : $0 }
+        let body = IMChangePasswordBody(current_password: trimmedCurrent, new_password: newPassword)
+        let encoded = try JSONEncoder().encode(body)
+        var baseRequest = try makeRequest(
+            path: IMNativeOperation.identityChangePassword.template,
+            method: "POST",
+            body: .json(encoded),
+            operations: [.identityChangePassword]
+        )
+        baseRequest.setValue("Bearer \(access ?? "")", forHTTPHeaderField: "Authorization")
+        let firstRequest = baseRequest
+        let transport = self.transport
+
+        // Register in refreshFlight so any concurrent 401 awaits this rotated pair rather than refreshing the revoked token.
+        let flightID = UUID()
+        let task = Task<TokenPair, Error> {
+            let (data, _) = try await Self.perform(firstRequest, transport: transport)
+            return try TokenPair.decode(data, for: .identityChangePassword)
+        }
+        refreshFlight = (flightID, task)
+        defer { if refreshFlight?.id == flightID { refreshFlight = nil } }
+
+        do {
+            let pair = try await task.value
+            try install(pair, expected: expected)
+            return pair.user
+        } catch let error as APIError where error.status == 401 {
+            if refreshFlight?.id == flightID { refreshFlight = nil }
+            _ = try await refresh()
+            guard generation == expected else { throw CancellationError() }
+            baseRequest.setValue("Bearer \(access ?? "")", forHTTPHeaderField: "Authorization")
+            let retryRequest = baseRequest
+            let retryID = UUID()
+            let retryTask = Task<TokenPair, Error> {
+                let (data, _) = try await Self.perform(retryRequest, transport: transport)
+                return try TokenPair.decode(data, for: .identityChangePassword)
+            }
+            refreshFlight = (retryID, retryTask)
+            defer { if refreshFlight?.id == retryID { refreshFlight = nil } }
+            let pair = try await retryTask.value
+            try install(pair, expected: expected)
+            return pair.user
+        }
     }
 
     /// Clears the local session immediately, then revokes the latest rotated credential.
@@ -185,15 +312,16 @@ actor Session {
         let rotated = try? await flight?.value
         guard let refresh = rotated?.refresh_token ?? old else { return removed }
         do {
-            let request = try makeRequest(path: "/im/v1/auth/logout", method: "POST", body: JSONEncoder().encode(["refresh_token": refresh]))
-            _ = try await Self.perform(request, transport: transport)
-            return removed
+            let request = try authRequest(.identityLogout, body: IMRefreshCredential(refresh_token: refresh))
+            let (data, _) = try await Self.perform(request, transport: transport)
+            try IMHTTPRoute.validateReply(data, path: IMNativeOperation.identityLogout.template, method: "POST", operations: IMLogoutReceipt.imReplies)
+            return try JSONDecoder().decode(IMLogoutReceipt.self, from: data).ok && removed
         } catch { return false }
     }
 
     func updateUser() async throws -> AuthUser {
         let expected = generation
-        let (data, _) = try await request(path: "/im/v1/auth/me")
+        let (data, _) = try await request(path: "/im/v1/auth/me", operations: AuthUser.imReplies.intersection([.identityMe]))
         let user = try JSONDecoder().decode(AuthUser.self, from: data)
         guard expected == generation, let previous = stored, user.id == previous.user.id else { throw CancellationError() }
         let next = StoredSession(refresh_token: previous.refresh_token, user: user)
@@ -205,15 +333,15 @@ actor Session {
         return user
     }
 
-    func request(path: String, method: String = "GET", body: Data? = nil,
-                 query: [URLQueryItem] = [], headers: [String: String] = [:]) async throws -> (Data, HTTPURLResponse) {
+    func request(path: String, method: String = "GET", body: IMHTTPPayload = .none,
+                 query: [URLQueryItem] = [], idempotencyKey: String? = nil, operations: Set<IMNativeOperation>? = nil) async throws -> (Data, HTTPURLResponse) {
         let expected = generation
         if stored == nil { stored = try credentials.load() }
         guard stored != nil else { throw APIError(status: 401, detail: L("请重新登录。", "Please sign in again.")) }
+        var request = try makeRequest(path: path, method: method, body: body, query: query, operations: operations)
         if access == nil { _ = try await refresh() }
         guard generation == expected else { throw CancellationError() }
-        var request = try makeRequest(path: path, method: method, body: body, query: query)
-        for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+        if let idempotencyKey { request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key") }
         request.setValue("Bearer \(access ?? "")", forHTTPHeaderField: "Authorization")
         do { return try await tracked(request, expected: expected) }
         catch let error as APIError where error.status == 401 {
@@ -230,11 +358,11 @@ actor Session {
         let flight: (id: UUID, task: Task<TokenPair, Error>)
         if let existing = refreshFlight { flight = existing }
         else {
-            let request = try makeRequest(path: "/im/v1/auth/refresh", method: "POST", body: JSONEncoder().encode(["refresh_token": stored.refresh_token]))
+            let request = try authRequest(.identityRefresh, body: IMRefreshCredential(refresh_token: stored.refresh_token))
             let transport = self.transport
             flight = (UUID(), Task {
                 let (data, _) = try await Self.perform(request, transport: transport)
-                return try JSONDecoder().decode(TokenPair.self, from: data)
+                return try TokenPair.decode(data, for: .identityRefresh)
             })
             refreshFlight = flight
         }
@@ -281,7 +409,12 @@ actor Session {
         guard expected == generation else { throw CancellationError() }
         return result
     }
-    private func makeRequest(path: String, method: String, body: Data?, query: [URLQueryItem] = []) throws -> URLRequest {
+    private func authRequest<B: IMHTTPBody>(_ operation: IMNativeOperation, body: B) throws -> URLRequest {
+        try makeRequest(path: operation.template, method: operation.method, body: .json(JSONEncoder().encode(body)),
+                        operations: B.imRequests.intersection([operation]))
+    }
+
+    private func makeRequest(path: String, method: String, body: IMHTTPPayload, query: [URLQueryItem] = [], operations: Set<IMNativeOperation>? = nil) throws -> URLRequest {
         guard path.hasPrefix("/im/"), !path.hasPrefix("//"),
               var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
         // Feature paths are composed from server IDs; preserve explicit query strings for resource URLs.
@@ -292,17 +425,21 @@ actor Session {
         guard let url = components.url else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.httpMethod = method; request.httpBody = body
+        request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        try IMHTTPRoute.encode(body, into: &request, operations: operations)
         return request
     }
     private static func perform(_ request: URLRequest, transport: any HTTPTransport) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await transport.data(for: request)
         guard (200..<300).contains(response.statusCode) else {
+            guard IMNativeValidator.shared.acceptsError(data, path: request.url?.path ?? "") else {
+                throw APIError(status: response.statusCode, detail: HTTPURLResponse.localizedString(forStatusCode: response.statusCode),
+                               retryAfter: Double(response.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 0)
+            }
             let payload = try? JSONDecoder().decode(JSONValue.self, from: data)
             let detail = payload?["detail"].stringValue ?? payload?["detail"]["message"].stringValue
-                ?? HTTPURLResponse.localizedString(forStatusCode: response.statusCode)
+                ?? payload?["error"]["message"].stringValue ?? HTTPURLResponse.localizedString(forStatusCode: response.statusCode)
             throw APIError(status: response.statusCode, detail: detail,
                            retryAfter: Double(response.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 0,
                            code: payload?["code"].stringValue ?? payload?["detail"]["code"].stringValue,

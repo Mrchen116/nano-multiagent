@@ -1,3 +1,4 @@
+import { desktopRequest } from '@nano/product-contracts/desktop-http';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
@@ -7,7 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import lockfile from 'proper-lockfile';
 import {
-  CURRENT_DESKTOP_SHELL_PROTOCOL,
+  DESKTOP_SHELL_PROTOCOL,
   classifyOriginSecurity,
   normalizeReleaseBaseUrl,
   parseReleaseManifest,
@@ -178,7 +179,7 @@ export async function prepareDesktopUpdate(
   signal?: AbortSignal,
   trustedOptions?: ParseReleaseManifestOptions,
 ): Promise<{ versionRoot: string; runtimeReused: boolean }> {
-  if (!isDesktopPlatform(target.platform) || target.shell_protocol !== CURRENT_DESKTOP_SHELL_PROTOCOL || target.updater_protocol !== 1 || target.data_epoch !== 1) {
+  if (!isDesktopPlatform(target.platform) || target.shell_protocol !== DESKTOP_SHELL_PROTOCOL[target.platform] || target.updater_protocol !== 1 || target.data_epoch !== 1) {
     throw new Error('Incompatible desktop release');
   }
   const oldVersionRoot = resolve(dirname(oldEntry), '../../..');
@@ -209,7 +210,7 @@ export async function prepareDesktopUpdate(
     desc.source_commit !== (target.source_commit ?? target.version) ||
     desc.updater_protocol !== 1 ||
     desc.data_epoch !== 1 ||
-    desc.shell_protocol !== CURRENT_DESKTOP_SHELL_PROTOCOL ||
+    desc.shell_protocol !== target.shell_protocol ||
     !/^[a-f0-9]{64}$/.test(desc.runtime?.sha256 ?? '') ||
     !/^[a-f0-9]{64}$/.test(desc.app?.sha256 ?? '') ||
     desc.runtime.download_url !== base + desc.runtime.name ||
@@ -290,8 +291,9 @@ async function notifyDesktopHostReload(desktopHome: string, imUrl: string): Prom
     const stateRaw = await readFile(join(desktopHome, 'host-state.json'), 'utf8');
     const hostState = JSON.parse(stateRaw) as { port?: number; reload_token?: string };
     if (hostState.port && hostState.reload_token) {
-      await fetch(`http://127.0.0.1:${hostState.port}/desktop/internal/reload-assets`, {
-        method: 'POST',
+      const reload = desktopRequest('internalReload');
+      await fetch(new URL(reload.path, `http://127.0.0.1:${hostState.port}`), {
+        ...reload.init,
         headers: { 'x-crewden-reload-token': hostState.reload_token, 'x-crewden-im-origin': new URL(imUrl).origin },
         signal: AbortSignal.timeout(3000),
       }).catch(() => {});
@@ -317,10 +319,10 @@ export async function runUpdate(configPath: string, operationId: string): Promis
   const birth = await processBirth(process.pid);
   const lease: UpdateLease = {operation_id: operationId, worker_pid: process.pid, worker_birth: birth!, heartbeat: Date.now(), state: 'requested', sequence: 0};
   const write = () => { lease.heartbeat = Date.now(); const snapshot = {...lease}; journalWrite = journalWrite.then(() => atomicPrivate(updatePath(config.path), snapshot)); return journalWrite; };
-  const send = async (action: string, extra: Parameters<typeof reportUpdate>[3] = {}) => {
-    report = await reportUpdate(config, operationId, action, extra); return report;
+  const send = async (event: Parameters<typeof reportUpdate>[2]) => {
+    report = await reportUpdate(config.value, operationId, event); return report;
   };
-  const phase = async (state: UpdateLease['state']) => { lease.state = state; await write(); await send('progress', {state}); };
+  const phase = async (state: UpdateLease['state']) => { lease.state = state; await write(); await send({action:'progress', state}); };
   const command = async (value: 'prepare' | 'resume'): Promise<UpdateHandoff> => {
     lease.command = value; lease.sequence++; await write();
     const deadline = Date.now() + 20000;
@@ -334,10 +336,10 @@ export async function runUpdate(configPath: string, operationId: string): Promis
   };
   const resume = async () => {
     await command('resume'); gated = false;
-    if (lease.state !== 'switching') await send('resume', {resumed: true});
+    if (lease.state !== 'switching') await send({action:'resume', resumed: true});
   };
   const terminal = async (state: UpdateLease['state'], error_code?: string, resumed?: boolean) => {
-    await send('terminal', {state, error_code, resumed}); lease.state = state; delete lease.command; await write();
+    await send({action:'terminal', state, error_code, resumed}); lease.state = state; delete lease.command; await write();
   };
   const startupSeconds = config.value.gateway?.startup_timeout_seconds ?? defaultGatewayStartupSeconds;
   const cli = async (state: Pick<GatewayState, 'entry' | 'node_exec'>, action: string) => {
@@ -350,7 +352,7 @@ export async function runUpdate(configPath: string, operationId: string): Promis
       const state = await gatewayState(config.path);
       if (state && state.pid !== previousPid && state.config_path === config.path && state.ready && state.connected && state.runtime_pid
           && await processBirth(state.pid) === state.process_start && await processBirth(state.runtime_pid) && matches(state.release, expected)) {
-        const r = await send('poll');
+        const r = await send({action:'poll'});
         if (r.registered.online && matches(r.registered.release, expected)) return;
       }
       await delay(500);
@@ -359,7 +361,7 @@ export async function runUpdate(configPath: string, operationId: string): Promis
   };
   try {
     if (!birth) throw new Error('Cannot establish updater process identity');
-    report = await send('poll');
+    report = await send({action:'poll'});
     if (nodeUpdateTerminal(report.operation.state)) return;
     if (!['requested', 'downloading', 'installing', 'waiting'].includes(report.operation.state)) throw new Error('Interrupted switch requires recovery');
     old = await gatewayState(config.path);
@@ -373,7 +375,7 @@ export async function runUpdate(configPath: string, operationId: string): Promis
     if (!target || target.platform !== old.release.platform || expectedWinHost !== (process.platform === 'win32')
         || (target.platform === 'desktop-darwin-arm64' && process.platform !== 'darwin')
         || target.data_epoch !== old.release.data_epoch || target.updater_protocol !== 1
-        || (desktop && (target.shell_protocol !== CURRENT_DESKTOP_SHELL_PROTOCOL || old.release.shell_protocol !== target.shell_protocol))) {
+        || (isDesktopPlatform(target.platform) && (target.shell_protocol !== DESKTOP_SHELL_PROTOCOL[target.platform] || old.release.shell_protocol !== target.shell_protocol))) {
       throw new Error('Incompatible target');
     }
     await write();
@@ -381,7 +383,7 @@ export async function runUpdate(configPath: string, operationId: string): Promis
     let polling = false;
     poller = setInterval(() => {
       if (polling) return; polling = true;
-      void send('poll').then(r => { if (r.operation.cancel_requested && !switched) abort.abort(); }).catch(() => {}).finally(() => {polling = false;});
+      void send({action:'poll'}).then(r => { if (r.operation.cancel_requested && !switched) abort.abort(); }).catch(() => {}).finally(() => {polling = false;});
     }, 3000);
     if (report.operation.cancel_requested) { await terminal('cancelled', undefined, true); return; }
     await phase('downloading');
@@ -399,9 +401,9 @@ export async function runUpdate(configPath: string, operationId: string): Promis
     }
     await phase('waiting');
     for (;;) {
-      const r = await send('poll');
+      const r = await send({action:'poll'});
       if (r.operation.cancel_requested) { await terminal('cancelled', undefined, true); return; }
-      await send('prepare'); gated = true;
+      await send({action:'prepare'}); gated = true;
       const h = await command('prepare');
       if (!h.ready) { await resume(); await delay(1000); continue; }
       const validHandoff = async () => {
@@ -413,9 +415,9 @@ export async function runUpdate(configPath: string, operationId: string): Promis
           && await processBirth(old!.pid) === old!.process_start;
       };
       if (!await validHandoff()) throw new Error('Update barrier expired');
-      try { await send('claim_switch'); }
+      try { await send({action:'claim_switch'}); }
       catch (error) {
-        const latest = await send('poll');
+        const latest = await send({action:'poll'});
         if (latest.operation.state !== 'switching') { await resume(); if (latest.operation.cancel_requested) { await terminal('cancelled', undefined, true); return; } throw error; }
       }
       lease.state = 'switching'; await write();
@@ -498,7 +500,7 @@ export async function runUpdate(configPath: string, operationId: string): Promis
     if (!switched) {
       let resumed = !gated;
       if (gated) { try { await resume(); resumed = true; } catch {} }
-      const cancelled = (await send('poll').catch(() => undefined))?.operation.cancel_requested;
+      const cancelled = (await send({action:'poll'}).catch(() => undefined))?.operation.cancel_requested;
       await terminal(resumed ? cancelled ? 'cancelled' : lease.state === 'switching' ? 'interrupted' : 'failed' : 'interrupted', cancelled ? undefined : 'update_failed', resumed).catch(() => {});
     }
   } finally {

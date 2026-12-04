@@ -1,3 +1,5 @@
+import { testAuthUser } from "../../test/auth-user";
+import { useEffect } from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,19 +9,9 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { AUTH_STORAGE_KEY, useAuthStore } from "./auth-store";
 import { LoginPage } from "./login-page";
 import { RequireAuth } from "./require-auth";
+import { DEFAULT_AUTH_CONFIG, setAuthConfigCacheForTest } from "./use-auth-config";
 
-const SAMPLE_USER = {
-  id: "user-7",
-  username: "alex",
-  display_name: "Alex",
-  owner_id: "user-7",
-  locale: "en",
-  default_entry_node_id: null,
-  membership_status: "active" as const,
-  is_company_admin: true,
-  owned_node_ids: [],
-  created_at: ""
-};
+const SAMPLE_USER = testAuthUser("user-7", "alex", "Alex");
 
 function ProtectedHello() {
   return <div data-testid="protected">welcome alex</div>;
@@ -64,6 +56,7 @@ describe("auth gate", () => {
 
   beforeEach(() => {
     localStorage.clear();
+    setAuthConfigCacheForTest(DEFAULT_AUTH_CONFIG);
     useAuthStore.getState().clear();
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(SAMPLE_USER), { status: 200 }));
   });
@@ -72,6 +65,7 @@ describe("auth gate", () => {
     vi.useRealTimers();
     if (originalLocks) Object.defineProperty(window.navigator, "locks", originalLocks);
     vi.restoreAllMocks();
+    setAuthConfigCacheForTest(null);
     localStorage.clear();
   });
 
@@ -158,13 +152,10 @@ describe("auth gate", () => {
 
   it("logs in via POST /im/v1/auth/login and stores session", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          access_token: "tok-new",
-          user: SAMPLE_USER
-        }),
-        { status: 200, headers: { "content-type": "application/json" } }
-      )
+      Response.json({
+        access_token: "tok-new",
+        user: SAMPLE_USER
+      })
     );
 
     renderAt("/login");
@@ -184,10 +175,7 @@ describe("auth gate", () => {
 
   it("shows inline error on 401 login response", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(JSON.stringify({ detail: "invalid credentials" }), {
-        status: 401,
-        headers: { "content-type": "application/json" }
-      })
+      Response.json({ detail: "invalid credentials" }, { status: 401 })
     );
 
     renderAt("/login");
@@ -202,13 +190,10 @@ describe("auth gate", () => {
 
   it("returns to the full protected path, query, and hash after login", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          access_token: "tok-new",
-          user: SAMPLE_USER
-        }),
-        { status: 200, headers: { "content-type": "application/json" } }
-      )
+      Response.json({
+        access_token: "tok-new",
+        user: SAMPLE_USER
+      })
     );
 
     const router = createMemoryRouter(
@@ -284,5 +269,45 @@ describe("auth gate", () => {
 
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /refresh/i })).toBeInTheDocument();
+  });
+
+  it("keeps protected children mounted without unmount/remount across offline_cached -> online recovery", async () => {
+    let mountCount = 0;
+    let unmountCount = 0;
+    function LifecycleProbe() {
+      useEffect(() => {
+        mountCount += 1;
+        return () => {
+          unmountCount += 1;
+        };
+      }, []);
+      return <div data-testid="continuous-shell">continuous</div>;
+    }
+
+    useAuthStore.setState({
+      user: SAMPLE_USER,
+      accessToken: null,
+      hydrated: true,
+      hydrationError: false,
+      sessionMode: "offline_cached",
+      verifiedAt: null,
+    });
+
+    const router = createMemoryRouter(
+      [{ path: "/chat", element: <RequireAuth><LifecycleProbe /></RequireAuth> }],
+      { initialEntries: ["/chat"] },
+    );
+    render(<RouterProvider router={router} />);
+    expect(screen.getByTestId("continuous-shell")).toBeInTheDocument();
+    expect(mountCount).toBe(1);
+    expect(unmountCount).toBe(0);
+
+    // Background refresh succeeds -> setSession(session, true) upgrades to online without unmounting.
+    act(() => {
+      useAuthStore.getState().setSession({ access_token: "fresh-online", user: SAMPLE_USER }, true);
+    });
+    expect(screen.getByTestId("continuous-shell")).toBeInTheDocument();
+    expect(mountCount).toBe(1);
+    expect(unmountCount).toBe(0);
   });
 });

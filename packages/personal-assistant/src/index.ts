@@ -11,6 +11,9 @@ export { heartbeatTasks, heartbeatDue, withinActiveHours, type HeartbeatSettings
 export { ExternalChannels } from './external.js';
 export { needsAttention, chatDelivery, isOwnerDirectMessage } from './attention.js';
 export { ManagedChannels, type ManagedChannel, type ChannelManifest } from './managed-channels.js';
+export { EventInboxStore, type IngestExternalEventInput, type StoredExternalEvent } from './event-inbox.js';
+export { ManagedEventSources, type EventSourceRuntime, type EventSourceStatusUpdate, type EmittedSourceEvent, type EventSourceDiagnosticView } from './event-sources.js';
+export { GmailEventSourceDriver, classifyGmailMessage, type GmailDriverOptions } from './gmail-event-source.js';
 export { KnowledgeUpdates } from './knowledge.js';
 export { ConversationHistory } from './history.js';
 export { installBuiltinSkills, builtinSkillsRoot, personalSkillsRoot } from './builtin-skills.js';

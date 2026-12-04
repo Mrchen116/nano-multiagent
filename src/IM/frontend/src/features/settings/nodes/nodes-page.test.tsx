@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { appRoutes } from "../../../app/router";
 import { renderRouter } from "../../../test/render-router";
+import { settingsNode } from "../../../test/agent-settings-fixtures";
 
 const fetchMock = vi.fn();
 globalThis.fetch = fetchMock as typeof fetch;
@@ -12,12 +13,12 @@ afterEach(() => fetchMock.mockReset());
 
 describe("nodes page", () => {
   it("offers an offline Windows computer a native reconnect on its own platform", async () => {
-    const node = {node_id:"win",node_name:"Studio",owner_id:"owner-1",status:"offline",agent_count:0,
-      update:{current:{version:"1.2.3",platform:"win32-x64"},target:null,reason:"offline",install_command:""}};
+    const node = {node_id:"win",node_name:"Studio",owner_id:"owner-1",status:"offline",agent_count:0,alias:null,relay_enabled:true,reporting_enabled:true,last_error:null,last_heartbeat_at:"",version:"1.2.3",
+      update:{installation:"managed",current:{kind:"managed",version:"1.2.3",platform:"win32-x64"},available:false,operation:null,target:null,reason:"offline",install_command:""}};
     const windows = {connect_url:"crewden://connect?origin=https%3A%2F%2Fim.example",download_url:"https://example.test/setup.exe"};
     fetchMock.mockImplementation(async input => {
-      if (input === "/im/v1/nodes") return jsonResponse([node]);
-      if (input === "/im/v1/onboarding") return jsonResponse({nodes:[node],agents:[],install:{available:false,windows_x64:windows}});
+      if (String(input).split("?")[0] === "/im/v1/nodes") return jsonResponse([node]);
+      if (input === "/im/v1/onboarding") return jsonResponse({nodes:[node],agents:[],install:{available:false,origin:"https://im.example",command:"",script_url:"",windows_x64:windows}});
       return jsonResponse({items:[]});
     });
     renderRouter({routes:appRoutes,initialEntries:["/settings/nodes"]});
@@ -30,32 +31,21 @@ describe("nodes page", () => {
   it("offers creation only on online nodes and saves an alias through the node API", async () => {
     const user = userEvent.setup();
     const nodes: import("../im-settings-api").NodeSettingsProfile[] = [
-      {
+      settingsNode({
         node_id: "node-app-01",
-        owner_id: "owner-1",
         node_name: "node-app-01",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
         agent_count: 4,
         version: "1.8.2",
-        relay_enabled: true,
-        reporting_enabled: true,
-        alias: null,
-        last_error: null
-      },
-      {
+      }),
+      settingsNode({
         node_id: "node-app-02",
-        owner_id: "owner-1",
         node_name: "node-app-02",
         status: "offline",
         last_heartbeat_at: "2026-03-13T09:00:00Z",
         agent_count: 1,
         version: "1.8.2",
-        relay_enabled: true,
-        reporting_enabled: true,
-        alias: null,
-        last_error: "gateway disconnected"
-      }
+        last_error: "gateway disconnected",
+      })
     ];
     const patchedNode = { ...nodes[0], alias: "node-app-01-prod" };
     let patchCall: RequestInit | undefined;
@@ -66,7 +56,7 @@ describe("nodes page", () => {
         nodes[0] = patchedNode;
         return Promise.resolve(jsonResponse(patchedNode));
       }
-      if (url === "/im/v1/nodes") return Promise.resolve(jsonResponse(nodes));
+      if (url.split("?")[0] === "/im/v1/nodes") return Promise.resolve(jsonResponse(nodes));
       if (url === "/im/v1/agents") return Promise.resolve(jsonResponse({ items: [] }));
       if (url === "/im/v1/sync?view=cursor") return Promise.resolve(jsonResponse({ items: [], max_event_id: 0 }));
       if (url === "/im/v1/conversations") return Promise.resolve(jsonResponse({ items: [] }));
@@ -111,12 +101,15 @@ it('keeps an alias draft after rejected saving and changes the list only on succ
     status: 'online', last_heartbeat_at: '', version: '1.0.0', agent_count: 0, relay_enabled: true, reporting_enabled: true, last_error: null };
   fetchMock.mockImplementation((input, init) => {
     const url = String(input);
+    if (url === '/im/v1/nodes/rename-pc/capabilities') return Promise.resolve(jsonResponse({
+      node_id:node.node_id, skills:[],tools:[],models:[],features:[],fixed_tools:[],inherited_approval_rules:null,platform_default_model:null,
+    }));
     if (url === '/im/v1/nodes/rename-pc/config' && init?.method === 'PATCH') {
       if (reject) return Promise.resolve(new Response(JSON.stringify({ detail: 'gateway unreachable' }), { status: 503 }));
       node = { ...node, alias: JSON.parse(String(init.body)).alias }; return Promise.resolve(jsonResponse(node));
     }
-    if (url === '/im/v1/nodes') return Promise.resolve(jsonResponse([node]));
-    if (url === '/im/v1/onboarding') return Promise.resolve(jsonResponse({ agents: [], install: { available: false } }));
+    if (url.split("?")[0] === '/im/v1/nodes') return Promise.resolve(jsonResponse([node]));
+    if (url === '/im/v1/onboarding') return Promise.resolve(jsonResponse({nodes:[],agents:[],install:{available:false,command:'',origin:'https://my-im.example',script_url:''}}));
     return Promise.resolve(jsonResponse({ items: [], max_event_id: 0 }));
   });
   renderRouter({ routes: appRoutes, initialEntries: ['/settings/nodes'] });
@@ -141,8 +134,8 @@ it('copies this service installation command and exposes manual copy when clipbo
   const user = userEvent.setup();
   const command = 'curl -fsSL https://my-im.example/install.sh | sh';
   fetchMock.mockImplementation(input => {
-    if (String(input) === '/im/v1/nodes') return Promise.resolve(jsonResponse([]));
-    if (String(input) === '/im/v1/onboarding') return Promise.resolve(jsonResponse({ agents: [], install: { available: true, command, origin: 'https://my-im.example' } }));
+    if (String(input).split("?")[0] === '/im/v1/nodes') return Promise.resolve(jsonResponse([]));
+    if (String(input) === '/im/v1/onboarding') return Promise.resolve(jsonResponse({nodes:[],agents:[],install:{available:true,command,origin:'https://my-im.example',script_url:'https://my-im.example/install.sh'}}));
     return Promise.resolve(jsonResponse({ items: [], max_event_id: 0 }));
   });
   renderRouter({ routes: appRoutes, initialEntries: ['/settings/nodes'] });

@@ -1,6 +1,6 @@
 import { AvatarIdentities } from "../features/chat/components/avatar";
-import { clearAvatarBlobStore } from "../features/chat/components/avatar-blob-store";
-import { listContacts } from "../features/chat/contacts-api";
+import { clearAvatarBlobStore, resetFailedAvatarBlobs } from "../features/chat/components/avatar-blob-store";
+import { contactAvatarActor, listContacts } from "../features/chat/contacts-api";
 import type { Actor } from "../features/chat/chat-types";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { PropsWithChildren, useEffect, useMemo, useState } from "react";
@@ -9,6 +9,8 @@ import { desktopScopedKey, isDesktopClient, syncDesktopDocumentAttribute } from 
 import { DesktopServerSwitchModal } from "../desktop/desktop-server-switch-modal";
 import { useMobileViewport } from "../hooks/use-mobile-viewport";
 import { accountEnabled, useAuthStore } from "../features/auth/auth-store";
+import { clearCachedProfile } from "../features/auth/cached-profile";
+import { forgetChatListCache } from "../features/chat/chat-list-cache";
 
 import {
   clearDesktopComposerDraftStorage,
@@ -18,14 +20,8 @@ import { forgetInteractionBackground } from '../features/chat/interaction-backgr
 
 function AccountAvatarDirectory({ children }: PropsWithChildren) {
   const user = useAuthStore(state => state.user);
-  const contacts = useQuery({ queryKey: ["contacts", user?.id], queryFn: () => listContacts(),
-    enabled: !!user && accountEnabled(user) });
   const actors = useMemo(() => {
-    const rows: Actor[] = (contacts.data ?? []).map(contact => ({
-      type: contact.kind === "agent" ? "agent" : "user", id: contact.agent_id ?? contact.user_id,
-      user_id: contact.user_id, display_name: contact.display_name, role: contact.role,
-      avatar_variant: contact.avatar_variant, avatar_version: contact.avatar_version,
-    }));
+    const rows: Actor[] = [];
     if (user) {
       rows.push({
         type: "user",
@@ -36,8 +32,21 @@ function AccountAvatarDirectory({ children }: PropsWithChildren) {
       });
     }
     return rows;
-  }, [contacts.data, user]);
+  }, [user]);
   return <AvatarIdentities key={user?.id ?? ""} actors={actors} source="contacts">{children}</AvatarIdentities>;
+}
+
+/** Register the full directory only on surfaces that resolve otherwise unlabelled actors. */
+export function ContactAvatarSource() {
+  const user = useAuthStore(state => state.user);
+  const hasAccessToken = useAuthStore(state => Boolean(state.accessToken));
+  const contacts = useQuery({
+    queryKey: ["contacts", user?.id],
+    queryFn: ({signal}) => listContacts("", undefined, signal),
+    enabled: Boolean(user && hasAccessToken && accountEnabled(user)),
+  });
+  const actors = useMemo(() => (contacts.data ?? []).map(contactAvatarActor), [contacts.data]);
+  return <AvatarIdentities actors={actors} source="contacts">{null}</AvatarIdentities>;
 }
 
 export function AppProviders({ children }: PropsWithChildren) {
@@ -57,20 +66,39 @@ export function AppProviders({ children }: PropsWithChildren) {
   useEffect(() => {
     let previousUserId = useAuthStore.getState().user?.id ?? null;
     let previousMembership = useAuthStore.getState().user?.membership_status;
+    let previousSessionMode = useAuthStore.getState().sessionMode;
     return useAuthStore.subscribe((state) => {
       const nextUserId = state.user?.id ?? null;
-      if (previousUserId !== null && (previousUserId !== nextUserId || !accountEnabled(state.user) || previousMembership !== state.user?.membership_status)) {
+      const switchedAccount = previousUserId !== null && nextUserId !== null && previousUserId !== nextUserId;
+      const disabledAccount = previousUserId !== null && nextUserId === previousUserId && !accountEnabled(state.user);
+      const membershipChanged = previousUserId !== null && previousMembership !== state.user?.membership_status;
+      if (previousUserId !== null && (previousUserId !== nextUserId || disabledAccount || membershipChanged)) {
         clearAvatarBlobStore();
         queryClient.clear();
         forgetComposerUser(previousUserId);
         void forgetInteractionBackground(previousUserId).catch(() => {});
         window.sessionStorage.removeItem(desktopScopedKey(`im:user_stream_cursor:${previousUserId}`));
+        if (switchedAccount) {
+          void forgetChatListCache(previousUserId);
+        } else if (disabledAccount) {
+          clearCachedProfile();
+          void forgetChatListCache(previousUserId);
+        }
       } else if (nextUserId === null) {
         clearAvatarBlobStore();
         clearDesktopComposerDraftStorage();
+      } else if (
+        previousUserId === nextUserId &&
+        previousSessionMode === "offline_cached" &&
+        state.sessionMode === "online"
+      ) {
+        // Reconcile any active secondary-page queries and failed avatars once an offline-cached shell reconnects.
+        resetFailedAvatarBlobs();
+        void queryClient.invalidateQueries();
       }
       previousUserId = nextUserId;
       previousMembership = state.user?.membership_status;
+      previousSessionMode = state.sessionMode;
     });
   }, [queryClient]);
 

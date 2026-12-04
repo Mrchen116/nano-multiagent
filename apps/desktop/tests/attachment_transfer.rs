@@ -98,7 +98,12 @@ impl Fixture {
         let session = json!({
             "access_token": "test-member",
             "refresh_token": "test-refresh",
-            "user": { "id": "member", "owner_id": "member", "username": "member" }
+            "user": {
+                "id": "member", "owner_id": "member", "username": "member",
+                "display_name": "Member", "locale": "en", "default_entry_node_id": null,
+                "owned_node_ids": [], "created_at": "2026-11-25T00:00:00Z",
+                "membership_status": "active", "is_company_admin": false
+            }
         })
         .to_string();
         let reply = format!(

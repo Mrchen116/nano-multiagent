@@ -1,3 +1,6 @@
+import { gatewayChannelManifest, type GatewayChannelManifest } from '@nano/product-contracts/im-chat-http';
+import { channelHttp, wechatInput } from '@nano/product-contracts/im-control-http';
+import { jsonRouteOptions } from './json-response.js';
 import { requireSettingsNodeOnline } from "./agent-settings.js";
 import { agentAvailable } from "./identity.js";
 import {
@@ -218,6 +221,8 @@ function view(r: Row): Row {
   };
 }
 /** Own the desired manifest, secret-free projections and runtime receipt CAS. */
+const storedChannelManifest = gatewayChannelManifest.omit({request_id: true});
+
 export class ChannelService {
   constructor(private db: DatabaseSync) {}
   private agent(owner: string, agent: string) {
@@ -282,10 +287,10 @@ export class ChannelService {
       ).map(removalView),
     ];
   }
-  manifest(node: string): Row | null {
+  manifest(node: string) {
     const h = one(this.db, "SELECT * FROM channel_manifest_heads WHERE node_id=?", node);
     if (!h) return null;
-    return {
+    return storedChannelManifest.parse({
       owner_id: h.owner_id,
       node_id: node,
       manifest_revision: h.manifest_revision,
@@ -319,7 +324,52 @@ export class ChannelService {
         node,
         h.owner_id,
       ),
+    });
+  }
+  private changedChannel(owner: string, agent: string, node: string, id: string) {
+    this.advance(owner, node);
+    return {
+      resource: view(this.row(owner, agent, id)),
+      manifest: this.manifest(node)!,
     };
+  }
+  private insertChannel(
+    owner: string,
+    agent: string,
+    node: string,
+    key: Row,
+    channel: { provider: string; enabled: boolean; config: Row; secret: Row },
+  ) {
+    const { provider, enabled, config: validatedConfig, secret } = channel;
+    const id = `ch_${randomUUID().replaceAll("-", "")}`,
+      stamp = now();
+    const envelope = sealChannelSecret(key.public_key, secret, {
+      owner_id: owner,
+      node_id: node,
+      agent_id: agent,
+      channel_id: id,
+      provider,
+      credential_revision: 1,
+    });
+    this.db
+      .prepare(
+        "INSERT INTO agent_channels(channel_id,owner_id,agent_id,node_id,provider,enabled,config_json,provider_identity_fingerprint,provider_identity_revision,provider_runtime_json,credential_envelope_json,credential_key_id,credential_revision,channel_revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,1,'{}',?,?,1,1,?,?)",
+      )
+      .run(
+        id,
+        owner,
+        agent,
+        node,
+        provider,
+        +enabled,
+        sortedJsonUtf8(validatedConfig),
+        fingerprint(provider, validatedConfig),
+        sortedJsonUtf8(envelope),
+        key.key_id,
+        stamp,
+        stamp,
+      );
+    return this.changedChannel(owner, agent, node, id);
   }
   create(owner: string, agent: string, input: Row) {
     return transaction(this.db, () => {
@@ -354,43 +404,12 @@ export class ChannelService {
         )
       )
         channelError("channel_provider_already_exists", 409);
-      const id = `ch_${randomUUID().replaceAll("-", "")}`,
-        stamp = now();
-      const envelope = sealChannelSecret(
-        key.public_key,
-        { app_secret: input.credentials.app_secret },
-        {
-          owner_id: owner,
-          node_id: node,
-          agent_id: agent,
-          channel_id: id,
-          provider: input.provider,
-          credential_revision: 1,
-        },
-      );
-      this.db
-        .prepare(
-          "INSERT INTO agent_channels(channel_id,owner_id,agent_id,node_id,provider,enabled,config_json,provider_identity_fingerprint,provider_identity_revision,provider_runtime_json,credential_envelope_json,credential_key_id,credential_revision,channel_revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,1,'{}',?,?,1,1,?,?)",
-        )
-        .run(
-          id,
-          owner,
-          agent,
-          node,
-          input.provider,
-          input.enabled === false ? 0 : 1,
-          sortedJsonUtf8(c),
-          fingerprint(input.provider, c),
-          sortedJsonUtf8(envelope),
-          key.key_id,
-          stamp,
-          stamp,
-        );
-      this.advance(owner, node);
-      return {
-        resource: view(this.row(owner, agent, id)),
-        manifest: this.manifest(node)!,
-      };
+      return this.insertChannel(owner, agent, node, key, {
+        provider: input.provider,
+        enabled: input.enabled !== false,
+        config: c,
+        secret: { app_secret: input.credentials.app_secret },
+      });
     });
   }
   update(owner: string, agent: string, id: string, input: Row) {
@@ -451,11 +470,7 @@ export class ChannelService {
           now(),
           id,
         );
-      this.advance(owner, r.node_id);
-      return {
-        resource: view(this.row(owner, agent, id)),
-        manifest: this.manifest(r.node_id)!,
-      };
+      return this.changedChannel(owner, agent, r.node_id, id);
     });
   }
   delete(owner: string, agent: string, id: string, revision: number) {
@@ -807,9 +822,9 @@ export class ChannelService {
         owner_user_id: binding.owner_user_id,
         base_url: binding.base_url,
       });
-      const serializedConfig = sortedJsonUtf8(c);
-      const nextFp = fingerprint("wechat", c);
       if (editingChannelId) {
+        const serializedConfig = sortedJsonUtf8(c);
+        const nextFp = fingerprint("wechat", c);
         const r = this.row(owner, agent, editingChannelId);
         const identityChanged = serializedConfig !== r.config_json;
         const nextCredRev = r.credential_revision + 1;
@@ -840,53 +855,20 @@ export class ChannelService {
             now(),
             editingChannelId,
           );
-        this.advance(owner, r.node_id);
-        return {
-          resource: view(this.row(owner, agent, editingChannelId)),
-          manifest: this.manifest(r.node_id)!,
-        };
+        return this.changedChannel(owner, agent, r.node_id, editingChannelId);
       }
-      const id = `ch_${randomUUID().replaceAll("-", "")}`,
-        stamp = now();
-      const envelope = sealChannelSecret(
-        k.public_key,
-        { bot_token: binding.bot_token },
-        {
-          owner_id: owner,
-          node_id: node,
-          agent_id: agent,
-          channel_id: id,
-          provider: "wechat",
-          credential_revision: 1,
-        },
-      );
-      this.db
-        .prepare(
-          "INSERT INTO agent_channels(channel_id,owner_id,agent_id,node_id,provider,enabled,config_json,provider_identity_fingerprint,provider_identity_revision,provider_runtime_json,credential_envelope_json,credential_key_id,credential_revision,channel_revision,created_at,updated_at) VALUES(?,?,?,?,'wechat',1,?,?,1,'{}',?,?,1,1,?,?)",
-        )
-        .run(
-          id,
-          owner,
-          agent,
-          node,
-          serializedConfig,
-          nextFp,
-          sortedJsonUtf8(envelope),
-          k.key_id,
-          stamp,
-          stamp,
-        );
-      this.advance(owner, node);
-      return {
-        resource: view(this.row(owner, agent, id)),
-        manifest: this.manifest(node)!,
-      };
+      return this.insertChannel(owner, agent, node, k, {
+        provider: "wechat",
+        enabled: true,
+        config: c,
+        secret: { bot_token: binding.bot_token },
+      });
     });
   }
 }
 export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
   const service = new ChannelService(ctx.db),
-    push = (manifest: Row) =>
+    push = (manifest: Omit<GatewayChannelManifest, 'request_id'>) =>
       ctx.gateway.send(manifest.node_id, {
         type: "channel.reconcile",
         payload: { ...manifest, request_id: randomUUID().replaceAll("-", "") },
@@ -900,10 +882,9 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
     requireSettingsNodeOnline(ctx,profile);
     return owner;
   };
-  app.get("/im/v1/agents/:agent_id/channels", async (req) =>
-    service.list((await ctx.identity.authenticateRequest(req)).owner_id, params(req).agent_id),
-  );
-  app.post("/im/v1/agents/:agent_id/channels", async (req, reply) => {
+  app.route({...jsonRouteOptions(channelHttp.list), handler: async (req) =>
+    service.list((await ctx.identity.authenticateRequest(req)).owner_id, params(req).agent_id)});
+  app.route({...jsonRouteOptions(channelHttp.create), handler: async (req, reply) => {
     const result = service.create(
       writable(req),
       params(req).agent_id,
@@ -911,8 +892,8 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
     );
     push(result.manifest);
     return reply.code(201).send(result.resource);
-  });
-  app.patch("/im/v1/agents/:agent_id/channels/:channel_id", async (req) => {
+  }});
+  app.route({...jsonRouteOptions(channelHttp.edit), handler: async (req) => {
     const p = params(req),
       result = service.update(
         writable(req),
@@ -922,10 +903,10 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
       );
     push(result.manifest);
     return result.resource;
-  });
-  app.delete("/im/v1/agents/:agent_id/channels/:channel_id", async (req) => {
+  }});
+  app.route({...jsonRouteOptions(channelHttp.remove), handler: async (req) => {
     const p = params(req),
-      revision = Number(query(req).channel_revision);
+      revision = Number(query(req, channelHttp.remove.route).channel_revision);
     if (!Number.isInteger(revision) || revision < 1) channelError("channel_revision_invalid");
     const result = service.delete(
       writable(req),
@@ -935,8 +916,8 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
     );
     push(result.manifest);
     return result.resource;
-  });
-  app.post("/im/v1/agents/:agent_id/channels/:channel_id/actions/reconnect", async (req) => {
+  }});
+  app.route({...jsonRouteOptions(channelHttp.reconnect), handler: async (req) => {
     const p = params(req),
       r = service.reconnect(
         writable(req),
@@ -954,8 +935,8 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
     )
       channelError("channel_node_offline", 409);
     return r.resource;
-  });
-  app.post("/im/v1/agents/:agent_id/channel-removals/:channel_id/actions/retry", async (req) => {
+  }});
+  app.route({...jsonRouteOptions(channelHttp.retryRemoval), handler: async (req) => {
     const p = params(req),
       r = service.retry(
         writable(req,true),
@@ -964,12 +945,12 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
       );
     if (!push(r.manifest)) channelError("channel_node_offline", 409);
     return r.resource;
-  });
+  }});
   const wechatSetups = new Map<
     string,
     { owner: string; agentId: string; editingChannelId?: string; channelRevision?: number; committed?: Row }
   >();
-  app.post("/im/v1/agents/:agent_id/channels/wechat/setup", async (req) => {
+  app.route({...jsonRouteOptions(channelHttp.wechat), handler: async (req) => {
     const owner = writable(req),
       agentId = params(req).agent_id,
       b = body(req) ?? {},
@@ -986,6 +967,8 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
       channelError("channel_revision_invalid");
 
     if (action === "start") {
+      if (!wechatInput.safeParse({action,editing_channel_id:editingChannelId,channel_revision:channelRevision}).success)
+        channelError("channel_config_invalid");
       const nodeId = service.preflightWeChatSetup(owner, agentId, editingChannelId, channelRevision);
       const reply = await ctx.gateway.request(nodeId, "node.wechat.setup.request", {
         action: "start",
@@ -1027,6 +1010,7 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
       rpcPayload = { action: "status", agent_id: agentId, setup_id: setupId };
     }
 
+    if (!wechatInput.safeParse(rpcPayload).success) channelError("channel_config_invalid");
     const reply = await ctx.gateway.request(profile.node_id, "node.wechat.setup.request", rpcPayload);
     if (action === "cancel") wechatSetups.delete(setupId);
     if (reply.state === "confirmed" && reply.binding) {
@@ -1039,5 +1023,5 @@ export function registerChannelRoutes(app: FastifyInstance, ctx: ImContext) {
     }
     const { binding: _neverEcho, ...safe } = reply;
     return safe;
-  });
+  }});
 }

@@ -1,5 +1,5 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { renderAgentChannels } from "./agent-channels-test-fixture";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -21,7 +21,6 @@ const wechatSetupMocks = vi.hoisted(() => ({
 vi.mock("./im-agent-config-api", () => apiMocks);
 vi.mock("./wechat-channel-setup-api", () => wechatSetupMocks);
 
-import { AgentChannelsPanel } from "./agent-channels-panel";
 import type { AgentChannel } from "./im-agent-config-api";
 
 function feishuChannel(overrides: Partial<AgentChannel> = {}): AgentChannel {
@@ -68,18 +67,6 @@ function wechatChannel(overrides: Partial<AgentChannel> = {}): AgentChannel {
     updated_at: "2026-07-15T06:39:00Z",
     ...overrides,
   };
-}
-
-function renderPanel(nodeStatus = "online") {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
-  const view = render(
-    <QueryClientProvider client={queryClient}>
-      <AgentChannelsPanel agentId="agent-1" nodeStatus={nodeStatus} />
-    </QueryClientProvider>,
-  );
-  return { ...view, queryClient };
 }
 
 beforeEach(() => {
@@ -139,7 +126,7 @@ describe("AgentChannelsPanel WeChat channel flow", () => {
       return { setup_id: "setup_1", state: "cancelled" };
     });
 
-    renderPanel();
+    renderAgentChannels();
     await screen.findByText("当前配置已应用");
 
     const addButton = screen.getByRole("button", { name: "连接通道" });
@@ -197,7 +184,7 @@ describe("AgentChannelsPanel WeChat channel flow", () => {
       return { setup_id: String(payload.setup_id), state: "cancelled" };
     });
 
-    renderPanel();
+    renderAgentChannels();
     await screen.findByText("还没有外部通道");
     await user.click(screen.getByRole("button", { name: "连接通道" }));
     await user.click(screen.getByRole("button", { name: /微信/ }));
@@ -233,7 +220,7 @@ describe("AgentChannelsPanel WeChat channel flow", () => {
       qr_svg: '<svg viewBox="0 0 10 10"><path d="M0,0h10v10h-10z"/></svg>',
     });
 
-    renderPanel();
+    renderAgentChannels();
     expect(await screen.findByText("登录已失效")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "连接通道" })).toBeDisabled();
 
@@ -282,7 +269,7 @@ describe("AgentChannelsPanel WeChat channel flow", () => {
       return { setup_id: String(payload.setup_id), state: "cancelled" };
     });
 
-    const view = renderPanel();
+    const view = renderAgentChannels();
     expect(await screen.findByText("登录已失效")).toBeInTheDocument();
     // FE-F2: WeChat card never renders Feishu's unknown permissions panel.
     expect(screen.queryByText("权限状态暂时无法确认")).not.toBeInTheDocument();

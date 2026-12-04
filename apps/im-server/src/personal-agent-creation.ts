@@ -10,11 +10,12 @@ import {requireSettingsNodeOnline} from './agent-settings.js';
 
 const fields = {
   agent_id:'Required stable unique Agent ID. Keep it unchanged while recovering this request.',
-  display_name:'Required visible name.',description:'Short purpose description.',initial_role:'Initial long-term role agreement, at most 2,000 UTF-16 code units. Saved once to workspace ROLE.md; do not copy unrelated private history.',
+  display_name:'Required visible name.',description:'Short purpose description.',initial_role:'Optional initial ROLE.md agreement (at most 2,000 UTF-16 code units), saved once at creation. Follow the nano-role-agreement standard: focus positively on target outcomes, recurring workflows, proactive follow-up, and division of work; keep boundaries brief and relevant, and omit it if the owner prefers to define responsibilities later with the new Agent.',
   work_mode:'single_thread (separate chat contexts) or global (one continuous cross-chat Agent). Omit to use global.',
   default_model:'A model name from capabilities.models, or null to inherit platform_default_model.',
   model_fallbacks:'Ordered model names, excluding the primary model.',reasoning_effort:'A level declared by the chosen model, or null for its default.',
   approval_mode:'cc, codex, or null to follow the target computer.',
+  worker_policy:'Optional worker runtime/model policy for global agents, or null to inherit the target computer enabled runtimes.',
   skills:'Skill names from the target catalog.',skills_selection_mode:'explicit_allowlist, explicit_denylist, or default_discovery.',
   tool_allowlist:'Tool names from the target catalog. Enabled Features require their declared dependencies.',
   features:'Boolean settings by capabilities.features[].key. Include required Features, tools and Skills together.',
@@ -50,7 +51,7 @@ export class PersonalAgentCreation {
       })), roleFeatures);
       const dependencies=roleFeatures.filter(feature=>features[feature.key]);
       const defaults={work_mode:'global',collaboration_scope:'team',default_model:null,
-        model_fallbacks:[],reasoning_effort:null,approval_mode:null,workspace_root:null,features,
+        model_fallbacks:[],reasoning_effort:null,approval_mode:null,worker_policy:null,workspace_root:null,features,
         skills_selection_mode:'explicit_allowlist',
         skills:[...new Set([...capabilities.skills.filter((s:Row)=>s.default_on).map((s:Row)=>s.name),...dependencies.flatMap(feature=>feature.requires.skills)])],
         tool_allowlist:sanitizeStaticToolAllowlist(

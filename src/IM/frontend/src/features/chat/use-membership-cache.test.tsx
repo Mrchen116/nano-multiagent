@@ -1,4 +1,5 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withQueryClient } from "../../test/query-providers";
+import { testAuthUser } from "../../test/auth-user";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -16,8 +17,8 @@ vi.mock("../../realtime/user-stream", () => ({
 }));
 const key = ["chat", "conversations"];
 function fixture() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+  const client = createTestQueryClient();
+  const wrapper = ({ children }: { children: ReactNode }) => withQueryClient(client, children);
   const hook = renderHook(() => useMembershipCache(), { wrapper });
   return { client, ...hook };
 }
@@ -27,10 +28,7 @@ function change(id = "removed") {
 beforeEach(() => {
   resetInteractionBackground('owner');
   list.mockReset().mockResolvedValue([]);
-  useAuthStore.getState().setSession({ access_token: "token", user: {
-    id: "owner", username: "owner", display_name: "Owner", owner_id: "owner", locale: "en", default_entry_node_id: null,
-    membership_status: "active", is_company_admin: true, owned_node_ids: [], created_at: ""
-  } });
+  useAuthStore.getState().setSession({ access_token: "token", user: testAuthUser("owner", "owner", "Owner") });
 });
 
 it('forgets retained private edits for revoked chats even while no chat pane is mounted', async () => {
@@ -190,4 +188,19 @@ it("processes user.profile_updated across routes and refreshes contacts on strea
     await subscriber.onRecovery!();
   });
   expect(client.getQueryState(["contacts", "owner"])?.isInvalidated).toBe(true);
+});
+
+it.each([
+  {eventType:"contacts.changed", payload:{}},
+  {eventType:"conversation.membership_changed", payload:{conversation_id:"project-room"}},
+])("withdraws loaded directory pages and chat candidates after $eventType", async event => {
+  const {client} = fixture();
+  const people = ["people-directory", "owner", ""];
+  const contacts = ["contacts", "owner"];
+  const other = ["people-directory", "someone-else", ""];
+  for (const key of [people, contacts, other]) client.setQueryData(key, ["previously visible"]);
+  await act(async () => { subscriber.onEvent(event); });
+  expect(client.getQueryData(people)).toBeUndefined();
+  expect(client.getQueryData(contacts)).toBeUndefined();
+  expect(client.getQueryData(other)).toEqual(["previously visible"]);
 });

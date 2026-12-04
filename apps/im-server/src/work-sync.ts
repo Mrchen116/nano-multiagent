@@ -4,9 +4,10 @@ import { open, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { DatabaseSync } from 'node:sqlite';
-import { workSyncLimits as limits, workSyncPrefix, workRedactedType, type WorkRedactionManifest, type WorkReadyCut, type WorkSyncPart, type WorkSyncCursor, workObject } from '@nano/product-contracts';
+import { workSyncLimits as limits, workSyncHttp, workRedactedType, type WorkRedactionManifest, type WorkReadyCut, type WorkSyncCursor, workObject } from '@nano/product-contracts';
 import { all, one, fail, transaction, type ImContext, type Row } from './context.js';
 import type { RuntimeIdentity } from './identity.js';
+import { jsonRouteOptions } from './json-response.js';
 import { readWorkBatch } from './work.js';
 import type { Connection } from './gateway.js';
 import { workRedaction } from './work-records.js';
@@ -210,9 +211,8 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
     },
     onResponse: async (request: FastifyRequest) => { release(request); },
   };
-  const path = `${workSyncPrefix}/journals/:journal_id`;
-  app.get(path, options, serve(async request => { const { identity, journal } = scope(request); return cursor(identity, journal); }));
-  app.post(`${path}/events`, options, serve(async request => {
+  app.route({ ...options, ...jsonRouteOptions(workSyncHttp.cursor), handler: serve(async request => { const { identity, journal } = scope(request); return cursor(identity, journal); }) });
+  app.route({ ...options, ...jsonRouteOptions(workSyncHttp.append), handler: serve(async request => {
     const { identity, journal } = scope(request);
     const payload = readWorkBatch({...(workObject(request.body) ? request.body : {}), journal_id: journal});
     for (const event of payload.events) {
@@ -233,10 +233,12 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
     });
     cleanup(); await new Promise<void>(resolve => setImmediate(resolve));
     return result;
-  }));
-  app.put(`${path}/events/:seq/parts/:part`, options, serve(async request => {
+  }) });
+  app.route({ ...options, ...jsonRouteOptions(workSyncHttp.uploadPart), handler: serve(async request => {
     const { identity, journal } = scope(request), p = request.params as Row;
-    const seq = Number(p.seq), part = Number(p.part), payload = request.body as WorkSyncPart;
+    const parsed = workSyncHttp.uploadPart.bodySchema.safeParse(request.body);
+    if (!parsed.success) fail(400, 'invalid_part');
+    const seq = Number(p.seq), part = Number(p.part), payload = parsed.data;
     if (!integer(seq) || seq < 1 || !integer(part) || !payload || typeof payload.event_id !== 'string' || !payload.event_id.length || payload.event_id.length > 300 ||
       !sha256(payload.sha256) || !sha256(payload.part_sha256) || !integer(payload.total_bytes) || payload.total_bytes < 1 || !integer(payload.total_parts)) fail(400, 'invalid_part');
     if (payload.total_bytes > limits.eventMaxBytes) fail(413, 'event_too_large');
@@ -331,5 +333,5 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
       uploadsInFlight.delete(id);
       finish();
     }
-  }));
+  }) });
 }

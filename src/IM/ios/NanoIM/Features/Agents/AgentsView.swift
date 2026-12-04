@@ -126,8 +126,7 @@ struct AgentsView: View {
         do {
             var all: [Contact] = []; var cursor: String?
             repeat {
-                var query = [URLQueryItem(name: "kind", value: "agent")]
-                if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+                let query = IMQuery.chatListContacts(kind: "agent", cursor: cursor)
                 let page: AgentContactPage = try await client.get("/im/v1/contacts", query: query)
                 all += page.items; cursor = page.next_cursor
             } while cursor != nil
@@ -220,6 +219,12 @@ struct AgentProfileView: View {
                         NavigationLink { AgentChannelsView(client: client, agentID: agentID) } label: {
                             CrewdenDestination(title: L("外部通道", "Channels"), symbol: "antenna.radiowaves.left.and.right")
                         }
+                        if shownContact.work_mode == "global" {
+                            Divider()
+                            NavigationLink { AgentEventSourcesView(client: client, agentID: agentID) } label: {
+                                CrewdenDestination(title: L("外部事件源", "Event sources"), symbol: "bolt.horizontal.circle")
+                            }
+                        }
                         Divider()
                         NavigationLink { AgentSkillsView(client: client, agentID: agentID, canManage: owned, global: shownContact.work_mode == "global", onOpenChat: onOpenChat) } label: {
                             CrewdenDestination(title: L("技能使用情况", "Skill usage"), symbol: "sparkles")
@@ -301,7 +306,7 @@ struct AgentCreateView: View {
     @State private var confirmWorkspace = false
     @State private var confirmLeave = false
     @State private var preview: AgentPrompt?
-    private var canCreate: Bool { !busy && !pending && draft.initialRoleIsValid && !selectedNode.isEmpty && capabilities?.models.isEmpty == false && !draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!customWorkspace || !draft.workspace_root.isEmpty) && nodes.first(where: { $0.id == selectedNode })?.status == "online" }
+    private var canCreate: Bool { !busy && !pending && draft.initialRoleIsValid && draft.workerPolicyValidationError(capabilities: capabilities) == nil && !selectedNode.isEmpty && capabilities?.models.isEmpty == false && !draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!customWorkspace || !draft.workspace_root.isEmpty) && nodes.first(where: { $0.id == selectedNode })?.status == "online" }
 
     var body: some View {
         Form {
@@ -368,7 +373,7 @@ struct AgentCreateView: View {
                     }
                     if nodes.first(where: { $0.id == selectedNode })?.status == "offline" { Text(L("电脑离线，恢复连接后可创建助手。", "This computer is offline. Reconnect it to create an assistant.")).font(.caption).foregroundStyle(.secondary) }
                 }
-                AgentEditorFields(draft: $draft, capabilities: capabilities, onCapabilityChange: changeCapabilities, approvalRules: resolvedApproval, customApprovalWorkspace: customWorkspace || !approvalWorkspace.isEmpty, showProfile: false, showCapabilities: false)
+                AgentEditorFields(draft: $draft, capabilities: capabilities, onCapabilityChange: changeCapabilities, client: client, nodeID: selectedNode, onWorkersRefreshed: { refreshed in capabilities?.worker_runtimes = refreshed }, approvalRules: resolvedApproval, customApprovalWorkspace: customWorkspace || !approvalWorkspace.isEmpty, showProfile: false, showCapabilities: false)
                 Section {
                     DisclosureGroup(L("高级设置", "Advanced settings"), isExpanded: $advanced) {
                         VStack(alignment: .leading, spacing: 6) { Text(L("助手标识", "Assistant ID")).font(.caption).foregroundStyle(.secondary); TextField("Agent ID", text: $draft.agent_id).textInputAutocapitalization(.never).autocorrectionDisabled() }
@@ -410,7 +415,7 @@ struct AgentCreateView: View {
             guard !selectedNode.isEmpty, !approvalWorkspace.isEmpty else { return }
             do {
                 try await Task.sleep(for: .milliseconds(300))
-                let result: JSONValue = try await client.get("/im/v1/nodes/" + agentSegment(selectedNode) + "/approval", query: [.init(name: "workspace_root", value: approvalWorkspace)])
+                let result: JSONValue = try await client.get("/im/v1/nodes/" + agentSegment(selectedNode) + "/approval", query: IMQuery.controlNodeApproval(workspace_root: approvalWorkspace))
                 try Task.checkCancellation()
                 resolvedApproval = result["inherited_approval_rules"].stringValue
             } catch { }
@@ -424,6 +429,7 @@ struct AgentCreateView: View {
             guard let capabilities else { return }
             if mode == "single_thread" {
                 draft.features.removeValue(forKey: "proactive_planning")
+                draft.worker_policy = nil
             } else if mode == "global", proactiveDisabledInGlobal {
                 draft.features["proactive_planning"] = false
             }
@@ -473,6 +479,7 @@ struct AgentCreateView: View {
             capabilities = value; error = nil
             draft.tool_allowlist = value.tools.filter { $0.default_on == true && $0.source_group != "workspace" }.map(\.name)
             draft.skills = []; draft.skills_selection_mode = "explicit_denylist"
+            draft.worker_policy = nil
             draft.initializeCapabilities(value)
             if !changed { initialDraft = draft }
         } catch { if !Task.isCancelled { self.error = agentError(error) } }

@@ -1,7 +1,13 @@
+import {viewerRequest, viewerResult} from '@nano/product-contracts/window-bridge';
 import { TrajectoryValueDecoder } from '@nano/product-contracts/trajectory-wire';
 
 const calls = new Set(['session/list', 'session/page', 'session/projections', 'session/attachment', 'trajectory/runs']);
 const streams = new Set(['session/control', 'session/follow', 'toolResults/watch']);
+
+type ViewerRequest = typeof viewerRequest._output;
+type RequestFields<K extends ViewerRequest['type']> = K extends 'call' | 'open'
+  ? Omit<Extract<ViewerRequest,{type:K}>, 'type' | 'requestId' | 'params'> & {params:unknown}
+  : Omit<Extract<ViewerRequest,{type:K}>, 'type' | 'requestId'>;
 
 interface Pending {
   resolve(value: any): void;
@@ -21,10 +27,11 @@ export function createReadonlyTransport(port: MessagePort, options: {
   const responses = new TrajectoryValueDecoder();
   const active = new Set<string>();
   const localHolds = new Set<() => void>();
-  function request(type: string, fields: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
+  function request<K extends ViewerRequest['type']>(type: K, fields: RequestFields<NoInfer<K>>, signal?: AbortSignal): Promise<any> {
     if (disposed) return Promise.reject(new Error('Viewer disposed'));
     if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('Read aborted'));
     const requestId = String(++serial);
+    const outgoing = viewerRequest.parse({type, requestId, ...fields});
     return new Promise((resolve, reject) => {
       const abort = () => { pending.delete(requestId); reject(signal?.reason ?? new Error('Read aborted')); };
       const clean = () => signal?.removeEventListener('abort', abort);
@@ -33,12 +40,12 @@ export function createReadonlyTransport(port: MessagePort, options: {
         reject: error => { clean(); reject(error); },
       });
       signal?.addEventListener('abort', abort, { once: true });
-      port.postMessage({ type, requestId, ...fields });
+      port.postMessage(outgoing);
     });
   }
   const receive = (event: MessageEvent) => {
     let message;
-    try { message = responses.push(event.data); }
+    try { const assembled = responses.push(event.data); message = assembled === undefined ? undefined : viewerResult.parse(assembled); }
     catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error));
       const waiter = pending.get(event.data?.requestId);

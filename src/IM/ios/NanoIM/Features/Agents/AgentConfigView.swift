@@ -1,6 +1,7 @@
 import SwiftUI
 
-private struct AgentConfigSnapshot: Decodable, Sendable {
+private struct AgentConfigSnapshot: Decodable, Sendable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.controlSettings]
     let config: AgentConfig
     let display: AgentSettingsRead<JSONValue>
     let live_capabilities: AgentCapabilities?
@@ -61,7 +62,10 @@ struct AgentConfigView: View {
                 if let settingsRead, settingsRead.source != "current" {
                     offlineDetails(settingsRead)
                 }
+                let serverRevoked = settingsRead?.data?["revoked_runtimes"].agentArray.map(\.agentString).filter { !$0.isEmpty } ?? []
                 AgentEditorFields(draft: $draft, capabilities: capabilities, onCapabilityChange: changeCapabilities, personal: personal,
+                                  client: client, nodeID: config.node_id ?? capabilities?.node_id, serverRevokedRuntimes: serverRevoked,
+                                  onWorkersRefreshed: { refreshed in capabilities?.worker_runtimes = refreshed },
                                   configurationDisabled: !ready || pending || busy || conflicted || deleting,
                                   roleEditor: AgentRoleEditor(client: client, agentID: agentID,
                                                               online: lifecycleContact?.status == "online" && !deleting,
@@ -127,8 +131,10 @@ struct AgentConfigView: View {
         .contentMargins(.top, 12, for: .scrollContent).scrollContentBackground(.hidden).background(NanoTheme.canvas)
         .navigationTitle(L("Agent 配置", "Agent configuration")).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .toolbar { ToolbarItem(placement: .confirmationAction) {
+            let serverRevoked = settingsRead?.data?["revoked_runtimes"].agentArray.map(\.agentString).filter { !$0.isEmpty } ?? []
+            let workerPolicyInvalid = draft.workerPolicyValidationError(capabilities: capabilities, personal: personal, serverRevoked: serverRevoked) != nil
             Button(busy ? L("保存中", "Saving") : L("保存", "Save")) { Task { await save() } }
-                .fontWeight(.semibold).disabled(!ready || busy || pending || conflicted || deleting || !dirty || draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .fontWeight(.semibold).disabled(!ready || busy || pending || conflicted || deleting || !dirty || workerPolicyInvalid || draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } }
         .navigationBarBackButtonHidden(dirty || pending || roleHasUnsavedChanges)
         .toolbar { if dirty || pending || roleHasUnsavedChanges { ToolbarItem(placement: .navigation) { Button(L("返回", "Back")) { confirmLeave = true } } } }
@@ -158,7 +164,7 @@ struct AgentConfigView: View {
                 let labels = data["models"].agentArray.map { $0["display_name"].stringValue ?? $0["name"].agentString }.joined(separator: " · ")
                 if !labels.isEmpty { LabeledContent(L("已知模型", "Reported models"), value: labels) }
                 if let inherited = data["inherited_approval_rules"].stringValue {
-                    LabeledContent(L("继承的审批规则", "Inherited approval"), value: ["nano": "CC", "codex": "Codex", "dsh": "DSH"][inherited] ?? inherited)
+                    LabeledContent(L("继承的审批规则", "Inherited approval"), value: ["cc": "CC", "codex": "Codex", "dsh": "DSH"][inherited] ?? inherited)
                 }
                 DisclosureGroup(L("已报告的能力", "Reported capabilities")) {
                     ForEach(["tools", "skills", "features"], id: \.self) { field in
@@ -285,6 +291,10 @@ struct AgentEditorFields: View {
     let capabilities: AgentCapabilities?
     var onCapabilityChange: (([CapabilityAction]) -> Void)? = nil
     var personal = false
+    var client: IMClient? = nil
+    var nodeID: String? = nil
+    var serverRevokedRuntimes: [String] = []
+    var onWorkersRefreshed: (([WorkerRuntimeCatalogItem]) -> Void)? = nil
     var approvalRules: String? = nil
     var customApprovalWorkspace = false
     var showProfile = true
@@ -323,7 +333,7 @@ struct AgentEditorFields: View {
         } }
         if showModels { Section(L("审批模式", "Approval mode")) {
             let rules = customApprovalWorkspace ? approvalRules : capabilities?.inherited_approval_rules
-            let inherited = ["nano": "CC", "codex": "Codex", "dsh": "DSH"][rules ?? ""] ?? L("待电脑确认", "Awaiting computer")
+            let inherited = ["cc": "CC", "codex": "Codex", "dsh": "DSH"][rules ?? ""] ?? L("待电脑确认", "Awaiting computer")
             Picker(L("审查方式", "Review strategy"), selection: $draft.approval_mode) {
                 Text(L("沿用电脑", "Use computer setting") + " · " + inherited).tag("")
                 Text("CC").tag("cc")
@@ -371,7 +381,18 @@ struct AgentEditorFields: View {
             }.disabled(capabilities == nil)
             .onChange(of: addingFallback) { _, value in if !value.isEmpty { draft.model_fallbacks.append(value); addingFallback = "" } }
             }
-        } }
+        }
+            AgentWorkerPolicySection(
+                draft: $draft,
+                capabilities: capabilities,
+                client: client,
+                nodeID: nodeID ?? capabilities?.node_id,
+                personal: personal,
+                serverRevokedRuntimes: serverRevokedRuntimes,
+                disabled: configurationDisabled,
+                onWorkersRefreshed: onWorkersRefreshed
+            )
+        }
         }.disabled(configurationDisabled)
         if let roleEditor { roleEditor }
         if showCapabilities { Group {
@@ -411,7 +432,7 @@ struct AgentEditorFields: View {
                 Text(L("新技能默认启用；取消勾选的技能保持禁用。", "New skills are enabled by default; unchecked skills stay disabled.")).font(.caption).foregroundStyle(.secondary)
                 if let capabilities {
                     let availableSkills = capabilities.skills.filter {
-                        $0.name != "skill-creator" && ($0.name != "nano-proactive-care" || personal || draft.work_mode == "global")
+                        $0.name != "skill-creator" && ((($0.name != "nano-proactive-care" && $0.name != "nano-event-source-development") || personal || draft.work_mode == "global"))
                     }
                     let candidateNames = availableSkills.map(\.name)
                     ForEach(["workspace", "global", "compatibility"], id: \.self) { group in
@@ -432,7 +453,7 @@ struct AgentEditorFields: View {
                         }
                     }
                 }
-                ForEach(draft.skills.filter { skill in skill != "skill-creator" && (skill != "nano-proactive-care" || personal || draft.work_mode == "global") && !(capabilities?.skills.contains { $0.name == skill } ?? false) }, id: \.self) { Text($0 + L(" · 已保存，目录未报告", " · Stored; not reported in catalog")) }
+                ForEach(draft.skills.filter { skill in skill != "skill-creator" && ((skill != "nano-proactive-care" && skill != "nano-event-source-development") || personal || draft.work_mode == "global") && !(capabilities?.skills.contains { $0.name == skill } ?? false) }, id: \.self) { Text($0 + L(" · 已保存，目录未报告", " · Stored; not reported in catalog")) }
             }
         }
         Section {

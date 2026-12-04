@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createTestQueryClient, withQueryClient } from "../../../test/query-providers";
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -9,12 +9,12 @@ import { AgentPluginsPanel } from './agent-plugins-panel';
 
 const entry={name:'report-style',display_name:'Report style',description:'Format expense reports',version:'1.0.0',enabled:true,state:'enabled',rows:[],removable:true,diagnostics:[]};
 const view={workspace:'/workspace',entries:[entry]};
-function mount(client = new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}})){
-  return {client, ...render(<QueryClientProvider client={client}><AgentPluginsPanel agentId="a"/></QueryClientProvider>)};
+function mount(client = createTestQueryClient({ mutations:{retry:false} })){
+  return {client, ...render(withQueryClient(client, <AgentPluginsPanel agentId="a"/>))};
 }
 beforeEach(()=>{setLanguage('en');vi.resetAllMocks();api.listAgentPlugins.mockResolvedValue(view);});
 it('invalidates agent detail and capabilities caches on immediate apply and after pending settles', async()=>{
-  const client = new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}});
+  const client = createTestQueryClient({ mutations:{retry:false} });
   const spy = vi.spyOn(client, 'invalidateQueries');
   api.manageAgentPlugin.mockResolvedValueOnce({...view,entries:[{...entry,enabled:false,state:'disabled'}]});
   mount(client);

@@ -14,12 +14,13 @@ import tarfile
 import tempfile
 import unicodedata
 import zlib
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
-
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[1]
@@ -467,11 +468,14 @@ def isolated_git_environment() -> dict[str, str]:
     return environment
 
 
-def git_bytes_at(repository: Path, *args: str) -> bytes:
+def git_bytes_at(
+    repository: Path, *args: str, input_bytes: bytes | None = None
+) -> bytes:
     result = subprocess.run(
         ["git", *args],
         cwd=repository,
         env=isolated_git_environment(),
+        input=input_bytes,
         check=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -481,50 +485,37 @@ def git_bytes_at(repository: Path, *args: str) -> bytes:
     return result.stdout
 
 
+def git_tree_records(
+    repository: Path, ref: str, *paths: str, malformed_record: str
+) -> Iterator[tuple[str, str, str, str]]:
+    args = ("--", *paths) if paths else ()
+    raw_tree = git_bytes_at(repository, "ls-tree", "-rz", "--full-tree", ref, *args)
+    for record in raw_tree.split(b"\x00"):
+        if record:
+            metadata, separator, raw_path = record.partition(b"\t")
+            if not separator:
+                raise RuntimeError(malformed_record)
+            mode, kind, object_id = metadata.decode().split()
+            yield mode, kind, object_id, raw_path.decode()
+
+
 def git_head_entries(repository: Path) -> dict[str, dict[str, Any]]:
     """Read the exact HEAD blob tree without checkout filters or archive attributes."""
-    raw_tree = git_bytes_at(repository, "ls-tree", "-rz", "--full-tree", "HEAD")
-    records: list[tuple[str, str, str, str]] = []
-    for raw_record in raw_tree.split(b"\x00"):
-        if not raw_record:
-            continue
-        metadata, separator, raw_path = raw_record.partition(b"\t")
-        if not separator:
-            raise RuntimeError("malformed git ls-tree record")
-        mode, object_type, object_id = metadata.decode().split()
-        records.append((mode, object_type, object_id, raw_path.decode()))
-    non_blobs = [path for _, object_type, _, path in records if object_type != "blob"]
+    records = list(
+        git_tree_records(
+            repository, "HEAD", malformed_record="malformed git ls-tree record"
+        )
+    )
+    non_blobs = [path for _, kind, _, path in records if kind != "blob"]
     if non_blobs:
         raise RuntimeError(f"fresh root contains non-blob Git entries: {non_blobs[:5]}")
-    request = b"".join(f"{object_id}\n".encode() for _, _, object_id, _ in records)
-    result = subprocess.run(
-        ["git", "cat-file", "--batch"],
-        cwd=repository,
-        env=isolated_git_environment(),
-        input=request,
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+    payloads = git_batch_records(
+        repository, [(oid, path) for _, _, oid, path in records]
     )
-    if result.returncode:
-        raise RuntimeError(result.stderr.decode(errors="replace").strip())
-    cursor = 0
-    entries: dict[str, dict[str, Any]] = {}
-    for mode, _, _, path in records:
-        line_end = result.stdout.find(b"\n", cursor)
-        if line_end < 0:
-            raise RuntimeError("truncated git cat-file header")
-        header = result.stdout[cursor:line_end].split()
-        if len(header) != 3 or header[1] != b"blob":
-            raise RuntimeError(f"unexpected git cat-file header for {path}")
-        size = int(header[2])
-        start = line_end + 1
-        end = start + size
-        if end >= len(result.stdout) or result.stdout[end : end + 1] != b"\n":
-            raise RuntimeError(f"truncated git cat-file payload for {path}")
-        entries[path] = {"mode": mode, "content": result.stdout[start:end]}
-        cursor = end + 1
-    return entries
+    return {
+        path: {"mode": mode, "content": content}
+        for (mode, _, _, path), (_, content) in zip(records, payloads, strict=True)
+    }
 
 
 def canonical_hash(value: Any) -> str:
@@ -1187,13 +1178,6 @@ def validate_suite_treatment_lock(
             f"suite-treatment-lock.json/{arm_id}: readiness/blockers mismatch",
         )
 
-    expected_component_ids = {
-        "shared_helpers": "shared-helpers-v1",
-        "single_unit": "artifact-contract-single-unit-v1",
-        "portfolio": "artifact-contract-portfolio-v1",
-        "current_spec_design_skills": "workflow-current-spec-design-v1",
-        "spec_design_agent_team": "workflow-feat397-team-v1",
-    }
     components = lock.get("components", {})
     authoring_freeze = lock.get("authoring_freeze", {})
     profile_builder = authoring_freeze.get("profile_builder", {})
@@ -1201,60 +1185,40 @@ def validate_suite_treatment_lock(
         profile_builder.get("component_id") == "profile-builder-v1",
         "suite-treatment-lock.json: profile builder component id mismatch",
     )
+    shared = components.get("shared_helpers", {})
     checks.check(
-        components.get("shared_helpers", {}).get("component_id")
-        == expected_component_ids["shared_helpers"],
+        shared.get("component_id") == "shared-helpers-v1",
         "suite-treatment-lock.json: shared helper component id mismatch",
     )
-    for contract_id in ("single_unit", "portfolio"):
+    shared_components = {"shared_helpers": (shared, "shared_helper")}
+    for name, expected_id in (
+        ("single_unit", "artifact-contract-single-unit-v1"),
+        ("portfolio", "artifact-contract-portfolio-v1"),
+    ):
+        contract = components.get("artifact_contracts", {}).get(name, {})
         checks.check(
-            components.get("artifact_contracts", {})
-            .get(contract_id, {})
-            .get("component_id")
-            == expected_component_ids[contract_id],
-            f"suite-treatment-lock.json: {contract_id} artifact component id mismatch",
+            contract.get("component_id") == expected_id,
+            f"suite-treatment-lock.json: {name} artifact component id mismatch",
         )
-    for workflow_id in ("current_spec_design_skills", "spec_design_agent_team"):
-        checks.check(
-            components.get("workflows", {}).get(workflow_id, {}).get("component_id")
-            == expected_component_ids[workflow_id],
-            f"suite-treatment-lock.json: {workflow_id} component id mismatch",
+        shared_components[f"artifact_contracts/{name}"] = (
+            contract,
+            "artifact_contract",
         )
 
-    lineaged_components = [
-        (
-            components.get("shared_helpers", {}),
-            "shared_helper",
-            {"shared_helper"},
-            False,
-        ),
-        (
-            components.get("artifact_contracts", {}).get("single_unit", {}),
-            "artifact_contract",
-            {"artifact_contract"},
-            True,
-        ),
-        (
-            components.get("artifact_contracts", {}).get("portfolio", {}),
-            "artifact_contract",
-            {"artifact_contract"},
-            True,
-        ),
-        (
-            components.get("workflows", {}).get("current_spec_design_skills", {}),
-            "workflow",
-            {"workflow"},
-            True,
-        ),
-        (
-            components.get("workflows", {}).get("spec_design_agent_team", {}),
-            "workflow",
-            {"workflow"},
-            True,
-        ),
-        (profile_builder, "profile_builder", {"profile_builder"}, True),
-    ]
-    for component, _, _, _ in lineaged_components:
+    lineaged_components = list(shared_components.values())
+    workflows = components.get("workflows", {})
+    for name, expected_id in (
+        ("current_spec_design_skills", "workflow-current-spec-design-v1"),
+        ("spec_design_agent_team", "workflow-feat397-team-v1"),
+    ):
+        workflow = workflows.get(name, {})
+        checks.check(
+            workflow.get("component_id") == expected_id,
+            f"suite-treatment-lock.json: {name} component id mismatch",
+        )
+        lineaged_components.append((workflow, "workflow"))
+    lineaged_components.append((profile_builder, "profile_builder"))
+    for component, _ in lineaged_components:
         component_id = component.get("component_id", "")
         checks.check(
             component.get("lineage_manifest_ref")
@@ -1302,26 +1266,21 @@ def validate_suite_treatment_lock(
                 authoring_frozen_at.tzinfo is not None,
                 "suite-treatment-lock.json: authoring freeze timestamp needs a timezone",
             )
-        for (
-            component,
-            lineage_kind,
-            allowed_roles,
-            require_nonempty,
-        ) in lineaged_components:
+        for component, role in lineaged_components:
             component_id = component.get("component_id", "<missing>")
             dependencies = validate_locked_component(
                 checks,
                 component,
                 f"suite-treatment-lock.json/authoring-freeze/{component_id}",
-                allowed_roles,
-                require_nonempty,
+                {role},
+                require_nonempty=role != "shared_helper",
             )
             lineage_result = validate_lineage_manifest(
                 checks,
                 lineage_schema,
                 component,
                 dependencies,
-                lineage_kind,
+                role,
                 f"suite-treatment-lock.json/authoring-freeze/{component_id}",
             )
             applicable_case_ids = all_case_ids
@@ -1343,44 +1302,23 @@ def validate_suite_treatment_lock(
                 )
 
     if lock.get("status") == "frozen":
-        locked_components = [
-            (
-                components.get("shared_helpers", {}),
-                "shared_helpers",
-                {"shared_helper"},
-                False,
-            ),
-            *[
-                (
-                    components.get("artifact_contracts", {}).get(contract_id, {}),
-                    f"artifact_contracts/{contract_id}",
-                    {"artifact_contract"},
-                    True,
-                )
-                for contract_id in ("single_unit", "portfolio")
-            ],
-        ]
         checks.check(
             authoring_freeze.get("status") == "frozen",
             "suite-treatment-lock.json: full treatment freeze requires prior authoring freeze",
         )
-        for component, label, roles, require_nonempty in locked_components:
+        for label, (component, role) in shared_components.items():
             validate_locked_component(
                 checks,
                 component,
                 f"suite-treatment-lock.json/{label}",
-                roles,
-                require_nonempty,
+                {role},
+                require_nonempty=role != "shared_helper",
             )
-        current_visible = (
-            components.get("workflows", {})
-            .get("current_spec_design_skills", {})
-            .get("candidate_manifest_sha256")
+        current_visible = workflows.get("current_spec_design_skills", {}).get(
+            "candidate_manifest_sha256"
         )
-        team_visible = (
-            components.get("workflows", {})
-            .get("spec_design_agent_team", {})
-            .get("candidate_manifest_sha256")
+        team_visible = workflows.get("spec_design_agent_team", {}).get(
+            "candidate_manifest_sha256"
         )
         checks.check(
             current_visible != team_visible,
@@ -1448,12 +1386,12 @@ def validate_suite_treatment_lock(
                     f"suite-treatment-lock.json/{case_id}: profile sha256 mismatch",
                 )
             checks.check(
-                canonical_hash(locked_source_manifest([profile_dependency]))
+                _locked_source_hash([profile_dependency])
                 == profile.get("dependency_manifest_sha256"),
                 f"suite-treatment-lock.json/{case_id}: profile source manifest hash mismatch",
             )
             checks.check(
-                canonical_hash(candidate_dependency_manifest([profile_dependency]))
+                _candidate_hash([profile_dependency])
                 == profile.get("candidate_manifest_sha256"),
                 f"suite-treatment-lock.json/{case_id}: profile candidate manifest hash mismatch",
             )
@@ -2147,13 +2085,12 @@ def validate_locked_component(
                 f"{label}: source sha256 mismatch: {source_path}",
             )
     checks.check(
-        canonical_hash(locked_source_manifest(dependencies))
+        _locked_source_hash(dependencies)
         == component.get("dependency_manifest_sha256"),
         f"{label}: source dependency manifest hash mismatch",
     )
     checks.check(
-        canonical_hash(candidate_dependency_manifest(dependencies))
-        == component.get("candidate_manifest_sha256"),
+        _candidate_hash(dependencies) == component.get("candidate_manifest_sha256"),
         f"{label}: candidate-visible manifest hash mismatch",
     )
     return dependencies
@@ -2639,40 +2576,41 @@ def runtime_tree_entries(root: Path) -> dict[str, dict[str, Any]]:
     return entries
 
 
+def git_batch_records(
+    repository: Path, requests: list[tuple[str, str | None]]
+) -> Iterator[tuple[str, bytes]]:
+    """Read each raw frame in request order, checking the proof needed by its caller."""
+    request = b"".join(f"{oid}\n".encode() for oid, _ in requests)
+    batch = git_bytes_at(repository, "cat-file", "--batch", input_bytes=request)
+    cursor = 0
+    for oid, blob_path in requests:
+        line_end = batch.find(b"\n", cursor)
+        if line_end < 0:
+            header_kind = "header" if blob_path is not None else "object header"
+            raise RuntimeError(f"truncated git cat-file {header_kind}")
+        header = batch[cursor:line_end].split()
+        if len(header) != 3 or (
+            header[1] != b"blob" if blob_path is not None else header[0].decode() != oid
+        ):
+            name = blob_path if blob_path is not None else oid
+            raise RuntimeError(f"unexpected git cat-file header for {name}")
+        kind = "blob" if blob_path is not None else header[1].decode()
+        size = int(header[2])
+        start = line_end + 1
+        end = start + size
+        if end >= len(batch) or batch[end : end + 1] != b"\n":
+            name = blob_path if blob_path is not None else oid
+            raise RuntimeError(f"truncated git cat-file payload for {name}")
+        yield kind, batch[start:end]
+        cursor = end + 1
+
+
 def git_object_payloads(
     repository: Path, object_ids: list[str]
 ) -> dict[str, tuple[str, bytes]]:
     """Read raw reachable object payloads in one non-filtering batch."""
-    request = b"".join(f"{object_id}\n".encode() for object_id in object_ids)
-    result = subprocess.run(
-        ["git", "cat-file", "--batch"],
-        cwd=repository,
-        env=isolated_git_environment(),
-        input=request,
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    if result.returncode:
-        raise RuntimeError(result.stderr.decode(errors="replace").strip())
-    cursor = 0
-    payloads: dict[str, tuple[str, bytes]] = {}
-    for requested_id in object_ids:
-        line_end = result.stdout.find(b"\n", cursor)
-        if line_end < 0:
-            raise RuntimeError("truncated git cat-file object header")
-        header = result.stdout[cursor:line_end].split()
-        if len(header) != 3 or header[0].decode() != requested_id:
-            raise RuntimeError(f"unexpected git cat-file header for {requested_id}")
-        object_type = header[1].decode()
-        size = int(header[2])
-        start = line_end + 1
-        end = start + size
-        if end >= len(result.stdout) or result.stdout[end : end + 1] != b"\n":
-            raise RuntimeError(f"truncated git cat-file payload for {requested_id}")
-        payloads[requested_id] = (object_type, result.stdout[start:end])
-        cursor = end + 1
-    return payloads
+    records = git_batch_records(repository, [(oid, None) for oid in object_ids])
+    return dict(zip(object_ids, records, strict=True))
 
 
 def validate_fresh_root_git(
@@ -2851,20 +2789,12 @@ def validate_fresh_root_git(
 
         tree_oid = git_text("rev-parse", "HEAD^{tree}")
         raw_commit = git_bytes_at(export_root, "cat-file", "commit", "HEAD")
-        expected_commit = (
-            f"tree {tree_oid}\n"
-            f"author {FRESH_ROOT_IDENTITY[0]} <{FRESH_ROOT_IDENTITY[1]}> {FRESH_ROOT_EPOCH} +0000\n"
-            f"committer {FRESH_ROOT_IDENTITY[0]} <{FRESH_ROOT_IDENTITY[1]}> {FRESH_ROOT_EPOCH} +0000\n"
-            f"\n{FRESH_ROOT_COMMIT_MESSAGE}\n"
-        ).encode()
         checks.check(
-            raw_commit == expected_commit, f"{label}: raw root commit bytes differ"
+            raw_commit == canonical_root_commit(tree_oid),
+            f"{label}: raw root commit bytes differ",
         )
-        canonical_commit_oid = hashlib.sha1(  # noqa: S324 - Git SHA-1 object identity is the protocol.
-            f"commit {len(expected_commit)}\0".encode() + expected_commit
-        ).hexdigest()
         checks.check(
-            head_oid == canonical_commit_oid,
+            head_oid == canonical_root_commit_sha(tree_oid),
             f"{label}: root commit id is not canonical",
         )
 
@@ -3035,6 +2965,43 @@ def has_pending(value: Any) -> bool:
     return False
 
 
+def _load_frozen_manifest(
+    checks: Validation,
+    case: dict[str, Any],
+    layer_name: str,
+    schema: dict[str, Any],
+    description: str,
+) -> dict[str, Any] | None:
+    case_id = case["case_id"]
+    label = f"{case_id}/{layer_name}"
+    ref = case["layers"][layer_name]
+    path = runtime_ref_path(checks, case_id, ref, label)
+    if path is None:
+        return None
+    checks.check(path.is_file(), f"{label}: {description} is missing")
+    checks.check(
+        not path.is_symlink() and not has_symlink_component(path, ROOT),
+        f"{label}: {description} cannot use symlinks",
+    )
+    if not path.is_file() or path.is_symlink() or has_symlink_component(path, ROOT):
+        return None
+    validate_schema_instance(checks, path, schema)
+    checks.check(
+        hashlib.sha256(path.read_bytes()).hexdigest() == ref.get("sha256"),
+        f"{label}: manifest sha256 mismatch",
+    )
+    manifest = checks.load_json(path)
+    if not isinstance(manifest, dict):
+        return None
+    checks.check(
+        manifest.get("status") == "frozen", f"{label}: manifest must be frozen"
+    )
+    checks.check(
+        manifest.get("case_id") == case_id, f"{label}: manifest case_id mismatch"
+    )
+    return manifest
+
+
 def validate_layer_manifest(
     checks: Validation,
     case: dict[str, Any],
@@ -3047,33 +3014,11 @@ def validate_layer_manifest(
     suite_binding: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
     case_id = case["case_id"]
-    ref = case["layers"][layer_name]
-    path = runtime_ref_path(checks, case_id, ref, f"{case_id}/{layer_name}")
-    if path is None:
+    manifest = _load_frozen_manifest(
+        checks, case, layer_name, schema, "runtime manifest"
+    )
+    if manifest is None:
         return {}
-    checks.check(path.is_file(), f"{case_id}/{layer_name}: runtime manifest is missing")
-    checks.check(
-        not path.is_symlink() and not has_symlink_component(path, ROOT),
-        f"{case_id}/{layer_name}: runtime manifest cannot use symlinks",
-    )
-    if not path.is_file() or path.is_symlink() or has_symlink_component(path, ROOT):
-        return {}
-    validate_schema_instance(checks, path, schema)
-    checks.check(
-        hashlib.sha256(path.read_bytes()).hexdigest() == ref.get("sha256"),
-        f"{case_id}/{layer_name}: manifest sha256 mismatch",
-    )
-    manifest = checks.load_json(path)
-    if not isinstance(manifest, dict):
-        return {}
-    checks.check(
-        manifest.get("status") == "frozen",
-        f"{case_id}/{layer_name}: manifest must be frozen",
-    )
-    checks.check(
-        manifest.get("case_id") == case_id,
-        f"{case_id}/{layer_name}: manifest case_id mismatch",
-    )
     checks.check(
         manifest.get("kind") == layer_name,
         f"{case_id}/{layer_name}: manifest kind mismatch",
@@ -3259,6 +3204,25 @@ def candidate_dependency_manifest(
     return sorted(
         projected,
         key=lambda item: (item.get("installed_path", ""), item.get("role", "")),
+    )
+
+
+def _locked_source_hash(dependencies: list[dict[str, Any]]) -> str:
+    return canonical_hash(locked_source_manifest(dependencies))
+
+
+def _candidate_hash(dependencies: list[dict[str, Any]]) -> str:
+    return canonical_hash(candidate_dependency_manifest(dependencies))
+
+
+def _matches_dependency_lock(
+    dependencies: list[dict[str, Any]],
+    locked_dependencies: list[dict[str, Any]],
+    candidate_sha256: str | None,
+) -> bool:
+    return (
+        dependency_manifest(dependencies) == locked_source_manifest(locked_dependencies)
+        and _candidate_hash(dependencies) == candidate_sha256
     )
 
 
@@ -3471,33 +3435,11 @@ def validate_treatment_manifest(
     inventory: dict[str, Any],
 ) -> None:
     case_id = case["case_id"]
-    ref = case["layers"]["arm_bundle"]
-    path = runtime_ref_path(checks, case_id, ref, f"{case_id}/arm_bundle")
-    if path is None:
+    manifest = _load_frozen_manifest(
+        checks, case, "arm_bundle", schema, "treatment manifest"
+    )
+    if manifest is None:
         return
-    checks.check(path.is_file(), f"{case_id}/arm_bundle: treatment manifest is missing")
-    checks.check(
-        not path.is_symlink() and not has_symlink_component(path, ROOT),
-        f"{case_id}/arm_bundle: treatment manifest cannot use symlinks",
-    )
-    if not path.is_file() or path.is_symlink() or has_symlink_component(path, ROOT):
-        return
-    validate_schema_instance(checks, path, schema)
-    checks.check(
-        hashlib.sha256(path.read_bytes()).hexdigest() == ref.get("sha256"),
-        f"{case_id}/arm_bundle: manifest sha256 mismatch",
-    )
-    manifest = checks.load_json(path)
-    if not isinstance(manifest, dict):
-        return
-    checks.check(
-        manifest.get("status") == "frozen",
-        f"{case_id}/arm_bundle: manifest must be frozen",
-    )
-    checks.check(
-        manifest.get("case_id") == case_id,
-        f"{case_id}/arm_bundle: manifest case_id mismatch",
-    )
     checks.check(
         not has_pending(manifest),
         f"{case_id}/arm_bundle: frozen manifest contains pending values",
@@ -3556,34 +3498,26 @@ def validate_treatment_manifest(
         == expected_component_ids,
         f"{case_id}/shared_helpers: component ids differ from suite lock",
     )
-    checks.check(
-        dependency_role_hash(shared, {"shared_helper"})
-        == shared_lock.get("dependency_manifest_sha256"),
-        f"{case_id}/shared_helpers: shared-helper closure differs from suite lock",
+    shared_parts = (
+        ("shared_helper", shared_lock, "helper"),
+        ("artifact_contract", contract_lock, "artifact"),
     )
-    checks.check(
-        dependency_role_hash(shared, {"artifact_contract"})
-        == contract_lock.get("dependency_manifest_sha256"),
-        f"{case_id}/shared_helpers: artifact-contract closure differs from suite lock",
-    )
-    locked_shared = shared_lock.get("dependencies", [])
-    locked_contract = contract_lock.get("dependencies", [])
-    actual_shared = [item for item in shared if item.get("role") == "shared_helper"]
-    actual_contract = [
-        item for item in shared if item.get("role") == "artifact_contract"
-    ]
-    checks.check(
-        dependency_manifest(actual_shared) == locked_source_manifest(locked_shared)
-        and canonical_hash(candidate_dependency_manifest(actual_shared))
-        == shared_lock.get("candidate_manifest_sha256"),
-        f"{case_id}/shared_helpers: source or candidate-visible helper manifest differs from suite lock",
-    )
-    checks.check(
-        dependency_manifest(actual_contract) == locked_source_manifest(locked_contract)
-        and canonical_hash(candidate_dependency_manifest(actual_contract))
-        == contract_lock.get("candidate_manifest_sha256"),
-        f"{case_id}/shared_helpers: source or candidate-visible artifact manifest differs from suite lock",
-    )
+    for role, lock, _ in shared_parts:
+        checks.check(
+            dependency_role_hash(shared, {role})
+            == lock.get("dependency_manifest_sha256"),
+            f"{case_id}/shared_helpers: {role.replace('_', '-')} closure differs from suite lock",
+        )
+    for role, lock, name in shared_parts:
+        selected = [item for item in shared if item.get("role") == role]
+        checks.check(
+            _matches_dependency_lock(
+                selected,
+                lock.get("dependencies", []),
+                lock.get("candidate_manifest_sha256"),
+            ),
+            f"{case_id}/shared_helpers: source or candidate-visible {name} manifest differs from suite lock",
+        )
     binding = suite_lock.get("case_bindings", {}).get(case_id, {})
     profile_lock = binding.get("profile", {})
     checks.check(
@@ -3653,10 +3587,11 @@ def validate_treatment_manifest(
             f"{case_id}/{arm_id}: workflow closure differs from suite lock",
         )
         checks.check(
-            dependency_manifest(workflow)
-            == locked_source_manifest(workflow_lock.get("dependencies", []))
-            and canonical_hash(candidate_dependency_manifest(workflow))
-            == workflow_lock.get("candidate_manifest_sha256"),
+            _matches_dependency_lock(
+                workflow,
+                workflow_lock.get("dependencies", []),
+                workflow_lock.get("candidate_manifest_sha256"),
+            ),
             f"{case_id}/{arm_id}: workflow source or candidate-visible manifest differs from suite lock",
         )
         if arm.get("profile_mode") == "none":
@@ -3693,10 +3628,11 @@ def validate_treatment_manifest(
                     f"{case_id}/{arm_id}: profile path differs from suite lock",
                 )
                 checks.check(
-                    dependency_manifest(profiles)
-                    == locked_source_manifest([locked_profile])
-                    and canonical_hash(candidate_dependency_manifest(profiles))
-                    == profile_lock.get("candidate_manifest_sha256"),
+                    _matches_dependency_lock(
+                        profiles,
+                        [locked_profile],
+                        profile_lock.get("candidate_manifest_sha256"),
+                    ),
                     f"{case_id}/{arm_id}: profile source or candidate-visible manifest differs from suite lock",
                 )
         export = arm.get("export", {})
@@ -3982,41 +3918,27 @@ def validate_runtime_manifests(
     patterns = leak_patterns(
         case_dir / "audit/leak-signatures.txt", checks, case["case_id"]
     )
-    product_entries = validate_layer_manifest(
+
+    read_layer = partial(
+        validate_layer_manifest,
         checks,
         case,
-        "product_world",
-        schemas["layer"],
-        source_registry,
-        source_manifest_hash,
-        patterns,
+        schema=schemas["layer"],
+        source_registry=source_registry,
+        source_manifest_hash=source_manifest_hash,
+        patterns=patterns,
     )
-    documentation_entries = validate_layer_manifest(
-        checks,
-        case,
-        "documentation_world",
-        schemas["layer"],
-        source_registry,
-        source_manifest_hash,
-        patterns,
-    )
-    base_entries = dict(product_entries)
-    for relative, entry in documentation_entries.items():
+    base_entries = dict(read_layer("product_world"))
+    for relative, entry in read_layer("documentation_world").items():
         checks.check(
             relative not in base_entries,
             f"{case['case_id']}: product/documentation layers collide at {relative}",
         )
         base_entries[relative] = entry
-    common_entries = validate_layer_manifest(
-        checks,
-        case,
+    common_entries = read_layer(
         "common_compatibility",
-        schemas["layer"],
-        source_registry,
-        source_manifest_hash,
-        patterns,
-        base_entries,
-        suite_lock.get("case_bindings", {}).get(case["case_id"], {}),
+        historical_entries=base_entries,
+        suite_binding=suite_lock.get("case_bindings", {}).get(case["case_id"], {}),
     )
     inventory = checks.load_json(case_dir / "judge-private/decision-inventory.json")
     validate_treatment_manifest(
@@ -4944,18 +4866,15 @@ def git_blob_at(commit: str, path: str) -> tuple[str, bytes] | None:
 
 def archive_lineage_dispositions(commit: str) -> list[dict[str, Any]]:
     """Derive archive units that import claims from B-noncompleted units."""
-    raw_tree = git_bytes("ls-tree", "-rz", "--full-tree", commit, "--", "docs/changes")
     records: list[tuple[str, str, str]] = []
     noncompleted_ids: set[str] = set()
     archive_records: dict[str, list[tuple[str, str]]] = {}
-    for raw_record in raw_tree.split(b"\x00"):
-        if not raw_record:
-            continue
-        metadata, separator, raw_path = raw_record.partition(b"\t")
-        if not separator:
-            raise RuntimeError("malformed source change-unit tree record")
-        _, object_type, object_id = metadata.decode().split()
-        path = raw_path.decode()
+    for _, object_type, object_id, path in git_tree_records(
+        REPO,
+        commit,
+        "docs/changes",
+        malformed_record="malformed source change-unit tree record",
+    ):
         parts = path.split("/")
         if object_type != "blob" or len(parts) < 4 or parts[:2] != ["docs", "changes"]:
             continue
@@ -4993,13 +4912,17 @@ def archive_lineage_dispositions(commit: str) -> list[dict[str, Any]]:
     return dispositions
 
 
-def canonical_root_commit_sha(tree: str) -> str:
-    payload = (
+def canonical_root_commit(tree: str) -> bytes:
+    return (
         f"tree {tree}\n"
         f"author {FRESH_ROOT_IDENTITY[0]} <{FRESH_ROOT_IDENTITY[1]}> {FRESH_ROOT_EPOCH} +0000\n"
         f"committer {FRESH_ROOT_IDENTITY[0]} <{FRESH_ROOT_IDENTITY[1]}> {FRESH_ROOT_EPOCH} +0000\n"
         f"\n{FRESH_ROOT_COMMIT_MESSAGE}\n"
     ).encode()
+
+
+def canonical_root_commit_sha(tree: str) -> str:
+    payload = canonical_root_commit(tree)
     raw = f"commit {len(payload)}\0".encode() + payload
     return hashlib.sha1(raw).hexdigest()
 

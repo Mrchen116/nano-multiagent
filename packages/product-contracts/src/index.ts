@@ -3,10 +3,12 @@ export * from './personal-agent.js';
 export * from './agent-lifecycle.js';
 export * from './collaboration.js';
 export * from './agent-deletion.js';
-import type { WorkerRuntime } from './worker-runtimes.js';
+import type { AgentWorkerPolicy, WorkerRuntime } from './worker-runtimes.js';
 export * from './worker-runtimes.js';
 export interface AgentConfiguration {
   workerRuntime?: WorkerRuntime;
+  workerRuntimes?: WorkerRuntime[];
+  workerPolicy?: AgentWorkerPolicy | null;
   agentId: string;
   displayName?: string;
   executionNode?: { id: string; name?: string };
@@ -53,15 +55,15 @@ export interface RelayInput {
     content: string;
     reply_to?: import('./chat.js').ChatReplyReference;
     interactive?: import('./interactive.js').MessageInteractive;
-    interaction_reply?: import('./interactive.js').InteractionSnapshot;
+    interaction_reply?: import('./interactive.js').InteractionSnapshot | null;
     sender_user_id: string;
     sender_type: string;
     pa_agent_id?: string;
     system_notice?: {kind:string}|null;
     created_at?: string;
-    timezone?: string;
+    timezone?: string | null;
     sender?: {display_name?: string};
-    attachments: { url: string; content_type: string; file_name?: string }[];
+    attachments: { url: string; content_type?: string | null; file_name?: string | null }[];
     task_cards?: import('./task-graphs.js').TaskCardRef[];
   };
 }
@@ -75,7 +77,7 @@ export interface RuntimeEvent {
 }
 export interface RuntimePort {
   request: import('./runtime-rpc.js').RuntimeRequest;
-  onNotification(listener: (method: string, params: unknown) => void): () => void;
+  onNotification(listener: import('./runtime-notification.js').NotificationListener): () => void;
   /** Capture the current host generation for one asynchronous reconciliation. */
   capture?(): RuntimePort;
 }
@@ -89,10 +91,10 @@ export interface MessageApprovalContext {
   channel?: string;
 }
 
-export { canonicalAgentConfiguration, agentConfigurationFingerprint, type CanonicalAgentConfiguration } from './configuration.js';
+export { canonicalAgentConfiguration, agentConfigurationFingerprint, type AgentProfileSummary, type CanonicalAgentConfiguration } from './configuration.js';
 export { validateTimeZone, formatLocalTime } from './time.js';
 export { approvalDefaults, type ApprovalConfiguration } from './approval.js';
-export { CURRENT_DESKTOP_SHELL_PROTOCOL, parseReleaseManifest, classifyOriginSecurity, normalizeReleaseBaseUrl,
+export { DESKTOP_SHELL_PROTOCOL, parseReleaseManifest, classifyOriginSecurity, normalizeReleaseBaseUrl,
   nodeUpdateTerminal, nodeUpdateCancellable,
   type OriginSecurityKind, type OriginSecurityClassification, type ParseReleaseManifestOptions,
   type DesktopPlatform, type PlatformInstaller,
@@ -130,6 +132,7 @@ export interface RuntimeWorkerChange {
   runtime: WorkerRuntime;
   state: import('./work-events.js').WorkWorkerFields['status'];
   detail?: RuntimeWorkerDetail;
+  launch?: {callId:string; turnId:string};
   /** One finished execution turn. A null total means the provider did not report it. */
   turnUsage?: {id:string; totalTokens:number | null};
 }
@@ -142,6 +145,9 @@ export interface RuntimeWorkPage {
   /** Durable Inbox notification deliveries awaiting product projection acknowledgement. */
   inboxDelivered?: string[];
   workerChanges?: RuntimeWorkerChange[];
+  /** Native residency starts whose first child turn falls on this page. */
+  launchHistoryNext?: number;
+  toolLaunches?: {runId: string; callId: string; turn: number}[];
   events: RuntimeEvent[];
   modelRuns: ModelRunProjection[];
   modelVersion: string;
@@ -149,6 +155,7 @@ export interface RuntimeWorkPage {
   more: boolean;
 }
 export interface RuntimeWorkChild {
+  hasRecordedLaunches?: boolean;
   nativeWorker?: boolean;
   kind: 'child' | 'diagnostic';
   id: string;
@@ -182,8 +189,10 @@ export {inspectionTimeouts, parseAgentConfigurationFields} from './configuration
 export * from './work-events.js';
 export {decodeWorkEvent, decodeWorkBatch, WorkEventError, workObject} from './work-event-codec.js';
 export * from './chat.js';
+export * from './attachment-media.js';
 export * from './chat-codec.js';
 export * from './client-parity.js';
+export * from './event-sources.js';
 
 export { intelligentUICatalog, interactiveTools } from './intelligent-ui-catalog.js';
 export { definitionsForRole, effectiveFeatures } from './capabilities.js';

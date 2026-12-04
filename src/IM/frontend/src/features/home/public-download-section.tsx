@@ -1,3 +1,6 @@
+import { onboardingHttp } from '@nano/product-contracts/im-onboarding-http';
+import { publicInstall, readBootstrap } from '@nano/product-contracts/im-bootstrap';
+import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { MacInstallGuide } from '../../desktop/mac-install-guide';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -31,15 +34,7 @@ export function detectVisitorPlatform(
 }
 
 function readPublicInstallBootstrap(): PublicInstallMaterials | null {
-  if (typeof document === 'undefined') return null;
-  const el = document.getElementById('nano-public-install');
-  if (!el?.textContent) return null;
-  try {
-    const parsed = JSON.parse(el.textContent) as PublicInstallMaterials;
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
-  }
+  return typeof document === 'undefined' ? null : readBootstrap(document, publicInstall);
 }
 
 /** Load public client download metadata from HTML bootstrap (0 network calls on Web) or loopback/dev API. */
@@ -60,15 +55,17 @@ export function usePublicInstallMaterials() {
       return;
     }
     const controller = new AbortController();
+    const install = onboardingHttp.install.request({});
     Promise.resolve(
-      globalThis.fetch('/im/v1/public/install', {
+      fetchImHttp(install.path, {
+        ...install.init,
         credentials: 'same-origin',
         signal: controller.signal,
       }),
     )
       .then(async response => {
         if (!response || !response.ok) return null;
-        return (await response.json()) as PublicInstallMaterials;
+        return install.decode(await response.json());
       })
       .then(data => {
         if (!controller.signal.aborted && data && typeof data === 'object') {
@@ -185,9 +182,9 @@ export function HeroDownloadActions({
 
   const mac = platform === 'macos' ? materials?.desktop_darwin_arm64 : null;
   const macDownload = mac?.download_url;
-  const winDownload = platform === 'windows' ? materials?.desktop_win32_x64?.download_url : undefined;
+  const win = platform === 'windows' ? materials?.desktop_win32_x64 : null;
   const iosDownload = platform === 'ios' ? materials?.ios?.download_url : undefined;
-  const matchedDownload = macDownload || winDownload || iosDownload;
+  const matchedDownload = macDownload || win?.download_url || iosDownload;
 
   if (matchedDownload) {
     const heroCtaLabel =
@@ -233,6 +230,7 @@ export function HeroDownloadActions({
           <span>{heroMeta}</span>
           <span className="crew-hero-platform-links">
             {mac && <MacInstallGuide materials={mac} />}
+            {win?.connect_url && <a className="crew-hero-platforms-link" href={win.connect_url}>{dl('windowsConnect')}</a>}
             <span className="crew-hero-platforms-sep" aria-hidden="true">·</span>
             <a className="crew-hero-platforms-link" href="#download">{otherPlatformsLabel}</a>
           </span>
@@ -343,6 +341,7 @@ export function PublicDownloadSection({ materials }: { materials: PublicInstallM
             <h3>Windows</h3>
             <div className="crew-plat-req">
               {win?.version ? `${dl('windowsReq')} · v${win.version}` : dl('windowsReq')}
+              {win?.connect_url && <> · <a className="crew-hero-platforms-link" href={win.connect_url}>{dl('windowsConnect')}</a></>}
             </div>
             <p className="crew-plat-desc">{dl('windowsDesc')}</p>
             {win?.download_url ? (

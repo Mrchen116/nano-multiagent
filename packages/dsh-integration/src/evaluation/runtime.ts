@@ -1,10 +1,9 @@
-import { createServer } from 'node:net';
+import { listenForEvaluationControl, capEvaluationOutput } from './control.js';
 import { appendFileSync, writeFileSync, realpathSync } from 'node:fs';
 import { join, relative, resolve, isAbsolute } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-subagent';
 import type { EvaluationHistory, EvaluationLimits, EvaluationUsage } from '@nano/product-contracts';
-import { RpcPeer } from '../rpc.js';
 import { initializeHistory, appendHistoryWindow } from './history.js';
 import { contextTools } from '../agent-context.js';
 import type {} from '../owned-sessions.js';
@@ -36,10 +35,8 @@ export function apply(ctx: Context, config: Configuration) {
     outputTokens: accountedCalls === usage.modelCalls && accountedCalls > 0 ? outputTokens : null } });
   const persistAudit = () => writeFileSync(join(config.audit, 'usage.json'), JSON.stringify(audit()));
   persistAudit();
-  ctx.on('agent/request', async (_payload, next) => {
-    const request = await next();
-    return { ...request, maxTokens: Math.min(request.maxTokens ?? config.limits.maxOutputTokens, config.limits.maxOutputTokens) };
-  }, { prepend: true });
+  ctx.on('agent/request', async (_payload, next) =>
+    capEvaluationOutput(await next(), config), { prepend: true });
   ctx.on('llm/stream', async function* (options, next) {
     if (usage.modelCalls >= config.limits.maxModelCalls) { budgetExhausted = true; throw new Error('Evaluation model-call budget exhausted'); }
     usage.modelCalls++; persistAudit();
@@ -77,9 +74,7 @@ export function apply(ctx: Context, config: Configuration) {
       return reason;
     });
   }
-  const peers = new Set<RpcPeer>();
-  const server = createServer(socket => {
-    const peer = new RpcPeer(socket, socket); peers.add(peer); socket.once('close', () => peers.delete(peer));
+  listenForEvaluationControl(ctx, config.socket, peer => {
     peer.handle('initializeHistory', async value => initializeHistory(ctx, value as EvaluationHistory, config.workspace, config.agentId, config.rootSessionId));
     peer.handle('prepare', async value => {
       const history = value as EvaluationHistory;
@@ -150,6 +145,4 @@ export function apply(ctx: Context, config: Configuration) {
     });
     peer.handle('audit', audit);
   });
-  server.listen(config.socket);
-  ctx.effect(() => () => { for (const peer of peers) peer.close(); server.close(); });
 }

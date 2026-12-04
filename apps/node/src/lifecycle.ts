@@ -23,6 +23,7 @@ import lockfile from "proper-lockfile";
 import { windowsHost } from "./windows-platform.js";
 import { syncDirectoryIfSupported } from "./platform-io.js";
 import { loadNodeRelease } from "./release.js";
+import { buildServicePath, configuredWorkerPath } from "./service-path.js";
 import type { NodeRelease } from "@nano/product-contracts";
 import type { NodeConfigurationFile } from "./configuration.js";
 const exec = promisify(execFile);
@@ -66,7 +67,7 @@ export async function atomicPrivate(path: string, value: unknown) {
 }
 export async function processBirth(pid: number): Promise<string | undefined> {
   if (process.platform === "win32")
-    return await windowsHost("birth", String(pid)) || undefined;
+    return await windowsHost("birth", {pid:String(pid)}) || undefined;
   try {
     const { stdout } = await exec("/bin/ps", [
       "-p",
@@ -94,7 +95,7 @@ export async function gatewayState(
 }
 let windowsBootFileTime: Promise<bigint> | undefined;
 async function currentWindowsBootFileTime(): Promise<bigint> {
-  windowsBootFileTime ??= windowsHost("boot-filetime").then(BigInt).catch(error => {
+  windowsBootFileTime ??= windowsHost("boot-filetime", {}).then(BigInt).catch(error => {
     windowsBootFileTime = undefined;
     throw error;
   });
@@ -463,7 +464,8 @@ export function launchDefinition(
     config,
     ...args,
   ];
-  return `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>${xml(gatewayLabel(config))}</string><key>ProgramArguments</key><array>${argv.map((arg) => `<string>${xml(arg)}</string>`).join("")}</array><key>WorkingDirectory</key><string>${xml(root)}</string><key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict><key>StandardOutPath</key><string>${xml(join(dirname(config), "gateway.log"))}</string><key>StandardErrorPath</key><string>${xml(join(dirname(config), "gateway.log"))}</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ExitTimeOut</key><integer>${Math.ceil(grace)}</integer></dict></plist>`;
+  const servicePath = buildServicePath({ platform: "darwin" });
+  return `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>${xml(gatewayLabel(config))}</string><key>ProgramArguments</key><array>${argv.map((arg) => `<string>${xml(arg)}</string>`).join("")}</array><key>WorkingDirectory</key><string>${xml(root)}</string><key>EnvironmentVariables</key><dict><key>PATH</key><string>${xml(servicePath)}</string></dict><key>StandardOutPath</key><string>${xml(join(dirname(config), "gateway.log"))}</string><key>StandardErrorPath</key><string>${xml(join(dirname(config), "gateway.log"))}</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ExitTimeOut</key><integer>${Math.ceil(grace)}</integer></dict></plist>`;
 }
 /** Keep Chrome pairing local to this configuration, physical node and bound owner. */
 export function browserPairingFile(configPath: string, node: NodeConfigurationFile['node']) {
@@ -523,6 +525,7 @@ export async function claimGateway(config: string) {
  */
 export function applyGatewayEnvironment(config: NodeConfigurationFile, configPath?: string) {
   const environment = config.gateway?.environment ?? {};
+  const ambientPath = process.env.PATH;
   for (const [key, value] of Object.entries(environment)) {
     if (
       !key ||
@@ -535,6 +538,13 @@ export function applyGatewayEnvironment(config: NodeConfigurationFile, configPat
         "gateway.environment requires valid string environment values",
       );
     process.env[key] = value;
+  }
+  if (process.platform !== "win32") {
+    // Keep configured PATH highest priority while ensuring launchd/systemd Gateways still see standard & user CLI dirs.
+    process.env.PATH = buildServicePath({
+      configuredPath: configuredWorkerPath(environment),
+      basePath: ambientPath,
+    });
   }
   if (configPath) process.env.NANO_BROWSER_PAIRING_FILE = browserPairingFile(configPath, config.node);
   // The official bundle is also available to a launchd Gateway without shell dotfiles.
@@ -551,7 +561,7 @@ export function applyGatewayEnvironment(config: NodeConfigurationFile, configPat
 export async function manageGateway(
   configPath: string,
   config: NodeConfigurationFile,
-  action: "start" | "stop" | "restart" | "status" | "autostart-on" | "autostart-off" | "autostart-status",
+  action: "start" | "ensure-started" | "stop" | "restart" | "status" | "autostart-on" | "autostart-off" | "autostart-status",
   args: string[] = [],
 ) {
   const path = await realpath(configPath);
@@ -565,7 +575,8 @@ export async function manageGateway(
     )
   )
     throw new Error("Gateway lifecycle timing must be positive");
-  const { release } = await acquireProcessLock(
+  // Task/marker lookup is a read-only snapshot, including while a start or stop holds the writer lock.
+  const lock = action === "autostart-status" ? undefined : await acquireProcessLock(
     path,
     join(dirname(path), ".gateway-lifecycle.lock"),
     120000,
@@ -580,7 +591,7 @@ export async function manageGateway(
           else if (action === "autostart-off") await rm(marker, { force: true });
           return { text: existsSync(marker) ? "enabled" : "disabled", success: true };
         }
-        const text = await windowsHost(action, path, String(Math.ceil(grace * 1000)), String(config.gateway?.autostart !== false));
+        const text = await windowsHost(action, {config:path, graceMs:String(Math.ceil(grace * 1000)), autostart:String(config.gateway?.autostart !== false)});
         return { text, success: true };
       }
       if (process.platform === "darwin" || process.env.NANO_TEST_AUTOSTART_DIR) {
@@ -620,7 +631,7 @@ export async function manageGateway(
       await unload(path);
       const state = await ownedState(path);
       if (process.platform === "win32") {
-        await windowsHost("stop", path, String(state?.pid ?? 0), state?.process_start ?? "");
+        await windowsHost("stop", {config:path, pid:String(state?.pid ?? 0), birth:state?.process_start ?? ""});
         await rm(statePath(path), { force: true });
         return;
       }
@@ -651,7 +662,11 @@ export async function manageGateway(
     };
     if (action === "stop" || action === "restart") await stop();
     if (action === "stop") return { text: "STOPPED", success: true };
-    if (await ownedState(path)) throw new Error("Gateway is already running");
+    const existing = await ownedState(path);
+    if (existing) {
+      if (action === "ensure-started") return { text: `Gateway running (pid=${existing.pid})`, success: true, state: existing };
+      throw new Error("Gateway is already running");
+    }
     const log = join(dirname(path), "gateway.log");
     const logStartSize = await stat(log).then(
       (s) => s.size,
@@ -675,12 +690,14 @@ export async function manageGateway(
         return undefined;
       }
     };
-    const waitReady = async (hasExited?: () => boolean) => {
+    // Desktop binding can acknowledge its verified process while IM observes the first heartbeat.
+    // CLI starts, updates and configuration restarts still require a ready runtime.
+    const waitForStartup = async (hasExited?: () => boolean) => {
       const deadline = Date.now() + startup * 1000;
       const runtimeLockPath = join(dirname(path), ".gateway-runtime.lock");
       while (Date.now() < deadline) {
         const state = await gatewayState(path);
-        if (state?.ready && await ownedState(path, state)) return state;
+        if (state && (state.ready || action === "ensure-started") && await ownedState(path, state)) return state;
         if (hasExited?.()) {
           await delay(50);
           const finalState = await gatewayState(path);
@@ -747,14 +764,16 @@ export async function manageGateway(
       } finally {
         await fd.close();
       }
-      return waitReady(() => childExited);
+      return waitForStartup(() => childExited);
     };
     let autostart = "disabled";
     let failure: string | undefined;
     let state: GatewayState;
     if (process.platform === "win32") {
-      const enabled = await windowsHost("start", path, String(Math.ceil(grace * 1000)), String(config.gateway?.autostart !== false), ...args);
-      state = await waitReady();
+      if (args.length && (args.length !== 2 || args[0] !== "--im-service-url")) throw new Error("Unknown Windows start arguments");
+      const enabled = await windowsHost("start", {config:path, graceMs:String(Math.ceil(grace * 1000)),
+        autostart:String(config.gateway?.autostart !== false), originFlag:args[0], origin:args[1]});
+      state = await waitForStartup();
       const active = join(dirname(path), ".windows-active.json");
       if (state.release?.kind === "managed" && !isDesktopManagedConfig(path) && !existsSync(active) && !existsSync(join(dirname(path), ".windows-switch.json")))
         await atomicPrivate(active, {sha256: state.release.sha256});
@@ -780,7 +799,7 @@ export async function manageGateway(
           } finally {
             await rm(temporary, { force: true });
           }
-          state = await waitReady();
+          state = await waitForStartup();
         }
         autostart = "enabled (macOS login and crash recovery)";
       } catch (error) {
@@ -805,6 +824,6 @@ export async function manageGateway(
       state,
     };
   } finally {
-    await release();
+    await lock?.release();
   }
 }

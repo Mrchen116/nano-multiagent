@@ -27,7 +27,6 @@ import threading
 import time
 from typing import Any
 
-
 PERSONA_TOTAL_SESSIONS = {
     "morgan": 3400,
     "alex": 5011,
@@ -55,12 +54,17 @@ def atomic_write_json(path: Path, data: Any) -> None:
             time.sleep(0.5 * (attempt + 1))
 
 
+def progress(message: str) -> None:
+    sys.stderr.write(message)
+    sys.stderr.flush()
+
+
 def collect_persona_progress(
     persona_out: Path, persona: str, arms: list[str]
 ) -> dict[str, Any]:
     sessions_dir = persona_out / "ingestion" / persona / "sessions"
     ingested = (
-        len(list(sessions_dir.glob("[0-9][0-9][0-9][0-9][0-9][0-9].json")))
+        sum(1 for _ in sessions_dir.glob("[0-9]" * 6 + ".json"))
         if sessions_dir.exists()
         else 0
     )
@@ -68,9 +72,11 @@ def collect_persona_progress(
     arm_progress: dict[str, Any] = {}
     for arm in arms:
         arm_dir = persona_out / "tests" / arm / persona
-        files = sorted(arm_dir.glob("[0-9][0-9][0-9].json")) if arm_dir.exists() else []
+        results = (
+            sorted(arm_dir.glob("[0-9]" * 3 + ".json")) if arm_dir.exists() else []
+        )
         passed = 0
-        for f in files:
+        for f in results:
             try:
                 doc = json.loads(f.read_text(encoding="utf-8"))
                 if doc.get("grade", {}).get("passed"):
@@ -78,10 +84,10 @@ def collect_persona_progress(
             except Exception:
                 pass
         arm_progress[arm] = {
-            "completed": len(files),
+            "completed": len(results),
             "total": PERSONA_TOTAL_TESTS.get(persona, 200),
             "passed": passed,
-            "accuracySoFar": round(passed / len(files), 4) if files else None,
+            "accuracySoFar": round(passed / len(results), 4) if results else None,
         }
     return {
         "ingestedSessions": ingested,
@@ -102,6 +108,11 @@ def main() -> None:
         or str(Path.home() / ".cache/nano-evals/dolphinbench"),
     )
     parser.add_argument("--personas", default="morgan,alex,riley")
+    parser.add_argument(
+        "--session-range",
+        default=None,
+        help="Optional 1-based inclusive slice START:END forwarded to each persona (e.g. 1:500).",
+    )
     parser.add_argument("--arms", default="product,memory-only,search-only")
     parser.add_argument("--max-concurrency", type=int, default=6)
     parser.add_argument("--output", required=True, help="Suite root output directory.")
@@ -113,6 +124,17 @@ def main() -> None:
     parser.add_argument("--dream-min-interval-days", type=int, default=1)
     parser.add_argument("--model", default="codexOAuth:gpt-6.2-sol")
     parser.add_argument("--reasoning-effort", default="high")
+    parser.add_argument(
+        "--approval-mode",
+        choices=("codex", "cc", "none"),
+        default="codex",
+        help="Tool approval mode for both ingestion and test turns (default: codex, matching production default).",
+    )
+    parser.add_argument(
+        "--approval-reviewer-model",
+        default="codexOAuth:gpt-6-luna",
+        help="Independent tool approval reviewer model when --approval-mode is codex or cc (default: codexOAuth:gpt-6-luna).",
+    )
     parser.add_argument("--judge-model", default="codexOAuth:gpt-6.2-sol@high")
     parser.add_argument("--base-url", default="http://127.0.0.1:4000")
     parser.add_argument(
@@ -163,9 +185,7 @@ def main() -> None:
         payload = {
             "updatedAt": datetime.now(timezone.utc).isoformat(),
             "elapsedSeconds": round(time.time() - started_at, 1),
-            "maxConcurrency": args.maxConcurrency
-            if hasattr(args, "maxConcurrency")
-            else args.max_concurrency,
+            "maxConcurrency": args.max_concurrency,
             "activeIngestions": active_ing_count,
             "personaStates": states_copy,
             "personaErrors": errors_copy,
@@ -204,10 +224,19 @@ def main() -> None:
     test_queue: list[str] = []
     queue_cond = threading.Condition(state_lock)
 
-    def ingest_worker(persona: str) -> None:
-        p_out = suite_out / persona
-        p_state = local_state_root / persona
-        log_file = logs_dir / f"{persona}-ingest.log"
+    def run_persona(persona: str, test_workers: int | None = None) -> None:
+        if test_workers is None:
+            phase, label = "ingest", "ingestion"
+            phase_args = ("--ingestion-state-dir", str(local_state_root / persona))
+            description = f"ingestion for {persona}"
+            finished = f"ingestion sealed for {persona}; queued for parallel tests!"
+        else:
+            phase, label = "test", "tests"
+            phase_args = ("--test-workers", str(test_workers))
+            description = f"tests for {persona} with --test-workers {test_workers}"
+            finished = f"completed all tests for {persona}!"
+
+        log_file = logs_dir / f"{persona}-{phase}.log"
         cmd = [
             sys.executable,
             str(run_py),
@@ -215,18 +244,22 @@ def main() -> None:
             args.dolphinbench,
             "--persona",
             persona,
+            *(["--session-range", args.session_range] if args.session_range else []),
             "--arms",
             args.arms,
             "--phase",
-            "ingest",
-            "--ingestion-state-dir",
-            str(p_state),
+            phase,
+            *phase_args,
             "--dream-min-interval-days",
             str(args.dream_min_interval_days),
             "--model",
             args.model,
             "--reasoning-effort",
             args.reasoning_effort,
+            "--approval-mode",
+            args.approval_mode,
+            "--approval-reviewer-model",
+            args.approval_reviewer_model,
             "--judge-model",
             args.judge_model,
             "--base-url",
@@ -234,46 +267,41 @@ def main() -> None:
             "--judge-endpoint",
             args.judge_endpoint,
             "--output",
-            str(p_out),
+            str(suite_out / persona),
         ]
         try:
-            sys.stderr.write(
-                f"[suite] starting ingestion for {persona} -> {log_file}\n"
-            )
-            sys.stderr.flush()
+            progress(f"[suite] starting {description} -> {log_file}\n")
             run_cmd(cmd, log_file)
             with queue_cond:
-                active_ingestions.discard(persona)
-                persona_states[persona] = "queued_for_tests"
-                test_queue.append(persona)
-                queue_cond.notify_all()
-            sys.stderr.write(
-                f"[suite] ingestion sealed for {persona}; queued for parallel tests!\n"
-            )
-            sys.stderr.flush()
+                if phase == "ingest":
+                    active_ingestions.discard(persona)
+                    persona_states[persona] = "queued_for_tests"
+                    test_queue.append(persona)
+                    queue_cond.notify_all()
+                else:
+                    persona_states[persona] = "completed"
+            progress(f"[suite] {finished}\n")
         except Exception as exc:
             with queue_cond:
-                active_ingestions.discard(persona)
-                persona_states[persona] = "failed_ingest"
+                if phase == "ingest":
+                    active_ingestions.discard(persona)
+                persona_states[persona] = f"failed_{phase}"
                 persona_errors[persona] = str(exc)
-                queue_cond.notify_all()
-            sys.stderr.write(f"[suite] ERROR in {persona} ingestion: {exc}\n")
-            sys.stderr.flush()
+                if phase == "ingest":
+                    queue_cond.notify_all()
+            progress(f"[suite] ERROR in {persona} {label}: {exc}\n")
 
     monitor_thread = threading.Thread(target=monitor_loop, daemon=True)
     monitor_thread.start()
     write_live_status()
 
-    ingest_threads = [
-        threading.Thread(target=ingest_worker, args=(p,)) for p in personas
-    ]
+    ingest_threads = [threading.Thread(target=run_persona, args=(p,)) for p in personas]
     for t in ingest_threads:
         t.start()
 
     # Test dispatcher: runs queued persona test suites one persona at a time using
     # all remaining concurrency slots (max_concurrency - len(active_ingestions)),
     # ensuring total concurrent streams <= max_concurrency!
-    completed_test_personas = 0
     while True:
         with queue_cond:
             while not test_queue and active_ingestions:
@@ -284,53 +312,7 @@ def main() -> None:
             avail_workers = max(1, args.max_concurrency - len(active_ingestions))
             persona_states[persona] = f"testing(workers={avail_workers})"
 
-        p_out = suite_out / persona
-        log_file = logs_dir / f"{persona}-test.log"
-        cmd = [
-            sys.executable,
-            str(run_py),
-            "--dolphinbench",
-            args.dolphinbench,
-            "--persona",
-            persona,
-            "--arms",
-            args.arms,
-            "--phase",
-            "test",
-            "--test-workers",
-            str(avail_workers),
-            "--dream-min-interval-days",
-            str(args.dream_min_interval_days),
-            "--model",
-            args.model,
-            "--reasoning-effort",
-            args.reasoning_effort,
-            "--judge-model",
-            args.judge_model,
-            "--base-url",
-            args.base_url,
-            "--judge-endpoint",
-            args.judge_endpoint,
-            "--output",
-            str(p_out),
-        ]
-        try:
-            sys.stderr.write(
-                f"[suite] starting tests for {persona} with --test-workers {avail_workers} -> {log_file}\n"
-            )
-            sys.stderr.flush()
-            run_cmd(cmd, log_file)
-            with state_lock:
-                persona_states[persona] = "completed"
-                completed_test_personas += 1
-            sys.stderr.write(f"[suite] completed all tests for {persona}!\n")
-            sys.stderr.flush()
-        except Exception as exc:
-            with state_lock:
-                persona_states[persona] = "failed_test"
-                persona_errors[persona] = str(exc)
-            sys.stderr.write(f"[suite] ERROR in {persona} tests: {exc}\n")
-            sys.stderr.flush()
+        run_persona(persona, avail_workers)
 
     for t in ingest_threads:
         t.join()
@@ -347,26 +329,26 @@ def main() -> None:
 
     arm_totals: dict[str, Any] = {}
     for arm in arms:
-        planned = sum(
-            r["arms"][arm]["planned"]
-            for r in persona_reports.values()
-            if arm in r.get("arms", {})
-        )
-        passed = sum(
-            r["arms"][arm]["passed"]
-            for r in persona_reports.values()
-            if arm in r.get("arms", {})
-        )
-        completed = sum(
-            r["arms"][arm]["completed"]
-            for r in persona_reports.values()
-            if arm in r.get("arms", {})
+
+        def total(field: str) -> int:
+            return sum(
+                report["arms"][arm].get(field, 0)
+                for report in persona_reports.values()
+                if arm in report.get("arms", {})
+            )
+
+        planned, passed, completed = (
+            total("planned"),
+            total("passed"),
+            total("completed"),
         )
         arm_totals[arm] = {
             "planned": planned,
             "completed": completed,
             "passed": passed,
             "accuracy": round(passed / planned, 4) if planned else None,
+            "approvalModelCalls": total("approvalModelCalls"),
+            "approvalDeniedTools": total("approvalDeniedTools"),
         }
 
     suite_report = {

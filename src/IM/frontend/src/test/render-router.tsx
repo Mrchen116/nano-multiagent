@@ -1,22 +1,12 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withDataRouter } from "./query-providers";
+import { testAuthUser } from "./auth-user";
 import { vi } from "vitest";
 import { render } from "@testing-library/react";
-import { createMemoryRouter, RouteObject, RouterProvider } from "react-router-dom";
+import { createMemoryRouter, RouteObject } from "react-router-dom";
 
 import { useAuthStore, type AuthUser } from "../features/auth/auth-store";
 
-export const TEST_AUTH_USER: AuthUser = {
-  id: "user-1",
-  username: "you",
-  display_name: "You",
-  owner_id: "user-1",
-  locale: "en",
-  default_entry_node_id: "node-1",
-  membership_status: "active" as const,
-  is_company_admin: true,
-  owned_node_ids: ["node-1"],
-  created_at: ""
-};
+export const TEST_AUTH_USER: AuthUser = testAuthUser("user-1", "you", "You", { default_entry_node_id: "node-1", owned_node_ids: ["node-1"] });
 
 // Structurally valid test JWT with only an exp claim (2100-01-01). Runtime
 // freshness tests own expiry behavior; route fixtures should stay authenticated.
@@ -54,19 +44,11 @@ export function renderRouter(options: {
     });
   }
 
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false }
-    }
-  });
+  const queryClient = createTestQueryClient();
 
   const router = createMemoryRouter(options.routes, {
     initialEntries: options.initialEntries
   });
 
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>
-  );
+  return render(withDataRouter(queryClient, router));
 }

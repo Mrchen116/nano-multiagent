@@ -1,11 +1,15 @@
-import { createInterface } from 'node:readline';
 import { appendFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { builtinSkillsRoot, GlobalAgent, InboxStore, NodeStore, TaskContext, type ProductCall } from '@nano/personal-assistant';
+import { createInterface } from 'node:readline';
 import { EvaluationChat } from '@nano/im-server/evaluation';
-import { NanoDolphinBenchController, type DolphinBenchArm, type DolphinBenchHostOptions } from '@nano/dsh-integration/evaluation';
-import type { EvaluationLimits, RelayInput } from '@nano/product-contracts';
+import { builtinSkillsRoot, GlobalAgent, InboxStore, NodeStore, TaskContext, type ProductCall } from '@nano/personal-assistant';
+import {
+  NanoDolphinBenchController,
+  type DolphinBenchApprovalMode,
+  type DolphinBenchArm,
+  type NanoEvaluationProduct,
+} from '@nano/dsh-integration/evaluation';
+import type { EvaluationLimits } from '@nano/product-contracts';
 
 function zonedOffsetMs(ms: number, timeZone: string): number {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -36,77 +40,69 @@ function parseIsoMs(raw: string, timeZone: string): number {
   return ms;
 }
 
-function makeProductFactory(timeZone: string): DolphinBenchHostOptions['createProduct'] {
-  return options => {
+interface InitPayload {
+  baseURL: string;
+  api: 'anthropic-messages' | 'openai-completions';
+  apiKeyEnv: string;
+  model: string;
+  contextWindow: number;
+  reasoningEffort: string;
+  timeZone: string;
+  maxOutputTokens?: number;
+  approvalMode?: DolphinBenchApprovalMode;
+  approvalReviewerModel?: string;
+  mcpToolNames?: string[];
+  saveRawRequests?: boolean;
+  dreamMinIntervalDays?: number;
+}
+
+type DolphinProductOptions = Parameters<ConstructorParameters<typeof NanoDolphinBenchController>[0]['createProduct']>[0];
+type RelayReply = Awaited<ReturnType<ConstructorParameters<typeof GlobalAgent>[0]['relay']['request']>>;
+
+function createDolphinImProduct(
+  options: DolphinProductOptions,
+  timeZone: string,
+): NanoEvaluationProduct {
   const { configuration: config, binding, runtime, directory, deliver, nodeId } = options;
-  const identity = config.personal!;
+  const { ownerId, bindingId, conversationId } = config.personal!;
   const chat = new EvaluationChat({
     path: join(directory, 'chat.sqlite'),
     snapshot: options.chatSnapshot,
     nodeId,
     agentId: config.agentId,
-    ownerId: identity.ownerId,
-    bindingId: identity.bindingId,
-    conversationId: identity.conversationId,
+    ownerId,
+    bindingId,
+    conversationId,
     rootSessionId: binding.sessionId,
     startTime: options.startTime,
+    collaborationScope: 'team',
   });
-  const store = new NodeStore(join(directory, 'node.sqlite'), identity.ownerId);
-  const inbox = new InboxStore(join(directory, 'inbox.sqlite'));
-  store.bind({ ...binding, conversationId: `global:${config.agentId}` });
-  const target = identity.conversationId;
   let currentTurnTime = options.startTime;
+  const store = new NodeStore(join(directory, 'node.sqlite'), ownerId);
+  store.setOwnerTimezone(timeZone);
+  store.bind({ ...binding, conversationId: `global:${config.agentId}` });
+  const inbox = new InboxStore(join(directory, 'inbox.sqlite'), () => currentTurnTime);
 
-  const relay: ConstructorParameters<typeof GlobalAgent>[0]['relay'] = {
-    ready: true,
-    async request(type, args) {
-      const ok = (result: unknown = {}) => ({ type: `${type}.result`, payload: { ok: true, result } });
-      if (type === 'agent.session.ensure' || type === 'node.delivery_receipt') return ok();
-      if (type === 'pa.observations.read') return ok({ items: [], has_more: false });
-      if (type === 'pa.incidents.pending') return ok(chat.pendingIncidents());
-      if (type === 'pa.sources' && args.action === 'list') return ok(chat.sources());
-      if (type === 'pa.source.admit') {
-        return ok({
-          allowed: args.conversation_id === target,
-          is_owner: true,
-          delivery: 'participant',
-          conversation_type: 'direct',
-          channel: 'web',
-        });
-      }
-      if (type === 'agent.message') {
-        if (args.to !== `conversation:${target}` || typeof args.text !== 'string') {
-          throw new Error('Target is outside the connected owner chat');
-        }
-        const message = chat.append('assistant', args.text, currentTurnTime);
-        await deliver(args.text);
-        return { type: 'ack', payload: { message_id: message.id, conversation_id: target } };
-      }
-      if (type === 'conversation.query') return ok(chat.query(args));
-      if (type === 'task.context.sync') return ok(chat.taskContext(args));
-      throw new Error(`Operation is unavailable in isolated DolphinBench chat: ${type}`);
-    },
-  };
+  const executeRelay = async (type: string, args: Record<string, unknown>): Promise<RelayReply> =>
+    (await chat.executeRelayCall(type, args, { timestampMs: currentTurnTime })) as unknown as RelayReply;
 
-  const product = new GlobalAgent({
+  const services = {
     nodeId,
-    ownerId: identity.ownerId,
+    ownerId,
     agents: [config],
     store,
     inbox,
     runtime,
-    relay,
+    relay: { ready: true, request: executeRelay },
+  };
+  const product = new GlobalAgent({
+    ...services,
     image: async () => { throw new Error('This chat has no image attachments'); },
     onError: error => appendFileSync(join(directory, 'product-errors.log'), String(error) + '\n'),
+    clockNow: () => currentTurnTime,
   });
   const taskContext = new TaskContext({
-    nodeId,
-    ownerId: identity.ownerId,
-    agents: [config],
-    store,
-    inbox,
-    runtime,
-    relay,
+    ...services,
     refreshSources: agentId => product.prepareSystemContext(agentId),
     settlePersonalInputs: (agentId, sessionId) => product.settleSyncedTaskContext(agentId, sessionId),
   });
@@ -116,53 +112,39 @@ function makeProductFactory(timeZone: string): DolphinBenchHostOptions['createPr
     importSession: session => chat.importSession(session),
     snapshot: path => chat.snapshot(path),
     async submit(question) {
-      currentTurnTime = parseIsoMs(question.date, timeZone);
-      const saved = chat.append('user', question.text, currentTurnTime);
-      const createdAtIso = new Date(currentTurnTime).toISOString();
-      const message: RelayInput['message'] = {
-        id: saved.id,
-        content: question.text,
-        sender_type: 'user',
-        sender_user_id: identity.ownerId,
-        sender: { display_name: 'Owner' },
-        attachments: [],
-        created_at: createdAtIso,
-      };
-      const relayId = randomUUID();
-      await product.receive({
-        agent_id: config.agentId,
-        conversation_id: target,
-        relay_task_id: relayId,
-        idempotency_key: relayId,
-        metadata: { conversation_type: 'direct', conversation_title: 'Personal Assistant', channel: 'web' },
-        message,
-      });
+      const timestamp = parseIsoMs(question.date, timeZone);
+      currentTurnTime = timestamp;
+      await product.receive(chat.createOwnerMessageRelay({ text: question.text, createdAtMs: timestamp }));
       return `inbox-wake:${config.agentId}:${inbox.admittedWake(config.agentId)}`;
     },
-    call: value => product.call(value as ProductCall),
+    async call(value) {
+      const callReq = value as ProductCall;
+      const res = await product.call(callReq);
+      const productCallName = callReq.method;
+      if (productCallName === 'send_message' || productCallName === 'send_user_message') {
+        const msgArgs = callReq.args as { text?: string; content?: string } | undefined;
+        const txt = String(msgArgs?.text ?? msgArgs?.content ?? '');
+        if (txt) await deliver(txt);
+      }
+      return res;
+    },
     taskContext: {
       prepare: value => taskContext.prepare(value as Parameters<TaskContext['prepare']>[0]),
       commit: value => taskContext.commit(value as Parameters<TaskContext['commit']>[0]),
     },
     async close() {
-      try { await product.stop(); } finally { inbox.close(); store.close(); chat.close(); }
+      try {
+        await product.stop();
+      } finally {
+        inbox.close();
+        store.close();
+        chat.close();
+      }
     },
-  };
   };
 }
 
-interface InitPayload {
-  baseURL: string;
-  api: 'anthropic-messages' | 'openai-completions';
-  apiKeyEnv: string;
-  model: string;
-  contextWindow: number;
-  reasoningEffort: string;
-  timeZone: string;
-  mcpToolNames?: string[];
-  saveRawRequests?: boolean;
-  dreamMinIntervalDays?: number;
-}
+const DEFAULT_APPROVAL_REVIEWER_MODEL = 'codexOAuth:gpt-6-luna';
 
 let controller: NanoDolphinBenchController | undefined;
 
@@ -170,11 +152,33 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
   if (method === 'init') {
     const cfg = params as unknown as InitPayload;
     const levels = ['low', 'medium', 'high', 'xhigh', 'max'];
+    const reasoningEfforts = Object.fromEntries(levels.map(level => [level, level]));
     const isAnthropic = cfg.api === 'anthropic-messages';
+    const compat = isAnthropic ? { compat: { forceAdaptiveThinking: true } } : {};
+    const approvalMode: DolphinBenchApprovalMode = cfg.approvalMode ?? 'codex';
+    const approvalEnabled = approvalMode === 'codex' || approvalMode === 'cc';
+    const reviewerModel = cfg.approvalReviewerModel?.trim() || DEFAULT_APPROVAL_REVIEWER_MODEL;
+    const models: Array<Record<string, unknown>> = [{
+      id: cfg.model,
+      contextWindow: cfg.contextWindow,
+      reasoningEfforts,
+      ...compat,
+    }];
+    if (approvalEnabled && reviewerModel !== cfg.model) {
+      models.push({
+        id: reviewerModel,
+        contextWindow: cfg.contextWindow,
+        maxTokens: Math.max(cfg.maxOutputTokens ?? 8192, 10_240),
+        reasoningEfforts,
+        ...compat,
+      });
+    }
     controller = new NanoDolphinBenchController({
       provider: 'dolphinbench-eval',
       model: cfg.model,
       reasoningEffort: cfg.reasoningEffort,
+      approvalMode,
+      ...(approvalEnabled ? { approvalReviewer: { provider: 'dolphinbench-eval', model: reviewerModel } } : {}),
       builtinSkillsRoot,
       timeZone: cfg.timeZone,
       mcpToolNames: cfg.mcpToolNames,
@@ -198,17 +202,12 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
                 maxRetries: 6,
                 backoff: { initialDelayMs: 2000, maxDelayMs: 30000, jitterRatio: 0.2 },
               },
-              models: [{
-                id: cfg.model,
-                contextWindow: cfg.contextWindow,
-                reasoningEfforts: Object.fromEntries(levels.map(level => [level, level])),
-                ...(isAnthropic ? { compat: { forceAdaptiveThinking: true } } : {}),
-              }],
+              models,
             },
           },
         },
       }],
-      createProduct: makeProductFactory(cfg.timeZone),
+      createProduct: options => createDolphinImProduct(options, cfg.timeZone),
     });
     return { ok: true };
   }

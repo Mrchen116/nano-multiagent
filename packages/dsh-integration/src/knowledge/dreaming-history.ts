@@ -114,7 +114,7 @@ export function registerDreamingHistory(ctx: Context, host: Context, parent: Age
   const allowedConversations=()=>typeof conversations==='function'?conversations():conversations;
   if (!parent.ctx.tools.get('conversations',parent)) return;
   ctx.tools.register({name:'conversations',
-    description:'Read-only IM evidence for this frozen memory batch: info/read/search only, using original conversation/message IDs from the supplied directory or evidence. info is current metadata. Results preserve real authors and participant/observer scope; omitted historical versions are unavailable. Does not consume Inbox or send/join/create anything.',
+    description:'Read-only IM evidence for this frozen memory batch: info/read/search only, using conversation targets from the supplied directory. For read, pass the message_id shown in the evidence, including an 8-character message reference. info is current metadata. Results preserve real authors and participant/observer scope; omitted historical versions are unavailable. Does not consume Inbox or send/join/create anything.',
     parameters:{type:'object',properties:{action:{enum:['info','read','search']},target:{type:'string'},query:{type:'string'},keyword:{type:'string'},message_id:{type:'string'},before:{type:'string'},after:{type:'string'},cursor:{type:'string'},limit:{type:'integer',minimum:1,maximum:50}},required:['action','target'],additionalProperties:false},
     output:{schema:{type:'object'},render:(_args,result)=>[{type:'text',text:JSON.stringify(result)}]},
     execute:async (raw,exec) => {

@@ -11,7 +11,7 @@ import { ModelSetup } from "../src/model-setup.js";
 // These native fixtures have no Task data; register their product context host explicitly.
 function registerEmptyTaskContext(client: RuntimeClient): void {
   client.rpc.handle("product.task_context.prepare", () => ({ messages: [], revoked: [] }));
-  client.rpc.handle("product.task_context.commit", () => null);
+  client.rpc.handle("product.task_context.commit", () => ({confirmed:[]}));
 }
 
 it("keeps built-in provider identity separate from the service label after cold initialization", async () => {

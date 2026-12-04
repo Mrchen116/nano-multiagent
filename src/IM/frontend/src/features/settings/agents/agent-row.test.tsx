@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { AgentRow, nodeLabelOf, statusOf } from "./agent-row";
 import type { AgentSummary, NodeSummary } from "./im-agent-config-api";
+import { agentNode } from "../../../test/agent-settings-fixtures";
 
 const AGENT: AgentSummary = {
   agent_id: "agent-1",
@@ -19,15 +20,7 @@ const AGENT: AgentSummary = {
 };
 
 const NODES: NodeSummary[] = [
-  {
-    node_id: "node-1",
-    owner_id: "owner-1",
-    node_name: "mac-mini",
-    status: "online",
-    last_heartbeat_at: "2026-08-18T00:00:00Z",
-    agent_count: 1,
-    version: "1.0.0"
-  }
+  agentNode({ node_name: "mac-mini", last_heartbeat_at: "2026-08-18T00:00:00Z", agent_count: 1 })
 ];
 
 function renderRow(overrides: Partial<Parameters<typeof AgentRow>[0]> = {}) {

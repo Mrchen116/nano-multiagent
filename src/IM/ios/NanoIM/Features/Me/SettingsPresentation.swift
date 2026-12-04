@@ -17,13 +17,16 @@ func settingsError(_ error: Error) -> String {
         return L("默认入口设备必须属于当前账号。请重新选择。", "The default device must belong to your account. Select it again.")
     default: break
     }
+    if let code = api.code, !code.isEmpty, let mapped = api.errorDescription, mapped != api.detail {
+        return mapped
+    }
     switch api.status {
     case 401: return L("登录已失效，请重新登录。", "Your session has expired. Sign in again.")
     case 403: return L("当前账号无权执行此操作，或公司资格已改变。请刷新账号状态。", "Your account cannot perform this action, or membership has changed. Refresh your account status.")
     case 404: return L("此内容不存在或已无权访问，请刷新。", "This item no longer exists or is no longer accessible. Refresh and try again.")
     case 429: return L("请求过于频繁，请稍后重试。", "Too many requests. Wait before retrying.")
     case 400, 409, 422:
-        return L("未能保存，请检查输入并重试：", "Unable to save. Check your input and retry: ") + api.detail
+        return api.errorDescription ?? (L("未能保存，请检查输入并重试：", "Unable to save. Check your input and retry: ") + api.detail)
     default: return L("服务暂时不可用，请稍后重试。", "The service is temporarily unavailable. Please retry.")
     }
 }

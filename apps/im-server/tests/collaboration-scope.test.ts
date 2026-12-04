@@ -92,3 +92,17 @@ it('resolves an observed Feishu DM from its own app binding although every shado
   expect(admit(ctx.messaging.insertMessage('peer','u1','user','Hello, other bot',[],null,'completed',{sender_source_id:'owner-open'})))
     .toMatchObject({is_owner:true,delivery:'observer',addressed_to_owner:false,addressed_to_agent:false,owner_direct:false});
 });
+
+it('notifies online company colleagues without a shared conversation when visibility changes', async () => {
+  const f=personalFixture(), {db,ctx}=f;
+  connectFixtureGateway(f);
+  db.exec("INSERT INTO users(id,username,display_name,owner_id,membership_status,created_at) VALUES('colleague','colleague','Colleague','colleague','active',datetime('now')),('personal','personal','Personal','personal','pending',datetime('now'))");
+  for(const userId of ['colleague','personal']) ctx.gateway.browsers.add({ready:true,userId} as never);
+  const app=Fastify();registerControlRoutes(app,ctx);
+  ctx.gateway.request=async (_node,_command,payload)=>({status:'applied',operation_id:payload.operation_id,candidate_fingerprint:payload.candidate_fingerprint,agent:payload.agent});
+  try {
+    const result=await app.inject({method:'PATCH',url:'/im/v1/agents/a/config',payload:{profile_version:1,display_name:'Agent',collaboration_scope:'owner_only'}});
+    expect(result.statusCode,result.body).toBe(200);
+    expect(ctx.gateway.broadcast).toHaveBeenCalledWith(['colleague'],{op:'event',event_type:'contacts.changed',data:{}});
+  } finally {await app.close();}
+});

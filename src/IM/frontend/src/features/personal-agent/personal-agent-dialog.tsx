@@ -1,3 +1,4 @@
+import { randomUuid } from "../../random-uuid";
 import { AvatarPicker, avatarVariantFor } from "../chat/components/avatar-picker";
 import * as Dialog from '@radix-ui/react-dialog';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -19,7 +20,7 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
   const [name,setName] = useState(state.binding?.display_name ?? text('小助理','My assistant'));
   const [nodeId,setNodeId] = useState(nodes.find(n=>n.status==='online')?.node_id ?? nodes[0]?.node_id ?? '');
   const [scope,setScope] = useState<'team' | 'owner_only'>(state.binding?.collaboration_scope ?? state.creation?.collaboration_scope ?? 'team');
-  const createKey = useRef(crypto.randomUUID());
+  const createKey = useRef(randomUuid());
   const [avatar,setAvatar] = useState(() => avatarVariantFor(createKey.current));
   const refresh = () => cache.invalidateQueries({queryKey:['personal-agent']});
   const finish = async (result: PersonalAgentState) => {

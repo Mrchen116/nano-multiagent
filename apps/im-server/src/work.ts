@@ -1,10 +1,12 @@
+import { workHttp } from '@nano/product-contracts/im-work-http';
 import {rejectDeletedExecution} from './agent-deletion.js';
 import { isRasterImageMime } from '@nano/product-contracts';
 import { requireLifecycle } from './agent-lifecycle.js';
-import { canCollaborateWithAgent, canViewAgentWork, agentAvailable, ownerAccount } from "./identity.js";
+import { canCollaborateWithAgent, canViewAgentWork, agentAvailable, humanUserSql, ownerAccount } from "./identity.js";
 import { isOwnerInternalConversation } from "./collaboration.js";
 import { createHash, randomUUID } from "node:crypto";
 import { searchMessages } from "./message-search.js";
+import { extractSnippetWindow, SEARCH_SNIPPET_LIMIT } from "./lexical-search.js";
 import type { FastifyInstance } from "fastify";
 import {
   all,
@@ -116,9 +118,10 @@ export class Work {
     const page = this.records.turns(root, session, before, limit, summary, separate);
     if (!separate) return page;
     const agent = one(this.db, "SELECT node_id FROM agent_profiles WHERE agent_id=?", root)!;
-    return {...page, catalog: 'separate', revision: this.revision(root), ...this.connection(agent.node_id, root)};
+    return {...page, catalog: 'separate', ...this.records.linkRevisions(root), revision: this.revision(root), ...this.connection(agent.node_id, root)};
   }
   revision(root: string) { return this.records.revision(root); }
+  executionFocus(root: string, session: string, turn: string) { return this.records.executionFocus(root, session, turn); }
   focus(root: string, messageId: string, separate = false) { return this.records.focus(root, messageId, separate); }
   append(node: string, input: unknown, historical = false): WorkAppendAck {
     const batch = readWorkBatch(input);
@@ -132,9 +135,8 @@ export class Work {
     const profile = one(this.db, "SELECT * FROM agent_profiles WHERE agent_id=? AND node_id=? AND is_stale=0", root, node);
     if (!profile) return;
     const users = all(this.db,
-      `SELECT * FROM users WHERE id IN (SELECT value FROM json_each(?))
-       AND username NOT LIKE 'agent:%'
-       AND (personal_space_enabled=1 OR membership_status='active') AND password_hash IS NOT NULL`, JSON.stringify(connected),
+      `SELECT u.* FROM users u WHERE u.id IN (SELECT value FROM json_each(?))
+       AND (u.personal_space_enabled=1 OR u.membership_status='active') AND ${humanUserSql('u')}`, JSON.stringify(connected),
     ).filter(u => canViewAgentWork(this.db, u, profile)).map(u => u.id);
     this.ctx.gateway.broadcast(users, {
       op: "event", event_type: "agent.work.updated",
@@ -197,6 +199,26 @@ export class Work {
     if (p.keywords !== undefined && (!Array.isArray(p.keywords) || p.keywords.some((v: unknown) => typeof v !== 'string'))) fail(400, 'invalid_arguments');
     const keywords: string[] | undefined = p.keywords === undefined ? undefined : [...new Set<string>(p.keywords.map((v: string) => v.trim().replace(/[A-Z]/g, letter => letter.toLowerCase())).filter(Boolean))];
     p={...p,query:p.keyword??p.query};
+    let alternates: string[] | undefined;
+    if (p.alternates !== undefined) {
+      if (p.action !== 'search' || typeof p.query !== 'string' || !p.query.trim() || p.keywords !== undefined || p.around_message_id) {
+        fail(400, 'invalid_arguments');
+      }
+      if (!Array.isArray(p.alternates) || p.alternates.some((v: unknown) => typeof v !== 'string' || !v.trim())) {
+        fail(400, 'invalid_arguments');
+      }
+      const seenAlt = new Set<string>();
+      const deduped: string[] = [];
+      for (const raw of p.alternates as string[]) {
+        const trimmed = raw.trim();
+        const key = trimmed.toLowerCase();
+        if (seenAlt.has(key)) continue;
+        seenAlt.add(key);
+        deduped.push(trimmed);
+      }
+      if (deduped.length > 6) fail(400, 'invalid_arguments');
+      alternates = deduped;
+    }
     const memory = p.memory_cutoff !== undefined;
     if (memory && (!['info', 'read', 'search'].includes(p.action) || typeof p.target !== 'string' || !p.target ||
       typeof p.memory_cutoff !== 'number' || !Number.isFinite(p.memory_cutoff) || typeof p.memory_after !== 'number' ||
@@ -265,7 +287,7 @@ export class Work {
         if (matches.length === 1) {
           const matchedId = matches[0]!.id;
           if (isPrivatePa && !this.ctx.personal!.ownerOrInternalDestination(personal, matchedId)) {
-            fail(403, { code: "collaboration_scope_restricted", message: "This assistant is set to Private and cannot send messages or represent the owner in external conversations. Report to the owner in your private conversation instead." });
+            fail(403, "collaboration_scope_restricted");
           }
           return { target: matchedId };
         }
@@ -282,7 +304,7 @@ export class Work {
             target,
           );
           if (externalChat || (externalUser && (externalUser.agent_owner_id ?? externalUser.owner_id) !== personal.owner_id)) {
-            fail(403, { code: "collaboration_scope_restricted", message: "This assistant is set to Private and cannot send messages or represent the owner in external conversations. Report to the owner in your private conversation instead." });
+            fail(403, "collaboration_scope_restricted");
           }
         }
         return {target:null};
@@ -364,6 +386,7 @@ export class Work {
         type: target.type,
         channel: target.external_source ?? "web",
         visibility:target.visibility,is_member:target.is_member,can_write:target.can_write,dissolved_at:target.dissolved_at,
+        ...(personal && !memory && this.ctx.personal ? this.ctx.personal.ownerReadLink(personal, baseTarget!) : {}),
         members: members(baseTarget!).map((m) => {
           const node = includeExecutionNodes && m.agent_id ? this.memberExecutionNode(viewer, m.agent_id) : undefined;
           return {
@@ -377,20 +400,24 @@ export class Work {
       };
     }
     const identity: Row = {
+      version: 3,
       agent: p.agent_id,
       action: p.action,
       target: p.target ?? null,
       query: p.query ?? null,
+      keywords: keywords ?? null,
+      alternates: alternates ?? null,
+      sort: p.action === 'search' ? p.sort ?? 'relevance' : null,
       participant_id: p.participant_id ?? null,
+      sender_source_id: p.sender_source_id ?? null,
       message_id: p.message_id ?? null,
+      around_message_id: p.around_message_id ?? null,
+      thread_root_message_id: effectiveThreadRoot ?? null,
       before: p.before ?? null,
       after: p.after ?? null,
       scope: p.scope ?? "joined",
       ...(memory ? {memory_cutoff:p.memory_cutoff,memory_after:p.memory_after} : {}),
     };
-    const newIdentity: Row = { ...identity, keywords: keywords ?? null, sort: p.action === 'search' ? p.sort ?? 'relevance' : null,
-      sender_source_id: p.sender_source_id ?? null, around_message_id: p.around_message_id ?? null,
-      thread_root_message_id: effectiveThreadRoot ?? null };
     let cursor: Row | undefined, snapshot: Row | undefined;
     if (p.cursor) {
       try {
@@ -403,13 +430,12 @@ export class Work {
         if (!r) throw Error();
         snapshot = JSON.parse(r.data);
         if (!memory && snapshot!.memory_cutoff !== undefined) throw Error();
-        if (snapshot!.version !== 2 && (p.keywords !== undefined || p.sort !== undefined || p.sender_source_id !== undefined || p.around_message_id !== undefined)) throw Error();
         if (
           !Number.isInteger(cursor!.offset) ||
           cursor!.offset < 0 ||
           !Number.isInteger(cursor!.part) ||
           cursor!.part < 0 ||
-          Object.keys(snapshot!.version === 2 ? newIdentity : identity).some((k) => JSON.stringify(snapshot![k]) !== JSON.stringify((snapshot!.version === 2 ? newIdentity : identity)[k]))
+          Object.keys(identity).some((k) => JSON.stringify(snapshot![k]) !== JSON.stringify(identity[k]))
         )
           throw Error();
       } catch {
@@ -421,7 +447,7 @@ export class Work {
       if (!cursor)
         this.db
           .prepare("INSERT INTO agent_work_query_snapshots VALUES(?,?)")
-          .run(id, JSON.stringify({ ...newIdentity, version: 2, ids }));
+          .run(id, JSON.stringify({ ...identity, ids }));
       return Buffer.from(JSON.stringify({ snapshot: id, offset, part })).toString("base64url");
     };
     if (p.action === "thread_list") {
@@ -486,7 +512,8 @@ export class Work {
     if (effectiveThreadRoot && target) threadRootOrFail(this.db, target.id, effectiveThreadRoot);
     if (p.before_message_id && cursor) fail(400, "invalid_arguments");
     const targets = p.action === 'search' ? (target ? [target.id] : conversations().map(r=>r.id)) : [baseTarget!];
-    const terms = keywords ?? (typeof p.query === 'string' && p.query.trim() ? [p.query] : []);
+    const queryTrimmed = typeof p.query === 'string' && p.query.trim() ? p.query.trim() : undefined;
+    const terms = keywords ?? (queryTrimmed ? [queryTrimmed, ...(alternates ?? []).filter(a => a.toLowerCase() !== queryTrimmed.toLowerCase())] : []);
     const matches = searchMessages(this.db, { targets, terms, action:p.action, sort:p.sort, around:p.around_message_id,
       messageId:p.message_id, before:p.before, after:p.after, participantId:p.participant_id, senderSourceId:p.sender_source_id,
       threadRoot: effectiveThreadRoot,
@@ -505,7 +532,7 @@ export class Work {
     }
     const ids: string[] = snapshot?.ids ?? currentIds,
       available = new Set(currentIds);
-    const projectItem = (m: ReturnType<typeof s.message>, content: Row | undefined, partIndex: number, partCount: number) => {
+    const projectItem = (m: ReturnType<typeof s.message>, content: Row | undefined, partIndex: number, partCount: number, snippetTruncated = false) => {
       const messageConversation = one(this.db,"SELECT * FROM conversations WHERE id=?",m.conversation_id)!;
       const personalFacts=personal?this.ctx.personal!.sourceFacts(personal,m):undefined;
       const externalHuman = !!messageConversation.external_source && m.sender_type === 'user' && !!m.sender_source_id;
@@ -547,7 +574,8 @@ export class Work {
         part_key: String(partIndex),
         total_parts: partCount,
         content: content ? [content] : [],
-        complete_message: partCount === 1,
+        complete_message: !snippetTruncated && partCount === 1,
+        ...(snippetTruncated ? { snippet_truncated: true } : {}),
       };
     };
     let offset = cursor?.offset ?? 0,
@@ -565,8 +593,15 @@ export class Work {
       const m = s.message(id);
       if (!m.content && !m.attachments.length && !m.interactive) { offset++; part=0; continue; }
       const parts: Row[] = [];
-      for (let i = 0; i < m.content.length; i += 24000)
-        parts.push({ type: "text", text: m.content.slice(i, i + 24000) });
+      let snippetTruncated = false;
+      if (p.action === 'search' && m.content.length > SEARCH_SNIPPET_LIMIT) {
+        const snippet = extractSnippetWindow(m.content, terms, SEARCH_SNIPPET_LIMIT);
+        parts.push({ type: "text", text: snippet.text });
+        snippetTruncated = snippet.truncated;
+      } else {
+        for (let i = 0; i < m.content.length; i += 24000)
+          parts.push({ type: "text", text: m.content.slice(i, i + 24000) });
+      }
       parts.push(
         ...m.attachments.map((a: Row) => ({
           type: isRasterImageMime(a.content_type) ? "image" : "attachment",
@@ -582,7 +617,7 @@ export class Work {
         budget -= cost;
         if (content?.type === "image") images++;
         if(personal && !memory) this.db.prepare("INSERT OR REPLACE INTO pa_source_reads VALUES(?,?,?,?)").run(personal.binding_id,m.id,m.conversation_id,this.ctx.personal!.policy(personal.binding_id).revision);
-        page.push(projectItem(m, content, part, partCount));
+        page.push(projectItem(m, content, part, partCount, snippetTruncated));
         part++;
       }
       if (part < partCount) break;
@@ -641,23 +676,23 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     rejectDeletedExecution(ctx, ctx.identity.authenticateRequest(req), id, session ? 'session' : 'agent', session ?? id);
     return profile(req).agent_id;
   }
-  app.get("/im/v1/agents/:agent_id/work", (req) => {
-    const q = query(req), agentId = params(req).agent_id;
+  app.route({ ...workHttp.view.route, handler: (req) => {
+    const q = query(req, workHttp.view.route), agentId = params(req).agent_id;
     rejectDeletedExecution(ctx,ctx.identity.authenticateRequest(req),agentId,q.message_id ? 'message' : 'agent',q.message_id ?? agentId);
     const p = profile(req);
     const combined = q.timeline === 'combined';
     if (q.timeline !== undefined && (!combined || q.catalog !== 'separate' || q.before_turn !== undefined)) fail(400, 'invalid_arguments');
     const before = combined ? integer(q.before_seq, Number.MAX_SAFE_INTEGER) : undefined;
-    return w.view(p.agent_id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.message_id, q.catalog === 'separate', before);
-  });
-  app.get("/im/v1/agents/:agent_id/work/activity", (req) => {
-    const q = query(req), root = readable(req);
+    return workHttp.view.response.parse(w.view(p.agent_id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.message_id, q.catalog === 'separate', before));
+  } });
+  app.route({ ...workHttp.activity.route, handler: (req) => {
+    const q = query(req, workHttp.activity.route), root = readable(req);
     if (q.after_session !== undefined && typeof q.after_session !== 'string') fail(400, 'invalid_arguments');
     const node = one(db, 'SELECT node_id FROM agent_profiles WHERE agent_id=?', root)!.node_id;
-    return w.activity(root, node, q.after_session ?? '', boundedLimit(q.limit, 12, 24));
-  });
-  app.get("/im/v1/agents/:agent_id/work/delegation", (req) => {
-    const q = query(req), root = readable(req);
+    return workHttp.activity.response.parse(w.activity(root, node, q.after_session ?? '', boundedLimit(q.limit, 12, 24)));
+  } });
+  app.route({ ...workHttp.delegation.route, handler: (req) => {
+    const q = query(req, workHttp.delegation.route), root = readable(req);
     const window = q.window ?? '3d';
     const now = Date.now();
     if ((window !== '3d' && window !== '2h') ||
@@ -665,49 +700,53 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     const time = q.until === undefined ? now : typeof q.until === 'string' ? Date.parse(q.until) : NaN;
     if (!Number.isFinite(time) || time > now || time < 0) fail(400, 'invalid_arguments');
     const node = one(db, 'SELECT node_id FROM agent_profiles WHERE agent_id=?', root)!.node_id;
-    return w.delegation(root, node, window, new Date(time).toISOString(), q.after_session ?? '', boundedLimit(q.limit, 24, 24));
-  });
-  app.get("/im/v1/agents/:agent_id/work/focus", (req) => {
-    const messageId = query(req).message_id, agentId = params(req).agent_id;
+    return workHttp.delegation.response.parse(w.delegation(root, node, window, new Date(time).toISOString(), q.after_session ?? '', boundedLimit(q.limit, 24, 24)));
+  } });
+  app.route({ ...workHttp.focus.route, handler: (req) => {
+    const messageId = query(req, workHttp.focus.route).message_id, agentId = params(req).agent_id;
     const user = ctx.identity.authenticateRequest(req);
     if (typeof messageId !== "string" || !messageId) fail(400, "invalid_arguments");
     rejectDeletedExecution(ctx, user, agentId, 'message', messageId);
-    return {focus: w.focus(profile(req).agent_id, messageId, query(req).catalog === 'separate')};
-  });
-  app.get("/im/v1/agents/:agent_id/work/sessions", (req) => {
-    const q = query(req), root = readable(req);
-    for (const field of ['after_session', 'parent_session_id', 'tool_call_id', 'child_agent_id'])
+    return workHttp.focus.response.parse({focus: w.focus(profile(req).agent_id, messageId, query(req, workHttp.focus.route).catalog === 'separate')});
+  } });
+  app.route({ ...workHttp.catalog.route, handler: (req) => {
+    const q = query(req, workHttp.catalog.route), root = readable(req);
+    for (const field of ['after_session', 'parent_session_id', 'tool_call_id', 'child_agent_id'] as const)
       if (q[field] !== undefined && (typeof q[field] !== 'string' || !q[field])) fail(400, 'invalid_arguments');
     if (q.historical !== undefined && (q.historical !== '1' || q.parent_session_id || q.tool_call_id || q.child_agent_id)) fail(400, 'invalid_arguments');
     if ((q.tool_call_id && !q.parent_session_id) || (q.parent_session_id && !q.tool_call_id && !q.child_agent_id)) fail(400, 'invalid_arguments');
-    return w.catalog(root, q.after_session ?? '', boundedLimit(q.limit, 20, 50),
-      {parent: q.parent_session_id, call: q.tool_call_id, agent: q.child_agent_id, historical: q.historical === "1"});
-  });
-  app.get("/im/v1/agents/:agent_id/work/sessions/:session_id", (req) => {
+    return workHttp.catalog.response.parse(w.catalog(root, q.after_session ?? '', boundedLimit(q.limit, 20, 50),
+      {parent: q.parent_session_id, call: q.tool_call_id, agent: q.child_agent_id, historical: q.historical === "1"}));
+  } });
+  app.route({ ...workHttp.session.route, handler: (req) => {
     const id = params(req).session_id;
-    return w.session(readable(req, id), id);
-  });
-  app.get("/im/v1/agents/:agent_id/work/sessions/:session_id/turns", (req) => {
-    const id = params(req).session_id, q = query(req);
-    return w.turns(readable(req, id), id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.catalog === 'separate');
-  });
-  app.get("/im/v1/agents/:agent_id/work/sessions/:session_id/controls", (req) => {
-    const id = params(req).session_id, q = query(req);
-    return w.items(readable(req, id), id, '', integer(q.after_seq, 0), boundedLimit(q.limit, 20, 100));
-  });
-  app.get("/im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id/items", (req) => {
-    const p = params(req), q = query(req);
+    return workHttp.session.response.parse(w.session(readable(req, id), id));
+  } });
+  app.route({ ...workHttp.turns.route, handler: (req) => {
+    const id = params(req).session_id, q = query(req, workHttp.turns.route);
+    return workHttp.turns.response.parse(w.turns(readable(req, id), id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.catalog === 'separate'));
+  } });
+  app.route({ ...workHttp.turn.route, handler: req => {
+    const {session_id, turn_id} = params(req);
+    return workHttp.turn.response.parse(w.executionFocus(readable(req, session_id), session_id, turn_id));
+  } });
+  app.route({ ...workHttp.controls.route, handler: (req) => {
+    const id = params(req).session_id, q = query(req, workHttp.controls.route);
+    return workHttp.controls.response.parse(w.items(readable(req, id), id, '', integer(q.after_seq, 0), boundedLimit(q.limit, 20, 100)));
+  } });
+  app.route({ ...workHttp.items.route, handler: (req) => {
+    const p = params(req), q = query(req, workHttp.items.route);
     const preview = q.view === 'preview';
     const watermarked = preview || q.catalog === 'separate';
-    return w.items(readable(req, p.session_id), p.session_id, p.turn_id, integer(q.after_seq, 0),
+    return workHttp.items.response.parse(w.items(readable(req, p.session_id), p.session_id, p.turn_id, integer(q.after_seq, 0),
       boundedLimit(q.limit, watermarked ? 20 : 100, preview ? 20 : 200),
-      q.after_revision === undefined ? undefined : integer(q.after_revision, 0), watermarked, preview);
-  });
-  app.get("/im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id/items/:item_id", (req) => {
+      q.after_revision === undefined ? undefined : integer(q.after_revision, 0), watermarked, preview));
+  } });
+  app.route({ ...workHttp.item.route, handler: (req) => {
     const p = params(req);
-    return w.item(readable(req, p.session_id), p.session_id, p.turn_id, p.item_id);
-  });
-  app.post("/im/v1/agents/:agent_id/work/permissions/:request_id", async (req) => {
+    return workHttp.item.response.parse(w.item(readable(req, p.session_id), p.session_id, p.turn_id, p.item_id));
+  } });
+  app.route({ ...workHttp.permission.route, handler: async (req) => {
     const a = profile(req, true),
       id = params(req).request_id,
       b = body(req);
@@ -748,6 +787,6 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
       reason: b.reason ?? "",
     });
     if (!result.ok) fail(409, result.error ?? "request_ended");
-    return { ok: true, request_id: id };
-  });
+    return workHttp.permission.response.parse({ ok: true, request_id: id });
+  } });
 }

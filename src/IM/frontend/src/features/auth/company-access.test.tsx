@@ -1,12 +1,13 @@
+import { createTestQueryClient, withDataRouter } from "../../test/query-providers";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { createMemoryRouter } from "react-router-dom";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RequireAuth } from "./require-auth";
 import { MembershipPage } from "./membership-page";
 import { LoginPage } from "./login-page";
 import { useAuthStore } from "./auth-store";
+import { DEFAULT_AUTH_CONFIG, setAuthConfigCacheForTest } from "./use-auth-config";
 import { TEST_AUTH_USER } from "../../test/render-router";
 import { CompanyMembersPage } from "../settings/company/company-members-page";
 import { PoliciesPage } from "../settings/policies/policies-page";
@@ -20,17 +21,20 @@ function mount(entry = "/chat") {
     { path: "/settings/company", element: <CompanyMembersPage /> },
     { path: "/settings/policies", element: <PoliciesPage /> }
   ], { initialEntries: [entry] });
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><RouterProvider router={router} /></QueryClientProvider>);
+  render(withDataRouter(createTestQueryClient(), router));
   return router;
 }
 const response = (value: unknown, status = 200, headers = {}) => new Response(JSON.stringify(value), { status, headers });
+const hasJsonPayload = (init?: RequestInit) =>
+  new Headers(init?.headers).get("Content-Type") === "application/json" && init?.body === "{}";
 
 describe("company access", () => {
   beforeEach(() => {
     localStorage.clear(); setLanguage("en");
+    setAuthConfigCacheForTest(DEFAULT_AUTH_CONFIG);
     useAuthStore.getState().setSession({ access_token: "active-token", user: TEST_AUTH_USER });
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => { setAuthConfigCacheForTest(null); vi.restoreAllMocks(); });
 
   it("does not flash cached company content before current membership is verified", async () => {
     let resolve!: (response: Response) => void;
@@ -49,6 +53,19 @@ describe("company access", () => {
     mount();
     expect(await screen.findByText("Protected app")).toBeInTheDocument();
     expect(screen.queryByRole("heading", {name: "Waiting for approval"})).not.toBeInTheDocument();
+  });
+
+  it("submits a team application through the JSON API", async () => {
+    const applicant = { ...TEST_AUTH_USER, membership_status: "none" as const, personal_space_enabled: true, is_company_admin: false };
+    useAuthStore.getState().replaceUser(applicant);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input) !== "/im/v1/company/join" || init?.method !== "POST") return response({}, 404);
+      if (!hasJsonPayload(init)) return response({ detail: "Unsupported Media Type" }, 415);
+      return response({ ...applicant, membership_status: "pending" });
+    });
+    mount("/membership");
+    await userEvent.click(screen.getByRole("button", { name: "Apply to join team" }));
+    expect(await screen.findByRole("heading", { name: "Waiting for approval" })).toBeInTheDocument();
   });
 
   it("does not retain company administration when a personal administrator is suspended", async () => {
@@ -127,8 +144,9 @@ describe("company access", () => {
     let member = { id: "member-1", username: "alex", display_name: "Alex", membership_status: "pending", is_company_admin: false, node_count: 2, agent_count: 3 };
     const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       if (init?.method === "POST") {
+        if (!hasJsonPayload(init)) return response({ detail: "Unsupported Media Type" }, 415);
         member = { ...member, membership_status: "active" };
-        return response(member);
+        return response({ ...TEST_AUTH_USER, ...member, owner_id:member.id });
       }
       return response({ members: [member], next_cursor: null });
     });
@@ -147,9 +165,13 @@ describe("company access", () => {
 
   it("explains why the last administrator cannot be suspended", async () => {
     useAuthStore.getState().replaceUser({ ...TEST_AUTH_USER, is_company_admin: true });
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => init?.method === "POST"
-      ? response({ detail: "cannot suspend the last active administrator" }, 409)
-      : response({ members: [{ ...TEST_AUTH_USER, is_company_admin: true, node_count: 1, agent_count: 2 }], next_cursor: null }));
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+      if (init?.method !== "POST") {
+        return response({ members: [{ ...TEST_AUTH_USER, is_company_admin: true, node_count: 1, agent_count: 2 }], next_cursor: null });
+      }
+      if (!hasJsonPayload(init)) return response({ detail: "Unsupported Media Type" }, 415);
+      return response({ detail: "cannot suspend the last active administrator" }, 409);
+    });
     mount("/settings/company");
     await userEvent.click(await screen.findByRole("button", { name: "Suspend member" }));
     await userEvent.click(screen.getByRole("button", { name: "Confirm suspension" }));

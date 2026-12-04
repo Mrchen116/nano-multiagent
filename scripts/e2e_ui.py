@@ -49,6 +49,8 @@ def _inputs(repo: Path, packages: list[str], *, libraries: bool = True) -> list[
         )
         if package == FRONTEND:
             paths.append(directory / "node_modules/.package-lock.json")
+        if package == TRAJECTORY:
+            paths.append(directory / "patches")
     return paths
 
 
@@ -124,6 +126,13 @@ def prepare_ui(repo: Path) -> None:
     # Serialize preparation across worktrees, keeping only the latest build per UI.
     with (shared / "build.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        # Restore the trajectory fork before checking its source fingerprint.
+        subprocess.run(
+            ["node", str(repo / TRAJECTORY / "materialize-fork.mjs")],
+            cwd=repo,
+            env=env,
+            check=True,
+        )
         contracts_built = False
         for name, package, dependencies in (
             ("frontend", FRONTEND, [CONTRACTS]),

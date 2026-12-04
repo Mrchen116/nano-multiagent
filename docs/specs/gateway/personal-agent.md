@@ -1,6 +1,6 @@
 # Gateway Personal Agent Specification
 
-> 对齐: feat-822
+> 对齐: feat-852
 
 ## Purpose
 
@@ -268,7 +268,8 @@ PA 与普通/全局 Agent 各档位的协作与免审边界遵循 [IM 统一权�
 
 #### Scenario: 创建前对齐并交付
 - **WHEN** 主人明确要求 PA 创建独立 Agent
-- **THEN** PA 按需取得创建指导和目标电脑真实选项（其中 `collaboration_scope` 默认 `team`，支持按主人要求直接设为 `project` 项目级或 `owner_only` 私有），在聊天中与主人确定配置后执行；已有选择不重复询问，主人可接受推荐值。
+- **THEN** PA 按需取得创建指导和目标电脑真实选项（其中 `collaboration_scope` 默认 `team`，支持按主人要求直接设为 `project` 项目级或 `owner_only` 私有），优先围绕用途、职责与关键使用场景与主人对齐，技术配置默认沿用目标电脑推荐项，仅在主人明确指定或场景明显需要时调整说明；初始 `ROLE.md` 遵循与 `nano-role-agreement` 一致的角色约定标准（职责尚未确定时可留空交由新 Agent 后续自行对齐）；已有选择不重复询问，确认后直接执行。
+- **AND** 主 PA 可直接用 Inbox 返回的消息短引用作为创建指令来源，节点还原原消息 ID 后由 IM 核验主人身份、会话及创建资格。
 - **AND** 默认推荐 PA 所在电脑，不擅自替换主人指定的电脑；真实成功后说明 Agent、职责、电脑和使用入口。
 
 #### Scenario: 讨论与执行边界
@@ -323,3 +324,13 @@ PA 与普通/全局 Agent 各档位的协作与免审边界遵循 [IM 统一权�
 - **GIVEN** PA 的原生定时任务或心跳即将唤醒主会话
 - **WHEN** 主人此前已在获准观察的群聊或私聊中发出了尚未满十分钟合并周期的最新消息
 - **THEN** 宿主在定时唤醒进入模型首步前等待完成中心待处理观察事件拉取并同步至本地收件箱，对存在未读观察来源的定时轮次向模型提示先读取最新收件箱记录，配合既有的私聊自身未读消息发送暂扣（`held_for_revalidation`），使 PA 在发提醒前能读取最新进展并静默结项已完成事项，避免发出马后炮催问
+
+### Requirement: PA 收件来源提供原会话链接并在汇报时克制附带
+
+#### Scenario: 服务端按权限向 PA 收件透出原会话入口
+- **WHEN** PA 通过 `inbox read` 读取除主人专属私聊外的其他会话消息
+- **THEN** 页级来源元信息包含由 IM 服务端权威判定的 `owner_can_read`；当 `owner_can_read` 为真时附带可直达该原会话的 `conversation_url`，当 `owner_can_read` 为假或属于主人专属私聊时不附带 `conversation_url`。
+
+#### Scenario: 向主人汇报对外沟通时克制附链
+- **WHEN** PA 向主人首次汇报某段外部沟通结果或需要拍板的事项，或该外部沟通隔阶段出现新的实质进展需要核查细节
+- **THEN** 当来源 `owner_can_read=true` 时，PA 顺手附带一次 `conversation_url` 供主人一键翻查原会话；在主人围绕同一事项连续追问的后续轮次中不反复粘贴同一链接，对 `owner_can_read=false` 的来源不暗示主人可打开链接。

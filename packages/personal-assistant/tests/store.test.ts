@@ -205,11 +205,12 @@ it('keeps a native worker helper result readable without a link to hidden Work',
   const events = [
     {seq:1,time:1,type:'tool/call',data:{turn:1,callId:'launch',name:'subagent',arguments:'{}'}},
     {seq:2,time:2,type:'tool/result',data:{turn:1,message:{toolCallId:'launch',content:[{type:'text',text:'helper result'}]},
-      nanoToolView:{childSessionId:'helper'}}},
+      nanoToolView:{childSessionId:'helper',relatedSessionId:'target'}}},
   ];
   const project = (workerParentId?:string) => projectWorkEvent('child',events[1]!,events,true,workerParentId);
-  expect(project()?.payload).toMatchObject({presentation:{detail:{child_session_id:'helper'}}});
+  expect(project()?.payload).toMatchObject({related_session_ids:['target'],presentation:{detail:{child_session_id:'helper'}}});
   const result = project('root');
   expect(result?.payload).toMatchObject({presentation:{detail:{content:'helper result'}}});
   expect(result).not.toHaveProperty('payload.presentation.detail.child_session_id');
+  expect(result).not.toHaveProperty('payload.related_session_ids');
 });

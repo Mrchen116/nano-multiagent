@@ -110,7 +110,7 @@ it('coalesces Inbox notices during a model request and notifies again after cons
 // These native fixtures have no Task data; register their product context host explicitly.
 function registerEmptyTaskContext(client: RuntimeClient): void {
   client.rpc.handle('product.task_context.prepare', () => ({ messages: [], revoked: [] }));
-  client.rpc.handle('product.task_context.commit', () => null);
+  client.rpc.handle('product.task_context.commit', () => ({confirmed:[]}));
 }
 
 it('refreshes complete PA memory authority through Task preparation even with no unread messages', async () => {

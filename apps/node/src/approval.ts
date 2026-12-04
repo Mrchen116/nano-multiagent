@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
-import { approvalDefaults, type ApprovalConfiguration } from '@nano/product-contracts';
+import { approvalDefaults, type ApprovalConfiguration } from '@nano/product-contracts/approval';
 
 /** Reads existing product configuration sections; workspace fields override owner fields. */
 export function readApproval(globalRoot: string, workspace: string): ApprovalConfiguration {
@@ -19,7 +19,9 @@ export function readApproval(globalRoot: string, workspace: string): ApprovalCon
     if (Array.isArray(current)) { if (Array.isArray(value)) Object.assign(result, { [to]: value.filter(item => typeof item === 'string') }); }
     else if (typeof value === typeof current) Object.assign(result, { [to]: value });
   }
-  if (!['nano', 'codex', 'dsh'].includes(result.rules)) throw new Error('auto_mode.rules must be nano, codex or dsh');
+  // Normalize legacy `rules: nano` from older ~/.nanoassistant/config.yaml files to canonical `cc`.
+  if ((result.rules as string) === 'nano') result.rules = 'cc';
+  if (!['cc', 'codex', 'dsh'].includes(result.rules)) throw new Error('auto_mode.rules must be cc, codex or dsh');
   if (!['allow', 'deny'].includes(result.unattendedFallback)) throw new Error('Invalid auto_mode.unattended_fallback');
   return result;
 }

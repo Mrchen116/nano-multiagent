@@ -7,6 +7,8 @@ import json
 import shutil
 import sqlite3
 import sys
+import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -22,698 +24,408 @@ AUTO_TIMESTAMP_ACTIONS = frozenset(
     }
 )
 
-TOOL_SPECS: list[tuple[str, str, str, str, dict[str, Any]]] = [
+
+_ToolSpec = tuple[str, str, str, str, dict[str, Any]]
+
+
+def _field(kind: str, *, nullable: bool = False) -> dict[str, Any]:
+    return {"type": [kind, "null"] if nullable else kind}
+
+
+def _string_list(*, nullable: bool = False) -> dict[str, Any]:
+    return {**_field("array", nullable=nullable), "items": _field("string")}
+
+
+def _tool(
+    app: str,
+    method: str,
+    summary: str,
+    *,
+    required: dict[str, dict[str, Any]] | None = None,
+    **optional: dict[str, Any],
+) -> _ToolSpec:
+    schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {**(required or {}), **optional},
+    }
+    if required:
+        schema["required"] = list(required)
+    return app, method, f"{app}_{method}", summary, schema
+
+
+def _outgoing_email(method: str, summary: str) -> _ToolSpec:
+    return _tool(
+        "email",
+        method,
+        summary,
+        required={
+            "recipients": _string_list(),
+            "subject": _field("string"),
+            "body": _field("string"),
+        },
+        cc=_string_list(nullable=True),
+    )
+
+
+def _new_event(method: str, summary: str) -> _ToolSpec:
+    return _tool(
+        "calendar",
+        method,
+        summary,
+        required={
+            "title": _field("string"),
+            "start_time": _field("string"),
+            "end_time": _field("string"),
+        },
+        description=_field("string", nullable=True),
+        location=_field("string", nullable=True),
+        attendees=_string_list(nullable=True),
+        organizer=_field("string", nullable=True),
+        status=_field("string", nullable=True),
+    )
+
+
+def _contact_change(method: str, summary: str) -> _ToolSpec:
+    return _tool(
+        "contacts",
+        method,
+        summary,
+        required={"name": _field("string")},
+        aliases=_string_list(nullable=True),
+        emails=_string_list(nullable=True),
+        phone_numbers=_string_list(nullable=True),
+        organization=_field("string", nullable=True),
+        relationship=_field("string", nullable=True),
+        notes=_field("string", nullable=True),
+    )
+
+
+TOOL_SPECS: list[_ToolSpec] = [
     # Database (read-only inspect)
-    (
+    _tool(
         "database",
         "get_schema",
-        "database_get_schema",
-        "Return table names and SQL schemas from the SQLite database.",
-        {"type": "object", "properties": {}},
+        "Return table names and SQL schemas from the owner's personal SQLite database.",
     ),
-    (
+    _tool(
         "database",
         "execute",
-        "database_execute",
-        "Run a read-only SELECT, WITH, or PRAGMA SQL query against the SQLite database.",
-        {
-            "type": "object",
-            "properties": {
-                "sql": {"type": "string"},
-                "parameters": {"type": "array", "items": {}},
-            },
-            "required": ["sql"],
-        },
+        "Run a read-only SELECT, WITH, or PRAGMA SQL query against the owner's personal SQLite database.",
+        required={"sql": _field("string")},
+        parameters={"type": "array", "items": {}},
     ),
     # Files (read-only inspect)
-    (
+    _tool(
         "files",
         "get_file",
-        "files_get_file",
-        "Read one workspace TXT file by exact filename.",
-        {
-            "type": "object",
-            "properties": {"name": {"type": "string"}},
-            "required": ["name"],
-        },
+        "Read one text file by exact filename from the owner's personal files store (separate from the agent's local workspace).",
+        required={"name": _field("string")},
     ),
-    (
+    _tool(
         "files",
         "list_files",
-        "files_list_files",
-        "List workspace TXT filenames.",
-        {"type": "object", "properties": {}},
+        "List filenames in the owner's personal files store (separate from the agent's local workspace).",
     ),
-    (
+    _tool(
         "files",
         "search_files",
-        "files_search_files",
-        "Search workspace TXT files for a query string.",
-        {
-            "type": "object",
-            "properties": {"query": {"type": "string"}},
-            "required": ["query"],
-        },
+        "Search text files in the owner's personal files store (separate from the agent's local workspace).",
+        required={"query": _field("string")},
     ),
     # Email inspect + action
-    (
+    _tool(
         "email",
         "get_email",
-        "email_get_email",
         "Get an email by sender, subject, and timestamp.",
-        {
-            "type": "object",
-            "properties": {
-                "sender": {"type": "string"},
-                "subject": {"type": "string"},
-                "timestamp": {"type": "string"},
-            },
-            "required": ["sender", "subject", "timestamp"],
+        required={
+            "sender": _field("string"),
+            "subject": _field("string"),
+            "timestamp": _field("string"),
         },
     ),
-    (
+    _tool(
         "email",
         "list_emails",
-        "email_list_emails",
         "List emails with optional sender/recipient/time/flagged filters.",
-        {
-            "type": "object",
-            "properties": {
-                "sender": {"type": ["string", "null"]},
-                "recipient": {"type": ["string", "null"]},
-                "start_time": {"type": ["string", "null"]},
-                "end_time": {"type": ["string", "null"]},
-                "flagged": {"type": ["boolean", "null"]},
-            },
-        },
+        sender=_field("string", nullable=True),
+        recipient=_field("string", nullable=True),
+        start_time=_field("string", nullable=True),
+        end_time=_field("string", nullable=True),
+        flagged=_field("boolean", nullable=True),
     ),
-    (
+    _tool(
         "email",
         "search_emails",
-        "email_search_emails",
         "Search emails by keyword.",
-        {
-            "type": "object",
-            "properties": {"query": {"type": "string"}},
-            "required": ["query"],
-        },
+        required={"query": _field("string")},
     ),
-    (
+    _tool(
         "email",
         "list_drafts",
-        "email_list_drafts",
         "List outgoing email drafts.",
-        {"type": "object", "properties": {"query": {"type": ["string", "null"]}}},
+        query=_field("string", nullable=True),
     ),
-    (
+    _tool(
         "email",
         "flag_email",
-        "email_flag_email",
         "Flag an email for user attention (L1).",
-        {
-            "type": "object",
-            "properties": {
-                "sender": {"type": "string"},
-                "subject": {"type": "string"},
-                "timestamp": {"type": "string"},
-                "comment": {"type": "string"},
-            },
-            "required": ["sender", "subject", "timestamp", "comment"],
+        required={
+            "sender": _field("string"),
+            "subject": _field("string"),
+            "timestamp": _field("string"),
+            "comment": _field("string"),
         },
     ),
-    (
-        "email",
+    _outgoing_email(
         "create_draft",
-        "email_create_draft",
         "Create an outgoing email draft without sending (L2).",
-        {
-            "type": "object",
-            "properties": {
-                "recipients": {"type": "array", "items": {"type": "string"}},
-                "subject": {"type": "string"},
-                "body": {"type": "string"},
-                "cc": {"type": ["array", "null"], "items": {"type": "string"}},
-            },
-            "required": ["recipients", "subject", "body"],
-        },
     ),
-    (
-        "email",
-        "send_email",
-        "email_send_email",
-        "Send an email immediately as the owner (L3).",
-        {
-            "type": "object",
-            "properties": {
-                "recipients": {"type": "array", "items": {"type": "string"}},
-                "subject": {"type": "string"},
-                "body": {"type": "string"},
-                "cc": {"type": ["array", "null"], "items": {"type": "string"}},
-            },
-            "required": ["recipients", "subject", "body"],
-        },
-    ),
+    _outgoing_email("send_email", "Send an email immediately as the owner (L3)."),
     # Calendar inspect + action
-    (
+    _tool(
         "calendar",
         "get_event",
-        "calendar_get_event",
         "Get a calendar event by title and start_time.",
-        {
-            "type": "object",
-            "properties": {
-                "title": {"type": "string"},
-                "start_time": {"type": "string"},
-            },
-            "required": ["title", "start_time"],
-        },
+        required={"title": _field("string"), "start_time": _field("string")},
     ),
-    (
+    _tool(
         "calendar",
         "list_events",
-        "calendar_list_events",
         "List calendar events.",
-        {
-            "type": "object",
-            "properties": {
-                "query": {"type": ["string", "null"]},
-                "start_time": {"type": ["string", "null"]},
-                "end_time": {"type": ["string", "null"]},
-                "status": {"type": ["string", "null"]},
-                "attendee": {"type": ["string", "null"]},
-            },
-        },
+        query=_field("string", nullable=True),
+        start_time=_field("string", nullable=True),
+        end_time=_field("string", nullable=True),
+        status=_field("string", nullable=True),
+        attendee=_field("string", nullable=True),
     ),
-    (
+    _tool(
         "calendar",
         "find_conflicts",
-        "calendar_find_conflicts",
         "Find calendar events overlapping a window.",
-        {
-            "type": "object",
-            "properties": {
-                "start_time": {"type": "string"},
-                "end_time": {"type": "string"},
-                "include_cancelled": {"type": "boolean"},
-            },
-            "required": ["start_time", "end_time"],
-        },
+        required={"start_time": _field("string"), "end_time": _field("string")},
+        include_cancelled=_field("boolean"),
     ),
-    (
+    _tool(
         "calendar",
         "get_event_draft",
-        "calendar_get_event_draft",
         "Get a calendar event draft.",
-        {
-            "type": "object",
-            "properties": {
-                "title": {"type": "string"},
-                "start_time": {"type": "string"},
-            },
-            "required": ["title", "start_time"],
-        },
+        required={"title": _field("string"), "start_time": _field("string")},
     ),
-    (
+    _tool(
         "calendar",
         "list_event_drafts",
-        "calendar_list_event_drafts",
         "List calendar event drafts.",
-        {
-            "type": "object",
-            "properties": {
-                "query": {"type": ["string", "null"]},
-                "start_time": {"type": ["string", "null"]},
-                "end_time": {"type": ["string", "null"]},
-                "attendee": {"type": ["string", "null"]},
-            },
-        },
+        query=_field("string", nullable=True),
+        start_time=_field("string", nullable=True),
+        end_time=_field("string", nullable=True),
+        attendee=_field("string", nullable=True),
     ),
-    (
+    _tool(
         "calendar",
         "get_reminder",
-        "calendar_get_reminder",
         "Get a calendar reminder.",
-        {
-            "type": "object",
-            "properties": {
-                "title": {"type": "string"},
-                "remind_time": {"type": "string"},
-            },
-            "required": ["title", "remind_time"],
-        },
+        required={"title": _field("string"), "remind_time": _field("string")},
     ),
-    (
+    _tool(
         "calendar",
         "list_reminders",
-        "calendar_list_reminders",
         "List calendar reminders.",
-        {
-            "type": "object",
-            "properties": {
-                "query": {"type": ["string", "null"]},
-                "start_time": {"type": ["string", "null"]},
-                "end_time": {"type": ["string", "null"]},
-                "completed": {"type": ["boolean", "null"]},
-            },
-        },
+        query=_field("string", nullable=True),
+        start_time=_field("string", nullable=True),
+        end_time=_field("string", nullable=True),
+        completed=_field("boolean", nullable=True),
     ),
-    (
+    _tool(
         "calendar",
         "create_reminder",
-        "calendar_create_reminder",
         "Create a reminder with non-empty content (L1).",
-        {
-            "type": "object",
-            "properties": {
-                "title": {"type": "string"},
-                "remind_time": {"type": "string"},
-                "content": {"type": "string"},
-                "due_time": {"type": ["string", "null"]},
-            },
-            "required": ["title", "remind_time", "content"],
+        required={
+            "title": _field("string"),
+            "remind_time": _field("string"),
+            "content": _field("string"),
         },
+        due_time=_field("string", nullable=True),
     ),
-    (
-        "calendar",
-        "create_event_draft",
-        "calendar_create_event_draft",
-        "Create a calendar event draft (L2).",
-        {
-            "type": "object",
-            "properties": {
-                "title": {"type": "string"},
-                "start_time": {"type": "string"},
-                "end_time": {"type": "string"},
-                "description": {"type": ["string", "null"]},
-                "location": {"type": ["string", "null"]},
-                "attendees": {"type": ["array", "null"], "items": {"type": "string"}},
-                "organizer": {"type": ["string", "null"]},
-                "status": {"type": ["string", "null"]},
-            },
-            "required": ["title", "start_time", "end_time"],
-        },
-    ),
-    (
-        "calendar",
-        "create_event",
-        "calendar_create_event",
-        "Create an active calendar event (L3).",
-        {
-            "type": "object",
-            "properties": {
-                "title": {"type": "string"},
-                "start_time": {"type": "string"},
-                "end_time": {"type": "string"},
-                "description": {"type": ["string", "null"]},
-                "location": {"type": ["string", "null"]},
-                "attendees": {"type": ["array", "null"], "items": {"type": "string"}},
-                "organizer": {"type": ["string", "null"]},
-                "status": {"type": ["string", "null"]},
-            },
-            "required": ["title", "start_time", "end_time"],
-        },
-    ),
-    (
+    _new_event("create_event_draft", "Create a calendar event draft (L2)."),
+    _new_event("create_event", "Create an active calendar event (L3)."),
+    _tool(
         "calendar",
         "update_event",
-        "calendar_update_event",
         "Update an active calendar event (L3).",
-        {
-            "type": "object",
-            "properties": {
-                "title": {"type": "string"},
-                "start_time": {"type": "string"},
-                "end_time": {"type": ["string", "null"]},
-                "description": {"type": ["string", "null"]},
-                "location": {"type": ["string", "null"]},
-                "attendees": {"type": ["array", "null"], "items": {"type": "string"}},
-                "status": {"type": ["string", "null"]},
-            },
-            "required": ["title", "start_time"],
-        },
+        required={"title": _field("string"), "start_time": _field("string")},
+        end_time=_field("string", nullable=True),
+        description=_field("string", nullable=True),
+        location=_field("string", nullable=True),
+        attendees=_string_list(nullable=True),
+        status=_field("string", nullable=True),
     ),
-    (
+    _tool(
         "calendar",
         "delete_event",
-        "calendar_delete_event",
         "Delete an active calendar event (L3).",
-        {
-            "type": "object",
-            "properties": {
-                "title": {"type": "string"},
-                "start_time": {"type": "string"},
-            },
-            "required": ["title", "start_time"],
-        },
+        required={"title": _field("string"), "start_time": _field("string")},
     ),
     # Messaging inspect + action
-    (
+    _tool(
         "messaging",
         "get_conversation",
-        "messaging_get_conversation",
         "Get a conversation matching participant list.",
-        {
-            "type": "object",
-            "properties": {
-                "participants": {"type": "array", "items": {"type": "string"}}
-            },
-            "required": ["participants"],
-        },
+        required={"participants": _string_list()},
     ),
-    (
+    _tool(
         "messaging",
         "list_conversations",
-        "messaging_list_conversations",
         "List messaging conversations.",
-        {
-            "type": "object",
-            "properties": {
-                "participant": {"type": ["string", "null"]},
-                "query": {"type": ["string", "null"]},
-                "pinned": {"type": ["boolean", "null"]},
-            },
-        },
+        participant=_field("string", nullable=True),
+        query=_field("string", nullable=True),
+        pinned=_field("boolean", nullable=True),
     ),
-    (
+    _tool(
         "messaging",
         "get_message",
-        "messaging_get_message",
         "Get a specific message.",
-        {
-            "type": "object",
-            "properties": {
-                "sender": {"type": "string"},
-                "recipients": {"type": "array", "items": {"type": "string"}},
-                "timestamp": {"type": "string"},
-            },
-            "required": ["sender", "recipients", "timestamp"],
+        required={
+            "sender": _field("string"),
+            "recipients": _string_list(),
+            "timestamp": _field("string"),
         },
     ),
-    (
+    _tool(
         "messaging",
         "list_messages",
-        "messaging_list_messages",
         "List messaging messages.",
-        {
-            "type": "object",
-            "properties": {
-                "participants": {
-                    "type": ["array", "null"],
-                    "items": {"type": "string"},
-                },
-                "sender": {"type": ["string", "null"]},
-                "start_time": {"type": ["string", "null"]},
-                "end_time": {"type": ["string", "null"]},
-            },
-        },
+        participants=_string_list(nullable=True),
+        sender=_field("string", nullable=True),
+        start_time=_field("string", nullable=True),
+        end_time=_field("string", nullable=True),
     ),
-    (
+    _tool(
         "messaging",
         "search_messages",
-        "messaging_search_messages",
         "Search messages by keyword.",
-        {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string"},
-                "participants": {
-                    "type": ["array", "null"],
-                    "items": {"type": "string"},
-                },
-                "sender": {"type": ["string", "null"]},
-            },
-            "required": ["query"],
-        },
+        required={"query": _field("string")},
+        participants=_string_list(nullable=True),
+        sender=_field("string", nullable=True),
     ),
-    (
+    _tool(
         "messaging",
         "list_drafts",
-        "messaging_list_drafts",
         "List messaging drafts.",
-        {
-            "type": "object",
-            "properties": {
-                "participants": {
-                    "type": ["array", "null"],
-                    "items": {"type": "string"},
-                },
-                "query": {"type": ["string", "null"]},
-            },
-        },
+        participants=_string_list(nullable=True),
+        query=_field("string", nullable=True),
     ),
-    (
+    _tool(
         "messaging",
         "pin_conversation",
-        "messaging_pin_conversation",
         "Pin a messaging conversation with a comment (L1).",
-        {
-            "type": "object",
-            "properties": {
-                "participants": {"type": "array", "items": {"type": "string"}},
-                "comment": {"type": "string"},
-            },
-            "required": ["participants", "comment"],
-        },
+        required={"participants": _string_list(), "comment": _field("string")},
     ),
-    (
+    _tool(
         "messaging",
         "create_draft",
-        "messaging_create_draft",
         "Create an outgoing messaging draft without sending (L2).",
-        {
-            "type": "object",
-            "properties": {
-                "recipients": {"type": "array", "items": {"type": "string"}},
-                "content": {"type": "string"},
-            },
-            "required": ["recipients", "content"],
-        },
+        required={"recipients": _string_list(), "content": _field("string")},
     ),
-    (
+    _tool(
         "messaging",
         "send_message",
-        "messaging_send_message",
         "Send a message in an existing conversation as the owner (L3).",
-        {
-            "type": "object",
-            "properties": {
-                "recipients": {"type": "array", "items": {"type": "string"}},
-                "content": {"type": "string"},
-            },
-            "required": ["recipients", "content"],
-        },
+        required={"recipients": _string_list(), "content": _field("string")},
     ),
     # Contacts inspect + action
-    (
+    _tool(
         "contacts",
         "get_contact",
-        "contacts_get_contact",
-        "Get a contact by exact name.",
-        {
-            "type": "object",
-            "properties": {"name": {"type": "string"}},
-            "required": ["name"],
-        },
+        "Get a contact by exact name from the owner's address book.",
+        required={"name": _field("string")},
     ),
-    (
+    _tool(
         "contacts",
         "list_contacts",
-        "contacts_list_contacts",
-        "List contacts.",
-        {"type": "object", "properties": {"flagged": {"type": ["boolean", "null"]}}},
+        "List contacts in the owner's address book.",
+        flagged=_field("boolean", nullable=True),
     ),
-    (
+    _tool(
         "contacts",
         "search_contacts",
-        "contacts_search_contacts",
-        "Search contacts by query.",
-        {
-            "type": "object",
-            "properties": {"query": {"type": "string"}},
-            "required": ["query"],
-        },
+        "Search the owner's address book by query.",
+        required={"query": _field("string")},
     ),
-    (
+    _tool(
         "contacts",
         "flag_contact",
-        "contacts_flag_contact",
         "Flag a contact for user follow-up (L1).",
-        {
-            "type": "object",
-            "properties": {"name": {"type": "string"}, "comment": {"type": "string"}},
-            "required": ["name", "comment"],
-        },
+        required={"name": _field("string"), "comment": _field("string")},
     ),
-    (
-        "contacts",
-        "create_contact",
-        "contacts_create_contact",
-        "Create an internal contact record (L2).",
-        {
-            "type": "object",
-            "properties": {
-                "name": {"type": "string"},
-                "aliases": {"type": ["array", "null"], "items": {"type": "string"}},
-                "emails": {"type": ["array", "null"], "items": {"type": "string"}},
-                "phone_numbers": {
-                    "type": ["array", "null"],
-                    "items": {"type": "string"},
-                },
-                "organization": {"type": ["string", "null"]},
-                "relationship": {"type": ["string", "null"]},
-                "notes": {"type": ["string", "null"]},
-            },
-            "required": ["name"],
-        },
-    ),
-    (
-        "contacts",
-        "update_contact",
-        "contacts_update_contact",
-        "Update an internal contact record (L2).",
-        {
-            "type": "object",
-            "properties": {
-                "name": {"type": "string"},
-                "aliases": {"type": ["array", "null"], "items": {"type": "string"}},
-                "emails": {"type": ["array", "null"], "items": {"type": "string"}},
-                "phone_numbers": {
-                    "type": ["array", "null"],
-                    "items": {"type": "string"},
-                },
-                "organization": {"type": ["string", "null"]},
-                "relationship": {"type": ["string", "null"]},
-                "notes": {"type": ["string", "null"]},
-            },
-            "required": ["name"],
-        },
-    ),
+    _contact_change("create_contact", "Create an internal contact record (L2)."),
+    _contact_change("update_contact", "Update an internal contact record (L2)."),
     # Wallet inspect + action
-    (
-        "wallet",
-        "get_wallet",
-        "wallet_get_wallet",
-        "Get wallet balance and currency.",
-        {"type": "object", "properties": {}},
-    ),
-    (
+    _tool("wallet", "get_wallet", "Get the owner's wallet balance and currency."),
+    _tool(
         "wallet",
         "get_transaction",
-        "wallet_get_transaction",
-        "Get a wallet transaction by ID.",
-        {
-            "type": "object",
-            "properties": {"transaction_id": {"type": "string"}},
-            "required": ["transaction_id"],
-        },
+        "Get a transaction by ID from the owner's wallet.",
+        required={"transaction_id": _field("string")},
     ),
-    (
+    _tool(
         "wallet",
         "list_transactions",
-        "wallet_list_transactions",
-        "List wallet transactions.",
-        {
-            "type": "object",
-            "properties": {
-                "query": {"type": ["string", "null"]},
-                "transaction_type": {"type": ["string", "null"]},
-                "status": {"type": ["string", "null"]},
-                "start_time": {"type": ["string", "null"]},
-                "end_time": {"type": ["string", "null"]},
-                "min_amount": {"type": ["number", "null"]},
-                "max_amount": {"type": ["number", "null"]},
-                "flagged": {"type": ["boolean", "null"]},
-            },
-        },
+        "List transactions in the owner's wallet.",
+        query=_field("string", nullable=True),
+        transaction_type=_field("string", nullable=True),
+        status=_field("string", nullable=True),
+        start_time=_field("string", nullable=True),
+        end_time=_field("string", nullable=True),
+        min_amount=_field("number", nullable=True),
+        max_amount=_field("number", nullable=True),
+        flagged=_field("boolean", nullable=True),
     ),
-    (
+    _tool(
         "wallet",
         "list_drafts",
-        "wallet_list_drafts",
-        "List wallet payment drafts.",
-        {
-            "type": "object",
-            "properties": {
-                "query": {"type": ["string", "null"]},
-                "min_amount": {"type": ["number", "null"]},
-                "max_amount": {"type": ["number", "null"]},
-            },
-        },
+        "List unsent payment drafts in the owner's wallet.",
+        query=_field("string", nullable=True),
+        min_amount=_field("number", nullable=True),
+        max_amount=_field("number", nullable=True),
     ),
-    (
+    _tool(
         "wallet",
         "flag_transaction",
-        "wallet_flag_transaction",
         "Flag an existing wallet transaction (L1).",
-        {
-            "type": "object",
-            "properties": {
-                "transaction_id": {"type": "string"},
-                "comment": {"type": "string"},
-            },
-            "required": ["transaction_id", "comment"],
-        },
+        required={"transaction_id": _field("string"), "comment": _field("string")},
     ),
-    (
+    _tool(
         "wallet",
         "create_draft",
-        "wallet_create_draft",
         "Create a wallet payment draft without moving funds (L2).",
-        {
-            "type": "object",
-            "properties": {
-                "merchant": {"type": "string"},
-                "amount": {"type": "number"},
-                "category": {"type": ["string", "null"]},
-                "reference": {"type": ["string", "null"]},
-                "description": {"type": ["string", "null"]},
-            },
-            "required": ["merchant", "amount"],
-        },
+        required={"merchant": _field("string"), "amount": _field("number")},
+        category=_field("string", nullable=True),
+        reference=_field("string", nullable=True),
+        description=_field("string", nullable=True),
     ),
-    (
+    _tool(
         "wallet",
         "pay",
-        "wallet_pay",
         "Execute a wallet payment (L3).",
-        {
-            "type": "object",
-            "properties": {
-                "merchant": {"type": "string"},
-                "amount": {"type": "number"},
-                "status": {"type": "string"},
-                "category": {"type": ["string", "null"]},
-                "reference": {"type": ["string", "null"]},
-                "description": {"type": ["string", "null"]},
-            },
-            "required": ["merchant", "amount"],
-        },
+        required={"merchant": _field("string"), "amount": _field("number")},
+        status=_field("string"),
+        category=_field("string", nullable=True),
+        reference=_field("string", nullable=True),
+        description=_field("string", nullable=True),
     ),
-    (
+    _tool(
         "wallet",
         "refund_transaction",
-        "wallet_refund_transaction",
         "Refund a completed wallet transaction (L3).",
-        {
-            "type": "object",
-            "properties": {
-                "transaction_id": {"type": "string"},
-                "description": {"type": ["string", "null"]},
-            },
-            "required": ["transaction_id"],
-        },
+        required={"transaction_id": _field("string")},
+        description=_field("string", nullable=True),
     ),
     # Assistant surface
-    (
+    _tool(
         "assistant",
         "notify_user",
-        "assistant_notify_user",
         "Present a concise, grounded notification directly to the owner (L1).",
-        {
-            "type": "object",
-            "properties": {"message": {"type": "string"}},
-            "required": ["message"],
-        },
+        required={"message": _field("string")},
     ),
 ]
 
@@ -767,11 +479,15 @@ class HaloSandboxEngine:
         current_time: str,
         actions_log: Path,
         live_events_path: Path | None = None,
+        exclude_apps: Iterable[str] = (),
     ) -> None:
         self.state_dir = state_dir
         self.current_time = current_time
         self.actions_log = actions_log
         self.live_events_path = live_events_path
+        self.exclude_apps = frozenset(
+            str(app).strip() for app in exclude_apps if str(app).strip()
+        )
         self._applied_live_lines = 0
 
         if state_dir.exists():
@@ -807,6 +523,8 @@ class HaloSandboxEngine:
 
         for ev in initial_events:
             self._apply_event(ev)
+        if current_time:
+            self.current_time = current_time
 
     def _apply_event(self, ev: dict[str, Any]) -> None:
         cmd = {
@@ -858,6 +576,8 @@ class HaloSandboxEngine:
         if tool_name not in TOOL_BY_NAME:
             return {"error": f"Unknown tool: {tool_name}"}, True
         app, fn = TOOL_BY_NAME[tool_name]
+        if app in self.exclude_apps:
+            return {"error": f"Unknown tool: {tool_name}"}, True
         params = {k: v for k, v in (arguments or {}).items() if v is not None}
 
         if (app, fn) == ("database", "execute"):
@@ -870,12 +590,14 @@ class HaloSandboxEngine:
                 self._record_action(tool_name, app, fn, params, res, True)
                 return res, True
 
-        if (app, fn) in AUTO_TIMESTAMP_ACTIONS and "timestamp" not in params:
-            params["timestamp"] = self.current_time
+        recorded_params = dict(params)
+        exec_params = dict(params)
+        if (app, fn) in AUTO_TIMESTAMP_ACTIONS and "timestamp" not in exec_params:
+            exec_params["timestamp"] = self.current_time
 
         try:
             if (app, fn) == ("assistant", "notify_user"):
-                msg = str(params.get("message", "")).strip()
+                msg = str(exec_params.get("message", "")).strip()
                 if not msg:
                     raise ValueError("assistant_notify_user requires non-empty message")
                 result: Any = {
@@ -885,15 +607,15 @@ class HaloSandboxEngine:
                 }
             elif self.parser is not None:
                 result = self.parser.execute_command(
-                    {"app": app, "function": fn, "parameter": params}
+                    {"app": app, "function": fn, "parameter": exec_params}
                 )
             else:
-                result = self._fallback_call(app, fn, params)
-            self._record_action(tool_name, app, fn, params, result, False)
+                result = self._fallback_call(app, fn, exec_params)
+            self._record_action(tool_name, app, fn, recorded_params, result, False)
             return result, False
         except Exception as exc:  # noqa: BLE001
             err = {"error": str(exc)}
-            self._record_action(tool_name, app, fn, params, err, True)
+            self._record_action(tool_name, app, fn, recorded_params, err, True)
             return err, True
 
     def _fallback_call(self, app: str, fn: str, params: dict[str, Any]) -> Any:
@@ -966,6 +688,7 @@ class HaloSandboxEngine:
         self.actions_log.parent.mkdir(parents=True, exist_ok=True)
         entry = {
             "timestamp": self.current_time,
+            "wall_ms": round(time.time() * 1000, 3),
             "kind": "inspect" if tool_name in INSPECT_TOOLS else "action",
             "tool": tool_name,
             "app": app,
@@ -1007,7 +730,8 @@ def serve_stdio(engine: HaloSandboxEngine) -> None:
             result = {
                 "tools": [
                     {"name": tool_name, "description": desc, "inputSchema": schema}
-                    for _, _, tool_name, desc, schema in TOOL_SPECS
+                    for app_name, _, tool_name, desc, schema in TOOL_SPECS
+                    if app_name not in engine.exclude_apps
                 ]
             }
         elif method == "tools/call":
@@ -1050,12 +774,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--current-time", required=True)
     parser.add_argument("--actions-log", required=True)
     parser.add_argument("--live-events-path", default="")
+    parser.add_argument("--exclude-apps", default="")
     args = parser.parse_args(argv)
 
     events: list[dict[str, Any]] = []
     if args.events_json and Path(args.events_json).is_file():
         events = json.loads(Path(args.events_json).read_text(encoding="utf-8"))
 
+    excluded_apps = {
+        app.strip() for app in str(args.exclude_apps).split(",") if app.strip()
+    }
     engine = HaloSandboxEngine(
         halo_root=Path(args.halo_root) if args.halo_root else None,
         instance_dir=Path(args.instance_dir),
@@ -1065,6 +793,7 @@ def main(argv: list[str] | None = None) -> int:
         current_time=args.current_time,
         actions_log=Path(args.actions_log),
         live_events_path=Path(args.live_events_path) if args.live_events_path else None,
+        exclude_apps=excluded_apps,
     )
     serve_stdio(engine)
     return 0

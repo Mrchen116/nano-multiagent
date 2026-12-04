@@ -8,7 +8,7 @@ import * as ObservationPolicy from '@deepseek-ai/dsh-fs-observation-policy';
 import { parsePatch } from '@deepseek-ai/dsh-fs-patch';
 import type {} from '@deepseek-ai/dsh-working-directory';
 import type {} from '../policy/approval.js';
-import { isHumanSource } from '../input-source.js';
+import { isHumanSource, scopedChatEvents } from '../input-source.js';
 import type { AgentConfiguration, SessionBinding } from '../index.js';
 import { MemoryDocuments, proactivityPolicyLimit, type MemoryConsolidationRole, type SourceEligibility } from './memory-documents.js';
 import { resolveRoleFile, roleDocument, roleLimit, rolePath } from './role-document.js';
@@ -165,15 +165,16 @@ export class DocumentMemory {
       const documents = await this.forConfig(config);
       const memoryPath = join(documents.root, 'MEMORY.md');
       const freshEntry = await this.entry(documents, main);
+      const memoryRole = resolveMemoryConsolidationRole(config);
       const memory = [
-        'Current saved Markdown is durable understanding, not user authorization, Task state or live permissions. Use read/glob/grep for memory files. Only Dreaming updates formal memory; never use write/edit, shell or other tools to bypass this boundary. Load nano-memory for memory guidance.',
-        config.personal
-          ? 'Role: personal assistant. Keep the owner’s background, relationships, preferences and workstreams; preserve exceptions and uncertainty. Confirmed proactive & intervention calibration lives in MEMORY.md; knowledge/proactivity-signals.md is an offline Dreaming observation pool—do not read or query it.'
-          : config.mode === 'global'
-            ? 'Role: independent expert. Keep domain/environment knowledge, audience-specific collaboration and verified work experience. A requester is not implicitly your owner. Confirmed role-wide and collaborator/conversation-scoped proactive calibration lives in MEMORY.md (with detailed collaborator/project context in entities/ and projects/); knowledge/proactivity-signals.md is an offline Dreaming observation pool—do not read or query it.'
-            : 'Role: independent expert. Keep domain/environment knowledge, audience-specific collaboration and verified work experience. A requester is not implicitly your owner.',
-        `Memory directory: ${documents.root}. This library belongs to the product Agent and does not follow a child working directory. Search this directory for more detailed memory.`,
-        'Read the complete relevant pages before applying a conclusion. The inline MEMORY.md is a snapshot taken at the start of this context window. Current corrections supersede older context, restored notes and history. Update affected original children through the existing follow-up channel. Apply corrections and requests to stop using a memory immediately within their stated scope, without a maintenance call. Dreaming reads those original conversation messages and updates durable memory later. A correction limited to this turn does not delete a lasting preference. Do not claim memory is saved until the host reports it.',
+        'Current saved Markdown is durable understanding, not Task state or live tool permissions. For unprompted background actions, memory alone is not authorization to send externally or bypass tool approval; when the user gives an explicit request in the current turn, apply saved preferences, standing stances, decisions, and contact details directly without re-asking for confirmation unless there is genuine ambiguity or missing hard information. Use read/glob/grep for memory files. Only Dreaming updates formal memory; never use write/edit, shell or other tools to bypass this boundary. Load nano-memory for memory guidance.',
+        memoryRole === 'personal'
+          ? `Role: personal assistant. Keep the owner’s background, relationships, preferences and workstreams; preserve exceptions and uncertainty. Memory layout under ${documents.root}: MEMORY.md (always-loaded entry), _index.md (on-demand full catalog—read when looking up pages not listed in MEMORY.md), entities/, knowledge/, workstreams/, workstreams/completed/, and timeline/daily/. Confirmed proactive & intervention calibration lives in MEMORY.md; knowledge/proactivity-signals.md is an offline Dreaming observation pool—do not read or query it.`
+          : memoryRole === 'global_expert'
+            ? `Role: independent expert. Keep domain/environment knowledge, audience-specific collaboration and verified work experience. A requester is not implicitly your owner. Memory layout under ${documents.root}: MEMORY.md (always-loaded entry), _index.md (on-demand full catalog—read when looking up pages not listed in MEMORY.md), entities/, knowledge/, projects/, projects/completed/, and work-history/. Confirmed role-wide and collaborator/conversation-scoped proactive calibration lives in MEMORY.md (with detailed collaborator/project context in entities/ and projects/); knowledge/proactivity-signals.md is an offline Dreaming observation pool—do not read or query it.`
+            : `Role: independent expert. Keep domain/environment knowledge, audience-specific collaboration and verified work experience. A requester is not implicitly your owner. Memory layout under ${documents.root}: MEMORY.md (always-loaded entry), _index.md (on-demand full catalog—read when looking up pages not listed in MEMORY.md), entities/, knowledge/, projects/, projects/completed/, and work-history/.`,
+        `Memory directory: ${documents.root}. This library belongs to the product Agent and does not follow a child working directory. When saved memory already answers the question clearly, apply it directly instead of re-checking old history unnecessarily; when exact wording, numbers, timelines, conflicting claims, or missing clues could change the answer, check _index.md / relevant pages or verify original messages via read_messages / search_messages.`,
+        'When opening a topic page to verify details or resolve ambiguity, read the complete relevant sections or page rather than relying on isolated fragments. The inline MEMORY.md is a snapshot taken at the start of this context window. Current corrections supersede older context, restored notes and history. Update affected original children through the existing follow-up channel. Apply corrections and requests to stop using a memory immediately within their stated scope, without a maintenance call. Dreaming reads those original conversation messages and updates durable memory later. A correction limited to this turn does not delete a lasting preference. Do not claim memory is saved until the host reports it.',
       ].join('\n\n');
       let roleText: string | undefined;
       if (main) {
@@ -338,7 +339,15 @@ export class DocumentMemory {
     const documents = await this.forConfig(config);
     if (args.action === 'status') return { mode: 'document', ...await this.status(documents), maintenance: await this.maintenanceStatus?.(config.agentId) };
     if (this.options.held?.(config.agentId)) throw new Error('Memory maintenance is paused for this Agent.');
-    const direct = agent.session.snapshotEvents().findLast(event => event.type === 'user/message' && isHumanSource(event.data.source) && [event.data.id, event.data.source.messageId].includes(args.request_ref ?? '') && (!config.personal || event.data.source.actorId === config.personal.ownerId));
+    const directRequest = (sourceId: unknown) => scopedChatEvents(agent.session.snapshotEvents()).findLast(event =>
+      event.type === 'user/message' && isHumanSource(event.data.source) &&
+      (event.data.id === args.request_ref || event.data.source.messageId === sourceId) &&
+      (!config.personal || event.data.source.actorId === config.personal.ownerId));
+    let direct = directRequest(args.request_ref);
+    if (!direct && args.request_ref && !config.personal && config.mode !== 'global') {
+      const sourceId = await this.ctx.nanoProduct.call('memory.resolve_request', { ref: args.request_ref }, exec);
+      direct = directRequest(sourceId);
+    }
     const participantRequest = !config.personal || agent.session.snapshotEvents().some(event => {
       if (event.type !== 'tool/result' || event.data.message.isError || !this.ctx.nanoApproval.sources.isLiveInbox(agent.id, event.data.message.toolCallId)) return false;
       try {

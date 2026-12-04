@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { installedPackageManager, loadNodeRelease } from '../src/release.js';
-import { installRelease } from '../src/update-worker.js';
+import { installRelease, prepareDesktopUpdate } from '../src/update-worker.js';
 import { NodeUpdater, updatePath, type UpdateLease } from '../src/node-updater.js';
 import { atomicPrivate, processBirth } from '../src/lifecycle.js';
 import type { NodeConfiguration } from '../src/configuration.js';
@@ -14,6 +14,28 @@ import type { ReleaseManifest } from '@nano/product-contracts';
 const manifest = (): ReleaseManifest => ({version: '1.2.3', source_commit: 'a'.repeat(40), sha256: 'b'.repeat(64),
   download_url: 'https://github.com/Mrchen116/nano-multiagent/releases/download/v1.2.3/nano-node.tgz',
   package: 'nano-node.tgz', node_major: 24, pnpm_version: '11.7.0', updater_protocol: 1, data_epoch: 1});
+
+it.each([
+  ['desktop-win32-x64', 3, 'Crewden-Desktop-Setup-x64.exe'],
+  ['desktop-darwin-arm64', 2, 'Crewden-Desktop-arm64.dmg'],
+] as const)('accepts same-generation managed updates for %s and refuses another shell generation', async (platform, protocol, installerName) => {
+  const root = await mkdtemp(join(tmpdir(), 'desktop-generation-'));
+  try {
+    const descriptor = platform + '.json';
+    const base = 'https://github.com/Mrchen116/nano-multiagent/releases/download/v1.2.3/';
+    const target = {...manifest(), platform, package: descriptor, download_url: base + descriptor,
+      size: 12, shell_protocol: protocol, installer: {download_url: base + installerName, size: 20, sha256: 'e'.repeat(64)}} as ReleaseManifest;
+    const versionRoot = join(root, 'versions', target.sha256);
+    await mkdir(versionRoot, {recursive: true});
+    await writeFile(join(versionRoot, '.ready'), '');
+    await writeFile(join(versionRoot, '.release-manifest.json'), JSON.stringify(target));
+    await writeFile(join(versionRoot, '.nano-release.json'), JSON.stringify(target));
+    const oldEntry = join(root, 'versions/old/apps/node/lib/cli.js');
+    await expect(prepareDesktopUpdate(target, oldEntry, async () => {}, undefined, {})).resolves.toMatchObject({versionRoot});
+    await expect(prepareDesktopUpdate({...target, shell_protocol: protocol + 1} as ReleaseManifest,
+      oldEntry, async () => {}, undefined, {})).rejects.toThrow('Incompatible desktop release');
+  } finally { await rm(root, {recursive: true, force: true}); }
+});
 
 it('distinguishes source installs and refuses mismatched managed package identity', async () => {
   const root = await mkdtemp(join(tmpdir(), 'nano-release-'));

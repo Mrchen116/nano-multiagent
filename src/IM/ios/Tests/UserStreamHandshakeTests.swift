@@ -24,7 +24,7 @@ extension ChatLocalFirstTests {
         let ping = expectation(description: "ping awaiting pong")
         let read = expectation(description: "receive pump registered")
         let socket = ReadDrivenHandshakeSocket(autoPong: false, onPing: { ping.fulfill() }, onReceive: { read.fulfill() })
-        socket.enqueue(.string(#"{"op":"event","event_id":17}"#))
+        socket.enqueue(.string(#"{"op":"event","event_type":"conversation.membership_changed","data":{"conversation_id":"c","event_id":17}}"#))
         let stream = UserStream(client: fixture.client, makeSocket: { _ in socket })
         var connected = false
         let received = expectation(description: "buffered event survives readiness")

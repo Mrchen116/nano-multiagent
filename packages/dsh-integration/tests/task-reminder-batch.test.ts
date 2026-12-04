@@ -1,14 +1,15 @@
-import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {writeFile,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {expect,it} from 'vitest';
-import {prepareProfile,RuntimeClient} from '../lib/client.js';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
+import {RuntimeClient} from '../lib/client.js';
 import {registerNoopTaskContext} from './helpers/noop-task-context.js';
 
 it('delivers a newly transitioned doing_wake in the next running step before further tool work',async()=>{
- const home=await mkdtemp(join(tmpdir(),'nano-task-wake-running-'));let client:RuntimeClient|undefined;
+ const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-task-wake-running-');
+ let client:RuntimeClient|undefined;
  try {
-  await writeFile(join(home,'probe.mjs'),`import {appendFile,writeFile,readFile} from 'node:fs/promises';
+  await installTestPlugin('running-wake-probe', 'probe.mjs', `import {appendFile,writeFile,readFile} from 'node:fs/promises';
 export const name='running-wake-probe';export const inject=['llm','tools'];
 export function apply(ctx){let call=0;
  ctx.tools.register({name:'hold_step',description:'Hold one step',parameters:{type:'object',properties:{}},output:{schema:{type:'string'},render:()=>[{type:'text',text:'done'}]},execute:async()=>{
@@ -23,9 +24,8 @@ export function apply(ctx){let call=0;
   else{yield{type:'block-end',index:0,block:{type:'text',text:'Observed doing wake'}};yield{type:'finish',reason:{kind:'stop'}};}
  });
 }`);
-  await prepareProfile(home,[{insert:[{id:'running-wake-probe',name:join(home,'probe.mjs')}]}]);
-  client=new RuntimeClient({home,cwd:home});registerNoopTaskContext(client);let armed=false;
-  client.rpc.handle('product.task_execution.ack',()=>null);
+  client=startClient();registerNoopTaskContext(client);let armed=false;
+  client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
   client.rpc.handle('product.task_execution.snapshot',()=>armed?{kind:'continue',tasks:[{graph_id:'g',node_id:'n1',title:'Newly approved stage',status:'doing',revision:2,updated_at:'2026-10-31T00:00:00Z',unwoken_doing:true,doing_wake:{revision:2,at:'2026-10-31T00:00:00Z',actor:{type:'user',id:'o'},assignee_id:'a'},root_node_id:'root',root_title:'North Star Goal',root_goal_summary:'Ship clean demo',conversation:{id:'c'},relative_url:'/tasks/g'}]}:{kind:'quiescent',tasks:[]});
   await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',revision:'1',provider:'deepseek-official',model:'deepseek-flash',features:{task_graph:true},toolAllowlist:['hold_step','task_graph']}],bindings:[]});
   await client.rpc.request('session.ensure',{sessionId:'s',agentId:'a',ownerId:'o',revision:'1',cwd:home});
@@ -45,18 +45,18 @@ export function apply(ctx){let call=0;
   expect(text).toContain('Newly approved stage');
   expect(text).toContain('North Star Goal');
   expect(text.match(/Current Task context:/g)).toHaveLength(1);
- } finally {await client?.shutdown();await rm(home,{recursive:true,force:true});}
+ } finally { await removeHome(client, 'shutdown'); }
 },20_000);
 
 it('coalesces multiple unwoken doing tasks into one current Task package per native step while respecting execution block',async()=>{
- const home=await mkdtemp(join(tmpdir(),'nano-task-reminder-batch-'));let client:RuntimeClient|undefined;
+ const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-task-reminder-batch-');
+ let client:RuntimeClient|undefined;
  try {
-  await writeFile(join(home,'probe.mjs'),`import {writeFile} from 'node:fs/promises';
+  await installTestPlugin('task-batch-probe', 'probe.mjs', `import {writeFile} from 'node:fs/promises';
 export const name='task-batch-probe';export const inject=['llm'];
 export function apply(ctx){ctx.on('llm/stream',async function*(o){await writeFile(process.env.DSH_HOME+'/call',JSON.stringify(o.messages));yield{type:'block-end',index:0,block:{type:'text',text:'NO_REPLY'}};yield{type:'finish',reason:{kind:'stop'}};});}`);
-  await prepareProfile(home,[{insert:[{id:'task-batch-probe',name:join(home,'probe.mjs')}]}]);
-  client=new RuntimeClient({home,cwd:home});registerNoopTaskContext(client);let active=false;
-  client.rpc.handle('product.task_execution.ack',()=>null);
+  client=startClient();registerNoopTaskContext(client);let active=false;
+  client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
   client.rpc.handle('product.task_execution.snapshot',async()=>!active||await readFile(join(home,'call'),'utf8').catch(()=>'')?{kind:'quiescent',tasks:[]}:{kind:'continue',tasks:['one','two'].map((node_id,idx)=>({graph_id:'g',node_id,title:node_id,status:'doing' as const,revision:idx+2,updated_at:'2026-10-30T01:00:00Z',unwoken_doing:true,doing_wake:{revision:idx+2,at:'2026-10-30T01:00:00Z',actor:{type:'user' as const,id:'o'},assignee_id:'a'},conversation:{id:'c'},relative_url:'/tasks/g'}))});
   await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',revision:'1',provider:'deepseek-official',model:'deepseek-flash',features:{task_graph:true}}],bindings:[]});
   await client.rpc.request('session.ensure',{sessionId:'s',agentId:'a',ownerId:'o',revision:'1',cwd:home});
@@ -76,5 +76,5 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o){await writeFil
   const lines=pack.content.find(part=>part.text?.includes('Current Task context:'))!.text!.split('\n');
   const context=JSON.parse(lines.find(line=>line.startsWith('{'))!);
   expect(context.tasks.map((task:{node_id:string})=>task.node_id)).toEqual(['one','two']);
- } finally {await client?.shutdown();await rm(home,{recursive:true,force:true});}
+ } finally { await removeHome(client, 'shutdown'); }
 },20_000);
