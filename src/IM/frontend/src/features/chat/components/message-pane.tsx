@@ -2357,6 +2357,7 @@ function ThreadEntry({message, participants, expanded, onOpen}: {
   message: Message; participants?: Conversation["participants"]; expanded: boolean; onOpen(): void;
 }) {
   const {t} = useTranslation();
+  const pressAt = useRef<{x:number; y:number} | null>(null);
   const thread = message.thread!;
   const names = mentionNameMap(participants);
   const unreadCount = Math.max(0, thread.unread_count ?? 0);
@@ -2367,13 +2368,17 @@ function ThreadEntry({message, participants, expanded, onOpen}: {
     <button type="button" className={`chat-thread-entry${hasUnread ? " chat-thread-entry--unread" : ""}`}
       aria-expanded={expanded} data-testid={`thread-entry-${message.id}`} data-unread-count={hasUnread ? unreadCount : undefined}
       onPointerDown={event => {
-        if (event.pointerType === "mouse" && event.button === 0) event.currentTarget.setPointerCapture(event.pointerId);
+        if (event.pointerType !== "mouse" || event.button !== 0) return;
+        pressAt.current = {x: event.clientX, y: event.clientY};
+        event.currentTarget.setPointerCapture(event.pointerId);
       }}
       onPointerMove={event => {
         const button = event.currentTarget;
-        if (!button.hasPointerCapture?.(event.pointerId) || !(event.movementX || event.movementY)) return;
+        const start = pressAt.current;
+        if (!start || !button.hasPointerCapture(event.pointerId) || (event.clientX === start.x && event.clientY === start.y)) return;
         if (!button.contains(document.elementFromPoint(event.clientX, event.clientY))) button.releasePointerCapture(event.pointerId);
       }}
+      onLostPointerCapture={() => { pressAt.current = null; }}
       onClick={onOpen}>
       {thread.recent_replies?.map(reply => <span className="chat-thread-preview" key={reply.id}>
         <strong>{reply.display_name}</strong>
