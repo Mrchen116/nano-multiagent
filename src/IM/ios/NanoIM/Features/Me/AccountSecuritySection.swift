@@ -87,7 +87,7 @@ struct AccountSecuritySection: View {
                             Button(busyProvider == provider ? L("处理中…", "Working…") : L("解绑", "Unlink"), role: .destructive) {
                                 Task { await unlink(provider: provider) }
                             }
-                            .buttonStyle(.crewdenChip)
+                            .buttonStyle(.crewdenChipDestructive)
                             .disabled(busyProvider != nil || isLastMethod)
                         } else if security.available_oauth_providers.contains(provider) {
                             Button(busyProvider == provider ? L("连接中…", "Linking…") : L("绑定", "Link")) {

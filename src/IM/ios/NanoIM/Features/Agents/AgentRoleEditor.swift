@@ -64,7 +64,7 @@ struct AgentRoleEditor: View {
                         .font(.subheadline)
                         .scrollContentBackground(.hidden)
                         .padding(8)
-                        .frame(minHeight: 112)
+                        .frame(height: 132)
                         .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)

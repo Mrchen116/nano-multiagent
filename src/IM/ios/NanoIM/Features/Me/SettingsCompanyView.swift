@@ -87,7 +87,7 @@ struct SettingsCompanyView: View {
 
                                         if member.membership_status == "active" {
                                             Button(L("停用成员", "Suspend"), role: .destructive) { error = nil; suspendTarget = member }
-                                                .buttonStyle(.crewdenChip)
+                                                .buttonStyle(.crewdenChipDestructive)
                                                 .disabled(changing)
                                         }
                                     }
@@ -159,7 +159,7 @@ struct SettingsCompanyView: View {
                                         Button(L("撤销", "Revoke"), role: .destructive) {
                                             Task { await revokeInvite(invite) }
                                         }
-                                        .buttonStyle(.crewdenChip)
+                                        .buttonStyle(.crewdenChipDestructive)
                                         .disabled(changing)
                                     }
                                 }

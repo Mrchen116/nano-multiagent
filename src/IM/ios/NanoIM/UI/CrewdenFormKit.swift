@@ -700,6 +700,7 @@ struct CrewdenButtonStyle: ButtonStyle {
         case destructive
         case compactChip
         case compactChipAccent
+        case compactChipDestructive
     }
 
     let variant: Variant
@@ -712,7 +713,7 @@ struct CrewdenButtonStyle: ButtonStyle {
     }
 
     func makeBody(configuration: Configuration) -> some View {
-        let isChip = variant == .compactChip || variant == .compactChipAccent
+        let isChip = variant == .compactChip || variant == .compactChipAccent || variant == .compactChipDestructive
         let cornerRadius: CGFloat = isChip ? 999 : 12
         configuration.label
             .font(isChip ? .caption.weight(.semibold) : .subheadline.weight(.semibold))
@@ -740,7 +741,7 @@ struct CrewdenButtonStyle: ButtonStyle {
         case .primary: NanoTheme.surface
         case .secondary, .compactChipAccent: NanoTheme.accent
         case .outline, .compactChip: NanoTheme.ink
-        case .destructive: .red
+        case .destructive, .compactChipDestructive: .red
         }
     }
 
@@ -750,7 +751,7 @@ struct CrewdenButtonStyle: ButtonStyle {
         case .secondary, .compactChipAccent: NanoTheme.softAccent
         case .outline: NanoTheme.surface
         case .compactChip: NanoTheme.surface
-        case .destructive: Color.red.opacity(0.10)
+        case .destructive, .compactChipDestructive: Color.red.opacity(0.09)
         }
     }
 
@@ -759,7 +760,7 @@ struct CrewdenButtonStyle: ButtonStyle {
         case .primary: nil
         case .secondary, .compactChipAccent: NanoTheme.accent.opacity(0.20)
         case .outline, .compactChip: NanoTheme.border
-        case .destructive: Color.red.opacity(0.28)
+        case .destructive, .compactChipDestructive: Color.red.opacity(0.28)
         }
     }
 }
@@ -775,6 +776,7 @@ extension ButtonStyle where Self == CrewdenButtonStyle {
     static var crewdenDestructiveFull: CrewdenButtonStyle { CrewdenButtonStyle(.destructive, fullWidth: true) }
     static var crewdenChip: CrewdenButtonStyle { CrewdenButtonStyle(.compactChip) }
     static var crewdenChipAccent: CrewdenButtonStyle { CrewdenButtonStyle(.compactChipAccent) }
+    static var crewdenChipDestructive: CrewdenButtonStyle { CrewdenButtonStyle(.compactChipDestructive) }
 }
 
 // MARK: - Sticky Save Bar

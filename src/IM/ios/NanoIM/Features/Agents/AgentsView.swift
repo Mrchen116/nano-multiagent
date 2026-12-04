@@ -790,10 +790,6 @@ struct AgentCreateView: View {
                 }
             }
         }
-        .onChange(of: draft.default_model) { _, _ in
-            draft.reasoning_effort = ""
-            draft.model_fallbacks.removeAll { $0 == (draft.default_model.isEmpty ? capabilities?.platform_default_model : draft.default_model) }
-        }
         .capabilityToast($capabilityToast)
         .disabled(busy)
         .navigationTitle(L("新建助手", "New assistant")).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
@@ -858,7 +854,16 @@ struct AgentCreateView: View {
 
         return CrewdenSection(L("模型与执行", "Model & execution")) {
             Menu {
-                Picker(L("主模型", "Primary model"), selection: $draft.default_model) {
+                Picker(L("主模型", "Primary model"), selection: Binding(
+                    get: { draft.default_model },
+                    set: { next in
+                        guard next != draft.default_model else { return }
+                        draft.default_model = next
+                        draft.reasoning_effort = ""
+                        let effective = next.isEmpty ? capabilities?.platform_default_model : next
+                        draft.model_fallbacks.removeAll { $0 == effective }
+                    }
+                )) {
                     Text(defaultModelLabel).tag("")
                     if !draft.default_model.isEmpty && !models.contains(where: { $0.name == draft.default_model }) {
                         Text(draft.default_model + L("（当前不可用）", " (unavailable)")).tag(draft.default_model)
