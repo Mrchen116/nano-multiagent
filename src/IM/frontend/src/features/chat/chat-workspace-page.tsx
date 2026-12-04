@@ -46,7 +46,7 @@ import {
   toChatWsEvent,
   type ConversationState
 } from "./chat-stream-reducer";
-import { loadChatInbox, openInboxEntry } from "./inbox-entry";
+import { loadChatInbox, openInboxEntry, retireProvisionalInboxReads } from "./inbox-entry";
 import { pruneContextMessage, pruneDiscardedHistory, retireChatReadCache } from "./chat-read-cache";
 import { listAgentSummaries } from "../settings/agents/im-agent-config-api";
 import { useAuthStore } from "../auth/auth-store";
@@ -1000,7 +1000,10 @@ export function ChatWorkspacePage() {
         window.clearTimeout(timer);
       }
       threadRefreshTimersRef.current.clear();
-      if (conversationId) pruneDiscardedHistory(queryClient, conversationId, visitDiscards.current);
+      if (conversationId) {
+        retireProvisionalInboxReads(queryClient, conversationId);
+        pruneDiscardedHistory(queryClient, conversationId, visitDiscards.current);
+      }
       visitDiscards.current.clear();
     };
   }, [conversationId, queryClient]);

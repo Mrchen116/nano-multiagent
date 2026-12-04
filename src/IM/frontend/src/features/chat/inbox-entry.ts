@@ -50,9 +50,25 @@ export function forgetInboxEntry(client: QueryClient, id: string, beforeRevision
   });
 }
 
+/** A cancelled first visit must never turn a provisional page into a reusable confirmed visit. */
+export function retireProvisionalInboxReads(client: QueryClient, id?: string) {
+  const affected = new Set<string>();
+  for (const resource of ['conversation-detail', 'messages']) {
+    const queryKey = ['chat', resource, ...(id ? [id] : [])];
+    for (const [key, data] of client.getQueriesData<{inboxPreview?:boolean}>({queryKey})) {
+      if (data?.inboxPreview) affected.add(String(key[2]));
+    }
+  }
+  for (const target of affected) {
+    client.removeQueries({queryKey:['chat', 'messages', target]});
+    client.removeQueries({queryKey:['chat', 'conversation-detail', target]});
+  }
+}
+
 /** A known gap in membership events disqualifies unused reads until replay is current again. */
 export function setInboxStreamGap(client: QueryClient, account: string, lost: boolean) {
   if (lost) {
+    retireProvisionalInboxReads(client);
     client.removeQueries({queryKey:entryKey(account)});
     client.setQueryData(gapKey(account), true);
   } else {
@@ -75,7 +91,7 @@ export function openInboxEntry(client: QueryClient, id: string) {
   const detailKey = ['chat', 'conversation-detail', id, account];
   const pageKey = ['chat', 'messages', id, ...(page.execution_cleanup_revision ? [page.execution_cleanup_revision] : [])];
   if (client.getQueryData(detailKey) || client.getQueryData(pageKey)) return;
-  client.setQueryData(detailKey, conversation, {updatedAt:snapshot.receivedAt});
+  client.setQueryData(detailKey, {...conversation, inboxPreview:true}, {updatedAt:snapshot.receivedAt});
   client.setQueryData<ListMessagesResult>(pageKey, {...page, inboxPreview:true}, {updatedAt:snapshot.receivedAt});
   forgetInboxEntry(client, id);
 }

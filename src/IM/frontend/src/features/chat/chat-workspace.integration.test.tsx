@@ -1,3 +1,5 @@
+import { onTestFinished } from "vitest";
+import { forgetInboxEntry, setInboxStreamGap } from "./inbox-entry";
 import { testConversation, messageCreatedEvent } from "../../test/chat-records";
 import { httpFixture, stubHttpOverride } from "../../test/http-fixture";
 import { createTestQueryClient, withMemoryRouter } from "../../test/query-providers";
@@ -624,6 +626,11 @@ describe("ChatWorkspacePage — integration", () => {
   });
 
   it("opens an inbox-authorized recent message before detail and history finish, then expands the page", async () => {
+    const content = vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function(this:Element) {
+      return this.classList.contains("chat-pane-messages") ? 120 : 0;
+    });
+    const viewport = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(400);
+    onTestFinished(() => { content.mockRestore(); viewport.mockRestore(); });
     const detail = deferredResponse(), history = deferredResponse();
     const target = {...FIXTURES.conversations[0], is_member:true};
     const latest = historyMessage("latest", 3, "Fresh inbox message");
@@ -641,12 +648,61 @@ describe("ChatWorkspacePage — integration", () => {
     expect(screen.queryByText("Fresh inbox message")).toBeNull();
     await userEvent.click(row);
     expect(await screen.findByText("Fresh inbox message")).toBeVisible();
+    expect(fetchChat.mock.calls.some(([url]) => String(url).includes("before_message_id="))).toBe(false);
     await act(async () => {
       detail.resolve(jsonResponse(target));
       history.resolve(jsonResponse({items:messageRows([historyMessage("early",1,"Full history"),latest]),next_before_message_id:null}));
     });
     expect(await screen.findByText("Full history")).toBeVisible();
     expect(screen.getAllByText("Fresh inbox message")).toHaveLength(1);
+  });
+
+  it.each(["other", "c1"])("finishes the cold list once when %s changes during the read", async changed => {
+    const client = createTestQueryClient();
+    const inbox = deferredResponse(), detail = deferredResponse(), history = deferredResponse();
+    const target = {...FIXTURES.conversations[0],is_member:true};
+    const page = {items:messageRows([historyMessage("tail",3,"Unopened recent text")]),next_before_message_id:null};
+    const fetchChat = stubHttpOverride(fetchSpy, url => {
+      if (url.endsWith("/im/v1/conversations")) return inbox.promise.then(r=>r.clone());
+      if (url.endsWith("/conversations/c1")) return detail.promise.then(r=>r.clone());
+      if (url.includes("/conversations/c1/messages?")) return history.promise.then(r=>r.clone());
+    });
+    vi.stubGlobal("fetch", fetchChat);
+    renderAtRoute("/chat",client);
+    await waitFor(()=>expect(fetchChat.mock.calls.some(([url])=>String(url).endsWith("/im/v1/conversations"))).toBe(true));
+    act(()=>forgetInboxEntry(client,changed));
+    await act(async()=>inbox.resolve(jsonResponse({items:[target],recent_pages:[{conversation_id:"c1",page}]})));
+    const row = await screen.findByRole("button",{name:/Planner/});
+    expect(fetchChat.mock.calls.filter(([url])=>String(url).endsWith("/im/v1/conversations"))).toHaveLength(1);
+    await userEvent.click(row);
+    if (changed === "other") expect(await screen.findByText("Unopened recent text")).toBeVisible();
+    else expect(screen.queryByText("Unopened recent text")).toBeNull();
+    await act(async()=>{detail.resolve(jsonResponse(target));history.resolve(jsonResponse({items:[],next_before_message_id:null}));});
+  });
+
+  it("does not restore a provisional visit after leaving, losing the socket and reopening before a denial", async () => {
+    const client = createTestQueryClient();
+    const detail = deferredResponse(), history = deferredResponse();
+    const target = {...FIXTURES.conversations[0],is_member:true};
+    const page = {items:messageRows([historyMessage("tail",3,"Provisional private text")]),next_before_message_id:null};
+    vi.stubGlobal("fetch",stubHttpOverride(fetchSpy,url => {
+      if (url.endsWith("/im/v1/conversations")) return jsonResponse({items:[target,FIXTURES.conversations[1]],recent_pages:[{conversation_id:"c1",page}]});
+      if (url.endsWith("/conversations/c1")) return detail.promise.then(r=>r.clone());
+      if (url.includes("/conversations/c1/messages?")) return history.promise.then(r=>r.clone());
+    }));
+    renderAtRoute("/chat",client);
+    await userEvent.click(await screen.findByRole("button",{name:/Planner/}));
+    expect(await screen.findByText("Provisional private text")).toBeVisible();
+    await userEvent.click(screen.getByRole("button",{name:/Research Squad/}));
+    act(()=>setInboxStreamGap(client,"u-self",true));
+    await userEvent.click(await screen.findByRole("button",{name:/Planner/}));
+    expect(screen.queryByText("Provisional private text")).toBeNull();
+    await act(async()=>{
+      detail.resolve(jsonResponse({detail:"access revoked"},{status:404}));
+      history.resolve(jsonResponse({detail:"access revoked"},{status:404}));
+    });
+    expect(await screen.findByText("This conversation is no longer accessible.")).toBeVisible();
+    expect(screen.queryByText("Provisional private text")).toBeNull();
   });
 
   it("keeps an early history response hidden when detail denies access despite a cached sidebar entry", async () => {

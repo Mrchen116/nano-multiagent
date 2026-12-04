@@ -204,3 +204,21 @@ it.each([
   expect(client.getQueryData(contacts)).toBeUndefined();
   expect(client.getQueryData(other)).toEqual(["previously visible"]);
 });
+
+it('retires an unopened inbox snapshot on a live socket gap while the browser stays online', () => {
+  const {client} = fixture();
+  const key = ['chat','inbox-entry','owner'];
+  act(()=>subscriber.onReadContinuity?.('owner'));
+  client.setQueryData(key,{receivedAt:Date.now(),entries:[]});
+  client.setQueryData(['chat','messages','opened'],{items:[],inboxPreview:true});
+  client.setQueryData(['chat','conversation-detail','opened','owner'],{id:'opened'});
+  client.setQueryData(['chat','messages','confirmed'],{items:[]});
+  act(()=>subscriber.onReadContinuity?.(null));
+  expect(client.getQueryData(['chat','messages','opened'])).toBeUndefined();
+  expect(client.getQueryData(['chat','conversation-detail','opened','owner'])).toBeUndefined();
+  expect(client.getQueryData(['chat','messages','confirmed'])).toEqual({items:[]});
+  expect(client.getQueryData(key)).toBeUndefined();
+  expect(client.getQueryData(['chat','inbox-stream-gap','owner'])).toBe(true);
+  act(()=>subscriber.onReadContinuity?.('owner'));
+  expect(client.getQueryData(['chat','inbox-stream-gap','owner'])).toBeUndefined();
+});
