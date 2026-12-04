@@ -128,7 +128,7 @@ extension IMHTTPRoute {
         "GET /im/v1/conversations/:conversation_id/commands": .init(required: [], optional: ["agent_id"]),
         "GET /im/v1/conversations/:conversation_id/messages/:message_id/context": .init(required: ["direction"], optional: []),
         "GET /im/v1/conversations/:conversation_id/messages/:message_id": .init(required: [], optional: ["agent_id"]),
-        "GET /im/v1/conversations/:conversation_id/threads/:root_id": .init(required: [], optional: ["agent_id", "limit", "before_message_id"]),
+        "GET /im/v1/conversations/:conversation_id/threads/:root_id": .init(required: [], optional: ["agent_id", "limit", "before", "from_cursor"]),
         "GET /im/v1/conversations/:conversation_id/unread-threads": .init(required: [], optional: ["agent_id"]),
         "POST /im/v1/conversations/:conversation_id/external-incoming": .init(required: [], optional: ["agent_id"]),
         "GET /im/v1/conversations/:conversation_id/images": .init(required: ["agent_id", "upload_key"], optional: ["lifecycle_revision"]),

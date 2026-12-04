@@ -152,3 +152,30 @@ it("renders thread_unfollowed system notices with system styling and excludes th
   expect(noticeEl).toHaveClass("chat-bubble-system");
   expect(screen.getByRole("separator")).toHaveTextContent(/1\s*(reply|条回复)/);
 });
+
+it("retains the earliest loaded reply when a new reply advances the live page", async () => {
+  let last = 31;
+  const requests: string[] = [];
+  vi.mocked(authFetchJson).mockImplementation(async path => {
+    const query = new URL(String(path), "http://im.test").searchParams;
+    const before = Number(query.get("before")?.split(":")[1] ?? last+1);
+    const lower = Number(query.get("from_cursor")?.split(":")[1] ?? 1);
+    const first = Math.max(lower, before-Number(query.get("limit")));
+    requests.push(String(path));
+    return {root,following:true,next_before:first>lower ? root.id+":"+first : null,
+      items:Array.from({length:before-first},(_,i)=>({type:"message",message:message("Row "+(i+first))}))};
+  });
+  const client=createTestQueryClient();
+  render(withQueryClient(client,<ThreadColumn conversation={group} selfUserId="me" isMobile={false}
+    rootId={root.id} onSent={()=>{}} onClose={()=>{}} mentionCandidates={[]}
+    renderAvatar={renderAvatar} renderBody={item=>item.content} renderQuote={item=>item.content}/>));
+  await screen.findByText("Row 31");
+  fireEvent.click(screen.getByRole("button",{name:/earlier replies|更早回复/i}));
+  await screen.findByText("Row 2");
+  const start=requests.length;
+  last=32;
+  await act(async()=>{await client.invalidateQueries({queryKey:["chat","thread",group.id,root.id,"me"],exact:true});});
+  expect(await screen.findByText("Row 32")).toBeVisible();
+  expect(screen.getByText("Row 2")).toBeInTheDocument();
+  expect(requests.slice(start)).toHaveLength(1);
+});

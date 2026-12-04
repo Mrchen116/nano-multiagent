@@ -268,7 +268,7 @@ export const chatRelayHttp = {
   syncCursor:imJsonOperation('/im/v1/sync','GET',syncCursor),
   receipts:{body:receiptBody,...imJsonOperation('/im/v1/message-receipts','POST',ack,receiptBody)},
   unreadThreads:imJsonOperation('/im/v1/conversations/:conversation_id/unread-threads','GET',unreadThreads),
-  thread:imJsonOperation(threadPath,'GET',z.object({root:resultMessage,following:bool,next_before_message_id:string.nullable().optional(),items:z.array(z.object({type:z.literal('message'),message:resultMessage}))})),
+  thread:imJsonOperation(threadPath,'GET',z.object({root:resultMessage,following:bool,next_before:string.nullable().optional(),items:z.array(z.object({type:z.literal('message'),message:resultMessage}))})),
   follow:imJsonOperation(`${threadPath}/follow`,'POST',z.object({following:bool}),z.object({following:bool})),
   permission:imJsonOperation('/im/v1/conversations/:conversation_id/permissions/:request_id','POST',
     z.looseObject({status:z.enum(['submitted','resolved']),request_id:string,decision:string,decided_by:text}),

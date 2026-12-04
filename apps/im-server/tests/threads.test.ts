@@ -304,11 +304,11 @@ it('pages within one authorized thread and leaves old unpaged clients compatible
     const page = (await app.inject(path+'?limit=2')).json();
     expect(page.root.id).toBe(root.id);
     expect(page.items.map((row:any)=>row.message.id)).toEqual(ids.slice(1));
-    expect(page.next_before_message_id).toBe(ids[1]);
-    const previous = (await app.inject(path+'?limit=2&before_message_id='+ids[1])).json();
+    expect(page.next_before).toMatch(new RegExp("^"+root.id+":"));
+    const previous = (await app.inject(path+'?limit=2&before='+page.next_before)).json();
     expect(previous.items.map((row:any)=>row.message.id)).toEqual(ids.slice(0,1));
-    expect(previous.next_before_message_id).toBeNull();
+    expect(previous.next_before).toBeNull();
     expect((await app.inject(path)).json().items).toHaveLength(3);
-    expect((await app.inject(path+'?limit=2&before_message_id='+root.id)).statusCode).toBe(404);
+    expect((await app.inject(path+'?limit=2&before=foreign:1')).statusCode).toBe(400);
   } finally {await app.close();}
 });

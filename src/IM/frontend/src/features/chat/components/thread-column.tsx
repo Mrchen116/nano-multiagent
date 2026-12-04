@@ -1,7 +1,7 @@
 import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { randomUuid } from "../../../random-uuid";
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { type InfiniteData, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ArrowUp, Bell, BellRing, PanelRight, Reply, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { authFetchJson } from "../../auth/auth-fetch";
@@ -22,7 +22,7 @@ import { AvatarIdentities } from "./avatar";
 interface ThreadPage {
   root: Message;
   following: boolean;
-  next_before_message_id?: string | null;
+  next_before?: string | null;
   items: {message: Message}[];
 }
 
@@ -51,24 +51,47 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
   const queryClient = useQueryClient();
   const key = ["chat", "thread", conversation.id, rootId, selfUserId];
   const params = {conversation_id:conversation.id,root_id:rootId};
-  const history = useInfiniteQuery({
-    queryKey: key,
-    initialPageParam: undefined as string | undefined,
-    queryFn: async ({signal, pageParam}): Promise<ThreadPage> => {
-      const op = chatRelayHttp.thread.request({params, query:{limit: 15, before_message_id:pageParam}});
-      return op.decode(await authFetchJson(op.path,{...op.init,signal},"readThread"));
+  const [cursors, setCursors] = useState<string[]>([]);
+  async function readPage(signal: AbortSignal, before?: string, lower?: string): Promise<ThreadPage> {
+    const op = chatRelayHttp.thread.request({params, query:{limit:lower ? 50 : 15, before, from_cursor:lower}});
+    return op.decode(await authFetchJson(op.path,{...op.init,signal},"readThread"));
+  }
+  const latest = useQuery({
+    queryKey:key, gcTime:0, queryFn: async ({signal}) => {
+      // Older pages retain their own fixed cursors. Revalidate the live range
+      // down to its original boundary, including when that reply was deleted.
+      const lower = cursors[0];
+      const page = await readPage(signal, undefined, lower);
+      if (!lower) return page;
+      let before = page.next_before;
+      const batches = [page.items];
+      while (before) {
+        const chunk = await readPage(signal, before, lower);
+        batches.push(chunk.items);
+        before = chunk.next_before;
+      }
+      return {...page, items:batches.reverse().flat(), next_before:lower};
     },
-    getNextPageParam: page => page.next_before_message_id ?? undefined,
-    gcTime: 0,
   });
-  const data = useMemo(() => {
-    if (!history.data) return undefined;
-    return {...history.data.pages[0], items: [...history.data.pages].reverse().flatMap(page => page.items)};
-  }, [history.data]);
+  const older = useQueries({queries:cursors.map(before => ({
+    queryKey:[...key,before], gcTime:0, queryFn:({signal}:{signal:AbortSignal}) => readPage(signal,before),
+  }))});
+  const pageCount = older.filter(q => q.data).length;
+  const pages = older.flatMap(query => query.data ? [query.data] : []);
+  const oldest = pages.at(-1) ?? latest.data;
+  const nextCursor = oldest?.next_before;
+  const olderError = older.find(query => query.isError);
+  const fetchingOlder = older.some(query => query.isPending && query.isFetching);
+  const data = (() => {
+    if (!latest.data) return undefined;
+    const byId = new Map<string, ThreadPage["items"][number]>();
+    for (const page of [...pages].reverse().concat(latest.data)) {
+      for (const item of page.items) byId.set(item.message.id,item);
+    }
+    return {...latest.data,items:[...byId.values()]};
+  })();
   function updateLatest(update: (page:ThreadPage) => ThreadPage) {
-    queryClient.setQueryData<InfiniteData<ThreadPage>>(key, cached => cached && ({
-      ...cached, pages: cached.pages.map((page, i) => i === 0 ? update(page) : page),
-    }));
+    queryClient.setQueryData<ThreadPage>(key, page => page && update(page));
   }
   const store = composerStore ?? composerStoreFor(selfUserId ?? null);
   const draftKey = threadDraftKey(conversation.id, rootId);
@@ -89,8 +112,8 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
   const scrollerRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const locatedRef = useRef<string | null>(null);
-  const [quoteTarget, setQuoteTarget] = useState<string | null>(null);
-  const pendingTarget = quoteTarget ?? targetId;
+  const [quoteTarget, setQuoteTarget] = useState<{id:string; route?:string|null} | null>(null);
+  const pendingTarget = quoteTarget && quoteTarget.route === targetId ? quoteTarget.id : targetId;
   const anchor = useRef<{id:string; top:number; pageCount:number} | null>(null);
   const readRef = useRef<string | undefined>(undefined);
 
@@ -126,29 +149,30 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
     markVisibleTail();
   }
   function loadOlder() {
-    if (history.isFetching || !history.hasNextPage) return;
+    if (!nextCursor || fetchingOlder || cursors.includes(nextCursor)) return;
     const pane = scrollerRef.current;
     const rows = pane?.querySelectorAll<HTMLElement>(".chat-thread-message[id], .chat-bubble-system[id]");
     const first = rows && Array.from(rows).find(row => row.id !== `thread-message-${rootId}` && row.getBoundingClientRect().bottom >= pane!.getBoundingClientRect().top);
-    if (first) anchor.current = {id:first.id, top:first.getBoundingClientRect().top, pageCount:history.data!.pages.length};
+    if (first) anchor.current = {id:first.id, top:first.getBoundingClientRect().top, pageCount};
     stickRef.current = false;
-    void history.fetchNextPage();
+    setCursors(current => current.includes(nextCursor) ? current : [...current,nextCursor]);
   }
   useLayoutEffect(() => {
     if (!data) return;
     if (pendingTarget && pendingTarget !== locatedRef.current) {
       if (locate(pendingTarget)) {
-        locatedRef.current = pendingTarget;
+        locatedRef.current = targetId ?? null;
+        if (quoteTarget) setQuoteTarget(null);
         anchor.current = null;
         return;
       }
-      if (history.hasNextPage && !history.isError) {
-        if (!history.isFetching) void history.fetchNextPage();
+      if (nextCursor && !olderError) {
+        if (!fetchingOlder && !cursors.includes(nextCursor)) loadOlder();
         return;
       }
     }
     const previous = anchor.current;
-    if (previous && previous.pageCount !== history.data?.pages.length) {
+    if (previous && previous.pageCount !== pageCount) {
       anchor.current = null;
       const row = document.getElementById(previous.id);
       if (row && scrollerRef.current) scrollerRef.current.scrollTop += row.getBoundingClientRect().top - previous.top;
@@ -159,7 +183,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
       node.scrollTop = node.scrollHeight;
       markVisibleTail();
     }
-  }, [data, pendingTarget, history.hasNextPage, history.isFetching, history.isError]);
+  }, [latest.data, pageCount, pendingTarget, nextCursor, fetchingOlder, olderError?.error]);
   useLayoutEffect(() => {
     document.addEventListener("visibilitychange", markVisibleTail);
     return () => document.removeEventListener("visibilitychange", markVisibleTail);
@@ -268,7 +292,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
           </div>}
         </div>
         <div className="chat-bubble-card">
-          {message.reply_to && <button type="button" className="chat-message-quote" onClick={() => { const id = message.reply_to!.message_id; if (!locate(id)) { locatedRef.current = null; setQuoteTarget(id); } }}>
+          {message.reply_to && <button type="button" className="chat-message-quote" onClick={() => { const id = message.reply_to!.message_id; if (!locate(id)) { locatedRef.current = null; setQuoteTarget({id,route:targetId}); } }}>
             <strong>{message.reply_to.sender.display_name ?? message.reply_to.sender.id}</strong>
             <span>{renderQuote(message.reply_to)}</span>
           </button>}
@@ -296,13 +320,13 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
       <div className="chat-pane-message-list">
         {data && <>{bubble(data.root)}
           {(() => { const replyCount = data.root.thread?.reply_count ?? data.items.filter(item => !item.message.system_notice).length; return <div className="chat-thread-replies" role="separator">{t("chat.messagePane.threadCount", {n: replyCount, count: replyCount})}</div>; })()}
-          {history.hasNextPage && <button type="button" className="tasks-button" disabled={history.isFetching} onClick={loadOlder}>
-            {t(history.isFetchingNextPage ? "common.loading" : "chat.messagePane.olderReplies")}
+          {nextCursor && !olderError && <button type="button" className="tasks-button" disabled={fetchingOlder} onClick={loadOlder}>
+            {t(fetchingOlder ? "common.loading" : "chat.messagePane.olderReplies")}
           </button>}
           {data.items.map(item => bubble(item.message))}
         </>}
-        {!data && !history.isError && <p role="status">{t("common.loading")}</p>}
-        {history.isError && <button className="tasks-button" onClick={() => void (history.isFetchNextPageError ? history.fetchNextPage() : history.refetch())}>{t("chat.messagePane.threadRetry")}</button>}
+        {!data && !latest.isError && <p role="status">{t("common.loading")}</p>}
+        {(latest.isError || olderError) && <button className="tasks-button" onClick={() => void (olderError ?? latest).refetch()}>{t("chat.messagePane.threadRetry")}</button>}
       </div>
     </div>
     {error && <p role="alert" className="tasks-notice">{error}</p>}

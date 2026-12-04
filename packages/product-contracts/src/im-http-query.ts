@@ -35,7 +35,7 @@ export const imHttpQueries = {
   [`GET ${conversation}/commands`]: agent,
   [`GET ${conversation}/messages/:message_id/context`]: fields(['direction'], []),
   [`GET ${conversation}/messages/:message_id`]: agent,
-  [`GET ${conversation}/threads/:root_id`]: fields([], ['agent_id','limit','before_message_id']),
+  [`GET ${conversation}/threads/:root_id`]: fields([], ['agent_id','limit','before','from_cursor']),
   [`GET ${conversation}/unread-threads`]: agent,
   [`POST ${conversation}/external-incoming`]: agent,
   [`GET ${conversation}/images`]: receipt,
