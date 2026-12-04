@@ -32,7 +32,7 @@ vi.mock("../features/chat/chat-api", async (importOriginal) => {
   };
 });
 
-import { appRoutes } from "./router";
+import { appRoutes, preloadChatRoute } from "./router";
 import { setLanguage } from "../i18n";
 import { renderRouter, TEST_AUTH_USER } from "../test/render-router";
 
@@ -239,4 +239,11 @@ describe("app routes", () => {
       view.unmount();
     }
   });
+});
+
+
+it("shares the pending chat module and stylesheet load between startup and route mount", async () => {
+  const first = preloadChatRoute();
+  expect(preloadChatRoute()).toBe(first);
+  expect(await first).toBeTypeOf("function");
 });

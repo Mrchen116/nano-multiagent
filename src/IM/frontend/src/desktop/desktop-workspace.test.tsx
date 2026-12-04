@@ -4,7 +4,7 @@ import "fake-indexeddb/auto";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { appRoutes } from "../app/router";
 import { useAuthStore } from "../features/auth/auth-store";
@@ -15,6 +15,9 @@ import { setLanguage } from "../i18n";
 import { renderRouter, TEST_ACCESS_TOKEN, TEST_AUTH_USER } from "../test/render-router";
 import { setDesktopBootContextForTest } from "./desktop-context";
 import { WorkspaceAgentContext } from "./use-desktop-local-agents";
+
+// These tests time the form/Gateway interactions; the production cold-module path is exercised separately.
+beforeAll(async () => { await import("../features/settings/nodes/nodes-page"); });
 
 describe("Crewden Desktop local computer admin, direct trajectory, and path safety", () => {
   const originalFetch = globalThis.fetch;

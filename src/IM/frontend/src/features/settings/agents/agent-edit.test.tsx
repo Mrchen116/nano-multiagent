@@ -1,7 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import {focusManager} from "@tanstack/react-query";
 import {act, fireEvent, screen, waitFor, within} from "@testing-library/react";
-import {afterEach, beforeEach, vi} from "vitest";
+import {afterEach, beforeAll, beforeEach, vi} from "vitest";
 import {useAuthStore} from "../../auth/auth-store";
 import {appRoutes} from "../../../app/router";
 import {renderRouter} from "../../../test/render-router";
@@ -46,6 +46,9 @@ async function presence(status: "online" | "offline") {
 }
 const roleWrites = () => fetchMock.mock.calls.filter(([url, init]) => url === `${path}/role` && init?.method === "PUT");
 const patches = () => fetchMock.mock.calls.filter(([url, init]) => url === `${path}/config` && init?.method === "PATCH");
+
+// These tests time the form/Gateway interactions; the production cold-module path is exercised separately.
+beforeAll(async () => { await import("./agent-profile-page"); });
 
 beforeEach(() => {
   online = true; pending = false;
