@@ -405,7 +405,7 @@ async function launchRig(params: {
 
       type RelayReply = Awaited<ReturnType<ConstructorParameters<typeof GlobalAgent>[0]['relay']['request']>>;
       const executeRelay = async (type: string, payload: Record<string, unknown>): Promise<RelayReply> =>
-        (await im.executeRelayCall(type, payload)) as unknown as RelayReply;
+        (await im.executeRelayCall(type, payload, { timestampMs: logicalNowMs })) as unknown as RelayReply;
 
       globalAgent = new GlobalAgent({
         nodeId: params.identity.nodeId,

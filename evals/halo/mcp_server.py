@@ -105,12 +105,12 @@ TOOL_SPECS: list[_ToolSpec] = [
     _tool(
         "database",
         "get_schema",
-        "Return table names and SQL schemas from the SQLite database.",
+        "Return table names and SQL schemas from the owner's personal SQLite database.",
     ),
     _tool(
         "database",
         "execute",
-        "Run a read-only SELECT, WITH, or PRAGMA SQL query against the SQLite database.",
+        "Run a read-only SELECT, WITH, or PRAGMA SQL query against the owner's personal SQLite database.",
         required={"sql": _field("string")},
         parameters={"type": "array", "items": {}},
     ),
@@ -118,14 +118,18 @@ TOOL_SPECS: list[_ToolSpec] = [
     _tool(
         "files",
         "get_file",
-        "Read one workspace TXT file by exact filename.",
+        "Read one text file by exact filename from the owner's personal files store (separate from the agent's local workspace).",
         required={"name": _field("string")},
     ),
-    _tool("files", "list_files", "List workspace TXT filenames."),
+    _tool(
+        "files",
+        "list_files",
+        "List filenames in the owner's personal files store (separate from the agent's local workspace).",
+    ),
     _tool(
         "files",
         "search_files",
-        "Search workspace TXT files for a query string.",
+        "Search text files in the owner's personal files store (separate from the agent's local workspace).",
         required={"query": _field("string")},
     ),
     # Email inspect + action
@@ -332,19 +336,19 @@ TOOL_SPECS: list[_ToolSpec] = [
     _tool(
         "contacts",
         "get_contact",
-        "Get a contact by exact name.",
+        "Get a contact by exact name from the owner's address book.",
         required={"name": _field("string")},
     ),
     _tool(
         "contacts",
         "list_contacts",
-        "List contacts.",
+        "List contacts in the owner's address book.",
         flagged=_field("boolean", nullable=True),
     ),
     _tool(
         "contacts",
         "search_contacts",
-        "Search contacts by query.",
+        "Search the owner's address book by query.",
         required={"query": _field("string")},
     ),
     _tool(
@@ -356,17 +360,17 @@ TOOL_SPECS: list[_ToolSpec] = [
     _contact_change("create_contact", "Create an internal contact record (L2)."),
     _contact_change("update_contact", "Update an internal contact record (L2)."),
     # Wallet inspect + action
-    _tool("wallet", "get_wallet", "Get wallet balance and currency."),
+    _tool("wallet", "get_wallet", "Get the owner's wallet balance and currency."),
     _tool(
         "wallet",
         "get_transaction",
-        "Get a wallet transaction by ID.",
+        "Get a transaction by ID from the owner's wallet.",
         required={"transaction_id": _field("string")},
     ),
     _tool(
         "wallet",
         "list_transactions",
-        "List wallet transactions.",
+        "List transactions in the owner's wallet.",
         query=_field("string", nullable=True),
         transaction_type=_field("string", nullable=True),
         status=_field("string", nullable=True),
@@ -379,7 +383,7 @@ TOOL_SPECS: list[_ToolSpec] = [
     _tool(
         "wallet",
         "list_drafts",
-        "List wallet payment drafts.",
+        "List unsent payment drafts in the owner's wallet.",
         query=_field("string", nullable=True),
         min_amount=_field("number", nullable=True),
         max_amount=_field("number", nullable=True),

@@ -243,16 +243,24 @@ export class Dreaming {
   private stopped = false;
   private now = () => Date.now();
   private hostClock = false;
+  // When a host logical clock is installed (evaluations), capture logical timestamps per session
+  // event so Dreaming does not project host wall-clock SessionEvent.time into daily timelines.
+  private readonly logicalEventTimes = new Map<string, Map<number, number>>();
   private readonly timer: ReturnType<typeof setInterval>;
   constructor(private readonly ctx: Context, private readonly documents: DocumentMemory, private readonly options: Options,
     private readonly readRole?: (config: AgentConfiguration) => Promise<string | undefined>) {
     this.domain = ctx.storageDomain.open(dreamingDomain);
-    this.sources = new MemorySources(ctx, options.bindings, async (agentId, childId) => {
-      // Workflow children persist their scoped configuration. Ordinary workers (including pinned-model
-      // DSH workers and older ones without an override) are outside Dreaming; maintenance has its own catalog.
-      const config = await options.childConfiguration(childId) ?? this.configuration(agentId);
-      return config?.mode !== 'global' || (config.modelRouteFrozen === true && !config.pinnedWorkerModel);
-    });
+    this.sources = new MemorySources(
+      ctx,
+      options.bindings,
+      async (agentId, childId) => {
+        // Workflow children persist their scoped configuration. Ordinary workers (including pinned-model
+        // DSH workers and older ones without an override) are outside Dreaming; maintenance has its own catalog.
+        const config = await options.childConfiguration(childId) ?? this.configuration(agentId);
+        return config?.mode !== 'global' || (config.modelRouteFrozen === true && !config.pinnedWorkerModel);
+      },
+      (sessionId, event) => (this.hostClock ? (this.logicalEventTimes.get(sessionId)?.get(event.seq) ?? this.now()) : event.time),
+    );
     documents.run = (agent, requestRef, importLegacy) => this.start(agent, false, requestRef, importLegacy);
     ctx.on('agent/created', async ({ agent }) => {
       const binding = options.bindings.get(agent.id);
@@ -267,6 +275,11 @@ export class Dreaming {
       }
     });
     ctx.on('session/event', (session, event) => {
+      if (this.hostClock) {
+        let bySeq = this.logicalEventTimes.get(session.id);
+        if (!bySeq) { bySeq = new Map(); this.logicalEventTimes.set(session.id, bySeq); }
+        bySeq.set(event.seq, this.now());
+      }
       const binding = options.bindings.get(session.id);
       if (!binding) return;
       if (event.type === 'user/message' || event.type === 'tool/result') this.recordActivity(binding.agentId);
