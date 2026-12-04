@@ -49,34 +49,82 @@ struct AgentRoleEditor: View {
 
     var body: some View {
         let request = ReadRequest(online: online && scenePhase == .active, revision: reloadRevision, saving: saving)
-        Section(L("角色约定", "Role agreement")) {
-            Text(L("记录长期职责、目标和分工。后续 Agent 请求及 Dreaming 整理采用已保存的约定。", "Long-term responsibilities, goals, and who does what. Future Agent requests and Dreaming batches use the saved agreement."))
-                .font(.caption).foregroundStyle(.secondary)
-            if current != nil && !denied {
-                if current?.content.isEmpty == true && !dirty { Text(unset).font(.caption).foregroundStyle(.secondary) }
-                TextEditor(text: Binding(get: { content }, set: { edit($0) }))
-                    .frame(minHeight: 120)
-                    .accessibilityLabel(L("角色约定", "Role agreement"))
-                    .accessibilityIdentifier("agent-role-content")
-                    .disabled(!editable)
-                Button(L("保存角色约定", "Save role agreement")) { Task { await save() } }
-                    .disabled(!editable || !dirty || tooLong)
-                    .accessibilityIdentifier("agent-role-save")
-            }
-            if loading || saving {
-                ProgressView()
-            } else if !online || !confirmed {
-                Text(L("暂时无法读取当前角色约定。", "The current role agreement is unavailable.")).font(.caption).foregroundStyle(.secondary)
-                if online && !denied {
-                    Button(L("重试", "Retry")) { reloadRevision += 1 }
+        CrewdenSection(
+            L("角色约定", "Role agreement"),
+            trailing: L("单独保存", "Saved separately"),
+            footer: L("记录长期职责、目标和分工；独立于下方主配置保存，后续请求与 Dreaming 整理会采用已保存的约定。", "Long-term responsibilities, goals, and boundaries. Saved independently from main settings below and used by future requests and Dreaming."),
+            contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                if current != nil && !denied {
+                    if current?.content.isEmpty == true && !dirty {
+                        Text(unset).font(.caption).foregroundStyle(NanoTheme.muted)
+                    }
+                    TextEditor(text: Binding(get: { content }, set: { edit($0) }))
+                        .font(.subheadline)
+                        .scrollContentBackground(.hidden)
+                        .padding(8)
+                        .frame(minHeight: 112)
+                        .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(tooLong ? Color.red.opacity(0.6) : NanoTheme.border, lineWidth: 1)
+                        }
+                        .accessibilityLabel(L("角色约定", "Role agreement"))
+                        .accessibilityIdentifier("agent-role-content")
+                        .disabled(!editable)
+
+                    HStack(spacing: 8) {
+                        Text("\(content.utf16.count) / 2,000")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(tooLong ? .red : NanoTheme.muted)
+                        Spacer()
+                        Button(saving ? L("保存中…", "Saving…") : L("保存角色约定", "Save role agreement")) {
+                            Task { await save() }
+                        }
+                        .buttonStyle(.crewdenSecondary)
+                        .disabled(!editable || !dirty || tooLong)
+                        .accessibilityIdentifier("agent-role-save")
+                    }
                 }
-            }
-            if let status { Text(status).font(.caption).foregroundStyle(.secondary) }
-            if let current, !denied && dirty && (!editable || changed || message == .conflict || message == .unconfirmed) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(editable ? L("当前已保存的约定", "Current saved agreement") : L("上次读取的约定", "Last read agreement"))
-                        .font(.caption.weight(.semibold))
-                    Text(current.content.isEmpty ? unset : current.content).font(.caption).textSelection(.enabled)
+                if loading || saving {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small).tint(NanoTheme.accent)
+                        Text(saving ? L("正在保存角色约定…", "Saving role agreement…") : L("正在读取角色约定…", "Loading role agreement…"))
+                            .font(.caption)
+                            .foregroundStyle(NanoTheme.muted)
+                    }
+                } else if !online || !confirmed {
+                    HStack(spacing: 8) {
+                        Text(L("暂时无法读取当前角色约定。", "The current role agreement is unavailable."))
+                            .font(.caption)
+                            .foregroundStyle(NanoTheme.muted)
+                        Spacer()
+                        if online && !denied {
+                            Button(L("重试", "Retry")) { reloadRevision += 1 }
+                                .buttonStyle(.crewdenChipAccent)
+                        }
+                    }
+                }
+                if let status {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(message == .saved ? .green : (tooLong || message == .conflict || message == .unconfirmed ? .orange : NanoTheme.muted))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let current, !denied && dirty && (!editable || changed || message == .conflict || message == .unconfirmed) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(editable ? L("当前已保存的约定", "Current saved agreement") : L("上次读取的约定", "Last read agreement"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(NanoTheme.ink)
+                        Text(current.content.isEmpty ? unset : current.content)
+                            .font(.caption)
+                            .foregroundStyle(NanoTheme.muted)
+                            .textSelection(.enabled)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
         }

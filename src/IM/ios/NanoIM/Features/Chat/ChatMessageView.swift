@@ -141,9 +141,11 @@ struct ChatMessageView: View {
             }
             ForEach(message.permission_requests ?? []) { permission in
                 ChatPermissionCard(client: client, conversationID: message.conversation_id, messageID: message.id, permission: permission, readOnly: readOnly, refreshed: refreshed)
+                    .textSelection(.disabled)
             }
             ForEach(message.event_source_proposals ?? []) { proposal in
                 ChatEventSourceProposalCard(client: client, proposal: proposal, readOnly: readOnly, refreshed: refreshed)
+                    .textSelection(.disabled)
             }
             }.padding(intelligentUI ? 0 : 10)
                 .padding(.trailing, receipts.isEmpty ? 0 : 24)
@@ -344,42 +346,303 @@ struct ChatPermissionCard: View {
     var readOnly = false
     var locateQuote: ((String) -> Void)?
     let refreshed: () -> Void
-    @State private var decision: ChatPermissionOption?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var showParams = false
+    @State private var showReasonSheet = false
+    @State private var selectedOptionID: String = ""
     @State private var reason = ""
     @State private var busy = false
+    @State private var submittingOptionID: String?
     @State private var submitted = false
     @State private var error: String?
+
+    private var isResolved: Bool { permission.status == "resolved" }
+    private var isSubmitted: Bool { permission.status == "submitted" || submitted }
+    private var isPendingActionable: Bool { !isResolved && !isSubmitted && !readOnly }
+
+    private var summarySnippet: String? {
+        guard case .object(let dict) = permission.tool_input else {
+            if case .string(let text) = permission.tool_input, !text.isEmpty { return text }
+            return nil
+        }
+        for key in ["command", "cmd", "script", "path", "file_path", "target", "url", "query"] {
+            if let value = dict[key]?.stringValue, !value.isEmpty { return value }
+        }
+        return nil
+    }
+
+    private func isRejectOption(_ option: ChatPermissionOption, index: Int) -> Bool {
+        let key = (option.id + " " + option.label).lowercased()
+        if key.contains("deny") || key.contains("reject") || key.contains("cancel")
+            || key.contains("拒绝") || key.contains("暂不") || key.contains("取消") {
+            return true
+        }
+        return index > 0 && permission.options.count == 2
+    }
+
+    private var resolvedDecisionLabel: String {
+        guard let decisionID = permission.decision, !decisionID.isEmpty else { return "" }
+        return permission.options.first { $0.id == decisionID }?.label ?? decisionID
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(permission.tool_name, systemImage: "hand.raised.fill").font(.headline)
+            HStack(alignment: .center, spacing: 8) {
+                CrewdenIconBadge(
+                    symbol: isResolved ? "checkmark.shield.fill" : "hand.raised.fill",
+                    tone: isResolved ? .success : .warm,
+                    size: 28
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(isResolved ? L("操作已审批", "Action reviewed") : L("需要你确认操作", "Approval needed"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(isResolved ? .green : .orange)
+                    Text(permission.tool_name)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(NanoTheme.ink)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) { showParams.toggle() }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(showParams ? L("收起", "Hide") : L("参数", "Params"))
+                        Image(systemName: showParams ? "chevron.up" : "chevron.down")
+                            .font(.caption2.weight(.bold))
+                    }
+                }
+                .buttonStyle(.crewdenChip)
+            }
+
             Text(permission.question)
-            NavigationLink(L("查看操作输入", "Inspect action input")) { JSONDetailPage(value: permission.tool_input) }
-            if permission.status == "resolved" { Text(L("已处理：", "Resolved: ") + (permission.decision ?? "")).foregroundStyle(.secondary) }
-            else if permission.status == "submitted" || submitted { Label(L("已提交，等待确认", "Submitted, awaiting confirmation"), systemImage: "clock") }
-            else if !readOnly { ForEach(permission.options) { option in
-                Button { decision = option } label: { VStack(alignment: .leading) { Text(option.label); if !option.description.isEmpty { Text(option.description).font(.caption).foregroundStyle(.secondary) } } }.disabled(busy)
-            } }
-            if let error { ErrorNotice(message: error) }
-        }.padding(12).background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-            .sheet(item: $decision) { option in
-                NavigationStack { Form {
-                    Section { Text(option.label).font(.headline); Text(option.description) }
-                    TextField(L("补充说明（可选）", "Reason (optional)"), text: $reason, axis: .vertical).lineLimit(3...6)
-                    Button(L("提交决定", "Submit decision")) { Task { await submit(option) } }.disabled(busy)
-                    if let error { ErrorNotice(message: error) }
-                }.navigationTitle(L("审批", "Permission")).toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("取消", "Cancel")) { decision = nil } } } } }
+                .font(.subheadline)
+                .foregroundStyle(NanoTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let snippet = summarySnippet, !showParams {
+                Text(snippet)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(NanoTheme.ink)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(NanoTheme.border, lineWidth: 1)
+                    }
+            }
+
+            if showParams {
+                VStack(alignment: .leading, spacing: 8) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(permission.tool_input.prettyPrinted)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(NanoTheme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxHeight: 160)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(NanoTheme.border, lineWidth: 1)
+                    }
+
+                    NavigationLink {
+                        JSONDetailPage(value: permission.tool_input)
+                    } label: {
+                        Label(L("查看原始 JSON", "Inspect raw JSON"), systemImage: "doc.text.magnifyingglass")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(NanoTheme.accent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(NanoTheme.softAccent, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if isResolved {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text(L("已处理：", "Resolved: ") + resolvedDecisionLabel)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(NanoTheme.muted)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else if isSubmitted {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini).tint(NanoTheme.accent)
+                    Text(L("已提交，等待确认", "Submitted, awaiting confirmation"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(NanoTheme.accent)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(NanoTheme.softAccent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else if isPendingActionable {
+                actionButtons
+                if !permission.options.isEmpty {
+                    HStack {
+                        Spacer()
+                        Button {
+                            selectedOptionID = permission.options.first?.id ?? ""
+                            reason = ""
+                            error = nil
+                            showReasonSheet = true
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(L("附带说明", "Add a note"))
+                                Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(NanoTheme.muted)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(busy)
+                    }
+                }
+            } else {
+                Text(L("当前会话只读，无法处理审批", "Read-only conversation; approval unavailable"))
+                    .font(.caption)
+                    .foregroundStyle(NanoTheme.muted)
+            }
+
+            if let error {
+                CrewdenFeedbackBanner(error: error, retryTitle: L("刷新状态", "Refresh"), onRetry: refreshed)
+            }
+        }
+        .padding(12)
+        .background(
+            isPendingActionable ? NanoTheme.butter.opacity(0.24) : NanoTheme.surface,
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(isPendingActionable ? Color.orange.opacity(0.32) : NanoTheme.border, lineWidth: 1)
+        }
+        .textSelection(.disabled)
+        .sheet(isPresented: $showReasonSheet) { reasonSheet }
     }
-    private func submit(_ option: ChatPermissionOption) async {
-        guard !readOnly else { return }
+
+    @ViewBuilder
+    private var actionButtons: some View {
+        let indexed = Array(permission.options.enumerated())
+        if indexed.count == 2 && !dynamicTypeSize.isAccessibilitySize {
+            HStack(spacing: 8) {
+                ForEach(indexed, id: \.element.id) { index, option in
+                    optionButton(option, index: index)
+                }
+            }
+        } else {
+            VStack(spacing: 8) {
+                ForEach(indexed, id: \.element.id) { index, option in
+                    optionButton(option, index: index)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func optionButton(_ option: ChatPermissionOption, index: Int) -> some View {
+        let isReject = isRejectOption(option, index: index)
+        let isPrimary = index == 0 && !isReject
+        let isSubmittingThis = busy && submittingOptionID == option.id
+        Button {
+            Task { await submit(option, reasonText: nil) }
+        } label: {
+            HStack(spacing: 6) {
+                if isSubmittingThis {
+                    ProgressView().controlSize(.mini).tint(isPrimary ? NanoTheme.surface : NanoTheme.ink)
+                }
+                VStack(spacing: 1) {
+                    Text(option.label)
+                    if !option.description.isEmpty && permission.options.count != 2 {
+                        Text(option.description)
+                            .font(.caption2)
+                            .opacity(0.8)
+                    }
+                }
+            }
+        }
+        .buttonStyle(CrewdenButtonStyle(isPrimary ? .primary : (isReject ? .outline : .secondary), fullWidth: true))
+        .disabled(busy)
+    }
+
+    private var reasonSheet: some View {
+        let chosen = permission.options.first { $0.id == selectedOptionID } ?? permission.options.first
+        return NavigationStack {
+            CrewdenFormPage {
+                CrewdenSection(L("选择决定", "Choose decision")) {
+                    ForEach(Array(permission.options.enumerated()), id: \.element.id) { index, option in
+                        if index > 0 { CrewdenDivider() }
+                        Button {
+                            selectedOptionID = option.id
+                        } label: {
+                            CrewdenRow(option.label, subtitle: option.description.isEmpty ? nil : option.description) {
+                                Image(systemName: chosen?.id == option.id ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(chosen?.id == option.id ? NanoTheme.accent : NanoTheme.muted)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                CrewdenSection(L("补充说明（可选）", "Reason (optional)")) {
+                    CrewdenFieldRow(
+                        label: L("给助手的说明", "Note for assistant"),
+                        prompt: L("说明原因或约束条件", "Explain why or add constraints"),
+                        text: $reason,
+                        axis: .vertical,
+                        lineLimit: 3...6
+                    )
+                }
+                CrewdenFeedbackBanner(error: error)
+                if let chosen {
+                    Button(busy ? L("提交中…", "Submitting…") : L("提交决定", "Submit decision")) {
+                        Task { await submit(chosen, reasonText: reason) }
+                    }
+                    .buttonStyle(.crewdenPrimaryFull)
+                    .disabled(busy)
+                }
+            }
+            .navigationTitle(L("附带说明审批", "Approve with note"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("取消", "Cancel")) { showReasonSheet = false }.disabled(busy)
+                }
+            }
+        }
+    }
+
+    private func submit(_ option: ChatPermissionOption, reasonText: String?) async {
+        guard !readOnly, !busy else { return }
         struct Body: Encodable, Sendable, IMHTTPBody {
             static let imRequests: Set<IMNativeOperation> = [.chatRelayPermission]
             let message_id: String; let decision: String; let reason: String?
         }
-        busy = true; error = nil; defer { busy = false }
+        let trimmedReason = reasonText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        busy = true; submittingOptionID = option.id; error = nil
+        defer { busy = false; submittingOptionID = nil }
         do {
-            let _: JSONValue = try await client.send("/im/v1/conversations/\(conversationID.pathComponent)/permissions/\(permission.id.pathComponent)", body: Body(message_id: messageID, decision: option.id, reason: reason.isEmpty ? nil : reason))
-            submitted = true; decision = nil; refreshed()
-        } catch { self.error = error.localizedDescription; if (error as? APIError)?.status == 409 { refreshed() } }
+            let _: JSONValue = try await client.send(
+                "/im/v1/conversations/\(conversationID.pathComponent)/permissions/\(permission.id.pathComponent)",
+                body: Body(message_id: messageID, decision: option.id, reason: trimmedReason?.isEmpty == false ? trimmedReason : nil)
+            )
+            submitted = true; showReasonSheet = false; refreshed()
+        } catch {
+            self.error = error.localizedDescription
+            if (error as? APIError)?.status == 409 { refreshed() }
+        }
     }
 }
 
@@ -409,38 +672,60 @@ struct ChatEventSourceProposalCard: View {
         }
     }
 
+    private var statusTone: CrewdenIconTone {
+        switch proposal.status {
+        case "confirmed": .success
+        case "cancelled", "expired": .neutral
+        default: .warm
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("\(actionTitle)：\(proposal.display_name)", systemImage: "bolt.horizontal.circle")
-                    .font(.headline)
-                Spacer()
-                Text(statusTitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                CrewdenIconBadge(symbol: "bolt.horizontal.circle", tone: .brand, size: 28)
+                Text("\(actionTitle)：\(proposal.display_name)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(NanoTheme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                CrewdenStatusPill(text: statusTitle, tone: statusTone)
             }
-            ForEach(Array(proposal.summary_items.enumerated()), id: \.offset) { _, item in
-                HStack(alignment: .top, spacing: 8) {
-                    Text(item.label).font(.caption).foregroundStyle(.secondary).frame(width: 72, alignment: .leading)
-                    Text(item.value).font(.caption).textSelection(.enabled)
+            if !proposal.summary_items.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(Array(proposal.summary_items.enumerated()), id: \.offset) { _, item in
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(item.label).font(.caption).foregroundStyle(NanoTheme.muted).frame(width: 72, alignment: .leading)
+                            Text(item.value).font(.caption).foregroundStyle(NanoTheme.ink).textSelection(.enabled)
+                        }
+                    }
                 }
+                .padding(9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
-            if let error { ErrorNotice(message: error) }
+            CrewdenFeedbackBanner(error: error)
             if proposal.status == "pending" {
                 Text(L("请在网页端或桌面端确认此变更并查看一次性凭据；也可以在下方直接取消。", "Confirm this change on Web or Desktop (required for OAuth or one-time Webhook tokens), or cancel below."))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(NanoTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
                 if !readOnly {
-                    Button(L("取消提案", "Cancel proposal"), role: .destructive) {
+                    Button(busy ? L("取消中…", "Cancelling…") : L("取消提案", "Cancel proposal"), role: .destructive) {
                         Task { await cancel() }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.crewdenDestructive)
                     .disabled(busy)
                 }
             }
         }
-        .padding(10)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+        .padding(12)
+        .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(NanoTheme.border, lineWidth: 1)
+        }
+        .textSelection(.disabled)
     }
 
     private func cancel() async {

@@ -14,6 +14,8 @@ struct AgentsView: View {
     @State private var error: String?
     @State private var loaded = false
     @State private var creating = false
+    @State private var openingChatAgentID: String?
+    @State private var quickChatError: String?
     private var filtered: [Contact] { contacts.filter { search.isEmpty || ($0.display_name + ($0.agent_id ?? "") + ($0.node_name ?? "")).localizedCaseInsensitiveContains(search) } }
 
     private var binding: NativePersonalAgentState.Binding? {
@@ -26,44 +28,74 @@ struct AgentsView: View {
     }
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18) {
+            LazyVStack(alignment: .leading, spacing: 12) {
                 NanoSearchField(text: $search, prompt: L("搜索助手", "Search assistants"))
-                if let error {
-                    ErrorNotice(message: error)
-                    Button(L("重试", "Retry")) { Task { await load() } }
+                CrewdenFeedbackBanner(error: error, retryTitle: L("重试", "Retry")) {
+                    Task { await load() }
                 }
-                if !loaded { ProgressView() }
-                if let personalError {
-                    ErrorNotice(message: personalError)
-                    Button(L("重试读取个人助手", "Retry personal assistant")) { Task { await loadPersonal() } }
+                CrewdenFeedbackBanner(error: quickChatError)
+                if !loaded {
+                    CrewdenLoadingCard(title: L("正在加载助手…", "Loading assistants…"))
+                }
+                CrewdenFeedbackBanner(error: personalError, retryTitle: L("重试读取个人助手", "Retry personal assistant")) {
+                    Task { await loadPersonal() }
                 }
                 if let binding, personalMatches { personalEntry(binding) }
                 if personal?.creation != nil {
-                    Text(L("个人助手正在设置。", "Personal assistant setup is in progress.")).foregroundStyle(.secondary)
+                    CrewdenSection {
+                        CrewdenRow(
+                            L("个人助手正在设置", "Setting up personal assistant"),
+                            subtitle: L("完成后会显示在顶部入口。", "It will appear at the top once ready."),
+                            symbol: "sparkles",
+                            tone: .brand
+                        ) {
+                            ProgressView().controlSize(.small).tint(NanoTheme.accent)
+                        }
+                    }
                 }
                 if !regular.isEmpty {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(L("团队助手", "Team assistants")).font(.title3.bold())
-                        Text(regular.count, format: .number).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                    }.accessibilityAddTraits(.isHeader)
-                    LazyVGrid(columns: typeSize.isAccessibilitySize ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 136), spacing: 14)], alignment: .leading, spacing: 20) {
-                        ForEach(regular) { contact in
-                            NavigationLink {
-                                AgentProfileView(client: client, user: user, contact: contact, onOpenChat: onOpenChat)
-                            } label: { directoryEntry(contact) }
-                            .buttonStyle(.plain)
+                    CrewdenSection(L("团队助手", "Team assistants"), trailing: "\(regular.count)") {
+                        ForEach(Array(regular.enumerated()), id: \.element.id) { index, contact in
+                            if index > 0 { CrewdenDivider(inset: 70) }
+                            crewCardRow(contact)
                         }
                     }
                 } else if loaded && !personalMatches && error == nil {
-                    ContentUnavailableView(search.isEmpty ? L("还没有助手", "No assistants yet") : L("没有找到助手", "No matching assistants"),
-                        systemImage: search.isEmpty ? "person.2" : "magnifyingglass",
-                        description: Text(search.isEmpty ? L("连接电脑后就可以创建助手。", "Connect a computer to create an assistant.") : L("试试其他名称、ID 或设备。", "Try another name, ID, or device.")))
+                    CrewdenSection(contentPadding: EdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)) {
+                        VStack(spacing: 10) {
+                            CrewdenIconBadge(symbol: search.isEmpty ? "person.2.fill" : "magnifyingglass", tone: .brand, size: 42)
+                            Text(search.isEmpty ? L("还没有助手", "No assistants yet") : L("没有找到助手", "No matching assistants"))
+                                .font(.headline)
+                            Text(search.isEmpty ? L("连接电脑后就可以创建你的第一位助手。", "Connect a computer to create your first assistant.") : L("试试其他名称、ID 或设备名。", "Try another name, ID, or computer name."))
+                                .font(.caption)
+                                .foregroundStyle(NanoTheme.muted)
+                                .multilineTextAlignment(.center)
+                            if search.isEmpty {
+                                Button { creating = true } label: {
+                                    Label(L("新建助手", "New assistant"), systemImage: "plus")
+                                }
+                                .buttonStyle(.crewdenPrimary)
+                                .padding(.top, 2)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
                 }
-            }.padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 28)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 24)
         }
-        .background(NanoTheme.surface).foregroundStyle(NanoTheme.ink)
-        .navigationTitle(L("助手", "Assistants")).navigationBarTitleDisplayMode(.large)
-        .toolbar { Button { creating = true } label: { Label(L("新建助手", "New assistant"), systemImage: "plus") } }
+        .background(NanoTheme.canvas).foregroundStyle(NanoTheme.ink)
+        .scrollDismissesKeyboard(.interactively)
+        .nanoRootTitle(L("助手", "Assistants"))
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { creating = true } label: { Image(systemName: "plus") }
+                    .buttonStyle(.glassProminent).tint(NanoTheme.accent)
+                    .accessibilityLabel(L("新建助手", "New assistant"))
+            }
+        }
         .sheet(isPresented: $creating, onDismiss: { Task { await load() } }) { NavigationStack { AgentCreateView(client: client) } }
         .refreshable { await load() }
         .task(id: scenePhase) {
@@ -78,50 +110,188 @@ struct AgentsView: View {
                 PersonalAgentManagementView(client: client, agentID: assistant.agent_id)
             } label: {
                 HStack(spacing: 12) {
-                    AvatarView(id: .personal(assistant), size: 36)
+                    AvatarView(id: .personal(assistant), size: 46)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(L("我的个人助手", "My personal assistant")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
-                        Text(assistant.display_name).font(.headline).foregroundStyle(NanoTheme.ink)
+                        HStack(spacing: 6) {
+                            Text(L("我的个人助手", "My personal assistant"))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(NanoTheme.accent)
+                            if let scope = scopeTag(assistant.collaboration_scope) {
+                                CrewdenStatusPill(text: scope.title, tone: scope.tone)
+                            }
+                        }
+                        Text(assistant.display_name)
+                            .font(.system(.headline, design: .rounded, weight: .bold))
+                            .foregroundStyle(NanoTheme.ink)
+                            .lineLimit(1)
+                        Text(L("管理设置与观察范围", "Manage settings & scope"))
+                            .font(.caption)
+                            .foregroundStyle(NanoTheme.muted)
+                            .lineLimit(1)
                     }
                     Spacer(minLength: 2)
-                }.contentShape(Rectangle())
+                }
+                .contentShape(Rectangle())
             }
             .accessibilityIdentifier("personal-agent-settings")
             .accessibilityHint(L("打开个人助手配置", "Open personal assistant settings"))
+
             if let chat = assistant.conversation_id {
                 Button { onOpenChat(chat) } label: {
-                    Image(systemName: "bubble.left").font(.body.weight(.semibold)).frame(width: 44, height: 44)
-                        .background(NanoTheme.surface, in: Circle()).foregroundStyle(NanoTheme.accent)
-                }.accessibilityLabel(L("和\(assistant.display_name)聊天", "Chat with \(assistant.display_name)"))
+                    Image(systemName: "bubble.left.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 40, height: 40)
+                        .background(NanoTheme.surface, in: Circle())
+                        .foregroundStyle(NanoTheme.accent)
+                        .overlay(Circle().strokeBorder(NanoTheme.accent.opacity(0.18), lineWidth: 1))
+                }
+                .accessibilityLabel(L("和\(assistant.display_name)聊天", "Chat with \(assistant.display_name)"))
             }
-        }.buttonStyle(.plain).padding(.horizontal, 14).padding(.vertical, 9)
-            .background(NanoTheme.softAccent, in: RoundedRectangle(cornerRadius: 19))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(NanoTheme.softAccent.opacity(0.75), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(NanoTheme.accent.opacity(0.18), lineWidth: 1)
+        }
     }
 
-    private func directoryEntry(_ contact: Contact) -> some View {
+    private func crewCardRow(_ contact: Contact) -> some View {
         let id = contact.agent_id ?? contact.user_id
         let owned = contact.owner_id != nil && (contact.owner_id == user.id || contact.owner_id == user.owner_id)
-        return HStack(spacing: 9) {
-            AvatarView(id: .contact(contact), size: 32)
-                .overlay(alignment: .bottomTrailing) {
-                    if let status = contact.status {
-                        Circle().fill(status == "online" ? Color.green : Color.secondary)
-                            .frame(width: 7, height: 7)
-                            .overlay(Circle().stroke(NanoTheme.surface, lineWidth: 1.5))
-                            .accessibilityLabel(settingsStatus(status))
+        let isOpening = openingChatAgentID == id
+        let subtitleParts: [String] = {
+            var parts: [String] = []
+            if let owner = contact.owner_display_name {
+                parts.append(owned ? L("我管理的", "Mine") : owner)
+            }
+            if let node = contact.node_name, !node.isEmpty {
+                parts.append(node)
+            }
+            return parts
+        }()
+
+        // Keep NavigationLink and quick-chat Button as siblings with NavigationLink first so UI tests
+        // matching the assistant's name still open AgentProfileView reliably.
+        return HStack(spacing: 10) {
+            NavigationLink {
+                AgentProfileView(client: client, user: user, contact: contact, onOpenChat: onOpenChat)
+            } label: {
+                HStack(alignment: .center, spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(assistantPaper(id, contact.avatar_variant))
+                            .frame(width: 44, height: 44)
+                        AvatarView(id: .contact(contact), size: 36)
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if let status = contact.status {
+                            Circle()
+                                .fill(status == "online" ? Color.green : Color.secondary)
+                                .frame(width: 9, height: 9)
+                                .overlay(Circle().stroke(NanoTheme.surface, lineWidth: 1.5))
+                                .offset(x: 2, y: 2)
+                                .accessibilityLabel(settingsStatus(status))
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        if typeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(contact.display_name)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(NanoTheme.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if let scope = scopeTag(contact.collaboration_scope) {
+                                    CrewdenStatusPill(text: scope.title, tone: scope.tone)
+                                }
+                            }
+                        } else {
+                            HStack(spacing: 6) {
+                                Text(contact.display_name)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(NanoTheme.ink)
+                                    .lineLimit(1)
+                                if let scope = scopeTag(contact.collaboration_scope) {
+                                    CrewdenStatusPill(text: scope.title, tone: scope.tone)
+                                }
+                            }
+                        }
+                        if !subtitleParts.isEmpty {
+                            Text(subtitleParts.joined(separator: " · "))
+                                .font(.caption)
+                                .foregroundStyle(NanoTheme.muted)
+                                .lineLimit(1)
+                        }
+                        AgentLifecycleControls(client: client, agentID: id, canManage: false, online: contact.status == "online", compact: true)
+                    }
+                    Spacer(minLength: 2)
+                }
+                .padding(.vertical, 10)
+                .padding(.leading, 14)
+                .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                Task { await openDirectChat(contact) }
+            } label: {
+                Group {
+                    if isOpening {
+                        ProgressView().controlSize(.mini).tint(NanoTheme.accent)
+                    } else {
+                        Image(systemName: "bubble.left.fill")
+                            .font(.subheadline.weight(.semibold))
                     }
                 }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(contact.display_name).font(.subheadline.weight(.semibold)).foregroundStyle(NanoTheme.ink)
-                if let owner = contact.owner_display_name {
-                    Text(owned ? L("我管理的助手", "Managed by me") : L("\(owner) 的助手", "Assistant for \(owner)"))
-                        .font(.caption).foregroundStyle(NanoTheme.muted)
-                }
-                AgentLifecycleControls(client: client, agentID: id, canManage: false, online: contact.status == "online", compact: true)
+                .foregroundStyle(NanoTheme.accent)
+                .frame(width: 38, height: 38)
+                .background(NanoTheme.softAccent, in: Circle())
+                .overlay(Circle().strokeBorder(NanoTheme.accent.opacity(0.16), lineWidth: 1))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
             }
-        }.frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-            .contentShape(Rectangle()).accessibilityElement(children: .combine)
+            .buttonStyle(.plain)
+            .disabled(openingChatAgentID != nil)
+            .padding(.trailing, 8)
+            .accessibilityLabel(L("和\(contact.display_name)聊天", "Chat with \(contact.display_name)"))
+        }
     }
+
+    private func scopeTag(_ scope: String?) -> (title: String, tone: CrewdenIconTone)? {
+        switch scope {
+        case "owner_only": return (L("私有", "Private"), .neutral)
+        case "project": return (L("项目级", "Project"), .warm)
+        case "team": return (L("团队", "Team"), .brand)
+        default: return nil
+        }
+    }
+
+    private func openDirectChat(_ contact: Contact) async {
+        let agentID = contact.agent_id ?? contact.user_id
+        guard openingChatAgentID == nil else { return }
+        openingChatAgentID = agentID
+        quickChatError = nil
+        defer { openingChatAgentID = nil }
+        do {
+            let body: [String: JSONValue] = [
+                "title": .string(contact.display_name),
+                "type": .string("direct"),
+                "participants": .array([
+                    .object(["type": .string("user"), "id": .string(user.id)]),
+                    .object(["type": .string("agent"), "id": .string(agentID)]),
+                ]),
+            ]
+            let chat: AgentChatCreated = try await client.send("/im/v1/conversations", body: body)
+            onOpenChat(chat.id)
+        } catch {
+            quickChatError = agentError(error)
+        }
+    }
+
     private func load() async {
         do {
             var all: [Contact] = []; var cursor: String?
@@ -142,12 +312,6 @@ struct AgentsView: View {
             personal = value; personalError = nil
         } catch { if !Task.isCancelled { personalError = L("个人助手暂时无法读取，其他助手仍可使用。", "Personal assistant unavailable. Other assistants are still available.") } }
     }
-}
-
-/// Keep the profile tint keyed to the selected assistant identity.
-private func assistantPaper(_ id: String, _ selected: Int?) -> Color {
-    let variant = selected.flatMap { (0..<24).contains($0) ? $0 : nil } ?? PortraitPreview.defaultVariant(for: id)
-    return [Color.purple, .mint, .blue, .orange, .pink, .yellow][variant % 6].opacity(0.12)
 }
 
 struct NativePersonalAgentState: Decodable, Sendable {

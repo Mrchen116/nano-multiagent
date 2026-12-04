@@ -47,6 +47,7 @@ struct ChatListView: View {
                     Text(L("本次没有本地缓存", "No local cache this time")).font(.callout.weight(.semibold))
                     Text(reason).font(.caption).foregroundStyle(.secondary)
                     Button(L("重试", "Retry")) { Task { await store.retryStorage() } }
+                        .buttonStyle(.crewdenChipAccent)
                 }.listRowSeparator(.hidden)
             }
             if store.pendingCount > 0 {
@@ -70,7 +71,11 @@ struct ChatListView: View {
                 } else { ProgressView(L("正在加载聊天…", "Loading conversations…")) }
             }
             if let error = store.listError, store.listPhase == .loaded || store.listPhase == .empty {
-                ErrorNotice(message: error); Button(L("重试", "Retry")) { Task { await store.retryListError() } }
+                CrewdenFeedbackBanner(error: error, retryTitle: L("重试", "Retry")) {
+                    Task { await store.retryListError() }
+                }
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                .listRowSeparator(.hidden)
             }
             if showPersonalRow {
                 if let chat = store.conversations.first(where: { $0.id == personalID }) {
@@ -92,7 +97,7 @@ struct ChatListView: View {
                 VStack(spacing: 10) {
                     Text(category == "all" ? L("还没有聊天", "No conversations yet") : L("这里还没有会话", "No conversations here yet"))
                         .font(.headline)
-                    Button(L("发起聊天", "Start a chat")) { newChat = true }.buttonStyle(.bordered)
+                    Button(L("发起聊天", "Start a chat")) { newChat = true }.buttonStyle(.crewdenPrimary)
                 }.frame(maxWidth: .infinity).padding(.vertical, 20).listRowSeparator(.hidden)
             }
         }
@@ -299,6 +304,7 @@ struct ChatListView: View {
             Label(L("无法加载聊天", "Could not load chats"), systemImage: "cloud").font(.callout.weight(.semibold))
             Text(store.readFailureBody(.list)).font(.caption).foregroundStyle(.secondary)
             Button(L("重试", "Retry")) { Task { await store.loadConversations() } }
+                .buttonStyle(.crewdenSecondary)
         }.listRowSeparator(.hidden)
     }
     private func categoryButton(_ value: String, _ title: String) -> some View {

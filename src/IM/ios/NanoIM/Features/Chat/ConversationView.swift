@@ -113,6 +113,7 @@ struct ConversationView: View {
                                     Text(store.readFailureBody(.timeline(conversationID)))
                                         .font(.caption).foregroundStyle(.secondary)
                                     Button(L("重试", "Retry")) { Task { await store.loadChat(conversationID) } }
+                                        .buttonStyle(.crewdenSecondary)
                                 }.frame(maxWidth: .infinity).padding(.vertical, 24)
                             } else if timelinePhase == .empty {
                                 ConversationStarters(store: store, conversation: conversation,
@@ -132,7 +133,7 @@ struct ConversationView: View {
                         if !store.checkingAccess.contains(conversationID) && store.before[conversationID] != nil {
                             Button(L("更早的消息", "Earlier messages")) {
                                 Task { await loadEarlier() }
-                            }.disabled(loadingHistory).frame(maxWidth: .infinity)
+                            }.buttonStyle(.crewdenChip).disabled(loadingHistory).frame(maxWidth: .infinity)
                             if loadingHistory { ProgressView(L("正在加载历史…", "Loading history…")).frame(maxWidth: .infinity) }
                         }
                         ForEach(items) { item in
@@ -237,6 +238,7 @@ struct ConversationView: View {
                         Text(L("无法确认聊天权限", "Could not confirm conversation access"))
                         Text(store.readFailureBody(.access(conversationID))).font(.caption).foregroundStyle(.secondary)
                         Button(L("重试", "Retry")) { Task { await store.retryAccess(conversationID) } }
+                            .buttonStyle(.crewdenSecondary)
                     } else {
                         ProgressView(L("正在确认聊天权限…", "Checking conversation access…"))
                     }
@@ -257,7 +259,7 @@ struct ConversationView: View {
                         Button(L("加入群聊", "Join group")) { Task {
                             do { let _: Conversation = try await store.client.send("/im/v1/conversations/\(conversationID.pathComponent)/join", body: EmptyResponse()); await store.inspectConversation(conversationID); await store.loadConversations() }
                             catch { store.errors[conversationID] = error.localizedDescription }
-                        } }
+                        } }.buttonStyle(.crewdenPrimary)
                     }
                 }.padding().frame(maxWidth: .infinity).background(.bar)
             } else { composer.disabled(conversation == nil) }
@@ -375,8 +377,13 @@ struct ConversationView: View {
                 }
             }
             if let pending = store.pending[conversationID], !store.sending.contains(conversationID) {
-                HStack { Text(L("等待核对发送结果", "Awaiting delivery confirmation")).font(.caption); Spacer(); Button(L("重试核对", "Retry")) { Task { await store.send(conversationID, retry: true) } } }
-                    .accessibilityHint(pending.content)
+                HStack(spacing: 8) {
+                    Text(L("等待核对发送结果", "Awaiting delivery confirmation")).font(.caption).foregroundStyle(NanoTheme.muted)
+                    Spacer()
+                    Button(L("重试核对", "Retry")) { Task { await store.send(conversationID, retry: true) } }
+                        .buttonStyle(.crewdenChipAccent)
+                }
+                .accessibilityHint(pending.content)
             }
             if !(store.attachments[conversationID] ?? []).isEmpty {
                 ScrollView(.horizontal) { HStack { ForEach(store.attachments[conversationID] ?? []) { item in
@@ -399,12 +406,15 @@ struct ConversationView: View {
                                     if item.uploading { ProgressView() }
                                     else {
                                         Button(L("移除", "Remove")) { store.removeUpload(conversationID, uploadID: item.id) }
+                                            .buttonStyle(.crewdenChip)
                                         if item.retryable {
                                             TimelineView(.periodic(from: .now, by: 1)) { context in
                                                 let seconds = max(0, Int(ceil((item.retryAt ?? .distantPast).timeIntervalSince(context.date))))
                                                 Button(seconds > 0 ? L("等待 \(seconds) 秒", "Wait \(seconds)s") : L("重试", "Retry")) {
                                                     Task { await store.retryUpload(conversationID, uploadID: item.id) }
-                                                }.disabled(seconds > 0)
+                                                }
+                                                .buttonStyle(.crewdenChipAccent)
+                                                .disabled(seconds > 0)
                                             }
                                         }
                                     }
@@ -416,7 +426,7 @@ struct ConversationView: View {
                 }.frame(maxHeight: 140).disabled(store.pending[conversationID] != nil)
                 Button(L("仅发送文字，保留附件", "Send text only; keep attachments")) {
                     Task { await store.send(conversationID, textOnly: true) }
-                }.font(.caption).disabled(voice.busy || uploading || store.pending[conversationID] != nil || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.buttonStyle(.crewdenOutline).disabled(voice.busy || uploading || store.pending[conversationID] != nil || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             if let completion { completionPanel(completion) }
             VoiceDraftStatus(voice: voice, draft: draft.wrappedValue)

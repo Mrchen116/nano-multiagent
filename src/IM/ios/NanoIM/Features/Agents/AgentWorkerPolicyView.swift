@@ -9,6 +9,7 @@ struct AgentWorkerPolicySection: View {
     var personal = false
     var serverRevokedRuntimes: [String] = []
     var disabled = false
+    var embeddedInCard = false
     var onWorkersRefreshed: (([WorkerRuntimeCatalogItem]) -> Void)? = nil
 
     private var nodeEnabledRuntimes: [String] {
@@ -30,47 +31,53 @@ struct AgentWorkerPolicySection: View {
 
     var body: some View {
         if draft.work_mode != "single_thread" || personal {
-            Section(L("后台执行引擎与模型", "Background execution engines & models")) {
-                NavigationLink {
-                    AgentWorkerPolicyDetailView(
-                        draft: $draft,
-                        capabilities: capabilities,
-                        client: client,
-                        nodeID: nodeID,
-                        personal: personal,
-                        serverRevokedRuntimes: serverRevokedRuntimes,
-                        disabled: disabled,
-                        onWorkersRefreshed: onWorkersRefreshed
-                    )
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(draft.worker_policy == nil ? L("跟随节点默认", "Inheriting node defaults") : L("已自定义", "Customized"))
-                                .font(.subheadline.weight(.semibold))
-                            if !revokedRuntimes.isEmpty {
-                                Text(L("\(revokedRuntimes.count) 项已停用", "\(revokedRuntimes.count) disabled"))
-                                    .font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.orange.opacity(0.18), in: Capsule())
-                                    .foregroundStyle(.orange)
-                            }
-                        }
-                        Text(
-                            L("默认：", "Default: ") + WorkerRuntimeOrder.displayName(effectiveDefault)
-                            + " · " + L("已开放 \(effectiveAllowed.count) 个引擎", "\(effectiveAllowed.count) enabled")
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 2)
-                }
-                if let validationError = draft.workerPolicyValidationError(capabilities: capabilities, personal: personal, serverRevoked: serverRevokedRuntimes) {
-                    Text(validationError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+            if embeddedInCard {
+                rowContent
+            } else {
+                CrewdenSection(L("后台执行引擎与模型", "Background execution engines & models")) {
+                    rowContent
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var rowContent: some View {
+        let subtitle = L("默认：", "Default: ") + WorkerRuntimeOrder.displayName(effectiveDefault)
+            + " · " + L("已开放 \(effectiveAllowed.count) 个引擎", "\(effectiveAllowed.count) enabled")
+        NavigationLink {
+            AgentWorkerPolicyDetailView(
+                draft: $draft,
+                capabilities: capabilities,
+                client: client,
+                nodeID: nodeID,
+                personal: personal,
+                serverRevokedRuntimes: serverRevokedRuntimes,
+                disabled: disabled,
+                onWorkersRefreshed: onWorkersRefreshed
+            )
+        } label: {
+            CrewdenNavRow(
+                title: embeddedInCard
+                    ? L("后台执行引擎与模型", "Background engines & models")
+                    : (draft.worker_policy == nil ? L("跟随节点默认", "Inheriting node defaults") : L("已自定义", "Customized")),
+                subtitle: subtitle,
+                detail: !revokedRuntimes.isEmpty
+                    ? L("\(revokedRuntimes.count) 项已停用", "\(revokedRuntimes.count) disabled")
+                    : (draft.worker_policy == nil ? L("跟随节点", "Node default") : L("已自定义", "Custom")),
+                detailColor: !revokedRuntimes.isEmpty ? .orange : (draft.worker_policy == nil ? NanoTheme.muted : NanoTheme.accent),
+                symbol: "cpu",
+                tone: !revokedRuntimes.isEmpty ? .warm : .neutral
+            )
+        }
+        .buttonStyle(.plain)
+
+        if let validationError = draft.workerPolicyValidationError(capabilities: capabilities, personal: personal, serverRevoked: serverRevokedRuntimes) {
+            Text(validationError)
+                .font(.caption)
+                .foregroundStyle(.red)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 10)
         }
     }
 }
@@ -123,125 +130,128 @@ struct AgentWorkerPolicyDetailView: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                Text(
-                    draft.worker_policy == nil
-                    ? L("当前自动跟随节点开放的全部引擎与默认模型；调整下方任意项后将切换为自定义子集。", "Automatically inherits all engines enabled on this computer; edit any item below to customize.")
-                    : L("当前已锁定为下方勾选的引擎子集；可随时恢复跟随节点默认。", "Locked to the selected engines below; you can reset to node defaults anytime.")
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        CrewdenFormPage {
+            CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(
+                        draft.worker_policy == nil
+                        ? L("当前自动跟随节点开放的全部引擎与默认模型；调整下方任意项后将切换为自定义子集。", "Automatically inherits all engines enabled on this computer; edit any item below to customize.")
+                        : L("当前已锁定为下方勾选的引擎子集；可随时恢复跟随节点默认。", "Locked to the selected engines below; you can reset to node defaults anytime.")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(NanoTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
 
-                if draft.worker_policy != nil {
-                    Button(L("恢复跟随节点默认", "Reset to node defaults")) {
-                        draft.worker_policy = nil
-                    }
-                    .disabled(disabled)
-                }
-
-                if let client, let nodeID, !nodeID.isEmpty {
-                    Button {
-                        Task { await refreshWorkers(client: client, nodeID: nodeID) }
-                    } label: {
-                        HStack {
-                            Text(refreshing ? L("正在刷新模型…", "Refreshing models…") : L("刷新节点引擎与模型", "Refresh node engines & models"))
-                            if refreshing { Spacer(); ProgressView() }
+                    HStack(spacing: 8) {
+                        if draft.worker_policy != nil {
+                            Button(L("恢复跟随节点默认", "Reset to node defaults")) {
+                                draft.worker_policy = nil
+                            }
+                            .buttonStyle(.crewdenOutline)
+                            .disabled(disabled)
+                        }
+                        if let client, let nodeID, !nodeID.isEmpty {
+                            Button {
+                                Task { await refreshWorkers(client: client, nodeID: nodeID) }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if refreshing { ProgressView().controlSize(.mini).tint(NanoTheme.accent) }
+                                    Text(refreshing ? L("刷新中…", "Refreshing…") : L("刷新引擎与模型", "Refresh engines & models"))
+                                }
+                            }
+                            .buttonStyle(.crewdenSecondary)
+                            .disabled(disabled || refreshing)
                         }
                     }
-                    .disabled(disabled || refreshing)
-                }
-
-                if let refreshError {
-                    Text(refreshError).font(.caption).foregroundStyle(.red)
                 }
             }
+
+            CrewdenFeedbackBanner(error: refreshError)
 
             if !revokedRuntimes.isEmpty {
-                Section {
-                    Text(L("节点已停用：\(revokedRuntimes.map(WorkerRuntimeOrder.displayName).joined(separator: "、"))。移除后即可保存。", "Disabled on node: \(revokedRuntimes.map(WorkerRuntimeOrder.displayName).joined(separator: ", ")). Remove before saving."))
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                    Button(L("移除已停用引擎", "Remove disabled engines")) {
-                        removeRevoked()
+                CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(L("节点已停用：\(revokedRuntimes.map(WorkerRuntimeOrder.displayName).joined(separator: "、"))。移除后即可保存。", "Disabled on node: \(revokedRuntimes.map(WorkerRuntimeOrder.displayName).joined(separator: ", ")). Remove before saving."))
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button(L("移除已停用引擎", "Remove disabled engines")) {
+                            removeRevoked()
+                        }
+                        .buttonStyle(.crewdenDestructive)
+                        .disabled(disabled)
                     }
-                    .disabled(disabled)
                 }
             }
 
-            Section(L("可用引擎", "Available engines")) {
-                ForEach(visibleRuntimes, id: \.self) { rt in
+            CrewdenSection(L("可用引擎", "Available engines")) {
+                ForEach(Array(visibleRuntimes.enumerated()), id: \.element) { index, rt in
+                    if index > 0 { CrewdenDivider() }
                     let entry = catalog.first(where: { $0.runtime == rt })
                     let isRevoked = revokedRuntimes.contains(rt)
                     let isChecked = effectiveAllowed.contains(rt)
                     let isDefault = isChecked && effectiveDefault == rt
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Toggle(isOn: Binding(
-                            get: { isChecked },
-                            set: { _ in toggleRuntime(rt) }
-                        )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(WorkerRuntimeOrder.displayName(rt)).font(.subheadline.weight(.semibold))
-                                Text(statusLine(runtime: rt, entry: entry, isRevoked: isRevoked))
-                                    .font(.caption)
-                                    .foregroundStyle(isRevoked ? .orange : .secondary)
-                            }
-                        }
+                        CrewdenToggleRow(
+                            title: WorkerRuntimeOrder.displayName(rt),
+                            subtitle: statusLine(runtime: rt, entry: entry, isRevoked: isRevoked),
+                            symbol: rt == "dsh" ? "sparkles" : "terminal",
+                            tone: isRevoked ? .warm : (isDefault ? .brand : .neutral),
+                            isOn: Binding(
+                                get: { isChecked },
+                                set: { _ in toggleRuntime(rt) }
+                            )
+                        )
                         .disabled(disabled)
 
                         if isChecked && !isRevoked {
-                            HStack(spacing: 12) {
+                            HStack(spacing: 8) {
                                 Button(isDefault ? L("当前默认引擎", "Default engine") : L("设为默认", "Set as default")) {
                                     setDefaultRuntime(rt)
                                 }
-                                .buttonStyle(.bordered)
-                                .tint(isDefault ? NanoTheme.accent : .secondary)
-                                .controlSize(.small)
+                                .buttonStyle(CrewdenButtonStyle(isDefault ? .compactChipAccent : .compactChip))
                                 .disabled(disabled || isDefault || effectiveAllowed.count <= 1)
 
                                 Spacer()
-                            }
-                        }
-                    }
-                    .padding(.vertical, 4)
 
-                    if isChecked && !isRevoked {
-                        NavigationLink {
-                            AgentWorkerRuntimeModelsView(
-                                runtime: rt,
-                                entry: entry,
-                                dshModels: capabilities?.models ?? [],
-                                platformDefaultModel: capabilities?.platform_default_model,
-                                draft: $draft,
-                                nodeEnabledRuntimes: nodeEnabledRuntimes,
-                                disabled: disabled,
-                                refreshing: refreshing,
-                                refreshError: refreshError,
-                                onRefreshWorkers: (client != nil && !(nodeID ?? "").isEmpty)
-                                    ? { await refreshWorkers(client: client!, nodeID: nodeID!) }
-                                    : nil
-                            )
-                        } label: {
-                            HStack {
-                                Text(L("\(WorkerRuntimeOrder.displayName(rt)) 模型设置", "\(WorkerRuntimeOrder.displayName(rt)) model settings"))
-                                    .font(.footnote)
-                                Spacer()
-                                if draft.worker_policy?.runtime_models?[rt] != nil {
-                                    Text(L("已自定义", "Customized"))
-                                        .font(.caption)
-                                        .foregroundStyle(NanoTheme.accent)
+                                NavigationLink {
+                                    AgentWorkerRuntimeModelsView(
+                                        runtime: rt,
+                                        entry: entry,
+                                        dshModels: capabilities?.models ?? [],
+                                        platformDefaultModel: capabilities?.platform_default_model,
+                                        draft: $draft,
+                                        nodeEnabledRuntimes: nodeEnabledRuntimes,
+                                        disabled: disabled,
+                                        refreshing: refreshing,
+                                        refreshError: refreshError,
+                                        onRefreshWorkers: (client != nil && !(nodeID ?? "").isEmpty)
+                                            ? { await refreshWorkers(client: client!, nodeID: nodeID!) }
+                                            : nil
+                                    )
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(draft.worker_policy?.runtime_models?[rt] != nil ? L("模型 · 已自定义", "Models · Custom") : L("模型设置", "Models"))
+                                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(NanoTheme.accent)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(NanoTheme.softAccent, in: Capsule())
                                 }
+                                .buttonStyle(.plain)
                             }
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, 10)
                         }
                     }
                 }
             }
 
             if let error = draft.workerPolicyValidationError(capabilities: capabilities, personal: personal, serverRevoked: serverRevokedRuntimes) {
-                Section {
-                    Text(error).font(.caption).foregroundStyle(.red)
-                }
+                CrewdenFeedbackBanner(error: error)
             }
         }
         .navigationTitle(L("后台执行引擎", "Background engines"))
@@ -412,8 +422,8 @@ struct AgentWorkerRuntimeModelsView: View {
     }
 
     var body: some View {
-        Form {
-            Section(L("默认模型覆盖", "Default model override")) {
+        CrewdenFormPage {
+            CrewdenSection(L("默认模型覆盖", "Default model override")) {
                 let hasDiscovered = !discoveredModels.isEmpty
                 let staleSavedDefault: String? = {
                     guard let saved = currentModelPolicy?.default_model, !saved.isEmpty,
@@ -426,70 +436,92 @@ struct AgentWorkerRuntimeModelsView: View {
                 let excludesDefault = isRestricted && (catalogDefaultModel == nil || !whitelist.contains(catalogDefaultModel!))
 
                 if hasDiscovered && !options.isEmpty {
-                    Picker(L("默认模型", "Default model"), selection: Binding(
-                        get: { currentModelPolicy?.default_model ?? "" },
-                        set: { nextVal in
-                            updateModelPolicy(defaultModel: nextVal.isEmpty ? nil : nextVal, allowedModels: currentModelPolicy?.allowed_models)
+                    let selectedModelLabel: String = {
+                        let current = currentModelPolicy?.default_model ?? ""
+                        if current.isEmpty {
+                            return catalogDefaultModel.map { L("跟随引擎默认（\($0)）", "Follow engine default (\($0))") } ?? L("跟随引擎默认", "Follow engine default")
                         }
-                    )) {
-                        if !excludesDefault {
-                            Text(catalogDefaultModel.map { L("跟随引擎默认（\($0)）", "Follow engine default (\($0))") } ?? L("跟随引擎默认", "Follow engine default")).tag("")
+                        if let matched = options.first(where: { $0.id == current }) {
+                            return discoveredModels.contains(where: { $0.id == matched.id })
+                                ? matched.displayLabel
+                                : L("已保存：\(matched.id)（不在当前可用列表中）", "Saved: \(matched.id) (not in current catalog)")
                         }
-                        if let saved = currentModelPolicy?.default_model, !saved.isEmpty,
-                           !options.contains(where: { $0.id == saved }) {
-                            let outsideOnly = discoveredModels.contains(where: { $0.id == saved })
-                            Text(
-                                outsideOnly
-                                ? L("已保存：\(saved)（不在当前白名单内）", "Saved: \(saved) (outside allowlist)")
-                                : L("已保存：\(saved)（不在当前可用列表中）", "Saved: \(saved) (not in current catalog)")
-                            ).tag(saved)
+                        return current
+                    }()
+                    Menu {
+                        Picker(L("默认模型", "Default model"), selection: Binding(
+                            get: { currentModelPolicy?.default_model ?? "" },
+                            set: { nextVal in
+                                updateModelPolicy(defaultModel: nextVal.isEmpty ? nil : nextVal, allowedModels: currentModelPolicy?.allowed_models)
+                            }
+                        )) {
+                            if !excludesDefault {
+                                Text(catalogDefaultModel.map { L("跟随引擎默认（\($0)）", "Follow engine default (\($0))") } ?? L("跟随引擎默认", "Follow engine default")).tag("")
+                            }
+                            if let saved = currentModelPolicy?.default_model, !saved.isEmpty,
+                               !options.contains(where: { $0.id == saved }) {
+                                let outsideOnly = discoveredModels.contains(where: { $0.id == saved })
+                                Text(
+                                    outsideOnly
+                                    ? L("已保存：\(saved)（不在当前白名单内）", "Saved: \(saved) (outside allowlist)")
+                                    : L("已保存：\(saved)（不在当前可用列表中）", "Saved: \(saved) (not in current catalog)")
+                                ).tag(saved)
+                            }
+                            ForEach(options) { opt in
+                                let isStale = !discoveredModels.contains(where: { $0.id == opt.id })
+                                Text(
+                                    isStale
+                                    ? L("已保存：\(opt.id)（不在当前可用列表中）", "Saved: \(opt.id) (not in current catalog)")
+                                    : opt.displayLabel
+                                ).tag(opt.id)
+                            }
                         }
-                        ForEach(options) { opt in
-                            let isStale = !discoveredModels.contains(where: { $0.id == opt.id })
-                            Text(
-                                isStale
-                                ? L("已保存：\(opt.id)（不在当前可用列表中）", "Saved: \(opt.id) (not in current catalog)")
-                                : opt.displayLabel
-                            ).tag(opt.id)
+                    } label: {
+                        CrewdenRow(L("默认模型", "Default model"), subtitle: selectedModelLabel, symbol: "cpu", tone: .brand) {
+                            Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
                         }
                     }
+                    .buttonStyle(.plain)
                     .disabled(disabled)
                 } else if hasDiscovered && isRestricted {
                     Text(L("请先在下方白名单勾选至少 1 个允许模型，随后可在此指定默认模型。", "Select at least one allowed model below first to choose a default model."))
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(NanoTheme.muted)
+                        .padding(14)
                 } else {
-                    Text(unavailableReason)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(unavailableReason)
+                            .font(.caption)
+                            .foregroundStyle(NanoTheme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
 
-                    if let onRefreshWorkers {
-                        Button {
-                            Task { await onRefreshWorkers() }
-                        } label: {
-                            HStack {
-                                Text(refreshing ? L("正在刷新模型…", "Refreshing models…") : L("刷新可用模型", "Refresh available models"))
-                                if refreshing { Spacer(); ProgressView() }
+                        if let onRefreshWorkers {
+                            Button {
+                                Task { await onRefreshWorkers() }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if refreshing { ProgressView().controlSize(.mini).tint(NanoTheme.accent) }
+                                    Text(refreshing ? L("正在刷新模型…", "Refreshing models…") : L("刷新可用模型", "Refresh available models"))
+                                }
+                            }
+                            .buttonStyle(.crewdenSecondary)
+                            .disabled(disabled || refreshing)
+                        }
+
+                        if let stale = staleSavedDefault {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(L("已保存默认模型：\(stale)（不在当前可用列表中）", "Saved default model: \(stale) (not in current catalog)"))
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                                Button(L("恢复跟随引擎默认", "Reset to engine default")) {
+                                    updateModelPolicy(defaultModel: nil, allowedModels: currentModelPolicy?.allowed_models)
+                                }
+                                .buttonStyle(.crewdenOutline)
+                                .disabled(disabled)
                             }
                         }
-                        .disabled(disabled || refreshing)
                     }
-
-                    if let refreshError {
-                        Text(refreshError).font(.caption).foregroundStyle(.red)
-                    }
-
-                    if let stale = staleSavedDefault {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(L("已保存默认模型：\(stale)（不在当前可用列表中）", "Saved default model: \(stale) (not in current catalog)"))
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                            Button(L("恢复跟随引擎默认", "Reset to engine default")) {
-                                updateModelPolicy(defaultModel: nil, allowedModels: currentModelPolicy?.allowed_models)
-                            }
-                            .disabled(disabled)
-                        }
-                    }
+                    .padding(14)
                 }
 
                 let effectiveSelectedModel = currentModelPolicy?.default_model ?? catalogDefaultModel
@@ -497,95 +529,112 @@ struct AgentWorkerRuntimeModelsView: View {
                 let supportedEfforts = selectedOpt?.reasoning_efforts ?? []
                 let savedEffort = currentModelPolicy?.reasoning_effort ?? ""
                 if !supportedEfforts.isEmpty || !savedEffort.isEmpty {
-                    Picker(L("默认推理强度", "Default reasoning effort"), selection: Binding(
-                        get: { savedEffort },
-                        set: { nextVal in
-                            updateModelPolicy(
-                                defaultModel: currentModelPolicy?.default_model,
-                                allowedModels: currentModelPolicy?.allowed_models,
-                                reasoningEffort: nextVal.isEmpty ? nil : nextVal,
-                                explicitEffort: true
-                            )
+                    CrewdenDivider()
+                    let effortTitle = savedEffort.isEmpty
+                        ? (selectedOpt?.default_reasoning_effort.map { L("跟随模型默认（\($0)）", "Follow model default (\($0))") } ?? L("跟随模型默认", "Follow model default"))
+                        : savedEffort
+                    Menu {
+                        Picker(L("默认推理强度", "Default reasoning effort"), selection: Binding(
+                            get: { savedEffort },
+                            set: { nextVal in
+                                updateModelPolicy(
+                                    defaultModel: currentModelPolicy?.default_model,
+                                    allowedModels: currentModelPolicy?.allowed_models,
+                                    reasoningEffort: nextVal.isEmpty ? nil : nextVal,
+                                    explicitEffort: true
+                                )
+                            }
+                        )) {
+                            Text(
+                                selectedOpt?.default_reasoning_effort.map {
+                                    L("跟随模型默认（\($0)）", "Follow model default (\($0))")
+                                } ?? L("跟随模型默认", "Follow model default")
+                            ).tag("")
+                            if !savedEffort.isEmpty && !supportedEfforts.contains(savedEffort) {
+                                Text(savedEffort).tag(savedEffort)
+                            }
+                            ForEach(supportedEfforts, id: \.self) { level in
+                                Text(level).tag(level)
+                            }
                         }
-                    )) {
-                        Text(
-                            selectedOpt?.default_reasoning_effort.map {
-                                L("跟随模型默认（\($0)）", "Follow model default (\($0))")
-                            } ?? L("跟随模型默认", "Follow model default")
-                        ).tag("")
-                        if !savedEffort.isEmpty && !supportedEfforts.contains(savedEffort) {
-                            Text(savedEffort).tag(savedEffort)
-                        }
-                        ForEach(supportedEfforts, id: \.self) { level in
-                            Text(level).tag(level)
+                    } label: {
+                        CrewdenRow(L("默认推理强度", "Default reasoning effort"), subtitle: effortTitle, symbol: "gauge.with.dots.needle.67percent", tone: .neutral) {
+                            Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
                         }
                     }
+                    .buttonStyle(.plain)
                     .disabled(disabled)
                 }
             }
 
-            Section(L("允许调用的模型范围", "Allowed models")) {
-                Picker(L("模型范围", "Scope"), selection: Binding(
-                    get: { isRestricted ? "whitelist" : "all" },
-                    set: { mode in
-                        if mode == "all" {
-                            updateModelPolicy(defaultModel: currentModelPolicy?.default_model, allowedModels: nil)
-                        } else {
-                            let initial: [String]
-                            if !discoveredModels.isEmpty {
-                                let preferred = catalogDefaultModel.flatMap { def in discoveredModels.contains(where: { $0.id == def }) ? def : nil } ?? discoveredModels[0].id
-                                initial = [preferred]
-                            } else if let def = currentModelPolicy?.default_model, !def.isEmpty {
-                                initial = [def]
-                            } else {
-                                initial = []
-                            }
-                            let nextDefault = currentModelPolicy?.default_model.flatMap { initial.contains($0) ? $0 : nil }
-                                ?? (catalogDefaultModel.flatMap { initial.contains($0) ? nil : initial.first } ?? initial.first)
-                            updateModelPolicy(defaultModel: nextDefault, allowedModels: initial)
-                        }
-                    }
-                )) {
-                    Text(L("开放全部可用模型（默认）", "Allow all available models")).tag("all")
-                    Text(L("收紧为指定白名单", "Restrict to allowlist")).tag("whitelist")
-                }
-                .disabled(disabled || (discoveredModels.isEmpty && !isRestricted))
+            CrewdenFeedbackBanner(error: refreshError)
 
-                if discoveredModels.isEmpty && !isRestricted {
-                    Text(L("获取可用模型列表后即可收紧为指定白名单。", "Refresh available models first to restrict this engine to an allowlist."))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            CrewdenSection(L("允许调用的模型范围", "Allowed models")) {
+                VStack(alignment: .leading, spacing: 10) {
+                    CrewdenSegmentControl(
+                        options: [
+                            CrewdenSegmentOption(value: "all", title: L("开放全部可用模型", "Allow all models")),
+                            CrewdenSegmentOption(value: "whitelist", title: L("指定白名单", "Allowlist")),
+                        ],
+                        selection: Binding(
+                            get: { isRestricted ? "whitelist" : "all" },
+                            set: { mode in
+                                if mode == "all" {
+                                    updateModelPolicy(defaultModel: currentModelPolicy?.default_model, allowedModels: nil)
+                                } else {
+                                    let initial: [String]
+                                    if !discoveredModels.isEmpty {
+                                        let preferred = catalogDefaultModel.flatMap { def in discoveredModels.contains(where: { $0.id == def }) ? def : nil } ?? discoveredModels[0].id
+                                        initial = [preferred]
+                                    } else if let def = currentModelPolicy?.default_model, !def.isEmpty {
+                                        initial = [def]
+                                    } else {
+                                        initial = []
+                                    }
+                                    let nextDefault = currentModelPolicy?.default_model.flatMap { initial.contains($0) ? $0 : nil }
+                                        ?? (catalogDefaultModel.flatMap { initial.contains($0) ? nil : initial.first } ?? initial.first)
+                                    updateModelPolicy(defaultModel: nextDefault, allowedModels: initial)
+                                }
+                            }
+                        ),
+                        disabled: disabled || (discoveredModels.isEmpty && !isRestricted)
+                    )
+
+                    if discoveredModels.isEmpty && !isRestricted {
+                        Text(L("获取可用模型列表后即可收紧为指定白名单。", "Refresh available models first to restrict this engine to an allowlist."))
+                            .font(.caption)
+                            .foregroundStyle(NanoTheme.muted)
+                    }
                 }
+                .padding(14)
 
                 if isRestricted {
                     ForEach(discoveredModels) { opt in
-                        Toggle(opt.displayLabel, isOn: Binding(
-                            get: { whitelist.contains(opt.id) },
-                            set: { on in
-                                var next = whitelist
-                                if on { if !next.contains(opt.id) { next.append(opt.id) } }
-                                else { next.removeAll { $0 == opt.id } }
-                                var nextDefault = currentModelPolicy?.default_model
-                                if let d = nextDefault, !next.contains(d) { nextDefault = next.first }
-                                if nextDefault == nil && (catalogDefaultModel == nil || !next.contains(catalogDefaultModel!)) {
-                                    nextDefault = next.first
+                        CrewdenDivider()
+                        CrewdenToggleRow(
+                            title: opt.displayLabel,
+                            isOn: Binding(
+                                get: { whitelist.contains(opt.id) },
+                                set: { on in
+                                    var next = whitelist
+                                    if on { if !next.contains(opt.id) { next.append(opt.id) } }
+                                    else { next.removeAll { $0 == opt.id } }
+                                    var nextDefault = currentModelPolicy?.default_model
+                                    if let d = nextDefault, !next.contains(d) { nextDefault = next.first }
+                                    if nextDefault == nil && (catalogDefaultModel == nil || !next.contains(catalogDefaultModel!)) {
+                                        nextDefault = next.first
+                                    }
+                                    updateModelPolicy(defaultModel: nextDefault, allowedModels: next)
                                 }
-                                updateModelPolicy(defaultModel: nextDefault, allowedModels: next)
-                            }
-                        ))
+                            )
+                        )
                         .disabled(disabled)
                     }
 
                     ForEach(whitelist.filter { id in !discoveredModels.contains(where: { $0.id == id }) }, id: \.self) { customID in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(customID).font(.caption.monospaced())
-                                Text(L("不在当前可用列表中", "Not in current catalog"))
-                                    .font(.caption2)
-                                    .foregroundStyle(.orange)
-                            }
-                            Spacer()
-                            Button(role: .destructive) {
+                        CrewdenDivider()
+                        CrewdenRow(customID, subtitle: L("不在当前可用列表中", "Not in current catalog")) {
+                            Button(L("移除", "Remove"), role: .destructive) {
                                 var next = whitelist
                                 next.removeAll { $0 == customID }
                                 var nextDefault = currentModelPolicy?.default_model
@@ -594,17 +643,18 @@ struct AgentWorkerRuntimeModelsView: View {
                                     nextDefault = next.first
                                 }
                                 updateModelPolicy(defaultModel: nextDefault, allowedModels: next)
-                            } label: {
-                                Image(systemName: "minus.circle")
                             }
+                            .buttonStyle(.crewdenChip)
                             .disabled(disabled)
                         }
                     }
 
                     if discoveredModels.isEmpty {
+                        CrewdenDivider()
                         Text(L("当前暂无可用模型列表，可先刷新模型或切回「开放全部可用模型」。", "No discovered models available yet. Refresh models or switch back to allowing all available models."))
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(NanoTheme.muted)
+                            .padding(14)
                     }
                 }
             }
