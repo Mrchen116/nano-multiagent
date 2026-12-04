@@ -185,7 +185,13 @@ struct VoiceDraftButton: View {
                 if voice.isHolding { voice.cancel() }
             }
         }
-        .onDisappear { touching = false }
+        .onDisappear {
+            let wasTouching = touching
+            touching = false
+            // Cancel if the trigger unmounts mid-hold (e.g. attachment upload completes and flips layout).
+            // Locked mode has already transitioned phase to .locked before unmount, so it stays active.
+            if wasTouching && voice.isHolding { voice.cancel() }
+        }
     }
 
     @ViewBuilder

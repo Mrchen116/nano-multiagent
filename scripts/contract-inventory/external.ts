@@ -27,6 +27,7 @@ const contracts: Record<string, string[]> = {
     'GET /users/me/messages/{}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date',
   ],
   [gmailCallback]: ['fetch POST tokenUrl','fetch GET {}/users/me/profile'],
+  'apps/im-server/src/audio-transcriptions.ts': ['fetch POST https://api.openai.com/v1/audio/transcriptions'],
   'apps/im-server/src/mailer.ts': ['fetch POST https://api.resend.com/emails'],
   'apps/im-server/src/oauth.ts': ['fetch GET https://api.github.com/user', 'fetch GET https://api.github.com/user/emails'],
   [wechat + 'ilink.ts']: [

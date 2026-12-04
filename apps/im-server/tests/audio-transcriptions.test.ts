@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../src/server.js";
@@ -21,7 +22,7 @@ async function fixture() {
     method: "POST", url: "/im/v1/audio/transcriptions", payload,
     headers: { authorization: `Bearer ${token}`, "content-type": mime },
   });
-  return { post, audio };
+  return { app, access_token, post, audio };
 }
 
 it("transcribes for an ordinary personal account with the IM key and original audio", async () => {
@@ -86,4 +87,35 @@ it("keeps invalid speech distinct from an upstream failure or deadline", async (
   expect((await post()).statusCode).toBe(502);
   const deadline = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
   try { expect((await post()).statusCode).toBe(504); } finally { deadline.mockRestore(); }
+});
+
+it("aborts upstream transcription on client disconnect so an immediate retry is not blocked", async () => {
+  const { app, access_token, post, audio } = await fixture();
+  vi.stubEnv("IM_OPENAI_TRANSCRIPTION_API_KEY", "test-key");
+  const address = await app.listen({ host: "127.0.0.1", port: 0 });
+  let upstreamAborted = false;
+  const upstream = vi.fn<typeof fetch>()
+    .mockImplementationOnce((_url, options) => new Promise<Response>((_resolve, reject) => {
+      options?.signal?.addEventListener("abort", () => {
+        upstreamAborted = true;
+        reject(new DOMException("Aborted", "AbortError"));
+      }, { once: true });
+    }))
+    .mockResolvedValueOnce(Response.json({ text: "重录成功。" }));
+  vi.stubGlobal("fetch", upstream);
+
+  const clientReq = http.request(`${address}/im/v1/audio/transcriptions`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${access_token}`, "content-type": "audio/mp4" },
+  });
+  clientReq.on("error", () => {});
+  clientReq.end(audio);
+
+  await vi.waitFor(() => expect(upstream).toHaveBeenCalledTimes(1));
+  clientReq.destroy();
+  await vi.waitFor(() => expect(upstreamAborted).toBe(true));
+
+  const retry = await post();
+  expect(retry.statusCode).toBe(200);
+  expect(retry.json()).toEqual({ text: "重录成功。" });
 });

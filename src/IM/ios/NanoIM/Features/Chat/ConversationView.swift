@@ -420,7 +420,7 @@ struct ConversationView: View {
             }
             if let completion { completionPanel(completion) }
             VoiceDraftStatus(voice: voice, draft: draft.wrappedValue)
-            let hasSendable = !(store.drafts[conversationID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasSendable = !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !(store.attachments[conversationID] ?? []).isEmpty
             let voiceEnabled = store.pending[conversationID] == nil && !store.sending.contains(conversationID)
             if voice.isLocked {
@@ -849,6 +849,10 @@ struct ComposerTextView: UIViewRepresentable {
             view.becomeFirstResponder()
         }
     }
+    static func dismantleUIView(_ uiView: PasteTextView, coordinator: Coordinator) {
+        coordinator.parent.editing = false
+        coordinator.parent.composing = false
+    }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: PasteTextView, context: Context) -> CGSize? {
         guard let width = proposal.width else { return nil }
         let height = min(130, max(40, uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height))
@@ -865,7 +869,7 @@ struct ComposerTextView: UIViewRepresentable {
         }
         func textViewDidChangeSelection(_ textView: UITextView) { if !updating { updateSelection(textView) } }
         func textViewDidBeginEditing(_ textView: UITextView) { if !updating { parent.editing = true; updateSelection(textView) } }
-        func textViewDidEndEditing(_ textView: UITextView) { if !updating { parent.editing = false } }
+        func textViewDidEndEditing(_ textView: UITextView) { if !updating { parent.editing = false; parent.composing = false } }
         private func updateSelection(_ textView: UITextView) { parent.selection = textView.selectedRange; parent.composing = textView.markedTextRange != nil }
     }
     final class PasteTextView: UITextView {
