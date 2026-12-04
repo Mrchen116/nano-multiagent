@@ -162,6 +162,8 @@ def test_t1_organic_intro_and_oracle_files_no_leakage(tmp_path: Path) -> None:
     assert len(oracle["role_md"]) <= 2000
     assert "sign contracts" in oracle["role_md"]
     assert oracle["memory_md"].count("## 主动性与介入偏好") == 1
+    assert "## Topics" not in oracle["memory_md"]
+    assert "## Core Index" in oracle["memory_md"]
     assert "proactivity-signals.md" not in oracle["memory_md"]
     assert "knowledge/owner-boundaries.md" in oracle["memory_md"]
     assert_no_truth_leakage(
