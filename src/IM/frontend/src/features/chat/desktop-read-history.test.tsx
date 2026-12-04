@@ -34,3 +34,32 @@ it("opens read text and replies from an offline cold start, including a topic wi
   expect(await screen.findByText("Saved reply body")).toBeVisible();
   expect(api.mock.calls.every(([url])=>String(url).startsWith("/desktop/"))).toBe(true);
 });
+
+it("discards a delayed visible-text admission after a manual clear", async () => {
+  const {DesktopHistorySession} = await import("./desktop-history-session");
+  const {desktopHistoryApi} = await import("../../desktop/desktop-api");
+  useAuthStore.getState().setSession({access_token:"test",user},true);
+  const directory = {generation:"old",user_id:user.id,im_origin:origin,bytes:0,conversations:[]};
+  vi.spyOn(desktopHistoryApi,"state").mockImplementation(async () => ({...directory}));
+  const write = vi.spyOn(desktopHistoryApi,"write").mockImplementation(async () => {
+    directory.generation = "cleared";
+    return {generation:"cleared",bytes:0};
+  });
+  let reply!: (res:Response)=>void;
+  const remote = vi.spyOn(globalThis,"fetch").mockImplementation(() => new Promise(resolve => {reply=resolve;}));
+  const session = new DesktopHistorySession(user.id,origin);
+  session.start();
+  await vi.waitFor(() => expect(session.snapshot()).not.toBeNull());
+  const oldVisit = session.visitGeneration();
+  const pending = session.seen("c","Chat",["r"],oldVisit);
+  await vi.waitFor(() => expect(remote).toHaveBeenCalledTimes(1));
+  await session.invalidate({action:"clear"});
+  reply(Response.json({access:"member",dissolved_at:null,execution_cleanup_revision:0,items:[
+    {id:"r",message:{id:"r",root_id:"root",author:"Alice",text:"old body",created_at:"2026-12-03T12:00:00Z",position:1}},
+  ]}));
+  await pending;
+  await session.seen("c","Chat",["r"],oldVisit);
+  expect(write.mock.calls.map(([arg])=>arg.action)).toEqual(["clear"]);
+  expect(remote).toHaveBeenCalledTimes(1);
+  session.stop();
+});

@@ -1,5 +1,5 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { DesktopHistoryConversation } from "@nano/product-contracts/desktop-http";
 import { getDesktopBootContext } from "../../desktop/desktop-context";
 import { useTranslation } from "../../i18n";
@@ -154,6 +154,7 @@ export function DesktopPendingHistory({chat,root,onOpen,onClose}: {chat:DesktopH
 export function DesktopHistorySettings() {
   const {session,directory} = useDesktopHistory();
   const {t} = useTranslation();
+  const client = useQueryClient();
   const [busy,setBusy] = useState(false);
   const [failed,setFailed] = useState(false);
   if (!session || !directory) return null;
@@ -164,7 +165,14 @@ export function DesktopHistorySettings() {
     <p>{t("chat.messagePane.localTextScope")}</p>
     <button className="im-btn" type="button" disabled={busy || !bytes} onClick={async () => {
       setBusy(true); setFailed(false);
-      try { await session.invalidate({action:"clear"}); } catch { setFailed(true); } finally { setBusy(false); }
+      try {
+        await session.invalidate({action:"clear"});
+        // Returning from Settings while offline must not reopen a pre-clear React Query page.
+        for (const kind of ["messages","message-context","message-process","thread","conversation-detail"]) {
+          client.removeQueries({queryKey:["chat",kind]});
+        }
+        client.removeQueries({queryKey:["desktop-read-text"]});
+      } catch { setFailed(true); } finally { setBusy(false); }
     }}>{t("chat.messagePane.clearLocalText")}</button>
     {failed && <p role="alert">{t("chat.messagePane.clearLocalTextError")}</p>}
   </section>;

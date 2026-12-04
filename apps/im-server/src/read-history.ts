@@ -74,7 +74,16 @@ function visibleText(row: StoredText, names: ReadonlyMap<string, string>): strin
     .replace(/[^\S\n]+\n/g, '\n').trim();
 }
 
-/** Project only requested, stable message text in a previously authorized conversation snapshot. */
+/** Project only stable, readable text; destinations and non-text message fields stay on the server.
+ *
+ * Args:
+ *   db: Connection inside the same read transaction that checked conversation access.
+ *   conversationId: Authorized conversation.
+ *   ids: At most 50 client-selected IDs, in the response order.
+ *
+ * Returns:
+ *   One item per requested ID. Inaccessible, missing and non-text records have the same null result.
+ */
 export function readHistoryItems(db: DatabaseSync, conversationId: string, ids: string[]): Item[] {
   if (!ids.length) return [];
   const rows = db.prepare(`

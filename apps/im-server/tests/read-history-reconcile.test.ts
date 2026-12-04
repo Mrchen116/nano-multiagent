@@ -1,10 +1,12 @@
 import Fastify from 'fastify';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { registerMessagingRoutes } from '../src/messaging.js';
+import { transaction } from '../src/context.js';
 import { personalFixture } from './personal-fixture.js';
 
 it('reconciles stable text in the authorized conversation without exposing media, other IDs or marking replies read', async () => {
   const { ctx, db } = personalFixture();
+  db.prepare("UPDATE users SET password_hash='test-fixture' WHERE id IN ('u1','u2')").run();
   const app = Fastify();
   registerMessagingRoutes(app, ctx);
   const reconcile = (ids: string[], cid = 'peer') => app.inject({
@@ -37,11 +39,20 @@ it('reconciles stable text in the authorized conversation without exposing media
     const mixed = ctx.messaging.insertMessage('peer','u1','user',
       '1. keep this ![chart](https://cdn.test/private) and [Report](file:///tmp/private) with `visible code`', [], null, 'pending');
     expect((await reconcile([mixed.id])).json().items[0].message.text).toBe('1. keep this  and Report with visible code');
+    // Remove a previously verified stable reply using the same post-commit event as Gateway discard.
+    const sibling = ctx.messaging.insertMessage('peer','a1','agent','other reply', [], null, 'completed', {thread_root_id:root.id});
+    const tombstone = transaction(db, () => {
+      ctx.messaging.records.discard(reply.id);
+      return ctx.messaging.records.chatEvent('peer',null,{type:'message.discarded',
+        data:{message_id:reply.id,thread_root_message_id:root.id,reason:'no_reply'}},'completed',false);
+    });
+    ctx.messaging.publishCommitted(tombstone);
+    expect((await reconcile([reply.id,sibling.id])).json().items).toMatchObject([
+      {id:reply.id,message:null},{id:sibling.id,message:{text:'other reply'}},
+    ]);
+    expect(ctx.gateway.broadcast).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({event_type:'message.discarded'}));
     db.prepare("UPDATE messages SET delivery_status='failed' WHERE id=?").run(root.id);
-    expect((await reconcile([reply.id])).json().items[0].message).toBeNull();
-
-    ctx.messaging.records.discard(reply.id);
-    expect((await reconcile([reply.id])).json().items[0].message).toBeNull();
+    expect((await reconcile([sibling.id])).json().items[0].message).toBeNull();
 
     db.prepare("UPDATE conversations SET type='group',visibility='public' WHERE id='peer'").run();
     db.prepare("DELETE FROM conversation_participants WHERE conversation_id='peer' AND user_id='u1'").run();
@@ -51,5 +62,14 @@ it('reconciles stable text in the authorized conversation without exposing media
     expect((await reconcile(Array(51).fill('id'))).statusCode).toBe(400);
     db.prepare("UPDATE conversations SET visibility='private' WHERE id='peer'").run();
     expect((await reconcile([])).statusCode).toBe(404);
+
+    // The owner observes their PA's direct conversation with a different human.
+    db.prepare("UPDATE conversation_participants SET user_id='u2' WHERE conversation_id='chat' AND user_id='u1'").run();
+    db.prepare("INSERT INTO conversation_execution_cleanup(conversation_id,revision) VALUES('chat',3)").run();
+    expect((await reconcile([], 'chat')).json()).toMatchObject({access:'observer', execution_cleanup_revision:3});
+    vi.spyOn(ctx.messaging, 'principal').mockReturnValueOnce({kind:'gateway'});
+    expect((await reconcile([], 'chat')).statusCode).toBe(403);
+    vi.spyOn(ctx.messaging, 'principal').mockReturnValueOnce(ctx.identity.user('a1')!);
+    expect((await reconcile([], 'chat')).statusCode).toBe(403);
   } finally { await app.close(); }
 });

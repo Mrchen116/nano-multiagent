@@ -30,6 +30,7 @@ import { assertMessageAttempt, messageAttemptPayload } from './message-attempts.
 import { executionCleanupRevision } from './agent-deletion.js';
 import {
   defaultSpace,
+  isHumanAccount,
   canAccessSpace,
   canActorAccess,
   agentAvailable,
@@ -1526,7 +1527,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
   } });
   app.route({ ...chatRoute('reconcileReadHistory'), handler: (req, reply) => {
     const principal = s.principal(req);
-    if (principal.kind === 'gateway' || principal.username?.startsWith('agent:')) fail(403, 'Human viewer required');
+    if (principal.kind === 'gateway' || !isHumanAccount(db, principal)) fail(403, 'Human viewer required');
     const input = chatHttp.reconcileReadHistory.body.safeParse(req.body);
     if (!input.success) fail(400, 'invalid read history message IDs');
     const id = params(req).conversation_id;

@@ -791,11 +791,43 @@ fn entry_size(entry: &Entry) -> u64 {
         + entry.root_id.as_ref().map_or(0, String::len)) as u64
 }
 
+fn row_index(e: &Entry, seen: u64, offset: u32) -> Row {
+    Row {
+        id: e.id.clone(),
+        root_id: e.root_id.clone(),
+        author: e.author.clone(),
+        created_at: e.created_at.clone(),
+        position: e.position,
+        seen,
+        start: offset,
+        len: e.text.len() as u32,
+        preview: if e.root_id.is_some() {
+            e.text.chars().take(64).collect()
+        } else {
+            String::new()
+        },
+    }
+}
+
 fn encode_bounded(
     header: &mut Header,
     mut rows: Vec<(Entry, u64)>,
     block: u64,
 ) -> io::Result<Vec<u8>> {
+    // Discard individually unsavable records before they can evict any older row.
+    // The header with an empty JSON array has exactly the per-file overhead.
+    header.rows.clear();
+    let base = 4 + serde_json::to_vec(header)?.len() as u64;
+    rows.retain(|(entry, seen)| {
+        let index = row_index(entry, *seen, 0);
+        // Row only contains ordinary strings and integers.
+        let size = base
+            + serde_json::to_vec(&index)
+                .expect("serializable history index")
+                .len() as u64
+            + u64::from(index.len);
+        round_up(size, block) + block <= LIMIT
+    });
     rows.sort_by_key(|(_, seen)| std::cmp::Reverse(*seen));
     rows.truncate(ROWS);
     while !rows.is_empty() {
@@ -803,21 +835,7 @@ fn encode_bounded(
         let mut offset = 0_u64;
         header.rows.clear();
         for (e, seen) in &rows {
-            header.rows.push(Row {
-                id: e.id.clone(),
-                root_id: e.root_id.clone(),
-                author: e.author.clone(),
-                created_at: e.created_at.clone(),
-                position: e.position,
-                seen: *seen,
-                start: offset as u32,
-                len: e.text.len() as u32,
-                preview: if e.root_id.is_some() {
-                    e.text.chars().take(64).collect()
-                } else {
-                    String::new()
-                },
-            });
+            header.rows.push(row_index(e, *seen, offset as u32));
             offset += e.text.len() as u64;
         }
         let index = serde_json::to_vec(&header)?;
@@ -1026,6 +1044,16 @@ mod tests {
         store
             .apply(&a, observed("room-b", vec![oversized]))
             .unwrap();
+        let mut almost_full = entry(3, None);
+        almost_full.text = "x".repeat(LIMIT as usize - 128);
+        store
+            .apply(&a, observed("room-b", vec![almost_full]))
+            .unwrap();
+        assert_eq!(
+            store.read(&a, "room-b", None).unwrap().0.len(),
+            1,
+            "skip a single unsavable record before evicting already cached text"
+        );
         assert_eq!(store.read(&a, "room-b", None).unwrap().0, vec![large]);
     }
 }

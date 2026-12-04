@@ -50,6 +50,13 @@ export function query<M extends ImHttpMethod, P extends ImHttpRouteTemplate>(
   if (!binding) throw new Error("Query contract does not match mounted route " + template);
   return readImQuery(binding, request.query);
 }
+/** Run synchronous work in a single SQLite snapshot.
+ *
+ * Args:
+ *   db: Connection that owns the transaction.
+ *   fn: Operations to commit together.
+ *   mode: A read snapshot does not reserve the write lock.
+ */
 export function transaction<T>(db: DatabaseSync, fn: () => T, mode: "write" | "read" = "write"): T {
   db.exec(mode === "read" ? "BEGIN" : "BEGIN IMMEDIATE");
   try {
