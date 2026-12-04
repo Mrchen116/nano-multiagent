@@ -21,3 +21,19 @@
 用 macOS 26.5.2 系统 WKWebView 加载未修改的 Crewden 2.4.0 产品前端包（`index-CcgaSU6D.js`、`index-CYNH85yz.css`），非持久离屏实例、本地合成话题，未连接生产。视口 1332 × 681 CSS px，DPR 2；代码块可视宽 353 CSS px、滚动宽 514 CSS px，与报告的相对几何相近。
 
 首次打开话题：`pre` 高 60.78 CSS px，其中横条占 17 px；上层 `.im-code-block` 所在 Markdown Grid 行只高 43.78 px。虽有 8.8 px 正常间距，后文布局顶边仍在 `<pre>` 画面底边上方 8.20 px。宽度改至 1300 再回到 1332，`pre` 宽高与滑块尺寸恢复/保持相同，但包装器和网格行补足 17 px、后文下移 17 px，间距变为正常。再跨部分宽度恢复也测到短一行的状态。实际截图证实遮挡与用户图一致，而不是仅测得矩形交叉。根因具体到原生 WebKit 布局未将内层横条新增高度计入 Markdown 网格行，不能归因于滚动条显隐或绘制出界；未定位到 WebKit 引擎的具体源码函数。
+
+上游 [WebKit Bug 312152](https://bugs.webkit.org/show_bug.cgi?id=312152) 和 [主干修复](https://commits.webkit.org/320066@main) 记录同类故障：横向滚动条在布局中增高时，外层 Grid 没有重新计算内在高度。未假设主干修复已随当前 macOS 系统发布。
+
+## 修复与验证
+
+让外层代码块的最小高度跟随 `<pre>` 的实际外框。初次挂载同步测量，之后用 `ResizeObserver` 响应实际尺寸变化并在卸载时释放。不硬编码滚动条厚度、不强制短块出现横条、不更改代码本身的滚动、缩进和复制路径。单纯改 Grid/Flex 的候选把横条压进代码文字，已否决。
+
+- `616b657e8` 同环境、当前源码冷启动 4/4 遮挡。修复后同一话题冷启动 8/8 正常；184 个冷启动、不同宽度和横滚采样均保留后段 8.80 CSS px 间距。代码块与包装器均为 60.78 CSS px，代码可视高度与基线正常时同为 44 px、无新增纵向滚动。1332 px 视口代码块可从 `scrollLeft=0` 滚到 `161`（全部超出宽度），末尾和后文首行在原生画面均完整；文档没有横向扩大。
+- 短码、可放下的长代码、三行缩进代码、主时间线各做原生对照：短块不额外留横条空间；多行代码最后一行不被裁，选区完整保留全文与缩进。验收未读写系统剪贴板，亦未实按触控板/键盘；话题复制按钮已有未接 `onCopyCode` 的缺口，本次按范围保留原状。现有主时间线代码按钮复制测试通过。
+- 最终前端 `npm --prefix src/IM/frontend run build` 通过；`npm --prefix src/IM/frontend test` 157 个文件、1533 项通过（含交互资源检查）；`git diff --check` 通过。该原生渲染故障不由 jsdom 冒充覆盖；一次性 Swift/WKWebView 探针是本轮真实引擎回归证据。
+
+证据为同机系统 WKWebView 运行实际 Crewden Web 包与本地合成话题，不是 Chromium、本机正式窗口或安装整包端到端试用。未实测 Windows、iOS 或切换系统滚动条偏好。Chrome/WebView2 共同消费同一前端，保持既有 Markdown DOM、原生选区及协议；iOS 普通消息 Markdown 由 SwiftUI 独立渲染，Node 不消费本布局。
+
+No spec delta：已有 Markdown 显示与原生选区规则不变。回退时撤销实际代码块高度修复即可，无数据或设置迁移。独立审查见 [review.md](review.md)。
+
+Platform-Parity-Exempt: 仅共享 Web/macOS/Windows 聊天 Markdown 渲染的布局修正；原生 iOS 普通 Markdown 独立渲染，Node 不渲染正文，不改协议、宿主与复制入口。
