@@ -11,7 +11,7 @@ import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { ComposerAttachmentCard, useUploadRetryClock } from "../attachments/composer-attachment-card";
 import { AttachmentUploadError, pasteComposerImages, uploadOneAttachment } from "../attachments/use-attachment-upload";
 import { composerStoreFor, EMPTY_COMPOSER_SNAPSHOT, useComposerDraft, threadDraftKey, writeComposerSnapshot, type ComposerSnapshot, type ComposerUpload } from "./composer-draft-store";
-import { ComposerAttachmentButton, useComposerHeight } from "./composer-controls";
+import { ComposerAttachmentButton, handleNativeComposerEnter, useComposerHeight } from "./composer-controls";
 import { formatHM } from "../message-time";
 import type { InteractionReplyInput } from "../interactive/types";
 import { MentionPicker } from "./mention-picker";
@@ -285,7 +285,8 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
           value={draft} disabled={sending} placeholder={t("chat.messagePane.threadPlaceholder")} aria-label={t("chat.messagePane.threadTitle")}
           onPaste={event => pasteComposerImages(event, addFiles)}
           onChange={event => save({draft: event.target.value})} onKeyDown={event => {
-            if (event.key === "Enter" && !isMobile && !mentionMatch && !event.shiftKey && !event.nativeEvent.isComposing) {
+            if (handleNativeComposerEnter(event, isMobile)) return;
+            if (event.key === "Enter" && !mentionMatch && !event.shiftKey) {
               event.preventDefault();
               void send();
             }

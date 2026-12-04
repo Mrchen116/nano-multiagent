@@ -1,6 +1,6 @@
 import { desktopWindowEvents } from '@nano/product-contracts/window-bridge';
 import { randomUuid } from "../../../random-uuid";
-import { ComposerAttachmentButton, useComposerHeight } from "./composer-controls";
+import { ComposerAttachmentButton, handleNativeComposerEnter, useComposerHeight } from "./composer-controls";
 import { timelineDividerMessageIds } from "@nano/product-contracts/client-parity";
 import { formatHM } from "../message-time";
 import { ThreadColumn } from "./thread-column";
@@ -749,18 +749,7 @@ export function MessagePane({
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    // An IME confirmation can arrive after compositionend, with isComposing false but keyCode 229.
-    if (e.key === "Enter" && (isMobile || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)) {
-      // Keep the native action without letting the app's pickers claim this Enter.
-      e.stopPropagation();
-      return;
-    }
-    if (e.key === "Enter" && !e.shiftKey && e.repeat) {
-      // A held confirmation key is not a second press after the IME finishes.
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
+    if (handleNativeComposerEnter(e, isMobile)) return;
     if (mentionQuery !== null && e.key === "Escape") {
       e.preventDefault();
       editDraft({ draft: draft.replace(MENTION_RE, "") });
