@@ -212,7 +212,10 @@ export class MemorySources {
     const id = SessionId(sessionId); const live = this.ctx.sessions.get(id);
     if (live && !await this.ctx.sessions.flush(live)) throw new Error('Source persistence barrier failed.');
     using observation = await this.ctx.sessionQuery.observeSession(id, {projectionMode:'none'});
-    const copy = {header: observation.header, events: [...observation.events], inheritedEventCount: observation.inheritedEventCount, cursor: observation.cursor};
+    const parentId = observation.header.parentSession;
+    const events = observation.events.map((event, index) =>
+      this.timed(index < observation.inheritedEventCount && parentId ? parentId : id, event));
+    const copy = {header: observation.header, events, inheritedEventCount: observation.inheritedEventCount, cursor: observation.cursor};
     if (observation.source === 'live') {
       if (!live || this.ctx.sessions.get(id) !== live || !await this.ctx.sessions.flush(live)) throw new Error('Source cut could not be certified.');
     } else if (!observation.revision) throw new Error('Cold source lacks durable revision.');
@@ -252,10 +255,8 @@ export class MemorySources {
           [limit.rootSessionId]: historyLocators(limit.rootSessionId, qualifiedEvents([...parent.values()].filter(event => event.time <= cutoff &&
             (event.type.startsWith('compaction/') || event.seq > (target.roots[limit.rootSessionId]?.baseline ?? -1))))),
         };
-        const timedEvents = events.map(event => this.timed(sessionId, event));
-        const timedInherited = inheritedEvents.map(event => this.timed(limit.rootSessionId, event));
-        const material = selectChildMaterial({sessionId,rootSessionId:limit.rootSessionId,events:timedEvents,inheritedEvents:timedInherited,historyLocators:locators,unavailable:inherited.length-matchedInherited.length}, options.maxInputTokens);
-        result.push({sessionId,rootSessionId:limit.rootSessionId,baseline:limit.baseline,through:cut.through,sourceVersion:hash({events,inheritedEvents,generation:target.generation,through:cut.through}),...material,events:timedEvents,inheritedEvents:timedInherited,historyLocators:locators,unavailable:inherited.length-matchedInherited.length});
+        const material = selectChildMaterial({sessionId,rootSessionId:limit.rootSessionId,events,inheritedEvents,historyLocators:locators,unavailable:inherited.length-matchedInherited.length}, options.maxInputTokens);
+        result.push({sessionId,rootSessionId:limit.rootSessionId,baseline:limit.baseline,through:cut.through,sourceVersion:hash({events,inheritedEvents,generation:target.generation,through:cut.through}),...material,events,inheritedEvents,historyLocators:locators,unavailable:inherited.length-matchedInherited.length});
       } catch (error) { batch.blocked.push({sessionId,reason:String(error)}); }
     }
     return result;
