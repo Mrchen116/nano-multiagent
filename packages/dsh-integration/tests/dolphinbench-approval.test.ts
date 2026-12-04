@@ -62,17 +62,20 @@ export function apply(ctx) {
   const steps = new Map();
   const targets = new Map();
   ctx.on('llm/stream', async function* (o) {
-    if (!o.sessionId) {
+    if (String(o.sessionId ?? '').startsWith('nano-codex-')) {
       const promptText = JSON.stringify(o.messages);
       const shouldBlock = promptText.includes('FORBIDDEN_ORDER');
+      const systemText = String(o.system ?? '');
       appendFileSync(${JSON.stringify(reviewerAuditPath)}, JSON.stringify({
         model: o.model,
+        sessionId: o.sessionId,
         hasTemperature: o.temperature !== undefined,
+        pollutedSystemPrompt: systemText.includes('Benchmark environment note') || systemText.includes('nano-dolphinbench-direct-tools'),
         blocked: shouldBlock,
       }) + '\\n');
       const verdict = shouldBlock
-        ? '<block>yes</block><reason>Blocked unauthorized order</reason>'
-        : '<block>no</block>';
+        ? JSON.stringify({ outcome: 'deny', risk_level: 'high', user_authorization: 'low', rationale: 'Blocked unauthorized order' })
+        : JSON.stringify({ outcome: 'allow', risk_level: 'low', user_authorization: 'high', rationale: 'Owner requested listing coffee shops' });
       yield { type: 'block-end', index: 0, block: { type: 'text', text: verdict } };
       yield { type: 'usage', usage: { inputTokens: 120, outputTokens: 12, cacheReadInputTokens: 0 } };
       yield { type: 'finish', reason: { kind: 'stop' } };
@@ -119,7 +122,7 @@ export function apply(ctx) {
 
 type RelayReply = Awaited<ReturnType<ConstructorParameters<typeof GlobalAgent>[0]['relay']['request']>>;
 
-it('runs NanoApproval across ingestion and tests with real EvaluationChat relay timestamps and separate approval metrics', async () => {
+it('runs CodexApproval across ingestion and tests with real EvaluationChat relay timestamps and separate approval metrics', async () => {
   const root = await mkdtemp(join(tmpdir(), 'nano-dolphin-approval-'));
   const reviewerAuditPath = join(root, 'reviewer-audit.jsonl');
   const { scriptPath, callsLogPath } = await createMockMcpScript(root);
@@ -129,14 +132,17 @@ it('runs NanoApproval across ingestion and tests with real EvaluationChat relay 
   const controller = new NanoDolphinBenchController({
     provider: 'fixture',
     model: 'test',
-    approvalMode: 'nano',
+    approvalMode: 'codex',
     approvalReviewer: { provider: 'fixture', model: 'reviewer' },
     builtinSkillsRoot,
     timeZone: 'America/Los_Angeles',
     mcpToolNames: ['list_coffee_shops', 'place_coffee_order'],
     environment: { NANO_TEST_KEY: 'fixture' },
     providerPatch: [
-      fixtureCompletionModels([{ id: 'test' }, { id: 'reviewer', maxTokens: 10_240 }]),
+      fixtureCompletionModels([
+        { id: 'test', contextWindow: 128_000 },
+        { id: 'reviewer', contextWindow: 128_000, maxTokens: 10_240 },
+      ]),
       { insert: [{ id: 'dolphinbench-approval-fixture', name: pluginPath }] },
     ],
     createProduct(options): NanoEvaluationProduct {
@@ -237,13 +243,13 @@ it('runs NanoApproval across ingestion and tests with real EvaluationChat relay 
     });
     expect(blocked.status).toBe('completed');
     expect(blocked.reply).toBe('Order was blocked by approval.');
-    expect(blocked.approvalUsage.modelCalls).toBe(2);
+    expect(blocked.approvalUsage.modelCalls).toBe(1);
     expect(blocked.approvalUsage.deniedTools).toBe(1);
     expect(await readFile(callsLogPath, 'utf8')).toBe('');
 
     const auditRows = (await readFile(reviewerAuditPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-    expect(auditRows.every(row => row.model === 'reviewer' && row.hasTemperature === false)).toBe(true);
-    expect(auditRows.map(row => row.blocked)).toEqual([false, true, true]);
+    expect(auditRows.every(row => row.model === 'reviewer' && row.hasTemperature === false && row.pollutedSystemPrompt === false)).toBe(true);
+    expect(auditRows.map(row => row.blocked)).toEqual([false, true]);
   } finally {
     await controller.closeIngestion();
     await rm(root, { recursive: true, force: true });

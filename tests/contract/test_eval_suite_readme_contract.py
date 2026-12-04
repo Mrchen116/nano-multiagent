@@ -24,7 +24,6 @@ _NON_BENCHMARK_DIRS = frozenset({"ui", "__pycache__"})
 _LEGACY_UNMIGRATED_SUITES = frozenset(
     {
         "agent_coordination",
-        "halo",
         "intelligent-ui",
         "memory",
         "pa_disclosure_review",

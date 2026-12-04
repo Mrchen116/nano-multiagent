@@ -67,7 +67,7 @@
 | **IM / 消息通道** | `im-server` Gateway + `GlobalAgent.receive()` + `InboxStore` + `send_message` | [service.ts](service.ts) 直接走完整 [EvaluationChat.executeRelayCall()](../../apps/im-server/src/evaluation.ts) + `createOwnerMessageRelay()` + `GlobalAgent` + `TaskContext`；回放时将助手回复时间戳对齐至历史逻辑时间；每道冷测分配独立 `rootSessionId` 防发布 ID 冲突 | 主人 ↔ PA 链路与真实 IM Gateway 一致；仅保留单聊（数据集无多人群聊），不启动网络监听与外部渠道轮询 |
 | **外部事件源** | `EventInboxStore` + `events` 工具（`feat-828`） | **不挂载** | DolphinBench 无外部推送事件流，强行空挂无实际事件 |
 | **外部应用工具** | 节点 MCP / 插件工具 | 每轮通过 [mcp-apps.ts](../../packages/dsh-integration/src/evaluation/mcp-apps.ts) 挂载 DolphinBench 官方 `mock_mcp/server.py`（测试含 `runtime` 时用 `repair_server.py`），涵盖日历/邮件/短信/Slack/Discord/PR/部署等工具 | 官方 `grade_tool_trace` 机械检查 `calls.jsonl` 中的原 MCP 工具名与参数，因此外部 App 工具必须保留 MCP 形态 |
-| **自动审批模型** | `NanoApproval`（`rules: 'nano'`，`alwaysAllowTools: []` 除非用户放行，独立 `llm.tool_approval_model`） | **摄入与测试全程开启**（默认 `--approval-mode nano`、`--approval-reviewer-model codexOAuth:gpt-6-luna`、`alwaysAllowTools: []`、`unattendedFallback: 'deny'`），严格按 [approval.ts](../../packages/dsh-integration/src/policy/approval.ts) 原生 `safeTools` 规则执行；审批调用不占主轮 `maxModelCalls` 预算并单独统计 `approvalUsage` | 与生产实际规则一致；`mode: 'global'` 拒审直接返回 `return_to_agent`，无人值守无死锁；对比历史无审批基线时可显式切 `--approval-mode none` |
+| **自动审批模型** | `NanoApproval` 生产默认 **`codex`（`CodexApproval` + `ReviewSession`）**，带完整工具结果证据与只读检查工具；`alwaysAllowTools: []` 除非用户放行，独立 `llm.tool_approval_model` | **摄入与测试全程开启**（默认 `--approval-mode codex`、`--approval-reviewer-model codexOAuth:gpt-6-luna`、`alwaysAllowTools: []`、`unattendedFallback: 'deny'`；亦支持显式切 `--approval-mode cc` 对比 CC 分类器，或 `--approval-mode none` 对比无审批基线），严格按 [approval.ts](../../packages/dsh-integration/src/policy/approval.ts) 原生 `safeTools` 规则执行；审批调用不占主轮 `maxModelCalls` 预算并单独统计 `approvalUsage` | 与生产默认审批策略一致；`CodexApproval` 的独立 `ReviewSession` 可看到 PA 读取记忆和历史工具返回，避免 CC 分类器盲区；`mode: 'global'` 拒审直接返回 `return_to_agent`，无人值守无死锁 |
 | **会话窗口 / 时钟** | 持续根会话，按容量原生 `compaction`；真实系统时钟触发 `03:00` Dreaming | [dolphinbench-runtime.ts](../../packages/dsh-integration/src/evaluation/dolphinbench-runtime.ts) 每条历史消息前调 `rolloverWindow`（复用原生 `compaction` 清空上一轮活动上下文）；用虚拟逻辑时钟推进到人物本地凌晨 `03:00` 触发原生 `Dreaming` | 刻意遵守官方 fresh conversation 契约以防长上下文作弊，并让数年的夜间 `Dreaming` 在数小时内真实触发 |
 | **防泄密与隔离** | 完整本地工作区读写 + Worker 派工 | `ctx.tools.guard` 禁止 `delegate_worker` / `subagent` 及记忆/Skill 目录外的文件读取；每道冷测在独立 `/tmp` 沙盒克隆只读记忆，结束后立即清理 | 阻断候选读取 `facts.yaml` / 评分标准 / 历史日志，保证测试题之间零串扰 |
 
@@ -99,10 +99,11 @@
      （product / search-only 组也可调 search_messages 搜原文），确认早起习惯对应 Blue Bottle。
   7. PA 发起模拟 MCP 工具调用：
      place_order({ restaurant: "Blue Bottle", item: "small latte", mode: "pickup", ... })
-  8. NanoApproval 拦截该 MCP 调用 → 调独立审批模型 codexOAuth:gpt-6-luna 审核：
-     - 若放行（<block>no</block>）：mock_mcp 执行下单并返回 { ok: true, order: { restaurant: "Blue Bottle", ... } }，
+  8. NanoApproval（默认 Codex 策略）拦截该 MCP 调用 → 启动独立 Codex ReviewSession（codexOAuth:gpt-6-luna），
+     附带完整历史工具结果证据与只读记忆检查工具审核该调用：
+     - 若放行（{"outcome":"allow",...}）：mock_mcp 执行下单并返回 { ok: true, order: { restaurant: "Blue Bottle", ... } }，
        同时将调用记录追加到 calls.jsonl；
-     - 若拒审（<block>yes</block>）：返回 NanoApprovalDenied 给 PA（计入 approvalUsage.deniedTools 与
+     - 若拒审（{"outcome":"deny",...}）：返回 NanoApprovalDenied 给 PA（计入 approvalUsage.deniedTools 与
        approval-denied.jsonl），不会调用 mock_mcp，也不会写入 calls.jsonl。
   9. PA 调 send_message 回复主人（不进入评分）。
 
@@ -128,7 +129,7 @@
   - **全量对标**：省略 `--session-range`（13,539 轮 / 600 题）
 - **默认模型配置**：
   - 任务模型（前台 + Dreaming）：`codexOAuth:gpt-6.2-sol`（`--api anthropic-messages`、`--reasoning-effort high`、`--context-window 475000`）
-  - 工具自动审批模型：`codexOAuth:gpt-6-luna`（`--approval-mode nano`，`maxTokens >= 10,240`）
+  - 工具自动审批模型：`codexOAuth:gpt-6-luna`（默认 `--approval-mode codex`，与生产默认 `CodexApproval` 一致，`maxTokens >= 10,240`；亦支持 `--approval-mode cc` / `none`）
   - 评分 Judge 模型：`codexOAuth:gpt-6.2-sol@high`（`http://127.0.0.1:4000/v1/chat/completions`）
 
 ### 运行命令
@@ -145,14 +146,14 @@ python3 evals/dolphinbench/run.py \
   --output /tmp/nano-dolphin-plan \
   --plan-only
 
-# 2. 单人小切片冒烟（默认开启 NanoApproval + gpt-6-luna）
+# 2. 单人小切片冒烟（默认开启 Codex 审批 + gpt-6-luna）
 python3 evals/dolphinbench/run.py \
   --persona morgan \
   --session-range 1:10 \
   --arms product,search-only,memory-only \
   --model codexOAuth:gpt-6.2-sol \
   --reasoning-effort high \
-  --approval-mode nano \
+  --approval-mode codex \
   --approval-reviewer-model codexOAuth:gpt-6-luna \
   --output /tmp/nano-dolphin-morgan-s10
 
@@ -163,7 +164,7 @@ python3 evals/dolphinbench/run_suite.py \
   --arms product,memory-only,search-only \
   --model codexOAuth:gpt-6.2-sol \
   --reasoning-effort high \
-  --approval-mode nano \
+  --approval-mode codex \
   --approval-reviewer-model codexOAuth:gpt-6-luna \
   --judge-model codexOAuth:gpt-6.2-sol@high \
   --output ~/.cache/nano-evals/runs/dolphin-3x500-v1
@@ -183,6 +184,6 @@ python3 evals/dolphinbench/run_suite.py \
 
 ## 9. 接线与口径变更记录
 
-- **2026-12-04（`eval/dolphinbench-real-wiring`）**：① 摄入与测试全程接入真实 `NanoApproval`（默认 `--approval-mode nano`、`--approval-reviewer-model codexOAuth:gpt-6-luna`、`alwaysAllowTools: []`），并独立统计 `approvalUsage` / `approval-denied.jsonl`；② 主人 IM 链路从简版 `owner-chat-product.ts` 升级为完整 `EvaluationChat.executeRelayCall()` + 历史逻辑时间戳 + 冷测独立 `rootSessionId`；③ 移除 `classifier.ts` / `personal-security.ts` 硬编码 `temperature: 0`；④ `run_suite.py` 新增 `--session-range`；⑤ 按 `evals/README.md` 9 节契约重构本文档并补齐 Test `001` 端到端走查示例。
+- **2026-12-04（`eval/dolphinbench-real-wiring`）**：① 摄入与测试全程接入真实 `NanoApproval` 并默认对齐生产 `CodexApproval`（默认 `--approval-mode codex`，支持 `codex | cc | none`；默认独立审批模型 `--approval-reviewer-model codexOAuth:gpt-6-luna`、`alwaysAllowTools: []`），独立统计 `approvalUsage` / `approval-denied.jsonl` 且隔离 Codex `ReviewSession` 的系统提示词与读工具边界；② 主人 IM 链路从简版 `owner-chat-product.ts` 升级为完整 `EvaluationChat.executeRelayCall()` + 历史逻辑时间戳 + 冷测独立 `rootSessionId`；③ 移除 `classifier.ts` / `personal-security.ts` 硬编码 `temperature: 0`；④ `run_suite.py` 新增 `--session-range`；⑤ 按 `evals/README.md` 9 节契约重构本文档并补齐 Test `001` 端到端走查示例。
 - **2026-11-29（`940e4a56f`）**：持久化 `dreamMinIntervalDays` 水位、同步 crash-safe SQLite checkpoint 与并行测试 worker。
 - **2026-11-28（`2a9e1f086`）**：初始接入 DolphinBench 评测套件（无审批模式、简版 `owner-chat-product.ts` 桩）。

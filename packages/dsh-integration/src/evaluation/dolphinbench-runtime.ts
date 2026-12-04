@@ -133,9 +133,10 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
   ctx.on('agent/request', async (_payload, next) =>
     capEvaluationOutput(await next(), config), { prepend: true });
 
-  ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
+  ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const assembly = await next();
-    if (inDreaming) return assembly;
+    const agent = (context.agent ?? context.scope) as { id?: string } | undefined;
+    if (inDreaming || (agent?.id && agent.id !== config.rootSessionId)) return assembly;
     const sections = assembly.sections.filter(section =>
       !section.name.startsWith('tool:') || allowedForegroundTool(section.name.slice('tool:'.length)));
     sections.push({
@@ -158,8 +159,9 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
       return;
     }
     const isDream = inDreaming;
-    // Standalone NanoApproval / personal-security reviewers invoke llm.stream without a sessionId.
-    const isApproval = !isDream && !options.sessionId;
+    // Account both standalone CC reviewers (no sessionId) and Codex ReviewSession agents
+    // (nano-codex-*) separately in approvalUsage without consuming main turn budget.
+    const isApproval = !isDream && options.sessionId !== config.rootSessionId;
     if (!isDream && !isApproval && turnCalls >= turnCallLimit) {
       budgetExhausted = true;
       throw new Error(`Evaluation per-turn model-call budget exhausted (${turnCallLimit})`);
@@ -223,7 +225,7 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
     let reason: string | undefined;
     const args = execution.arguments as Record<string, unknown>;
     if (apps.names.has(execution.name) || contextTools.has(execution.name) || communicationTools.has(execution.name)) return;
-    if (!['read', 'glob', 'grep'].includes(execution.name)) {
+    if (!['read', 'read_image', 'glob', 'grep'].includes(execution.name)) {
       reason = `DolphinBench evaluation disallows host tool: ${execution.name}`;
     } else {
       try {
@@ -247,8 +249,8 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
       }
     }
     if (reason) {
-      turnDenied++;
-      appendFileSync(join(config.audit, 'denied-tools.jsonl'), JSON.stringify({ logicalTime, name: execution.name, args, reason }) + '\n');
+      if (execution.agent?.id === config.rootSessionId) turnDenied++;
+      appendFileSync(join(config.audit, 'denied-tools.jsonl'), JSON.stringify({ logicalTime, sessionId: execution.agent?.id, name: execution.name, args, reason }) + '\n');
     }
     return reason;
   });

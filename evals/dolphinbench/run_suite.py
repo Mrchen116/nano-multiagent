@@ -126,14 +126,14 @@ def main() -> None:
     parser.add_argument("--reasoning-effort", default="high")
     parser.add_argument(
         "--approval-mode",
-        choices=("nano", "none"),
-        default="nano",
-        help="Tool approval mode for both ingestion and test turns (default: nano).",
+        choices=("codex", "cc", "none"),
+        default="codex",
+        help="Tool approval mode for both ingestion and test turns (default: codex, matching production default).",
     )
     parser.add_argument(
         "--approval-reviewer-model",
         default="codexOAuth:gpt-6-luna",
-        help="Independent tool approval reviewer model when --approval-mode=nano (default: codexOAuth:gpt-6-luna).",
+        help="Independent tool approval reviewer model when --approval-mode is codex or cc (default: codexOAuth:gpt-6-luna).",
     )
     parser.add_argument("--judge-model", default="codexOAuth:gpt-6.2-sol@high")
     parser.add_argument("--base-url", default="http://127.0.0.1:4000")

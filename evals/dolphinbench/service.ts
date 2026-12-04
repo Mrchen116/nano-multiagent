@@ -144,6 +144,8 @@ function createDolphinImProduct(
   };
 }
 
+const DEFAULT_APPROVAL_REVIEWER_MODEL = 'codexOAuth:gpt-6-luna';
+
 let controller: NanoDolphinBenchController | undefined;
 
 async function dispatch(method: string, params: Record<string, unknown>): Promise<unknown> {
@@ -153,15 +155,16 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
     const reasoningEfforts = Object.fromEntries(levels.map(level => [level, level]));
     const isAnthropic = cfg.api === 'anthropic-messages';
     const compat = isAnthropic ? { compat: { forceAdaptiveThinking: true } } : {};
-    const approvalMode: DolphinBenchApprovalMode = cfg.approvalMode ?? 'nano';
-    const reviewerModel = cfg.approvalReviewerModel?.trim() || cfg.model;
+    const approvalMode: DolphinBenchApprovalMode = cfg.approvalMode ?? 'codex';
+    const approvalEnabled = approvalMode === 'codex' || approvalMode === 'cc';
+    const reviewerModel = cfg.approvalReviewerModel?.trim() || DEFAULT_APPROVAL_REVIEWER_MODEL;
     const models: Array<Record<string, unknown>> = [{
       id: cfg.model,
       contextWindow: cfg.contextWindow,
       reasoningEfforts,
       ...compat,
     }];
-    if (approvalMode === 'nano' && reviewerModel !== cfg.model) {
+    if (approvalEnabled && reviewerModel !== cfg.model) {
       models.push({
         id: reviewerModel,
         contextWindow: cfg.contextWindow,
@@ -175,7 +178,7 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       model: cfg.model,
       reasoningEffort: cfg.reasoningEffort,
       approvalMode,
-      ...(approvalMode === 'nano' ? { approvalReviewer: { provider: 'dolphinbench-eval', model: reviewerModel } } : {}),
+      ...(approvalEnabled ? { approvalReviewer: { provider: 'dolphinbench-eval', model: reviewerModel } } : {}),
       builtinSkillsRoot,
       timeZone: cfg.timeZone,
       mcpToolNames: cfg.mcpToolNames,

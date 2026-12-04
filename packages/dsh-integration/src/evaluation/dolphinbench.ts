@@ -17,7 +17,7 @@ import {
 
 export type DolphinBenchArm = 'product' | 'search-only' | 'memory-only';
 
-export type DolphinBenchApprovalMode = 'nano' | 'none';
+export type DolphinBenchApprovalMode = 'codex' | 'cc' | 'none';
 
 export interface DolphinBenchIdentity extends EvaluationIdentity {}
 
@@ -433,11 +433,12 @@ export class NanoDolphinBenchController {
         ...(this.options.mcpToolNames ?? []),
       ],
       knowledge: { ...this.options.knowledge, memoryMode: 'document' },
-      ...(this.options.approvalMode === 'nano' ? {
+      ...(this.options.approvalMode === 'codex' || this.options.approvalMode === 'cc' ? {
         approval: {
           ...approvalDefaults,
           enabled: true,
-          rules: 'nano',
+          // Map 'cc' to the current product-contracts rules literal until renamed to 'cc'.
+          rules: this.options.approvalMode === 'codex' ? 'codex' : 'nano',
           dangerouslySkipPermissions: false,
           unattendedFallback: 'deny',
           denyLimit: 3,
