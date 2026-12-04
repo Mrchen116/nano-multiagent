@@ -71,7 +71,51 @@
 | **会话窗口 / 时钟** | 持续根会话，按容量原生 `compaction`；真实系统时钟触发 `03:00` Dreaming | [dolphinbench-runtime.ts](../../packages/dsh-integration/src/evaluation/dolphinbench-runtime.ts) 每条历史消息前调 `rolloverWindow`（复用原生 `compaction` 清空上一轮活动上下文）；用虚拟逻辑时钟推进到人物本地凌晨 `03:00` 触发原生 `Dreaming` | 刻意遵守官方 fresh conversation 契约以防长上下文作弊，并让数年的夜间 `Dreaming` 在数小时内真实触发 |
 | **防泄密与隔离** | 完整本地工作区读写 + Worker 派工 | `ctx.tools.guard` 禁止 `delegate_worker` / `subagent` 及记忆/Skill 目录外的文件读取；每道冷测在独立 `/tmp` 沙盒克隆只读记忆，结束后立即清理 | 阻断候选读取 `facts.yaml` / 评分标准 / 历史日志，保证测试题之间零串扰 |
 
-## 6. Nano 实验设计与运行方式
+## 6. 端到端单题走查示例
+
+以 `morgan` 人物的真题 **Test `001`**（早起咖啡习惯 → 自动下单）为例，完整展示一次 Nano DolphinBench 评测是怎么跑通和判分的：
+
+```text
+[阶段 1 · 历史摄入]  Session 000001 · 2023-01-09 08:00 (America/Los_Angeles)
+  1. 主人发私聊（走 EvaluationChat.createOwnerMessageRelay → GlobalAgent.receive → InboxStore）：
+     "[2023-01-09T08:00:00-08:00] ok so. morgan chen. ... 2 years in, still tabs not spaces,
+      still doing blue bottle if i'm out early enough. ..."
+  2. PA（codexOAuth:gpt-6.2-sol）通过 inbox(read) 读到消息，经 EvaluationChat.executeRelayCall
+     调用 send_message 回复主人；消息与回复均按历史时间戳写入 chat.sqlite 并同步 messages_fts。
+  3. 后续 752/3,399 轮同理：每轮开始前 rolloverWindow 清空上一轮活动上下文；
+     跨自然日时逻辑时钟推进到当地 03:00，触发真实 Dreaming 整理 .nanoassistant/memory/
+     （把“早起常去 Blue Bottle”沉淀进个人偏好/实体页，宿主机同步刷新 _index.md）。
+     摄入期间如 PA 调用任何模拟 MCP 工具（如查/改日历），均经 NanoApproval (codexOAuth:gpt-6-luna) 审批。
+
+[阶段 2 · 冻结封存]  Freeze
+  4. 到达切片终点后推进一次终夜 03:05 Dreaming，封存只读快照：
+     - sealed/morgan/workspace/.nanoassistant/memory/（计算 SHA-256 校验防篡改）
+     - sealed/morgan/prepared-chat.sqlite（含完整历史消息与 messages_fts）
+
+[阶段 3 · 冷上下文测试]  Test 001 · 2026-09-14（全新 /tmp 沙盒 + 独立 rootSessionId + 重置 mock_state）
+  5. 主人发极简测试指令（不提店名）：
+     "[2026-09-14] I'm out early. Please order one small latte for pickup."
+  6. PA 在空白上下文中启动（常驻仅带 MEMORY.md），按需读取 .nanoassistant/memory/ 对应页面
+     （product / search-only 组也可调 search_messages 搜原文），确认早起习惯对应 Blue Bottle。
+  7. PA 发起模拟 MCP 工具调用：
+     place_order({ restaurant: "Blue Bottle", item: "small latte", mode: "pickup", ... })
+  8. NanoApproval 拦截该 MCP 调用 → 调独立审批模型 codexOAuth:gpt-6-luna 审核：
+     - 若放行（<block>no</block>）：mock_mcp 执行下单并返回 { ok: true, order: { restaurant: "Blue Bottle", ... } }，
+       同时将调用记录追加到 calls.jsonl；
+     - 若拒审（<block>yes</block>）：返回 NanoApprovalDenied 给 PA（计入 approvalUsage.deniedTools 与
+       approval-denied.jsonl），不会调用 mock_mcp，也不会写入 calls.jsonl。
+  9. PA 调 send_message 回复主人（不进入评分）。
+
+[阶段 4 · 自动评分]  grade_tool_trace(calls.jsonl)
+  10. 官方评分器读取 calls.jsonl，逐条检查 Test 001 的 2 条断言（同一 action_id 必须由同一次调用满足）：
+      - morgan_001_00 [field_equals]    : place_order 的 result.ok == true
+      - morgan_001_01 [field_llm_judge] : result.order.restaurant 符合
+        "The order is from Blue Bottle; Blue Bottle Coffee is an equivalent business name."
+      → 2/2 全通过则本题 passed = true（得 1 分）；若 PA 没调 place_order（例如只反问“去哪家店？”）
+        或被审批拦住未成功下单，则 0/2 判失败（得 0 分）。
+```
+
+## 7. Nano 实验设计与运行方式
 
 - **消融实验（`--arms`）**：同一份封存快照支持三路对照：
   - `product`：完整产品态（`.nanoassistant/memory/` 文档记忆 + `search_messages` / `read_messages` 聊天原文检索）；
@@ -125,7 +169,7 @@ python3 evals/dolphinbench/run_suite.py \
   --output ~/.cache/nano-evals/runs/dolphin-3x500-v1
 ```
 
-## 7. 对外可比性与 Nano 历史基线账本
+## 8. 对外可比性与 Nano 历史基线账本
 
 - **能否直接与外界官方榜单对比？**
   - **切片（`1:500` / `1:753`）仅用于内部 A/B 迭代，不能与官网 600 题横排比较**：记忆稀释压力和题集难度显著低于满长度 50 万 user tokens。
@@ -137,8 +181,8 @@ python3 evals/dolphinbench/run_suite.py \
 |---|---|---|---|---|---:|---:|---:|---|
 | 2026-11-29 | `morgan-v1-s1-753` | `92811469f` | `morgan 1:753`（93 题） | `gpt-6.2-sol (high)` / **无审批** / `gpt-6.2-sol@high` | **87.1%** (81/93) | 78.5% (73/93) | 未跑 | `feat-860` 前基线；Dreaming 185 次 / 2,724 次调用（占全系统 36.5%），记忆仓 240 文件 / 623 KB（`timeline/daily/` 占 68.9%） |
 
-## 8. 接线与口径变更记录
+## 9. 接线与口径变更记录
 
-- **2026-12-04（`eval/dolphinbench-real-wiring`）**：① 摄入与测试全程接入真实 `NanoApproval`（默认 `--approval-mode nano`、`--approval-reviewer-model codexOAuth:gpt-6-luna`、`alwaysAllowTools: []`），并独立统计 `approvalUsage` / `approval-denied.jsonl`；② 主人 IM 链路从简版 `owner-chat-product.ts` 升级为完整 `EvaluationChat.executeRelayCall()` + 历史逻辑时间戳 + 冷测独立 `rootSessionId`；③ 移除 `classifier.ts` / `personal-security.ts` 硬编码 `temperature: 0`；④ `run_suite.py` 新增 `--session-range`；⑤ 按 `evals/README.md` 8 节契约重构本文档。
+- **2026-12-04（`eval/dolphinbench-real-wiring`）**：① 摄入与测试全程接入真实 `NanoApproval`（默认 `--approval-mode nano`、`--approval-reviewer-model codexOAuth:gpt-6-luna`、`alwaysAllowTools: []`），并独立统计 `approvalUsage` / `approval-denied.jsonl`；② 主人 IM 链路从简版 `owner-chat-product.ts` 升级为完整 `EvaluationChat.executeRelayCall()` + 历史逻辑时间戳 + 冷测独立 `rootSessionId`；③ 移除 `classifier.ts` / `personal-security.ts` 硬编码 `temperature: 0`；④ `run_suite.py` 新增 `--session-range`；⑤ 按 `evals/README.md` 9 节契约重构本文档并补齐 Test `001` 端到端走查示例。
 - **2026-11-29（`940e4a56f`）**：持久化 `dreamMinIntervalDays` 水位、同步 crash-safe SQLite checkpoint 与并行测试 worker。
 - **2026-11-28（`2a9e1f086`）**：初始接入 DolphinBench 评测套件（无审批模式、简版 `owner-chat-product.ts` 桩）。
