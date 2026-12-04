@@ -1304,10 +1304,11 @@ export function ChatWorkspacePage() {
       return;
     }
     let detailOk = false;
+    const priority = gate || !queryClient.getQueryData(key) ? "high" : undefined;
     try {
       await queryClient.fetchQuery({
         queryKey: key,
-        queryFn: ({signal}) => getConversation(active, signal),
+        queryFn: ({signal}) => getConversation(active, signal, priority),
         staleTime: 0,
         retry: false
       });
