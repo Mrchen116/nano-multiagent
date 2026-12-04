@@ -623,6 +623,32 @@ describe("ChatWorkspacePage — integration", () => {
     expect(await screen.findByText("No messages yet")).toBeVisible();
   });
 
+  it("opens an inbox-authorized recent message before detail and history finish, then expands the page", async () => {
+    const detail = deferredResponse(), history = deferredResponse();
+    const target = {...FIXTURES.conversations[0], is_member:true};
+    const latest = historyMessage("latest", 3, "Fresh inbox message");
+    const page = {items:messageRows([latest]), next_before_message_id:"latest"};
+    const fetchChat = stubHttpOverride(fetchSpy, (url, init) => {
+      if (url.endsWith("/im/v1/conversations") && new Headers(init?.headers).get("accept")?.includes("chat-inbox")) {
+        return jsonResponse({items:[target], recent_pages:[{conversation_id:target.id,page}]});
+      }
+      if (url.endsWith("/conversations/c1")) return detail.promise.then(r => r.clone());
+      if (url.includes("/conversations/c1/messages?")) return history.promise.then(r => r.clone());
+    });
+    vi.stubGlobal("fetch", fetchChat);
+    renderAtRoute("/chat");
+    const row = await screen.findByRole("button", {name:/Planner/});
+    expect(screen.queryByText("Fresh inbox message")).toBeNull();
+    await userEvent.click(row);
+    expect(await screen.findByText("Fresh inbox message")).toBeVisible();
+    await act(async () => {
+      detail.resolve(jsonResponse(target));
+      history.resolve(jsonResponse({items:messageRows([historyMessage("early",1,"Full history"),latest]),next_before_message_id:null}));
+    });
+    expect(await screen.findByText("Full history")).toBeVisible();
+    expect(screen.getAllByText("Fresh inbox message")).toHaveLength(1);
+  });
+
   it("keeps an early history response hidden when detail denies access despite a cached sidebar entry", async () => {
     const conversation = deferredResponse();
     const secret = "History from a revoked conversation";

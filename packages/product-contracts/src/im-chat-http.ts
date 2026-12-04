@@ -162,12 +162,15 @@ const details = '/im/v1/conversations/:conversation_id';
 const messages = '/im/v1/conversations/:conversation_id/messages';
 const state = '/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state';
 
+export const chatInboxMediaType = 'application/vnd.nano.chat-inbox+json';
+const inboxPage = z.object({conversation_id:string, page:historyPage});
+
 /** Chat operations used by the Web client and mounted by IM. Other principals retain their domain-specific authorization paths. */
 export const chatHttp = {
   listPeople:endpoint('/im/v1/people','GET',peoplePage,none,z.object({q:string.optional(),cursor:string.optional()})),
   listContacts:endpoint('/im/v1/contacts','GET',z.object({items:z.array(contact),next_cursor:string.nullable()}),none,z.object({q:string,kind:contactKind.optional(),cursor:string.optional()})),
   getContact:endpoint('/im/v1/contacts/:user_id','GET',contact,none,none),
-  listConversations:endpoint(conversations,'GET',z.object({items:z.array(conversation)}),none,z.object({scope:z.enum(['joined','public']).optional()})),
+  listConversations:endpoint(conversations,'GET',z.object({items:z.array(conversation), recent_pages:z.array(inboxPage).optional()}),none,z.object({scope:z.enum(['joined','public']).optional()})),
   getConversation:endpoint(details,'GET',conversation,none,none),
   createConversation:endpoint(conversations,'POST',conversation,z.object({
     title:string,type:z.enum(['direct','group']),participants:z.array(actor),visibility:visibility.optional(),confirm_project_context_share:bool.optional(),

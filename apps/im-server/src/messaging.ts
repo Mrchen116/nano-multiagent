@@ -1,4 +1,4 @@
-import { chatHttp, chatRelayHttp } from '@nano/product-contracts/im-chat-http';
+import { chatInboxMediaType, chatHttp, chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { chatRoute } from './chat-http.js';
 import {
   chatAllowed,
@@ -1240,15 +1240,31 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     reply.code(201);
     return attachHumanAvatars(db, s.createConversation(p, body(req)));
   } });
-  app.route({ ...chatRoute('listConversations'), handler: (req) => {
+  app.route({ ...chatRoute('listConversations'), handler: (req, reply) => {
     const p = s.principal(req);
     const uid = p.kind === "gateway" ? s.agentUser(query(req, chatHttp.listConversations.route).agent_id).id : p.id;
     if (p.kind === "gateway") {
       const a = one(db, "SELECT node_id FROM agent_profiles WHERE agent_id=?", query(req, chatHttp.listConversations.route).agent_id);
       if (a?.node_id !== p.node_id) fail(404, "agent not found");
     }
-    const res = { items: s.conversations(uid,query(req, chatHttp.listConversations.route).scope ?? "joined") };
-    return p.kind === "gateway" ? res : attachHumanAvatars(db, res);
+    const scope = query(req, chatHttp.listConversations.route).scope ?? "joined";
+    const items = s.conversations(uid, scope);
+    reply.header('Vary', 'Accept');
+    if (scope === 'joined' && p.kind !== 'gateway' && req.headers.accept?.split(',').some(value => value.trim() === chatInboxMediaType)) {
+      const pages = [];
+      // A busy inbox must stay light even when individual messages contain large cards.
+      let remainingBytes = 48 * 1024;
+      for (const chat of items.filter(c => c.is_member && c.last_message_at).slice(0, 5)) {
+        s.access(p, chat.id);
+        const page = messagePage(p, chat.id, 3, undefined, true);
+        const size = Buffer.byteLength(JSON.stringify(page));
+        if (size > remainingBytes) continue;
+        remainingBytes -= size;
+        pages.push({conversation_id:chat.id, page});
+      }
+      return reply.type(chatInboxMediaType).send(attachHumanAvatars(db, {items, recent_pages:pages}));
+    }
+    return p.kind === "gateway" ? {items} : attachHumanAvatars(db, {items});
   } });
   app.route({ ...chatRelayHttp.sync.route, handler: (req) => {
     const p = ctx.identity.authenticateRequest(req);
@@ -1650,19 +1666,14 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       execution_cleanup_revision: executionCleanupRevision(ctx, id),
     });
   } });
-  app.route({ ...chatRoute('listMessages'), handler: (req) => {
-    const p = s.principal(req),
-      id = params(req).conversation_id,
-      q = query(req, chatHttp.listMessages.route);
-    s.access(p, id, q.agent_id);
-    const directReadThrough = !q.before_message_id && one(db,
+  function messagePage(p: Row, id: string, limit: number, beforeId?: string, summary = false) {
+    const directReadThrough = !beforeId && one(db,
       "SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.id=? AND c.type='direct' AND m.thread_root_id IS NULL ORDER BY m.rowid DESC LIMIT 1",id)?.id;
-    const limit = Math.min(100, Math.max(1, Number(q.limit ?? 50)));
-    const before = q.before_message_id
+    const before = beforeId
       ? one(
           db,
           "SELECT rowid FROM messages WHERE id=? AND conversation_id=?",
-          q.before_message_id,
+          beforeId,
           id,
         )?.rowid
       : undefined;
@@ -1675,15 +1686,23 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     );
     const more = rows.length > limit;
     const page = rows.slice(0, limit).reverse();
-    const items = historyItems(id, page, p.id, q.view === "summary");
-    const unreadThreads = !q.before_message_id && p.kind !== "gateway" ? listUnreadThreads(db, id, p.id) : undefined;
-    const res = {
+    const items = historyItems(id, page, p.id, summary);
+    const unreadThreads = !beforeId && p.kind !== "gateway" ? listUnreadThreads(db, id, p.id) : undefined;
+    return {
       items,
       ...(directReadThrough ? {direct_read_through_message_id:directReadThrough} : {}),
       ...(unreadThreads !== undefined ? { unread_threads: unreadThreads } : {}),
       next_before_message_id: more ? page[0]!.id : null,
       execution_cleanup_revision:executionCleanupRevision(ctx,id),
     };
+  }
+
+  app.route({ ...chatRoute('listMessages'), handler: (req) => {
+    const p = s.principal(req),
+      id = params(req).conversation_id,
+      q = query(req, chatHttp.listMessages.route);
+    s.access(p, id, q.agent_id);
+    const res = messagePage(p, id, Math.min(100, Math.max(1, Number(q.limit ?? 50))), q.before_message_id, q.view === "summary");
     return p.kind === "gateway" ? res : attachHumanAvatars(db, res);
   } });
 }

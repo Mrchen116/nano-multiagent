@@ -30,7 +30,6 @@ import {
   createMessage,
   deleteConversation,
   forkConversation,
-  listConversations,
   listMessages,
   listUnreadThreads,
   searchMessages,
@@ -47,6 +46,7 @@ import {
   toChatWsEvent,
   type ConversationState
 } from "./chat-stream-reducer";
+import { loadChatInbox, openInboxEntry } from "./inbox-entry";
 import { pruneContextMessage, pruneDiscardedHistory, retireChatReadCache } from "./chat-read-cache";
 import { listAgentSummaries } from "../settings/agents/im-agent-config-api";
 import { useAuthStore } from "../auth/auth-store";
@@ -454,7 +454,7 @@ export function ChatWorkspacePage() {
 
   const conversationsQuery = useQuery({
     queryKey: ["chat", "conversations"],
-    queryFn: listConversations,
+    queryFn: loadChatInbox,
     enabled: isOnlineAuth,
   });
 
@@ -491,6 +491,11 @@ export function ChatWorkspacePage() {
     const gen = getChatCacheGeneration(selfUserId);
     void savePersonalAgentCache(selfUserId, personalAgent.data, gen);
   }, [selfUserId, isOnlineAuth, personalAgent.data, personalAgent.dataUpdatedAt]);
+
+  function openSidebarChat(id: string) {
+    if (membershipReady && deniedConversation.current !== id) openInboxEntry(queryClient, id);
+    navigate(`/chat/${id}`);
+  }
 
   const localConversations = useLocalUnreadFeedback(conversationsQuery.data ?? []);
 
@@ -1257,7 +1262,7 @@ export function ChatWorkspacePage() {
     const key = ["chat", "conversations"];
     const cached = queryClient.getQueryData<Conversation[]>(key) ?? [];
     const account = useAuthStore.getState().user?.id;
-    const conversations = await queryClient.fetchQuery({ queryKey: key, queryFn: listConversations, retry: false });
+    const conversations = await queryClient.fetchQuery({ queryKey: key, queryFn: loadChatInbox, retry: false });
     if (useAuthStore.getState().user?.id !== account) return;
     for (const chat of conversations) observeExecutionCleanup(chat.id, chat.execution_cleanup_revision, priorAnchor);
     const allowed = new Set(conversations.map(c => c.id));
@@ -1959,7 +1964,7 @@ export function ChatWorkspacePage() {
               conversation={personalBinding ? localConversations.find(c => c.id === personalBinding.conversation_id) : undefined}
               active={isPersonalConversation}
               onSelect={() => personalBinding
-                ? navigate(`/chat/${personalBinding.conversation_id}`)
+                ? openSidebarChat(personalBinding.conversation_id)
                 : personalSetupPending
                   ? setShowPersonalAgentSetup(true)
                   : navigate('/onboarding')}
@@ -1967,7 +1972,7 @@ export function ChatWorkspacePage() {
           </>}
           selfUserId={selfUserId}
           activeConversationId={conversationId ?? null}
-          onSelect={(id) => navigate(`/chat/${id}`)}
+          onSelect={openSidebarChat}
           searchMessages={searchMessages}
           initialSearch={queryClient.getQueryData(["chat", "sidebar-search", selfUserId])}
           onSearchChange={state => queryClient.setQueryData(["chat", "sidebar-search", selfUserId], state)}

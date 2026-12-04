@@ -14,6 +14,7 @@ import {
 import { useDesktopAttentionReporter } from "../../desktop/use-desktop-unsaved-form";
 import { useIsMobile } from "../../hooks/use-is-mobile";
 import { useTranslation } from "../../i18n";
+import { loadChatInbox } from "../../features/chat/inbox-entry";
 import { listConversations } from "../../features/chat/chat-api";
 import { useAuthStore } from "../../features/auth/auth-store";
 import { useLocalUnreadFeedback } from "../../features/notifications/local-unread-feedback";
@@ -33,6 +34,7 @@ import { UserMenu } from "./user-menu";
 export function AppShell({ children }: PropsWithChildren) {
   useNodeDirectoryEvents();
   const isMobile = useIsMobile();
+  const chatRoute = useMatch("/chat/*");
   const conversationMatch = useMatch("/chat/:conversationId");
   const isMobileConversation = isMobile && Boolean(conversationMatch);
   const { t } = useTranslation();
@@ -58,7 +60,7 @@ export function AppShell({ children }: PropsWithChildren) {
 
   const { data: conversations } = useQuery({
     queryKey: ["chat", "conversations"],
-    queryFn: listConversations,
+    queryFn: chatRoute ? loadChatInbox : listConversations,
     enabled: authedOnline,
     staleTime: 10_000
   });

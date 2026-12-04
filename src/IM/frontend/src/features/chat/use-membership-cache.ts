@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { subscribeUserStream } from "../../realtime/user-stream";
+import { forgetInboxEntry } from "./inbox-entry";
 import { listConversations } from "./chat-api";
 import { evictUserAvatarBlobs, resetFailedAvatarBlobs } from "./components/avatar-blob-store";
 import { composerStoreFor, forgetComposerConversation, restoreComposerMembership } from "./components/composer-draft-store";
@@ -67,12 +68,19 @@ export function useMembershipCache() {
       return running;
     }
     const unsubscribe = subscribeUserStream({ onRecovery: snapshot => {
+      forgetInboxEntry(client);
       for (const [id, revision] of Object.entries(snapshot?.executionCleanupRevisions ?? {})) retireChatReadCache(client, id, revision);
       resetFailedAvatarBlobs();
       void client.resetQueries({ queryKey: ["people-directory", useAuthStore.getState().user?.id] });
       void client.invalidateQueries({ queryKey: ["contacts"] });
       return refresh();
     }, onEvent: event => {
+      const conversationId = event.payload.conversation_id;
+      if (typeof conversationId === 'string' && (event.eventType.startsWith('message.') ||
+          event.eventType === 'conversation.membership_changed' || event.eventType === 'conversation.deleted' ||
+          event.eventType === 'conversation.execution_cleanup')) {
+        forgetInboxEntry(client, conversationId);
+      }
       if (event.eventType === "contacts.changed") {
         resetVisibleContacts();
         return;

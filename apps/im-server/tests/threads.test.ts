@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import { chatInboxMediaType } from '@nano/product-contracts/im-chat-http';
 import { expect, it } from 'vitest';
 import { personalFixture } from './personal-fixture.js';
 import { Gateway } from '../src/gateway.js';
@@ -311,4 +312,28 @@ it('pages within one authorized thread and leaves old unpaged clients compatible
     expect((await app.inject(path)).json().items).toHaveLength(3);
     expect((await app.inject(path+'?limit=2&before=foreign:1')).statusCode).toBe(400);
   } finally {await app.close();}
+});
+
+it('includes only authorized recent main history in the requested inbox representation', async () => {
+  const {ctx} = fixture();
+  const app = Fastify();
+  ctx.messaging = new Messaging(ctx);
+  registerMessagingRoutes(app, ctx);
+  ctx.gateway.broadcast = () => {};
+  for (const n of [1,2,3,4]) ctx.messaging.insertMessage('chat','u1','user','hello '+n);
+  const url = '/im/v1/conversations';
+  const headers = {accept:chatInboxMediaType};
+  const normal = await app.inject({url});
+  expect(normal.json().recent_pages).toBeUndefined();
+  const recent = await app.inject({url,headers});
+  expect(recent.statusCode).toBe(200);
+  const [entry] = recent.json().recent_pages;
+  expect(entry.conversation_id).toBe('chat');
+  const regular = await app.inject({url:url+'/chat/messages?limit=3&view=summary'});
+  expect(entry.page).toEqual(regular.json());
+  expect(entry.page.items).toHaveLength(3);
+  expect(entry.page.next_before_message_id).toBeTruthy();
+  const other = await app.inject({url,headers:{...headers,'x-user':'u2'}});
+  expect(other.json().recent_pages).toEqual([]);
+  await app.close();
 });
