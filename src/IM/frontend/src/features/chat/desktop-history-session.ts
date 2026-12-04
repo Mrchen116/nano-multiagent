@@ -85,7 +85,10 @@ export class DesktopHistorySession {
     const generation = this.state?.generation;
     if (!generation || !this.visible(id) || !this.current()) return null;
     const result = await this.reader.read(generation, id, root);
-    return this.current() && this.visible(id) && result.generation === this.state?.generation ? result : null;
+    const scope = this.visible(id);
+    if (!this.current() || !scope || result.generation !== this.state?.generation) return null;
+    const retained = new Set(scope.message_ids);
+    return {...result,messages:result.messages.filter(row => retained.has(row.id)),topics:scope.topics};
   }
 
   // Serializing only the local operations lets an invalidation fence a remote response

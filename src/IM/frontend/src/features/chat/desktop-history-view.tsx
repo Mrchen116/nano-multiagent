@@ -136,7 +136,8 @@ export function DesktopTopicLinks({topics,onOpen}: {topics:DesktopHistoryConvers
 }
 
 function pageKey(session:DesktopHistorySession|null,generation:string|undefined,id:string,root:string|null) {
-  return ["desktop-read-text",session?.origin,session?.userId,generation,id,root];
+  const scope = session?.visible(id);
+  return ["desktop-read-text",session?.origin,session?.userId,generation,id,root,scope ? scope.message_ids : []];
 }
 
 /** Warm the most recently read main history while its saved list is already on screen. */
@@ -145,11 +146,12 @@ export function useWarmRecentDesktopChat(selected?:string) {
   const client = useQueryClient();
   const recent = directory?.conversations[0];
   const id = recent?.conversation_id;
+  const retained = JSON.stringify(recent?.message_ids);
   useEffect(() => {
     if (!session || selected || !id || !session.visible(id)) return;
     void client.prefetchQuery({queryKey:pageKey(session,directory?.generation,id,null),
       queryFn:() => session.read(id,null),networkMode:"always",staleTime:Infinity,gcTime:30_000});
-  }, [client,session,selected,id,directory?.generation]);
+  }, [client,session,selected,id,retained,directory?.generation]);
 }
 
 export function useDesktopHistoryPage(id: string, root: string | null) {

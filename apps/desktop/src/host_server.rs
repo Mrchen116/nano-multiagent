@@ -1039,7 +1039,6 @@ async fn handle_internal_shutdown(
         stop_all_managed_local_nodes(&paths, dev.as_deref());
     })
     .await;
-    let _ = fs::remove_file(state.paths.host_state_path());
     if let Some(tx) = shutdown { let _ = tx.send(()); }
     Json(json!({ "ok": true })).into_response()
 }
@@ -2132,6 +2131,7 @@ pub async fn refresh_stored_session_serialized(
         return Err((StatusCode::UNAUTHORIZED, "Not signed in".to_string()));
     };
     let res = match desktop_http::AUTH_REFRESH.request(&state.http_client, im_origin, &json!({ "refresh_token": entry.refresh_token }))
+        .timeout(Duration::from_secs(8))
         .send()
         .await
     {

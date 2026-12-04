@@ -110,8 +110,8 @@ impl TauriUiCoordinator {
         if self.explicit_quit.swap(true, Ordering::SeqCst) { return; }
         let handle = app.clone();
         tauri::async_runtime::spawn(async move {
+            let deadline = std::time::Instant::now() + crate::DESKTOP_QUIT_GRACE;
             if let Some(window) = handle.get_webview_window(MAIN_WINDOW_LABEL) {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 while std::time::Instant::now() < deadline {
                     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
                     let sent = window.eval_with_callback("Boolean(window.__crewdenPendingHistoryWrites)", move |result| {
@@ -124,7 +124,9 @@ impl TauriUiCoordinator {
             // IM rotates refresh tokens. Finish an already accepted exchange before
             // exiting, or the next cold start may reuse a token the server retired.
             state.finishing_session.store(true, Ordering::SeqCst);
-            let _refresh = state.refresh_lock.lock().await;
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let _refresh = tokio::time::timeout(remaining,state.refresh_lock.lock()).await;
+            let _ = std::fs::remove_file(state.paths.host_state_path());
             handle.exit(0);
         });
     }
@@ -852,7 +854,6 @@ pub fn install_system_tray(
                     spawn_tray_login_toggle(state_for_menu.clone());
                 }
                 "quit" => {
-                    let _ = std::fs::remove_file(state_for_menu.paths.host_state_path());
                     coord_for_menu.quit_after_history(app_handle,state_for_menu.clone());
                 }
                 _ => {}

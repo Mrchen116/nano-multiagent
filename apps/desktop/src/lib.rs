@@ -26,6 +26,8 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
+
+const DESKTOP_QUIT_GRACE: Duration = Duration::from_secs(10);
 use tauri::RunEvent;
 
 #[cfg(target_os = "windows")]
@@ -408,7 +410,8 @@ fn acquire_instance_or_forward(
 ) -> Result<Option<InstanceLock>, String> {
     if cli.stop {
         let _ = forward_to_running_instance(paths, cli);
-        for _ in 0..50 {
+        let deadline = std::time::Instant::now() + DESKTOP_QUIT_GRACE + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
             if let Ok(Some(lock)) = InstanceLock::try_acquire(&paths.instance_lock_path()) {
                 stop_all_managed_local_nodes(paths, cli.dev_repo_root.as_deref());
                 drop(lock);
@@ -471,6 +474,7 @@ pub fn run_from_env() -> Result<(), String> {
             if let Some(rx) = running.take_shutdown_receiver() {
                 let _ = rx.await;
             }
+            let _ = fs::remove_file(paths.host_state_path());
             Ok(())
         });
     }
