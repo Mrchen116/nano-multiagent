@@ -62,7 +62,7 @@ export function apply(ctx) {
           undefined, // Finish turn -> host checks consolidationIssues and sends repair attempt 1 of 3!
           ['write', {
             file_path: stage + '/MEMORY.md',
-            content: '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n暂无已确认的主动性偏好。\\n\\n## Topics\\n\\nNo topics saved yet.\\n',
+            content: '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n暂无已确认的主动性偏好。\\n\\n## 当前重点事项\\n\\n暂无已整理的长期记忆。\\n',
           }],
           ['bash', {
             description: 'Commit repaired MEMORY.md while keeping seen=1 only in proactivity-signals.md',
@@ -91,7 +91,7 @@ export function apply(ctx) {
           }],
           ['write', {
             file_path: stage + '/MEMORY.md',
-            content: '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n### 免打扰禁区\\n- 体脂与健身打卡类事项不主动建立任务卡或提醒。\\n\\n## Topics\\n\\nNo topics saved yet.\\n',
+            content: '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n### 免打扰禁区\\n- 体脂与健身打卡类事项不主动建立任务卡或提醒。\\n\\n## 当前重点事项\\n\\n暂无已整理的长期记忆。\\n',
           }],
           ['bash', {
             description: 'Promote boundary to MEMORY.md and clear signal pool',

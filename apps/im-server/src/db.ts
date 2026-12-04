@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { interactiveTextProjection } from "./interactive-source.js";
+import { ensureMessageFtsIndex, syncMessageFts } from "./lexical-search.js";
 import { initializeWorkLifetimeUsage } from "./work-lifetime-usage.js";
 /** Open the center's existing business database without replacing its data. */
 export function openDatabase(path: string): DatabaseSync {
@@ -76,6 +77,7 @@ export function openDatabase(path: string): DatabaseSync {
         try { text = interactiveTextProjection(card.source); }
         catch { continue; } // Historical programs unsupported by the current parser stay readable as stored.
         save.run(text.searchText, text.previewTitle, card.message_id);
+        syncMessageFts(db, card.message_id);
       }
     });
     migrate("user-timezone-v1", () => {
@@ -300,5 +302,6 @@ export function openDatabase(path: string): DatabaseSync {
   db.prepare(
     `INSERT OR IGNORE INTO settings_policies VALUES ('default','codex_oauth:gpt-5.5',14,15,30,'basic',45)`,
   ).run();
+  ensureMessageFtsIndex(db);
   return db;
 }

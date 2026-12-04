@@ -35,6 +35,24 @@ it('presents complete conversation messages compactly and marks cross-page fragm
     const last = refs.result('alice', 'conversations', { messages: [part('long', '1', 2, { type: 'text', text: 'last' })], has_more: false, next_cursor: null }, 'read') as any;
     expect(last.messages[0].partial).toEqual({ first_part: 2, last_part: 2, total_parts: 2 });
     expect(last).not.toHaveProperty('next_cursor');
+
+    const truncatedSearch = refs.result('alice', 'search_messages', {
+      history_scope: 'im_history',
+      messages: [
+        { message_id: 'long-hit', source, sender: { name: 'Alice', kind: 'user' }, part_key: '0', total_parts: 1, complete_message: false, snippet_truncated: true, content: [{ type: 'text', text: '…matched snippet…' }] },
+        { message_id: 'short1', source, sender: { name: 'Alice', kind: 'user' }, part_key: '0', total_parts: 1, complete_message: true, content: [{ type: 'text', text: 'short full message' }] },
+      ],
+      has_more: false,
+      next_cursor: null,
+    }, 'search') as any;
+    expect(truncatedSearch.messages[0]).toMatchObject({ message_id: 'long-hit', snippet_truncated: true });
+    expect(truncatedSearch.messages[0]).not.toHaveProperty('complete_message');
+    expect(truncatedSearch.messages[0]).not.toHaveProperty('partial');
+    expect(truncatedSearch.messages[1]).toMatchObject({ message_id: 'short1' });
+    expect(truncatedSearch.messages[1]).not.toHaveProperty('complete_message');
+    expect(truncatedSearch.messages[1]).not.toHaveProperty('snippet_truncated');
+    expect(refs.arguments('alice', 'search_messages', { query: 'deploy', alternates: ['发布', 'rollout'] }))
+      .toEqual({ query: 'deploy', alternates: ['发布', 'rollout'] });
   } finally { store.close(); }
 });
 

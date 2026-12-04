@@ -5,6 +5,7 @@ import { requireLifecycle } from './agent-lifecycle.js';
 import { canAgentAccessConversation } from "./collaboration.js";
 import { agentAvailable } from "./identity.js";
 import { attachHumanAvatars } from "./human-avatar-projection.js";
+import { syncMessageFts, syncMessagesFts } from "./lexical-search.js";
 import { createHmac, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import {
@@ -128,6 +129,7 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
         b.kernel_message_id ?? null,
         m.id,
       );
+      syncMessageFts(db, m.id);
       const result = s.message(m.id);
       s.event(c.id, m.id, "message.reconciled", { ...result, message_id: m.id }, b.delivery_status);
       return chatRelayHttp.externalTerminal.response.parse(result);
@@ -356,6 +358,7 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
           db.prepare('UPDATE messages SET reply_to_json=? WHERE id=?').run(quoted.message_id?JSON.stringify(quoted):null,target);
         }
         s.interactions.copy(ids);
+        syncMessagesFts(db, ids.values());
         for (const [source, target] of ids) {
           const m = history.find((x) => x.id === source)!;
           const process = JSON.parse(m.reply_process_json ?? "[]").map((x: Row) => ({

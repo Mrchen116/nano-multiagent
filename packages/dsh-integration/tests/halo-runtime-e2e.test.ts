@@ -82,7 +82,7 @@ export function apply(ctx, config) {
             '',
             '暂无已确认的主动性偏好。',
             '',
-            '## Topics',
+            '## 核心索引',
             '',
             '- [Owner](entities/owner.md)',
             '',

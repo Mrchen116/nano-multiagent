@@ -56,6 +56,7 @@ import {
 } from "./context.js";
 import { conversationAccess, conversationRowAccess, qualifiedUser, readableConversationIds } from "./conversation-access.js";
 import { searchMessages } from './message-search.js';
+import { analyzeLexicalQuery } from './lexical-search.js';
 import { assertThreadQuote, clearThreadUnread, listUnread, listUnreadThreads, markThreadRead, threadAddressesAgent, threadRelayMetadata, threadRootOrFail, unreadThreadBreakdown } from './threads.js';
 import { validateTimeZone, type InteractionContext } from "@nano/product-contracts";
 import { Interactions } from './interactions.js';
@@ -67,6 +68,16 @@ function readableMentions(content: string, members: Row[]): string {
   const names = new Map(members.map(user => [user.id, user.display_name || user.id]));
   return content.replace(/<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g,
     (_tag, targetId: string) => `@${names.get(targetId) || 'unknown'}`);
+}
+
+function findSnippetMatch(text: string, terms: readonly string[]): { index: number; length: number } | null {
+  const lower = text.toLowerCase();
+  for (const candidate of terms) {
+    if (!candidate) continue;
+    const index = lower.indexOf(candidate);
+    if (index >= 0) return { index, length: candidate.length };
+  }
+  return null;
 }
 
 function assertProjectAgentCrossGroupShare(
@@ -1182,7 +1193,8 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       } catch { fail(400, 'invalid_cursor'); }
     }
     const targets = [...readableConversationIds(db, user)];
-    const term = q.q.trim(), needle = term.toLowerCase();
+    const term = q.q.trim();
+    const { highlightTerms } = analyzeLexicalQuery(term);
     const matches = searchMessages(db, {targets, kind, viewerId: user.id, terms:[term], action:'search', sort:'recent', cursor, limit:limit+1});
     const conversations = new Map<string, Row>();
     const messages = matches.slice(0,limit).map(row => {
@@ -1192,11 +1204,14 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
         chat = s.conversation(id, user.id);
         conversations.set(id, chat);
       }
-      const content = !message.content.toLowerCase().includes(needle) && row.interactive_search_text
+      const readable = readableMentions(message.content, chat.participants.map((p: Row) => ({id:p.user_id ?? p.id, display_name:p.display_name})));
+      const content = !findSnippetMatch(message.content, highlightTerms) && row.interactive_search_text
         ? String(row.interactive_search_text)
-        : readableMentions(message.content, chat.participants.map((p: Row) => ({id:p.user_id ?? p.id, display_name:p.display_name})));
-      const position = Math.max(0, content.toLowerCase().indexOf(needle));
-      const start = Math.max(0, position - 40), end = Math.min(content.length, position + term.length + 80);
+        : readable;
+      const hit = findSnippetMatch(content, highlightTerms);
+      const position = hit ? hit.index : 0;
+      const hitLength = hit ? hit.length : term.length;
+      const start = Math.max(0, position - 40), end = Math.min(content.length, position + hitLength + 80);
       return {message_id:message.id, conversation_id:message.conversation_id, conversation_name:chat.title,
         ...(message.thread_root_message_id ? {thread_root_message_id:message.thread_root_message_id} : {}),
         sender_name:row.sender_source_id ? row.sender_display_name || row.sender_source_id : message.sender.display_name, created_at:message.created_at,
