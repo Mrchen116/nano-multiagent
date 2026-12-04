@@ -2368,7 +2368,7 @@ function ThreadEntry({message, participants, expanded, onOpen}: {
     <button type="button" className={`chat-thread-entry${hasUnread ? " chat-thread-entry--unread" : ""}`}
       aria-expanded={expanded} data-testid={`thread-entry-${message.id}`} data-unread-count={hasUnread ? unreadCount : undefined}
       onPointerDown={event => {
-        if (event.pointerType !== "mouse" || event.button !== 0) return;
+        if (event.pointerType !== "mouse" || event.button !== 0 || !event.currentTarget.setPointerCapture) return;
         pressAt.current = {x: event.clientX, y: event.clientY};
         event.currentTarget.setPointerCapture(event.pointerId);
       }}
