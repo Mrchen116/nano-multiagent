@@ -471,3 +471,25 @@ def test_judge_retries_http_429_beyond_three_attempts(
     )
     assert parsed["verdict"] == "acceptable"
     assert calls["n"] == 5
+
+
+def test_approval_reviewer_defaults_to_luna_and_never_inherits_main_model() -> None:
+    import run as halo_run
+
+    assert (
+        halo_run.resolve_approval_reviewer_model("", "http://127.0.0.1:4000")
+        == "codexOAuth:gpt-6-luna"
+    )
+    assert (
+        halo_run.resolve_approval_reviewer_model("", "https://api.openai.com/v1")
+        == "gpt-6-luna"
+    )
+    assert (
+        halo_run.resolve_approval_reviewer_model(
+            "codexOAuth:gpt-6-luna", "http://127.0.0.1:4000"
+        )
+        == "codexOAuth:gpt-6-luna"
+    )
+    for bad in ("same", "inherit", "auto", "main", "default"):
+        with pytest.raises(ValueError, match="must never follow --model"):
+            halo_run.resolve_approval_reviewer_model(bad, "http://127.0.0.1:4000")

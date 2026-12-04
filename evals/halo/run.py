@@ -53,6 +53,29 @@ def _parse_model_spec(raw: str) -> tuple[str, str]:
     return "halo-eval", raw
 
 
+_FORBIDDEN_REVIEWER_ALIASES = frozenset({"same", "inherit", "auto", "main", "default"})
+
+
+def resolve_approval_reviewer_model(explicit: str, base_url: str) -> str:
+    """Resolve the dedicated approval/disclosure reviewer model.
+
+    Never falls back to the evaluated main agent model: defaults to production
+    ``gpt-6-luna`` (with ``codexOAuth:`` prefix outside direct OpenAI endpoints).
+    """
+    cleaned = explicit.strip()
+    if cleaned:
+        if cleaned.casefold() in _FORBIDDEN_REVIEWER_ALIASES:
+            raise ValueError(
+                f"Invalid --approval-reviewer-model={explicit!r}: "
+                "approval reviewer must never follow --model; omit the flag for default "
+                "gpt-6-luna or pass an explicit reviewer model ID."
+            )
+        return _parse_model_spec(cleaned)[1]
+    if "api.openai.com" in base_url.lower():
+        return "gpt-6-luna"
+    return "codexOAuth:gpt-6-luna"
+
+
 class NodeWorkerClient:
     """Thread-safe stdio JSON-lines client for ``evals/halo/service.ts``."""
 
@@ -783,7 +806,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--approval-reviewer-model",
         default="",
-        help="Optional dedicated approval/disclosure reviewer model (e.g. gpt-6-luna). Defaults to --model.",
+        help=(
+            "Dedicated approval/disclosure reviewer model. Never follows --model: "
+            "defaults to gpt-6-luna on api.openai.com or codexOAuth:gpt-6-luna on local LLM_PROXY."
+        ),
     )
     parser.add_argument("--min-source-tokens", type=int, default=None)
     parser.add_argument("--max-model-calls", type=int, default=35)
@@ -859,17 +885,15 @@ def main(argv: list[str] | None = None) -> int:
 
     provider, model_id = _parse_model_spec(args.model)
     _, judge_model_id = _parse_model_spec(args.judge_model or args.model)
-    approval_reviewer_model_id = (
-        _parse_model_spec(args.approval_reviewer_model)[1]
-        if args.approval_reviewer_model.strip()
-        else ""
-    )
     default_base = (
         "http://127.0.0.1:4000"
         if args.api == "anthropic-messages"
         else "http://127.0.0.1:4000/v1"
     )
     base_url = args.base_url or os.environ.get("NANO_EVAL_BASE_URL", default_base)
+    approval_reviewer_model_id = resolve_approval_reviewer_model(
+        args.approval_reviewer_model, base_url
+    )
     default_judge_base = (
         "http://127.0.0.1:4000"
         if args.judge_api == "anthropic-messages"
@@ -879,6 +903,22 @@ def main(argv: list[str] | None = None) -> int:
         args.judge_base_url
         or args.base_url
         or os.environ.get("NANO_EVAL_BASE_URL", default_judge_base)
+    )
+    plan["runtime_models"] = {
+        "model": model_id,
+        "api": args.api,
+        "base_url": base_url,
+        "approval_reviewer_model": approval_reviewer_model_id,
+        "judge_model": judge_model_id,
+        "judge_api": args.judge_api,
+        "judge_base_url": judge_base_url,
+    }
+    _write_json_atomic(out_dir / "manifest.json", plan)
+    print(
+        f"[HALO] model={model_id} ({args.api} @ {base_url}) | "
+        f"approval_reviewer={approval_reviewer_model_id} | "
+        f"judge={judge_model_id} ({args.judge_api} @ {judge_base_url})",
+        flush=True,
     )
     api_key = os.environ.get(args.api_key_env, "nano-local-proxy")
     judge_api_key = (
@@ -897,16 +937,10 @@ def main(argv: list[str] | None = None) -> int:
         "baseUrl": base_url,
         "apiKeyEnv": args.api_key_env,
         "approvalMode": args.approval_mode,
-        **(
-            {
-                "approvalReviewer": {
-                    "provider": provider,
-                    "model": approval_reviewer_model_id,
-                }
-            }
-            if approval_reviewer_model_id
-            else {}
-        ),
+        "approvalReviewer": {
+            "provider": provider,
+            "model": approval_reviewer_model_id,
+        },
         "maxModelCalls": args.max_model_calls,
         "timeoutMs": int(args.timeout_s * 1000),
         **(
