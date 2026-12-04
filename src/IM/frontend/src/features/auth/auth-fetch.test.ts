@@ -172,4 +172,19 @@ describe("authFetch", () => {
     expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/im/v1/auth/refresh");
     expect(new Headers((fetchMock.mock.calls[1]?.[1] as RequestInit).headers).get("Authorization")).toBe(`Bearer ${fresh}`);
   });
+
+  it("returns a retryable 503 instead of leaking 401 when refresh fails transiently on network error", async () => {
+    useAuthStore.getState().setSession({
+      access_token: "expired",
+      user: SAMPLE_USER,
+    });
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(makeResponse(401, { detail: "expired" }))
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+    const res = await authFetch("/im/v1/conversations/c1");
+    expect(res.status).toBe(503);
+    expect(useAuthStore.getState().user?.id).toBe(SAMPLE_USER.id);
+    expect(useAuthStore.getState().accessToken).toBe("expired");
+  });
 });

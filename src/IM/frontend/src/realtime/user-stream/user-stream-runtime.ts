@@ -68,6 +68,7 @@ export interface UserStreamRuntime {
 const SOCKET_OPEN = 1;
 const MAX_BACKOFF_EXPONENT = 5;
 export const SILENT_RECONNECT_GRACE_MS = 5_000;
+export const FOREGROUND_LIVENESS_TIMEOUT_MS = 5_000;
 
 export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependencies): UserStreamRuntime {
   const subscribers = new Set<UserStreamSubscriber>();
@@ -81,6 +82,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   let sessionUnsubscribe: (() => void) | null = null;
   let retryTimer: number | null = null;
   let pingTimer: number | null = null;
+  let livenessTimer: number | null = null;
   let graceTimer: number | null = null;
   let disconnectedSince: number | null = null;
   let pendingRetryAt: number | null = null;
@@ -114,6 +116,13 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     pendingStatusKind = null;
   }
 
+  function clearLivenessTimer(): void {
+    if (livenessTimer !== null) {
+      window.clearTimeout(livenessTimer);
+      livenessTimer = null;
+    }
+  }
+
   function clearTimers(): void {
     if (retryTimer !== null) {
       window.clearTimeout(retryTimer);
@@ -123,6 +132,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       window.clearInterval(pingTimer);
       pingTimer = null;
     }
+    clearLivenessTimer();
   }
 
   function invalidateConnection(): void {
@@ -248,6 +258,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
 
   function dispatchFrame(raw: string, currentGeneration: number, userId: string): void {
     if (currentGeneration !== generation) return;
+    clearLivenessTimer();
     let frame: unknown;
     try {
       frame = JSON.parse(raw);
@@ -371,13 +382,46 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     void beginConnection();
   }
 
+  function probeSocketLiveness(): void {
+    if (subscribers.size === 0 || socket?.readyState !== SOCKET_OPEN || livenessTimer !== null) return;
+    const probedSocket = socket;
+    const probedGeneration = generation;
+    try {
+      probedSocket.send(JSON.stringify(userPing));
+    } catch {
+      if (probedGeneration === generation && socket === probedSocket) {
+        clearTimers();
+        socket = null;
+        probedSocket.close();
+        scheduleReconnect();
+      }
+      return;
+    }
+    livenessTimer = window.setTimeout(() => {
+      livenessTimer = null;
+      if (probedGeneration !== generation || socket !== probedSocket) return;
+      clearTimers();
+      socket = null;
+      probedSocket.close();
+      scheduleReconnect();
+    }, FOREGROUND_LIVENESS_TIMEOUT_MS);
+  }
+
   const handleOnline = () => {
-    retryNow();
+    if (socket?.readyState === SOCKET_OPEN) {
+      probeSocketLiveness();
+    } else {
+      retryNow();
+    }
   };
 
   const handleVisibilityChange = () => {
     if (typeof document !== "undefined" && document.visibilityState === "visible") {
-      retryNow();
+      if (socket?.readyState === SOCKET_OPEN) {
+        probeSocketLiveness();
+      } else {
+        retryNow();
+      }
     }
   };
 
@@ -461,7 +505,10 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
         }
       }, 25_000);
     };
-    nextSocket.onmessage = (event) => dispatchFrame(event.data, currentGeneration, readiness.userId);
+    nextSocket.onmessage = (event) => {
+      if (currentGeneration !== generation || socket !== nextSocket) return;
+      dispatchFrame(event.data, currentGeneration, readiness.userId);
+    };
     nextSocket.onerror = () => dependencies.reportError(new Error("user stream socket error"));
     nextSocket.onclose = (event) => {
       if (currentGeneration !== generation || socket !== nextSocket) return;

@@ -106,7 +106,9 @@ import {
 const HISTORY_PAGE_SIZE = 50;
 
 function isAccessDenied(error: unknown): boolean {
-  return [401, 403, 404].includes((error as { status?: number } | null)?.status ?? 0);
+  // Only conversation-scoped revocation/deletion (403/404) closes a chat.
+  // Session-level 401 is handled by authFetch + RequireAuth so transient refresh failures never evict chats.
+  return [403, 404].includes((error as { status?: number } | null)?.status ?? 0);
 }
 
 type ChatWorkspaceError = {
@@ -410,10 +412,10 @@ export function ChatWorkspacePage() {
   const sessionMode = useAuthStore((s) => s.sessionMode);
   const isOnlineAuth = Boolean(selfUserId && accessToken);
   const isOfflineCached = sessionMode === "offline_cached" && !accessToken;
-  const [continuousVisits, setContinuousVisits] = useState<{account: string; chats: Set<string>} | null>(null);
-  const visits = continuousVisits?.account === selfUserId ? continuousVisits?.chats : null;
-  const visitsRef = useRef(visits);
-  visitsRef.current = visits;
+  const [browserOffline, setBrowserOffline] = useState(
+    () => typeof navigator !== "undefined" && navigator.onLine === false
+  );
+  const mountedVisitKeyRef = useRef<string | null>(null);
   const membershipStatus = useAuthStore((s) => s.user?.membership_status);
   const readingPositions = readingPositionStoreFor(selfUserId);
   const [paConsecutiveFailures, setPaConsecutiveFailures] = useState(0);
@@ -495,14 +497,11 @@ export function ChatWorkspacePage() {
   const publicGroupsQuery = useQuery({ queryKey: ["chat", "public-groups"], queryFn: listPublicConversations, enabled: showPublicGroups && isOnlineAuth });
   const conversationDetailQuery = useQuery({
     queryKey: ["chat", "conversation-detail", conversationId, selfUserId],
-    queryFn: async ({signal}) => {
-      const detail = await getConversation(conversationId!, signal);
-      if (!signal.aborted) visits?.add(detail.id);
-      return detail;
-    },
+    queryFn: ({signal}) => getConversation(conversationId!, signal),
     enabled: Boolean(isOnlineAuth && conversationId && membershipReady && deniedConversation.current !== conversationId),
     staleTime: 0,
     refetchOnMount: "always",
+    refetchOnWindowFocus: false,
     refetchInterval: query => isOnlineAuth && query.state.data?.is_member === false && document.visibilityState === "visible" ? 3000 : false,
     retry: false
   });
@@ -520,12 +519,32 @@ export function ChatWorkspacePage() {
     retry: (count, error) => !isAccessDenied(error) && count < 3
   });
   const accessDenied = isAccessDenied(conversationDetailQuery.error) || isAccessDenied(messagesQuery.error);
-  // Historical anchors need the current tail to decide whether to restore or jump to new messages.
-  const warmReturn = conversationId && visits?.has(conversationId) && navigator.onLine !== false
-    && !readingPositions.has(conversationId) && !explicitLocator && !threadLocator && !stateReturnAnchor
-    && messagesQuery.isSuccess && messagesQuery.data.items.length > 0;
-  const activeConversation = membershipReady && deniedConversation.current !== conversationId && !accessDenied && (conversationDetailQuery.isFetchedAfterMount || warmReturn) && conversationDetailQuery.isSuccess
-    ? conversationDetailQuery.data ?? null : null;
+  // Historical anchors need the current tail to decide whether to restore or jump to new messages,
+  // but once a conversation is already cached/mounted in this account session, transient refetch or
+  // offline->online transitions must never unmount the pane—only explicit 403/404 revocation or
+  // membership invalidation does.
+  const visitKey = conversationId ? `${selfUserId ?? ""}:${conversationId}` : null;
+  if (mountedVisitKeyRef.current !== null && mountedVisitKeyRef.current !== visitKey) {
+    mountedVisitKeyRef.current = null;
+  }
+  const cachedConversation = conversationDetailQuery.data ?? null;
+  const needsFreshAnchor = Boolean(
+    conversationId && (readingPositions.has(conversationId) || explicitLocator || threadLocator || stateReturnAnchor)
+  );
+  const waitingForFreshAnchor = needsFreshAnchor
+    && mountedVisitKeyRef.current !== visitKey
+    && conversationDetailQuery.isFetching
+    && !conversationDetailQuery.isFetchedAfterMount;
+  const activeConversation = membershipReady
+    && deniedConversation.current !== conversationId
+    && !accessDenied
+    && !waitingForFreshAnchor
+    && cachedConversation
+    ? cachedConversation
+    : null;
+  if (activeConversation && visitKey) {
+    mountedVisitKeyRef.current = visitKey;
+  }
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [hasMoreHistory, setHasMoreHistory] = useState<boolean | null>(null);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
@@ -847,7 +866,6 @@ export function ChatWorkspacePage() {
 
   function observeExecutionCleanup(id: string, revision = 0, priorAnchor?: string | null) {
     if (!Number.isSafeInteger(revision) || revision <= (cleanupRevisions.current.get(id) ?? 0)) return false;
-    visitsRef.current?.delete(id);
     cleanupRevisions.current.set(id, revision);
     setObservedCleanup(current => ({ ...current, [id]: revision }));
     if (historyRequestRef.current?.conversationId === id) {
@@ -901,7 +919,7 @@ export function ChatWorkspacePage() {
   const contextDiscarded = !!contextTarget && visitDiscards.current.has(contextTarget);
   const targetInLiveTimeline = !!contextTarget && visibleTimeline.some(item => item.type === "message" && item.message.id === contextTarget);
   const showContext = !!(contextTarget && activeConversation && !contextDiscarded && hasMoreHistory !== null &&
-    streamState.conversation_id === conversationId && !messagesQuery.isError &&
+    streamState.conversation_id === conversationId && (!messagesQuery.isError || visibleTimeline.length > 0) &&
     (queryClient.getQueryData(contextKey) || !targetInLiveTimeline));
   type ContextCursor = {id: string; direction: "around" | "before" | "after"};
   const canTrackLiveReading = !contextTarget || (targetInLiveTimeline && !showContext);
@@ -1156,7 +1174,7 @@ export function ChatWorkspacePage() {
 
   useEffect(() => {
     if (!locatorMessageId || !conversationId || locatedRef.current === `${conversationId}:${locatorMessageId}`) return;
-    if (messagesQuery.isError || conversationDetailQuery.isError) {
+    if ((messagesQuery.isError && !visibleTimeline.length) || (conversationDetailQuery.isError && !activeConversation)) {
       setLocatorNotice("无法读取此聊天"); return;
     }
     if (!activeConversation || messagesQuery.isLoading || hasMoreHistory === null || isLoadingHistory) return;
@@ -1202,7 +1220,7 @@ export function ChatWorkspacePage() {
   sendersByIdRef.current = sendersById;
 
   function retireConversationReads(id: string) {
-    visitsRef.current?.delete(id);
+    if (conversationIdRef.current === id) mountedVisitKeyRef.current = null;
     queryClient.removeQueries({queryKey: ["chat", "thread", id]});
     readingPositions.delete(id);
     retireChatReadCache(queryClient, id);
@@ -1252,7 +1270,7 @@ export function ChatWorkspacePage() {
     restoreComposerMembership(composerStoreFor(account ?? null), allowed);
   }
 
-  async function recheckActiveMembership() {
+  async function recheckActiveMembership(options?: { gate?: boolean }) {
     const active = conversationIdRef.current;
     const account = useAuthStore.getState().user?.id;
     const check = ++membershipCheck.current;
@@ -1262,13 +1280,17 @@ export function ChatWorkspacePage() {
     }
     const current = () => membershipCheck.current === check &&
       conversationIdRef.current === active && useAuthStore.getState().user?.id === account;
-    setCheckingMembership(active);
+    const gate = Boolean(options?.gate);
+    // Only explicit membership_changed / deleted events gate the active pane before rechecking.
+    // Routine stream recovery and retry recheck in the background so loaded messages never flash away.
+    if (gate) setCheckingMembership(active);
     const key = ["chat", "conversation-detail", active, account];
     await queryClient.cancelQueries({ queryKey: key });
     if (!current()) {
       if (membershipCheck.current === check) setCheckingMembership(null);
       return;
     }
+    let detailOk = false;
     try {
       await queryClient.fetchQuery({
         queryKey: key,
@@ -1276,12 +1298,21 @@ export function ChatWorkspacePage() {
         staleTime: 0,
         retry: false
       });
+      if (current()) {
+        detailOk = true;
+      }
     } catch (error) {
-      if (current() && isAccessDenied(error)) closeDeniedConversation(active);
-      else if (current()) throw error;
+      if (current() && isAccessDenied(error)) {
+        closeDeniedConversation(active);
+        return;
+      }
+      // Transient network/5xx error: keep any already-loaded conversation mounted and avoid
+      // wedging membershipReady=false so later online/recovery events can self-heal.
+      return;
+    } finally {
+      if (membershipCheck.current === check) setCheckingMembership(null);
     }
-    if (membershipCheck.current === check) setCheckingMembership(null);
-    if (current()) await queryClient.invalidateQueries({ queryKey: ["chat", "messages", active] });
+    if (detailOk && current()) await queryClient.invalidateQueries({ queryKey: ["chat", "messages", active] });
   }
 
   useEffect(() => {
@@ -1294,10 +1325,6 @@ export function ChatWorkspacePage() {
   // Mirrors the pattern used by nodes-page.tsx and agent-status-ws-consumer.ts.
   useEffect(() => {
     const dispose = subscribeUserStream({
-      onReadContinuity: account => {
-        visitsRef.current?.clear();
-        setContinuousVisits(account ? {account, chats: new Set()} : null);
-      },
       onRecovery: async snapshot => {
         const priorAnchor = visibleReadingAnchor();
         // Recovery can skip discards, so only an ordinary refresh retains older pages.
@@ -1332,7 +1359,7 @@ export function ChatWorkspacePage() {
             // mounted blob previews. Remaining members reload from the server.
             retireConversationReads(id);
             queryClient.removeQueries({ queryKey: ["chat", "slash-candidates"] });
-            if (id === conversationIdRef.current) void recheckActiveMembership().catch(() => {});
+            if (id === conversationIdRef.current) void recheckActiveMembership({ gate: true }).catch(() => {});
             void refreshSidebarMembership().catch(() => {});
           }
           return;
@@ -1487,17 +1514,22 @@ export function ChatWorkspacePage() {
         }
       }
     });
-    // A short offline interval can leave the TCP socket open. Require a new visit
-    // after either network edge even if the socket emits no close notification.
-    const resetVisits = () => {
-      visitsRef.current?.clear();
-      setContinuousVisits(current => current ? {account: current.account, chats: new Set()} : null);
+    // Track offline state reactively and auto-recheck the active chat on return to online
+    // so cold-open failures self-heal without forcing a manual Retry click.
+    const handleOffline = () => {
+      setBrowserOffline(true);
     };
-    window.addEventListener("offline", resetVisits);
-    window.addEventListener("online", resetVisits);
+    const handleOnline = () => {
+      setBrowserOffline(false);
+      if (useAuthStore.getState().accessToken && conversationIdRef.current) {
+        void recheckActiveMembership().catch(() => {});
+      }
+    };
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("online", handleOnline);
     return () => {
-      window.removeEventListener("offline", resetVisits);
-      window.removeEventListener("online", resetVisits);
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("online", handleOnline);
       dispose();
     };
   }, [queryClient]);
@@ -1791,10 +1823,11 @@ export function ChatWorkspacePage() {
     }
   }
 
-  const detailError = conversationDetailQuery.isError && !isAccessDenied(conversationDetailQuery.error);
+  const isOffline = isOfflineCached || browserOffline || (typeof navigator !== "undefined" && navigator.onLine === false);
+  const detailError = conversationDetailQuery.isError && !isAccessDenied(conversationDetailQuery.error) && !activeConversation;
   const historyError = messagesQuery.isError && !accessDenied && !visibleTimeline.length;
   const historyReady = streamState.conversation_id === conversationId && hasMoreHistory !== null;
-  const waiting = Boolean(conversationId && (!activeConversation || !historyReady) && !detailError && !historyError);
+  const waiting = Boolean(conversationId && (!activeConversation || !historyReady) && !detailError && !historyError && !isOffline);
   const [slowConversation, setSlowConversation] = useState<string | null>(null);
   useEffect(() => {
     setSlowConversation(null);
@@ -1802,16 +1835,18 @@ export function ChatWorkspacePage() {
     const timer = setTimeout(() => setSlowConversation(conversationId), 300);
     return () => clearTimeout(timer);
   }, [waiting, conversationId]);
-  const historyStatus = isOfflineCached && conversationId && !activeConversation ? (
+  const historyStatus = isOffline && conversationId && (!activeConversation || !historyReady) ? (
     <div className="chat-history-status" role="status" data-testid="offline-history-status">
       {t("chat.messagePane.offlineHistory")}
-      <button type="button" className="im-btn" onClick={() => retryOfflineSessionNow()}>
+      <button type="button" className="im-btn" onClick={() => isOfflineCached
+        ? retryOfflineSessionNow()
+        : void recheckActiveMembership().catch(() => {})}>
         {t("realtime.retryNow")}
       </button>
     </div>
   ) : detailError || historyError ? (
     <div className="chat-history-status" role="alert">
-      {t(detailError ? "chat.messagePane.accessErrorTitle" : "chat.messagePane.historyError")}
+      {t(detailError ? "chat.messagePane.detailLoadError" : "chat.messagePane.historyError")}
       <button type="button" className="im-btn" onClick={() => detailError
         ? void recheckActiveMembership().catch(() => {})
         : void messagesQuery.refetch()}>{t("common.retry")}</button>

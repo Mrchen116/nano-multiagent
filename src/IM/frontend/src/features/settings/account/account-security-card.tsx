@@ -211,15 +211,23 @@ export function AccountSecurityCard() {
 
         {securityQuery.isLoading ? (
           <p role="status">{t("common.loading")}</p>
-        ) : securityQuery.isError || !security ? (
+        ) : securityQuery.isError && !security ? (
           <div className="settings-state">
             <p role="alert">{t("settings.account.security.loadFailed")}</p>
             <button type="button" className="im-btn im-btn-muted" onClick={() => void securityQuery.refetch()}>
               {t("common.retry")}
             </button>
           </div>
-        ) : (
+        ) : !security ? null : (
           <>
+            {securityQuery.isError && (
+              <div className="settings-state" role="status">
+                <p>{t("settings.account.security.loadFailed")}</p>
+                <button type="button" className="im-btn im-btn-muted" onClick={() => void securityQuery.refetch()}>
+                  {t("common.retry")}
+                </button>
+              </div>
+            )}
             <div className="settings-row">
               <div>
                 <h3>{t("settings.account.security.emailLabel")}</h3>
