@@ -321,8 +321,7 @@ struct ThreadView: View {
             repeat {
                 let plan = window.range
                 let (page, bridge) = try await ThreadReplyWindow.readLive(plan) { before, lower, limit in
-                    try await store.readThreadPage(conversationID: conversation.id, rootID: root.id,
-                                                   before: before, fromCursor: lower, limit: limit)
+                    try await readPage(before: before, lower: lower, limit: limit)
                 }
                 try Task.checkCancellation()
                 if window.applyLive(page, bridge: bridge, for: plan) { break }
@@ -331,9 +330,24 @@ struct ThreadView: View {
             confirmed = true; denied = false; cached = []
             if case .latest = retry { error = nil }
         } catch {
-            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            guard !Task.isCancelled else { return }
             confirmed = false
             readFailed(error, retry: .latest)
+        }
+    }
+
+    private func readPage(before: String?, lower: String? = nil, limit: Int = 15) async throws -> ThreadPage {
+        let revision = cleanup
+        func fetch() async throws -> ThreadPage {
+            try await store.readThreadPage(conversationID: conversation.id, rootID: root.id,
+                                           before: before, fromCursor: lower, limit: limit)
+        }
+        do { return try await fetch() }
+        catch is CancellationError {
+            try Task.checkCancellation()
+            // A discard in another conversation can invalidate the shared storage read generation.
+            guard cleanup == revision, !unavailable, !offline else { throw CancellationError() }
+            return try await fetch()
         }
     }
 
@@ -356,7 +370,7 @@ struct ThreadView: View {
         guard !offline else { throw URLError(.notConnectedToInternet) }
         guard !unavailable, let before = window.nextBefore else { return false }
         window.retainReadingPosition()
-        let page = try await store.readThreadPage(conversationID: conversation.id, rootID: root.id, before: before)
+        let page = try await readPage(before: before)
         try Task.checkCancellation()
         return window.prepend(page, before: before)
     }
@@ -386,7 +400,7 @@ struct ThreadView: View {
                 try await operation()
                 if !Task.isCancelled { error = nil }
             } catch {
-                if !Task.isCancelled && !(error is CancellationError) { readFailed(error, retry: action) }
+                if !Task.isCancelled { readFailed(error, retry: action) }
             }
         }
     }
