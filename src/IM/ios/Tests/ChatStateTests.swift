@@ -173,35 +173,110 @@ final class ChatStateTests: XCTestCase {
         return ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
     }
 
-    func testMessageLocatorChecksAccessAndBridgesHistory() async throws {
-        let detail = Data(#"{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}"#.utf8)
-        let latest = try wireFixture(MessagePage(items: [message(3)], next_before_message_id: "m3"))
-        let older = try wireFixture(MessagePage(items: [message(1), message(2)]))
-        let pair = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
-        let transport = HistoryTransport(pair: pair, latest: latest, bridge: older, detail: detail)
-        let store = try await authenticatedStore(transport)
-        let target = ChatMessageLocation(conversationID: "chat", messageID: "m1")
+    func testLocatorReadsOneContextWindowAndKeepsLiveHistoryAndAccessSeparate() async throws {
+        let (store, transport) = try await locatorFixture()
+        let target = ChatMessageLocation(conversationID: "chat", messageID: "m220")
+        store.timelines["chat"] = [try message(1000)]
+        store.before["chat"] = "m1000"
         store.messageLocation = target
-        try await store.locate(target)
-        let cursors = await transport.cursors
-        XCTAssertEqual(cursors, [nil, "m3"])
-        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1", "m2", "m3"])
-
-        store.timelines["chat"] = nil
-        let pageStarted = expectation(description: "older page in flight")
-        await transport.holdOlderPage { pageStarted.fulfill() }
-        let locating = Task { try await store.locate(target) }
-        await fulfillment(of: [pageStarted], timeout: 5)
-        store.messageLocation = nil
-        await transport.releaseOlderPage()
-        do { try await locating.value; XCTFail("A retired location must not scroll") }
-        catch is CancellationError { }
+        guard case .history(var page) = try await store.locate(target) else { return XCTFail("Expected an anchored history window") }
+        XCTAssertEqual(page.items.map(\.id), ["m219", "m220", "m221"])
+        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1000"])
+        XCTAssertEqual(store.before["chat"], "m1000")
+        let reads = await transport.locationReads
+        XCTAssertEqual(reads, ["m220/context?direction=around"])
+        let older = try await store.readMessageContext("chat", cursor: XCTUnwrap(page.previous_cursor), direction: .before)
+        page.extend(with: older, direction: .before)
+        XCTAssertEqual(page.items.map(\.id), ["m218", "m219", "m220", "m221"])
+        XCTAssertEqual(page.next_cursor, "m221")
+        let newer = try await store.readMessageContext("chat", cursor: XCTUnwrap(page.next_cursor), direction: .after)
+        page.extend(with: newer, direction: .after)
+        XCTAssertEqual(page.items.last?.id, "m222")
+        XCTAssertNil(page.previous_cursor)
+        XCTAssertNil(page.next_cursor)
+        let live = ChatMessageLocation(conversationID: "chat", messageID: "m1000")
+        store.messageLocation = live
+        guard case .live = try await store.locate(live) else { return XCTFail("An already loaded message stays in the live timeline") }
+        let historyCursors = await transport.cursors
+        XCTAssertTrue(historyCursors.isEmpty)
         await transport.revokeDetail()
-        store.messageLocation = target
-        do { try await store.locate(target); XCTFail("A cached quote must not bypass revoked access") }
+        do { _ = try await store.locate(live); XCTFail("Cached content cannot bypass revoked access") }
         catch let error as APIError { XCTAssertEqual(error.status, 403) }
+        XCTAssertNil(store.visibleContext(page, in: "chat"))
         XCTAssertNil(store.timelines["chat"])
         store.resetProjection()
+    }
+
+    func testLocatorRetiresLateContextWhenTargetChanges() async throws {
+        let (store, transport) = try await locatorFixture()
+        let target = ChatMessageLocation(conversationID: "chat", messageID: "m220")
+        store.messageLocation = target
+        let started = expectation(description: "context request in flight")
+        await transport.holdContext { started.fulfill() }
+        let loading = Task { try await store.locate(target) }
+        await fulfillment(of: [started], timeout: 5)
+        store.messageLocation = nil
+        await transport.releaseContext()
+        do { _ = try await loading.value; XCTFail("A retired location must not scroll") }
+        catch is CancellationError {}
+        store.resetProjection()
+    }
+
+    func testLocatorOpensSearchAndWorkLinksInTheReplyThread() async throws {
+        let (store, transport) = try await locatorFixture()
+        let origin = URL(string: "https://im.example.test")!
+        for path in ["/chat/chat?thread=m1&message_id=m42", "/chat/chat?message_id=m42"] {
+            let target = try XCTUnwrap(ChatMessageLocation.from(URL(string: path, relativeTo: origin)!.absoluteURL, origin: origin))
+            store.messageLocation = target
+            guard case .thread(let root) = try await store.locate(target) else { return XCTFail("A reply must open its thread") }
+            XCTAssertEqual(root.id, "m1")
+            XCTAssertEqual(target.messageID, "m42")
+        }
+        let reads = await transport.locationReads
+        XCTAssertEqual(reads, ["m1", "m42", "m1"])
+        let pages = await transport.cursors
+        XCTAssertTrue(pages.isEmpty)
+        store.resetProjection()
+    }
+
+    func testLocatorWorkActionsPreserveSenderAndDelegationPermissions() throws {
+        let work = ChatWorkNavigation()
+        let contact = Contact(user_id: "agent-user", kind: "agent", display_name: "Helper", agent_id: "agent", owner_id: user.id)
+        var reply = try XCTUnwrap(try message(42).message)
+        reply.thread_root_message_id = "m1"
+        work.activityAction(for: reply, contact: contact)?()
+        XCTAssertEqual(work.activity, contact)
+        work.workAction(for: reply, contact: contact, user: user)?()
+        XCTAssertEqual(work.destination?.messageID, reply.id)
+        XCTAssertEqual(work.destination?.canManage, true)
+        reply.delegation = .object(["authorized_by": .string("someone-else")])
+        XCTAssertNil(work.workAction(for: reply, contact: contact, user: user))
+        reply.work_record_deleted = true
+        XCTAssertNil(work.activityAction(for: reply, contact: contact))
+    }
+
+    private func locatorFixture() async throws -> (ChatStore, HistoryTransport) {
+        let detail = Data(#"{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}"#.utf8)
+        let pair = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
+        let transport = HistoryTransport(pair: pair, latest: Data(), bridge: Data(), detail: detail)
+        func context(_ numbers: [Int], previous: String? = nil, next: String? = nil) throws -> Data {
+            let items = try numbers.map { try JSONSerialization.jsonObject(with: wireFixture(try message($0))) }
+            return try JSONSerialization.data(withJSONObject: ["items": items, "execution_cleanup_revision": 0,
+                                                               "previous_cursor": previous as Any? ?? NSNull(), "next_cursor": next as Any? ?? NSNull()])
+        }
+        var reply = try XCTUnwrap(try message(42).message)
+        reply.thread_root_message_id = "m1"
+        func envelope(_ item: ChatMessage) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["message": JSONSerialization.jsonObject(with: wireFixture(item)), "execution_cleanup_revision": 0])
+        }
+        await transport.setLocationResponses(try [
+            "m220/context?direction=around": context([219, 220, 221], previous: "m219", next: "m221"),
+            "m219/context?direction=before": context([218], next: "m218"),
+            "m221/context?direction=after": context([222], previous: "m222"),
+            "m42": envelope(reply),
+            "m1": envelope(XCTUnwrap(message(1).message))
+        ])
+        return (try await authenticatedStore(transport), transport)
     }
 
     func testReconnectFillsMoreThanOnePageGapBeforeKeepingOlderCursor() async throws {
@@ -451,10 +526,13 @@ private actor HistoryTransport: HTTPTransport {
     var receiptBatches: [[String]] = []
     var detail: Data?
     var detailStatus = 200
-    private var onOlderPage: (@Sendable () -> Void)?
+    var locationReads: [String] = []
+    private var locationResponses: [String: Data] = [:]
+    func setLocationResponses(_ values: [String: Data]) { locationResponses = values }
+    private var onContext: (@Sendable () -> Void)?
     private var heldPage: CheckedContinuation<Void, Never>?
-    func holdOlderPage(_ started: @escaping @Sendable () -> Void) { onOlderPage = started }
-    func releaseOlderPage() { heldPage?.resume(); heldPage = nil }
+    func holdContext(_ started: @escaping @Sendable () -> Void) { onContext = started }
+    func releaseContext() { heldPage?.resume(); heldPage = nil }
     func revokeDetail() { detailStatus = 404 }
     init(pair: Data, latest: Data, bridge: Data, list: Data = Data(#"{"items":[]}"#.utf8), detail: Data? = nil,
          detailStatus: Int = 200) {
@@ -475,12 +553,18 @@ private actor HistoryTransport: HTTPTransport {
         else if url.path == "/im/v1/conversations/chat", let detail {
             return (detailStatus == 200 ? detail : Data(#"{"detail":"not found"}"#.utf8), HTTPURLResponse(url: url, statusCode: detailStatus, httpVersion: nil, headerFields: [:])!)
         }
-        else {
-            let cursor = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "before_message_id" }?.value
-            if cursor != nil, let started = onOlderPage {
-                onOlderPage = nil
+        else if url.path.hasPrefix("/im/v1/conversations/chat/messages/") {
+            let key = String(url.path.dropFirst("/im/v1/conversations/chat/messages/".count)) + (url.query.map { "?" + $0 } ?? "")
+            locationReads.append(key)
+            if let started = onContext {
+                onContext = nil
                 await withCheckedContinuation { heldPage = $0; started() }
             }
+            guard let response = locationResponses[key] else { throw URLError(.badURL) }
+            body = response
+        }
+        else {
+            let cursor = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "before_message_id" }?.value
             cursors.append(cursor); body = cursor == nil ? latest : bridge
         }
         return (body, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [:])!)

@@ -220,6 +220,14 @@ struct ChatReply: Codable, Sendable, Equatable {
     }
 }
 
+struct ChatProcessCounts: Codable, Sendable {
+    let tool_count: Int
+    let thinking_count: Int
+    let background_return_count: Int
+    let reply_process_counts: [String: Int]
+    var total: Int { tool_count + thinking_count + background_return_count + reply_process_counts.values.reduce(0, +) }
+}
+
 struct ChatMessage: Codable, Sendable, Identifiable {
     var id: String
     var conversation_id: String
@@ -231,6 +239,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     var delivery_status: String
     var created_at: String
     var tool_calls: [ChatToolCall]?
+    var process_summary: ChatProcessCounts?
     var thinking: [ChatThinking]?
     var background_returns: [JSONValue]?
     var reply_process: [JSONValue]?
@@ -287,7 +296,7 @@ struct TimelineItem: Codable, Sendable, Identifiable {
     var id: String { message?.id ?? boundaryID ?? "" }
     enum CodingKeys: String, CodingKey { case type, message, boundaryID = "id", conversation_id, agent_id, before_message_id, applied_at }
 }
-struct ThreadPage: Codable, Sendable { var following: Bool; var items: [TimelineItem] }
+struct ThreadPage: Codable, Sendable { var root: ChatMessage; var following: Bool; var items: [TimelineItem] }
 struct MessagePage: Codable, Sendable {
     var items: [TimelineItem]
     var unread_threads: [UnreadThreadSummary]? = nil

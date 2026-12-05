@@ -21,8 +21,8 @@ extension AgentConfig: IMHTTPReply {
     static let imReplies: Set<IMNativeOperation> = [.controlConfig, .controlConfigure, .controlCreate]
 }
 
-extension AgentContactPage: IMHTTPReply {
-    static let imReplies: Set<IMNativeOperation> = [.chatListContacts]
+extension Contact: IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.chatGetContact]
 }
 
 extension AgentDelegationPage: IMHTTPReply {

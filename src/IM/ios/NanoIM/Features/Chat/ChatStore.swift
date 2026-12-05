@@ -2,9 +2,10 @@ import Foundation
 import Observation
 import os
 
-private struct MessageDetailEnvelope: IMHTTPReply {
+struct MessageDetailEnvelope: IMHTTPReply {
     static let imReplies: Set<IMNativeOperation> = [.chatGetMessageDetail]
     let message: ChatMessage
+    let execution_cleanup_revision: Int
 }
 
 /// Projection of the local chat store plus the user's intents.
@@ -648,7 +649,7 @@ final class ChatStore {
                 guard !connection.requiresSignOut else { return }
                 // A content snapshot cannot prove that the real-time stream is usable.
                 fullSyncSucceeded(request)
-                Task { [client] in _ = try? await client.contacts() }
+                NotificationCenter.default.post(name: .crewdenContactsInvalidated, object: client)
                 notificationFloor = sync.max_event_id
                 if cursor == nil { cursor = sync.max_event_id }
                 correctForegroundContent(epoch: token)
@@ -969,7 +970,7 @@ final class ChatStore {
         _ = await (detail, messages)
     }
 
-    func locate(_ location: ChatMessageLocation) async throws {
+    func locate(_ location: ChatMessageLocation) async throws -> ChatMessageDestination {
         let id = location.conversationID
         let owner = sendEpoch
         func checkLocation() throws {
@@ -986,20 +987,58 @@ final class ChatStore {
         try checkLocation()
         await loadLocalTimeline(id)
         try checkLocation()
-        func found() -> Bool { timelines[id]?.contains { $0.message?.id == location.messageID } == true }
-        if found() { return }
-        if before[id] == nil {
-            await loadChat(id)
-            try checkLocation()
-            if continuity.readFailures[.timeline(id)] != nil { throw APIError(status: 0, detail: readFailureBody(.timeline(id))) }
+        let cached = timelines[id]?.compactMap(\.message) ?? []
+        var rootID = location.threadRootID
+        if rootID == nil {
+            if cached.contains(where: { $0.id == location.messageID && $0.thread_root_message_id == nil }) { return .live }
+            if location.resolveThread {
+                let detail: MessageDetailEnvelope = try await client.get("/im/v1/conversations/\(id.pathComponent)/messages/\(location.messageID.pathComponent)")
+                try checkLocation()
+                rootID = detail.message.thread_root_message_id
+            }
         }
-        while !found(), let cursor = before[id] {
-            await loadChat(id, older: true)
+        if let rootID {
+            if let root = cached.first(where: { $0.id == rootID }) { return .thread(root) }
+            let detail: MessageDetailEnvelope = try await client.get("/im/v1/conversations/\(id.pathComponent)/messages/\(rootID.pathComponent)")
             try checkLocation()
-            if continuity.readFailures[.earlier(id)] != nil { throw APIError(status: 0, detail: readFailureBody(.earlier(id))) }
-            if before[id] == cursor { break }
+            return .thread(detail.message)
         }
-        guard found() else { throw APIError(status: 404, detail: L("找不到这条原文。", "The original message could not be found.")) }
+        let page = try await readMessageContext(id, cursor: location.messageID, direction: .around)
+        try checkLocation()
+        guard page.items.contains(where: { $0.message?.id == location.messageID }) else {
+            throw APIError(status: 404, detail: L("找不到这条原文。", "The original message could not be found."))
+        }
+        return .history(page)
+    }
+
+    func readMessageContext(_ id: String, cursor: String, direction: MessageContextPage.Direction) async throws -> MessageContextPage {
+        let owner = sendEpoch
+        let page: MessageContextPage
+        do {
+            page = try await client.messageContext(id, cursor: cursor, direction: direction)
+        } catch let error as APIError where [403, 404].contains(error.status) {
+            // A missing anchor and a lost conversation have different visibility rules.
+            if owner == sendEpoch && !Task.isCancelled { await inspectConversation(id) }
+            throw error
+        }
+        guard owner == sendEpoch, !Task.isCancelled, !checkingAccess.contains(id), !revokedChats.contains(id),
+              page.execution_cleanup_revision >= (executionCleanupRevisions[id] ?? 0) else { throw CancellationError() }
+        observeExecutionCleanup(id, revision: page.execution_cleanup_revision)
+        return page
+    }
+
+    func canDisplayContext(_ page: MessageContextPage, in id: String) -> Bool {
+        !checkingAccess.contains(id) && !revokedChats.contains(id)
+            && page.execution_cleanup_revision == (executionCleanupRevisions[id] ?? 0)
+    }
+
+    func visibleContext(_ page: MessageContextPage, in id: String) -> [TimelineItem]? {
+        guard canDisplayContext(page, in: id) else { return nil }
+        let live = Dictionary((timelines[id] ?? []).map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        return page.items.compactMap { item in
+            guard !discarded.contains(item.id), !discarded.contains(item.before_message_id ?? "") else { return nil }
+            return live[item.id] ?? item
+        }
     }
 
     func loadChat(_ id: String, older: Bool = false) async {
@@ -1111,6 +1150,15 @@ final class ChatStore {
                      try await $0.applyEvent($1, write: $2)
                  }) async {
         let data = event.data ?? .null
+        if event.event_type == "contacts.changed" {
+            NotificationCenter.default.post(name: .crewdenContactsInvalidated, object: client)
+        }
+        if ["agent.status_changed", "agent.lifecycle.changed"].contains(event.event_type) {
+            NotificationCenter.default.post(name: .crewdenContactStatus, object: client, userInfo: ["data": data])
+        }
+        if event.event_type == "node.status_changed", let id = data["node_id"].stringValue, let status = data["status"].stringValue {
+            NotificationCenter.default.post(name: .crewdenNodeStatusChanged, object: client, userInfo: ["node_id": id, "status": status])
+        }
         if ["agent.work.updated", "agent.status_changed"].contains(event.event_type),
            let id = data["agent_id"].stringValue {
             NotificationCenter.default.post(name: .crewdenWorkUpdated, object: client, userInfo: ["agent_id": id])

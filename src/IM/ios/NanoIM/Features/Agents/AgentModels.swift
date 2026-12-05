@@ -309,7 +309,6 @@ struct AgentCapabilities: Codable, Sendable {
         }
     }
 }
-struct AgentContactPage: Decodable, Sendable { var items: [Contact]; var next_cursor: String? }
 struct AgentPrompt: Decodable, Sendable { var prompt: String }
 struct AgentChatCreated: Decodable, Sendable { var id: String }
 struct AgentHeartbeatDocument: Decodable, Sendable { var content: String; var node_online: Bool }

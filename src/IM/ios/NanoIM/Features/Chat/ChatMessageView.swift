@@ -44,6 +44,7 @@ struct ChatMessageView: View {
         if let openActivity {
             Button(action: openActivity) { avatar }.buttonStyle(.plain)
                 .accessibilityLabel(L("查看\(senderName)的活动", "View activity for \(senderName)"))
+                .accessibilityIdentifier("chat.message.activity." + message.id)
         } else { avatar }
     }
 
@@ -122,9 +123,12 @@ struct ChatMessageView: View {
                 TaskEmbeddedCardsView(client: client, chat: chat, refs: taskCards, readOnly: readOnly)
                     .textSelection(.disabled)
             }
-            if hasProcess {
+            if hasProcess || (message.process_summary?.total ?? 0) > 0 {
                 DisclosureGroup(isExpanded: $showProcess) {
                     VStack(alignment: .leading, spacing: 12) {
+                        if message.process_summary != nil {
+                            Button(L("读取过程详情", "Load process details"), action: refreshed)
+                        }
                         ForEach(processItems) { item in
                             switch item.content {
                             case .thinking(let text): DisclosureGroup(L("思考", "Thinking")) { Text(text).font(.callout).textSelection(.enabled) }
@@ -137,7 +141,10 @@ struct ChatMessageView: View {
                             }
                         }
                     }.padding(.top, 8)
-                } label: { Label(L("过程", "Process") + " (\(processItems.count))", systemImage: "list.bullet.rectangle").font(.caption) }
+                } label: { Label(L("过程", "Process") + " (\(message.process_summary?.total ?? processItems.count))", systemImage: "list.bullet.rectangle").font(.caption) }
+                .onChange(of: showProcess) { _, expanded in
+                    if expanded && message.process_summary != nil { refreshed() }
+                }
             }
             ForEach(message.permission_requests ?? []) { permission in
                 ChatPermissionCard(client: client, conversationID: message.conversation_id, messageID: message.id, permission: permission, readOnly: readOnly, refreshed: refreshed)

@@ -364,6 +364,9 @@ struct IMQuery: Sendable {
     static func chatSearchMessages(q: String, kind: String? = nil, limit: String? = nil, cursor: String? = nil) -> Self {
         Self([("q", q), ("kind", kind), ("limit", limit), ("cursor", cursor)])
     }
+    static func chatMessageContext(direction: String) -> Self {
+        Self([("direction", direction)])
+    }
     static func chatListMessages(limit: String? = nil, before_message_id: String? = nil, view: String? = nil, agent_id: String? = nil) -> Self {
         Self([("limit", limit), ("before_message_id", before_message_id), ("view", view), ("agent_id", agent_id)])
     }
@@ -451,6 +454,7 @@ extension IMNativeOperation {
     static let sectionsCron = Self("sections.cron", "GET", "/im/v1/agents/:agent_id/settings/sections/:section", section: "cron")
     static let sectionsUsage = Self("sections.usage", "GET", "/im/v1/agents/:agent_id/settings/sections/:section", section: "usage")
     static let chatListContacts = Self("chat.listContacts", "GET", "/im/v1/contacts")
+    static let chatGetContact = Self("chat.getContact", "GET", "/im/v1/contacts/:user_id")
     static let chatListConversations = Self("chat.listConversations", "GET", "/im/v1/conversations")
     static let chatGetConversation = Self("chat.getConversation", "GET", "/im/v1/conversations/:conversation_id")
     static let chatCreateConversation = Self("chat.createConversation", "POST", "/im/v1/conversations")
@@ -464,6 +468,7 @@ extension IMNativeOperation {
     static let chatCreateDistillPrompt = Self("chat.createDistillPrompt", "POST", "/im/v1/conversations/distill-prompt")
     static let chatGetConversationCommands = Self("chat.getConversationCommands", "GET", "/im/v1/conversations/:conversation_id/commands")
     static let chatSearchMessages = Self("chat.searchMessages", "GET", "/im/v1/messages/search")
+    static let chatMessageContext = Self("chat.messageContext", "GET", "/im/v1/conversations/:conversation_id/messages/:message_id/context")
     static let chatListMessages = Self("chat.listMessages", "GET", "/im/v1/conversations/:conversation_id/messages")
     static let chatGetMessageDetail = Self("chat.getMessageDetail", "GET", "/im/v1/conversations/:conversation_id/messages/:message_id")
     static let chatCreateMessage = Self("chat.createMessage", "POST", "/im/v1/conversations/:conversation_id/messages")

@@ -51,6 +51,15 @@ struct ThreadView: View {
     @Bindable var store: ChatStore
     let conversation: Conversation
     let root: ChatMessage
+    let targetReply: String?
+    let openChat: (String) -> Void
+    @State private var work = ChatWorkNavigation()
+    @State private var workContacts: [String: Contact] = [:]
+    @State private var focusedReply: String?
+    @State private var loadedRoot: ChatMessage?
+    @State private var unavailable = false
+    private var visibleRoot: ChatMessage? { unavailable ? nil : (loadedRoot ?? root) }
+    private var visibleMessages: [ChatMessage] { [visibleRoot].compactMap { $0 } + items }
     @State private var items: [ChatMessage] = []
     @State private var following: Bool?
     @State private var voice = VoiceDraft()
@@ -62,7 +71,7 @@ struct ThreadView: View {
     @State private var followsTail = true
     @State private var userScrolling = false
     @State private var error: String?
-    private var writable: Bool { conversation.can_write != false }
+    private var writable: Bool { !unavailable && conversation.can_write != false }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -70,7 +79,7 @@ struct ThreadView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
-                        row(root, proxy: proxy)
+                        if let visibleRoot { row(visibleRoot, proxy: proxy) }
                         HStack {
                             line
                             let replyCount = items.filter { $0.system_notice == nil }.count
@@ -97,11 +106,20 @@ struct ThreadView: View {
                     if userScrolling { followsTail = near }
                 }
                 .onChange(of: items.last?.id) { _, id in
-                    if followsTail, let id { proxy.scrollTo(id, anchor: .bottom) }
+                    if followsTail, targetReply == nil || focusedReply != nil, let id { proxy.scrollTo(id, anchor: .bottom) }
+                }
+                .onChange(of: availableTarget, initial: true) { _, target in
+                    guard let target, focusedReply != target else { return }
+                    followsTail = false
+                    focusedReply = target
+                    proxy.scrollTo(target, anchor: .center)
                 }
             }
         }
-        .transformEnvironment(\.avatarDirectory) { $0 = $0.includingHistory([root] + items) }
+        .modifier(ChatWorkDestinations(navigation: work, store: store, openChat: openChat))
+        .chatWorkContacts(client: store.client, user: store.user, conversationID: conversation.id,
+                          participants: conversation.participants, messages: visibleMessages, contacts: $workContacts)
+        .transformEnvironment(\.avatarDirectory) { $0 = $0.includingHistory(visibleMessages) }
         .safeAreaInset(edge: .bottom, spacing: 0) { if writable { composer } }
         .background(NanoTheme.canvas)
         .navigationTitle(L("话题", "Thread"))
@@ -121,6 +139,11 @@ struct ThreadView: View {
         .task(id: store.threadRevision) { await load() }
     }
 
+    private var availableTarget: String? {
+        guard let targetReply, root.id == targetReply || items.contains(where: { $0.id == targetReply }) else { return nil }
+        return targetReply
+    }
+
     private var line: some View { Rectangle().fill(.separator).frame(height: 1) }
 
     private func nearTail(_ geometry: ScrollGeometry) -> Bool {
@@ -133,12 +156,15 @@ struct ThreadView: View {
                         readOnly: !writable, locateQuote: { id in
                             followsTail = false
                             proxy.scrollTo(id, anchor: .center)
-                        }, refreshed: { store.threadRevision += 1 })
+                        }, openActivity: work.activityAction(for: message, contact: workContacts[message.sender.id]),
+                        refreshed: { store.threadRevision += 1 })
+            .background(RoundedRectangle(cornerRadius: 12).fill(focusedReply == message.id ? NanoTheme.accent.opacity(0.14) : .clear))
             .id(message.id)
             .contextMenu {
                 if writable && message.system_notice == nil && ["sent", "completed", "pending"].contains(message.delivery_status) {
                     Button(L("回复", "Reply"), systemImage: "arrowshape.turn.up.left") { quote = message }
                 }
+                MessageWorkButton(action: work.workAction(for: message, contact: workContacts[message.sender.id], user: store.user))
             }
     }
 
@@ -212,9 +238,20 @@ struct ThreadView: View {
         do {
             let page = try await store.client.threadMessages(conversation.id, root: root.id)
             guard !Task.isCancelled else { return }
+            unavailable = false
+            loadedRoot = page.root
             items = page.items.compactMap(\.message)
             following = page.following
-        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            error = targetReply != nil && availableTarget == nil ? L("找不到这条原文。", "The original message could not be found.") : nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            if let api = error as? APIError, [401, 403, 404].contains(api.status) {
+                unavailable = true
+                loadedRoot = nil; items = []; following = nil
+                work.activity = nil; work.destination = nil
+            }
+            self.error = error.localizedDescription
+        }
     }
 
     private func send() async {

@@ -154,7 +154,8 @@ export function contactPage(db: DatabaseSync, viewer: Row, options: {cursor?: st
     for (const row of visible(db, viewer, batch)) {
       // SQLite lower() is ASCII-only; retain the directory's existing Unicode matching semantics.
       if (search) {
-        const matched = [row.display_name,row.user_id,row.agent_id ?? ''].some(value => value.toLowerCase().includes(search))
+        const matched = [row.display_name,row.user_id,row.agent_id,row.node_name,row.owner_display_name]
+          .some(value => typeof value === 'string' && value.toLowerCase().includes(search))
           || (typeof row.username === 'string' && Boolean(usernameSearch) && (row.username.toLowerCase().includes(search) || row.username.toLowerCase().includes(usernameSearch!)));
         if (!matched) continue;
       }

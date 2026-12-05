@@ -4,6 +4,8 @@ struct ChatMessageLocation: Equatable {
     let id = UUID()
     let conversationID: String
     let messageID: String
+    var threadRootID: String?
+    var resolveThread = false
 
     static func from(_ url: URL, origin: URL) -> Self? {
         guard ServerOrigin.same(origin, url) else { return nil }
@@ -12,7 +14,8 @@ struct ChatMessageLocation: Equatable {
               let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "message_id" })?.value,
               !target.isEmpty else { return nil }
-        return Self(conversationID: path[2], messageID: target)
+        let root = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "thread" }?.value
+        return Self(conversationID: path[2], messageID: target, threadRootID: root, resolveThread: root == nil)
     }
 }
 
@@ -21,6 +24,7 @@ private struct MessageSearchPage: Decodable, Sendable, IMHTTPReply {
     struct Hit: Decodable, Identifiable, Sendable {
         let message_id: String
         let conversation_id: String
+        let thread_root_message_id: String?
         let conversation_name: String
         let sender_name: String?
         let snippet: String
@@ -48,7 +52,7 @@ struct ChatMessageSearch: View {
         Section(L("历史消息", "Message history")) {
             ForEach(hits.filter { !store.revokedChats.contains($0.conversation_id) && !store.checkingAccess.contains($0.conversation_id) }) { hit in
                 Button {
-                    store.messageLocation = ChatMessageLocation(conversationID: hit.conversation_id, messageID: hit.id)
+                    store.messageLocation = ChatMessageLocation(conversationID: hit.conversation_id, messageID: hit.id, threadRootID: hit.thread_root_message_id)
                     open(hit.conversation_id)
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
