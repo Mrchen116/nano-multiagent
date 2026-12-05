@@ -161,3 +161,57 @@ N/A（Round 1 首次审查）。
 - **`R1-W2` [accepted]**：已核实 `global-mode.ts:147`、`features/task-graphs.ts:49,53`、`inbox.ts:669`、`nano-ongoing-work/SKILL.md:52` 与 `nano-proactive-care/SKILL.md:51-53` 存在残留口径冲突。已全部纳入 `design.md` `接口与数据流` §3-§4 与 `Agent Context Engineering` 改动清单。
 - **`R1-W3` [accepted]**：已核实 `task-graphs.ts:677-680` `prepareWaits` 预览路径与 `personal-actions.ts:241-251` PA 共享群审核建卡路径。已在 `design.md` D2、`接口与数据流` §2 与 M1 `[worker]` 退出标准显式收口并纳入单测覆盖。
 - **`R1-R1` / `R1-R2` / `R1-R3` [accepted]**：已将受控出站 Context 快照核验并入「本次审查安排」、在 `可复用能力` 中明确 `threadSummary` 对系统通知计数为期望行为、并在 M1 `[worker]` 退出标准中纳入外部聊天 `<external_chat>:<root>` 负向单测。
+
+
+---
+
+## Round 2
+
+### Metadata
+- **reviewer**: Independent Design Reviewer (`change-design-reviewer`, subagent `63489dc0-b441-4b03-8f7a-7fcd9683b23a`)
+- **target**: `bugfix-878-task-thread-affinity` @ frozen commit `11d5e923b`（基于 R1 `2cb16fbf6`，`/Users/czj/Repos/nano-multiagent/.worktrees/bugfix-878-task-thread-affinity`）
+- **review_mode**: `delta`
+- **mode_reason**: 本轮修订属于围绕 R1 7 项问题（4C/3W）的有界设计与契约增量（补齐 `im-task-http.ts` `meta`、`TaskResponsibility`/`runtime-control-rpc.ts`、`liveThreadRoot` 全路径收口、`splitResolvedTarget`、Web/iOS 全入口与 `ChatStore.threadDrafts`、delta-spec 原文回补与 M1 退出标准），核心需求（`incident.md`）与 `D1` 正交存储边界未变化，因此采用 `delta` 模式逐项核实闭环并审查新增设计波及面，未变化基线引用 Round 1 证据。
+- **started_at**: `2026-12-05T17:07:39Z`
+- **completed_at**: `2026-12-05T17:08:46Z`
+- **duration**: `1m07s`
+
+### Verdict
+- **Status**: `Approved`
+- **Issue Counts**: `0 CRITICAL` / `0 WARNING` / `1 Recommendation`
+
+---
+
+### Coverage 与证据
+
+- **未受影响基线（`retained_from: Round 1`）**：`incident.md` 原始需求与 5 个 Scenario、`D1` 正交存储边界（`document_json.thread_root_id` 不改变 `task_graphs.conversation_id` 外键/权限/列表聚合）、`message-records.ts:417-460` / `threads.ts:27` / `notification-projector.ts:403-409` 系统通知免未读/免弹窗复用、无原型边界与无一次性部署迁移判断，均自 Round 1 保持有效且无新增变更。
+- **本轮增量核验（`2cb16fbf6..11d5e923b`）**：
+  - 核对 `im-task-http.ts` `meta` 新增 `conversation_id: text.optional()` 与 `thread_root_id: nullableText.optional()`：均与既有非严格 Zod schema（`card`/`goal`/`graph`/`scoped`/`created`/`changed`）及 Swift `Codable` 兼容，无字段冲突；`liveThreadRoot(doc)` 覆盖 IM 全部写通知、读接口、`feedback` 与 `executionSnapshot`，闭合失效 Thread 退化路径。
+  - 核对 `packages/product-contracts/src/runtime-control-rpc.ts:52`（`conversation_ref: id.optional()`、`thread_root_id: id.nullish()`、`delivery_target: text.optional()`）及 `packages/dsh-integration/src/task-execution.ts:28`（`taskVersion` 稳定性）与 `prompt()` 映射：长/短 ID 混用消除，`SingleThread` 唤醒显式投递 Thread + `NO_REPLY` 与 `docs/specs/gateway/task-graphs.md` 既有协议一致。
+  - 核对 `ChatStore.swift:20-23` 的 `PendingThreadTarget` 结构体定义：扩展可选 `fallbackDraft: String? = nil` 与现有 `.init(conversationID:rootMessageID:)` 调用点完全源码兼容，且 `TasksView.swift`、`TaskEmbeddedCardsView.swift` 与 Web `task-focus-desk.tsx` 均已纳入改造与测试清单。
+  - 逐条对照 `docs/specs/im/task-graphs.md` 与 `docs/specs/gateway/task-graphs.md` 核验两份 delta-spec：原有正文与全部仍适用 Scenarios 已完整保留，新增/细化条款准确锚定可观察产品行为，无误伤等价实现风险。
+  - 独立复跑校验命令：`python3 scripts/docs_check.py`（247 maintained Markdown sources, 75 required routes）、`python3 scripts/check_platform_parity.py --base-ref origin/develop`（6 changed files）与 `git diff --check 2cb16fbf6..11d5e923b` 均通过。
+
+---
+
+### 历史问题闭环
+
+| 原 Issue ID | Author Resolution | 本轮核验证据 | 状态 |
+|---|---|---|---|
+| `R1-C1` | `[accepted]` `summary(doc)` 与 `im-task-http.ts` `meta` 补齐 `conversation_id` 与存活 `thread_root_id`，IM 统一通过 `liveThreadRoot(doc)` 覆盖写通知与全部读/回包/反馈/执行快照路径。 | `design.md` D2（L64-68）、`接口与数据流` §1-§2（L92, L98-102）、时序图（L132-138）、M1 `[worker]` 退出标准（L213）；与 `im-task-http.ts` 兼容无冲突。 | `closed` |
+| `R1-C2` | `[accepted]` `global-agent.ts` 改用 `splitResolvedTarget` 且禁止 `global` 透传 `current`；统一仅经 `target` 传 Thread；`syncTaskContext` 补写 `metadata.thread_root_message_id` 并同步 `RelayInput` 类型；`enqueueRelays` L953 排除 `task_graph` 系统消息。 | `design.md` D2（L71）、D3（L76）、`接口与数据流` §1-§3（L95, L103-108），与 `global-agent.ts`、`messaging.ts:922,953`、`index.ts:53-68` 完全对齐。 | `closed` |
+| `R1-C3` | `[accepted]` 同步扩展 `TaskResponsibility` 与 `runtime-control-rpc.ts:52`；`TaskExecution.snapshot` 输出短引用 `conversation_ref`/`thread_root_id`/`delivery_target`；`dsh-integration/src/task-execution.ts` 透出统一短引用并为 `SingleThread` 补齐 `send_message(target=delivery_target)` + `NO_REPLY` 引导。 | `design.md` D3（L76）、`接口与数据流` §1,§3,§4（L93-94, L109, L111）、`Agent Context Engineering`（L157），与 `runtime-control-rpc.ts:52`、`single-thread.ts:681-705` 闭合。 | `closed` |
+| `R1-C4` | `[accepted]` 补全 Web `task-focus-desk.tsx`、`task-detail-drawer.tsx`、`task-graphs-page.tsx` 与 iOS `TasksView.swift`、`TaskEmbeddedCardsView.swift`、三处 `TaskModels.swift` 解码及 `ChatStore.threadDrafts` + `PendingThreadTarget.fallbackDraft` 契约。 | `design.md` `涉及范围`（L16-17）、D4（L81-85）、`接口与数据流` §5（L115-116）、`五端对齐矩阵`（L168, L171）、M1（L213）；核验 `ChatStore.swift:20-23` 源码兼容。 | `closed` |
+| `R1-W1` | `[accepted]` 两份 delta-spec 完整补回 canonical 原文与仍适用的全部 Scenarios。 | 逐段比对 `specs/im/task-graphs.md`（L8-83）与 `specs/gateway/task-graphs.md`（L8-63）对照 canonical 规范，所有原有正文及 Scenarios（IM 4+4 条、Gateway 1+4 条）完整保留且新增条款准确。 | `closed` |
+| `R1-W2` | `[accepted]` 将 `global-mode.ts:147`、`features/task-graphs.ts:32,49,53`（含内部子 Agent 分支）、`inbox.ts:669`、`nano-ongoing-work/SKILL.md:52` 与 `nano-proactive-care/SKILL.md:51-53` 全部纳入改动清单。 | `design.md` `接口与数据流` §3-§4（L108, L112-113）与 `Agent Context Engineering`（L147-162）口径统一无残留冲突。 | `closed` |
+| `R1-W3` | `[accepted]` 明确 `prepareWaits` 预览一致与 `personal-actions.ts` → `executeDelegated` 透传校验并纳入 M1 单测。 | `design.md` D2（L66, L72）、`接口与数据流` §2（L99）、`本次审查安排`（L178）、M1（L213）。 | `closed` |
+
+---
+
+### Issues
+无（`0 CRITICAL` / `0 WARNING`）。
+
+---
+
+### Recommendations
+- **`R2-R1`（iOS `threadDrafts` 账号退出与会话撤销清理）**：实施 `ChatStore.threadDrafts` 时，建议在 `ChatStore.swift:559`（切换/退出重置）清空 `threadDrafts = [:]`，并在 `ChatStore.swift:2007`（会话撤销清理）同步移除以 `"\(id):"` 为前缀的条目，保持与主对话 `drafts` 相同的退出隔离边界（`docs/specs/im/ios-client.md:42-46`）。
