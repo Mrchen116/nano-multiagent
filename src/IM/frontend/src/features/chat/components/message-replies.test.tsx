@@ -33,3 +33,85 @@ it('offers attachment replies and cancellation, renders quotes, and excludes run
   rerender(<MemoryRouter><MessagePane conversation={{...conversation,can_write:false}} messages={[original,{...original,id:'running',delivery_status:'running'}]} mentionCandidates={[]} onSend={()=>{}}/></MemoryRouter>);
   expect(screen.queryByTestId('message-reply-original')).toBeNull();expect(screen.queryByTestId('message-reply-running')).toBeNull();
 });
+
+it('flattens Markdown formatting and resolves mentions into plain single-line quote previews', () => {
+  const convWithParticipants = {
+    ...conversation,
+    participants: [{ type: 'user', id: 'u-lin', user_id: 'u-lin', display_name: 'Lin Xia' }],
+  } as unknown as Conversation;
+  const markdownOriginal: Message = {
+    ...original,
+    id: 'md-orig',
+    content: '### 方案\n- 复用 **PA 设置页** 和 `api_key`，参考 [设计稿](/tasks/tg_1)\n请 <mention type="user" target_id="u-lin"/> 确认',
+  };
+  const replyWithMarkdownQuote: Message = {
+    ...original,
+    id: 'md-reply',
+    content: '好的',
+    reply_to: {
+      message_id: markdownOriginal.id,
+      sender: { type: 'agent', id: 'zen', display_name: '禅' },
+      content: markdownOriginal.content,
+      attachments: [],
+    },
+  };
+  const { container } = render(
+    <MemoryRouter>
+      <MessagePane
+        conversation={convWithParticipants}
+        messages={[markdownOriginal, replyWithMarkdownQuote]}
+        mentionCandidates={[]}
+        onSend={() => {}}
+      />
+    </MemoryRouter>,
+  );
+
+  const quoteLink = container.querySelector('.chat-message-quote')!;
+  expect(quoteLink).not.toBeNull();
+  // Only the sender header should be a <strong>; quoted Markdown must not inject nested <strong> elements.
+  expect(quoteLink.querySelectorAll('strong')).toHaveLength(1);
+  expect(quoteLink.querySelector(':scope > strong')).toHaveTextContent('禅');
+  expect(quoteLink.querySelector(':scope > span')).toHaveTextContent(
+    '方案 复用 PA 设置页 和 api_key，参考 设计稿 请 @Lin Xia 确认',
+  );
+
+  fireEvent.click(screen.getByTestId('message-reply-md-orig'));
+  const composerReply = screen.getByTestId('composer-reply');
+  expect(composerReply.querySelectorAll('strong')).toHaveLength(1);
+  expect(composerReply.querySelector(':scope > div > span')).toHaveTextContent(
+    '方案 复用 PA 设置页 和 api_key，参考 设计稿 请 @Lin Xia 确认',
+  );
+});
+
+it('jumps to the quoted message with a temporary highlight that clears automatically', () => {
+  vi.useFakeTimers();
+  try {
+    const quote = { message_id: original.id, sender: original.sender, content: original.content, attachments: [] };
+    const { container } = render(
+      <MemoryRouter>
+        <MessagePane
+          conversation={conversation}
+          messages={[original, { ...original, id: 'reply', content: '收到', reply_to: quote }]}
+          mentionCandidates={[]}
+          onSend={() => {}}
+        />
+      </MemoryRouter>,
+    );
+
+    const originalNode = document.getElementById(`chat-message-${original.id}`)!;
+    const scrollIntoView = vi.fn();
+    originalNode.scrollIntoView = scrollIntoView;
+
+    fireEvent.click(container.querySelector('.chat-message-quote')!);
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
+    expect(originalNode).toHaveClass('im-work-message-target');
+
+    vi.advanceTimersByTime(1799);
+    expect(originalNode).toHaveClass('im-work-message-target');
+
+    vi.advanceTimersByTime(1);
+    expect(originalNode).not.toHaveClass('im-work-message-target');
+  } finally {
+    vi.useRealTimers();
+  }
+});
