@@ -2,9 +2,12 @@ import {ComputerHost} from './computer/host.js';
 /** Nano's sole stdio server inside an unmodified DSH profile. */
 import { buildDisclosureEvidence, personalEvidenceMessages, personalReviewAction, personalReviewImages, reviewPersonal, assertPersonalConfiguration } from './personal-security.js';
 import { randomUUID } from 'node:crypto';
-import { realpath, stat } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, stat } from 'node:fs/promises';
 import { writeSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { canonicalAgentPath, resolveAgentHome } from './agent-home.js';
 import { OwnedSessions, OwnedSessionController } from './owned-sessions.js';
 import type { ProfilePnpmInvocation } from '@deepseek-ai/dsh-app-boot';
 import { Context, Service } from '@deepseek-ai/cordis';
@@ -76,7 +79,7 @@ import { ownedLinks, purgeDerived } from './agent-deletion-derived.js';
 
 /** Configuration accepted by the runtime, including partial inspection presets. */
 export interface AgentConfiguration extends Pick<ProductAgentConfiguration,
-  | 'agentId' | 'displayName' | 'revision' | 'workerRuntime' | 'workerRuntimes' | 'workerPolicy'
+  | 'agentId' | 'agentHome' | 'displayName' | 'revision' | 'workerRuntime' | 'workerRuntimes' | 'workerPolicy'
   | 'provider' | 'model' | 'reasoningEffort' | 'maxTokens' | 'modelFallbacks'
   | 'features' | 'workflow' | 'toolAllowlist' | 'skillSelection' | 'skillRoots'
   | 'extensions' | 'approval' | 'collaborationScope'
@@ -655,7 +658,17 @@ export default class NanoRuntime {
       })}\n`);
       // Use the same stock-workspace snapshot that admitted the worker. Custom code gets
       // the original CLI bootstrap, including native profileContext.cwd and layered .env.
-      const config = { ...requested, ...(freshDefaultWorkspace && catalogOnly ? {extensions:undefined} : {}), freshDefaultWorkspace: catalogOnly ? freshDefaultWorkspace : undefined, agentId: previewId, ...(catalogOnly ? { features: { task_graph: true, proactive_planning: true, memory_curation: true, skill_creation: true, cron_scheduling: true, heartbeat: true } } : {}) };
+      const isolatedAgentHome = freshDefaultWorkspace || (requested.agentId === 'preview' && !requested.agentHome)
+        ? await mkdtemp(join(tmpdir(), 'nano-preview-home-'))
+        : undefined;
+      const config = {
+        ...requested,
+        ...(isolatedAgentHome ? { agentHome: isolatedAgentHome } : {}),
+        ...(freshDefaultWorkspace && catalogOnly ? { extensions: undefined } : {}),
+        freshDefaultWorkspace: catalogOnly ? freshDefaultWorkspace : undefined,
+        agentId: previewId,
+        ...(catalogOnly ? { features: { task_graph: true, proactive_planning: true, memory_curation: true, skill_creation: true, cron_scheduling: true, heartbeat: true } } : {}),
+      };
       const preset = `nano:${previewId}:preview`;
       let unregister: (() => Promise<void>) | undefined;
       let handle: AgentHandle | undefined;
@@ -683,7 +696,12 @@ export default class NanoRuntime {
         const errors: unknown[] = [];
         // Attempt every owned disposer even if a previous one failed. The outer
         // worker owner enforces a hard process boundary for a hung disposer.
-        for (const dispose of [() => handle?.dispose(), () => unregister?.(), () => this.cron.disposeAgent(previewId,true)]) {
+        for (const dispose of [
+          () => handle?.dispose(),
+          () => unregister?.(),
+          () => this.cron.disposeAgent(previewId,true),
+          ...(isolatedAgentHome ? [() => rm(isolatedAgentHome, { recursive: true, force: true })] : []),
+        ]) {
           try {await dispose();} catch (error) {errors.push(error);}
         }
         this.configurations.delete(preset);
@@ -711,11 +729,17 @@ export default class NanoRuntime {
       } catch (error) { await preset[Symbol.asyncDispose](); throw error; }
     });
     handle('configuration.role', async value => {
-      const { agentId, workspace, update } = value as { agentId: string; workspace: string; update?: {content: string; version: string | null} };
+      const { agentId, agentHome, workspace, update } = value as { agentId: string; agentHome?: string; workspace?: string; update?: {content: string; version: string | null} };
       const config = [...this.configurations.values()].find(config => config.agentId === agentId);
-      if (!workspace || !config?.workspace || config.knowledge?.memoryMode === 'legacy'
-        || await realpath(config.workspace).catch(() => null) !== workspace) return { error: 'role_unavailable' };
-      return roleDocument(ctx.fs, workspace, update);
+      const target = agentHome ?? workspace;
+      const expected = resolveAgentHome(config);
+      if (!target || !expected || !config || config.knowledge?.memoryMode === 'legacy') return { error: 'role_unavailable' };
+      const [canonTarget, canonExpected] = await Promise.all([
+        canonicalAgentPath(target).catch(() => null),
+        canonicalAgentPath(expected).catch(() => null),
+      ]);
+      if (!canonTarget || !canonExpected || canonTarget !== canonExpected) return { error: 'role_unavailable' };
+      return roleDocument(ctx.fs, canonExpected, update);
     });
     handle('configuration.preview', value => {
       const { config, cwd } = value as { config: AgentConfiguration; cwd: string };
@@ -820,14 +844,15 @@ export default class NanoRuntime {
       const prepared = await this.capabilities.prepare(input, previous, {tools: catalog.tools.map(tool => tool.name), skills: catalog.skills.map(skill => skill.name)},
         async () => previous ? {...await usage(input.config.agentId), toolSelectionBusy: this.capabilities.busy(input.config.agentId, true)} : {active_schedules: 0, busy: []});
       if (prepared.ready && input.initialRole !== undefined) {
-        const workspace = input.config.workspace && await realpath(input.config.workspace).catch(() => null);
-        const role = workspace && input.config.knowledge?.memoryMode !== 'legacy'
-          ? await initializeRoleDocument(ctx.fs, workspace, input.initialRole)
+        const targetHome = resolveAgentHome(input.config);
+        const canonHome = targetHome ? await canonicalAgentPath(targetHome).catch(() => null) : null;
+        const role = canonHome && input.config.knowledge?.memoryMode !== 'legacy'
+          ? await initializeRoleDocument(ctx.fs, canonHome, input.initialRole)
           : {error: 'role_unavailable' as const};
         if ('error' in role) {
           this.capabilities.release(input.config.agentId, input.operationId);
           return {ready: false, error_code: role.error, message: role.error === 'role_conflict'
-            ? 'This workspace already has a different role agreement. Leave the initial role empty to keep it, or choose another workspace.'
+            ? 'This Agent already has a different role agreement. Leave the initial role empty to keep it, or edit it after creation.'
             : 'Initial ROLE could not be saved'};
         }
       }

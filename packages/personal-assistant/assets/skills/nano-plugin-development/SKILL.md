@@ -5,7 +5,7 @@ description: "Use when creating, installing, configuring, updating or debugging 
 
 # Workspace plugins
 
-Adapted from DSH's `cordis-plugin-development`; provenance and adaptation scope are in [UPSTREAM.md](UPSTREAM.md). Use ordinary workspace files to author a bundle, then `plugin_manager` with `action: install_bundle` and the absolute package directory as `target`. Changes affect every Agent sharing this workspace and survive restart.
+Adapted from DSH's `cordis-plugin-development`; provenance and adaptation scope are in [UPSTREAM.md](UPSTREAM.md). Use ordinary workspace files to author a bundle, then `plugin_manager` with `action: install_bundle` and the absolute package directory as `target`. Installed bundles live privately in this Agent Home's `plugins/` profile, do not affect other Agents sharing the same workspace, and survive restart.
 
 ## Nano scope
 

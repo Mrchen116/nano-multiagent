@@ -15,7 +15,7 @@ Nano 提供五类互补的持续推进与主动机制，各自职责分离、均
 - **多步骤或跨轮交付**：直接建 `task_graph` 单卡，按需原地升级为 `dag` 或 `explore`；不要在 workspace 维护平行的 Markdown 任务台账。
 - **需要主动备料与低打扰建议（PA / 全局数字员工）**：保持 `proactive_planning` 开启，在 `ROLE.md` 与 `MEMORY.md` 的 `## 主动性与介入偏好`（及可选 `knowledge/proactivity-policy.md`）中校准积极盯紧、低打扰挂卡、免打扰禁区与触达时段。
 - **明确时间点的固定提醒或日报**：使用 Cron（`schedule_create` / `list` / `update` / `delete` / `run` / `history`）。
-- **无固定时钟、需要按固定间隔扫描外部变化**：按需开启 `heartbeat` 并在 `<workspace>/.nanoassistant/HEARTBEAT.md` 维护巡检清单。
+- **无固定时钟、需要按固定间隔扫描外部变化**：按需开启 `heartbeat` 并在 `~/.nanoassistant/agents/<agentId>/HEARTBEAT.md` 维护巡检清单。
 
 ## 关键运行规则
 

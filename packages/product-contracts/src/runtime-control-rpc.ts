@@ -20,15 +20,16 @@ const knowledge = z.object({enabled:bool.optional(),globalSkillRoot:text.optiona
 const approval = z.object({enabled:bool,rules:z.enum(['cc','codex','dsh']),dangerouslySkipPermissions:bool,alwaysAllowTools:ids,
   denyLimit:count,totalDenyLimit:count,askTimeoutSec:z.number(),unattendedFallback:z.enum(['allow','deny']),
   allow:ids,softDeny:ids,hardDeny:ids,environment:ids,globalRoot:text,reviewer:z.object({provider:id,model:id}).optional()}).partial();
-const agentConfig = modelRoute.extend({...agent, revision:id,displayName:text.optional(),workspace:text.optional(),
+const agentConfig = modelRoute.extend({...agent, revision:id,displayName:text.optional(),workspace:text.optional(),agentHome:text.optional(),
   mode:z.enum(['global','single_thread']).optional(),workerRuntime:z.enum(workerRuntimes).optional(),workerRuntimes:z.array(z.enum(workerRuntimes)).optional(),
-  workerPolicy:agentWorkerPolicySchema.nullish(),features:z.record(text,bool).optional(),skillRoots:z.array(z.object({path:id,source:id})).optional(),
+  workerPolicy:agentWorkerPolicySchema.nullish(),features:z.record(text,bool).optional(),
+  skillRoots:z.array(z.object({path:id,source:id,audience:z.enum(['root_only','shared']).optional()})).optional(),
   modelFallbacks:z.array(modelRoute).optional(),toolAllowlist:ids.optional(),skillSelection:z.object({mode:z.enum(['default_discovery','explicit_allowlist','explicit_denylist']),names:ids}).optional(),
   personal:z.object({bindingId:id,ownerId:id,conversationId:id,epoch:count}).optional(),systemPrompt:text.optional(),
   workflow:z.object({outputTokenTarget:count.optional(),sizeGuideline:text.optional()}).optional(),
   collaborationScope:z.enum(COLLABORATION_SCOPES).optional(),knowledge:knowledge.optional(),approval:approval.optional(),
   freshDefaultWorkspace:z.literal(true).optional(),modelRouteFrozen:bool.optional(),pinnedWorkerModel:bool.optional(),
-  executionNode:z.object({id,name:text.optional()}).optional(),extensions:z.object({global:text.optional(),workspace:text.optional()}).optional(),
+  executionNode:z.object({id,name:text.optional()}).optional(),extensions:z.object({global:text.optional(),agent:text.optional(),workspace:text.optional()}).optional(),
 });
 const boundSession = z.object({...identity,cwd:id,revision:id});
 const named = z.object({name:id});
@@ -78,7 +79,7 @@ export const hostControl = {
   'session.status':rpc(input(session),z.object({status:z.enum(['idle','running'])})),
   'configuration.catalog':rpc(catalogInput,catalog),
   'configuration.preview':rpc(inspectionInput,preview),
-  'configuration.role':rpc(input({...agent,workspace:id,update:z.object({content:text,version:text.nullable()}).optional()}),
+  'configuration.role':rpc(input({...agent,workspace:id.optional(),agentHome:id.optional(),update:z.object({content:text,version:text.nullable()}).optional()}),
     z.union([z.object({content:text,version:text.nullable()}),z.object({error:id})])),
   'configuration.usage':rpc(input(agent),z.object({checked_at:text,active_schedules:count,busy:z.array(changed)})),
   'configuration.prepare':rpc(input({...operation,fingerprint:id,config:agentConfig,initialRole:text.optional(),freshDefaultWorkspace:bool.optional()}),prepareResult),

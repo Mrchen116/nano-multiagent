@@ -1,6 +1,6 @@
 /** Workspace ownership around native DSH package installation and scoped plugin trees. */
 import { randomUUID } from 'node:crypto';
-import { readFile, realpath, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import ContextRolloverEngine from 'dsh-agent-context';
 import { agentContextBundle, contextTools, initializeContextProfile } from './agent-context.js';
@@ -15,9 +15,11 @@ import { scopeOf } from '@deepseek-ai/dsh-scope';
 import type {} from '@deepseek-ai/dsh-hmr';
 import type { AgentConfiguration } from './index.js';
 import { describePluginApi, pluginApiTopics, type PluginApiTopic } from './plugin-development.js';
+import { canonicalAgentPath, resolveAgentHome } from './agent-home.js';
 
 const anchor = fileURLToPath(new URL('../package.json', import.meta.url));
 const inside = (root: string, path: string) => { const value = relative(root, path); return value !== '..' && !value.startsWith(`..${sep}`) && !isAbsolute(value); };
+const pathExists = (path: string) => access(path).then(() => true, () => false);
 export type PluginText = string | Record<string, string>;
 export interface WorkspaceToolMetadata { plugin_bundle: string; plugin_title: PluginText }
 interface Mount { ctx: Context; config: AgentConfiguration; tree: EntryTree; namespace: string; baseline: Set<string>; tools: string[]; toolMetadata: Map<string, WorkspaceToolMetadata> }
@@ -57,21 +59,21 @@ export class WorkspaceExtensions {
     private readonly beforeOwnerPlugin?: () => Promise<void>) {
     ctx.effect(() => async () => { for (const owner of [...this.owners.values()].reverse()) await (await owner).close(); });
   }
-  private owner(workspace: string): Promise<WorkspaceOwner> {
-    let pending = this.owners.get(workspace);
+  private owner(agentHome: string, workspace: string): Promise<WorkspaceOwner> {
+    let pending = this.owners.get(agentHome);
     if (!pending) {
       // Native resolver wrappers must be installed and released in opposite orders.
-      pending = this.creating.then(() => WorkspaceOwner.create(this.ctx, workspace, (id, catalogChanged) => this.changed(id, catalogChanged), this.packageManager, this.beforeOwnerPlugin));
+      pending = this.creating.then(() => WorkspaceOwner.create(this.ctx, agentHome, workspace, (id, catalogChanged) => this.changed(id, catalogChanged), this.packageManager, this.beforeOwnerPlugin));
       this.creating = pending.catch(() => {});
-      this.owners.set(workspace, pending);
+      this.owners.set(agentHome, pending);
     }
     return pending;
   }
-  /** Mount only the trusted configured workspace, never a model-supplied scope.
+  /** Mount only the trusted configured Agent Home profile, never a model-supplied scope.
    *
    * Args:
    *   ctx: Native preset scope receiving the tools.
-   *   config: Node-owned workspace and capability selection.
+   *   config: Node-owned Agent Home, workspace and capability selection.
    *   freshCatalog: An isolated catalog inspection for a directory just created by Node.
    */
   async attach(ctx: Context, config: AgentConfiguration, freshCatalog: boolean): Promise<void> {
@@ -81,14 +83,17 @@ export class WorkspaceExtensions {
       return;
     }
     const workspace = await realpath(config.workspace);
-    const owner = freshCatalog ? undefined : await this.owner(workspace);
+    const agentHome = await canonicalAgentPath(resolveAgentHome(config, workspace)!);
+    const profileDir = join(agentHome, 'plugins');
+    const skipProfileInit = freshCatalog || (!!process.env.NANO_CONFIGURATION_INSPECTION_ID && !(await pathExists(profileDir)));
+    const owner = skipProfileInit ? undefined : await this.owner(agentHome, workspace);
     ctx.tools.register({ name: 'plugin_manager',
-      description: 'Create, install and manage standard DSH plugins in this configured workspace. For plugin development/configuration/debugging, load nano-plugin-development with the skill tool when available; respect disabled Skills. describe_api(topic: tool, prompt, service, events, compaction) returns current public API documentation paths and Nano support boundaries; read the relevant declarations before coding. list_bundles returns installed state and profileDir. install_bundle(target: local bundle directory or package spec), set_bundle(target: bundle name, enabled), remove_bundle(target: bundle name) manage persistent workspace bundles. Changes affect every Agent sharing this workspace; new independent tool names become available without editing static allowlists. Package replacement retains native restart-required semantics; toggling a bundle is not an online code-upgrade guarantee. Verify application and actual business behavior; failed or restart-required is not live success. Never edit installed package files, runtime.json or the host profile. Workspace plugins are trusted local code, not an OS sandbox. approvedBuilds only after explicit user approval for pending build scripts.',
+      description: 'Create, install and manage standard DSH plugins private to this Agent (stored in this Agent Home plugins profile). For plugin development/configuration/debugging, load nano-plugin-development with the skill tool when available; respect disabled Skills. describe_api(topic: tool, prompt, service, events, compaction) returns current public API documentation paths and Nano support boundaries; read the relevant declarations before coding. list_bundles returns installed state and profileDir. install_bundle(target: local bundle directory or package spec), set_bundle(target: bundle name, enabled), remove_bundle(target: bundle name) manage persistent Agent-private bundles. Changes are private to this Agent and do not affect other Agents sharing the same workspace; new independent tool names become available without editing static allowlists. Package replacement retains native restart-required semantics; toggling a bundle is not an online code-upgrade guarantee. Verify application and actual business behavior; failed or restart-required is not live success. Never edit installed package files, runtime.json or the host profile. Agent plugins are trusted local code, not an OS sandbox. approvedBuilds only after explicit user approval for pending build scripts.',
       parameters: { type: 'object', properties: { action: { enum: ['list_bundles', 'describe_api', 'install_bundle', 'set_bundle', 'remove_bundle'] }, topic: { enum: pluginApiTopics }, target: { type: 'string' }, enabled: { type: 'boolean' }, approvedBuilds: { type: 'array', items: { type: 'string' } }, registry: { type: 'string' } }, required: ['action'], additionalProperties: false },
       output: { schema: { type: 'object' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
       timeoutMs: 600_000,
       isConcurrencySafe: () => false,
-      execute: async (args, exec) => (owner ?? await this.owner(workspace)).command(args as PluginCommand, exec.callId, exec.signal),
+      execute: async (args, exec) => (owner ?? await this.owner(agentHome, workspace)).command(args as PluginCommand, exec.callId, exec.signal),
     });
     const baseline = new Set(ctx.tools.schemas(scopeOf(ctx)).map(tool => tool.name));
     if (!owner) {
@@ -113,18 +118,23 @@ export class WorkspaceExtensions {
    * Args:
    *   config: Node-owned Agent configuration whose preset has been acquired.
    *   command: Read, enable/disable or remove command from the owner control plane.
-   *   maintain: Reserve this workspace's idle Agents for the native mutation.
+   *   maintain: Reserve this Agent's idle sessions for the native mutation.
    */
-  async manage(config: AgentConfiguration, command: PluginCommand, maintain: (workspace: string, job: () => Promise<void>) => Promise<void>): Promise<{view: PluginView; settled: Promise<void>}> {
+  async manage(config: AgentConfiguration, command: PluginCommand, maintain: (agentId: string, job: () => Promise<void>) => Promise<void>): Promise<{view: PluginView; settled: Promise<void>}> {
     if (!config.workspace) throw new Error('Agent has no configured workspace');
     const workspace = await realpath(config.workspace);
-    const owner = await this.owners.get(workspace);
-    if (!owner) throw new Error('Workspace preset is not mounted');
-    return owner.manage(command, job => maintain(workspace, job));
+    const agentHome = await canonicalAgentPath(resolveAgentHome(config, workspace)!);
+    const owner = await this.owners.get(agentHome);
+    if (!owner) throw new Error('Agent plugin preset is not mounted');
+    return owner.manage(command, job => maintain(config.agentId, job));
   }
-  /** Return active workspace additions; static names never gain implicit authorization. */
+  /** Return active profile additions (including context tools) for ToolSelection. */
   tools(agentId: string): string[] {
     return [...new Set([...this.mounts].filter(mount => mount.config.agentId === agentId).flatMap(mount => mount.tools))];
+  }
+  /** Return active custom plugin tool names owned by this Agent, excluding built-in contextTools. */
+  pluginTools(agentId: string): string[] {
+    return this.tools(agentId).filter(name => !contextTools.has(name));
   }
   /** Return owning bundle metadata for active workspace tools on the Agent's mounts. */
   toolMetadata(agentId: string): ReadonlyMap<string, WorkspaceToolMetadata> {
@@ -148,22 +158,23 @@ class WorkspaceOwner {
   private readonly watches: (() => Promise<void>)[] = [];
   private diagnostics: string[] = [];
   private readonly toolOwners = new Map<string, string>();
-  private constructor(private readonly host: Context, readonly workspace: string, readonly dir: string, private readonly managerRoot: Context, private readonly resolver: Context, private resolution: RuntimeResolution, private readonly changed: (agentId: string, catalogChanged: boolean) => void, private readonly beforeOwnerPlugin?: () => Promise<void>) {}
-  static async create(host: Context, workspace: string, changed: (agentId: string, catalogChanged: boolean) => void, packageManager = host.profileContext.packageManager, beforeOwnerPlugin?: () => Promise<void>): Promise<WorkspaceOwner> {
-    const dir = join(workspace, '.nanoassistant', 'dsh-plugins');
+  private constructor(private readonly host: Context, readonly agentHome: string, readonly workspace: string, readonly dir: string, private readonly managerRoot: Context, private readonly resolver: Context, private resolution: RuntimeResolution, private readonly changed: (agentId: string, catalogChanged: boolean) => void, private readonly beforeOwnerPlugin?: () => Promise<void>) {}
+  static async create(host: Context, agentHome: string, workspace: string, changed: (agentId: string, catalogChanged: boolean) => void, packageManager = host.profileContext.packageManager, beforeOwnerPlugin?: () => Promise<void>): Promise<WorkspaceOwner> {
+    const dir = join(agentHome, 'plugins');
+    await mkdir(agentHome, { recursive: true });
     // The profile owns only extensions; its default migration never rewrites user patches.
     await initializeContextProfile(dir);
     const managerRoot = new Context();
     managerRoot.provide('profileContext', { name: 'workspace', dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor: anchor, cwd: workspace,
       home: dir, startedBundles: [], overlays: [], telemetryDisabledEnv: '1', ...(packageManager ? { packageManager } : {}) });
-    // Each profile routes only its own files to the shared installation, never another workspace.
+    // Each profile routes only its own files to the shared installation, never another Agent.
     const resolution = await createRuntimeResolution({ installAnchor: anchor, profile: loadProfileDirectory('nano', dir, anchor), home: dir });
     // Keep native manager auto-refresh separate: retiring fibers need the old mappings until cleanup finishes.
     const resolver = managerRoot.isolate('pluginPackages', Symbol());
     await resolver.plugin(PluginPackages, { resolution }).await();
     await managerRoot.plugin(Loader).await();
     await managerRoot.plugin(PluginManager, {}).await();
-    const owner = new WorkspaceOwner(host, workspace, dir, managerRoot, resolver, resolution, changed, beforeOwnerPlugin);
+    const owner = new WorkspaceOwner(host, agentHome, workspace, dir, managerRoot, resolver, resolution, changed, beforeOwnerPlugin);
     await owner.loadToolOwners();
     for (const file of ['package.json', 'cordis.patch.yml']) owner.watches.push(await host.hmr.watchConfig(join(dir, file), async () => {
       // Management refreshes explicitly after the native package transaction; its intermediate writes are not activations.
@@ -218,7 +229,7 @@ class WorkspaceOwner {
       // Loader deliberately logs import failures instead of throwing them; retain the original local diagnostic too.
       const stop = this.host.logger.exporter({ levels: { default: 2 }, export: message => {
         if (message.type !== 'error' || loadErrors.length >= 8) return;
-        for (const arg of message.args) if (arg instanceof Error && arg.stack?.includes(this.workspace)) loadErrors.push(arg.stack.slice(0, 3000));
+        for (const arg of message.args) if (arg instanceof Error && (arg.stack?.includes(this.workspace) || arg.stack?.includes(this.dir))) loadErrors.push(arg.stack.slice(0, 3000));
       } });
       const retired = new Set([...mount.tree.entries()].flatMap(entry => entry.fiber ? [entry.fiber] : []));
       const scoped = (entries: EntryOptions[]): EntryOptions[] => entries.map(row => ({ ...row,

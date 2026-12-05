@@ -56,7 +56,7 @@ struct AgentPluginsView: View {
                     CrewdenSection(contentPadding: EdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)) {
                         VStack(spacing: 8) {
                             CrewdenIconBadge(symbol: "puzzlepiece.extension", tone: .neutral, size: 40)
-                            Text(L("此工作区尚无插件", "No plugins in this workspace"))
+                            Text(L("当前 Agent 尚无插件", "No plugins installed for this Agent"))
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(NanoTheme.muted)
                         }

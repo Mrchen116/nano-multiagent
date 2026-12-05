@@ -6,7 +6,7 @@ A bundle is a package whose `package.json` declares `dsh.bundle.patch`; the YAML
 
 ## Manifest
 
-A Host-only bundle needs no install scripts or build tool. Author it in this workspace, outside `.nanoassistant/dsh-plugins`:
+A Host-only bundle needs no install scripts or build tool. Author it in an ordinary directory inside this workspace (separate from this Agent Home's managed `plugins/` profile):
 
 ```json
 {"name":"expense-summary","version":"1.0.0","private":true,"type":"module","description":"Summarize expense files","dsh":{"bundle":{"patch":"./cordis.patch.yml"}}}

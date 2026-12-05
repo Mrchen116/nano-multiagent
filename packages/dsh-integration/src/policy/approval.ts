@@ -308,7 +308,7 @@ export class NanoApproval extends Service {
         ? await this.readRole?.(config)
         : undefined;
       const inherited = roleAgreement
-        ? [{ agent_instructions: { source: '.nanoassistant/ROLE.md', role_agreement: roleAgreement } }, ...baseInherited]
+        ? [{ agent_instructions: { source: 'ROLE.md', role_agreement: roleAgreement } }, ...baseInherited]
         : baseInherited;
       const request = { exec, config, sources: this.sources, inherited, messageContext, reviewer, worker: !!checkWorkerEvidence };
       result = policy.rules === 'codex' ? await this.ctx.codexApproval.review(request)

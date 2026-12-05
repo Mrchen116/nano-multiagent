@@ -41,7 +41,7 @@ export function apply(ctx) { const steps=new Map(); ctx.on('llm/stream', async f
     await expect.poll(async () => (await client!.rpc.request('schedule.command', {agentId:'a',action:'catalog'}) as unknown[]).length).toBe(1);
     const [task] = await client!.rpc.request('schedule.command', {agentId:'a',action:'catalog'}) as {id:string}[];
     expect(await readFile(join(home,'.nanoassistant/memory-legacy/MEMORY.md'),'utf8')).toContain('Environment fact');
-    expect(await readFile(join(home,'.nanoassistant/skills/tool-only-method/SKILL.md'),'utf8')).toContain('Check the result');
+    expect(await readFile(join(home,'.agents/skills/tool-only-method/SKILL.md'),'utf8')).toContain('Check the result');
     expect(await client!.rpc.request('knowledge.facts', {})).toMatchObject({reviews: []});
     await expect.poll(async () => await client!.rpc.request('schedule.evidence', {sessionId: binding.sessionId}), {timeout: 6000}).toEqual(expect.arrayContaining([expect.objectContaining({scheduleId: task!.id, accepted: true})]));
     const future = await client!.rpc.request('schedule.command', {agentId: 'a', sessionId: binding.sessionId, action: 'create', args: {title: 'Future', prompt: 'Future', after_seconds: 3600}}) as {id: string};

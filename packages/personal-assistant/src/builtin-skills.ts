@@ -17,7 +17,175 @@ export const builtinSkillsRoot = fileURLToPath(
 export const personalSkillsRoot = fileURLToPath(
   new URL("../assets/personal-skills/", import.meta.url),
 );
-/** Refresh only packaged names; user-created Skills and original workspaces stay untouched. */
+
+/** Packaged root-only governance/assistant skills hidden from all workers. */
+export const ROOT_ONLY_BUILTIN_SKILLS: ReadonlySet<string> = new Set([
+  "nano-memory",
+  "nano-proactive-care",
+  "nano-role-agreement",
+  "nano-agent-creation",
+  "nano-event-source-development",
+  "nano-ongoing-work",
+  "nanoassistant-docs",
+]);
+
+export interface SyncedBuiltinSkills {
+  rootDir: string;
+  sharedDir: string;
+  personalDir: string;
+  root: string[];
+  shared: string[];
+  personal: string[];
+}
+
+/** Enumerate packaged builtin skill directory names across main and personal bundles. */
+export async function packagedBuiltinSkillNames(
+  source = builtinSkillsRoot,
+  personalSource = personalSkillsRoot,
+): Promise<Set<string>> {
+  const names = new Set<string>();
+  for (const dir of [source, personalSource]) {
+    const entries = await readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      try {
+        await access(join(dir, entry.name, "SKILL.md"));
+        names.add(entry.name);
+      } catch {
+        // Ignore directories without SKILL.md.
+      }
+    }
+  }
+  return names;
+}
+
+async function replaceSkillDirectory(
+  destination: string,
+  name: string,
+  origin: string,
+): Promise<void> {
+  await mkdir(destination, { recursive: true });
+  const staging = await mkdtemp(join(destination, ".builtin-staging-"));
+  const target = join(destination, name);
+  const backup = join(staging, "previous");
+  let previous = false;
+  try {
+    await cp(origin, join(staging, "current"), { recursive: true });
+    try {
+      await rename(target, backup);
+      previous = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    try {
+      await rename(join(staging, "current"), target);
+    } catch (error) {
+      if (previous) {
+        await rename(backup, target);
+        previous = false;
+      }
+      throw error;
+    }
+    previous = false;
+  } finally {
+    if (!previous) await rm(staging, { recursive: true, force: true });
+  }
+}
+
+async function pruneStaleManagedEntries(
+  destination: string,
+  expectedNames: ReadonlySet<string>,
+): Promise<void> {
+  const entries = await readdir(destination, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  for (const entry of entries) {
+    if (entry.name.startsWith(".builtin-staging-") || entry.name.startsWith(".")) continue;
+    if (!expectedNames.has(entry.name)) {
+      await rm(join(destination, entry.name), { recursive: true, force: true });
+    }
+  }
+}
+
+/**
+ * Atomically sync packaged builtin skills into a dedicated managed directory
+ * partitioned by consumption audience: `root/`, `shared/`, and `personal/`.
+ *
+ * Args:
+ *   destination: Managed builtin skills root (e.g. ~/.nanoassistant/builtin-skills).
+ *   options: Optional source overrides for testing.
+ * Returns:
+ *   Managed directory paths and installed skill name lists per partition.
+ */
+export async function syncBuiltinSkills(
+  destination: string,
+  options: { source?: string; personalSource?: string } = {},
+): Promise<SyncedBuiltinSkills> {
+  const source = options.source ?? builtinSkillsRoot;
+  const personalSource = options.personalSource ?? personalSkillsRoot;
+  const rootDir = join(destination, "root");
+  const sharedDir = join(destination, "shared");
+  const personalDir = join(destination, "personal");
+
+  await mkdir(destination, { recursive: true });
+  const release = await lockfile.lock(destination, {
+    retries: { retries: 10, minTimeout: 100, maxTimeout: 500 },
+  });
+  try {
+    await Promise.all([
+      mkdir(rootDir, { recursive: true }),
+      mkdir(sharedDir, { recursive: true }),
+      mkdir(personalDir, { recursive: true }),
+    ]);
+
+    const root: string[] = [];
+    const shared: string[] = [];
+    const personal: string[] = [];
+
+    for (const entry of await readdir(source, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const origin = join(source, entry.name);
+      await access(join(origin, "SKILL.md"));
+      if (ROOT_ONLY_BUILTIN_SKILLS.has(entry.name)) {
+        await replaceSkillDirectory(rootDir, entry.name, origin);
+        root.push(entry.name);
+      } else {
+        await replaceSkillDirectory(sharedDir, entry.name, origin);
+        shared.push(entry.name);
+      }
+    }
+
+    const personalEntries = await readdir(personalSource, { withFileTypes: true }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return [];
+        throw error;
+      },
+    );
+    for (const entry of personalEntries) {
+      if (!entry.isDirectory()) continue;
+      const origin = join(personalSource, entry.name);
+      await access(join(origin, "SKILL.md"));
+      await replaceSkillDirectory(personalDir, entry.name, origin);
+      personal.push(entry.name);
+    }
+
+    await Promise.all([
+      pruneStaleManagedEntries(rootDir, new Set(root)),
+      pruneStaleManagedEntries(sharedDir, new Set(shared)),
+      pruneStaleManagedEntries(personalDir, new Set(personal)),
+    ]);
+
+    return { rootDir, sharedDir, personalDir, root, shared, personal };
+  } finally {
+    await release();
+  }
+}
+
+/** Refresh only packaged names into a flat target; retained for isolated/test callers. */
 export async function installBuiltinSkills(
   destination: string,
   source = builtinSkillsRoot,
@@ -32,32 +200,8 @@ export async function installBuiltinSkills(
       if (!entry.isDirectory()) continue;
       const origin = join(source, entry.name);
       await access(join(origin, "SKILL.md"));
-      const staging = await mkdtemp(join(destination, ".builtin-staging-"));
-      const target = join(destination, entry.name);
-      const backup = join(staging, "previous");
-      let previous = false;
-      try {
-        await cp(origin, join(staging, "current"), { recursive: true });
-        try {
-          await rename(target, backup);
-          previous = true;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        }
-        try {
-          await rename(join(staging, "current"), target);
-        } catch (error) {
-          if (previous) {
-            await rename(backup, target);
-            previous = false;
-          }
-          throw error;
-        }
-        previous = false;
-        installed.push(entry.name);
-      } finally {
-        if (!previous) await rm(staging, { recursive: true, force: true });
-      }
+      await replaceSkillDirectory(destination, entry.name, origin);
+      installed.push(entry.name);
     }
     return installed;
   } finally {

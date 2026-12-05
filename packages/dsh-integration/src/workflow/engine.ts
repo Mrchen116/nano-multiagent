@@ -27,6 +27,7 @@ import {
   type BudgetRecord,
 } from "./state.js";
 import { WorkflowCatalog } from "./catalog.js";
+import { resolveAgentHome } from "../agent-home.js";
 
 interface Options {
   configuration(agent: Agent): AgentConfiguration;
@@ -749,10 +750,14 @@ export class NanoWorkflowEngine extends WorkflowEngine {
     };
   }
   catalog(parent: Agent) {
+    const config = this.options.configuration(parent);
+    const cwd = parent.session.header.cwd!;
+    const agentHome = resolveAgentHome(config, cwd) ?? cwd;
     return new WorkflowCatalog(
-      parent.session.header.cwd!,
+      agentHome,
       process.env.NANO_OWNER_CONFIG_ROOT,
       this.namespaces,
+      cwd,
     );
   }
   async control(parent: Agent, id: string, action: string, ordinal?: number, target?: (id:string) => void) {

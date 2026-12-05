@@ -16,7 +16,15 @@ export { ManagedEventSources, type EventSourceRuntime, type EventSourceStatusUpd
 export { GmailEventSourceDriver, classifyGmailMessage, type GmailDriverOptions } from './gmail-event-source.js';
 export { KnowledgeUpdates } from './knowledge.js';
 export { ConversationHistory } from './history.js';
-export { installBuiltinSkills, builtinSkillsRoot, personalSkillsRoot } from './builtin-skills.js';
+export {
+  installBuiltinSkills,
+  syncBuiltinSkills,
+  packagedBuiltinSkillNames,
+  ROOT_ONLY_BUILTIN_SKILLS,
+  builtinSkillsRoot,
+  personalSkillsRoot,
+  type SyncedBuiltinSkills,
+} from './builtin-skills.js';
 
 export { WorkflowResults } from './workflows.js';
 

@@ -222,7 +222,9 @@ export function apply(ctx: Context, {config, isWorkWorker, isInternalChild = fal
       ? !config.skillSelection.names.includes(name)
       : config.skillSelection?.mode !== 'explicit_allowlist' || config.skillSelection.names.includes(name);
   };
+  const isWorkerOrInternal = isWorkWorker || isInternalChild;
   for (const [index, root] of (config.skillRoots ?? []).entries()) {
+    if (isWorkerOrInternal && root.audience === 'root_only') continue;
     let native!: FileSystemSkillProvider;
     const providerName = `nano-files-${index}`;
     ctx.skills.registerProvider(control => {

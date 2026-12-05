@@ -2,6 +2,20 @@ import {definitionsForRole, featureClosure, fixedTools} from '@nano/product-cont
 import type { AgentConfiguration, WorkerRuntimeCatalogItem } from "@nano/product-contracts";
 import type { NodeConfigurationFile } from "./configuration.js";
 
+function isDefaultOnBuiltinSkill(name: string, agent?: AgentConfiguration): boolean {
+  if (name === 'nano-role-agreement') return agent?.knowledge?.memoryMode !== 'legacy';
+  if (name === 'nano-proactive-care' || name === 'nano-event-source-development') return !agent || agent.mode === 'global';
+  if (name === 'tripai-skill') return !!agent?.personal;
+  return true;
+}
+
+function projectSkillSourceGroup(source?: string): string | undefined {
+  if (source === 'project' || source === 'workspace') return 'workspace';
+  if (source === 'compat') return 'compatibility';
+  if (source === 'global' || source === 'builtin') return 'global';
+  return source;
+}
+
 interface Catalog {
   workflows?: { name: string; description: string }[];
   tools: {
@@ -76,12 +90,8 @@ export function projectCapabilities(
         name: skill.name,
         description: skill.description,
         location: skill.path,
-        source_group: skill.source === "compat" ? "compatibility" : skill.source,
-        default_on: skill.source === "global" || (skill.source === "builtin" && (
-          skill.name === "nano-memory"
-          || (skill.name === "nano-role-agreement" && agent?.knowledge?.memoryMode !== "legacy")
-          || ((skill.name === "nano-proactive-care" || skill.name === "nano-event-source-development") && (!agent || agent.mode === "global"))
-          || (skill.name === "tripai-skill" && !!agent?.personal))),
+        source_group: projectSkillSourceGroup(skill.source),
+        default_on: skill.source === "global" || (skill.source === "builtin" && isDefaultOnBuiltinSkill(skill.name, agent)),
       })),
     fixed_tools: fixedTools(agent?.mode, agent?.personal ? 'personal' : 'root', catalog.tools.some(tool => tool.name === 'new_context')),
     memory_mode: agent?.knowledge?.memoryMode ?? 'document',

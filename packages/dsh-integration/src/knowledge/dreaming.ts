@@ -408,7 +408,7 @@ export class Dreaming {
       }
       const library = await this.documents.forConfig(config);
       let imported: Partial<DreamingOwner> | undefined;
-      try { imported = JSON.parse(await readFile(join(library.workspace, '.nanoassistant/maintenance/dreaming-state.json'), 'utf8')) as DreamingOwner; }
+      try { imported = JSON.parse(await readFile(join(library.agentHome, 'maintenance/dreaming-state.json'), 'utf8')) as DreamingOwner; }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
       const activationAt = imported?.activationAt ?? this.now();
       const lastCompletedCycle = imported?.lastCompletedCycle ?? cycleSlotKey(imported?.lastSuccessAutomatic ?? activationAt, tz, anchorHour);
@@ -742,7 +742,7 @@ export class Dreaming {
   }
   private newRun(parent:Agent,config:AgentConfiguration,work:Active,library:MemoryDocuments,target:CycleTarget,cycleId:string,batch:FrozenBatch,stage:DreamingRun['stage']):DreamingRun{
     return {id:batch.id,agentId:config.agentId,rootSessionId:parent.id,mode:work.automatic?'automatic':'manual',stage,cycleId,workVersion:1,
-      state:'prepared',at:this.now(),generation:target.generation,directory:join(library.workspace,'.nanoassistant/maintenance/dreaming',batch.id),
+      state:'prepared',at:this.now(),generation:target.generation,directory:join(library.agentHome,'maintenance/dreaming',batch.id),
       target,batch,summaries:[],receipts:[]};
   }
   private async extract(parent:Agent,config:AgentConfiguration,work:Active,run:DreamingRun,library:MemoryDocuments,owner:DreamingOwner,material:ChildMaterial):Promise<TaskSummary>{
@@ -760,7 +760,7 @@ export class Dreaming {
     });
     if(!result)throw new Error('Task extraction produced no completed result.');
     await assertDreamingSources(library,run.generation);
-    const path=join(library.workspace,'.nanoassistant/maintenance/task-summaries',`${key(material.sessionId)}.md`);
+    const path=join(library.agentHome,'maintenance/task-summaries',`${key(material.sessionId)}.md`);
     await mkdir(join(path,'..'),{recursive:true,mode:0o700});
     const text=result.rollout_summary;
     await atomicWrite(path,text);await chmod(path,0o600);
