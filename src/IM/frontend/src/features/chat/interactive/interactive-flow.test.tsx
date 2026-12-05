@@ -96,18 +96,16 @@ it('retries an unconfirmed send verbatim even after the card changed, because th
  const composer=screen.getByPlaceholderText(/Message Planner|发送消息给 Planner|给 Planner/);
  fireEvent.change(composer,{target:{value:'解释现在的选择'}});
  fireEvent.submit(composer.closest('form')!);
- await screen.findByText(/是否送达尚未确认|Delivery is unconfirmed/);
+ expect(composer).toHaveValue('');
  expect(composer).not.toBeDisabled();
- const retry = screen.getByRole('button',{name:'Send'});
- expect(retry).not.toBeDisabled();
- expect(retry.closest('[aria-disabled="true"]')).toBeNull();
+ const retry = await screen.findByRole('button',{name:/Retry|重试/i});
  fireEvent.click(retry);
  await waitFor(()=>expect(send).toHaveBeenCalledTimes(2));
  expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
  expect(send.mock.calls[0][3]).toEqual(expect.any(String));
- await waitFor(()=>expect(composer).not.toBeDisabled());
+ const retryAgain = await screen.findByRole('button',{name:/Retry|重试/i});
  fireEvent.change(field,{target:{value:'继续在本地探索'}});
- fireEvent.submit(composer.closest('form')!);
+ fireEvent.click(retryAgain);
  await waitFor(()=>expect(send).toHaveBeenCalledTimes(3));
  // A card edit no longer mints a new identity: the same content and attachments keep the
  // frozen key, so the retry cannot turn "carried" into "not carried".

@@ -34,7 +34,8 @@ describe('durable composer send attempts', () => {
     const edited = {...draft,draft:'changed',revision:'draft-2'};
     const next = await prepareSendAttempt('u1','chat',edited,{...payload,text:'changed'});
     expect(next.key).not.toBe(first.key);
-    expect((await listSendAttempts('u1','chat')).find(item=>item.key===first.key)?.retryable).toBe(false);
+    // Multiple concurrent/failed attempts coexist independently without invalidating older rows.
+    expect((await listSendAttempts('u1','chat')).find(item=>item.key===first.key)?.retryable).toBe(true);
     expect((await listSendAttempts('u1','chat')).find(item=>item.key===first.key)?.text).toBe('hello');
   });
 

@@ -81,22 +81,21 @@ describe("panorama, focus pagination, and chat return context", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
-  it("keeps a task reference added while the original legacy draft is awaiting confirmation", async () => {
+  it("keeps a task reference added while an earlier optimistic send is awaiting confirmation", async () => {
     const store = composerStoreFor("user-1");
     writeComposerSnapshot(store, "home", { ...EMPTY_COMPOSER_SNAPSHOT, draft: "Discuss" });
     const { router, onSend } = renderTasks("/chat/home");
     let confirm!: () => void;
     onSend.mockImplementation(() => new Promise<void>(resolve => { confirm = resolve; }));
     fireEvent.submit(screen.getByRole("textbox").closest("form")!);
+    // 0ms optimistic send clears the composer immediately while keeping the send in flight.
+    expect(screen.getByRole("textbox")).toHaveValue("");
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-    const submitted = store.get("home")!.revision;
-    expect(submitted).toEqual(expect.any(String));
     await act(() => router.navigate("/tasks/tg-1?scope=A&node=Z"));
     await userEvent.click(await screen.findByRole("button", { name: "Discuss this task in chat" }));
-    expect(store.get("home")!.revision).not.toBe(submitted);
     await act(async () => { confirm(); });
     await waitFor(() => expect(screen.getByRole("textbox")).toBeEnabled());
-    expect(screen.getByRole("textbox")).toHaveValue("Discuss\n\n[Task: Z Hybrid](/tasks/tg-1?scope=A&node=Z)\n");
+    expect(screen.getByRole("textbox")).toHaveValue("[Task: Z Hybrid](/tasks/tg-1?scope=A&node=Z)\n");
   });
 
   it("restores a mobile nested deep link, closes detail without moving canvas, and rejects invalid scopes", async () => {

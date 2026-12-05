@@ -141,47 +141,48 @@ describe("chat-api", () => {
     expect(JSON.parse(String(f.mock.calls[0]?.[1]?.body)).attachments).toEqual([{url:'/file'}]);
   });
 
-  it("finds the committed message when its POST response is lost", async () => {
+  it("performs a single bounded POST without implicit resend so the outbox owns recovery", async () => {
     const f = fetch as unknown as ReturnType<typeof vi.fn>;
-    const message = savedMessage();
     f.mockRejectedValueOnce(new TypeError("connection closed"));
-    f.mockResolvedValueOnce(jsonResponse(message));
 
-    expect(await createMessage({ conversationId: "c1", content: "hello", idempotencyKey: "attempt-1" })).toEqual(message);
-    expect(f.mock.calls.map(call => call[0])).toEqual([
-      "/im/v1/conversations/c1/messages",
-      "/im/v1/conversations/c1/message-attempts/attempt-1"
-    ]);
+    await expect(createMessage({ conversationId: "c1", content: "hello", idempotencyKey: "attempt-1" }))
+      .rejects.toThrow("connection closed");
+    expect(f.mock.calls.map(call => call[0])).toEqual(["/im/v1/conversations/c1/messages"]);
   });
 
-  it("reposts the same immutable request after an unknown result and a 404 lookup", async () => {
+  it("preserves HTTP status, error code, and detail without silent resend on 503", async () => {
     const f = fetch as unknown as ReturnType<typeof vi.fn>;
-    f.mockResolvedValueOnce(jsonResponse({ detail: "unknown" }, 503));
-    f.mockResolvedValueOnce(jsonResponse({ detail: "not found" }, 404));
-    f.mockResolvedValueOnce(jsonResponse(savedMessage(), 201));
-    await createMessage({ conversationId: "c1", content: "hello", idempotencyKey: "attempt-1" });
-
-    const posts = f.mock.calls.filter(call => (call[1] as RequestInit)?.method === "POST");
-    expect(posts).toHaveLength(2);
-    expect((posts[1]![1] as RequestInit).body).toBe((posts[0]![1] as RequestInit).body);
-    expect(new Headers((posts[1]![1] as RequestInit).headers).get("Idempotency-Key")).toBe("attempt-1");
+    f.mockResolvedValueOnce(jsonResponse({ detail: { code: "conversation_dissolved", message: "Conversation dissolved" } }, 409));
+    await expect(createMessage({ conversationId: "c1", content: "hello", idempotencyKey: "attempt-1" }))
+      .rejects.toMatchObject({ status: 409, code: "conversation_dissolved" });
+    expect(f.mock.calls).toHaveLength(1);
   });
 
   it("reports an oversized background as recoverable without retrying the rejected send", async () => {
     const f = fetch as unknown as ReturnType<typeof vi.fn>;
     f.mockResolvedValueOnce(jsonResponse({ detail: { code: "interaction_background_too_large", message: "raw-server-detail" } }, 422));
     await expect(createMessage({ conversationId: "c1", content: "keep my draft", idempotencyKey: "oversized" }))
-      .rejects.toMatchObject({ status: 422, message: expect.stringContaining("not sent") });
+      .rejects.toMatchObject({ status: 422, code: "interaction_background_too_large", message: expect.stringContaining("not sent") });
     expect(f.mock.calls).toHaveLength(1);
   });
 
-  it("bounds automatic recovery to one lookup and one same-key resend", async () => {
-    const f = fetch as unknown as ReturnType<typeof vi.fn>;
-    f.mockResolvedValueOnce(jsonResponse({}, 503));
-    f.mockResolvedValueOnce(jsonResponse({}, 404));
-    f.mockResolvedValueOnce(jsonResponse({}, 503));
-    await expect(createMessage({ conversationId: "c1", content: "hello", idempotencyKey: "attempt-1" })).rejects.toThrow("503");
-    expect(f.mock.calls.map(call => (call[1] as RequestInit)?.method ?? "GET")).toEqual(["POST", "GET", "POST"]);
+  it("aborts createMessage when the configured timeout expires", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fetch as unknown as ReturnType<typeof vi.fn>;
+      f.mockImplementationOnce((_url: string, init?: RequestInit) => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(init.signal?.reason ?? new DOMException("Timed out", "TimeoutError"));
+        });
+      }));
+      const pending = createMessage({ conversationId: "c1", content: "slow", idempotencyKey: "attempt-timeout", timeoutMs: 50 });
+      const assertion = expect(pending).rejects.toMatchObject({ isTimeout: true });
+      await vi.advanceTimersByTimeAsync(60);
+      await assertion;
+      expect(f.mock.calls).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not recover an old account's send using a replacement session", async () => {

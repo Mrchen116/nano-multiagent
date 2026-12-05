@@ -4,14 +4,16 @@ import type { Conversation } from '../chat-types';
 import { AssistantIllustration, Avatar, agentAvatarId } from './avatar';
 import { ConversationMutedIcon, ConversationUnreadBadge } from './conversation-unread-badge';
 import { conversationPreview, formatConversationDate } from './conversation-preview';
+import { FailedSendRowIndicator } from './optimistic-send-bubble';
 
 /** Keep the owner's assistant pinned while showing the same live summary as other chats. */
-export function PersonalAgentEntry({ name, agentId, pending = false, conversation, active, onSelect }: {
+export function PersonalAgentEntry({ name, agentId, pending = false, conversation, active, hasFailedSend = false, onSelect }: {
   name?: string;
   agentId?: string;
   pending?: boolean;
   conversation?: Conversation;
   active: boolean;
+  hasFailedSend?: boolean;
   onSelect(): void;
 }) {
   const { t } = useTranslation();
@@ -29,6 +31,7 @@ export function PersonalAgentEntry({ name, agentId, pending = false, conversatio
           {time && <span className="chat-sidebar-row-time">{time}</span>}
         </span>
         <span className="chat-sidebar-row-preview-line">
+          {!pending && hasFailedSend && <FailedSendRowIndicator />}
           <span className="chat-sidebar-row-preview">{preview || t(name && !pending ? 'pa.role' : 'firstUse.continue')}</span>
           {!pending && conversation && <ConversationUnreadBadge conversation={conversation} />}
         </span>

@@ -31,7 +31,6 @@ import { isDesktopClient } from "../../../desktop/desktop-context";
 import { WorkspaceAgentContext } from "../../../desktop/use-desktop-local-agents";
 import { DesktopWorkspaceFileLink } from "../../../desktop/workspace-path-actions";
 import { useTranslation } from "../../../i18n";
-import { awaitPendingDiscard, beginSend } from "../interaction-background";
 import { TaskGraphLink } from "../../tasks/task-graph-link";
 import { EventSourceProposalCard } from "./event-source-proposal-card";
 import { MessageTaskCards } from "./message-task-cards";
@@ -96,10 +95,27 @@ import {
   type ComposerSnapshot
 } from "./composer-draft-store";
 
+import {
+  consumeOptimisticForReedit,
+  deleteOptimisticSend,
+  enqueueOptimisticSend,
+  hydrateOptimisticSends,
+  reconcileConfirmedMessages,
+  registerOptimisticCallbacks,
+  retryOptimisticSend,
+  syncOptimisticConversationKind,
+  useOptimisticSends,
+  visualMessageKey,
+  type OptimisticSendItem,
+} from "../optimistic-send-store";
+import {
+  OptimisticFailureFooter,
+  OptimisticStatusSlot,
+  optimisticItemToMessage,
+} from "./optimistic-send-bubble";
+
 const InteractiveCard = React.lazy(() => import("../interactive/interactive-card").then(module => ({default: module.InteractiveCard})));
 import type { InteractionReplyInput } from "../interactive/types";
-import { lookupMessageAttempt } from "../chat-api";
-import { listSendAttempts, prepareSendAttempt, removeSendAttempt, type SendAttempt } from "./send-attempt-store";
 
 export type { ComposerSnapshot };
 
@@ -152,6 +168,8 @@ export interface MessagePaneProps {
   /** Mobile navigation and touch-sized conversation actions. */
   isMobile?: boolean;
   onSend(text: string, attachments: Attachment[], interactionReply?: InteractionReplyInput, idempotencyKey?: string, replyToMessageId?: string): void | Promise<void | Message>;
+  /** When true, ordinary sends go directly through optimistic-send-store -> chat-api.createMessage. */
+  useDirectOutbox?: boolean;
   /** Merge a previously committed send through the same message-id projection as HTTP success. */
   onRecovered?(message: Message): void;
   /** Route a local persistence failure through the existing send error owner. */
@@ -275,6 +293,7 @@ export function MessagePane({
   nodeUpdate,
   isMobile = false,
   onSend,
+  useDirectOutbox = false,
   onRecovered,
   onSendFailure,
   onBack,
@@ -313,21 +332,25 @@ export function MessagePane({
   const timeDividers = timelineTimeDividers(renderedTimeline, i18n.language);
   const anchoredMessageIds = new Set(messages.map((message) => message.id));
   const {session:desktopHistory} = useDesktopHistory();
-  const [sendAttempts, setSendAttempts] = useState<Record<string, SendAttempt>>({});
-  // The unconfirmed-send notice must survive the removal of client-side background data.
-  const attemptScope = JSON.stringify([selfUserId, conversation.id]);
-  const pendingInteraction = sendAttempts[attemptScope];
-  function clearSendAttempt(key?: string) {
-    setSendAttempts(current => {
-      if (key && current[attemptScope]?.key !== key) return current;
-      const next={...current}; delete next[attemptScope]; return next;
-    });
-  }
+  const optimisticOwner = selfUserId ?? "";
+  const optimisticItems = useOptimisticSends(optimisticOwner, conversation.id);
+  const confirmedMessageKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of messages) {
+      set.add(m.id);
+      if (m.client_idempotency_key) set.add(m.client_idempotency_key);
+    }
+    return set;
+  }, [messages]);
+  const tailOptimistic = useMemo(
+    () => optimisticItems.filter(item => !confirmedMessageKeys.has(item.key)),
+    [optimisticItems, confirmedMessageKeys],
+  );
   const submittedMessages = new Map(messages.filter(m => (m.sender.id === selfUserId || m.sender_user_id === selfUserId) && m.interaction_reply).map(m => [m.interaction_reply!.source_message_id, m.id]));
   const replacedIds = new Set(messages.flatMap(m => m.interactive?.supersedes_message_id ? [m.interactive.supersedes_message_id] : []));
 
   const composerSnapshots = composerStore ?? composerStoreFor(selfUserId);
-  const { snapshot, readDraft, sending, isSending: sendingNow, setSending } = useComposerDraft(composerSnapshots, conversation.id);
+  const { snapshot, readDraft } = useComposerDraft(composerSnapshots, conversation.id);
   const { draft, draftMentions, replyTo, pending, uploads = [], slashDismissed } = snapshot;
   const editDraft = useCallback((patch: Partial<ComposerSnapshot>) =>
     editComposerDraft(composerSnapshots, conversation.id, patch), [composerSnapshots, conversation.id]);
@@ -344,6 +367,10 @@ export function MessagePane({
   currentOwnerRef.current = selfUserId;
   const onRecoveredRef = useRef(onRecovered);
   onRecoveredRef.current = onRecovered;
+  const onSendRef = useRef(onSend);
+  onSendRef.current = onSend;
+  const onSendFailureRef = useRef(onSendFailure);
+  onSendFailureRef.current = onSendFailure;
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const mirrorRef = useRef<HTMLDivElement | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
@@ -364,11 +391,10 @@ export function MessagePane({
   const forceScrollToBottomRef = useRef(false);
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
+  // Sending never locks the composer; only read-only or dissolved states disable input.
   const composerBusy = Boolean(
     conversation.can_write === false
     || Boolean(conversation.dissolved_at)
-    || isSending
-    || sending
   );
 
   // feat-484-M1: pane-level copy coordination.
@@ -481,48 +507,27 @@ export function MessagePane({
     };
   }, []);
 
-  function clearSubmittedDraft(attempt: SendAttempt) {
-    const cid = attempt.conversationId;
-    const current = composerSnapshots.get(cid);
-    if (!current || current.revision !== attempt.draft.revision) return;
-    const submittedUrls = new Set(attempt.attachments.map(item => item.url));
-    writeComposerSnapshot(composerSnapshots, cid, {
-      ...current, replyTo: undefined, draft: "", draftMentions: [], revision: randomUuid(),
-      pending: current.pending.filter(item => !submittedUrls.has(item.url)),
-      uploads: current.uploads?.filter(item => !item.attachment || !submittedUrls.has(item.attachment.url)),
-    });
-  }
-
   useEffect(() => {
     if (!selfUserId || conversation.can_write === false) return;
-    let cancelled = false;
-    const initialRevision = readDraft().revision;
-    const cid = conversation.id;
-    void (async () => {
-      const attempts = await listSendAttempts(selfUserId,cid);
-      for (const attempt of attempts) {
-        if (cancelled) return;
-        let committed: Message | null = null;
-        try { committed = await lookupMessageAttempt(cid,attempt.key); } catch { /* Keep the submitted snapshot available for the original retry gesture. */ }
-        if (cancelled || currentOwnerRef.current !== selfUserId) return;
-        if (committed) {
-          onRecoveredRef.current?.(committed);
-          await removeSendAttempt(attempt);
-          clearSubmittedDraft(attempt);
-          clearSendAttempt(attempt.key);
-        } else if (attempt.retryable) {
-          const current = readDraft();
-          if (current.revision === initialRevision && !current.draft && !current.pending.length && !current.uploads?.length) {
-            writeComposerSnapshot(composerSnapshots,cid,attempt.draft);
-          }
-          if (readDraft().revision === attempt.draft.revision) {
-            setSendAttempts(value=>({...value,[attemptScope]:attempt}));
-          }
-        }
-      }
-    })().catch(() => { /* Storage failure leaves the existing draft untouched. */ });
-    return () => { cancelled = true; };
-  },[selfUserId,conversation.id,conversation.can_write,composerSnapshots]);
+    syncOptimisticConversationKind(selfUserId, conversation.id, conversation.type === "direct");
+    void hydrateOptimisticSends(selfUserId, {
+      isDirectChat: cid => cid === conversation.id && conversation.type === "direct",
+    });
+  }, [selfUserId, conversation.id, conversation.type, conversation.can_write]);
+
+  useEffect(() => {
+    if (!optimisticOwner || !messages.length) return;
+    reconcileConfirmedMessages(optimisticOwner, messages);
+  }, [optimisticOwner, messages]);
+
+  useEffect(() => {
+    if (useDirectOutbox || !optimisticOwner) return;
+    return registerOptimisticCallbacks(optimisticOwner, {
+      onConfirmed: message => {
+        if (message.conversation_id === conversation.id) onRecoveredRef.current?.(message);
+      },
+    });
+  }, [useDirectOutbox, optimisticOwner, conversation.id]);
 
   // useCallback 稳定引用:ContextMenu 的 effect 依赖 onClose,不稳定会让
   // 每次 render 重挂监听并把键盘导航中的焦点抢回首项。
@@ -688,63 +693,71 @@ export function MessagePane({
     ? t("chat.messagePane.placeholderGroup", { title: conversation.title })
     : t("chat.messagePane.placeholderDirect", { title: conversation.title });
 
-  async function commit(onlyText = false) {
-    if (conversation.can_write === false || conversation.dissolved_at || isSending || sendingNow()) return;
+  function commit(onlyText = false) {
+    if (conversation.can_write === false || conversation.dissolved_at) return;
     const sourceConversationId = conversation.id;
-    const sourceOwner = selfUserId;
-    let submittedDraft = readDraft();
+    const submittedDraft = readDraft();
     const files = submittedDraft.uploads ?? [];
     if (files.some(file => file.status === "queued" || file.status === "uploading" || (!onlyText && file.status === "failed"))) return;
     const wireContent = reconstructWireContent(submittedDraft.draft.trim(), submittedDraft.draftMentions);
     const submittedAttachments = onlyText ? [] : submittedDraft.pending;
     if (!wireContent && !submittedAttachments.length) return;
-    // Older Desktop drafts have no revision. Give this submission an identity before any await.
-    if (!submittedDraft.revision) {
-      submittedDraft = { ...submittedDraft, revision: randomUuid() };
-      writeComposerSnapshot(composerSnapshots, sourceConversationId, submittedDraft);
-    }
-    setSending(true);
-    let attempt: SendAttempt | undefined;
-    try {
-      const prior = pendingInteraction;
-      const retry = prior && prior.draft.revision === submittedDraft.revision
-        && JSON.stringify(prior.attachments) === JSON.stringify(submittedAttachments) ? prior : undefined;
-      if (!isGroup && !retry) {
-        await awaitPendingDiscard(sourceConversationId);
-        if (currentOwnerRef.current !== sourceOwner) return;
-        if (!await beginSend(sourceConversationId)) {
-          if (currentOwnerRef.current === sourceOwner) throw new Error(t('chat.interactive.saveError'));
-          return;
-        }
-      }
-      if (currentOwnerRef.current !== sourceOwner) return;
-      forceScrollToBottomRef.current = true;
-      const payload = retry
-        ? {text:retry.text,attachments:retry.attachments,...(retry.replyToMessageId?{replyToMessageId:retry.replyToMessageId}:{})}
-        : {text:wireContent,attachments:structuredClone(submittedAttachments),...(submittedDraft.replyTo?{replyToMessageId:submittedDraft.replyTo.message_id}:{})};
-      // Another tab may already have confirmed and removed the durable row.
-      // The restored owner must still retry its original immutable identity.
-      attempt = retry ?? (sourceOwner ? await prepareSendAttempt(sourceOwner,sourceConversationId,submittedDraft,payload)
-        : {userId:'',conversationId:sourceConversationId,key:randomUuid(),draft:submittedDraft,...payload,retryable:true});
-      if (currentOwnerRef.current !== sourceOwner) return;
-      setSendAttempts(current => ({...current,[attemptScope]:attempt!}));
-      const sendArgs:Parameters<typeof onSend>=[attempt.text,attempt.attachments,undefined,attempt.key];
-      if (attempt.replyToMessageId) sendArgs.push(attempt.replyToMessageId);
-      await onSend(...sendArgs);
-      if (sourceOwner) await removeSendAttempt(attempt).catch(()=>{});
-      clearSendAttempt(attempt.key);
-    } catch (error) {
-      if (!attempt) onSendFailure?.(error);
-      if ((error as {status?:number}).status && (error as {status:number}).status < 500 || String(error).includes('createMessage failed: 4')) {
-        if (attempt && sourceOwner) await removeSendAttempt(attempt).catch(()=>{});
-        clearSendAttempt(attempt?.key);
-      }
-      forceScrollToBottomRef.current = false;
-      return;
-    } finally {
-      setSending(false);
-    }
-    if (attempt && currentOwnerRef.current === sourceOwner) clearSubmittedDraft(attempt);
+    forceScrollToBottomRef.current = true;
+    const submittedUrls = new Set(submittedAttachments.map(item => item.url));
+    enqueueOptimisticSend({
+      userId: optimisticOwner,
+      conversationId: sourceConversationId,
+      isDirectChat: conversation.type === "direct",
+      text: wireContent,
+      displayDraft: submittedDraft.draft.trim(),
+      draftMentions: submittedDraft.draftMentions,
+      attachments: submittedAttachments,
+      replyTo: submittedDraft.replyTo,
+      draftSnapshot: submittedDraft,
+      ...(useDirectOutbox
+        ? {}
+        : {
+            customSend: async args => {
+              const sendArgs: Parameters<typeof onSend> = [args.text, args.attachments, undefined, args.idempotencyKey];
+              if (args.replyToMessageId) sendArgs.push(args.replyToMessageId);
+              const result = await onSendRef.current(...sendArgs);
+              return result ?? undefined;
+            },
+          }),
+    });
+    // 0ms composer release: keep only unsubmitted failed-upload items when sending text only.
+    writeComposerSnapshot(composerSnapshots, sourceConversationId, {
+      ...submittedDraft,
+      replyTo: undefined,
+      draft: "",
+      draftMentions: [],
+      slashDismissed: false,
+      revision: randomUuid(),
+      pending: submittedDraft.pending.filter(item => !submittedUrls.has(item.url)),
+      uploads: submittedDraft.uploads?.filter(item => !item.attachment || !submittedUrls.has(item.attachment.url)),
+    });
+  }
+
+  function handleReeditOptimistic(itemKey: string) {
+    const current = readDraft();
+    const hasConflict = Boolean(
+      current.draft.trim()
+      || current.pending.length > 0
+      || (current.uploads?.length ?? 0) > 0,
+    );
+    if (hasConflict && !window.confirm(t("chat.messagePane.sendReeditReplaceConfirm"))) return;
+    const payload = consumeOptimisticForReedit(optimisticOwner, itemKey);
+    if (!payload) return;
+    writeComposerSnapshot(composerSnapshots, conversation.id, {
+      draft: payload.displayDraft,
+      draftMentions: payload.draftMentions,
+      pending: payload.attachments,
+      uploads: [],
+      replyTo: payload.replyTo,
+      slashDismissed: false,
+      revision: randomUuid(),
+    });
+    requestAnimationFrame(() => composerRef.current?.focus());
   }
 
   function handleSubmit(e: FormEvent) {
@@ -837,7 +850,7 @@ export function MessagePane({
   }
 
   function removeUpload(item: ComposerUpload) {
-    if (sendingNow()) return;
+    if (conversation.can_write === false || conversation.dissolved_at) return;
     editDraft({ uploads: uploads.filter(file => file.id !== item.id), pending: pending.filter(file => file.url !== item.attachment?.url) });
   }
 
@@ -1004,13 +1017,15 @@ export function MessagePane({
       return;
     }
     if (historyAnchorRef.current) return;
+    const lastTailId = tailOptimistic.at(-1)?.key ?? null;
     const lastMessage = messages[messages.length - 1] ?? null;
-    const lastMessageId = lastMessage?.id ?? null;
+    const lastMessageId = lastTailId ?? lastMessage?.id ?? null;
     const lastMessageChanged = lastMessageIdRef.current !== lastMessageId;
     const lastMessageIsSelfAuthored =
-      lastMessage?.sender.type === "user" &&
+      Boolean(lastTailId)
+      || (lastMessage?.sender.type === "user" &&
       selfUserId !== null &&
-      (lastMessage.sender_user_id === selfUserId || lastMessage.sender.id === selfUserId);
+      (lastMessage.sender_user_id === selfUserId || lastMessage.sender.id === selfUserId));
     const isInitialHydration = lastMessageIdRef.current === null;
     const shouldFollowBottom =
       (isInitialHydration && !hasFocusedMessage)
@@ -1023,7 +1038,7 @@ export function MessagePane({
       reportReadBoundary();
     }
     forceScrollToBottomRef.current = false;
-  }, [messages, conversation.id, hasFocusedMessage, latestAt, hasMoreHistory, isLoadingHistory]);
+  }, [messages, tailOptimistic, conversation.id, hasFocusedMessage, latestAt, hasMoreHistory, isLoadingHistory]);
 
   useLayoutEffect(() => {
     const scroller = messagesContainerRef.current;
@@ -1344,10 +1359,10 @@ export function MessagePane({
         <div ref={messageListRef} className="chat-pane-message-list">
           {messages.length > 0 && !hasFocusedMessage && <DesktopHistoryRows id={conversation.id} onlineIds={anchoredMessageIds}/>}
           {savedTopicLinks}
-          {messages.length === 0 && !initialHistoryStatus && cooperationAgent && <CooperationGuide key={conversation.id} agent={cooperationAgent}
+          {messages.length === 0 && tailOptimistic.length === 0 && !initialHistoryStatus && cooperationAgent && <CooperationGuide key={conversation.id} agent={cooperationAgent}
             canStart={!composerBusy && !draft.trim() && pending.length === 0 && uploading === 0 && failed.length === 0}
             onStart={text => { editDraft({ draft: text }); composerRef.current?.focus(); }} />}
-          {messages.length === 0 ? (initialHistoryStatus ?? (cooperationAgent ? null : (
+          {messages.length === 0 && tailOptimistic.length === 0 ? (initialHistoryStatus ?? (cooperationAgent ? null : (
             <div className="chat-pane-empty">
               <div className="chat-pane-empty-icon" aria-hidden="true">✨</div>
               <p className="chat-pane-empty-title">{t('chat.messagePane.emptyTitle')}</p>
@@ -1370,11 +1385,12 @@ export function MessagePane({
                     : null;
                 }
                 const m = item.message;
+                const renderKey = visualMessageKey(optimisticOwner, m);
                 const previous = renderedTimeline[index - 1];
                 const repeatedTime = timeDividers.has(m.id) || (previous?.type === "message"
                   && formatHM(previous.message.created_at) === formatHM(m.created_at));
                 return (
-                  <React.Fragment key={m.id}>
+                  <React.Fragment key={renderKey}>
                     {timeDividers.has(m.id) && (
                       <time dateTime={m.created_at} data-testid="chat-time-divider"
                         className="block my-3 text-center text-xs text-[var(--im-text-muted)]">
@@ -1383,7 +1399,7 @@ export function MessagePane({
                     )}
                   <MessageBubble
                       availableMessageIds={anchoredMessageIds}
-                    key={m.id}
+                    key={renderKey}
                     message={m}
                     repeatedTime={repeatedTime}
                     threadSelected={openThreadId === m.id}
@@ -1415,6 +1431,65 @@ export function MessagePane({
                   </React.Fragment>
                 );
               })}
+              {tailOptimistic.map(item => {
+                const selfParticipant = conversation.participants.find(p => p.type === "user" && (p.user_id === selfUserId || p.id === selfUserId));
+                const projected = optimisticItemToMessage(item, selfParticipant);
+                return (
+                  <div
+                    key={item.key}
+                    id={`chat-message-${item.key}`}
+                    data-message-id={item.key}
+                    data-optimistic-state={item.state}
+                    className="chat-bubble chat-bubble--user chat-bubble--optimistic flex flex-row-reverse gap-2 items-end"
+                  >
+                    {renderMessageAvatar(projected, "timeline")}
+                    <div className="chat-bubble-column flex flex-col min-w-0">
+                      <div className="chat-optimistic-bubble-row">
+                        <OptimisticStatusSlot item={item} />
+                        <div className="chat-bubble-card" data-testid={`message-bubble-${item.key}`}>
+                          {projected.reply_to && (
+                            <div className="chat-message-quote">
+                              <strong>{projected.reply_to.sender.display_name ?? projected.reply_to.sender.id}</strong>
+                              <span>{replyPreview(projected.reply_to, conversation.participants, zh)}</span>
+                            </div>
+                          )}
+                          <MessageContents
+                            message={projected}
+                            onSend={async () => undefined}
+                            onNavigateMessage={id => {
+                              document.getElementById(`chat-message-${id}`)?.scrollIntoView?.({ block: "center" });
+                            }}
+                            onCopyCode={codeEl => requestCopy({ conversationId: conversation.id, messageId: item.key, codeElement: codeEl })}
+                            participants={conversation.participants}
+                            readOnly
+                            isGroup={isGroup}
+                            interactiveReadOnly
+                            availableMessageIds={anchoredMessageIds}
+                            interactiveMentionIds={interactiveMentionIds}
+                          />
+                        </div>
+                      </div>
+                      <OptimisticFailureFooter
+                        item={item}
+                        onRetry={() => retryOptimisticSend(
+                          optimisticOwner,
+                          item.key,
+                          useDirectOutbox
+                            ? undefined
+                            : async args => {
+                              const sendArgs: Parameters<typeof onSend> = [args.text, args.attachments, undefined, args.idempotencyKey];
+                              if (args.replyToMessageId) sendArgs.push(args.replyToMessageId);
+                              const result = await onSendRef.current(...sendArgs);
+                              return result ?? undefined;
+                            },
+                        )}
+                        onReedit={() => handleReeditOptimistic(item.key)}
+                        onDelete={() => deleteOptimisticSend(optimisticOwner, item.key)}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
             </>
           )}
           {collaborationContent}
@@ -1433,13 +1508,12 @@ export function MessagePane({
           <span>{replyPreview(replyTo,conversation.participants,zh)}</span></div>
           <button type="button" disabled={composerBusy} aria-label={zh?"取消回复":"Cancel reply"} onClick={()=>{editDraft({ replyTo: undefined });composerRef.current?.focus();}}>×</button>
         </div>}
-        {pendingInteraction && !composerBusy && <div className="interactive-selection" role="status">{t('chat.interactive.pendingRetry')}</div>}
         <AttachmentDropzone className="chat-pane-composer-dropzone" onAdd={handleAdd} disabled={composerBusy}>
           <div className="chat-composer-input">
           {(pending.length > 0 || uploads.length > 0) && <div className="chat-pane-composer-chips">
             {pending.filter(att => !uploads.some(item => item.attachment?.url === att.url)).map(att => (
               <AttachmentChip key={att.url} attachment={att}
-                onRemove={() => { if (!sendingNow()) editDraft({ pending: pending.filter(value => value.url !== att.url) }); }}
+                onRemove={() => editDraft({ pending: pending.filter(value => value.url !== att.url) })}
                 removeDisabled={composerBusy} />
             ))}
             {uploads.map(item => <ComposerAttachmentCard key={item.id} item={item} busy={composerBusy}

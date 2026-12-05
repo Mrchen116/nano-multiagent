@@ -32,6 +32,10 @@ const leaving = new Set<string>();
 const pendingDiscards = new Map<string, string>();
 /** Tail of the per-conversation discard chain, so clears keep their order. */
 const discards = new Map<string, Promise<void>>();
+/** Active in-flight DM send barrier counts; leaving defers discard until enqueued sends settle. */
+const dmSendBarriers = new Map<string, number>();
+/** Deferred explicit leave intents captured while a DM send barrier was active. */
+const deferredLeaves = new Map<string, string | undefined>();
 /** Coalesce the same browser reconnect reported by both online and visibility events. */
 const recoveries = new Map<string, Promise<void>>();
 let accountId = '';
@@ -159,19 +163,52 @@ export function draftWatermark(cid: string): string | undefined { return waterma
 export function resetInteractionBackground(nextAccountId = ''): void {
   generation += 1; conversationGenerations.clear();
   records.forEach(chat => chat.forEach(record => record.forget())); records.clear();
-  handles.clear(); failures.clear(); watermarks.clear(); cleared.clear(); leaving.clear(); pendingDiscards.clear(); discards.clear(); recoveries.clear();
+  handles.clear(); failures.clear(); watermarks.clear(); cleared.clear(); leaving.clear(); pendingDiscards.clear(); discards.clear(); dmSendBarriers.clear(); deferredLeaves.clear(); recoveries.clear();
   accountId = nextAccountId; hydrated = null;
 }
 
-/** Finish both visible and temporarily detached edits before sending. */
-export async function flushInteractionDrafts(cid: string): Promise<DraftFailure[]> {
-  const ids = new Set([...(handles.get(cid)?.keys() ?? []), ...(records.get(cid)?.keys() ?? [])]);
-  await Promise.all([...ids].map(mid => retryDraft(cid, mid)));
-  return draftFailures(cid);
+/** Keep unsaved DM card drafts alive across an immediate chat switch until an enqueued send settles. */
+export function acquireDmSendBarrier(cid: string): () => void {
+  const session = draftSession(cid);
+  dmSendBarriers.set(cid, (dmSendBarriers.get(cid) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (session !== draftSession(cid)) return;
+    const next = (dmSendBarriers.get(cid) ?? 0) - 1;
+    if (next > 0) {
+      dmSendBarriers.set(cid, next);
+      return;
+    }
+    dmSendBarriers.delete(cid);
+    if (deferredLeaves.has(cid)) {
+      const through = deferredLeaves.get(cid);
+      deferredLeaves.delete(cid);
+      void discardOnLeave(cid, through);
+    }
+  };
 }
 
-export async function beginSend(cid: string): Promise<boolean> {
-  return (await flushInteractionDrafts(cid)).length === 0;
+/** Finish both visible and temporarily detached edits before sending. */
+export async function flushInteractionDrafts(cid: string, timeoutMs = 8_000): Promise<DraftFailure[]> {
+  const ids = new Set([...(handles.get(cid)?.keys() ?? []), ...(records.get(cid)?.keys() ?? [])]);
+  if (!ids.size) return draftFailures(cid);
+  const work = Promise.all([...ids].map(mid => retryDraft(cid, mid))).then(() => draftFailures(cid));
+  if (timeoutMs <= 0) return work;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timedOut = new Promise<DraftFailure[]>(resolve => {
+    timer = setTimeout(() => resolve([{ messageId: [...ids][0]!, reason: 'transient' }]), timeoutMs);
+  });
+  try {
+    return await Promise.race([work, timedOut]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+export async function beginSend(cid: string, timeoutMs = 8_000): Promise<boolean> {
+  return (await flushInteractionDrafts(cid, timeoutMs)).length === 0;
 }
 
 export async function retryDraft(cid: string, mid: string): Promise<void> {
@@ -200,6 +237,12 @@ export function retryPrivateDrafts(cid: string): Promise<void> {
  * counts as left, so a save that lands afterwards triggers one more clear (D4 迟到成功).
  */
 export async function discardOnLeave(cid: string, through = watermarks.get(cid)): Promise<void> {
+  if ((dmSendBarriers.get(cid) ?? 0) > 0) {
+    // An enqueued DM optimistic send owns the pending card background; defer cleanup until it settles.
+    const existing = deferredLeaves.get(cid);
+    if (!existing || (through && through > existing)) deferredLeaves.set(cid, through);
+    return;
+  }
   forgetLocalDrafts(cid, true);
   leaving.add(cid);
   const session = draftSession(cid);
@@ -224,7 +267,7 @@ export async function retryPendingDiscards(): Promise<void> {
  * Without this, editing after coming back would be cleared by the late-save rule the
  * moment it saves — the edit would silently never be carried.
  */
-export function resumeConversation(cid: string): void { leaving.delete(cid); }
+export function resumeConversation(cid: string): void { leaving.delete(cid); deferredLeaves.delete(cid); }
 
 /** Wait for an in-flight discard so a message cannot overtake the clear it belongs after. */
 export async function awaitPendingDiscard(cid: string): Promise<void> {
@@ -366,7 +409,7 @@ export async function forgetInteractionBackground(userId: string, cid?: string):
     else {
       conversationGenerations.set(cid, (conversationGenerations.get(cid) ?? 0) + 1);
       forgetLocalDrafts(cid); watermarks.delete(cid); cleared.delete(cid);
-      leaving.delete(cid); pendingDiscards.delete(cid); discards.delete(cid); recoveries.delete(cid);
+      leaving.delete(cid); pendingDiscards.delete(cid); discards.delete(cid); dmSendBarriers.delete(cid); deferredLeaves.delete(cid); recoveries.delete(cid);
     }
   }
   await storage('readwrite', store => {

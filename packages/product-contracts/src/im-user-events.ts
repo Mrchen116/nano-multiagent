@@ -186,6 +186,8 @@ export function validateCanonicalUserStreamEvent(
         || (payload.kernel_message_id !== undefined
           && payload.kernel_message_id !== null
           && typeof payload.kernel_message_id !== "string")
+        || (payload.client_idempotency_key !== undefined
+          && !isText(payload.client_idempotency_key))
       ) malformed(eventType);
       if (
         eventType === "message.reconciled"

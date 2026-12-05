@@ -77,11 +77,11 @@ describe('private card drafts in the ordinary send flow', () => {
     expect(draftWatermark('chat')).toBeUndefined();
   }, 20000);
 
-  it.each(['save', 'refresh'] as const)('uses the ordinary send failure when the card %s fails and retries with Send', async stage => {
+  it.each(['save', 'refresh'] as const)('surfaces a retryable failed bubble when the card %s fails and retries from the bubble', async stage => {
     vi.mocked(saveInteractionDraft).mockRejectedValueOnce(stage === 'save'
       ? new Error('offline') : Object.assign(new Error('conflict'), {status:409}));
-    const send = vi.fn(), failure = vi.fn();
-    const props = {conversation,messages:[card],selfUserId:'u1',mentionCandidates:[],onSend:send,onSendFailure:failure,
+    const send = vi.fn();
+    const props = {conversation,messages:[card],selfUserId:'u1',mentionCandidates:[],onSend:send,
       composerStore:new Map<string, ComposerSnapshot>()};
     const view = render(<MessagePane {...props} />);
     const field = await openCard();
@@ -89,15 +89,16 @@ describe('private card drafts in the ordinary send flow', () => {
     fireEvent.change(field, {target:{value:'本机改动'}});
     fireEvent.change(composerBox(), {target:{value:'正文也保留'}});
     fireEvent.click(sendButton());
-    await waitFor(() => expect(failure).toHaveBeenCalledOnce());
+    // 0ms optimistic send clears the composer immediately while preserving card edits and offering Retry on the bubble.
+    expect(composerBox()).toHaveValue('');
+    expect(await screen.findByText('正文也保留')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /重试|Retry/i })).toBeInTheDocument();
     expect(send).not.toHaveBeenCalled();
     expect(field).toHaveValue('本机改动');
-    expect(composerBox()).toHaveValue('正文也保留');
     view.rerender(<></>);
     view.rerender(<MessagePane {...props} />);
     expect(await openCard()).toHaveValue('本机改动');
-    expect(sendButton()).toBeEnabled();
-    fireEvent.click(sendButton());
+    fireEvent.click(await screen.findByRole('button', { name: /重试|Retry/i }));
     await waitFor(() => expect(send).toHaveBeenCalledOnce());
     expect(send).toHaveBeenCalledWith('正文也保留', [], undefined, expect.any(String));
     expect(saveInteractionDraft).toHaveBeenCalledTimes(stage === 'save' ? 2 : 1);
@@ -110,11 +111,11 @@ describe('private card drafts in the ordinary send flow', () => {
     const field = await openCard();
     fireEvent.change(composerBox(), {target:{value:'同一条消息'}});
     fireEvent.click(sendButton());
-    await screen.findByText('是否送达尚未确认。再次发送将重试原消息。');
+    const retryBtn = await screen.findByRole('button', { name: /重试|Retry/i });
     vi.mocked(saveInteractionDraft).mockRejectedValue(new Error('offline while saving a later edit'));
     fireEvent.change(field, {target:{value:'后来改的卡片'}});
     await act(async () => { await flushInteractionDrafts('chat'); });
-    fireEvent.click(sendButton());
+    fireEvent.click(retryBtn);
     await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
     expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
   });
