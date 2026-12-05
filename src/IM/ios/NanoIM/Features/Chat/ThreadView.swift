@@ -82,27 +82,33 @@ struct ThreadView: View {
     @State private var voice = VoiceDraft()
     @State private var composing = false
     @State private var draft = ""
-    @State private var quote: ChatMessage?
-    @State private var sending = false
+    @State private var quote: ChatReply?
+    @State private var confirmReeditKey: String?
     @State private var changingFollow = false
     @State private var followsTail = true
     @State private var userScrolling = false
     @State private var error: String?
     private var cleanup: Int { store.threadCleanupRevision(conversation.id) }
+    private var threadScopeKey: String { "\(conversation.id)::\(root.id)" }
     private var unavailable: Bool {
         denied || store.connection.requiresSignOut || store.revokedChats.contains(conversation.id) || store.checkingAccess.contains(conversation.id)
-            || store.isThreadMessageDiscarded(root.id)
+            || store.isThreadMessageDiscarded(root.id) || store.unavailableThreadRoots.contains(root.id)
     }
     private var offline: Bool {
         if case .offline = store.connection { return true }
         return false
     }
     private var writable: Bool {
-        !offline && confirmed && !unavailable && acceptedCleanup == cleanup && conversation.can_write != false
+        // Keep an opened thread writable offline so users can enqueue optimistic replies (matching Web & iOS main chat).
+        (confirmed || window.root != nil) && !unavailable && acceptedCleanup == cleanup && conversation.can_write != false
     }
     private var items: [ChatMessage] {
         guard !unavailable, acceptedCleanup == cleanup else { return [] }
         return window.items.filter { !store.isThreadMessageDiscarded($0.id) }
+    }
+    private var tailOptimistic: [OptimisticMessage] {
+        guard !unavailable, acceptedCleanup == cleanup, window.root != nil else { return [] }
+        return store.optimisticTail(conversationID: conversation.id, threadRootID: root.id, confirmedMessages: items)
     }
     private var visibleMessages: [ChatMessage] {
         guard !unavailable, acceptedCleanup == cleanup, let liveRoot = window.root else { return [] }
@@ -164,6 +170,23 @@ struct ThreadView: View {
         .onChange(of: offline) { _, disconnected in
             if !disconnected && !confirmed { store.threadRevision += 1 }
         }
+        .onChange(of: store.liveThreadConfirmationSeq[threadScopeKey] ?? 0) { _, _ in
+            let updates = store.drainLiveThreadConfirmations(scopeKey: threadScopeKey)
+            guard !updates.isEmpty else { return }
+            for msg in updates {
+                window.upsertLiveReply(msg)
+            }
+            window.following = true
+        }
+        .confirmationDialog(L("替换当前输入框中的草稿？", "Replace the current composer draft?"), isPresented: Binding(get: { confirmReeditKey != nil }, set: { if !$0 { confirmReeditKey = nil } }), titleVisibility: .visible) {
+            Button(L("替换草稿", "Replace draft"), role: .destructive) {
+                if let key = confirmReeditKey {
+                    applyReedit(key)
+                    confirmReeditKey = nil
+                }
+            }
+            Button(L("取消", "Cancel"), role: .cancel) { confirmReeditKey = nil }
+        }
         .onAppear {
             store.openThreadRoot = root.id
             let stored = store.threadDraft(conversationID: conversation.id, rootMessageID: root.id)
@@ -204,11 +227,30 @@ struct ThreadView: View {
                     }
                     ForEach(replies) { message in
                         row(message)
+                            .id(store.visualKey(for: message))
                             .onScrollVisibilityChange(threshold: 0.2) { visible in
                                 if visible, writable, message.id == window.tailID {
                                     Task { await store.markRead(conversation.id, messageID: message.id) }
                                 }
                             }
+                    }
+                    ForEach(tailOptimistic) { opt in
+                        OptimisticBubbleView(
+                            store: store,
+                            item: opt,
+                            participants: conversation.participants,
+                            showSenderName: conversation.type == "group",
+                            onRetry: { store.retryOptimistic(opt.key) },
+                            onReedit: {
+                                if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    confirmReeditKey = opt.key
+                                } else {
+                                    applyReedit(opt.key)
+                                }
+                            },
+                            onDelete: { store.deleteOptimistic(opt.key) }
+                        )
+                        .id(opt.key)
                     }
                 } else {
                     if let localRoot = store.timelines[conversation.id]?.first(where: { $0.message?.id == root.id })?.message,
@@ -248,7 +290,7 @@ struct ThreadView: View {
         .onChange(of: destination) { _, target in
             if let target { proxy.scrollTo(target.messageID, anchor: .center) }
         }
-        .onChange(of: Tail(isLive: window.root != nil, messageID: replies.last?.id ?? cachedItems.last?.id)) { _, tail in
+        .onChange(of: Tail(isLive: window.root != nil, messageID: tailOptimistic.last?.key ?? replies.last?.id ?? cachedItems.last?.id)) { _, tail in
             if followsTail, (targetReply == nil || destination != nil), let id = tail.messageID { proxy.scrollTo(id, anchor: .bottom) }
         }
     }
@@ -268,8 +310,9 @@ struct ThreadView: View {
             .background(RoundedRectangle(cornerRadius: 12).fill(destination?.messageID == message.id ? NanoTheme.accent.opacity(0.14) : .clear))
             .id(message.id)
             .contextMenu {
-                if writable && message.system_notice == nil && ["sent", "completed", "pending"].contains(message.delivery_status) {
-                    Button(L("回复", "Reply"), systemImage: "arrowshape.turn.up.left") { quote = message }
+                if writable && message.system_notice == nil && ["sent", "completed", "pending"].contains(message.delivery_status),
+                   let available = message.availableReply {
+                    Button(L("回复", "Reply"), systemImage: "arrowshape.turn.up.left") { quote = available }
                 }
                 MessageWorkButton(action: work.workAction(for: message, contact: workContacts[message.sender.id], user: store.user))
             }
@@ -281,7 +324,7 @@ struct ThreadView: View {
                 HStack {
                     VStack(alignment: .leading) {
                         Text(quote.sender.display_name ?? quote.sender.id).font(.caption.weight(.semibold))
-                        Text(ChatText.display(quote.content, participants: conversation.participants))
+                        Text(quote.preview(participants: conversation.participants))
                             .font(.caption).lineLimit(1)
                     }
                     Spacer()
@@ -296,7 +339,7 @@ struct ThreadView: View {
                 HStack(alignment: .bottom, spacing: 8) {
                     HStack(alignment: .bottom, spacing: 2) {
                         ComposerTextView(text: $draft, selection: .constant(NSRange(location: 0, length: 0)),
-                                         editing: .constant(false), composing: $composing, enabled: !sending && !voice.isRecording,
+                                         editing: .constant(false), composing: $composing, enabled: !voice.isRecording,
                                          accessibilityName: L("写在话题里", "Reply in thread"))
                             .fixedSize(horizontal: false, vertical: true)
                             .overlay(alignment: .topLeading) {
@@ -309,23 +352,23 @@ struct ThreadView: View {
                             .opacity(voice.isHolding ? 0 : 1)
                             .allowsHitTesting(!voice.isHolding)
                         if hasSendable {
-                            VoiceDraftButton(voice: voice, client: store.client, enabled: !sending, compact: true, hasDraftPreview: true)
+                            VoiceDraftButton(voice: voice, client: store.client, enabled: true, compact: true, hasDraftPreview: true)
                                 .padding(.bottom, 2)
                         }
                     }
                     .zIndex(hasSendable && voice.isHolding ? 20 : 0)
                     if hasSendable {
-                        Button { Task { await send() } } label: {
+                        Button { send() } label: {
                             Image(systemName: "arrow.up.circle.fill")
                                 .font(.system(size: 32))
                                 .frame(width: 38, height: 38)
                         }
-                        .disabled(voice.busy || sending)
+                        .disabled(voice.busy)
                         .accessibilityLabel(L("发送", "Send")).accessibilityIdentifier("thread.send")
                         .opacity(voice.isHolding ? 0 : 1)
                         .allowsHitTesting(!voice.isHolding)
                     } else {
-                        VoiceDraftButton(voice: voice, client: store.client, enabled: !sending, compact: false)
+                        VoiceDraftButton(voice: voice, client: store.client, enabled: true, compact: false)
                     }
                 }
                 .background {
@@ -335,8 +378,7 @@ struct ThreadView: View {
                 }
             }
         }
-        .voiceDraftLifecycle(voice, draft: $draft, enabled: !sending, composing: composing, scopeID: root.id)
-        .disabled(sending)
+        .voiceDraftLifecycle(voice, draft: $draft, enabled: true, composing: composing, scopeID: root.id)
         .padding(12).background(.background, in: RoundedRectangle(cornerRadius: 14))
         .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.separator) }.padding(12)
     }
@@ -355,6 +397,7 @@ struct ThreadView: View {
         }
         acceptedCleanup = cleanup
         do {
+            let preLoadSeq = store.liveThreadConfirmationSeq[threadScopeKey] ?? 0
             repeat {
                 let plan = window.range
                 let (page, bridge) = try await ThreadReplyWindow.readLive(plan) { before, lower, limit in
@@ -364,6 +407,13 @@ struct ThreadView: View {
                 if window.applyLive(page, bridge: bridge, for: plan) { break }
                 // A reader requested history during the refresh. Revalidate the retained range instead.
             } while true
+            if (store.liveThreadConfirmationSeq[threadScopeKey] ?? 0) == preLoadSeq {
+                store.clearLiveThreadConfirmations(scopeKey: threadScopeKey)
+            } else {
+                for msg in store.drainLiveThreadConfirmations(scopeKey: threadScopeKey) {
+                    window.upsertLiveReply(msg)
+                }
+            }
             confirmed = true; denied = false; cached = []
             if case .latest = retry { error = nil }
         } catch {
@@ -441,20 +491,24 @@ struct ThreadView: View {
         }
     }
 
-    private func send() async {
+    private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard writable, !text.isEmpty, !sending else { return }
-        sending = true
-        defer { sending = false }
-        do {
-            _ = try await store.client.sendThread(conversation.id, root: root.id,
-                text: ChatText.wire(text, participants: conversation.participants), userID: store.user.id, replyTo: quote?.id)
-            draft = ""
-            store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: "")
-            quote = nil
-            error = nil
-            store.threadRevision += 1
-        } catch { self.error = error.localizedDescription }
+        guard writable, !text.isEmpty else { return }
+        let selectedQuote = quote
+        guard store.enqueueThreadSend(conversation.id, rootID: root.id, text: text, reply: selectedQuote) != nil else { return }
+        // 0ms composer release: clear immediately so user can keep typing without waiting on network.
+        draft = ""
+        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: "")
+        quote = nil
+        error = nil
+        followsTail = true
+    }
+
+    private func applyReedit(_ key: String) {
+        guard let payload = store.consumeOptimisticForReedit(key) else { return }
+        draft = payload.content
+        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: payload.content)
+        quote = payload.reply
     }
 
     private func toggle() async {

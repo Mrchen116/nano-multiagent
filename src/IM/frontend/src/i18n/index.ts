@@ -14,7 +14,7 @@ function isSupported(value: string): value is Locale {
 }
 
 function readPersistedLocale(): Locale {
-  if (typeof window === "undefined") return "en";
+  if (typeof window === "undefined" || typeof window.localStorage?.getItem !== "function") return "en";
   const raw = window.localStorage.getItem(I18N_STORAGE_KEY);
   if (raw && isSupported(raw)) return raw;
   return "en";
@@ -41,7 +41,7 @@ export function getCurrentLanguage(): Locale {
 export function setLanguage(next: Locale) {
   if (!isSupported(next)) return;
   i18n.changeLanguage(next);
-  if (typeof window !== "undefined") {
+  if (typeof window !== "undefined" && typeof window.localStorage?.setItem === "function") {
     window.localStorage.setItem(I18N_STORAGE_KEY, next);
   }
 }

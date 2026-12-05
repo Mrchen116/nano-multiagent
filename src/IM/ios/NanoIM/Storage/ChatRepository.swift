@@ -216,11 +216,23 @@ actor ChatRepository {
                     PRIMARY KEY(conversation_id, root_id, message_id));
                 """)
         }
+        migrator.registerMigration("v12_pending_sends_outbox") { db in
+            let columns = try db.columns(in: "pending_sends").map(\.name)
+            if !columns.contains("thread_root_message_id") {
+                try db.execute(sql: "ALTER TABLE pending_sends ADD COLUMN thread_root_message_id TEXT")
+            }
+            if !columns.contains("failure_kind") {
+                try db.execute(sql: "ALTER TABLE pending_sends ADD COLUMN failure_kind TEXT")
+            }
+            if !columns.contains("error_code") {
+                try db.execute(sql: "ALTER TABLE pending_sends ADD COLUMN error_code TEXT")
+            }
+        }
         try migrator.migrate(queue)
         let policy = try persistence.policy()
         let handoffs = try persistence.loadHandoffs()
         try queue.write { db in
-            try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('schema.version', '11')")
+            try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('schema.version', '12')")
             try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('partition.origin', ?)", arguments: [partition.origin.absoluteString])
             try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('partition.user_id', ?)", arguments: [partition.userID])
             try applyPolicy(policy, db: db)
@@ -416,13 +428,24 @@ actor ChatRepository {
                 for handoff in handoffs { try attemptPersistence.removeHandoff(handoff.attempt) }
             }
             return try queue.read { db in
-                try Row.fetchAll(db, sql: "SELECT * FROM pending_sends ORDER BY conversation_id, source_message_id, attempt_key")
+                try Row.fetchAll(db, sql: "SELECT * FROM pending_sends ORDER BY COALESCE(created_at, ''), rowid ASC")
                     .compactMap { row in
                         guard let body: Data = row["request_body"], let content: String = row["content"] else { return nil }
                         let source: String = row["source_message_id"]
                         let attachments = (try? Self.decode([ChatAttachment].self, from: row["attachments_json"] as String? ?? "[]")) ?? []
                         let reply = try (row["reply_json"] as Data?).map { try JSONDecoder().decode(ChatReply.self, from: $0) }
-                        let draft = PendingSend(key: row["attempt_key"], content: content, attachments: attachments, requestBody: body, reply: reply)
+                        let draft = PendingSend(
+                            key: row["attempt_key"],
+                            content: content,
+                            attachments: attachments,
+                            requestBody: body,
+                            reply: reply,
+                            threadRootMessageID: row["thread_root_message_id"],
+                            createdAt: row["created_at"],
+                            failureKind: row["failure_kind"],
+                            lastError: row["last_error"],
+                            errorCode: row["error_code"]
+                        )
                         return SendAttempt(conversationID: row["conversation_id"], sourceMessageID: source.isEmpty ? nil : source, draft: draft)
                     }
             }
@@ -801,11 +824,32 @@ actor ChatRepository {
             let writable = try Int.fetchOne(db, sql: "SELECT can_write FROM conversations WHERE id=?", arguments: [attempt.conversationID])
             guard writable != 0 else { throw ChatRepositoryError.revokedConversation(attempt.conversationID) }
             try Self.upsertPendingRow(attempt, db: db)
-            // Only this frozen ordinary message consumes matching composer text. A newer
-            // draft (or an interaction reply) is independent and must survive the transaction.
-            if attempt.sourceMessageID == nil {
-                try db.execute(sql: "DELETE FROM drafts WHERE conversation_id=? AND body=? AND reply_json IS ?",
-                               arguments: [attempt.conversationID, attempt.draft.content, try attempt.draft.reply.map(Self.encodeReply)])
+        }
+    }
+
+    func updatePendingFailure(_ attempt: SendAttempt, failureKind: String, lastError: String?, errorCode: String?, write context: ChatWriteContext) throws {
+        try write { db in
+            try validate(context, db: db)
+            try db.execute(sql: """
+                UPDATE pending_sends
+                SET failure_kind=?, last_error=?, error_code=?, updated_at=?
+                WHERE conversation_id=? AND source_message_id=? AND attempt_key=?
+                """, arguments: [failureKind, lastError, errorCode, Self.iso(Date()),
+                                 attempt.conversationID, attempt.sourceMessageID ?? "", attempt.draft.key])
+        }
+    }
+
+    func removePendingScope(_ conversationID: String, threadRootID: String? = nil, write context: ChatWriteContext) throws {
+        try write { db in
+            try validate(context, db: db)
+            if let threadRootID {
+                try db.execute(sql: """
+                    DELETE FROM pending_sends
+                    WHERE conversation_id=? AND source_message_id='' AND thread_root_message_id=?
+                    """, arguments: [conversationID, threadRootID])
+            } else {
+                try db.execute(sql: "DELETE FROM pending_sends WHERE conversation_id=? AND source_message_id=''",
+                               arguments: [conversationID])
             }
         }
     }
@@ -971,12 +1015,34 @@ actor ChatRepository {
     private static func upsertPendingRow(_ attempt: SendAttempt, db: Database) throws {
         guard let body = attempt.draft.requestBody else { throw ChatRepositoryError.staleWrite }
         let attachments = try encode(attempt.draft.attachments)
+        let now = iso(Date())
+        let createdAt = attempt.draft.createdAt ?? now
         try db.execute(sql: """
-            INSERT OR IGNORE INTO pending_sends(conversation_id,source_message_id,attempt_key,content,attachments_json,request_body,created_at,last_error,updated_at,reply_json)
-            VALUES(?,?,?,?,?,?,?,?,?,?)
-            """, arguments: [attempt.conversationID, attempt.sourceMessageID ?? "", attempt.draft.key,
-                             attempt.draft.content, String(decoding: attachments, as: UTF8.self), body,
-                             iso(Date()), nil, iso(Date()), try attempt.draft.reply.map(encodeReply)])
+            INSERT INTO pending_sends(
+                conversation_id,source_message_id,attempt_key,content,attachments_json,request_body,
+                created_at,last_error,updated_at,reply_json,thread_root_message_id,failure_kind,error_code
+            )
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(conversation_id,source_message_id,attempt_key) DO UPDATE SET
+                last_error=COALESCE(excluded.last_error, pending_sends.last_error),
+                failure_kind=COALESCE(excluded.failure_kind, pending_sends.failure_kind),
+                error_code=COALESCE(excluded.error_code, pending_sends.error_code),
+                updated_at=excluded.updated_at
+            """, arguments: [
+                attempt.conversationID,
+                attempt.sourceMessageID ?? "",
+                attempt.draft.key,
+                attempt.draft.content,
+                String(decoding: attachments, as: UTF8.self),
+                body,
+                createdAt,
+                attempt.draft.lastError,
+                now,
+                try attempt.draft.reply.map(encodeReply),
+                attempt.draft.threadRootMessageID,
+                attempt.draft.failureKind,
+                attempt.draft.errorCode
+            ])
     }
 
     private static func snapshotSeq(_ db: Database) throws -> Int {

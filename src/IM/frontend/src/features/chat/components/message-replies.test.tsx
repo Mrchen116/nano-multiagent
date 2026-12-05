@@ -7,20 +7,20 @@ import { MessagePane } from './message-pane';
 const conversation={id:'reply-chat',title:'Assistant',type:'direct',participants:[],participant_ids:[],created_at:'2026-01-01T00:00:00Z',is_pinned:false,is_muted:false,unread_count:0} as unknown as Conversation;
 const original:Message={id:'original',conversation_id:conversation.id,sender:{type:'agent',id:'a',display_name:'Assistant'},sender_type:'agent',sender_user_id:'agent-user',content:'第二点：先验证再交付',attachments:[],created_at:'2026-01-01T00:00:00Z',delivery_status:'completed',permission_requests:[]};
 
-it('keeps quoted replies with the draft, preserves them on send failure, and clears them on success',async()=>{
+it('clears the quoted reply at 0ms on send, preserves it on the failed optimistic bubble, and retries with the same key and reply target',async()=>{
   const onSend=vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
   render(<MemoryRouter><MessagePane conversation={conversation} messages={[original]} mentionCandidates={[]} onSend={onSend}/></MemoryRouter>);
   fireEvent.click(screen.getByTestId('message-reply-original'));
   expect(screen.getByTestId('composer-reply')).toHaveTextContent(original.content);
   const input=screen.getByRole('textbox');fireEvent.change(input,{target:{value:'展开这个'}});
   fireEvent.click(screen.getByRole('button',{name:'Send'}));
+  expect(input).toHaveValue('');
+  expect(screen.queryByTestId('composer-reply')).toBeNull();
   await waitFor(()=>expect(onSend).toHaveBeenCalledTimes(1));
-  await waitFor(()=>expect(screen.getByRole('button',{name:'Send'})).not.toBeDisabled());
-  expect(input).toHaveValue('展开这个');expect(screen.getByTestId('composer-reply')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button',{name:'Send'}));
+  const retryBtn = await screen.findByRole('button',{name:/Retry|重试/i});
+  fireEvent.click(retryBtn);
   await waitFor(()=>expect(onSend).toHaveBeenCalledTimes(2));
   expect(onSend.mock.calls[0][4]).toBe('original');expect(onSend.mock.calls[1][4]).toBe('original');expect(onSend.mock.calls[1][3]).toBe(onSend.mock.calls[0][3]);
-  await waitFor(()=>expect(screen.queryByTestId('composer-reply')).toBeNull());
 });
 
 it('offers attachment replies and cancellation, renders quotes, and excludes running and read-only messages',()=>{

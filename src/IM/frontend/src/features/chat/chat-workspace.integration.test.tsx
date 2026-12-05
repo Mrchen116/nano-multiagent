@@ -2076,8 +2076,10 @@ describe("ChatWorkspacePage — integration", () => {
 
   it("keeps the update wait from POST when the message echo arrives first", async () => {
     let finishPost!: (response: Response) => void;
+    let sentIdempotencyKey: string | undefined;
     fetchSpy = stubHttpOverride(mockFetch(), (url, init) => {
       if (/\/im\/v1\/conversations\/c1\/messages$/.test(url) && init?.method === "POST") {
+        sentIdempotencyKey = new Headers(init?.headers).get("Idempotency-Key") ?? undefined;
         return new Promise<Response>((resolve) => { finishPost = resolve; });
       }
     });
@@ -2086,14 +2088,21 @@ describe("ChatWorkspacePage — integration", () => {
     await screen.findByText("Hi Planner");
     await user.type(screen.getByRole("textbox"), "Continue after update");
     await user.click(screen.getByRole("button", { name: /Send/i }));
-    const message = { ...FIXTURES.messagesC1[0], id: "m2", content: "Continue after update", update_wait: "updating" };
+    await waitFor(() => expect(finishPost).toBeTypeOf("function"));
+    const message = {
+      ...FIXTURES.messagesC1[0],
+      id: "m2",
+      content: "Continue after update",
+      update_wait: "updating",
+      client_idempotency_key: sentIdempotencyKey,
+    };
     act(() => emitSharedChatEvent({
       type: "message.created", conversation_id: "c1", message_id: "m2",
       sender_user_id: "u-self", sender_type: "user", content: message.content,
+      client_idempotency_key: sentIdempotencyKey,
       delivery_status: "sent", tool_calls: [], token_usage: null, created_at: message.created_at
     }));
     await screen.findByText(message.content, { selector: "span" });
-    await waitFor(()=>expect(finishPost).toBeTypeOf('function'));
     await act(async () => { finishPost(jsonResponse(message)); });
     expect(await screen.findByText("Waiting for computer update")).toBeInTheDocument();
     await waitFor(()=>expect(screen.getByRole("textbox")).toHaveValue(""));

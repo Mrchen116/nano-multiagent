@@ -352,10 +352,11 @@ final class ChatStateTests: XCTestCase {
         await store.send("chat")
         XCTAssertNotNil(store.pending["chat"])
         XCTAssertNotNil(store.errors["chat"])
-        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1"])
+        XCTAssertEqual(store.optimisticTail(conversationID: "chat").count, 1)
 
         // History recovery and the normal send action must not silently resend.
         await store.loadChat("chat")
+        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1"])
         await store.send("chat")
         let initialKeys = await transport.keys
         let timezones = await transport.timezones

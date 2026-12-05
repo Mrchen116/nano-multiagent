@@ -8,6 +8,8 @@ import { classifyConversationKind, type Conversation, type ConversationKind } fr
 import type { Contact } from "../contacts-api";
 import { Avatar, directAvatarId, GroupAvatar } from "./avatar";
 import { ConversationMutedIcon, ConversationUnreadBadge } from "./conversation-unread-badge";
+import { FailedSendRowIndicator } from "./optimistic-send-bubble";
+import { useFailedSendConversationIds } from "../optimistic-send-store";
 import { NewConversationMenu } from "./new-conversation-menu";
 import {
   getDistillConversationUnavailableKey,
@@ -80,12 +82,13 @@ function highlightMatch(text: string, query: string): ReactNode {
   return <>{text.slice(0, index)}<mark>{text.slice(index, index + query.trim().length)}</mark>{text.slice(index + query.trim().length)}</>;
 }
 
-function SidebarRowContents({ avatar, avatarTestId, title, titleSuffix, detail, preview, badge }: {
+function SidebarRowContents({ avatar, avatarTestId, title, titleSuffix, detail, previewLeading, preview, badge }: {
   avatar: ReactNode;
   avatarTestId?: string;
   title: ReactNode;
   titleSuffix?: ReactNode;
   detail: ReactNode;
+  previewLeading?: ReactNode;
   preview: ReactNode;
   badge?: ReactNode;
 }) {
@@ -98,6 +101,7 @@ function SidebarRowContents({ avatar, avatarTestId, title, titleSuffix, detail, 
         {detail}
       </span>
       <span className="chat-sidebar-row-preview-line">
+        {previewLeading}
         <span className="chat-sidebar-row-preview">{preview}</span>
         {badge}
       </span>
@@ -106,8 +110,8 @@ function SidebarRowContents({ avatar, avatarTestId, title, titleSuffix, detail, 
 }
 
 // Selection changes the row button. Keep the other conversations' message previews and avatars mounted.
-const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStatus, preview, query, reason}: {
-  chat:Conversation; selfUserId:string|null; agentStatus:"online"|"offline"|null; preview:string; query:string; reason:string|null;
+const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStatus, preview, query, reason, hasFailedSend}: {
+  chat:Conversation; selfUserId:string|null; agentStatus:"online"|"offline"|null; preview:string; query:string; reason:string|null; hasFailedSend?:boolean;
 }) {
   const {t} = useTranslation();
   const date = formatConversationDate(chat.last_message_at);
@@ -119,6 +123,7 @@ const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStat
     titleSuffix={<ConversationMutedIcon muted={chat.is_muted} />}
     detail={reason ? <span className="chat-sidebar-run-state">{reason}</span>
       : date && <span className="chat-sidebar-row-time">{date}</span>}
+    previewLeading={hasFailedSend ? <FailedSendRowIndicator /> : undefined}
     preview={query ? highlightMatch(preview,query) : preview}
     badge={<ConversationUnreadBadge conversation={chat} />}
   />;
@@ -158,6 +163,7 @@ export function ConversationSidebar({
   const [filter, setFilter] = useState<FilterKey>(initialSearch?.filter ?? "all");
   const [search, setSearch] = useState(initialSearch?.query ?? "");
   const [searchActive, setSearchActive] = useState(Boolean(initialSearch?.query));
+  const failedSendConversationIds = useFailedSendConversationIds(selfUserId);
   const [searchResult, setSearchResult] = useState<MessageSearchResult | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState(false);
@@ -482,7 +488,8 @@ export function ConversationSidebar({
             const preview = previews.get(c.id) ?? "";
             const highlight = searchActive && !distillMode;
             const content = <ChatRowSummary chat={c} selfUserId={selfUserId} agentStatus={agentStatus}
-              preview={preview} query={highlight ? search : ""} reason={distillMode ? distillUnavailableReason : null}/>;
+              preview={preview} query={highlight ? search : ""} reason={distillMode ? distillUnavailableReason : null}
+              hasFailedSend={failedSendConversationIds.has(c.id)} />;
             return (
               <li key={c.id}>
                 {distillMode ? (

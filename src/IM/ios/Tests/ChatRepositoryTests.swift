@@ -408,9 +408,11 @@ final class ChatRepositoryTests: XCTestCase {
         try await repo.upsertPending(interaction, write: context)
         let independent = try await repo.draft("a")
         XCTAssertEqual(independent, ordinary.draft.content, "a card reply does not consume ordinary composer text")
+        // feat-874 decouples pending_sends from drafts: enqueueSend clears the composer synchronously,
+        // so persisting/retrying a pending send must never delete a newly typed identical draft.
         try await repo.upsertPending(ordinary, write: context)
-        let consumed = try await repo.draft("a")
-        XCTAssertNil(consumed)
+        let preserved = try await repo.draft("a")
+        XCTAssertEqual(preserved, ordinary.draft.content)
         try await repo.close()
     }
 
@@ -712,7 +714,7 @@ final class ChatRepositoryTests: XCTestCase {
         let schemaVer = try await rawQueue.read { db in
             try String.fetchOne(db, sql: "SELECT value FROM cache_meta WHERE key='schema.version'")
         }
-        XCTAssertEqual(schemaVer, "11")
+        XCTAssertEqual(schemaVer, "12")
         try rawQueue.close()
 
         let reopened = try open(location)

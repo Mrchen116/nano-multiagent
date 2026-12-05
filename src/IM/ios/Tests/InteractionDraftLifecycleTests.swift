@@ -50,13 +50,16 @@ final class InteractionDraftLifecycleTests: XCTestCase {
         runtime.chat.drafts["chat"] = "keep the message"
         await runtime.chat.send("chat")
         XCTAssertEqual(runtime.state["$slot"], .string("fri"))
-        XCTAssertEqual(runtime.chat.drafts["chat"], "keep the message")
+        // 0ms optimistic send releases composer while retaining the retryable bubble.
+        XCTAssertEqual(runtime.chat.drafts["chat"], "")
+        XCTAssertEqual(runtime.chat.optimisticTail(conversationID: "chat").first?.draft.content, "keep the message")
+        XCTAssertEqual(runtime.chat.optimisticTail(conversationID: "chat").first?.state, .failedRetryable)
         XCTAssertNotNil(runtime.chat.errors["chat"])
         let blocked = await transport.posts
         XCTAssertTrue(blocked.isEmpty)
 
         await transport.setReadStatus(200)
-        await runtime.chat.send("chat")
+        await runtime.chat.send("chat", retry: true)
         let posts = await transport.posts, events = await transport.events
         XCTAssertEqual(posts.count, 1)
         XCTAssertEqual(posts.first?["content"], .string("keep the message"))
@@ -74,10 +77,11 @@ final class InteractionDraftLifecycleTests: XCTestCase {
         let blocked = await transport.posts
         XCTAssertTrue(blocked.isEmpty)
         XCTAssertEqual(runtime.chat.interactionDrafts.failure("chat")?.reason, .transient)
-        XCTAssertEqual(runtime.chat.drafts["chat"], "unrelated follow-up")
+        XCTAssertEqual(runtime.chat.drafts["chat"], "")
+        XCTAssertEqual(runtime.chat.optimisticTail(conversationID: "chat").first?.draft.content, "unrelated follow-up")
         XCTAssertEqual(runtime.state["$slot"], .string("fri"))
         await transport.setStatus(200)
-        await runtime.chat.send("chat")
+        await runtime.chat.send("chat", retry: true)
         XCTAssertNil(runtime.chat.interactionDrafts.failure("chat"))
         XCTAssertNil(runtime.chat.errors["chat"])
         let posts = await transport.posts, events = await transport.events

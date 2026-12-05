@@ -4,6 +4,22 @@ import { desktopScopedKey, getDesktopBootContext } from "../../../desktop/deskto
 import type { Attachment } from "../chat-types";
 import { forgetSendAttempts } from "./send-attempt-store";
 
+export interface ComposerCleanupHooks {
+  onReset?: () => void;
+  onForgetConversation?: (userId: string, conversationId: string) => void;
+  onForgetUser?: (userId: string) => void;
+}
+
+const cleanupHooks = new Set<ComposerCleanupHooks>();
+
+/** Register cleanup callbacks invoked when composer stores reset or revoke a conversation/account. */
+export function registerComposerCleanupHooks(hooks: ComposerCleanupHooks): () => void {
+  cleanupHooks.add(hooks);
+  return () => {
+    cleanupHooks.delete(hooks);
+  };
+}
+
 export type ComposerDraftMention = {
   label: string;
   type: "agent" | "user";
@@ -261,6 +277,7 @@ export function resetComposerStores(): void {
   stores.clear();
   readingStores.clear();
   clearDesktopComposerDraftStorage();
+  cleanupHooks.forEach(hooks => hooks.onReset?.());
 }
 
 /** Reject late writes after this person loses the conversation. */
@@ -268,6 +285,7 @@ export function forgetComposerConversation(store: Map<string, ComposerSnapshot>,
   const owner = owners.get(store);
   if (owner) {
     readingStores.get(owner)?.delete(conversationId);
+    cleanupHooks.forEach(hooks => hooks.onForgetConversation?.(owner, conversationId));
     void forgetSendAttempts(owner,conversationId).catch(() => {});
   }
   const revoked = revokedConversations.get(store) ?? new Set<string>();
@@ -286,6 +304,7 @@ export function restoreComposerMembership(store: Map<string, ComposerSnapshot>, 
 
 /** Remove server-backed and local drafts on sign-out without allowing late writes to resurrect them. */
 export function forgetComposerUser(userId: string): void {
+  cleanupHooks.forEach(hooks => hooks.onForgetUser?.(userId));
   void forgetSendAttempts(userId).catch(() => {});
   readingStores.delete(userId);
   clearDesktopComposerDraftStorage(userId);

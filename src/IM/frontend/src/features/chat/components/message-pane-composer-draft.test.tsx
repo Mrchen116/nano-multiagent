@@ -94,7 +94,7 @@ describe("MessagePane composer drafts are per conversation", () => {
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
   });
 
-  it("clears a remounted pane when send succeeds after leaving the chat", async () => {
+  it("keeps the optimistic bubble across unmount and clears it when send succeeds", async () => {
     const user = userEvent.setup();
     let resolveSend: () => void = () => {};
     const onSend = vi.fn(() => new Promise<void>((resolve) => {
@@ -104,14 +104,16 @@ describe("MessagePane composer drafts are per conversation", () => {
     const { unmount } = render(pane(CONV_A, { onSend, composerStore: store }));
     await user.type(screen.getByRole("textbox"), "send then come back");
     await user.keyboard("{Enter}");
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
     unmount();
 
     render(pane(CONV_A, { onSend, composerStore: store }));
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("send then come back");
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    expect(screen.getByText("send then come back")).toBeInTheDocument();
     resolveSend();
     await waitFor(() => {
-      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+      expect(screen.queryByText("send then come back")).not.toBeInTheDocument();
     });
   });
 
@@ -287,18 +289,21 @@ describe("MessagePane composer drafts are per conversation", () => {
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
   });
 
-  it("keeps a failed send's draft on the original conversation", async () => {
+  it("keeps a failed optimistic bubble scoped to the original conversation without blocking composer", async () => {
     const user = userEvent.setup();
     const onSend = vi.fn().mockRejectedValue(new Error("send failed"));
     const { rerender } = render(pane(CONV_A, { onSend }));
     await user.type(screen.getByRole("textbox"), "retry later");
     await user.keyboard("{Enter}");
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("button", { name: /Retry|重试/i })).toBeInTheDocument();
 
     rerender(pane(CONV_B, { onSend }));
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    expect(screen.queryByText("retry later")).not.toBeInTheDocument();
     rerender(pane(CONV_A, { onSend }));
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("retry later");
+    expect(screen.getByText("retry later")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Retry|重试/i })).toBeInTheDocument();
   });
 
   it("restores the draft after the pane unmounts and remounts onto the same store", async () => {

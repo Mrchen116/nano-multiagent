@@ -335,10 +335,23 @@ export class Gateway {
       { isNodeOnline: nodeId => this.isOnline(nodeId) },
     );
     for (const b of eligibleBrowsers) {
+      const scoped = this.scopeFrameForRecipient(outbound, b.userId);
       const hint = hints.get(b.userId);
-      this.write(b.socket, hint ? { ...outbound, notification_hint: hint } : outbound);
+      this.write(b.socket, hint ? { ...scoped, notification_hint: hint } : scoped);
       b.cursor = Math.max(b.cursor, frame.event_id ?? 0);
     }
+  }
+  private scopeFrameForRecipient(frame: Row, recipientUserId: string): Row {
+    if (
+      frame.event_type === "message.created"
+      && frame.data
+      && typeof frame.data.client_idempotency_key === "string"
+      && frame.data.sender_user_id !== recipientUserId
+    ) {
+      const { client_idempotency_key: _, ...rest } = frame.data;
+      return { ...frame, data: rest };
+    }
+    return frame;
   }
   validBrowserSessionIds(sessionIds: string[]): Set<string> {
     if (!sessionIds.length) return new Set();
@@ -393,7 +406,7 @@ export class Gateway {
         isNodeOnline: nodeId => this.isOnline(nodeId),
       });
       for (let i = 0; i < replayFrames.length; i++) {
-        const frame = replayFrames[i]!;
+        const frame = this.scopeFrameForRecipient(replayFrames[i]!, b.userId);
         const hint = hints[i];
         this.write(b.socket, hint ? { ...frame, notification_hint: hint } : frame);
       }

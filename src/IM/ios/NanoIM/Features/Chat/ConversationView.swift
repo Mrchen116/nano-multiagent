@@ -18,6 +18,7 @@ struct ConversationView: View {
     @State private var scrollAttachment: UUID?
     @State private var cardPresentations = InteractiveCardPresentations()
     @State private var confirmFork: ChatMessage?
+    @State private var confirmReeditKey: String?
     @State private var operationError: String?
     @State private var work = ChatWorkNavigation()
     @State private var workContacts: [String: Contact] = [:]
@@ -85,9 +86,12 @@ struct ConversationView: View {
     }
     private var uploads: [AttachmentUpload] { store.uploadDrafts[conversationID] ?? [] }
     private var uploading: Bool { uploads.contains(where: \.uploading) }
-    // Durable pending consumes the ordinary draft, but its frozen content still owns the
-    // disabled composer until confirmation. Newer ordinary edits stay separate behind it.
-    private var draft: Binding<String> { Binding(get: { store.pending[conversationID]?.content ?? store.drafts[conversationID] ?? "" }, set: { store.setDraft(conversationID, $0) }) }
+    // Optimistic sends immediately move into the tail outbox, so the composer always owns the live draft.
+    private var draft: Binding<String> { Binding(get: { store.drafts[conversationID] ?? "" }, set: { store.setDraft(conversationID, $0) }) }
+    private var optimisticTail: [OptimisticMessage] {
+        guard history == nil else { return [] }
+        return store.optimisticTail(conversationID: conversationID, threadRootID: nil, confirmedMessages: items.compactMap(\.message))
+    }
     var body: some View {
         let items = self.items
         let timestampIDs = ChatTimelinePresentation.timestampMessageIDs(in: items)
@@ -109,7 +113,7 @@ struct ConversationView: View {
                     LazyVStack(alignment: .leading, spacing: ChatScrollEndpoint.rowSpacing) {
                         // A confirmed access loss is not a missing cache or a connection
                         // problem; the dedicated revocation notice below owns that state.
-                        if items.isEmpty && !store.revokedChats.contains(conversationID)
+                        if items.isEmpty && optimisticTail.isEmpty && !store.revokedChats.contains(conversationID)
                             && !store.checkingAccess.contains(conversationID) {
                             if timelinePhase == .needsConnection || timelinePhase == .failed {
                                 VStack(spacing: 8) {
@@ -122,7 +126,7 @@ struct ConversationView: View {
                                 }.frame(maxWidth: .infinity).padding(.vertical, 24)
                             } else if timelinePhase == .empty {
                                 ConversationStarters(store: store, conversation: conversation,
-                                    canStart: draft.wrappedValue.isEmpty && uploads.isEmpty && store.pending[conversationID] == nil) { text in
+                                    canStart: draft.wrappedValue.isEmpty && uploads.isEmpty) { text in
                                     guard draft.wrappedValue.isEmpty else { return }
                                     store.setDraft(conversationID, text)
                                 }
@@ -141,12 +145,34 @@ struct ConversationView: View {
                             }.buttonStyle(.crewdenChip).disabled(loadingHistory).frame(maxWidth: .infinity)
                             if loadingHistory { ProgressView(L("正在加载历史…", "Loading history…")).frame(maxWidth: .infinity) }
                         }
-                        ForEach(items) { item in
+                        ForEach(items, id: \.id) { item in
                             if let message = item.message {
                                 timelineRow(message, showTimestamp: timestampIDs.contains(message.id))
+                                    .id(store.visualKey(for: message))
                             } else {
                                 Label(L("Agent 配置已更新", "Agent configuration updated"), systemImage: "slider.horizontal.3").font(.caption).foregroundStyle(.secondary).id(item.id)
                             }
+                        }
+                        ForEach(optimisticTail) { opt in
+                            OptimisticBubbleView(
+                                store: store,
+                                item: opt,
+                                participants: conversation?.participants ?? [],
+                                showSenderName: conversation?.type == "group" || conversation?.is_observer == true,
+                                onRetry: { store.retryOptimistic(opt.key) },
+                                onReedit: {
+                                    if store.hasMainDraftConflict(conversationID) {
+                                        confirmReeditKey = opt.key
+                                    } else {
+                                        store.applyReeditToMainComposer(opt.key)
+                                        let end = ((store.drafts[conversationID] ?? "") as NSString).length
+                                        selection = NSRange(location: end, length: 0)
+                                        focusRequest = ComposerFocusRequest(selection: selection)
+                                    }
+                                },
+                                onDelete: { store.deleteOptimistic(opt.key) }
+                            )
+                            .id(opt.key)
                         }
                         if history?.next_cursor != nil {
                             Button(L("较新的消息", "Newer messages")) { Task { await extendContext(.after) } }
@@ -208,7 +234,7 @@ struct ConversationView: View {
                         break
                     }
                 }
-                .onChange(of: items.compactMap { $0.message?.id }, initial: true) { _, ids in scrollState.contentChanged(orderedMessageIDs: ids) }
+                .onChange(of: items.compactMap { $0.message?.id } + optimisticTail.map(\.key), initial: true) { _, ids in scrollState.contentChanged(orderedMessageIDs: ids) }
                 .onChange(of: store.restoreReadingPositions[conversationID]) { _, anchor in
                     if let anchor, history == nil {
                         scrollState.restore(anchor)
@@ -384,27 +410,28 @@ struct ConversationView: View {
         .confirmationDialog(L("从这条回复创建新分支？", "Create a new branch from this reply?"), isPresented: Binding(get: { confirmFork != nil }, set: { if !$0 { confirmFork = nil } }), titleVisibility: .visible) {
             Button(L("创建分支", "Create branch")) { if let message = confirmFork { Task { await fork(message) } } }
         }
+        .confirmationDialog(L("替换当前输入框中的草稿？", "Replace the current composer draft?"), isPresented: Binding(get: { confirmReeditKey != nil }, set: { if !$0 { confirmReeditKey = nil } }), titleVisibility: .visible) {
+            Button(L("替换草稿", "Replace draft"), role: .destructive) {
+                if let key = confirmReeditKey {
+                    store.applyReeditToMainComposer(key)
+                    confirmReeditKey = nil
+                    let end = ((store.drafts[conversationID] ?? "") as NSString).length
+                    selection = NSRange(location: end, length: 0)
+                    focusRequest = ComposerFocusRequest(selection: selection)
+                }
+            }
+            Button(L("取消", "Cancel"), role: .cancel) { confirmReeditKey = nil }
+        }
     }
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let reply = store.pending[conversationID]?.reply ?? store.replies[conversationID] {
+            if let reply = store.replies[conversationID] {
                 HStack {
                     ChatReplyLabel(reply: reply, participants: conversation?.participants ?? [])
                     Spacer()
-                    if store.pending[conversationID] == nil {
-                        Button { store.setReply(conversationID, nil) } label: { Image(systemName: "xmark.circle.fill") }
-                            .foregroundStyle(.secondary).accessibilityLabel(L("取消引用", "Remove quote"))
-                    }
+                    Button { store.setReply(conversationID, nil) } label: { Image(systemName: "xmark.circle.fill") }
+                        .foregroundStyle(.secondary).accessibilityLabel(L("取消引用", "Remove quote"))
                 }
-            }
-            if let pending = store.pending[conversationID], !store.sending.contains(conversationID) {
-                HStack(spacing: 8) {
-                    Text(L("等待核对发送结果", "Awaiting delivery confirmation")).font(.caption).foregroundStyle(NanoTheme.muted)
-                    Spacer()
-                    Button(L("重试核对", "Retry")) { Task { await store.send(conversationID, retry: true) } }
-                        .buttonStyle(.crewdenChipAccent)
-                }
-                .accessibilityHint(pending.content)
             }
             if !(store.attachments[conversationID] ?? []).isEmpty {
                 ScrollView(.horizontal) { HStack { ForEach(store.attachments[conversationID] ?? []) { item in
@@ -413,7 +440,7 @@ struct ConversationView: View {
                         else { Image(systemName: "paperclip"); Text(item.file_name ?? L("附件", "Attachment")).lineLimit(1) }
                         Button { store.attachments[conversationID]?.removeAll { $0.id == item.id } } label: { Image(systemName: "xmark.circle.fill") }.accessibilityLabel(L("移除附件", "Remove attachment"))
                     }.font(.caption).padding(8).background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
-                } } }.disabled(store.pending[conversationID] != nil)
+                } } }
             }
             if !uploads.isEmpty {
                 ScrollView {
@@ -444,16 +471,16 @@ struct ConversationView: View {
                             }.font(.caption).padding(8).background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 8))
                         }
                     }
-                }.frame(maxHeight: 140).disabled(store.pending[conversationID] != nil)
+                }.frame(maxHeight: 140)
                 Button(L("仅发送文字，保留附件", "Send text only; keep attachments")) {
-                    Task { await store.send(conversationID, textOnly: true) }
-                }.buttonStyle(.crewdenOutline).disabled(voice.busy || uploading || store.pending[conversationID] != nil || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    _ = store.enqueueSend(conversationID, textOnly: true)
+                }.buttonStyle(.crewdenOutline).disabled(voice.busy || uploading || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             if let completion { completionPanel(completion) }
             VoiceDraftStatus(voice: voice, draft: draft.wrappedValue)
             let hasSendable = !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !(store.attachments[conversationID] ?? []).isEmpty
-            let voiceEnabled = store.pending[conversationID] == nil && !store.sending.contains(conversationID)
+            let voiceEnabled = true
             if voice.isLocked {
                 VoiceLockedBar(voice: voice, client: store.client)
             } else {
@@ -462,11 +489,11 @@ struct ConversationView: View {
                         Button(L("照片", "Photos"), systemImage: "photo") { pickingPhoto = true }
                         Button(L("文件", "Files"), systemImage: "doc") { importing = true }
                     } label: { Image(systemName: uploading ? "hourglass" : "plus.circle").font(.title2).padding(.vertical, 7) }
-                        .disabled(uploading || store.pending[conversationID] != nil).accessibilityLabel(L("添加附件", "Add attachment"))
+                        .disabled(uploading).accessibilityLabel(L("添加附件", "Add attachment"))
                         .opacity(voice.isHolding ? 0 : 1)
                         .allowsHitTesting(!voice.isHolding)
                     HStack(alignment: .bottom, spacing: 2) {
-                        ComposerTextView(text: draft, selection: $selection, editing: $editing, composing: $composing, focusRequest: focusRequest, enabled: store.pending[conversationID] == nil && !voice.isRecording, pastedImage: { image in Task { await uploadImage(image) } })
+                        ComposerTextView(text: draft, selection: $selection, editing: $editing, composing: $composing, focusRequest: focusRequest, enabled: !voice.isRecording, pastedImage: { image in Task { await uploadImage(image) } })
                             .fixedSize(horizontal: false, vertical: true)
                             .overlay(alignment: .topLeading) {
                                 if draft.wrappedValue.isEmpty {
@@ -488,16 +515,12 @@ struct ConversationView: View {
                     .overlay(RoundedRectangle(cornerRadius: 18).stroke(voice.isHolding ? Color.clear : NanoTheme.border))
                     .zIndex(hasSendable && voice.isHolding ? 20 : 0)
                     if hasSendable {
-                        Button { Task { await store.send(conversationID) } } label: {
-                            if store.sending.contains(conversationID) {
-                                ProgressView().frame(width: 36, height: 36)
-                            } else {
-                                Image(systemName: "arrow.up.circle.fill")
-                                    .font(.system(size: 34))
-                                    .frame(width: 40, height: 40)
-                            }
+                        Button { _ = store.enqueueSend(conversationID) } label: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.system(size: 34))
+                                .frame(width: 40, height: 40)
                         }
-                        .disabled(voice.busy || store.sending.contains(conversationID) || !uploads.isEmpty || store.pending[conversationID] != nil)
+                        .disabled(voice.busy || !uploads.isEmpty)
                         .accessibilityLabel(L("发送", "Send"))
                         .opacity(voice.isHolding ? 0 : 1)
                         .allowsHitTesting(!voice.isHolding)
@@ -513,7 +536,7 @@ struct ConversationView: View {
             }
         }
         .voiceDraftLifecycle(voice, draft: draft,
-                             enabled: store.pending[conversationID] == nil && !store.sending.contains(conversationID),
+                             enabled: true,
                              composing: composing, scopeID: conversationID)
         .padding(.horizontal, 16).padding(.vertical, 10).background(NanoTheme.surface)
             .overlay(alignment: .top) { Rectangle().fill(NanoTheme.border).frame(height: 0.5) }
@@ -576,7 +599,7 @@ struct ConversationView: View {
     }
 
     private var completion: ChatText.Completion? {
-        guard editing, !composing, !dismissedCompletion, store.pending[conversationID] == nil else { return nil }
+        guard editing, !composing, !dismissedCompletion else { return nil }
         return ChatText.completion(draft.wrappedValue, selection: selection, mentions: conversation?.type == "group")
     }
     private struct CommandChoice: Identifiable {
@@ -847,7 +870,7 @@ struct ConversationView: View {
             UIPasteboard.general.string = MarkdownContent.copy(ChatText.display(message.content, participants: conversation?.participants ?? []))
             copied = true
         }
-        if conversation?.can_write != false, conversation != nil, store.pending[conversationID] == nil,
+        if conversation?.can_write != false, conversation != nil,
            let reply = message.availableReply {
             Button(L("引用", "Quote reply"), systemImage: "quote.opening") {
                 store.setReply(conversationID, reply)

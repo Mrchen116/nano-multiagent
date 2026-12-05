@@ -9,7 +9,7 @@ import type { Conversation, Message } from "../chat-types";
 import { createMessage } from "../chat-api";
 import { authFetchJson } from "../../auth/auth-fetch";
 
-vi.mock("../chat-api", () => ({createMessage: vi.fn()}));
+vi.mock("../chat-api", () => ({createMessage: vi.fn(), lookupMessageAttempt: vi.fn().mockResolvedValue(null)}));
 vi.mock("../../auth/auth-fetch", () => ({authFetchJson: vi.fn()}));
 
 const message = (id: string): Message => ({
@@ -22,11 +22,12 @@ const group: Conversation = {id: "group", type: "group", title: "Planning", part
   unread_count: 0, last_message_at: null, last_message_preview: null, participant_ids: [], direct_kind: null,
   owner_id: "me", creator_id: "me", is_pinned: false, is_muted: false, created_at: ""};
 
-it("locates the searched reply, quotes it in the same thread and keeps failed drafts for retry", async () => {
+it("locates the searched reply, quotes it in the same thread and retries failed optimistic bubbles with the same key", async () => {
   const first = message("first reply"), second = message("second reply");
   const page = {root, following: false, items: [{type:"message",message:first}, {type:"message",message:second}]};
   vi.mocked(authFetchJson).mockResolvedValue(page);
-  vi.mocked(createMessage).mockRejectedValueOnce(new Error("offline"))
+  vi.mocked(createMessage).mockClear()
+    .mockRejectedValueOnce(new Error("offline"))
     .mockResolvedValueOnce({...message("answer"), thread_root_message_id: root.id});
   const client = createTestQueryClient();
   const onRead = vi.fn();
@@ -46,13 +47,19 @@ it("locates the searched reply, quotes it in the same thread and keeps failed dr
   const input = screen.getByRole("textbox");
   fireEvent.change(input, {target: {value: "answer"}});
   fireEvent.submit(input.closest("form")!);
-  expect(await screen.findByRole("alert")).toBeVisible();
-  expect(input).toHaveValue("answer");
-  fireEvent.submit(input.closest("form")!);
-  await waitFor(() => expect(input).toHaveValue(""));
-  expect(createMessage).toHaveBeenLastCalledWith({content: "answer", conversationId: group.id,
-    replyToMessageId: first.id, threadRootMessageId: root.id, idempotencyKey: vi.mocked(createMessage).mock.calls[0][0].idempotencyKey});
-  expect(onRead).toHaveBeenCalledWith("answer");
+  // 0ms optimistic send immediately clears the composer while keeping the bubble retryable via the clickable red `!`.
+  expect(input).toHaveValue("");
+  const retryBtn = await screen.findByRole("button", { name: /Retry|重试/i });
+  fireEvent.click(retryBtn);
+  await waitFor(() => expect(createMessage).toHaveBeenCalledTimes(2));
+  expect(createMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+    content: "answer",
+    conversationId: group.id,
+    replyToMessageId: first.id,
+    threadRootMessageId: root.id,
+    idempotencyKey: vi.mocked(createMessage).mock.calls[0][0].idempotencyKey,
+  }));
+  await waitFor(() => expect(onRead).toHaveBeenCalledWith("answer"));
 });
 
 it.each([

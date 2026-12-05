@@ -99,6 +99,7 @@ const message = z.object({
   kernel_message_id:text,work_record_deleted:z.literal(true).optional(),update_wait:z.enum(['updating','recovery_required']).nullish(),
   task_cards:z.array(z.object({graph_id:string,node_id:string})).optional(),receipts_requested:z.literal(true).optional(),
   receipts:z.array(z.object({recipient:actor.optional(),recipient_id:string,display_name:string,status:z.enum(MESSAGE_RECEIPT_STATUSES)})).optional(),
+  client_idempotency_key:string.optional(),
   token_usage:z.object({output:number.optional(),context_used:number.optional(),context_window:number.optional(),total:number.optional(),
     cache_read_tokens:number.optional(),cache_total_input_tokens:number.optional()}).nullish(),
   system_notice:notice.nullish(),pa_agent_id:string.optional(),delegation:z.object({agent_id:string,authorized_by:string,display_name:string,label:string}).nullish(),

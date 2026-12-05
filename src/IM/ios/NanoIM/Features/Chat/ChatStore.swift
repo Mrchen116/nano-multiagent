@@ -43,7 +43,26 @@ final class ChatStore {
 
     var attachments: [String: [ChatAttachment]] = [:]
     var uploadDrafts: [String: [AttachmentUpload]] = [:]
-    var pending: [String: PendingSend] = [:] { didSet { pendingRevision = UUID() } }
+    /// Ordered local optimistic/failed outbox covering both main chat and thread scopes.
+    var optimisticMessages: [OptimisticMessage] = [] { didSet { pendingRevision = UUID() } }
+    /// Confirmed thread replies delivered via HTTP 201 or WS echo pending consumption by ThreadView.
+    var liveThreadConfirmations: [String: [ChatMessage]] = [:]
+    /// Monotonic counter incremented on every thread confirmation (including HTTP 201 updates after WS echo).
+    var liveThreadConfirmationSeq: [String: Int] = [:]
+    /// Thread roots known to have been deleted or become unavailable during a send.
+    var unavailableThreadRoots: Set<String> = []
+    /// Maps confirmed server message.id -> original client Idempotency-Key so SwiftUI keeps stable row identity.
+    @ObservationIgnored private var visualKeysByMessageID: [String: String] = [:]
+    @ObservationIgnored private var scopeTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var dmBarrierKeys: Set<String> = []
+    @ObservationIgnored private var syncingPendingProjection = false
+    var pending: [String: PendingSend] = [:] {
+        didSet {
+            pendingRevision = UUID()
+            guard !syncingPendingProjection else { return }
+            syncOptimisticFromLegacyPending()
+        }
+    }
     private(set) var interactionPending: [String: SendAttempt] = [:] { didSet { pendingRevision = UUID() } }
     @ObservationIgnored private var pendingRevision = UUID()
     @ObservationIgnored private var unpersistedCleanups: [String: ChatAttemptPersistence.CleanupKind] = [:]
@@ -62,6 +81,7 @@ final class ChatStore {
     var selectedID: String? {
         didSet {
             if let oldValue, oldValue != selectedID { interactionDrafts.leave(oldValue) }
+            if let selectedID, selectedID != oldValue { interactionDrafts.resume(selectedID) }
         }
     }
     /// Content phase: whether anything can be shown. Independent of the connection.
@@ -405,26 +425,40 @@ final class ChatStore {
             for attempt in attempts {
                 if let source = attempt.sourceMessageID {
                     if interactionPending[source] == nil { adopt(attempt) }
-                } else if pending[attempt.conversationID] == nil { adopt(attempt) }
+                } else if !optimisticMessages.contains(where: { $0.key == attempt.draft.key }) {
+                    adopt(attempt)
+                }
             }
-            pendingCount = attempts.count
+            pendingCount = optimisticMessages.count + interactionPending.count
         } catch {
             guard token == epoch, revision == projectionRevision, !(error is CancellationError) else { return }
             listError = error.localizedDescription
         }
     }
 
-    /// A restored attempt becomes a projection row only; nothing is submitted from here.
+    /// A restored attempt becomes a local outbox projection row only; nothing is submitted from here.
     private func adopt(_ attempt: SendAttempt) {
         if let source = attempt.sourceMessageID {
             interactionPending[source] = attempt
         } else {
-            pending[attempt.conversationID] = attempt.draft
-            if repository == nil, drafts[attempt.conversationID] == nil {
-                drafts[attempt.conversationID] = attempt.draft.content
-                replies[attempt.conversationID] = attempt.draft.reply
-            }
-            if attachments[attempt.conversationID] == nil { attachments[attempt.conversationID] = attempt.draft.attachments }
+            guard !optimisticMessages.contains(where: { $0.key == attempt.draft.key }) else { return }
+            let isNonRetryable = attempt.draft.failureKind == "non_retryable"
+            let isDirect = !isGroupConversation(attempt.conversationID)
+            let item = OptimisticMessage(
+                conversationID: attempt.conversationID,
+                draft: attempt.draft,
+                state: isNonRetryable ? .failedNonRetryable : .failedRetryable,
+                startedAt: Date(timeIntervalSince1970: 0),
+                hasPosted: true,
+                needsCardFlush: attempt.draft.errorCode == "interaction_draft_save_failed"
+                    || attempt.draft.errorCode == "interaction_background_too_large",
+                isDirectChat: isDirect,
+                errorMessage: attempt.draft.lastError ?? (isNonRetryable ? nil : unconfirmedText),
+                errorCode: attempt.draft.errorCode,
+                errorDetail: nil
+            )
+            optimisticMessages.append(item)
+            syncLegacyPending()
         }
     }
 
@@ -438,15 +472,55 @@ final class ChatStore {
         do {
             let attempts = try await read(repository)
             guard await isCurrent(request), pendingVersion == pendingRevision else { return }
-            pending = [:]; interactionPending = [:]
+            let inFlightKeys = Set(optimisticMessages.filter { $0.state.isInFlight }.map(\.key))
+            optimisticMessages.removeAll { !inFlightKeys.contains($0.key) }
+            interactionPending = [:]
             for attempt in attempts { adopt(attempt) }
-            pendingCount = attempts.count
+            syncLegacyPending()
+            pendingCount = optimisticMessages.count + interactionPending.count
         } catch {
             guard await isCurrent(request), !(error is CancellationError) else { return }
             // Preserve unresolved memory while its handoff cannot be imported; an empty DB
             // result is not permission to discard a frozen request that is still on disk.
             listError = error.localizedDescription
         }
+    }
+
+    private func syncLegacyPending() {
+        syncingPendingProjection = true
+        defer { syncingPendingProjection = false }
+        var map: [String: PendingSend] = [:]
+        for item in optimisticMessages where item.threadRootMessageID == nil {
+            if map[item.conversationID] == nil {
+                map[item.conversationID] = item.draft
+            }
+        }
+        pending = map
+        pendingCount = optimisticMessages.count + interactionPending.count
+    }
+
+    private func syncOptimisticFromLegacyPending() {
+        // Support direct test mutations of `store.pending[cid] = draft` / `nil`.
+        var next = optimisticMessages.filter { item in
+            if item.threadRootMessageID != nil { return true }
+            return pending[item.conversationID]?.key == item.key
+        }
+        for (cid, draft) in pending where !next.contains(where: { $0.key == draft.key }) {
+            next.append(OptimisticMessage(
+                conversationID: cid,
+                draft: draft,
+                state: draft.failureKind == "non_retryable" ? .failedNonRetryable : .failedRetryable,
+                startedAt: Date(timeIntervalSince1970: 0),
+                hasPosted: true,
+                needsCardFlush: false,
+                isDirectChat: !isGroupConversation(cid),
+                errorMessage: draft.lastError,
+                errorCode: draft.errorCode,
+                errorDetail: nil
+            ))
+        }
+        optimisticMessages = next
+        pendingCount = optimisticMessages.count + interactionPending.count
     }
 
     /// Check the target using the signed-in viewer before changing either local draft.
@@ -467,7 +541,7 @@ final class ChatStore {
 
     /// Composer edits land in memory only; the flush points below persist the newest text.
     func setReply(_ id: String, _ reply: ChatReply?) {
-        guard !revokedChats.contains(id), !checkingAccess.contains(id), pending[id] == nil else { return }
+        guard !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
         replies[id] = reply
         setDraft(id, drafts[id] ?? "")
     }
@@ -552,13 +626,18 @@ final class ChatStore {
     /// Reset every projection to its initial value; durable rows are the controller's business.
     func resetProjection() {
         sendEpoch = UUID(); interactionEpoch = UUID(); projectionRevision = UUID()
+        scopeTasks.values.forEach { $0.cancel() }; scopeTasks = [:]
+        dmBarrierKeys.removeAll()
         attemptRestore?.cancel(); attemptRestore = nil
         draftFlush?.cancel(); draftFlush = nil
         draftWriteTail?.cancel(); draftWriteTail = nil
         queuedDrafts = [:]; dirtyDraftIDs = []
         stop()
         pendingDelivery.removeAll()
-        timelines = [:]; unreadThreads = [:]; drafts = [:]; threadDrafts = [:]; replies = [:]; messageLocation = nil; attachments = [:]; uploadDrafts = [:]; pending = [:]; conversations = []
+        timelines = [:]; unreadThreads = [:]; drafts = [:]; threadDrafts = [:]; replies = [:]; messageLocation = nil; attachments = [:]; uploadDrafts = [:]
+        optimisticMessages = []; liveThreadConfirmations = [:]; liveThreadConfirmationSeq = [:]; unavailableThreadRoots = []; visualKeysByMessageID = [:]
+        syncLegacyPending()
+        conversations = []
         inspectedConversation = nil; before = [:]; olderNeedsNetwork = []; receivedTimelineResults = []
         interactionPending = [:]; interactionSending = []; sending = []
         discarded = []; revokedChats = []; checkingAccess = []; selectedID = nil; interactionDrafts.clear(); composeRequest = nil; banner = nil
@@ -1265,6 +1344,7 @@ final class ChatStore {
             timelines[id] = TimelineMerge.merge(current: timelines[id] ?? [], page: page.items, older: older, discarded: discarded)
         }
         if recordsHistory { receivedTimelineResults.insert(id) }
+        reconcileConfirmedMessages(page.items.compactMap(\.message))
     }
 
     func consume(_ event: UserEvent,
@@ -1416,9 +1496,28 @@ final class ChatStore {
             discarded.insert(id)
             if let chat { timelines[chat]?.removeAll { $0.id == id } }
         }
-        if let chat { dirtyChats.insert(chat) }
+        var convergedOwnEchoInPlace = false
+        if event.event_type == "message.created",
+           let chat,
+           data["sender_user_id"].stringValue == user.id,
+           let messageID = data["message_id"].stringValue,
+           let clientKey = data["client_idempotency_key"].stringValue,
+           let matched = optimisticMessages.first(where: { $0.key == clientKey }) {
+            var projected = matched.projectedMessage(selfUser: user)
+            projected.id = messageID
+            projected.delivery_status = data["delivery_status"].stringValue ?? "sent"
+            if let createdAt = data["created_at"].stringValue, !createdAt.isEmpty {
+                projected.created_at = createdAt
+            }
+            if let content = data["content"].stringValue {
+                projected.content = content
+            }
+            convergedOwnEchoInPlace = true
+            await convergeOptimistic(key: clientKey, message: projected, cleanupRevision: executionCleanupRevisions[chat] ?? 0)
+        }
+        if let chat, !convergedOwnEchoInPlace { dirtyChats.insert(chat) }
         needsList = true
-        if let root = data["thread_root_message_id"].stringValue, root == openThreadRoot {
+        if !convergedOwnEchoInPlace, let root = data["thread_root_message_id"].stringValue, root == openThreadRoot {
             threadRevision += 1
         }
         if let chat, chat == selectedID, let root = data["thread_root_message_id"].stringValue {
@@ -1698,50 +1797,535 @@ final class ChatStore {
             uploadDrafts[id]?[current].retryAt = delay > 0 ? Date().addingTimeInterval(delay) : nil
         }
     }
+    private func scopeKey(conversationID: String, threadRootID: String?) -> String {
+        "\(conversationID)::\(threadRootID ?? "")"
+    }
+
+    /// Stable SwiftUI row key so optimistic-to-confirmed message replacement never flickers or remounts.
+    func visualKey(for message: ChatMessage) -> String {
+        if let clientKey = message.client_idempotency_key, !clientKey.isEmpty { return clientKey }
+        if let mapped = visualKeysByMessageID[message.id] { return mapped }
+        return message.id
+    }
+
+    /// Unmerged local optimistic/failed tail bubbles for a main chat or thread timeline.
+    func optimisticTail(conversationID: String, threadRootID: String? = nil, confirmedMessages: [ChatMessage]? = nil) -> [OptimisticMessage] {
+        var confirmedKeys = Set<String>()
+        let confirmed = confirmedMessages ?? (timelines[conversationID]?.compactMap(\.message) ?? [])
+        for msg in confirmed {
+            confirmedKeys.insert(msg.id)
+            if let ck = msg.client_idempotency_key { confirmedKeys.insert(ck) }
+        }
+        return optimisticMessages.filter {
+            $0.conversationID == conversationID
+                && $0.threadRootMessageID == threadRootID
+                && !confirmedKeys.contains($0.key)
+        }
+    }
+
+    /// True if either the main chat or any thread within `conversationID` has a failed send bubble.
+    func hasFailedSends(_ conversationID: String) -> Bool {
+        optimisticMessages.contains { $0.conversationID == conversationID && $0.state.isFailed }
+    }
+
+    /// True when the main composer currently holds unsent text, attachments, or uploads.
+    func hasMainDraftConflict(_ id: String) -> Bool {
+        let text = (drafts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return !text.isEmpty || !(attachments[id] ?? []).isEmpty || !(uploadDrafts[id] ?? []).isEmpty
+    }
+
+    /// Synchronously enqueue a 0ms optimistic main-chat message and release the composer immediately.
+    @discardableResult
+    func enqueueSend(_ id: String, textOnly: Bool = false) -> String? {
+        let chat = inspectedConversation?.id == id ? inspectedConversation : conversations.first { $0.id == id }
+        guard chat?.can_write != false, chat?.dissolved_at == nil else { return nil }
+        guard !checkingAccess.contains(id), !revokedChats.contains(id) else { return nil }
+        guard !(uploadDrafts[id] ?? []).contains(where: \.uploading),
+              textOnly || (uploadDrafts[id] ?? []).isEmpty else { return nil }
+        let content = drafts[id] ?? ""
+        let files = textOnly ? [] : (attachments[id] ?? [])
+        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return nil }
+        let clickedReply = replies[id]
+        let now = Date()
+        let createdAt = ISO8601DateFormatter().string(from: now)
+        let isDirect = !isGroupConversation(id)
+        let rawDraft = PendingSend(
+            content: content,
+            attachments: files,
+            requestBody: nil,
+            reply: clickedReply,
+            threadRootMessageID: nil,
+            createdAt: createdAt
+        )
+        let preparedDraft = (try? client.prepareMessage(rawDraft, userID: user.id, participants: chat?.participants ?? [])) ?? rawDraft
+        let item = OptimisticMessage(
+            conversationID: id,
+            draft: preparedDraft,
+            state: .queued,
+            startedAt: now,
+            hasPosted: false,
+            needsCardFlush: isDirect,
+            isDirectChat: isDirect,
+            errorMessage: nil,
+            errorCode: nil,
+            errorDetail: nil
+        )
+        optimisticMessages.append(item)
+        syncLegacyPending()
+        errors[id] = nil
+        // 0ms composer release: clear draft, quote, and sent attachments immediately so user can keep typing.
+        replies[id] = nil
+        setDraft(id, "")
+        if !textOnly { attachments[id] = [] }
+        if isDirect {
+            interactionDrafts.beginDmSend(id)
+            dmBarrierKeys.insert(item.key)
+        }
+        startDrainScope(conversationID: id, threadRootID: nil)
+        return item.key
+    }
+
+    /// Synchronously enqueue a 0ms optimistic thread reply with Idempotency-Key and FIFO delivery.
+    @discardableResult
+    func enqueueThreadSend(_ id: String, rootID: String, text: String, reply: ChatReply? = nil) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let chat = inspectedConversation?.id == id ? inspectedConversation : conversations.first { $0.id == id }
+        guard chat?.can_write != false, chat?.dissolved_at == nil else { return nil }
+        guard !checkingAccess.contains(id), !revokedChats.contains(id), !unavailableThreadRoots.contains(rootID) else { return nil }
+        let now = Date()
+        let createdAt = ISO8601DateFormatter().string(from: now)
+        let rawDraft = PendingSend(
+            content: trimmed,
+            attachments: [],
+            requestBody: nil,
+            reply: reply,
+            threadRootMessageID: rootID,
+            createdAt: createdAt
+        )
+        let preparedDraft = (try? client.prepareMessage(rawDraft, userID: user.id, participants: chat?.participants ?? [])) ?? rawDraft
+        let item = OptimisticMessage(
+            conversationID: id,
+            draft: preparedDraft,
+            state: .queued,
+            startedAt: now,
+            hasPosted: false,
+            needsCardFlush: false,
+            isDirectChat: false,
+            errorMessage: nil,
+            errorCode: nil,
+            errorDetail: nil
+        )
+        optimisticMessages.append(item)
+        syncLegacyPending()
+        startDrainScope(conversationID: id, threadRootID: rootID)
+        return item.key
+    }
+
+    /// Retry one failed retryable optimistic bubble using its original immutable Idempotency-Key.
+    func retryOptimistic(_ key: String) {
+        guard let idx = optimisticMessages.firstIndex(where: { $0.key == key }),
+              optimisticMessages[idx].state == .failedRetryable else { return }
+        let item = optimisticMessages[idx]
+        if item.isDirectChat && item.threadRootMessageID == nil && !dmBarrierKeys.contains(key) {
+            interactionDrafts.beginDmSend(item.conversationID)
+            dmBarrierKeys.insert(key)
+        }
+        optimisticMessages[idx].state = .queued
+        optimisticMessages[idx].startedAt = Date()
+        optimisticMessages[idx].errorMessage = nil
+        optimisticMessages[idx].errorCode = nil
+        optimisticMessages[idx].errorDetail = nil
+        optimisticMessages[idx].draft.failureKind = nil
+        optimisticMessages[idx].draft.lastError = nil
+        optimisticMessages[idx].draft.errorCode = nil
+        syncLegacyPending()
+        startDrainScope(conversationID: item.conversationID, threadRootID: item.threadRootMessageID)
+    }
+
+    /// Delete one failed optimistic bubble immediately without extra confirmation.
+    func deleteOptimistic(_ key: String) {
+        guard let idx = optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
+        let removed = optimisticMessages.remove(at: idx)
+        releaseDmBarrier(key: key, conversationID: removed.conversationID)
+        syncLegacyPending()
+        let attempt = SendAttempt(conversationID: removed.conversationID, sourceMessageID: nil, draft: removed.draft)
+        Task { [weak self] in
+            guard let self, let revision = try? await self.sessionRevision() else { return }
+            try? await self.removeAttempt(attempt, revision: revision)
+        }
+    }
+
+    /// Remove a non-retryable failed bubble and return composer-safe content for re-editing.
+    func consumeOptimisticForReedit(_ key: String) -> (content: String, attachments: [ChatAttachment], reply: ChatReply?, errorCode: String?)? {
+        guard let item = optimisticMessages.first(where: { $0.key == key }) else { return nil }
+        let keptAttachments = item.errorCode == "resource_not_found" ? [] : item.draft.attachments
+        let keptReply = item.errorCode == "reply_target_not_found" ? nil : item.draft.reply
+        let payload = (content: item.draft.content, attachments: keptAttachments, reply: keptReply, errorCode: item.errorCode)
+        deleteOptimistic(key)
+        return payload
+    }
+
+    /// Apply a re-edited main-chat failed bubble directly into the main composer.
+    func applyReeditToMainComposer(_ key: String) {
+        guard let item = optimisticMessages.first(where: { $0.key == key }) else { return }
+        let cid = item.conversationID
+        guard let payload = consumeOptimisticForReedit(key) else { return }
+        setDraft(cid, payload.content)
+        replies[cid] = payload.reply
+        attachments[cid] = payload.attachments
+        uploadDrafts[cid] = []
+    }
+
+    /// Legacy async send entrypoint preserved for unit tests; delegates to the 0ms FIFO outbox and awaits its scope.
     func send(_ id: String, retry: Bool = false, textOnly: Bool = false) async {
         await attemptRestore?.value
-        let chat = inspectedConversation?.id == id ? inspectedConversation : conversations.first { $0.id == id }
-        guard chat?.can_write != false else { return }
-        guard !sending.contains(id), !checkingAccess.contains(id), !revokedChats.contains(id) else { return }
+        if retry {
+            guard let target = optimisticMessages.first(where: { $0.conversationID == id && $0.threadRootMessageID == nil && $0.state == .failedRetryable })
+                    ?? optimisticMessages.first(where: { $0.conversationID == id && $0.threadRootMessageID == nil }) else { return }
+            retryOptimistic(target.key)
+            await scopeTasks[scopeKey(conversationID: id, threadRootID: nil)]?.value
+            return
+        }
+        guard enqueueSend(id, textOnly: textOnly) != nil else { return }
+        await scopeTasks[scopeKey(conversationID: id, threadRootID: nil)]?.value
+    }
+
+    private func startDrainScope(conversationID: String, threadRootID: String?) {
+        let scope = scopeKey(conversationID: conversationID, threadRootID: threadRootID)
+        guard scopeTasks[scope] == nil else { return }
         let token = sendEpoch
-        sending.insert(id)
-        defer { if token == sendEpoch { sending.remove(id) } }
-        // This click owns this text/files, not edits made while the draft PUT is awaited.
-        let clickedContent = drafts[id] ?? "", clickedFiles = textOnly ? [] : attachments[id] ?? []
-        let clickedReply = replies[id]
-        if !retry {
-            let saved = await flushDrafts(id)
-            guard token == sendEpoch, !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
-            guard saved else {
-                errors[id] = L("消息尚未发送，请重试。", "Message was not sent. Please try again.")
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.scopeTasks[scope]?.isCancelled == false || token == self.sendEpoch {
+                    self.scopeTasks.removeValue(forKey: scope)
+                }
+            }
+            while token == self.sendEpoch && !Task.isCancelled {
+                guard let next = self.optimisticMessages.first(where: {
+                    $0.state == .queued && self.scopeKey(conversationID: $0.conversationID, threadRootID: $0.threadRootMessageID) == scope
+                }) else { break }
+                await self.processOptimisticItem(key: next.key, token: token)
+            }
+        }
+        scopeTasks[scope] = task
+    }
+
+    private func releaseDmBarrier(key: String, conversationID: String) {
+        if dmBarrierKeys.remove(key) != nil {
+            interactionDrafts.endDmSend(conversationID)
+        }
+    }
+
+    private func processOptimisticItem(key: String, token: UUID) async {
+        guard let initialIdx = optimisticMessages.firstIndex(where: { $0.key == key }), token == sendEpoch else { return }
+        optimisticMessages[initialIdx].state = .sending
+        let conversationID = optimisticMessages[initialIdx].conversationID
+        let threadRootID = optimisticMessages[initialIdx].threadRootMessageID
+
+        do {
+            let revision = try await sessionRevision()
+            guard token == sendEpoch, let idx = optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
+            let chat = inspectedConversation?.id == conversationID ? inspectedConversation : conversations.first { $0.id == conversationID }
+            if optimisticMessages[idx].draft.requestBody == nil {
+                optimisticMessages[idx].draft = try client.prepareMessage(
+                    optimisticMessages[idx].draft,
+                    userID: user.id,
+                    participants: chat?.participants ?? []
+                )
+            }
+            let attempt = SendAttempt(conversationID: conversationID, sourceMessageID: nil, draft: optimisticMessages[idx].draft)
+            // Persist before first network POST so crashes/reloads never lose the immutable key.
+            do {
+                try await persistAttempt(attempt, revision: revision)
+            } catch {
+                if error is CancellationError { return }
+                await markOptimisticFailed(key: key, kind: .failedRetryable,
+                                           message: error.localizedDescription, code: "storage_unavailable",
+                                           detail: error.localizedDescription, token: token, persist: false)
                 return
             }
-            guard pending[id] == nil, !(uploadDrafts[id] ?? []).contains(where: \.uploading),
-                  textOnly || (uploadDrafts[id] ?? []).isEmpty else { return }
-            let content = clickedContent, files = clickedFiles
-            guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return }
-            do {
-                let revision = try await sessionRevision()
-                guard token == sendEpoch else { return }
-                guard !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
-                let draft = try client.prepareMessage(PendingSend(content: content, attachments: files, reply: clickedReply), userID: user.id,
-                    participants: chat?.participants ?? [])
-                let attempt = SendAttempt(conversationID: id, sourceMessageID: nil, draft: draft)
-                try await persistAttempt(attempt, revision: revision)
-                guard token == sendEpoch else { return }
-                pending[id] = draft
-            } catch { errors[id] = error.localizedDescription; return }
-        }
-        guard let draft = pending[id] else { return }
-        let attempt = SendAttempt(conversationID: id, sourceMessageID: nil, draft: draft)
-        errors[id] = nil
-        do {
-            _ = try await resolveAttempt(attempt, lookup: retry, resend: true)
+
+            guard token == sendEpoch, let postIdx = optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
+            let cleanupRevision = try await repository?.executionCleanupRevision(conversationID) ?? executionCleanupRevisions[conversationID] ?? 0
+
+            // On retry of an already-posted message, verify server state first so we never duplicate work
+            // or fail because of a later unrelated card edit. Handle lookup errors locally so we never
+            // fall into the outer catch and run a duplicate 8s lookup.
+            if optimisticMessages[postIdx].hasPosted {
+                do {
+                    if let committed = try await client.lookupMessageAttempt(conversationID, key: key) {
+                        guard token == sendEpoch else { return }
+                        await convergeOptimistic(key: key, message: committed, cleanupRevision: cleanupRevision)
+                        return
+                    }
+                } catch {
+                    guard token == sendEpoch, !(error is CancellationError) else { return }
+                    let message = L("发送失败", "Failed to send")
+                    await markOptimisticFailed(
+                        key: key,
+                        kind: .failedRetryable,
+                        message: message,
+                        code: (error as? APIError)?.code,
+                        detail: error.localizedDescription,
+                        token: token
+                    )
+                    return
+                }
+            }
+
+            guard token == sendEpoch, let flushIdx = optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
+            if optimisticMessages[flushIdx].isDirectChat && threadRootID == nil && optimisticMessages[flushIdx].needsCardFlush {
+                let saved = await flushDrafts(conversationID)
+                guard token == sendEpoch, let afterFlushIdx = optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
+                if !saved {
+                    await markOptimisticFailed(
+                        key: key,
+                        kind: .failedRetryable,
+                        message: L("卡片编辑尚未保存，消息未发送。请重试。", "Card edits could not be saved; message was not sent. Please retry."),
+                        code: "interaction_draft_save_failed",
+                        detail: nil,
+                        token: token
+                    )
+                    return
+                }
+                optimisticMessages[afterFlushIdx].needsCardFlush = false
+            }
+
+            guard token == sendEpoch, let sendIdx = optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
+            optimisticMessages[sendIdx].hasPosted = true
+            let frozenDraft = optimisticMessages[sendIdx].draft
+
+            let created = try await client.sendMessage(conversationID, draft: frozenDraft, userID: user.id, participants: chat?.participants ?? [])
+            guard token == sendEpoch else { return }
+            try await client.session.assertOwner(user.id, revision: revision)
+            await convergeOptimistic(key: key, message: created, cleanupRevision: cleanupRevision)
         } catch {
-            if !(error is CancellationError) {
-                errors[id] = error.localizedDescription
-                if pending[id] != nil { await loadChat(id) }
-                if token == sendEpoch, pending[id]?.key == draft.key { errors[id] = error.localizedDescription }
+            guard token == sendEpoch, !(error is CancellationError) else { return }
+            guard let item = optimisticMessages.first(where: { $0.key == key }) else { return }
+            let revision = (try? await sessionRevision()) ?? -1
+            if revision < 0 { return }
+            guard (try? await client.session.assertOwner(user.id, revision: revision)) != nil else { return }
+
+            if let api = error as? APIError {
+                let detailLower = api.detail.lowercased()
+
+                // 1. Conversation dissolved or DM assistant tightened -> preserve read-only history, clear outbox.
+                if (api.status == 409 && api.code == "conversation_dissolved")
+                    || (api.status == 403 && ["agent_private", "agent_project_restricted"].contains(api.code ?? "")) {
+                    await clearOutboxScope(conversationID: conversationID, threadRootID: nil, revision: revision)
+                    errors[conversationID] = api.detail
+                    await inspectConversation(conversationID)
+                    return
+                }
+
+                // 2. Thread root deleted / unavailable -> clear ONLY that thread scope.
+                if let threadRootID, api.isThreadUnavailable {
+                    await clearOutboxScope(conversationID: conversationID, threadRootID: threadRootID, revision: revision)
+                    unavailableThreadRoots.insert(threadRootID)
+                    return
+                }
+
+                // 3. Explicit revocation (403 non-readonly or 404 conversation_id not found).
+                if api.status == 403 || (api.status == 404 && detailLower.contains("conversation_id not found")) {
+                    await clearOutboxScope(conversationID: conversationID, threadRootID: nil, revision: revision)
+                    await revokeConversation(conversationID, reason: .detailForbidden)
+                    errors[conversationID] = api.detail
+                    return
+                }
+
+                // 4. DM interaction_background_too_large (422) -> retryable, keeps card edits, re-flushes on retry.
+                if api.status == 422 && api.code == "interaction_background_too_large" {
+                    if let idx = optimisticMessages.firstIndex(where: { $0.key == key }) {
+                        optimisticMessages[idx].needsCardFlush = true
+                    }
+                    await markOptimisticFailed(key: key, kind: .failedRetryable, message: api.detail, code: api.code, detail: api.detail, token: token)
+                    return
+                }
+
+                // 5. Idempotency conflict (409) -> verify once before classifying non-retryable.
+                if api.status == 409 {
+                    if let committed = try? await client.lookupMessageAttempt(conversationID, key: key) {
+                        guard token == sendEpoch else { return }
+                        let cleanupRev = (try? await repository?.executionCleanupRevision(conversationID)) ?? executionCleanupRevisions[conversationID] ?? 0
+                        await convergeOptimistic(key: key, message: committed, cleanupRevision: cleanupRev)
+                        return
+                    }
+                    guard token == sendEpoch else { return }
+                    await markOptimisticFailed(
+                        key: key,
+                        kind: .failedNonRetryable,
+                        message: L("消息发送冲突，请重新编辑后再发。", "Message send conflict. Please re-edit and send again."),
+                        code: api.code ?? "message_attempt_conflict",
+                        detail: api.detail,
+                        token: token
+                    )
+                    return
+                }
+
+                // 6. 404 disambiguation: reply target / resource missing vs bare 404 probe.
+                if api.status == 404 {
+                    let isReplyMissing = detailLower.contains("reply target not found")
+                    let isResourceMissing = detailLower.contains("resource not found")
+                    if !isReplyMissing && !isResourceMissing {
+                        do {
+                            let detail: Conversation = try await client.get("/im/v1/conversations/\(conversationID.pathComponent)")
+                            guard token == sendEpoch else { return }
+                            if detail.dissolved_at != nil || detail.can_write == false {
+                                await clearOutboxScope(conversationID: conversationID, threadRootID: nil, revision: revision)
+                                await inspectConversation(conversationID)
+                                return
+                            }
+                        } catch let probe as APIError where [403, 404].contains(probe.status) {
+                            guard token == sendEpoch else { return }
+                            await clearOutboxScope(conversationID: conversationID, threadRootID: nil, revision: revision)
+                            await revokeConversation(conversationID, reason: .detailForbidden)
+                            return
+                        } catch {}
+                    }
+                    let code = isReplyMissing ? "reply_target_not_found" : (isResourceMissing ? "resource_not_found" : "not_found")
+                    let reason = isReplyMissing
+                        ? L("引用的原消息已不存在，请重新编辑发送。", "Quoted message no longer exists. Re-edit to send.")
+                        : isResourceMissing
+                            ? L("附件已失效，请重新选择后再发。", "Attachment is unavailable. Re-edit to send.")
+                            : api.detail
+                    await markOptimisticFailed(key: key, kind: .failedNonRetryable, message: reason, code: code, detail: api.detail, token: token)
+                    return
+                }
+
+                // 7. Other non-retryable 4xx (excluding 408, 429, 401).
+                if (400..<500).contains(api.status), ![408, 429, 401].contains(api.status) {
+                    await markOptimisticFailed(key: key, kind: .failedNonRetryable, message: api.detail, code: api.code, detail: api.detail, token: token)
+                    return
+                }
+            }
+
+            // 8. Timeout / network error / 408 / 429 / 5xx / transient 401: single read-only lookup, never silent double-POST.
+            if let committed = try? await client.lookupMessageAttempt(conversationID, key: key) {
+                guard token == sendEpoch else { return }
+                let cleanupRev = (try? await repository?.executionCleanupRevision(conversationID)) ?? executionCleanupRevisions[conversationID] ?? 0
+                await convergeOptimistic(key: key, message: committed, cleanupRevision: cleanupRev)
+                return
+            }
+            await markOptimisticFailed(key: key, kind: .failedRetryable, message: L("发送失败", "Failed to send"), code: (error as? APIError)?.code, detail: error.localizedDescription, token: token)
+            _ = item // silence unused warning when branches diverge
+        }
+    }
+
+    private func markOptimisticFailed(
+        key: String,
+        kind: OptimisticSendState,
+        message: String,
+        code: String?,
+        detail: String?,
+        token: UUID,
+        persist: Bool = true
+    ) async {
+        guard token == sendEpoch, let idx = optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
+        let failureKindStr = kind == .failedNonRetryable ? "non_retryable" : "retryable"
+        optimisticMessages[idx].state = kind
+        optimisticMessages[idx].errorMessage = message
+        optimisticMessages[idx].errorCode = code
+        optimisticMessages[idx].errorDetail = detail
+        optimisticMessages[idx].draft.failureKind = failureKindStr
+        optimisticMessages[idx].draft.lastError = message
+        optimisticMessages[idx].draft.errorCode = code
+        let item = optimisticMessages[idx]
+        releaseDmBarrier(key: key, conversationID: item.conversationID)
+        errors[item.conversationID] = message
+        syncLegacyPending()
+        if persist, let revision = try? await sessionRevision() {
+            guard token == sendEpoch, optimisticMessages.contains(where: { $0.key == key }) else { return }
+            let attempt = SendAttempt(conversationID: item.conversationID, sourceMessageID: nil, draft: item.draft)
+            if let repository, let context = try? await repository.writeContext() {
+                try? await repository.updatePendingFailure(attempt, failureKind: failureKindStr, lastError: message, errorCode: code, write: context)
+            } else {
+                if let stamp = try? await client.session.reserveSendAttempt(item.conversationID, userID: user.id, revision: revision) {
+                    guard token == sendEpoch, optimisticMessages.contains(where: { $0.key == key }) else { return }
+                    try? await client.session.saveSendAttempt(attempt, stamp: stamp, userID: user.id, revision: revision)
+                }
+            }
+        }
+    }
+
+    private func convergeOptimistic(key: String, message: ChatMessage, cleanupRevision: Int) async {
+        visualKeysByMessageID[message.id] = key
+        var removedItem: OptimisticMessage?
+        if let idx = optimisticMessages.firstIndex(where: { $0.key == key }) {
+            removedItem = optimisticMessages.remove(at: idx)
+            releaseDmBarrier(key: key, conversationID: removedItem!.conversationID)
+            syncLegacyPending()
+        }
+        if let removedItem, let revision = try? await sessionRevision() {
+            let attempt = SendAttempt(conversationID: removedItem.conversationID, sourceMessageID: nil, draft: removedItem.draft)
+            try? await removeAttempt(attempt, revision: revision)
+        }
+        if let rootID = message.thread_root_message_id ?? removedItem?.threadRootMessageID {
+            let threadScope = scopeKey(conversationID: message.conversation_id, threadRootID: rootID)
+            var list = liveThreadConfirmations[threadScope] ?? []
+            if let existing = list.firstIndex(where: { $0.id == message.id }) {
+                list[existing] = message
+            } else {
+                list.append(message)
+            }
+            liveThreadConfirmations[threadScope] = list
+            liveThreadConfirmationSeq[threadScope, default: 0] += 1
+        } else {
+            await appendSent(message, cleanupRevision: cleanupRevision)
+        }
+        if !hasFailedSends(message.conversation_id) {
+            errors[message.conversation_id] = nil
+        }
+    }
+
+    /// Consume and clear queued live confirmations for a thread scope so reopened or multi-page
+    /// threads never replay stale replies or inflate `reply_count`.
+    func drainLiveThreadConfirmations(scopeKey: String) -> [ChatMessage] {
+        liveThreadConfirmations.removeValue(forKey: scopeKey) ?? []
+    }
+
+    /// Clear queued confirmations for a thread scope after an authoritative server page load.
+    func clearLiveThreadConfirmations(scopeKey: String) {
+        liveThreadConfirmations.removeValue(forKey: scopeKey)
+    }
+
+    /// Reconcile confirmed messages from history refreshes against in-flight/failed outbox items by `client_idempotency_key`.
+    func reconcileConfirmedMessages(_ messages: [ChatMessage]) {
+        guard !optimisticMessages.isEmpty else { return }
+        for message in messages {
+            guard let clientKey = message.client_idempotency_key, !clientKey.isEmpty else { continue }
+            if let idx = optimisticMessages.firstIndex(where: { $0.key == clientKey }) {
+                visualKeysByMessageID[message.id] = clientKey
+                let removed = optimisticMessages.remove(at: idx)
+                releaseDmBarrier(key: clientKey, conversationID: removed.conversationID)
+                syncLegacyPending()
+                let attempt = SendAttempt(conversationID: removed.conversationID, sourceMessageID: nil, draft: removed.draft)
+                Task { [weak self] in
+                    guard let self, let revision = try? await self.sessionRevision() else { return }
+                    try? await self.removeAttempt(attempt, revision: revision)
+                }
+            }
+        }
+    }
+
+    private func clearOutboxScope(conversationID: String, threadRootID: String?, revision: Int) async {
+        let matching = optimisticMessages.filter {
+            $0.conversationID == conversationID && (threadRootID == nil || $0.threadRootMessageID == threadRootID)
+        }
+        for item in matching {
+            releaseDmBarrier(key: item.key, conversationID: conversationID)
+        }
+        optimisticMessages.removeAll {
+            $0.conversationID == conversationID && (threadRootID == nil || $0.threadRootMessageID == threadRootID)
+        }
+        syncLegacyPending()
+        if let repository, let context = try? await repository.writeContext() {
+            try? await repository.removePendingScope(conversationID, threadRootID: threadRootID, write: context)
+        } else {
+            for item in matching {
+                let attempt = SendAttempt(conversationID: conversationID, sourceMessageID: nil, draft: item.draft)
+                try? await client.session.removeSendAttempt(attempt, userID: user.id, revision: revision)
             }
         }
     }
@@ -1783,25 +2367,53 @@ final class ChatStore {
         return message
     }
 
-    /// Reopening queries durable attempts without submitting any new work.
+    /// Reopening queries durable attempts read-only without ever auto-POSTing new work.
     func recoverPending(_ id: String? = nil) async {
         await attemptRestore?.value
         if repository != nil { await reloadPending() }
-        let ordinary = pending.filter { id == nil || $0.key == id }.map { SendAttempt(conversationID: $0.key, sourceMessageID: nil, draft: $0.value) }
-        let cards = interactionPending.values.filter { id == nil || $0.conversationID == id }
-        for attempt in ordinary + cards {
-            guard !revokedChats.contains(attempt.conversationID), !checkingAccess.contains(attempt.conversationID) else { continue }
-            if let source = attempt.sourceMessageID {
-                guard !interactionSending.contains(source) else { continue }
-                interactionSending.insert(source)
-                _ = try? await resolveAttempt(attempt, lookup: true, resend: false)
-                interactionSending.remove(source)
-            } else {
-                guard !sending.contains(attempt.conversationID) else { continue }
-                sending.insert(attempt.conversationID)
-                _ = try? await resolveAttempt(attempt, lookup: true, resend: false)
-                sending.remove(attempt.conversationID)
+        let token = sendEpoch
+        let ordinaryTargets = optimisticMessages.filter {
+            (id == nil || $0.conversationID == id)
+                && $0.state != .failedNonRetryable
+                && !$0.state.isInFlight
+        }
+        for item in ordinaryTargets {
+            guard token == sendEpoch,
+                  !revokedChats.contains(item.conversationID),
+                  !checkingAccess.contains(item.conversationID) else { continue }
+            guard let idx = optimisticMessages.firstIndex(where: { $0.key == item.key }) else { continue }
+            optimisticMessages[idx].state = .recovering
+            do {
+                if let committed = try await client.lookupMessageAttempt(item.conversationID, key: item.key) {
+                    guard token == sendEpoch else { return }
+                    let cleanupRev = (try? await repository?.executionCleanupRevision(item.conversationID)) ?? executionCleanupRevisions[item.conversationID] ?? 0
+                    await convergeOptimistic(key: item.key, message: committed, cleanupRevision: cleanupRev)
+                } else if let curIdx = optimisticMessages.firstIndex(where: { $0.key == item.key }) {
+                    optimisticMessages[curIdx].state = .failedRetryable
+                    if optimisticMessages[curIdx].errorMessage == nil {
+                        optimisticMessages[curIdx].errorMessage = unconfirmedText
+                    }
+                    errors[item.conversationID] = optimisticMessages[curIdx].errorMessage
+                    syncLegacyPending()
+                }
+            } catch {
+                if let curIdx = optimisticMessages.firstIndex(where: { $0.key == item.key }) {
+                    optimisticMessages[curIdx].state = .failedRetryable
+                    if optimisticMessages[curIdx].errorMessage == nil {
+                        optimisticMessages[curIdx].errorMessage = unconfirmedText
+                    }
+                    errors[item.conversationID] = optimisticMessages[curIdx].errorMessage
+                    syncLegacyPending()
+                }
             }
+        }
+        let cards = interactionPending.values.filter { id == nil || $0.conversationID == id }
+        for attempt in cards {
+            guard !revokedChats.contains(attempt.conversationID), !checkingAccess.contains(attempt.conversationID) else { continue }
+            guard let source = attempt.sourceMessageID, !interactionSending.contains(source) else { continue }
+            interactionSending.insert(source)
+            _ = try? await resolveAttempt(attempt, lookup: true, resend: false)
+            interactionSending.remove(source)
         }
     }
 
@@ -2076,7 +2688,15 @@ final class ChatStore {
     }
 
     private func clearPending(_ id: String) {
-        pending[id] = nil
+        for item in optimisticMessages where item.conversationID == id {
+            releaseDmBarrier(key: item.key, conversationID: id)
+        }
+        optimisticMessages.removeAll { $0.conversationID == id }
+        for (scope, task) in scopeTasks where scope.hasPrefix("\(id)::") {
+            task.cancel()
+            scopeTasks.removeValue(forKey: scope)
+        }
+        syncLegacyPending()
         for (source, attempt) in interactionPending where attempt.conversationID == id {
             interactionPending[source] = nil; interactionSending.remove(source)
         }
