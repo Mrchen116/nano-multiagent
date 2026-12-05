@@ -20,5 +20,5 @@ export function rpc<I extends z.ZodType, O extends z.ZodType>(input: I, result: 
 export const evidence = z.object({
   accepted: bool, pending: bool, acceptedSeq: count.optional(), consumedSeq: count.optional(),
   turn: count.optional(), turns: z.array(count).optional(), terminal: z.object({kind: id}).optional(),
-  providerDelivered: bool.optional(),
+  providerDelivered: bool.optional(), hostInterrupted: bool.optional(),
 });

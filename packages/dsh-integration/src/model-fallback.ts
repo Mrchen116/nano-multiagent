@@ -16,7 +16,7 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import { z } from 'zod';
 import type { AgentConfiguration } from './index.js';
 import type { ModelRoute } from './model-policy.js';
-import { indexedInputs, inputEvidence, inputIdsForTurn } from './input-evidence.js';
+import { indexedInputs, inputEvidence, inputIdsForTurn, interruptedByHost } from './input-evidence.js';
 import { ModelRunIndex } from './model-run-index.js';
 import { RecordWrites } from './record-writes.js';
 import { isModelStreamIdleTimeout } from './model-connection-retry.js';
@@ -234,7 +234,7 @@ export class ModelFallback {
   evidence(agent: Agent, inputId: string) {
     const evidence = this.nativeEvidence(agent, inputId);
     const run = this.runsBySession.get(agent.id)?.forInput(inputId);
-    return run
+    const result = run
       ? {
           ...evidence,
           turn: run.turn,
@@ -242,6 +242,14 @@ export class ModelFallback {
           terminal: run.state === 'completed' ? run.terminal : undefined,
         }
       : evidence;
+    return {
+      ...result,
+      hostInterrupted: interruptedByHost(
+        result.terminal,
+        run?.attempts.at(-1)?.turn ?? evidence.turn,
+        () => agent.session.snapshotEvents(),
+      ),
+    };
   }
   nativeEvidence(agent: Agent, inputId: string) {
     return this.agents.get(agent.id)?.config.mode === 'global'

@@ -48,15 +48,15 @@ it.each([
  }finally{await product.stop();inbox.close();store.close();}
 });
 
-it.each(['interrupted','user','completed','consumed','partially-consumed'])('recovers a cold Inbox wake only for unread interrupted work (%s)',async kind=>{
+it.each(['interrupted','host-shutdown','host-error','error','user','completed','consumed','partially-consumed'])('recovers a cold Inbox wake only for unread interrupted work (%s)',async kind=>{
  const { store, inbox } = agentSessionStores();
  const input:RelayInput={agent_id:'a',conversation_id:'c',relay_task_id:'r',idempotency_key:'k',metadata:{conversation_type:'direct'},message:{id:'m',content:'do work',sender_type:'user',sender_user_id:'owner',attachments:[]}};
  inbox.acceptRelay(input,true);
  if(kind==='partially-consumed')inbox.acceptRelay({...input,conversation_id:'b',relay_task_id:'r2',idempotency_key:'k2',message:{...input.message,id:'m2'}},true);
- const boundary=kind==='partially-consumed'?2:1,base=`inbox-wake:a:${boundary}`,recover=kind==='interrupted'||kind==='partially-consumed';inbox.admitWake('a',boundary);
+ const boundary=kind==='partially-consumed'?2:1,base=`inbox-wake:a:${boundary}`,recover=['interrupted','host-shutdown','host-error','partially-consumed'].includes(kind);inbox.admitWake('a',boundary);
  if(kind==='partially-consumed'){const page=inbox.read('a','main','read-b',{target:'b'});inbox.commitRead('main','read-b',[{type:'text',text:JSON.stringify(page)}],false,1);}
  if(kind==='consumed'){const page=inbox.read('a','main','read',{target:'c'});inbox.commitRead('main','read',[{type:'text',text:JSON.stringify(page)}],false,1);}
- const submitted:string[]=[],evidence=new Map<string,any>([[base,{accepted:true,acceptedSeq:10,terminal:{kind:recover||kind==='consumed'?'interrupted':kind}}]]);
+ const submitted:string[]=[],evidence=new Map<string,any>([[base,{accepted:true,acceptedSeq:10,hostInterrupted:kind==='host-shutdown'||kind==='host-error',terminal:kind==='host-shutdown'?{kind:'aborted',reason:{kind:'hook',reason:'nano-node-shutdown'}}:kind==='host-error'?{kind:'error',error:{code:'UNKNOWN',message:'Agent is disabled or runtime instance is stale'}}:kind==='user'?{kind:'aborted',reason:{kind:'user'}}:{kind:recover||kind==='consumed'?'interrupted':kind}}]]);
  const product=createGlobalAgent({agents:[testAgent('global')],store,inbox,
   runtime:{request:async(method,args:any)=>{
    if(method==='session.lookup')return evidence.get(args.inputId)??{accepted:false};

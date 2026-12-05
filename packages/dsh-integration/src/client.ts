@@ -6,6 +6,7 @@ import { mkdir, symlink, writeFile, readlink, unlink, readFile } from 'node:fs/p
 import { createRequire } from 'node:module';
 import { dirname, join, resolve, toNamespacedPath } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { staleRuntimeMessage } from './input-evidence.js';
 import { RpcError, RpcPeer, type RpcFailureSource } from './rpc.js';
 import { cliEnvironmentRestoration } from './local-workers/cli-environment.js';
 import { RuntimeHealth, terminateRuntimeTree } from './runtime-health.js';
@@ -220,7 +221,7 @@ export class RuntimeSupervisor {
   }
   private installHandler(client: RuntimeClient, method: string, handler: (params: unknown) => unknown | Promise<unknown>): void {
     client.rpc.handle(method, params => {
-      if (this.stopping || this.client !== client) throw new Error('Agent is disabled or runtime instance is stale');
+      if (this.stopping || this.client !== client) throw new Error(staleRuntimeMessage);
       return handler(params);
     });
   }
