@@ -67,7 +67,7 @@ export function AgentLifecycleChatNotice({agentId, name, deleted = false}: {agen
   const l = useLabels();
   if (deleted) return <div className="chat-observer-notice" role="status"><strong>{name} · {l('Agent 已删除', 'Agent deleted')}</strong></div>;
   if (lifecycle.query.data?.desired !== 'disabled') return null;
-  return <div className="chat-observer-notice" role="status"><strong>{name} · {l('不处理新消息','Not processing new messages')}</strong><span>{l('消息会保留，但该 Agent 不会处理。','Messages are kept, but this Agent will not process them.')}</span></div>;
+  return <div className="chat-observer-notice" role="status"><strong>{name} · {l('已停用','Disabled')}</strong><span>{l('新消息会保留，但该 Agent 不会处理。','New messages are kept, but this Agent will not process them.')}</span></div>;
 }
 function useLabels() {
   const { i18n } = useTranslation();

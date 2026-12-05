@@ -74,8 +74,8 @@ struct AgentLifecycleChatNotice: View {
                     .font(.caption.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading).padding(10).background(.bar)
             } else if state?.desired == "disabled" {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(agent.display_name ?? agent.id) · \(L("不处理新消息", "Not processing new messages"))").font(.caption.weight(.semibold))
-                    Text(L("消息会保留，但该 Agent 不会处理。", "Messages are kept, but this Agent will not process them.")).font(.caption)
+                    Text("\(agent.display_name ?? agent.id) · \(L("已停用", "Disabled"))").font(.caption.weight(.semibold))
+                    Text(L("新消息会保留，但该 Agent 不会处理。", "New messages are kept, but this Agent will not process them.")).font(.caption)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(10).background(.bar)
             }
         }.task(id: "\(agent.id)-\(phase == .active)-\(agent.is_deleted == true)") {

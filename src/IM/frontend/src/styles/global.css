@@ -5223,6 +5223,44 @@ body {
   color: oklch(0.86 0.02 240);
 }
 
+/* Read-only invalidated permission card (bugfix-875): neutral light surface distinct from dark active pending cards */
+.chat-permission-card--invalidated {
+  background: var(--im-surface, #ffffff);
+  border: 1px dashed var(--im-border-strong, #dad6e0);
+  box-shadow: none;
+  padding: 9px 12px;
+  gap: 6px;
+}
+
+.chat-permission-card--invalidated .chat-permission-header {
+  flex-wrap: wrap;
+  column-gap: 10px;
+  row-gap: 4px;
+}
+
+.chat-permission-card--invalidated .chat-permission-tool-name {
+  color: var(--im-text-muted, #6d6676);
+}
+
+.chat-permission-hint.chat-permission-hint--invalidated {
+  color: var(--im-text-muted, #6d6676);
+  font-size: 0.72rem;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.chat-permission-card--invalidated .chat-permission-desc {
+  background: transparent;
+  border-left: 0;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
+  color: var(--im-text-muted, #6d6676);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
 /* Tool-input projection — dark mono block, mirrors chat-tool-call-pre */
 .chat-permission-cmd {
   font-family: var(--im-font-mono);

@@ -334,7 +334,7 @@ function mergePermissionRequests(
       byId.set(req.request_id, req);
       continue;
     }
-    const rank = { pending: 0, submitted: 1, resolved: 2 };
+    const rank = { pending: 0, submitted: 1, resolved: 2, invalidated: 2 };
     if (rank[req.status] >= rank[prev.status]) byId.set(req.request_id, req);
   }
   const order: string[] = [];

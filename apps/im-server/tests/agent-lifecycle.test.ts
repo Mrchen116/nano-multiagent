@@ -4,6 +4,8 @@ import { fixture, connectFixtureGateway } from './control-fixture.js';
 import {registerControlRoutes} from '../src/control-routes.js';
 import { Gateway } from '../src/gateway.js';
 import { Messaging, registerMessagingRoutes } from '../src/messaging.js';
+import { PersonalAgents } from '../src/personal-agent.js';
+import { chatHttp } from '@nano/product-contracts/im-chat-http';
 import { registerConversationActions } from '../src/conversation-actions.js';
 import { ChannelService } from '../src/channels.js';
 
@@ -213,4 +215,51 @@ it('requires confirmed stop, preserves chat history and rejects re-registration 
   expect(f.ctx.messaging.conversation('empty','u1').participants).toContainEqual(expect.objectContaining({id:'a',is_deleted:true}));
   expect(f.ctx.gateway.register(f.connection,{node_id:'n',agents:['a'],capabilities:{agent_lifecycle_v1:true,agent_deletion_v1:true}}).agent_lifecycles).toEqual([]);
   expect((await f.app.inject({url:path,headers:{'x-user':'u1'}})).json().operation.state).toBe('deleted');
+});
+
+it('validates invalidated permission cards across chat HTTP and PA observations without waking PA on disable teardown',async()=>{
+  const f=setup();
+  f.ctx.personal=new PersonalAgents(f.ctx);
+  f.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,work_mode,created_at,updated_at) VALUES('pa','o1','n','PA','global',datetime('now'),datetime('now'))").run();
+  f.db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at) VALUES('pa1','agent:pa','PA','o1',datetime('now'))").run();
+  f.db.prepare("INSERT INTO conversations(id,title,type,owner_id,created_at) VALUES('pa-chat','PA','direct','o1',datetime('now'))").run();
+  f.db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('pa-chat','u1'),('pa-chat','pa1')").run();
+  f.db.prepare("INSERT INTO personal_agent_bindings(binding_id,owner_id,owner_user_id,agent_id,node_id,node_epoch,conversation_id,display_name,request_key,status,created_at) VALUES('b1','o1','u1','pa','n',1,'pa-chat','PA','rk','active',datetime('now'))").run();
+  f.db.prepare("INSERT INTO pa_policies(binding_id,revision,excluded_json) VALUES('b1',1,'[]')").run();
+  f.ctx.gateway.register(f.connection,{node_id:'n',agents:['a','pa'],capabilities:{agent_lifecycle_v1:true}});
+  const start=await f.ctx.gateway.handle(f.connection,'node.streaming_delta',{node_id:'n',agent_id:'a',conversation_id:'chat',kind:'turn_start',lifecycle_revision:1});
+  await f.ctx.gateway.handle(f.connection,'node.streaming_delta',{node_id:'n',kind:'message_delta',message_id:start.payload.message_id,delta_text:'Checking workspace...',lifecycle_revision:1});
+  await f.ctx.gateway.handle(f.connection,'node.streaming_delta',{node_id:'n',kind:'permission_request',message_id:start.payload.message_id,run_id:'run',lifecycle_revision:1,permission_request:{request_id:'approve',tool_name:'bash',tool_input:{command:'ls'},question:'Allow bash?',options:[{id:'allow_once',label:'Allow once',description:'Allow'}]}});
+  // Also exercise a real approval submission without reason (persists `reason: null`) to ensure
+  // nullish reason values keep passing chat HTTP and PA observation contract validation.
+  const normalStart=await f.ctx.gateway.handle(f.connection,'node.streaming_delta',{node_id:'n',agent_id:'a',conversation_id:'chat',kind:'turn_start',lifecycle_revision:1});
+  await f.ctx.gateway.handle(f.connection,'node.streaming_delta',{node_id:'n',kind:'message_delta',message_id:normalStart.payload.message_id,delta_text:'Running normal command...',lifecycle_revision:1});
+  await f.ctx.gateway.handle(f.connection,'node.streaming_delta',{node_id:'n',kind:'permission_request',message_id:normalStart.payload.message_id,run_id:'run-2',lifecycle_revision:1,permission_request:{request_id:'approve-null-reason',tool_name:'bash',tool_input:{command:'pwd'},question:'Allow pwd?',options:[{id:'allow_once',label:'Allow once',description:'Allow'}]}});
+  expect((await f.app.inject({method:'POST',url:'/im/v1/conversations/chat/permissions/approve-null-reason',headers:{'x-user':'u1'},payload:{message_id:normalStart.payload.message_id,decision:'allow_once'}})).statusCode).toBe(200);
+  await f.ctx.gateway.handle(f.connection,'node.streaming_delta',{node_id:'n',kind:'permission_resolved',message_id:normalStart.payload.message_id,request_id:'approve-null-reason',decision:'allow_once',lifecycle_revision:1});
+  await f.ctx.gateway.handle(f.connection,'node.streaming_delta',{node_id:'n',kind:'message_completed',message_id:normalStart.payload.message_id,final_content:'Done',lifecycle_revision:1});
+  await f.report(1,'enabling');await f.report(1,'enabled');
+  expect((await f.http('PUT',{enabled:false,request_id:'off-pa',expected_revision:1})).statusCode).toBe(202);
+  // Disabling Agent `a` must not create a new PA observation event for the teardown completion.
+  expect(f.db.prepare("SELECT event_id,kind FROM pa_source_events WHERE message_id=? AND kind='message.completed'").all(start.payload.message_id)).toEqual([]);
+  // Collaboration scope restriction teardown completions must likewise not wake PA.
+  f.ctx.messaging.event('chat',start.payload.message_id,'message.completed',{...f.ctx.messaging.message(start.payload.message_id),interruption_reason:'collaboration_scope_restricted'},'failed');
+  expect(f.db.prepare("SELECT event_id,kind FROM pa_source_events WHERE message_id=? AND kind='message.completed'").all(start.payload.message_id)).toEqual([]);
+  // Normal message.completed events (without teardown interruption_reason) must still produce PA observations.
+  f.ctx.messaging.event('chat',start.payload.message_id,'message.completed',{...f.ctx.messaging.message(start.payload.message_id)},'completed');
+  expect(f.db.prepare("SELECT event_id,kind FROM pa_source_events WHERE message_id=? AND kind='message.completed'").all(start.payload.message_id)).toHaveLength(1);
+  // HTTP message history with invalidated and null-reason permissions must satisfy the shared contract schema.
+  const listed=await f.app.inject({method:'GET',url:'/im/v1/conversations/chat/messages',headers:{'x-user':'u1'}});
+  expect(listed.statusCode).toBe(200);
+  const decoded=chatHttp.listMessages.response.parse(listed.json());
+  const entry=decoded.items.find(item=>('message' in item ? item.message.id : item.id)===start.payload.message_id);
+  const invalidatedMsg=entry && ('message' in entry ? entry.message : entry);
+  expect(invalidatedMsg?.permission_requests).toMatchObject([{request_id:'approve',status:'invalidated',reason:'agent_disabled'}]);
+  // Even if PA observations reference invalidated or null-reason permission messages, pa.observations.read
+  // must pass Gateway.handle checkGatewayReply validation without throwing GatewayReplyError (WS 1011).
+  const obs=await f.ctx.gateway.handle(f.connection,'pa.observations.read',{node_id:'n',request_id:'obs-1',agent_id:'pa',binding_id:'b1',epoch:1,limit:10});
+  expect(obs.type).toBe('pa.observations.read.result');
+  expect(obs.payload.ok).toBe(true);
+  expect(obs.payload.result.items.some((item:any)=>item.message_id===start.payload.message_id && item.message?.permission_requests?.[0]?.status==='invalidated')).toBe(true);
+  expect(obs.payload.result.items.some((item:any)=>item.message_id===normalStart.payload.message_id && item.message?.permission_requests?.[0]?.reason===null)).toBe(true);
 });

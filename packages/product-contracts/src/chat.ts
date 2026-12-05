@@ -42,6 +42,7 @@ export interface ChatPermission {
   status?: string;
   decision?: string;
   decided_by?: string;
+  reason?: string | null;
   options?: {id: string; label?: string; description?: string; [field: string]: unknown}[];
   tool_input?: unknown;
   [field: string]: unknown;

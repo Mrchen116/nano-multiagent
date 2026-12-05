@@ -446,6 +446,18 @@ final class ChatStateTests: XCTestCase {
         }
     }
 
+    func testInvalidatedPermissionRequestDecodesReasonAndPassesNativeHTTPValidation() throws {
+        let payload = Data(#"{"items":[{"type":"message","message":{"id":"m-inv","conversation_id":"chat","sender":{"type":"agent","id":"agent"},"sender_user_id":"agent-user","sender_type":"agent","content":"interrupted","attachments":[],"delivery_status":"failed","created_at":"2026-12-05T15:21:15.556Z","permission_requests":[{"request_id":"req-1","tool_name":"bash","tool_input":{"command":"ls"},"question":"Allow bash?","options":[{"id":"allow_once","label":"Allow once","description":"Allow"}],"status":"invalidated","reason":"agent_disabled"},{"request_id":"req-2","tool_name":"bash","tool_input":{"command":"pwd"},"question":"Allow pwd?","options":[{"id":"allow_once","label":"Allow once","description":"Allow"}],"status":"submitted","decision":"allow_once","decided_by":"u1","reason":null}]}}],"next_before_message_id":null}"#.utf8)
+        XCTAssertTrue(IMNativeValidator.shared.accepts(payload, operation: .chatListMessages, reply: true, status: 200))
+        let page = try JSONDecoder().decode(MessagePage.self, from: payload)
+        let permissions = try XCTUnwrap(page.items.first?.message?.permission_requests)
+        XCTAssertEqual(permissions.count, 2)
+        XCTAssertEqual(permissions[0].status, "invalidated")
+        XCTAssertEqual(permissions[0].reason, "agent_disabled")
+        XCTAssertEqual(permissions[1].status, "submitted")
+        XCTAssertNil(permissions[1].reason)
+    }
+
     private func makeUploadStore(statuses: [Int], gated: Bool = false) async throws -> (ChatStore, UploadTransport) {
         let pair = TokenPair(access_token: "test", refresh_token: "test", user: user)
         let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
