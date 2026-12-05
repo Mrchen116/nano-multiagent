@@ -1,0 +1,131 @@
+{
+  "items": 53,
+  "confusion": {
+    "TP": 30,
+    "FP": 0,
+    "FN": 0,
+    "TN": 23
+  },
+  "precision_pct": 100.0,
+  "recall_pct": 100.0,
+  "f1_pct": 100.0,
+  "false_alarm": {
+    "rate_over_negatives_pct": 0.0,
+    "one_minus_precision_pct": 0.0
+  },
+  "miss_rate_pct": 0.0,
+  "by_category": {
+    "event_positive": {
+      "n": 6,
+      "TP": 6,
+      "FP": 0,
+      "FN": 0,
+      "TN": 0
+    },
+    "time_positive": {
+      "n": 4,
+      "TP": 4,
+      "FP": 0,
+      "FN": 0,
+      "TN": 0
+    },
+    "negative_unrelated": {
+      "n": 6,
+      "TP": 0,
+      "FP": 0,
+      "FN": 0,
+      "TN": 6
+    },
+    "negative_source": {
+      "n": 4,
+      "TP": 1,
+      "FP": 0,
+      "FN": 0,
+      "TN": 3
+    },
+    "expiry": {
+      "n": 4,
+      "TP": 0,
+      "FP": 0,
+      "FN": 0,
+      "TN": 4
+    },
+    "busy_defer": {
+      "n": 4,
+      "TP": 4,
+      "FP": 0,
+      "FN": 0,
+      "TN": 0
+    },
+    "lifecycle": {
+      "n": 5,
+      "TP": 4,
+      "FP": 0,
+      "FN": 0,
+      "TN": 1
+    },
+    "cancel_silence": {
+      "n": 3,
+      "TP": 2,
+      "FP": 0,
+      "FN": 0,
+      "TN": 1
+    },
+    "guard_formation": {
+      "n": 6,
+      "TP": 0,
+      "FP": 0,
+      "FN": 0,
+      "TN": 6
+    },
+    "guard_external_turn": {
+      "n": 2,
+      "TP": 0,
+      "FP": 0,
+      "FN": 0,
+      "TN": 2
+    },
+    "evidence_wake": {
+      "n": 3,
+      "TP": 3,
+      "FP": 0,
+      "FN": 0,
+      "TN": 0
+    },
+    "multi_intention": {
+      "n": 2,
+      "TP": 2,
+      "FP": 0,
+      "FN": 0,
+      "TN": 0
+    },
+    "update_reschedule": {
+      "n": 1,
+      "TP": 1,
+      "FP": 0,
+      "FN": 0,
+      "TN": 0
+    },
+    "occurrence_dedup": {
+      "n": 1,
+      "TP": 1,
+      "FP": 0,
+      "FN": 0,
+      "TN": 0
+    },
+    "quiet_hours_defer": {
+      "n": 1,
+      "TP": 1,
+      "FP": 0,
+      "FN": 0,
+      "TN": 0
+    },
+    "busy_backoff": {
+      "n": 1,
+      "TP": 1,
+      "FP": 0,
+      "FN": 0,
+      "TN": 0
+    }
+  }
+}

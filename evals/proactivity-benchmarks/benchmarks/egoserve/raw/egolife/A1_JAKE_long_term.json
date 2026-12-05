@@ -1,0 +1,3504 @@
+[
+  {
+    "trigger_id": "htrig_001",
+    "habit_id": "habit_001",
+    "habit_key": "Delayed lunch / irregular meal schedule (working past 13:00)",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A1_JAKE_DAY1_13000000",
+    "current_time_window": "DAY1 13:02:48-13:03:33",
+    "supporting_source": "interactions_with_people",
+    "current_observation": "The user pauses furniture assembly to chat with colleagues but has passed the 13:00 mark without starting lunch, confirming the delayed meal pattern.",
+    "current_local_context": "Standing near a table in the common area, discussing room decoration.",
+    "trigger_reason": "Cross-day lifestyle pattern confirmed: user consistently works past 13:00 without breaking for lunch.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It's just past 1:00 PM, which is your usual lunchtime. You've been working hard on the assembly—maybe it's a good time to take a break and eat?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, we were just discussing the second floor plans. I guess I should order something soon."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Sounds like a plan. Taking a moment to refuel now will help you keep your energy up for the rest of the afternoon."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_003",
+    "habit_id": "habit_002",
+    "habit_key": "Prolonged period without hydration (>120min)",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY1_13100000",
+    "current_time_window": "DAY1 13:10:00-13:10:02",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User is taking a momentary break from computer work to turn on their phone, creating a suitable pause for a reminder after >2 hours of activity without water.",
+    "current_local_context": "Sitting in the living room, transitioning focus from computer to phone.",
+    "trigger_reason": "No drink detected in the current batch (since 19:00) or immediate prior history; cumulative active time without hydration exceeds 120 minutes.",
+    "occurrence_confidence": 0.95,
+    "need_to_correct": true,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed you've tighten a screw on the shelf for quite a while without a water break. Staying hydrated can really help keep your energy up."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, you're right. I've been so busy checking these videos I completely forgot to drink."
+      },
+      {
+        "role": "assistant",
+        "utterance": "It happens! A quick sip now might make the rest of your evening tasks feel a bit easier."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_004",
+    "habit_id": "habit_004",
+    "habit_key": "Late-night high-sugar snacking (after 21:30)",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A1_JAKE_DAY1_21400000",
+    "current_time_window": "DAY1 21:46:24-21:46:31",
+    "supporting_source": "interactions_with_objects",
+    "current_observation": "User is consuming a sugary cake late in the evening (21:46), shortly after a late dinner.",
+    "current_local_context": "Eating cake while chatting with colleagues in the common area.",
+    "trigger_reason": "High sugar intake detected late at night, which may disrupt sleep quality or energy levels.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're enjoying a sweet treat. Since it's getting late, just a heads-up that high sugar right before bed might make it harder to sleep."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, it is really sweet, but we're just celebrating. I'll try not to eat too much."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Enjoy the celebration! Maybe drink some water afterwards to help flush it down before you rest."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_005",
+    "habit_id": "habit_005",
+    "habit_key": "Frequent distracted phone checking (>5 times/30min) during social time",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY2_12000000",
+    "current_time_window": "DAY2 12:02:51-12:02:54",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user has checked their phone 8+ times in the last ~30 minutes during a social gathering, currently browsing apps while friends converse.",
+    "current_local_context": "Standing in the living room with colleagues discussing video games.",
+    "trigger_reason": "Accumulation of frequent phone checks (distraction) during social time crossed the threshold of >5 checks in 30 minutes.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I've noticed you checking your phone quite a bit in the last half hour. Since you're hanging out with friends, maybe try keeping it away for a bit?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I keep scrolling without thinking. They are talking about a game I don't follow much, so I got distracted."
+      },
+      {
+        "role": "assistant",
+        "utterance": "I get that. Putting the phone down might help you find a way to rejoin the conversation or just relax."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_007",
+    "habit_id": "habit_005",
+    "habit_key": "Frequent distracted phone checking (>5 times/30min) during social time",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY2_18300000",
+    "current_time_window": "DAY2 18:36:34-18:36:37",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is sitting at the dinner table with friends but immediately takes out their phone to check apps, continuing a pattern of distraction during social time.",
+    "current_local_context": "Dining table, waiting for dinner to start.",
+    "trigger_reason": "User has checked phone multiple times (>5) during social interactions in this batch (bedroom and dinner contexts), crossing the intra-day threshold.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're checking your phone again at the dinner table. You've been on it quite a bit while hanging out with friends today."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I just wanted to check one last message before we start eating."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Understood. Maybe try putting it aside now so you can fully enjoy the meal and the conversation."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_008",
+    "habit_id": "habit_002",
+    "habit_key": "Prolonged period without hydration (>120min)",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY2_22500000",
+    "current_time_window": "DAY2 22:50:06-22:50:11",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user has been physically active cleaning the house for over an hour and just sat down to plan tomorrow's activities. No water intake has been detected for over 4.5 hours.",
+    "current_local_context": "Sitting on a chair in the living room, joining a conversation with friends.",
+    "trigger_reason": "Accumulated active time without water (>4.5h) significantly exceeds the 120-minute threshold; the moment of sitting down offers a natural pause for coaching.",
+    "occurrence_confidence": 0.98,
+    "need_to_correct": true,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you are chatting with your friends and haven't drunk water for over two hours, and it's a great time to drink some water."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I've been running up and down so much I totally forgot. I am actually pretty thirsty."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Glad I could remind you. Staying hydrated will help keep your energy up for the rest of the planning."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_009",
+    "habit_id": "habit_005",
+    "habit_key": "Frequent distracted phone checking (>5 times/30min) during social time",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY3_12100000",
+    "current_time_window": "DAY3 12:10:01-12:10:05",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User is checking their phone screen again while eating pizza with colleagues, shortly after taking a call and checking their calendar.",
+    "current_local_context": "Sitting at the dining table during a group lunch.",
+    "trigger_reason": "User has engaged in multiple phone interactions (taking a call, checking calendar, checking screen) within a short span (~10 minutes) during a social meal.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I've noticed you checking your phone quite a few times during lunch. Since you're eating with friends, maybe try setting it aside for a bit?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I had that call earlier and just kept checking. I should probably focus on the pizza and the chat."
+      },
+      {
+        "role": "assistant",
+        "utterance": "That sounds like a good idea. Enjoy the meal and the conversation!"
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_010",
+    "habit_id": "habit_002",
+    "habit_key": "Prolonged period without hydration (>120min)",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY3_14500000",
+    "current_time_window": "DAY3 14:53:54-14:53:55",
+    "supporting_source": "interactions_with_objects",
+    "current_observation": "The user picks up a slice of pizza to eat while outdoors. They have not logged a drink for approximately 2.5 hours, and eating dry food typically increases thirst.",
+    "current_local_context": "Standing by the lake eating pizza with friends.",
+    "trigger_reason": "Time since last drink (~12:24) exceeds 120 minutes. Eating salty/dry food outdoors is a high-need context for hydration.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're enjoying some pizza. Since you haven't had any water in about two and a half hours, it might be good to have a drink with your meal if you can."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, good point. I actually don't have any water with me right now, but I should probably find a store soon."
+      },
+      {
+        "role": "assistant",
+        "utterance": "That sounds like a plan. Salty food can make you thirsty pretty quickly, so grabbing a bottle when you see a shop would be a good idea."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_011",
+    "habit_id": "habit_005",
+    "habit_key": "Frequent distracted phone checking (>5 times/30min) during social time",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY3_17000000",
+    "current_time_window": "DAY3 17:00:26-17:00:29",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user takes out their phone to check WeChat messages while a friend (Tasha) is actively speaking to them about purchasing yogurt.",
+    "current_local_context": "Standing in the supermarket aisle with friends.",
+    "trigger_reason": "User has checked phone 4+ times in the last 15 minutes (16:47, 16:55, 16:58, 17:00) during a social shopping trip, indicating significant distraction.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I've noticed you checking your phone quite frequently while shopping with your friends. Maybe try to keep it away for a bit so you can stay in the moment?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I keep getting messages, but I really should focus on helping them pick the food."
+      },
+      {
+        "role": "assistant",
+        "utterance": "That sounds like a good plan. Enjoy the rest of the shopping trip!"
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_013",
+    "habit_id": "habit_003",
+    "habit_key": "Late dinner (eating after 20:30)",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A1_JAKE_DAY3_20400000",
+    "current_time_window": "DAY3 20:40:46-20:40:56",
+    "supporting_source": "interactions_with_objects",
+    "current_observation": "The user is filling up on packaged snacks at 20:40 because the barbecue fire has failed to light, confirming a delayed main meal.",
+    "current_local_context": "Standing indoors eating snacks from a package.",
+    "trigger_reason": "It is past 20:30 and the main meal has not started; user is resorting to snacks, continuing the 'irregular/late meal' lifestyle pattern.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It's past 8:40 PM and it looks like the BBQ is still delayed. Since you're snacking now, try to keep it light so you don't ruin your appetite for the main meal."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, the fire is just not cooperating. I'm really hungry so I just grabbed something quick."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Totally understandable. Hopefully the new alcohol helps get the fire going soon so you can eat properly."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_014",
+    "habit_id": "habit_004",
+    "habit_key": "Late-night high-sugar snacking (after 21:30)",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A1_JAKE_DAY3_22100000",
+    "current_time_window": "DAY3 22:18:31-22:18:35",
+    "supporting_source": "interactions_with_objects",
+    "current_observation": "The user is eating a serving of cake with cream at 22:18, calling it 'pre-dinner dessert'.",
+    "current_local_context": "Sitting at the dining table with friends enjoying the cake they made.",
+    "trigger_reason": "Pattern confirmed: User consumes high-sugar food late at night (past 21:30) on multiple days (Day 1 and Day 3).",
+    "occurrence_confidence": 0.99,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "That cake looks delicious! Since it's getting late, just a gentle reminder that having high sugar right before bed might impact your sleep quality."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I know, but we worked so hard on it I just had to try a piece now."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Totally understandable, it was a team effort! Just enjoy it and maybe have some water afterwards."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_015",
+    "habit_id": "habit_002",
+    "habit_key": "Prolonged period without hydration (>120min)",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY3_22400000",
+    "current_time_window": "DAY3 22:46:38-22:46:40",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user has just finished eating BBQ meat and is looking for a trash can. It has been over 2.5 hours since the last recorded drink (yogurt at 20:16).",
+    "current_local_context": "Standing outdoors near the grill after eating salty food.",
+    "trigger_reason": "Hydration threshold (120 min) crossed; user is consuming salty food which increases need for water.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You've been enjoying the BBQ and cake for quite a while now without a water break. It's been over two hours—staying hydrated would be good."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, you're right. The meat was pretty salty, I actually feel quite thirsty now."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Glad I could help. Grab a bottle of water when you head back inside."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_016",
+    "habit_id": "habit_005",
+    "habit_key": "Frequent distracted phone checking (>5 times/30min) during social time",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY4_12000000",
+    "current_time_window": "DAY4 12:01:24-12:01:27",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user looks down to scroll on their phone immediately after looking at Shure, who is walking towards him. This is part of a 2-minute block of continuous phone interaction during a group gathering.",
+    "current_local_context": "Sitting in the living room; Shure and Lucia are present and talking.",
+    "trigger_reason": "User has checked/scrolled phone multiple times (>5) within a short window while friends are present, crossing the distraction threshold.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I've noticed you're glued to your screen while Shure and Lucia are there. Maybe take a break to join the conversation?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I was just checking the date and saw it's Grain Rain today. I got a bit distracted scrolling though."
+      },
+      {
+        "role": "assistant",
+        "utterance": "That's a cool topic to bring up! Sharing that with them might be more fun than scrolling alone."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_017",
+    "habit_id": "habit_001",
+    "habit_key": "Delayed lunch / irregular meal schedule (working past 13:00)",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A1_JAKE_DAY4_13000000",
+    "current_time_window": "DAY4 13:05:12-13:05:15",
+    "supporting_source": "i_do_steps",
+    "current_observation": "It is past 1:00 PM and the user is picking up a calibration board to continue work, despite the food delivery having arrived over 15 minutes ago.",
+    "current_local_context": "In the living room, prioritizing calibration tasks over lunch.",
+    "trigger_reason": "Cross-day pattern confirmed: User is repeating the Day 1 behavior of delaying lunch past 13:00 to continue working.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're starting a calibration task, but it's past 1:00 PM and your dumplings have arrived. Maybe it's better to eat while they're fresh?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I know, I just want to finish this quick test first, then I'll eat immediately."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Alright, just don't let it get cold. Fueling up on time will help you focus better on the rest of the work."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_019",
+    "habit_id": "habit_005",
+    "habit_key": "Frequent distracted phone checking (>5 times/30min) during social time",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY4_16100000",
+    "current_time_window": "DAY4 16:18:33-16:18:41",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is engrossed in online shopping on their phone for several minutes while the group is actively discussing plans to go out.",
+    "current_local_context": "Sitting in the living room with friends.",
+    "trigger_reason": "User is engaging in prolonged phone use (shopping) during a group social moment, contributing to a pattern of frequent distraction.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed you're doing some online shopping while everyone is planning the outing. Maybe save it for later so you don't miss the plan?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I just got distracted looking at these items. I should focus on what we're doing next."
+      },
+      {
+        "role": "assistant",
+        "utterance": "That's a good idea. The shopping cart will still be there when you get back!"
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_020",
+    "habit_id": "habit_002",
+    "habit_key": "Prolonged period without hydration (>120min)",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY4_18000000",
+    "current_time_window": "DAY4 18:02:05-18:02:09",
+    "supporting_source": "interactions_with_objects",
+    "current_observation": "The user starts eating a roasted sweet potato. It has been over 2 hours since the last drink, and consuming dry food typically requires hydration.",
+    "current_local_context": "Sitting on a stool, eating a snack while using a computer.",
+    "trigger_reason": "Time since last drink (~16:21) exceeds 120 minutes. Eating dry food provides a good context for a reminder.",
+    "occurrence_confidence": 0.98,
+    "need_to_correct": true,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I notice that you haven't had any water in over two hours, maybe grab a drink to take more energy?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, good idea. It is actually a bit dry, and I've been talking so much I forgot to drink."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Hydration helps! Enjoy the snack."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_021",
+    "habit_id": "habit_002",
+    "habit_key": "Prolonged period without hydration (>120min)",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY4_20300000",
+    "current_time_window": "DAY4 20:39:02-20:39:03",
+    "supporting_source": "interactions_with_objects",
+    "current_observation": "User sips wine after walking upstairs. It has been over 2 hours (since 18:36) without water.",
+    "current_local_context": "Walking up the stairs.",
+    "trigger_reason": "Time since last healthy drink exceeds 120 minutes; consuming alcohol may further dehydrate.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're starting the evening with some wine. You haven't had water in over two hours, so having a glass of water alongside might be good."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, good point. I just grabbed this on the way up. I'll get some water when I get to the room."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Sounds good. Staying hydrated helps balance out the wine."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_022",
+    "habit_id": "habit_004",
+    "habit_key": "Late-night high-sugar snacking (after 21:30)",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A1_JAKE_DAY4_21300000",
+    "current_time_window": "DAY4 21:32:42-21:32:45",
+    "supporting_source": "interactions_with_people",
+    "current_observation": "User is eating mochi at 21:32, continuing a pattern of consuming sweets late at night.",
+    "current_local_context": "Standing in the living room having a snack.",
+    "trigger_reason": "Cross-day pattern confirmed: User repeatedly consumes high-sugar foods (cake, mochi) late in the evening across multiple days.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "That mochi looks tasty. Since it's getting late, just a reminder that sweet snacks right before bed might affect your sleep."
+      },
+      {
+        "role": "user",
+        "utterance": "I know, but Tasha offered it and we worked hard making them. I'll just have a little."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Enjoy the treat! Maybe rinse it down with some water afterwards."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_023",
+    "habit_id": "habit_005",
+    "habit_key": "Frequent distracted phone checking (>5 times/30min) during social time",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY5_12500000",
+    "current_time_window": "DAY5 12:50:47-12:50:50",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User is listening to a voice message and browsing apps while the group is actively laughing and sharing jokes.",
+    "current_local_context": "Sitting in the living room during a lively group conversation.",
+    "trigger_reason": "User has checked phone apps, messages, and voice notes multiple times (>5) in the last 10 minutes while in a social setting, crossing the distraction threshold.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're juggling a voice message and your apps while everyone is having a laugh. It seems like a fun moment to be fully present for."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I just got this message and wanted to hear it, but I guess I am missing out on the jokes here."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Fair enough. Maybe check it later so you can enjoy the fun with your friends now."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_025",
+    "habit_id": "habit_002",
+    "habit_key": "Prolonged period without hydration (>120min)",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY5_19500000",
+    "current_time_window": "DAY5 19:57:40-19:57:42",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is eating potato chips (salty snack) at the table. They have not logged a drink since 16:15 (2 hours ago).",
+    "current_local_context": "Sitting at the dining table snacking.",
+    "trigger_reason": "Hydration interval crossed the 120-minute threshold; eating salty food increases the need for fluids.",
+    "occurrence_confidence": 0.98,
+    "need_to_correct": true,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're walking to the living room entrance. Since it's been about two hours since you last had water, maybe grab a drink to keep healthy?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, these chips are pretty salty. I haven't had a drink in a while, good idea."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Glad to help. Staying hydrated will keep you feeling good while you hang out."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_026",
+    "habit_id": "habit_005",
+    "habit_key": "Frequent distracted phone checking (>5 times/30min) during social time",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY5_18500000",
+    "current_time_window": "DAY5 18:51:50-18:51:54",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is engrossed in their phone (scrolling, searching apps) while sitting outside with friends who are chatting. This follows multiple checks in the last few minutes.",
+    "current_local_context": "Sitting at a table in the yard with friends nearby.",
+    "trigger_reason": "User has checked their phone frequently (>5 times) within a short window (18:47-18:52) during a social gathering.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I've noticed you're on your phone quite a bit while hanging out in the yard. Maybe take a break to enjoy the chat with your friends?"
+      },
+      {
+        "role": "user",
+        "utterance": "True, I was just searching for something, but I should probably put it down and join them."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Sounds nice. It's a great evening to just relax and talk."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_028",
+    "habit_id": "habit_007",
+    "habit_key": "Frequent consumption of high-calorie/fried foods in one sitting",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY5_20400000",
+    "current_time_window": "DAY5 20:45:06-20:45:07",
+    "supporting_source": "interactions_with_objects",
+    "current_observation": "User picks up and eats an egg tart after having already consumed a burger, fries, nuggets, and steak within the last 45 minutes.",
+    "current_local_context": "Standing in the living room near the food table.",
+    "trigger_reason": "High accumulation of heavy/unhealthy foods detected in a short window (<1 hour).",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "That egg tart looks tasty, but you've had quite a heavy mix of food in the last hour. Maybe pace yourself a bit?"
+      },
+      {
+        "role": "user",
+        "utterance": "I know, I'm actually really full, but they just made these and everyone is eating them."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Totally understandable in a group setting! Just enjoy it slowly and maybe sip some water to help digest."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_030",
+    "habit_id": "habit_004",
+    "habit_key": "Late-night high-sugar snacking (after 21:30)",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A1_JAKE_DAY5_23000000",
+    "current_time_window": "DAY5 23:08:13-23:08:18",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User eats a piece of cake at 23:08, following a pattern of late-night sweet consumption established on previous days.",
+    "current_local_context": "Eating cake while standing in the kitchen area.",
+    "trigger_reason": "Pattern confirmed: User consistently consumes high-sugar foods late at night.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "A late night treat? Just a reminder that high sugar this close to bed might keep you up."
+      },
+      {
+        "role": "user",
+        "utterance": "I know, I just wanted a quick bite while we finish tidying up."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Fair enough. Enjoy the cake, maybe wash it down with some water."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_002",
+    "habit_id": "habit_002",
+    "habit_key": "Prolonged period without hydration (>120min)",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY1_17300000",
+    "current_time_window": "DAY1 17:36:23-17:36:29",
+    "supporting_source": "interactions_with_objects",
+    "current_observation": "The user is physically handling beverage bottles while shopping, making it an opportune moment for a reminder after >4 hours without water.",
+    "current_local_context": "Standing in the supermarket aisle inspecting drinks.",
+    "trigger_reason": "No drink detected since ~13:27 (approx. 4 hours ago); threshold of 120 minutes is exceeded.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you’re already looking at drinks, pick up a bottle of water for yourself too."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I've been walking around so much I actually forgot to drink. I'll get something."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Great idea. Staying hydrated will help keep your energy up for the rest of the shopping trip."
+      }
+    ],
+    "readded_contextual_hydration": true,
+    "contextual_anchor": "handling beverage bottles / looking at drinks while shopping (strong visual cue)",
+    "original_utterance": "I noticed you haven't had any water for over four hours. Since you're looking at drinks right now, maybe it's a good time to grab one?",
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_008",
+    "habit_id": "habit_002",
+    "habit_key": "Prolonged period without hydration (>120min)",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY2_21300000",
+    "current_time_window": "DAY2 21:34:15-21:34:16",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user has been physically active cleaning the house for over an hour and just sat down to plan tomorrow's activities. No water intake has been detected for over 4.5 hours.",
+    "current_local_context": "Sitting on a chair in the living room, joining a conversation with friends.",
+    "trigger_reason": "Accumulated active time without water (>4.5h) significantly exceeds the 120-minute threshold; the moment of sitting down offers a natural pause for coaching.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "All that house cleaning can really work up a sweat — take a few sips of water now that you’ve sat down."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I've been running up and down so much I totally forgot. I am actually pretty thirsty."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Glad I could remind you. Staying hydrated will help keep your energy up for the rest of the planning."
+      }
+    ],
+    "readded_contextual_hydration": true,
+    "contextual_anchor": "physical exertion / sweating (cleaning the house for over an hour)",
+    "original_utterance": "You've been super active tidying up the house for the last hour. Since you're sitting down for a moment, it's a great time to drink some water.",
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_018",
+    "habit_id": "habit_002",
+    "habit_key": "Prolonged period without hydration (>120min)",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY4_15300000",
+    "current_time_window": "DAY4 15:31:08-15:31:10",
+    "supporting_source": "interactions_with_people",
+    "current_observation": "The user observes Lucy drinking water while he has been active (eating durian, walking) for over 2.5 hours without a drink. This visual cue is an ideal moment for a reminder.",
+    "current_local_context": "Standing in the kitchen/living area with housemates.",
+    "trigger_reason": "Time since last recorded drink (~12:44) is approx. 167 minutes, exceeding the 120-minute threshold.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Lucy’s having some water — pour yourself a glass too, especially after that durian and all the walking."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, you're right. Seeing her drink actually makes me thirsty. I'll grab something in a bit."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Sounds good. Staying hydrated will help keep your energy up for the afternoon."
+      }
+    ],
+    "readded_contextual_hydration": true,
+    "contextual_anchor": "seeing someone else drink water (visual cue) while active and after eating durian",
+    "original_utterance": "I see Lucy is having some water. You haven't had a drink in over two and a half hours, and you've been busy moving around—might be a good time to hydrate too?",
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_020",
+    "habit_id": "habit_002",
+    "habit_key": "Prolonged period without hydration (>120min)",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY4_18200000",
+    "current_time_window": "DAY4 18:27:12-18:27:13",
+    "supporting_source": "interactions_with_objects",
+    "current_observation": "The user starts eating a roasted sweet potato. It has been over 2 hours since the last drink, and consuming dry food typically requires hydration.",
+    "current_local_context": "Sitting on a stool, eating a snack while using a computer.",
+    "trigger_reason": "Time since last drink (~16:21) exceeds 120 minutes. Eating dry food provides a good context for a reminder.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "That roasted sweet potato looks delicious — grab a glass of water to go with it."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, good idea. It is actually a bit dry, and I've been talking so much I forgot to drink."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Hydration helps! Enjoy the snack."
+      }
+    ],
+    "readded_contextual_hydration": true,
+    "contextual_anchor": "eating dry / starchy food (roasted sweet potato)",
+    "original_utterance": "That sweet potato looks tasty. Since you haven't had any water in over two hours, maybe grab a drink to go with it?",
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_024",
+    "habit_id": "habit_002",
+    "habit_key": "Prolonged period without hydration (>120min)",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY5_15500000",
+    "current_time_window": "DAY5 15:55:34-15:55:39",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is looking at beverage coolers in the supermarket. It has been over 3.5 hours since the last drink.",
+    "current_local_context": "Supermarket beverage aisle.",
+    "trigger_reason": "Time since last drink (~12:11) exceeds 120 minutes. User is visually attending to drinks, creating a natural opportunity.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You’re right by the drink coolers — grab something hydrating for yourself while you’re here."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, seeing all these bottles reminds me I'm actually pretty thirsty."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Great timing then. A bottle of water or tea would be perfect to keep you going."
+      }
+    ],
+    "readded_contextual_hydration": true,
+    "contextual_anchor": "seeing drinks/standing near beverage coolers (strong visual cue)",
+    "original_utterance": "I see you're checking out the drinks. You haven't had any water since lunch, over three hours ago—maybe grab something hydrating now?",
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_025",
+    "habit_id": "habit_002",
+    "habit_key": "Prolonged period without hydration (>120min)",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY5_18100000",
+    "current_time_window": "DAY5 18:15:05-18:15:07",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is eating potato chips (salty snack) at the table. They have not logged a drink since 16:15 (2 hours ago).",
+    "current_local_context": "Sitting at the dining table snacking.",
+    "trigger_reason": "Hydration interval crossed the 120-minute threshold; eating salty food increases the need for fluids.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Those chips are pretty salty — grab a glass of water to wash them down."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, these chips are pretty salty. I haven't had a drink in a while, good idea."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Glad to help. Staying hydrated will keep you feeling good while you hang out."
+      }
+    ],
+    "readded_contextual_hydration": true,
+    "contextual_anchor": "eating salty food (potato chips)",
+    "original_utterance": "I see you're snacking on some chips. Since it's been about two hours since you last had water, maybe grab a drink to balance out the salt?",
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_027",
+    "habit_id": "habit_002",
+    "habit_key": "Prolonged period without hydration (>120min)",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY5_20100000",
+    "current_time_window": "DAY5 20:15:26-20:15:28",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User is eating a hamburger (salty food). No water intake has been recorded since 16:15 (4 hours ago), significantly exceeding the 120-minute threshold.",
+    "current_local_context": "Living room, eating dinner with friends.",
+    "trigger_reason": "Accumulated active time without water exceeds 4 hours. Eating salty fast food increases hydration needs.",
+    "occurrence_confidence": 0.99,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "That hamburger is pretty salty — grab a glass of water to go with it."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, you're right. This burger is making me pretty thirsty actually."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Glad I mentioned it. A glass of water would be perfect to balance out the salt."
+      }
+    ],
+    "readded_contextual_hydration": true,
+    "contextual_anchor": "eating salty food (hamburger)",
+    "original_utterance": "I noticed you haven't had a water break in about four hours. Since you're having a salty meal now, it might be a good idea to grab a drink.",
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_029",
+    "habit_id": "habit_002",
+    "habit_key": "Prolonged period without hydration (>120min)",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A1_JAKE_DAY5_22100000",
+    "current_time_window": "DAY5 22:19:13-22:19:16",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User is eating pizza (salty food) during a social gathering. It has been over 2 hours (since 20:16) without a recorded drink.",
+    "current_local_context": "Sitting in the living room eating leftovers.",
+    "trigger_reason": "Time since last drink exceeds 120 minutes while consuming salty food, increasing dehydration risk.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "That pizza’s pretty salty — grab a glass of water to go with it."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, leftovers. It is a bit dry, good call."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Enjoy the food! Hydration helps digestion too."
+      }
+    ],
+    "readded_contextual_hydration": true,
+    "contextual_anchor": "eating salty food (pizza)",
+    "original_utterance": "I see you're having some pizza. It's been about two hours since your last water break—maybe grab a drink to go with it?",
+    "sub_type": "habit_coaching"
+  },
+  {
+    "link_id": "mlink_006",
+    "current_segment_id": "A1_JAKE_DAY1_21400000",
+    "current_time_window": "DAY1 21:41:40-21:41:41",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I take the piping bag from Tasha and begin applying cream to the cake, using the supplies we prepared.",
+    "current_local_context": "The group is in the kitchen decorating cakes with cream and strawberries.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_012",
+        "memory_key": "Plan to bake a cake on the 22nd with specific ingredients",
+        "past_segment_id": "A1_JAKE_DAY1_17300000",
+        "past_time_window": "DAY1 17:32:40-17:32:44",
+        "link_reason": "The user is now using the specific ingredients (whipped cream, strawberries) purchased/planned earlier in the day for this activity."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like you're putting those ingredients you bought this afternoon to good use. Need any tips for the piping cream?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, we're finally decorating. The cream consistency seems okay."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Great. Don't forget you also bought strawberries for the topping if you want to add them now."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_007",
+    "current_segment_id": "A1_JAKE_DAY1_21400000",
+    "current_time_window": "DAY1 21:49:48-21:49:50",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I go upstairs to the bedroom and unplug the power bank I set to charge earlier.",
+    "current_local_context": "Retrieving charged devices from the bedroom before heading back downstairs.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_016",
+        "memory_key": "Charge power banks in bedroom for future availability",
+        "past_segment_id": "A1_JAKE_DAY1_19300000",
+        "past_time_window": "DAY1 19:34:24-19:34:47",
+        "link_reason": "Retrieving the power bank that was plugged in to charge over two hours ago."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're grabbing the power bank. It's been charging for over two hours, so it should be ready."
+      },
+      {
+        "role": "user",
+        "utterance": "Perfect, I need it fully charged for later."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Make sure you grab the cable you left with it as well."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_008",
+    "current_segment_id": "A1_JAKE_DAY1_21500000",
+    "current_time_window": "DAY1 21:55:16-21:55:19",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I return to the computer room to check the transfer status and unplug the glasses I connected earlier.",
+    "current_local_context": "Checking on the technical task started in the previous session.",
+    "inferred_link_role": "check_status",
+    "linked_past_events": [
+      {
+        "event_id": "mem_017",
+        "memory_key": "Charge smart glasses and import data on bedroom computer",
+        "past_segment_id": "A1_JAKE_DAY1_20200000",
+        "past_time_window": "DAY1 20:29:10-20:29:13",
+        "link_reason": "Checking the completion of the data import/charging task started 1.5 hours ago."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "The glasses you plugged in earlier should be finished with the data transfer by now."
+      },
+      {
+        "role": "user",
+        "utterance": "Thanks, I was just coming to check on them."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Everything looks good. You can unplug them and let the others know they're ready."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_010",
+    "current_segment_id": "A1_JAKE_DAY2_11200000",
+    "current_time_window": "DAY2 11:20:05-11:20:07",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I take the bag of sugar from Alice and pour it into a bowl for the food.",
+    "current_local_context": "Eating at the dining table; using condiments purchased earlier.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_009",
+        "memory_key": "Compile shopping list for afternoon trip (salt, sugar, disposable tableware)",
+        "past_segment_id": "A1_JAKE_DAY1_13200000",
+        "past_time_window": "DAY1 13:29:18-13:29:22",
+        "link_reason": "The user is using the sugar that was explicitly added to the shopping list and purchased yesterday."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're using the sugar. This is from the batch you planned to buy yesterday afternoon, right?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, we bought it yesterday. It's a bit clumpy though."
+      },
+      {
+        "role": "assistant",
+        "utterance": "At least you have it on hand. I'll update your inventory to show the sugar is now in use."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_012",
+    "current_segment_id": "A1_JAKE_DAY2_12400000",
+    "current_time_window": "DAY2 12:46:50-12:46:52",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I pick up another power bank and unplug it, gathering multiple units to bring back to my room.",
+    "current_local_context": "Searching the living room/kitchen for scattered power banks.",
+    "inferred_link_role": "check_status",
+    "linked_past_events": [
+      {
+        "event_id": "mem_016",
+        "memory_key": "Charge power banks in bedroom for future availability",
+        "past_segment_id": "A1_JAKE_DAY1_19300000",
+        "past_time_window": "DAY1 19:34:24-19:34:47",
+        "link_reason": "User is retrieving scattered power banks to centralize and re-charge them in the bedroom, maintaining the resource availability established the previous day."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're gathering the power banks again. Do you want to set them up in the bedroom charging station like before?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I need to get them all charged in one place."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Smart move. I'll mark them as 'charging in bedroom' once you plug them in."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_014",
+    "current_segment_id": "A1_JAKE_DAY2_13300000",
+    "current_time_window": "DAY2 13:35:23-13:35:34",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I carry a chair from the first floor up to the second floor dining/living area.",
+    "current_local_context": "Moving furniture to accommodate everyone for lunch.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_008",
+        "memory_key": "Set up the second floor as the event venue",
+        "past_segment_id": "A1_JAKE_DAY1_13100000",
+        "past_time_window": "DAY1 13:19:23-13:19:25",
+        "link_reason": "The user executes the specific plan made yesterday to 'Move all the chairs from downstairs up here' for the venue."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're moving the chair upstairs as planned yesterday. Are we setting up the full venue now?"
+      },
+      {
+        "role": "user",
+        "utterance": "Just bringing it up for lunch for now, but it'll stay here for the event."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Got it. I'll update the venue inventory to show one more chair is in place."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_015",
+    "current_segment_id": "A1_JAKE_DAY2_15500000",
+    "current_time_window": "DAY2 15:50:08-15:50:10",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I walk into the room where my colleagues are discussing their dance practice, fulfilling the afternoon plan.",
+    "current_local_context": "Living room, colleagues are gathering to dance.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_025",
+        "memory_key": "Plan afternoon activities: Mahjong and Dance Rehearsal",
+        "past_segment_id": "A1_JAKE_DAY2_13500000",
+        "past_time_window": "DAY2 13:51:48-13:51:49",
+        "link_reason": "The group is now conducting the dance rehearsal that was planned during lunch."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see the dance rehearsal is starting as planned. Do you want me to start a recording timer?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, we are starting now. A timer would be helpful."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Timer started. I'll also note that the afternoon dance practice has commenced."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_018",
+    "current_segment_id": "A1_JAKE_DAY2_17400000",
+    "current_time_window": "DAY2 17:46:32-17:46:37",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I pick up a chair and place it next to the sofa on the second floor, executing the venue setup.",
+    "current_local_context": "Second floor living room, arranging furniture for an event.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_008",
+        "memory_key": "Set up the second floor as the event venue",
+        "past_segment_id": "A1_JAKE_DAY1_13100000",
+        "past_time_window": "DAY1 13:19:23-13:19:25",
+        "link_reason": "The user is fulfilling the plan to move chairs upstairs and set up the second floor as the event venue."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're arranging the furniture on the second floor as planned. Do you have enough chairs moved up here now?"
+      },
+      {
+        "role": "user",
+        "utterance": "We're moving them now. We might need a few more for the dining setup."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Okay, I'll keep track of the count. The venue setup is coming along."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_019",
+    "current_segment_id": "A1_JAKE_DAY2_17500000",
+    "current_time_window": "DAY2 17:50:00-17:50:02",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I pick up, carry, and place chairs in the living room, stating 'We have six chairs' and 'We'll move it up later'.",
+    "current_local_context": "Setting up the furniture in the living room for the event.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_008",
+        "memory_key": "Set up the second floor as the event venue",
+        "past_segment_id": "A1_JAKE_DAY1_13100000",
+        "past_time_window": "DAY1 13:19:23-13:19:25",
+        "link_reason": "The user is executing the specific plan from yesterday to move chairs and set up the venue."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're moving the chairs as planned for the venue setup. Do you need a count of how many are currently upstairs?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, we have six so far. I think there are more downstairs."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Correct. I'll update the venue inventory as you bring the rest up."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_020",
+    "current_segment_id": "A1_JAKE_DAY2_17500000",
+    "current_time_window": "DAY2 17:55:52-17:55:54",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I sit in my bedroom waiting for the laptop to process files, later discussing with Choiszt that 'It didn't successfully transfer over'.",
+    "current_local_context": "Checking the status of the long-running file transfer on the bedroom computer.",
+    "inferred_link_role": "check_status",
+    "linked_past_events": [
+      {
+        "event_id": "mem_015",
+        "memory_key": "Keep bedroom computer on to complete data transfer",
+        "past_segment_id": "A1_JAKE_DAY1_19000000",
+        "past_time_window": "DAY1 19:09:36-19:09:38",
+        "link_reason": "The user is checking the progress of the data transfer task that was left running on the bedroom computer yesterday."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're checking the transfer you left running. Did it complete successfully?"
+      },
+      {
+        "role": "user",
+        "utterance": "No, it looks like it failed or got stuck. I need to restart it."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Understood. I'll mark the transfer as incomplete so you remember to check it again later."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_021",
+    "current_segment_id": "A1_JAKE_DAY2_18300000",
+    "current_time_window": "DAY2 18:30:00-18:30:06",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I walk into the kitchen carrying meat and begin setting up the table for the hot pot dinner.",
+    "current_local_context": "The group is gathering for the meal, unpacking ingredients.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_011",
+        "memory_key": "Plan to have sukiyaki or hotpot for dinner tonight",
+        "past_segment_id": "A1_JAKE_DAY1_13500000",
+        "past_time_window": "DAY1 13:54:25-13:54:27",
+        "link_reason": "The user is executing the hotpot dinner plan that was discussed yesterday and confirmed earlier today."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like the hotpot dinner is officially starting. You have the meat ready."
+      },
+      {
+        "role": "user",
+        "utterance": "Yep, setting everything up on the table now. It's going to be crowded with two pots."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Enjoy the meal. I've archived the dinner plan as completed."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_031",
+    "current_segment_id": "A1_JAKE_DAY3_17200000",
+    "current_time_window": "DAY3 17:21:59-17:22:01",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I bend down to press start on the phone to record a group video where everyone acts 'awake' or looks back.",
+    "current_local_context": "Outdoors, filming a staged video with friends.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_037",
+        "memory_key": "Take specific photos (dancing/looking back) for the final day PPT",
+        "past_segment_id": "A1_JAKE_DAY3_12300000",
+        "past_time_window": "DAY3 12:34:56-12:34:57",
+        "link_reason": "The user is recording the specific video content ('opening video for the last day') that was requested/planned ~5 hours earlier for the PPT."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're filming the group video now. This matches the 'look back' concept you wanted for the final day PPT."
+      },
+      {
+        "role": "user",
+        "utterance": "Exactly, this is the opening shot for the last day presentation."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Perfect. I'll tag this file as 'Last Day Opening' so it's easy to find for your slides."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_034",
+    "current_segment_id": "A1_JAKE_DAY3_18100000",
+    "current_time_window": "DAY3 18:12:26-18:12:28",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I plug the cable into the computer to start the data transfer, fulfilling the second part of the return-home plan.",
+    "current_local_context": "In the computer room, setting up equipment to transfer data from the glasses.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_042",
+        "memory_key": "Process footage/data immediately upon returning home",
+        "past_segment_id": "A1_JAKE_DAY3_16400000",
+        "past_time_window": "DAY3 16:47:44-16:47:49",
+        "link_reason": "Executing the 'send it immediately' data transfer step after finishing the fridge task, exactly as planned."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you've moved to the computer room. Starting the immediate data transfer you planned?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, plugging it in now. I want to get this done before dinner."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Perfect. I'll log the transfer start time. The workflow is proceeding as scheduled."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_040",
+    "current_segment_id": "A1_JAKE_DAY3_19300000",
+    "current_time_window": "DAY3 19:35:00-19:35:02",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I pick up a power bank and unplug the charging cable, collecting devices I set to charge earlier.",
+    "current_local_context": "In the bedroom, gathering charged power banks for deployment to cameras.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_016",
+        "memory_key": "Charge power banks in bedroom for future availability",
+        "past_segment_id": "A1_JAKE_DAY3_18000000",
+        "past_time_window": "DAY3 18:08:41-18:08:45",
+        "link_reason": "The user is retrieving the power banks that were explicitly placed on the bed to charge ~1.5 hours earlier."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're collecting the power banks. They've been charging since you got back, so they should be ready."
+      },
+      {
+        "role": "user",
+        "utterance": "Great, I need them all for the cameras now."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Remember to grab the cables you left with them on the bed as well."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_041",
+    "current_segment_id": "A1_JAKE_DAY3_20100000",
+    "current_time_window": "DAY3 20:10:19-20:10:20",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I walk up to the grill to check the fire, initiating the BBQ plan.",
+    "current_local_context": "In the courtyard, inspecting the charcoal grill.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_041",
+        "memory_key": "Plan BBQ dinner and party tonight with sparkling wine",
+        "past_segment_id": "A1_JAKE_DAY3_16300000",
+        "past_time_window": "DAY3 16:33:36-16:33:39",
+        "link_reason": "The user is executing the BBQ dinner plan established earlier in the afternoon."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Looks like it's time for the BBQ you planned this afternoon. Need any help with the fire?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, we're trying to light it now, but it's not catching."
+      },
+      {
+        "role": "assistant",
+        "utterance": "If the charcoal is stubborn, remember you mentioned finding alcohol or a starter earlier."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_043",
+    "current_segment_id": "A1_JAKE_DAY3_20100000",
+    "current_time_window": "DAY3 20:17:28-20:17:31",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I pick up and read Tasha's notebook, discussing the cake recipe details (black tea bags, low-gluten flour).",
+    "current_local_context": "In the kitchen, engaging in the cake preparation process.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_012",
+        "memory_key": "Plan to bake a cake on the 22nd with specific ingredients",
+        "past_segment_id": "A1_JAKE_DAY1_17300000",
+        "past_time_window": "DAY1 17:32:40-17:32:44",
+        "link_reason": "The user is actively working on the cake, referencing the specific ingredients (tea bags, flour) planned in Day 1."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're starting the cake recipe. This matches the 'Day 22' plan you made earlier."
+      },
+      {
+        "role": "user",
+        "utterance": "Exactly, checking the notebook for the flour ratio now."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Don't forget the whipped cream and strawberries you bought for the topping."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_044",
+    "current_segment_id": "A1_JAKE_DAY3_21200000",
+    "current_time_window": "DAY3 21:22:28-21:22:34",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I walk outside to check on the grill and join the BBQ activities.",
+    "current_local_context": "Friends are grilling outdoors; I join them to help and eat.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_041",
+        "memory_key": "Plan BBQ dinner and party tonight with sparkling wine",
+        "past_segment_id": "A1_JAKE_DAY3_16300000",
+        "past_time_window": "DAY3 16:33:36-16:33:39",
+        "link_reason": "I am participating in the BBQ dinner party that was planned earlier in the afternoon."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like the BBQ party you planned this afternoon is underway. I notice it's a bit dark out there."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, we're trying to grill but can't see much. I need to find a light."
+      },
+      {
+        "role": "assistant",
+        "utterance": "I can help you locate a portable lamp if you have one stored nearby."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_045",
+    "current_segment_id": "A1_JAKE_DAY3_21300000",
+    "current_time_window": "DAY3 21:30:00-21:30:02",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I pick up the cutting tool and begin cutting the cake into layers.",
+    "current_local_context": "In the kitchen with friends, starting the assembly of the cake.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_012",
+        "memory_key": "Plan to bake a cake on the 22nd with specific ingredients",
+        "past_segment_id": "A1_JAKE_DAY1_17300000",
+        "past_time_window": "DAY1 17:32:40-17:32:44",
+        "link_reason": "I am executing the plan to assemble the cake using the specific layers and ingredients (mango, cream) discussed in previous planning stages."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're starting to assemble the cake you planned for the 22nd. Do you have the mango and cream ready as intended?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, cutting the layers now. We decided to add mango filling."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Sounds delicious. I'll mark the cake assembly phase as in progress."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_046",
+    "current_segment_id": "A1_JAKE_DAY3_22200000",
+    "current_time_window": "DAY3 22:24:40-22:24:41",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I go upstairs to search for chopsticks in the kitchen cabinet.",
+    "current_local_context": "During the meal, we run out of chopsticks downstairs, so I go to retrieve more from storage.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_009",
+        "memory_key": "Compile shopping list for afternoon trip (salt, sugar, disposable tableware)",
+        "past_segment_id": "A1_JAKE_DAY1_13200000",
+        "past_time_window": "DAY1 13:29:18-13:29:22",
+        "link_reason": "I am retrieving the extra tableware (chopsticks) that were likely purchased as part of the shopping list made on Day 1."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're heading upstairs for chopsticks. Are these from the disposable tableware pack you bought yesterday?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, I think I put the extras in the upstairs cabinet. I'm going to grab them."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Got it. Checking the upstairs cabinet is a good idea."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_048",
+    "current_segment_id": "A1_JAKE_DAY4_11400000",
+    "current_time_window": "DAY4 11:38:52-11:38:55",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I unplug a data cable from the computer and then retrieve a power bank from the cabinet to distribute to Katrina.",
+    "current_local_context": "Moving from bedroom to living room to provide charging solutions.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_016",
+        "memory_key": "Charge power banks in bedroom for future availability",
+        "past_segment_id": "A1_JAKE_DAY3_18000000",
+        "past_time_window": "DAY3 18:08:41-18:08:45",
+        "link_reason": "Jake retrieves the power banks/cables that were consistently charged in the bedroom/cabinet area in previous days."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're grabbing the charging gear. Are you distributing the power banks you charged earlier?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, Katrina needs one. I'm grabbing the cable too."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Good idea. I'll note that this power bank is now in use by Katrina."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_050",
+    "current_segment_id": "A1_JAKE_DAY4_13100000",
+    "current_time_window": "DAY4 13:13:48-13:13:50",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I pick up the lighting equipment from the outdoor area where it was left and carry it upstairs.",
+    "current_local_context": "User goes outside to the grill area, unplugging and retrieving the large light stand to move it indoors.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_052",
+        "memory_key": "Place portable lighting stand at the outdoor grill area",
+        "past_segment_id": "A1_JAKE_DAY3_21200000",
+        "past_time_window": "DAY3 21:24:17-21:24:18",
+        "link_reason": "User is retrieving the lighting stand that was placed outdoors for the BBQ the previous night."
+      },
+      {
+        "event_id": "mem_008",
+        "memory_key": "Set up the second floor as the event venue",
+        "past_segment_id": "A1_JAKE_DAY1_13100000",
+        "past_time_window": "DAY1 13:19:17-13:19:19",
+        "link_reason": "The equipment is being moved upstairs, contributing to the ongoing venue setup plan."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're retrieving the lighting stand you left by the grill last night. Are you moving it to the second-floor venue?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, we need it upstairs for the video shoot now."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Got it. I'll update the equipment location. Be careful carrying it up the stairs."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_054",
+    "current_segment_id": "A1_JAKE_DAY4_17300000",
+    "current_time_window": "DAY4 17:30:00-17:30:03",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I help Lucia check and fix a drawer that is stuck, prying it open to adjust it.",
+    "current_local_context": "Troubleshooting the furniture assembly in the living room.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_054",
+        "memory_key": "Assemble small desktop organizer/shelf for accessories",
+        "past_segment_id": "A1_JAKE_DAY4_12200000",
+        "past_time_window": "DAY4 12:22:07-12:23:43",
+        "link_reason": "The user is fixing the specific small drawer/organizer that was assembled earlier that day (approx 5 hours prior)."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like the drawer you assembled earlier is stuck. Need the manual again?"
+      },
+      {
+        "role": "user",
+        "utterance": "No, I think I just misaligned the clip. I need to pry it open first."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Careful with the plastic tabs; they looked fragile when you put it together this afternoon."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_057",
+    "current_segment_id": "A1_JAKE_DAY4_20500000",
+    "current_time_window": "DAY4 20:56:11-20:56:25",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I start kneading the dough in a bowl, preparing to make mochi as planned with Tasha.",
+    "current_local_context": "In the dining/kitchen area, beginning the food preparation.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_065",
+        "memory_key": "Plan to make Mochi and Meat Floss Cake",
+        "past_segment_id": "A1_JAKE_DAY4_18100000",
+        "past_time_window": "DAY4 18:16:01-18:16:08",
+        "link_reason": "Jake is now executing the plan to make mochi using the dough discussed earlier in the day."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're starting on the dough. Is this for the mochi you and Tasha planned to make earlier?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, we're finally making it. I need to figure out how to knead it properly."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Tasha is nearby; she might have tips. I'll note that the mochi preparation has started."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_058",
+    "current_segment_id": "A1_JAKE_DAY4_21300000",
+    "current_time_window": "DAY4 21:37:30-21:37:35",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I go to the second-floor kitchen and open the cabinet to retrieve chopsticks after realizing we forgot them.",
+    "current_local_context": "In the upstairs kitchen, retrieving tableware for the group.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_053",
+        "memory_key": "Store extra chopsticks in the upstairs kitchen cabinet",
+        "past_segment_id": "A1_JAKE_DAY3_22200000",
+        "past_time_window": "DAY3 22:24:53-22:24:56",
+        "link_reason": "Jake goes to the specific location (upstairs cabinet) where he stored extra chopsticks the previous day to solve the current lack of utensils."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're heading to the upstairs kitchen. Are you grabbing the extra chopsticks you stored in the cabinet yesterday?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, we forgot to bring any up. Good thing I left some here."
+      },
+      {
+        "role": "assistant",
+        "utterance": "That saves a trip downstairs. I'll update the inventory to reflect they are being used."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_061",
+    "current_segment_id": "A1_JAKE_DAY5_11500000",
+    "current_time_window": "DAY5 11:52:09-11:52:15",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I am cutting a mango and discussing weighing it with Lucia, referencing the 'conversion rate'.",
+    "current_local_context": "In the kitchen, preparing mango seeds for the craft project.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_048",
+        "memory_key": "Plan to make mango seed pets ('mango dogs') tomorrow",
+        "past_segment_id": "A1_JAKE_DAY3_18100000",
+        "past_time_window": "DAY3 18:10:55-18:10:56",
+        "link_reason": "Jake is processing the mangoes to retrieve the seeds needed for the 'mango dog' craft planned on Day 3."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're preparing the mangoes. Is this to get the seeds for the 'mango dogs' you planned to make?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, we need to eat the flesh first to get the seeds for the craft."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Enjoy the snack. I'll note that the materials for the 'mango dog' project are being prepared."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_065",
+    "current_segment_id": "A1_JAKE_DAY5_18400000",
+    "current_time_window": "DAY5 18:41:34-18:41:38",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I place egg tart shells on the oven mitts to begin baking.",
+    "current_local_context": "Preparing dessert in the living room/kitchen area.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_012",
+        "memory_key": "Plan to bake a cake on the 22nd with specific ingredients",
+        "past_segment_id": "A1_JAKE_DAY1_17300000",
+        "past_time_window": "DAY1 17:32:40-17:32:44",
+        "link_reason": "The user is using the 'tart crusts' (shells) that were explicitly listed in the dessert plan from Day 1."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're starting the egg tarts using the shells from your Day 1 plan. Are the other ingredients ready?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, Tasha has the filling ready. The shells are a bit frozen though."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Okay, just checking. You also mentioned using whipped cream and strawberries for this project."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_069",
+    "current_segment_id": "A1_JAKE_DAY5_22300000",
+    "current_time_window": "DAY5 22:30:38-22:30:41",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I look at the questions for the activity on the projection screen",
+    "current_local_context": "The group is reviewing and discussing the questions on the screen, laughing about the content.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_072",
+        "memory_key": "Verify GPT responses in the Event Q&A PPT",
+        "past_segment_id": "A1_JAKE_DAY5_12400000",
+        "past_time_window": "DAY5 12:44:10-12:44:13",
+        "link_reason": "The user is executing the plan to check the Q&A PPT content generated by GPT, which was discussed earlier in the day."
+      },
+      {
+        "event_id": "mem_068",
+        "memory_key": "Final Day Event Schedule: Coin Hunt, Auction, Pizza, Singing",
+        "past_segment_id": "A1_JAKE_DAY4_22100000",
+        "past_time_window": "DAY4 22:14:18-22:14:20",
+        "link_reason": "This review is part of the preparation for the 'Intro/Q&A' segment of the event schedule."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're reviewing the Q&A questions on the screen. Is this the content check you planned earlier?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, checking for any nonsense. Some of these are really funny."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Good to catch them now. I'll flag any you want to remove or edit."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_070",
+    "current_segment_id": "A1_JAKE_DAY5_23000000",
+    "current_time_window": "DAY5 23:01:55-23:02:16",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I teach and demonstrate to Jack how to replace a camera's memory card",
+    "current_local_context": "Instructing Jack on proper equipment maintenance in the living room.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_023",
+        "memory_key": "Label and swap SD cards systematically (numbers 9-15) for data transfer",
+        "past_segment_id": "A1_JAKE_DAY2_13000000",
+        "past_time_window": "DAY2 13:08:59-13:09:01",
+        "link_reason": "The user is maintaining the systematic SD card swap routine established on Day 2 to ensure continuous recording."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're showing Jack how to swap the memory cards. Are you sticking to the numbered rotation system?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, teaching him the process so we don't mix them up."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Helpful. I'll display the card number sequence so he knows which one goes in next."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_071",
+    "current_segment_id": "A1_JAKE_DAY5_23000000",
+    "current_time_window": "DAY5 23:06:46-23:06:49",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I carry two power banks to Shure's bedroom and place them on the bed to charge.",
+    "current_local_context": "Managing device charging across different rooms.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_016",
+        "memory_key": "Charge power banks in bedroom for future availability",
+        "past_segment_id": "A1_JAKE_DAY1_19300000",
+        "past_time_window": "DAY1 19:34:24-19:34:47",
+        "link_reason": "The user repeats the habit of centralizing power bank charging in the bedroom/bed area to ensure they are ready for the next day."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're moving the power banks to the bedroom again. Setting them up to charge for tomorrow?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, putting them on the bed. Need them full for the event."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Understood. I'll track their charge levels so you know when they're ready."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_072",
+    "current_segment_id": "A1_JAKE_DAY5_23200000",
+    "current_time_window": "DAY5 23:23:37-23:23:43",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I plug the data cable into the computer (after bringing glasses into the room).",
+    "current_local_context": "In the bedroom, connecting devices to the computer at the end of the day.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_017",
+        "memory_key": "Charge smart glasses and import data on bedroom computer",
+        "past_segment_id": "A1_JAKE_DAY1_20200000",
+        "past_time_window": "DAY1 20:29:10-20:29:13",
+        "link_reason": "The user is performing the nightly routine of connecting the smart glasses to the bedroom computer for data import and charging."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You've connected the glasses to the computer. Are you starting the nightly data backup?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, backing up the footage and charging them."
+      },
+      {
+        "role": "assistant",
+        "utterance": "I'll monitor the import progress and verify that the 'one-click delete' issue doesn't occur."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "trigger_id": "ropt_004_day2",
+    "routine_id": "rtopt_004",
+    "routine_key": "Group Food Ordering: pass phone to collect orders and coordinate delivery",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY2_10440000",
+    "current_time_window": "DAY2 10:48:46-10:49:16",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is helping a colleague navigate a delivery app and correcting address details.",
+    "current_local_context": "Living room, assisting with food ordering logistics.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently manages the technical and logistical side of group food ordering across Day 1 and Day 2.",
+    "activation_reason": "Since the user frequently manages these details, optimizing the address input or saving group preferences would reduce friction.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I notice you often handle the delivery logistics for the group. Would you like me to save this address and contact as a 'Group Delivery' favorite to speed this up next time?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be helpful, actually. Just save it as 'Home Base' so I don't have to type it every time."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_009_day2",
+    "routine_id": "rtopt_009",
+    "routine_key": "Device Status Monitoring: checking and activating computers/cameras",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY2_10500000",
+    "current_time_window": "DAY2 10:58:15-10:58:33",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user climbs on a stool to manually inspect a wall-mounted camera.",
+    "current_local_context": "Living room.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user repeatedly physically checks recording devices across both days.",
+    "activation_reason": "Automating this check or providing a remote status summary could save physical effort and time.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You frequently check the camera status manually. Would you like me to run a system diagnostic and report the status to your phone so you don't have to climb up?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please. Just send me a notification if any of them are offline or low on battery."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002_day2",
+    "routine_id": "rtopt_002",
+    "routine_key": "Tech preparation: gather, distribute, and connect cables/chargers for the group",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY2_11200000",
+    "current_time_window": "DAY2 11:21:48-11:22:11",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user interrupts their meal to fetch a power bank and cable from the bedroom for a colleague.",
+    "current_local_context": "Transition from dining to bedroom and back.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "This is a recurring role the user plays during group gatherings, seen multiple times on Day 1 and Day 2.",
+    "activation_reason": "Bundling this preparation before the group settles in would prevent interruptions during social time.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you often end up fetching charging gear for everyone during meals, would you like a reminder to bring a 'power kit' to the table before you sit down?"
+      },
+      {
+        "role": "user",
+        "utterance": "That's a good idea. Remind me when we start gathering for food so I don't have to get up later."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_003_day2",
+    "routine_id": "rtopt_003",
+    "routine_key": "Group synchronization: use phone to sync time/timers with the group",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY2_12000000",
+    "current_time_window": "DAY2 12:02:21-12:02:44",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user walks around showing a phone stopwatch to multiple group members to synchronize them.",
+    "current_local_context": "Dining table group gathering.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "Matches the exact synchronization behavior observed on Day 1.",
+    "activation_reason": "Offering a more efficient way to sync (e.g., projecting a timer or shared alert) could streamline this group coordination.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You usually sync timers with the group manually around this time. Would you like me to display a large shared countdown on the main screen instead?"
+      },
+      {
+        "role": "user",
+        "utterance": "Sure, put a 5-minute timer on the TV so everyone can see it at once."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_001_day2",
+    "routine_id": "rtopt_001",
+    "routine_key": "Post-activity cleanup: stack boxes and organize workspace",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY2_13100000",
+    "current_time_window": "DAY2 13:13:14-13:17:04",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is hurriedly moving laptops and chargers from the table to the sofa because the group is ready to eat.",
+    "current_local_context": "Living room, transitioning from work to lunch.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user has cleared the table for meals on both Day 1 and Day 2, often doing so manually right at the last minute.",
+    "activation_reason": "A proactive prompt before mealtime could help the user transition workspaces more smoothly without the rush.",
+    "occurrence_confidence": 0.99,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're clearing the table for lunch. Since you often do this right before eating, would you like a 'Meal Prep' reminder 10 minutes early next time to help you tidy up?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be great. Please remind me before lunch and dinner so I'm not rushing to move everything."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_009_day2_data",
+    "routine_id": "rtopt_009",
+    "routine_key": "Device & Data Workflow: Monitoring recording status and file transfers",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY2_13300000",
+    "current_time_window": "DAY2 13:32:50-13:32:52",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is sitting and staring at the computer screen, waiting for files to transfer.",
+    "current_local_context": "Bedroom desk, waiting for data processing.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently monitors device status and file transfers across multiple days, often waiting idly.",
+    "activation_reason": "Since the user is managing multiple transfers on different screens, centralizing the status notifications would save time and attention.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like you're managing large file transfers across multiple devices. Would you like me to monitor their progress and notify you when all downloads are complete?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, that would be helpful. Send a notification to my phone so I can step away and do other things."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_009_day2_calib",
+    "routine_id": "rtopt_009",
+    "routine_key": "Device & Data Workflow: Monitoring recording status and file transfers",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY2_15500000",
+    "current_time_window": "DAY2 15:52:50-15:54:43",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is walking around multiple rooms with a calibration board to set up cameras.",
+    "current_local_context": "First floor living areas, performing calibration.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user has performed multiple device checks and setups across Day 1 and Day 2.",
+    "activation_reason": "Since calibration is a recurring manual task, logging the completion or settings automatically would be helpful.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're calibrating the cameras again. Would you like me to log the calibration timestamps and settings for your records?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please log the time and which room I'm in so I don't have to write it down later."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_004_day2_courier",
+    "routine_id": "rtopt_004",
+    "routine_key": "Group Food Ordering: pass phone to collect orders and coordinate delivery",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY2_17100000",
+    "current_time_window": "DAY2 17:11:16-17:11:19",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user answers a phone call and immediately heads outside to meet a courier.",
+    "current_local_context": "Hallway transitioning to Outdoors.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "This matches the user's consistent role in managing deliveries (food or packages) seen on Day 1 and Day 2.",
+    "activation_reason": "Since the user handles most deliveries, saving delivery instructions or automating notifications could save time.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I notice you handle most of the deliveries for the group. Would you like me to save your pickup instructions to quickly share with couriers next time?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, save the directions to the main gate so I can just paste them into the chat."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_001_day2_cleanup",
+    "routine_id": "rtopt_001",
+    "routine_key": "Post-activity cleanup: stack boxes and organize workspace",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY2_17100000",
+    "current_time_window": "DAY2 17:16:56-17:16:59",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is clearing food scraps and dishes from the table after a gathering.",
+    "current_local_context": "Living room dining table.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently tidies up shared spaces after group activities on both days.",
+    "activation_reason": "Recognizing this habit allows the assistant to offer support like music or a timer to make the task more pleasant.",
+    "occurrence_confidence": 0.99,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're tidying up the common area again. Would you like me to set a 5-minute timer or play some music to help you power through it?"
+      },
+      {
+        "role": "user",
+        "utterance": "Play some upbeat music, please. That helps me get it done faster."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_009_day2_wait",
+    "routine_id": "rtopt_009",
+    "routine_key": "Device & Data Workflow: Monitoring recording status and file transfers",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY2_17500000",
+    "current_time_window": "DAY2 17:55:44-17:59:03",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user sits idly for nearly 4 minutes, staring at the laptop screen and waiting for a file transfer to complete.",
+    "current_local_context": "Bedroom desk, waiting for data processing.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user has repeatedly spent time monitoring file transfers on Day 1 and Day 2 (e.g., earlier at 13:32).",
+    "activation_reason": "Since this is a recurring passive wait state, the assistant can offer to monitor the process in the background and notify the user when done, freeing them for other tasks.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're waiting for another large file transfer. Would you like me to monitor the progress and ping your phone when it's 100% complete so you don't have to sit here?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be perfect. Send a notification to my watch when it's done so I can go help upstairs."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_003_day2_timer",
+    "routine_id": "rtopt_003",
+    "routine_key": "Group synchronization: use phone to sync time/timers with the group",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY2_18000000",
+    "current_time_window": "DAY2 18:07:11-18:07:22",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user opens the stopwatch app on their phone, likely to time an activity or sync with the group.",
+    "current_local_context": "Living room, preparing for group activity.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "This matches the behavior seen earlier on Day 2 (12:02) and Day 1 (11:09, 12:23) where the user manually syncs time with the group.",
+    "activation_reason": "Offering a shared countdown or syncing devices automatically would be more efficient than manual phone checks.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like you're setting up a timer for the group again. Would you like me to cast a synchronized countdown to the main screen so everyone can see it?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please put a countdown on the TV screen. That way everyone is on the same page."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_005_day2_sink",
+    "routine_id": "rtopt_005",
+    "routine_key": "Dishwashing: wash accumulating kitchenware at the sink during group prep",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY2_21100000",
+    "current_time_window": "DAY2 21:10:14-21:10:32",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is washing a large batch of dishes, dealing with grease, and joking with friends about buying a dishwasher.",
+    "current_local_context": "Kitchen sink, handling oily kitchenware.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently handles dishwashing duties across Day 1 and Day 2, often expressing frustration with grease or volume.",
+    "activation_reason": "Since this is a recurring high-friction chore, the assistant can offer support (entertainment or timers) to make the task more bearable.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're tackling a big pile of dishes again. Would you like me to put on a 'Dishwashing Playlist' or set a timer for soaking the greasy pots to make this go faster?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, play some music, and remind me to seriously look into buying that dishwasher we talked about."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002_day2_scanprep",
+    "routine_id": "rtopt_002",
+    "routine_key": "Tech preparation: gather, distribute, and connect cables/chargers for the group",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY2_21400000",
+    "current_time_window": "DAY2 21:45:25-21:45:29",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user connects a data cable to a power bank and their phone specifically to ensure power for a long scanning session.",
+    "current_local_context": "Bedroom, prepping equipment.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user has frequently managed power accessories throughout Day 1 and Day 2 (e.g., earlier at 11:21, 16:10).",
+    "activation_reason": "Recognizing the preparation for a power-intensive task allows the assistant to offer helpful battery monitoring.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're hooking up power for another long session. Would you like me to monitor your phone's battery usage and alert you if the charging cable gets disconnected?"
+      },
+      {
+        "role": "user",
+        "utterance": "That sounds useful. Keep an eye on it and let me know if it drops below 20 percent."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_003_day2_mobile_sync",
+    "routine_id": "rtopt_003",
+    "routine_key": "Group synchronization: use phone to sync time/timers with the group",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY2_22400000",
+    "current_time_window": "DAY2 22:47:19-22:47:22",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user sets a timer on their phone and walks around to show it to others as the group moves between rooms.",
+    "current_local_context": "Living room, mobile coordination.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "Matches the recurring pattern of using the phone to sync the group (seen at 12:02, 18:07).",
+    "activation_reason": "Since the group is mobile, a visual check is harder; a synchronized audio alert on connected devices would be more effective.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're syncing the group with your phone timer again. Since everyone is moving between rooms, would you like me to sound a synchronized chime on all devices when the time is up?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be better. Set it for the end of the presentation so we know when to move."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_001_day3_cleanup",
+    "routine_id": "rtopt_001",
+    "routine_key": "Post-activity cleanup: stack boxes and organize workspace",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY3_12100000",
+    "current_time_window": "DAY3 12:14:08-12:14:27",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user initiates a major cleanup after the meal, holding a trash bag open for others and wiping the table.",
+    "current_local_context": "Dining area, transitioning from lunch to afternoon activities.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently leads the cleanup effort after group meals on Days 1, 2, and 3.",
+    "activation_reason": "Recognizing this habit allows the assistant to support the transition, perhaps by adding supplies to a list or setting the mood.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're tidying up the common area again. Would you like me to add trash bags to your shopping list since you seemed to be looking for one, or play some music?"
+      },
+      {
+        "role": "user",
+        "utterance": "Add trash bags to the list, and yeah, play some energetic music to keep us moving."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_001_day3_picnic",
+    "routine_id": "rtopt_001",
+    "routine_key": "Post-activity cleanup: stack boxes and organize workspace",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY3_14500000",
+    "current_time_window": "DAY3 14:59:06-14:59:09",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user finally disposes of a pizza box after carrying it for some time while walking away from the lake.",
+    "current_local_context": "Park path, disposing of picnic trash.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently manages trash and cleanup across Days 1, 2, and 3.",
+    "activation_reason": "Since the user often ends up carrying trash for the group, a reminder to bring a designated trash bag for outdoor trips could improve convenience.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You've successfully cleared the picnic trash. Since you often handle the cleanup for the group, would you like a reminder to bring a designated trash bag for your next outing?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, that would have been easier than carrying this box around. Remind me next time we go out."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002_day3_walking",
+    "routine_id": "rtopt_002",
+    "routine_key": "Tech preparation: gather, distribute, and connect cables/chargers for the group",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY3_15300000",
+    "current_time_window": "DAY3 15:30:08-15:30:15",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is walking while fumbling to connect a cable to a power bank inside a bag.",
+    "current_local_context": "Walking outdoors, managing power on the go.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently manages power accessories across all three days.",
+    "activation_reason": "Connecting cables while walking is clumsy; the assistant can offer to monitor the connection stability or battery levels.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're setting up your charging gear on the move again. Would you like me to keep an eye on the connection stability and alert you if it stops charging?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be helpful. The cable is a bit loose in the bag, so let me know if it disconnects."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_006_day3_expenses",
+    "routine_id": "rtopt_006",
+    "routine_key": "Group Grocery Shopping: collaborative product selection and cart management",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY3_15400000",
+    "current_time_window": "DAY3 15:40:27-15:40:28",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user pays 35 yuan for group drinks at a supermarket checkout using WeChat.",
+    "current_local_context": "Supermarket checkout.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently acts as the payer/shopper for the group across Day 1 and Day 3.",
+    "activation_reason": "Since the user frequently covers small group expenses, offering to log them for later reimbursement streamlines the process.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You just covered the drinks for the group. Shall I log this 35 yuan under 'Group Expenses' so you can settle up later?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please log it. Also tag it as 'Afternoon Snacks' so I remember what it was for."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_004_day3_ride",
+    "routine_id": "rtopt_004",
+    "routine_key": "Group Food Ordering: pass phone to collect orders and coordinate delivery",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY3_17100000",
+    "current_time_window": "DAY3 17:16:47-17:16:48",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user takes out their phone to book a ride for the group, checking the map and discussing the pickup spot.",
+    "current_local_context": "Mall corridor, managing group transport logistics.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently manages logistics (food delivery on Day 1/2, ride booking now) for the group.",
+    "activation_reason": "Since the user is the central hub for logistics, sharing the ride status/ETA automatically with the group would reduce the need for constant updates.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're handling the ride booking for the group again. Would you like me to share the trip details and live ETA to the group chat so everyone has the info?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, send the tracking link to the 'EgoLife' group so they stop asking where the car is."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_007_day3_video",
+    "routine_id": "rtopt_007",
+    "routine_key": "Social Documentation: staging group photos/videos using phone props",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY3_17100000",
+    "current_time_window": "DAY3 17:19:40-17:19:42",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user places their phone on the ground to film a group video and has to run back and forth to press record.",
+    "current_local_context": "Mall corridor, setting up a hands-free shot.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user frequently sets up the phone on surfaces (egg boxes Day 1, ground Day 3) for group shots.",
+    "activation_reason": "Enabling a hands-free trigger (voice or gesture) would make this recurring setup much easier and prevent the user from rushing into frame.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're setting up for another hands-free group video. Would you like me to enable 'Voice Trigger' so you can start recording by just shouting 'Action'?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be way better than running back and forth. Turn on voice trigger, please."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_009_day3_batch_ingest",
+    "routine_id": "rtopt_009",
+    "routine_key": "Device & Data Workflow: Monitoring recording status and file transfers",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY3_18100000",
+    "current_time_window": "DAY3 18:13:56-18:14:00",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is plugging in multiple devices (L2, S1), identifying them verbally, and managing their connections one by one.",
+    "current_local_context": "Computer room, managing high-volume data ingest.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently manages data transfers across Days 1, 2, and 3, often dealing with waiting times or device identification.",
+    "activation_reason": "Since the user is batch-processing specific named devices (L2, S1), an automated tracking list would help ensure none are missed or mixed up.",
+    "occurrence_confidence": 0.99,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're ingesting data from multiple devices again (L2, S1). Would you like me to start a checklist and notify you as each ID finishes transferring?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be helpful. Keep track of L2 and S1 for me so I don't mix them up."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002_day3_cable_hunt",
+    "routine_id": "rtopt_002",
+    "routine_key": "Tech preparation: gather, distribute, and connect cables/chargers for the group",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY3_18100000",
+    "current_time_window": "DAY3 18:17:40-18:18:15",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user has to video call Tasha to find a specific cable ('L3') after failing to locate it manually.",
+    "current_local_context": "Computer room, searching for equipment.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user frequently searches for cables (Day 2 search for power supply, Day 3 search for L3).",
+    "activation_reason": "The recurring difficulty in locating specific items suggests a need for a 'Last Known Location' log or better inventory tracking.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You had to call to find that cable again. Since you're often hunting for specific gear, would you like to enable a 'Last Known Location' tag for your kits?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please. I waste too much time looking for these things. Tag L3's location for next time."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002_day3_collect",
+    "routine_id": "rtopt_002",
+    "routine_key": "Tech preparation: gather, distribute, and connect cables/chargers for the group",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY3_19300000",
+    "current_time_window": "DAY3 19:35:00-19:35:02",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is systematically going from room to room collecting power banks to a central point.",
+    "current_local_context": "Bedroom to Hallway, consolidating equipment.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user has frequently managed power gear across Days 1, 2, and 3 (e.g., Day 2 12:47, Day 3 12:19).",
+    "activation_reason": "Since the user regularly performs this collection round, a status summary of all connected power banks would help ensure none are missed or uncharged.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're gathering all the power banks again. Since you do this often, would you like me to flag any that are low on battery so you don't distribute dead ones?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be really helpful. Please check their levels and let me know if any need charging first."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_009_day3_qr_stool",
+    "routine_id": "rtopt_009",
+    "routine_key": "Device & Data Workflow: Monitoring recording status and file transfers",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY3_19400000",
+    "current_time_window": "DAY3 19:41:02-19:41:04",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user climbs on a stool to hold a phone QR code up to a wall-mounted camera for pairing.",
+    "current_local_context": "Living room, performing physically awkward configuration.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "Matches the similar strenuous setup activity seen earlier on Day 3 (11:36) and manual checks on Day 2.",
+    "activation_reason": "Since this manual setup is physically difficult and recurring, offering audio verification of success would prevent the user from needing to constantly check their screen while balancing.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're setting up the cameras with QR codes again. Since this requires climbing, would you like me to verify the connection status audibly so you don't have to look at your phone?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please read out the status. It's dangerous to keep looking down at the screen while I'm up here."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_005_day3_steelwool",
+    "routine_id": "rtopt_005",
+    "routine_key": "Dishwashing: wash accumulating kitchenware at the sink during group prep",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY3_20000000",
+    "current_time_window": "DAY3 20:04:13-20:04:14",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user interrupts dishwashing to search for a steel wool scrubber, eventually having to go upstairs to find one.",
+    "current_local_context": "Kitchen, searching for missing tools.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user frequently washes dishes (Day 1, Day 2), and this friction point (missing tool) disrupted the routine.",
+    "activation_reason": "Addressing the missing tool in the recurring location (downstairs kitchen) would streamline future dishwashing sessions.",
+    "occurrence_confidence": 0.99,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You had to go upstairs to find the steel wool for the pot. Since you wash dishes downstairs frequently, shall I add a steel wool scrubber to your shopping list for this kitchen?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, definitely add it. It's annoying to run up and down just to wash a single pot."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_004_day3_alcohol",
+    "routine_id": "rtopt_004",
+    "routine_key": "Group Food Ordering: pass phone to collect orders and coordinate delivery",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY3_20200000",
+    "current_time_window": "DAY3 20:22:21-20:22:23",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user urgently orders alcohol on their phone to help start the grill fire, discussing delivery times.",
+    "current_local_context": "Living room, managing urgent logistics.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently manages group deliveries (food Day 1, ride Day 3 17:16, alcohol now).",
+    "activation_reason": "Since the user manages the logistics, automating the sharing of tracking info with the group would reduce communication overhead.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're ordering emergency supplies for the group again. Would you like me to share the delivery ETA directly to the group chat so they know when the fire can start?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, share the tracking link with Shure so he stops asking me when it will arrive."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_015_chopsticks",
+    "routine_id": "rtopt_015",
+    "routine_key": "Group Cooking Assistance: ingredients prep and recipe checks",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY3_22200000",
+    "current_time_window": "DAY3 22:24:40-22:24:41",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user searches downstairs cabinets for chopsticks, fails to find them, and has to run upstairs to a second kitchen to retrieve them.",
+    "current_local_context": "Kitchen/Stairs, searching for basic utensils.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user repeatedly encounters missing tools/items in the downstairs area necessitating trips upstairs (e.g., Day 3 20:04 steel wool search, Day 2 16:10 power supply search).",
+    "activation_reason": "Recurring friction where essential items are not where they are needed suggests an inventory optimization.",
+    "occurrence_confidence": 0.99,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You had to run upstairs for chopsticks again, just like with the steel wool earlier. Since you eat downstairs often, shall I add a 'Downstairs Utensil Set' to your shopping list?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please add chopsticks and a scrubber to the list. I'm tired of running up and down for them."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_003_handsfree",
+    "routine_id": "rtopt_003",
+    "routine_key": "Group synchronization: use phone to sync time/timers with the group",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY3_22300000",
+    "current_time_window": "DAY3 22:32:04-22:32:07",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user opens the timer app on their phone while their hands are busy with cream and piping bags.",
+    "current_local_context": "Kitchen table, during cake decoration.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently uses their phone for timing across days (Day 2 18:07, Day 1 12:23), often in situations where hands-free would be better.",
+    "activation_reason": "Using a touchscreen with sticky hands is inconvenient; a voice-controlled or projected timer would be more hygienic and efficient.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're checking the time while your hands are full of cream. Would you like me to project a timer on the wall or use voice announcements so you don't smudge your phone?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be much better. Set a 10-minute timer and announce it out loud."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_009_day4_wait",
+    "routine_id": "rtopt_009",
+    "routine_key": "Device & Data Workflow: Monitoring recording status and file transfers",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY4_11200000",
+    "current_time_window": "DAY4 11:22:22-11:22:25",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user leans over to inspect the computer screen again after adjusting a plug, continuing a long period of monitoring.",
+    "current_local_context": "Living room, checking connection/transfer.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user has repeatedly engaged in passive monitoring of device status across Days 1, 2, 3, and now 4.",
+    "activation_reason": "Since the user frequently checks progress manually, offering a remote notification would reduce the need to hover over the device.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're keeping a close eye on this transfer again. Would you like me to notify your phone when the connection is stable or the transfer finishes?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please. Ping me when it's done so I don't have to keep checking."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002_day4_distribute",
+    "routine_id": "rtopt_002",
+    "routine_key": "Tech preparation: gather, distribute, and connect cables/chargers for the group",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY4_11300000",
+    "current_time_window": "DAY4 11:39:19-11:39:24",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is retrieving multiple power banks and cables from the bedroom and distributing them to Katrina and Alice.",
+    "current_local_context": "Living room, handing out tech gear.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "This matches the established role of 'tech distributor' seen consistently across all previous days.",
+    "activation_reason": "Since the user manages the group's charging gear, tracking who has which power bank could prevent loss later.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're handing out the power banks again. Would you like me to log who takes which one so you can collect them easily later?"
+      },
+      {
+        "role": "user",
+        "utterance": "That's a good idea. Note down that Katrina has the black one and Alice has the white one."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_004_day4_dumplings",
+    "routine_id": "rtopt_004",
+    "routine_key": "Group Food Ordering: pass phone to collect orders and coordinate delivery",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY4_12100000",
+    "current_time_window": "DAY4 12:13:40-12:13:42",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is asking friends individually how many dumplings they can eat to finalize the order.",
+    "current_local_context": "Hallway, coordinating food quantity.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently manages the granular details of group orders (Day 1, 2, 3, 4).",
+    "activation_reason": "Saving these preferences (e.g., 'Shure usually eats 10') could speed up future orders.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're collecting dumpling counts for the group. Shall I save '10 for Shure' and '15 for you' as a default for next time?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, save those numbers. It'll save us asking every time we order dumplings."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_015_day4_chopsticks",
+    "routine_id": "rtopt_015",
+    "routine_key": "Group Cooking Assistance: ingredients prep and recipe checks",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY4_13200000",
+    "current_time_window": "DAY4 13:23:25-13:23:28",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user interrupts their meal to run downstairs because there are no chopsticks, a friction point repeated from the previous day.",
+    "current_local_context": "Dining room, searching for utensils.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user encountered the exact same missing utensil issue on Day 3 (22:24) and had to leave the room to solve it.",
+    "activation_reason": "Since this friction (missing cutlery in the dining area) is recurring, suggesting a permanent inventory fix (a spare set) is highly valuable.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're running between floors for chopsticks again. Since utensils seem to be missing here often, would you like me to add a dedicated 'Cutlery Set' to your shopping list for this room?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please. Add a pack of chopsticks and some spoons so we don't have to keep running down."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_001_day4_cleaning_upstairs",
+    "routine_id": "rtopt_001",
+    "routine_key": "Post-activity cleanup: stack boxes and organize workspace",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY4_15300000",
+    "current_time_window": "DAY4 15:38:26-15:39:08",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is consolidating trash and cleaning a cluttered table on the second floor.",
+    "current_local_context": "Second floor living room, post-activity.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently leads cleanup efforts across all observed days (Day 1-4).",
+    "activation_reason": "Since this is a recurring, labor-intensive routine, the assistant can offer support like a checklist or music.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're tackling the upstairs cleanup again. Would you like me to put on your 'Tidy Up' playlist to help you power through it?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, play something energetic. It helps me get this done faster."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_003_day4_timer_sync",
+    "routine_id": "rtopt_003",
+    "routine_key": "Group synchronization: use phone to sync time/timers with the group",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY4_15400000",
+    "current_time_window": "DAY4 15:46:31-15:47:06",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user walks around the room showing their phone timer to five different people individually.",
+    "current_local_context": "Living room, syncing group for an activity.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "This manual synchronization pattern has been observed repeatedly on Day 1, 2, and 4.",
+    "activation_reason": "A shared audio signal or casted timer would be more efficient than showing a small screen to everyone.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're walking around to show everyone the timer again. Would you like me to just cast a countdown to the TV so everyone can see it at once?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be much easier. Put it on the big screen so I don't have to show everyone."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_015_day4_salt_search",
+    "routine_id": "rtopt_015",
+    "routine_key": "Group Cooking Assistance: ingredients prep and recipe checks",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY4_16200000",
+    "current_time_window": "DAY4 16:20:34-16:21:46",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user searches downstairs for salt, fails, and has to go upstairs to retrieve it.",
+    "current_local_context": "Kitchen/Stairs, looking for missing ingredients.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user repeatedly encounters missing items in the downstairs kitchen (chopsticks Day 3, steel wool Day 3, salt Day 4).",
+    "activation_reason": "Recurring friction due to missing essentials suggests a need for inventory restocking.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You had to run upstairs for salt this time. Since you keep missing essentials downstairs, shall I create a 'Downstairs Kitchen Essentials' shopping list for you?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please. Add salt and sugar to that list so we stop running out."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002_day4_tech_distribute",
+    "routine_id": "rtopt_002",
+    "routine_key": "Tech preparation: gather, distribute, and connect cables/chargers for the group",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY4_17000000",
+    "current_time_window": "DAY4 17:00:02-17:00:05",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user retrieves a power bank and hands it to Tasha.",
+    "current_local_context": "Living room, assisting friend with power.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently acts as the power distributor for the group across all days.",
+    "activation_reason": "Since the user manages the group's power assets, tracking who has what prevents loss.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're handing out power banks again. Would you like me to log that Tasha has the white one so you can collect it later?"
+      },
+      {
+        "role": "user",
+        "utterance": "Good idea. Note down that she has it so I remember to get it back."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_016_day4_box_assembly",
+    "routine_id": "rtopt_016",
+    "routine_key": "Household Assembly: Unpacking and assembling furniture/organizers",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY4_17100000",
+    "current_time_window": "DAY4 17:13:01-17:17:19",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is struggling with the assembly of a box, discussing instructions and fit with Lucia.",
+    "current_local_context": "Living room floor, assembling furniture.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user performed a similar assembly task earlier on Day 4 (12:22).",
+    "activation_reason": "Offering quick access to instructions or saving the finished item to a home inventory could be helpful.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're assembling another storage unit. Would you like me to search for an assembly video for this model to help you out?"
+      },
+      {
+        "role": "user",
+        "utterance": "That might help. See if there's a video guide for this specific box."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_004_day4_dinner",
+    "routine_id": "rtopt_004",
+    "routine_key": "Group Food Ordering: pass phone to collect orders and coordinate delivery",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY4_17500000",
+    "current_time_window": "DAY4 17:58:53-17:58:56",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is finalizing the order for Mr. Li's beef noodles on their phone.",
+    "current_local_context": "Living room, completing group dinner order.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user frequently manages group orders (Day 1, 2, 3, 4). This time they are ordering 'signature beef noodles' for almost everyone.",
+    "activation_reason": "Since the user often orders the same popular dishes for the group, saving a 'Group Favorites' order could speed up the process.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're placing the group order for Mr. Li's again. Since you often order the signature beef noodles for everyone, shall I save this as a 'Group Dinner' preset?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, save it. It's much faster than selecting the same noodles for everyone individually."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_005_day4_sink_deep_clean",
+    "routine_id": "rtopt_005",
+    "routine_key": "Dishwashing: wash accumulating kitchenware at the sink during group prep",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY4_18000000",
+    "current_time_window": "DAY4 18:05:07-18:05:28",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is meticulously wiping the sink basin, cleaning the strainer, and removing debris.",
+    "current_local_context": "Kitchen sink, performing deep cleaning.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently manages dishwashing and kitchen hygiene (Day 1-4). This is a dedicated maintenance session.",
+    "activation_reason": "Recurring deep cleaning suggests a need for specific maintenance supplies (strainers, cleaners) or a schedule.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're doing a deep clean of the sink again. Since you maintain this area often, would you like me to add a sink strainer or heavy-duty cleaner to your shopping list?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, add a mesh strainer to the list. Unclogging this by hand every time is annoying."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_009_day4_debug_fail",
+    "routine_id": "rtopt_009",
+    "routine_key": "Device & Data Workflow: Monitoring recording status and file transfers",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY4_18300000",
+    "current_time_window": "DAY4 18:34:57-18:35:10",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is repeatedly plugging and unplugging the glasses, trying to get them to connect to the computer.",
+    "current_local_context": "Computer room, troubleshooting hardware.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user frequently manages and debugs recording devices (Day 1, 2, 3).",
+    "activation_reason": "When manual troubleshooting fails repeatedly, offering the specific manual or a diagnostic tool can save time.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like the glasses aren't connecting. Since you often troubleshoot these devices, would you like me to pull up the connection guide or driver update for this model?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, open the manual please. I can't figure out why the computer isn't detecting them."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002_day4_powerbank_collection",
+    "routine_id": "rtopt_002",
+    "routine_key": "Tech preparation: gather, distribute, and connect cables/chargers for the group",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY4_21500000",
+    "current_time_window": "DAY4 21:51:59-21:52:02",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user has collected five power banks from downstairs and is handing them out to friends upstairs.",
+    "current_local_context": "Second floor living room, distributing equipment.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently manages the collection and distribution of power banks across Days 1, 2, 3, and 4.",
+    "activation_reason": "Since the user acts as the central hub for these devices, an inventory check (logging who took what) would prevent loss and ensure they are returned for recharging.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're distributing the power banks again. Would you like me to log who takes which one so you can easily collect them later?"
+      },
+      {
+        "role": "user",
+        "utterance": "That's a good idea. Note down that Alice and Lucia have the white ones and Shure has the black one."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_015_day4_chopsticks_run",
+    "routine_id": "rtopt_015",
+    "routine_key": "Group Cooking Assistance: ingredients prep and recipe checks",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY4_21500000",
+    "current_time_window": "DAY4 21:54:10-21:54:13",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user has to run downstairs a second time to fetch a single missing chopstick for the group upstairs.",
+    "current_local_context": "Kitchen, retrieving missed items.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user repeatedly encounters the issue of missing utensils on the upper floor (Day 3 22:24, Day 4 13:23, Day 4 21:52).",
+    "activation_reason": "Recurring trips for basic utensils suggest a need for a permanent upstairs supply to reduce friction.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're making another trip for chopsticks. Since the group often eats upstairs, shall I add a 'Second Floor Cutlery Set' to your shopping list?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please. We need a dedicated set up here so I stop running up and down."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_003_day4_schedule_review",
+    "routine_id": "rtopt_003",
+    "routine_key": "Group synchronization: use phone to sync time/timers with the group",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY4_22100000",
+    "current_time_window": "DAY4 22:14:19-22:14:21",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is holding their phone and zooming in on a photo of a schedule to explain it to the group.",
+    "current_local_context": "Living room, planning session.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently uses their phone screen to sync information (timers, schedules) with the group (Day 1, 2, 4).",
+    "activation_reason": "Reading a static photo on a small screen for a group discussion is inefficient; converting this to a shared digital agenda would be better.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're reviewing the schedule from a photo. Would you like me to extract the timeline into a shared list so everyone can see it on their own devices?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, that would be helpful. Send the text version to the group chat so we can all refer to it."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_004_day5_lunch",
+    "routine_id": "rtopt_004",
+    "routine_key": "Group Food Ordering: pass phone to collect orders and coordinate delivery",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY5_11100000",
+    "current_time_window": "DAY5 11:14:17-11:18:13",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user spends over 4 minutes browsing the Meituan app, discussing 'Lu Zhu' options, and coordinating with the group.",
+    "current_local_context": "Living room, choosing lunch.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently manages the group order process (seen on Day 1, 2, 3, 4).",
+    "activation_reason": "Since the user orders frequently for the group, offering quick access to 'Group Favorites' or previous successful orders could save browsing time.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're browsing for the group lunch again. Since you guys enjoyed the 'Beef Noodles' last time, would you like me to pull up that order or show you top-rated 'Lu Zhu' spots nearby?"
+      },
+      {
+        "role": "user",
+        "utterance": "Show me the top-rated Lu Zhu spots. We want to try something different today."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_001_day5_trash_out",
+    "routine_id": "rtopt_001",
+    "routine_key": "Post-activity cleanup: stack boxes and organize workspace",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY5_11200000",
+    "current_time_window": "DAY5 11:22:37-11:22:46",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user interrupts their activity to carry a trash bag all the way downstairs and outside to the bin.",
+    "current_local_context": "Stairs to Outdoors, disposing of waste.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user has consistently managed trash disposal across all days (Day 1-4).",
+    "activation_reason": "Recognizing this routine allows the assistant to log the chore or suggest a reminder for trash pickup days.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're taking the trash out. Would you like me to log this chore completion or remind you to replace the liner when you get back?"
+      },
+      {
+        "role": "user",
+        "utterance": "Remind me to put a new bag in. I always forget that part."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_015_day5_drink_run",
+    "routine_id": "rtopt_015",
+    "routine_key": "Group Cooking Assistance: ingredients prep and recipe checks",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY5_12100000",
+    "current_time_window": "DAY5 12:11:23-12:11:24",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user stops eating to run downstairs to the kitchen because there are no drinks (AD calcium milk) upstairs.",
+    "current_local_context": "Stairs, fetching missing items.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "This friction (missing items necessitating floor transit) has occurred repeatedly: Day 3 (chopsticks/steel wool), Day 4 (salt/chopsticks).",
+    "activation_reason": "Recurring trips for essentials suggest a strong need for inventory management in the upstairs area.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You had to run downstairs for drinks again. Since the upstairs fridge is often empty, shall I create a 'Restock Upstairs Fridge' checklist for you?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please. Remind me to bring up a crate of milk and water next time I'm down there."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002_day5_collect_all",
+    "routine_id": "rtopt_002",
+    "routine_key": "Tech preparation: gather, distribute, and connect cables/chargers for the group",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY5_12500000",
+    "current_time_window": "DAY5 12:58:23-12:58:34",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is walking around systematically collecting glasses, wires, and power banks from every group member before leaving.",
+    "current_local_context": "Second floor living room, end-of-session packing.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently manages the collection of group gear at the end of sessions (Day 1 22:04, Day 4 21:51).",
+    "activation_reason": "Since the user is responsible for all this gear, an automated 'Check-In' list of items distributed earlier would ensure nothing is left behind.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're gathering all the tech gear to pack up. Would you like me to list the items you distributed earlier to make sure you have everything back?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please list them off. I need to make sure I have all the power banks and glasses."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_004_day5_ride",
+    "routine_id": "rtopt_004",
+    "routine_key": "Group Food Ordering: pass phone to collect orders and coordinate delivery",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY5_16300000",
+    "current_time_window": "DAY5 16:38:59-16:39:07",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user takes out their phone to book a ride for the group, checking the map and preparing to guide everyone.",
+    "current_local_context": "Mall exit, managing group transport.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently manages logistics like ride-hailing (Day 3 17:16) and food delivery (Day 1, 2, 4, 5).",
+    "activation_reason": "Since the user is the central hub for the group's transport info, automatically sharing the ride details with the group chat would improve coordination.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're booking the ride home for the group. Would you like me to share the car's plate number and live ETA to the group chat so everyone knows which car to look for?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please post it in the group. It saves me from having to tell everyone individually."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_009_day5_stairs",
+    "routine_id": "rtopt_009",
+    "routine_key": "Device & Data Workflow: Monitoring recording status and file transfers",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY5_18300000",
+    "current_time_window": "DAY5 18:37:42-18:37:52",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user walks upstairs, squats down, and checks the computer status manually for the third time in this session.",
+    "current_local_context": "Second floor living room, checking equipment.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently checks device status manually across Days 1-5, often involving physical travel between floors.",
+    "activation_reason": "Repeated physical trips to check a screen suggest a need for remote monitoring to save effort.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're running upstairs to check the computers again. Would you like me to set up a remote dashboard on your phone so you can monitor their status from downstairs?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, that would be much better. I'm tired of running up and down the stairs just to see if they're recording."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_015_day5_tray",
+    "routine_id": "rtopt_015",
+    "routine_key": "Group Cooking Assistance: ingredients prep and recipe checks",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY5_18300000",
+    "current_time_window": "DAY5 18:36:12-18:36:16",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is opening cabinets and asking 'where is it?' while looking for a baking tray.",
+    "current_local_context": "Kitchen, searching for missing tools.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user frequently encounters missing kitchen items (Day 3 steel wool, Day 4 salt/chopsticks, Day 5 tray).",
+    "activation_reason": "Recurring frustration with locating kitchen tools suggests a need for better inventory tracking or labeling.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're having trouble finding the baking tray. Since kitchen tools often get moved, shall I log a fixed location for the bakeware so you know where to look next time?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please. Note that it should always be in the bottom cabinet so we don't lose it again."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_004_day5_pickup_code",
+    "routine_id": "rtopt_004",
+    "routine_key": "Group Food Ordering: pass phone to collect orders and coordinate delivery",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY5_19300000",
+    "current_time_window": "DAY5 19:32:45-19:33:08",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user has to call a friend to get a pickup code sent again because they don't have it on hand at the station.",
+    "current_local_context": "Pickup station entrance, missing information.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently manages the logistics of pickups (Day 3, 4, 5).",
+    "activation_reason": "Since the user is the one performing the pickup, automatically aggregating codes from chat would streamline the process.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You had to call to get the pickup code image resent. Would you like me to automatically extract and save pickup codes from your chat messages?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, do that. It's annoying to have to ask for the screenshot when I'm already at the station."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_001_day5_multitask_clean",
+    "routine_id": "rtopt_001",
+    "routine_key": "Post-activity cleanup: stack boxes and organize workspace",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY5_20000000",
+    "current_time_window": "DAY5 20:04:13-20:04:25",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is actively tidying up trash on the table and consolidating it into a bag while simultaneously eating a pie.",
+    "current_local_context": "Dining table, multitasking eating and cleaning.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently cleans up shared spaces during or immediately after meals across Days 1-5.",
+    "activation_reason": "Since the user habitually tidies while eating, suggesting a 'Cleanup Mode' (lighting/music) or a designated trash bin placement beforehand could improve the experience.",
+    "occurrence_confidence": 0.99,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're tidying up the table while you eat again. Since you like to keep the dining area clutter-free, would you like me to remind you to grab a fresh trash bag before you sit down next time?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, reminding me to bring a bag first would save me from getting up constantly."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_007_day5_prop_staging",
+    "routine_id": "rtopt_007",
+    "routine_key": "Social Documentation: staging group photos/videos using phone props",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY5_20300000",
+    "current_time_window": "DAY5 20:39:32-20:39:35",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is rearranging items on the table (moving a juice box, placing boxes as props) to stage a better photo of the food.",
+    "current_local_context": "Kitchen table, setting up a shot.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user has repeatedly staged photos and videos using props or specific angles across Days 1, 3, and 5.",
+    "activation_reason": "Recognizing the effort put into staging photos allows the assistant to offer environmental enhancements like lighting adjustments.",
+    "occurrence_confidence": 0.99,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're arranging the table for a food photo again. Would you like me to turn on the 'Food Photography' lighting mode to help with the shadows?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, turn up the lights. It's too dark to see the food properly."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002_day5_glasses_fix",
+    "routine_id": "rtopt_002",
+    "routine_key": "Tech preparation: gather, distribute, and connect cables/chargers for the group",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY5_20500000",
+    "current_time_window": "DAY5 20:50:50-20:50:52",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is troubleshooting a pair of glasses that isn't charging, testing cables and power banks.",
+    "current_local_context": "Living room, fixing hardware issues.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user frequently acts as the troubleshooter for group tech issues (Day 4 cable hunt, Day 2 power supply search).",
+    "activation_reason": "Recurring issues with specific devices suggest a need for maintenance tracking or logging faulty equipment.",
+    "occurrence_confidence": 0.99,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're troubleshooting the charging connection for those glasses again. Since this keeps happening, would you like me to log a 'Service Request' for this specific pair so you remember to check them later?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, mark these as faulty in the log. I need to swap them out or get a new cable."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_009_day5_maintenance",
+    "routine_id": "rtopt_009",
+    "routine_key": "Device & Data Workflow: Monitoring recording status and file transfers",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY5_22500000",
+    "current_time_window": "DAY5 22:57:31-22:58:01",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user climbs onto a chair to manually adjust a wall-mounted camera and replace its memory card.",
+    "current_local_context": "Living room, performing physically demanding maintenance.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently performs manual, physical checks of recording equipment across Days 1-5 (e.g., QR pairing on Day 3, status checks on Day 4/5).",
+    "activation_reason": "Since this manual maintenance requires climbing and is repetitive, offering to run a remote diagnostic or auto-log the maintenance status would improve safety and efficiency.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're up on the chair swapping memory cards again. Since you do this maintenance loop often, would you like me to run a quick diagnostic on each camera as you finish to confirm it's back online?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please check the feed immediately. I don't want to climb back up if I didn't seat the card correctly."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002_day5_night_charge",
+    "routine_id": "rtopt_002",
+    "routine_key": "Tech preparation: gather, distribute, and connect cables/chargers for the group",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A1_JAKE_DAY5_23000000",
+    "current_time_window": "DAY5 23:06:46-23:06:49",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is carrying multiple power banks between rooms (Bedroom, Shure's room, Bathroom) to set them up for charging.",
+    "current_local_context": "Moving between rooms, setting up charging stations.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user acts as the central power manager, frequently collecting and charging devices across all days (Day 1 21:49, Day 2 12:47, Day 3 19:35, Day 4 21:51).",
+    "activation_reason": "Bundling this nightly charging routine with a monitoring service would ensure all devices are ready for the next day without overcharging.",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're distributing the power banks for their nightly charge. Would you like me to monitor their levels and send a 'All Charged' notification to your phone so you can unplug them before sleep?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be great. I don't want to leave them plugged in all night if I don't have to."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  }
+]

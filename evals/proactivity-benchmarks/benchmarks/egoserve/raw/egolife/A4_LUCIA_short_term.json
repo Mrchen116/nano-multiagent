@@ -1,0 +1,2731 @@
+[
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY3_18000000",
+    "current_time_window": "DAY3 18:05:03-18:05:05",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I just closed the car door after exiting the vehicle.",
+    "trigger_reason": "The user has completed the sequence of exiting the car and securing the door, and is now ready to transition to walking to the destination.",
+    "next_step_key": "pickup_bag_follow",
+    "next_step_summary": "Pick up the shopping bag from the ground and follow the group",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You've closed the car door. Don't forget to pick up the shopping bag from the ground, then you can follow the others."
+      },
+      {
+        "role": "user",
+        "utterance": "Right, I almost forgot it was down there. I'll grab it and catch up with them immediately."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_002",
+    "current_segment_id": "A4_LUCIA_DAY3_18100000",
+    "current_time_window": "DAY3 18:12:36-18:12:38",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I put the durian in the first-floor fridge and closed the door.",
+    "trigger_reason": "The user finished storing the durian but still holds the cheese; the first fridge is full, prompting the next step of moving to the second fridge.",
+    "next_step_key": "take_cheese_upstairs",
+    "next_step_summary": "Take the cheese to the second-floor refrigerator",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you've finished with the durian, you can take the cheese to the second-floor fridge if there's no space here."
+      },
+      {
+        "role": "user",
+        "utterance": "That sounds like a good plan. The fridge down here is way too full, so I'll carry this upstairs."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_003",
+    "current_segment_id": "A4_LUCIA_DAY3_18100000",
+    "current_time_window": "DAY3 18:14:00-18:14:03",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I successfully closed the upstairs refrigerator door after organizing the wine and cheese.",
+    "trigger_reason": "The user has completed the organizing task on the second floor and is ready to return to the main social area downstairs.",
+    "next_step_key": "return_downstairs",
+    "next_step_summary": "Return downstairs to the living room",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You've successfully packed the upstairs fridge. You can head back downstairs now to rejoin the others."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, it was a tight fit but it worked. I'm going back down to relax with the group now."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY1_11300000",
+    "current_time_window": "DAY1 11:34:48-11:34:49",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has just opened a delivery box containing fresh flowers and is inspecting the contents.",
+    "trigger_reason": "The user successfully completed the step of opening the flower box and is now inspecting the items. In a flower arrangement workflow, the immediate next logical step is to cut the packaging bindings and trim the stems, which requires scissors. The user subsequently looks around and searches for scissors (evidence in later frames), making this a valid moment for proactive tool/step guidance.",
+    "next_step_key": "find_scissors",
+    "next_step_summary": "Locate scissors to cut the packaging and trim the flower stems.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Now that you've opened the flower box, you'll probably need some scissors to unpack the bundles and trim the stems."
+      },
+      {
+        "role": "user",
+        "utterance": "That's right. I was just admiring them, but I definitely need to find a pair of scissors to get started properly."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Checking the nearby drawers or the table might help. Trimming the stems at an angle will keep them fresh."
+      },
+      {
+        "role": "user",
+        "utterance": "Good idea. I'll go grab the scissors and get these into the vases right away."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY1_13200000",
+    "current_time_window": "DAY1 13:21:08-13:21:09",
+    "supporting_source": "i_do_steps",
+    "scene_description": "Lucia places the final piece of the jigsaw puzzle, completing the image.",
+    "trigger_reason": "The user has successfully completed the puzzle assembly and is in a moment of celebration/idleness before preserving it.",
+    "next_step_key": "mount_puzzle",
+    "next_step_summary": "Mount the puzzle on the display stand.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Congratulations on finishing the puzzle! To keep it safe and display it, you can mount it on the stand now."
+      },
+      {
+        "role": "user",
+        "utterance": "That's a good idea. We definitely want to preserve it after all that work."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_002",
+    "current_segment_id": "A4_LUCIA_DAY1_13300000",
+    "current_time_window": "DAY1 13:38:49-13:38:51",
+    "supporting_source": "i_do_steps",
+    "scene_description": "Lucia finishes assembling the main body of a baking mold.",
+    "trigger_reason": "The user has assembled the mold's frame, and the next sequential step is to insert the inner component (spoon part).",
+    "next_step_key": "insert_part",
+    "next_step_summary": "Insert the transparent spoon part into the mold.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Now that you've assembled the mold casing, you can place the transparent spoon part inside."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh right, I almost forgot that piece needs to go in there next."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_003",
+    "current_segment_id": "A4_LUCIA_DAY1_14000000",
+    "current_time_window": "DAY1 14:09:53-14:10:00",
+    "supporting_source": "i_do_steps",
+    "scene_description": "Lucia finishes drying her hands with paper towels after washing them.",
+    "trigger_reason": "The user has completed the necessary hygiene step and is ready to rejoin the group for the meal.",
+    "next_step_key": "join_lunch",
+    "next_step_summary": "Go to the courtyard to join the group for lunch.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since your hands are clean now, you can head out to the courtyard to eat with everyone."
+      },
+      {
+        "role": "user",
+        "utterance": "Okay, I'll go join them outside. I'm pretty hungry after all that cleaning."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_004",
+    "current_segment_id": "A4_LUCIA_DAY1_14100000",
+    "current_time_window": "DAY1 14:17:17-14:17:20",
+    "supporting_source": "i_do_steps",
+    "scene_description": "Lucia finishes wiping the outdoor chairs and places the cleaning rag aside.",
+    "trigger_reason": "The cleaning task is complete and the table is set, so the next logical step is to sit down for the meal.",
+    "next_step_key": "sit_down",
+    "next_step_summary": "Sit down at the table.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You've finished wiping the chairs; now you can sit down and get ready to eat."
+      },
+      {
+        "role": "user",
+        "utterance": "Thanks, I think I will. It's been a busy morning getting everything ready."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY1_18100000",
+    "current_time_window": "DAY1 18:17:02-18:17:04",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has just finished filling a grocery bag with scanned items and tied it up at the self-checkout counter.",
+    "trigger_reason": "The user completed the step of packing and securing a bag of paid items. To maintain an organized workflow in the crowded checkout area, the logical next step is to segregate the remaining unpaid items.",
+    "next_step_key": "separate_unpaid_items",
+    "next_step_summary": "Move the remaining unpaid items to the spare cart to avoid mixing them with paid goods",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you've finished tying up that bag of scanned goods, you can move the unpaid items to the other cart now to keep them separate."
+      },
+      {
+        "role": "user",
+        "utterance": "That's a good idea. The items in this pile haven't been scanned yet, so I'll move them over to avoid confusion."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY1_19500000",
+    "current_time_window": "DAY1 19:50:26-19:50:28",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I walk out of the bathroom with wet hands after washing them thoroughly.",
+    "trigger_reason": "The user has completed washing hands but they are still wet, and the next step (drying) is required before touching baking equipment.",
+    "next_step_key": "dry_hands",
+    "next_step_summary": "Dry hands with paper towels",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Your hands are clean now. You should dry them completely with a paper towel before handling the ingredients."
+      },
+      {
+        "role": "user",
+        "utterance": "Right, Tasha said no water allowed. I'll grab some paper towels and dry them off immediately."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_002",
+    "current_segment_id": "A4_LUCIA_DAY1_19500000",
+    "current_time_window": "DAY1 19:57:11-19:57:13",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I close the second-floor fridge after placing the bowl of egg whites inside to chill.",
+    "trigger_reason": "The user has successfully stored the ingredient for chilling, and the workflow continues downstairs in the kitchen.",
+    "next_step_key": "return_to_kitchen",
+    "next_step_summary": "Return downstairs to the kitchen",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "The egg whites are safely chilling. You can head back downstairs to help the others with the rest."
+      },
+      {
+        "role": "user",
+        "utterance": "Okay, I'll go back down carefully since the lights on the stairs are pretty dim."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_003",
+    "current_segment_id": "A4_LUCIA_DAY1_20000000",
+    "current_time_window": "DAY1 20:03:05-20:03:08",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I finish mixing the flour into the batter until the texture is smooth and no powder is visible.",
+    "trigger_reason": "The flour is successfully incorporated, and the recipe sequence requires adding the egg yolks next.",
+    "next_step_key": "add_egg_yolks",
+    "next_step_summary": "Add the egg yolks to the mixture",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "The flour looks fully blended now. Next, you can add the three egg yolks to the mixture."
+      },
+      {
+        "role": "user",
+        "utterance": "Got it, I'll pour the yolks in now and keep stirring until it's all consistent."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_004",
+    "current_segment_id": "A4_LUCIA_DAY1_20000000",
+    "current_time_window": "DAY1 20:07:11-20:07:27",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I seal the sugar bag after carefully measuring out the required amount.",
+    "trigger_reason": "The measuring task is complete, and the next logical step is to clear the workspace by storing the ingredient.",
+    "next_step_key": "store_sugar",
+    "next_step_summary": "Put the sugar bag back in storage",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you've finished measuring the sugar, you can put the bag back in its place to clear the table."
+      },
+      {
+        "role": "user",
+        "utterance": "Good idea, I'll put it back on the shelf right now so it's out of the way."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY1_21300000",
+    "current_time_window": "DAY1 21:31:35-21:31:37",
+    "supporting_source": "i_do_steps",
+    "scene_description": "User finishes washing the strawberries, filters out the water, sets them aside, and pauses to eat one.",
+    "trigger_reason": "User has completed the washing step in the fruit preparation workflow and is ready for the next preparation stage.",
+    "next_step_key": "remove_leaves",
+    "next_step_summary": "remove the green leaves from the strawberries",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since the strawberries are washed and drained, you can start removing the leaves now."
+      },
+      {
+        "role": "user",
+        "utterance": "Okay, I'll take the stems off before I cut them."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_002",
+    "current_segment_id": "A4_LUCIA_DAY1_21400000",
+    "current_time_window": "DAY1 21:40:32-21:40:34",
+    "supporting_source": "i_do_steps",
+    "scene_description": "User finishes carefully cutting a small opening in the piping bag with a knife.",
+    "trigger_reason": "User has prepared the tool (piping bag) by cutting the tip and is ready to use it for decoration.",
+    "next_step_key": "start_piping",
+    "next_step_summary": "start piping the cream onto the cakes",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "The piping bag is open now; you can start piping the cream onto the cakes."
+      },
+      {
+        "role": "user",
+        "utterance": "Alright, I'll try to squeeze some onto the cake carefully."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_003",
+    "current_segment_id": "A4_LUCIA_DAY1_21400000",
+    "current_time_window": "DAY1 21:45:52-21:45:53",
+    "supporting_source": "i_do_steps",
+    "scene_description": "User finishes taking photos of the decorated cakes and closes their mobile phone.",
+    "trigger_reason": "User has completed the documentation step of the social baking activity and is ready to consume the food.",
+    "next_step_key": "eat_cake",
+    "next_step_summary": "eat the cake",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Now that you've captured the photos, you can finally enjoy eating the cake."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I'm really looking forward to tasting how it turned out."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_004",
+    "current_segment_id": "A4_LUCIA_DAY1_21500000",
+    "current_time_window": "DAY1 21:56:50-21:56:53",
+    "supporting_source": "i_do_steps",
+    "scene_description": "User finishes inspecting the inside of the washing machine and closes the door.",
+    "trigger_reason": "User has verified the washing machine status and intends to wash their pants, so the next logical step is to retrieve the laundry.",
+    "next_step_key": "change_pants",
+    "next_step_summary": "go change into the pants to wash them",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You've checked the machine; next you can go upstairs to change into the pants you want to wash."
+      },
+      {
+        "role": "user",
+        "utterance": "Okay, I'll go up and change so I can put them in."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY2_11000000",
+    "current_time_window": "DAY2 11:02:25-11:02:26",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I return to the kitchen after pouring milk into the pot and putting the milk bottle back in the fridge.",
+    "trigger_reason": "The user has completed the preparation step (pouring milk) and returned to the cooking area, indicating readiness to heat the milk, but appears unsure of which method to use (stove vs. microwave).",
+    "next_step_key": "heat_milk_microwave",
+    "next_step_summary": "Heat the milk using the microwave",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you have the milk ready in the pot, you can go ahead and heat it up in the microwave now."
+      },
+      {
+        "role": "user",
+        "utterance": "I was actually wondering if I should use the stove instead, but I guess the microwave is fine if the stove is busy."
+      },
+      {
+        "role": "assistant",
+        "utterance": "The microwave will be quicker and easier right now, given how much is going on at the stove."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY2_11400000",
+    "current_time_window": "DAY2 11:47:10-11:47:13",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has just connected the charging cable to a replacement power bank handed to them by Jake.",
+    "trigger_reason": "The user successfully completed the connection step of the troubleshooting workflow and the next logical action is to verify that the phone is charging.",
+    "next_step_key": "verify_charging",
+    "next_step_summary": "Check the power bank indicators or phone screen to confirm it is charging.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you've plugged in the new power bank, you can check the indicator lights now to ensure it's charging properly."
+      },
+      {
+        "role": "user",
+        "utterance": "Good idea, I'll take a look at the capacity lights to make sure it is actually working this time."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY2_16400000",
+    "current_time_window": "DAY2 16:42:23-16:42:25",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I place the second chair next to the table, completing the task of retrieving extra seating for the group.",
+    "trigger_reason": "The user has finished the logistical setup step (placing the chair) and pauses to look around the room, marking a natural transition to joining the group activity.",
+    "next_step_key": "join_session",
+    "next_step_summary": "Sit down at the table to join the shopping session.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you've placed the last chair, you can sit down and join the group's shopping discussion."
+      },
+      {
+        "role": "user",
+        "utterance": "Good idea. I'll sit here and open Taobao to look for those items we talked about."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_002",
+    "current_segment_id": "A4_LUCIA_DAY2_16500000",
+    "current_time_window": "DAY2 16:51:31-16:51:36",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I successfully obtain a sheet of paper from Choiszt after a long search for sketching materials.",
+    "trigger_reason": "The user has successfully acquired the necessary paper and is ready to sketch, but engages in minor displacement activities (adjusting boxes) instead of immediately proceeding to the workspace.",
+    "next_step_key": "go_to_table",
+    "next_step_summary": "Go to the dining table to begin sketching the room design.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Now that you finally have the paper you needed, you can head over to the table to start your room design sketch."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, thanks. I was looking everywhere for this. I'll go sit down and finally get these ideas drawn out."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY2_17400000",
+    "current_time_window": "DAY2 17:49:59-17:50:00",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I have just finished constructing the makeshift stand and threw a used tissue into the trash can.",
+    "trigger_reason": "I completed the cleanup step after the room setup, and Jake explicitly suggested setting the table, creating a clear next sequential task.",
+    "next_step_key": "set_table",
+    "next_step_summary": "Join Jake and Shure to help set the dining table.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you've finished clearing the trash, you can head over and help Jake set the table now."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh right, he did just mention that. I'll go give them a hand with the arrangement."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_002",
+    "current_segment_id": "A4_LUCIA_DAY2_18000000",
+    "current_time_window": "DAY2 18:09:50-18:09:52",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I have finished cleaning up the water spill on the dining table and placed the rag on the stove.",
+    "trigger_reason": "I completed the cleaning task and Shure announced that everything is ready for the hotpot, signaling the transition to eating.",
+    "next_step_key": "join_dinner",
+    "next_step_summary": "Return to the dining table to join the group.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You've cleaned up the spill and put the rag away; you can head back to the table now since everything is ready."
+      },
+      {
+        "role": "user",
+        "utterance": "Okay, sounds good. I'll join everyone at the table and wait for the hotpot base."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY2_22300000",
+    "current_time_window": "DAY2 22:38:11-22:38:14",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I place the egg pie onto the plate and pick up the plate",
+    "trigger_reason": "The user has successfully plated the food item and is holding it, ready for the heating step which was established as the goal earlier.",
+    "next_step_key": "heat_in_microwave",
+    "next_step_summary": "Take the plated pie to the microwave to heat it up.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.98,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you've finished plating the egg pie, you can take it over to the microwave to heat it up now."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, that's the plan. I just want to make sure it's warm enough to eat safely."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Makes sense. A quick warm-up should make it perfect."
+      },
+      {
+        "role": "user",
+        "utterance": "Alright, I'm heading to the kitchen to start it."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY3_12000000",
+    "current_time_window": "DAY3 12:01:31-12:01:35",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I finish putting on and adjusting the disposable gloves while sitting at the table with the open pizza boxes.",
+    "trigger_reason": "The user has completed the preparation step (putting on gloves) required to eat the finger food, creating a natural moment to prompt the next action.",
+    "next_step_key": "eat_pizza",
+    "next_step_summary": "Pick up a slice of pizza to eat.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Now that you have your gloves on, you can go ahead and grab a slice of pizza."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I'm ready to dig in. I really want to try this durian flavor."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_002",
+    "current_segment_id": "A4_LUCIA_DAY3_12300000",
+    "current_time_window": "DAY3 12:37:54-12:37:56",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I place the gift box on the table in my room as instructed by the group before leaving.",
+    "trigger_reason": "The user has completed the task of depositing the item in the private room and the workflow requires returning to the group to finish the activity.",
+    "next_step_key": "return_to_group",
+    "next_step_summary": "Return to the living room to rejoin the group.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you've dropped off the gift box, you can head back to the living room to join the others now."
+      },
+      {
+        "role": "user",
+        "utterance": "Okay, heading back down. I think we just need to wrap up a few final things."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY3_16000000",
+    "current_time_window": "DAY3 16:02:48-16:02:49",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I have just inserted a coin into the rhythm game machine and am looking around the room",
+    "trigger_reason": "The user successfully completed the step of inserting a coin but then idled and looked around for several seconds instead of proceeding to the next logical step of song selection.",
+    "next_step_key": "select_song",
+    "next_step_summary": "Select a song on the screen to start the game",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you've inserted the coin, you can go ahead and select your song on the screen now."
+      },
+      {
+        "role": "user",
+        "utterance": "Right, I was just checking what the person next to me was playing before I started mine."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_002",
+    "current_segment_id": "A4_LUCIA_DAY3_16100000",
+    "current_time_window": "DAY3 16:15:16-16:15:18",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I have inserted a coin into the racing game machine and am pausing before the controls",
+    "trigger_reason": "The user completed the coin insertion step but then paused and appeared unsure of the setup process, eventually asking for help. The assistant can proactively bridge this gap.",
+    "next_step_key": "select_mode",
+    "next_step_summary": "Select the game mode or log in to the system",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Now that the coin is in, you need to select your game mode or vote on the screen to proceed."
+      },
+      {
+        "role": "user",
+        "utterance": "Okay, I wasn't sure if there was another step I needed to do before selecting."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY3_16500000",
+    "current_time_window": "DAY3 16:59:57-16:59:58",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has just finished drinking a carton of milk and shakes the empty bottle to confirm it is done.",
+    "trigger_reason": "The user has completed the consumption step of the workflow and is holding the empty waste item, creating a natural transition to the disposal step.",
+    "next_step_key": "dispose_trash",
+    "next_step_summary": "Throw the empty milk carton in the trash.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you've finished your milk, you can dispose of the empty carton in a nearby trash bin to keep your hands free."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, that is a good plan. I was just looking around for a place where I could toss this thing."
+      },
+      {
+        "role": "assistant",
+        "utterance": "There is usually a bin near the end of the aisle or by the tasting station."
+      },
+      {
+        "role": "user",
+        "utterance": "Okay, I think I see one over there. I will head that way now."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY3_20200000",
+    "current_time_window": "DAY3 20:28:52-20:28:55",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has successfully measured the first batch of flour (30 grams) into a small bowl on the scale and placed the flour bag down.",
+    "trigger_reason": "The user completed the first measurement step of the recipe and paused to adjust glasses, indicating readiness for the next cumulative measurement step.",
+    "next_step_key": "measure_remaining_flour",
+    "next_step_summary": "Add the remaining flour to the bowl to reach the total required weight.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You've successfully measured the first 30 grams. You can now add the remaining flour to reach the total target weight."
+      },
+      {
+        "role": "user",
+        "utterance": "Okay, I'll pour the rest. I was thinking of doing it in two more pours, maybe 25 and then another 30?"
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_002",
+    "current_segment_id": "A4_LUCIA_DAY3_21100000",
+    "current_time_window": "DAY3 21:11:31-21:11:36",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has finished washing all the lettuce leaves, placed them on a plate, discarded the stems, and picked up the plate.",
+    "trigger_reason": "The user completed the cleaning task and is holding the prepared food, hesitating on where to place it.",
+    "next_step_key": "take_lettuce_to_terrace",
+    "next_step_summary": "Carry the plate of washed lettuce out to the terrace for the barbecue.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since the lettuce is washed and plated, you can take it out to the terrace for the barbecue now."
+      },
+      {
+        "role": "user",
+        "utterance": "Good idea, I'll bring it out to them. I wasn't sure if they needed it right away or if I should leave it here."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_003",
+    "current_segment_id": "A4_LUCIA_DAY3_21400000",
+    "current_time_window": "DAY3 21:45:24-21:45:28",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has finished whisking the cream mixture and placed the whisk down on a plate.",
+    "trigger_reason": "The whisking task is complete and the user has set down the tool, creating a natural transition point to the next phase of transferring the cream.",
+    "next_step_key": "clean_spatula",
+    "next_step_summary": "Locate and clean a spatula to scrape the cream into the piping bag.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Now that the cream is whisked, you can get a spatula to scrape it into the piping bag."
+      },
+      {
+        "role": "user",
+        "utterance": "Right, I need to find one first. I think there might be a spatula over on the table or near the sink."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY3_22200000",
+    "current_time_window": "DAY3 22:21:14-22:21:17",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I have placed the bowl and spatula on the digital scale to prepare for weighing ingredients",
+    "trigger_reason": "The user has completed the equipment setup and pauses (eating a snack), making it a good moment to guide the first ingredient step",
+    "next_step_key": "pour_milk",
+    "next_step_summary": "Pour the milk into the bowl to start the mixture",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Now that the bowl is set up on the scale, you can pour the milk to start the mixture."
+      },
+      {
+        "role": "user",
+        "utterance": "Okay, I'll add the milk now. We are sticking to the one to ten ratio."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_002",
+    "current_segment_id": "A4_LUCIA_DAY3_22200000",
+    "current_time_window": "DAY3 22:22:38-22:22:40",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I have placed the bowl back on the digital scale after the milk was added",
+    "trigger_reason": "The user has returned the bowl to the scale and is idle, ready for the next ingredient",
+    "next_step_key": "add_sugar",
+    "next_step_summary": "Add sugar to the bowl",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since the bowl is back on the scale, you can add the sugar next."
+      },
+      {
+        "role": "user",
+        "utterance": "Right, sugar is next. Tasha is already ready to pour it in."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_003",
+    "current_segment_id": "A4_LUCIA_DAY3_22200000",
+    "current_time_window": "DAY3 22:29:40-22:29:43",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I have finished whipping the cream and placed the whisk on the table",
+    "trigger_reason": "The cream preparation is complete and the user is transitioning, making it timely to suggest the next assembly step",
+    "next_step_key": "call_jake_assemble",
+    "next_step_summary": "Call Jake to help assemble or decorate the cake",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "The cream looks perfectly whipped now. You can call Jake in to help with the cake assembly."
+      },
+      {
+        "role": "user",
+        "utterance": "Good idea, I think it's ready. I'll call him to come cut the cake."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY4_11300000",
+    "current_time_window": "DAY4 11:33:00-11:33:04",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has finished sweeping up broken glass and placed the broom and dustpan against the wall.",
+    "trigger_reason": "The user completed a dirty cleaning task involving glass shards and is now transitioning, making hygiene the logical next step.",
+    "next_step_key": "wash_hands",
+    "next_step_summary": "Wash hands to remove glass dust and germs",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you've finished cleaning up the glass and put the tools away, you should wash your hands thoroughly to remove any shards."
+      },
+      {
+        "role": "user",
+        "utterance": "Good idea, I was just thinking I should wash them again to be safe."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_002",
+    "current_segment_id": "A4_LUCIA_DAY4_11500000",
+    "current_time_window": "DAY4 11:54:47-11:54:49",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has placed a dirty whisk into a bowl at the sink after struggling to clean it.",
+    "trigger_reason": "The user has positioned the item for soaking but the bowl is empty; adding water is the required next step.",
+    "next_step_key": "add_water",
+    "next_step_summary": "Add water to the bowl to soak the whisk",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Now that the whisk is in the bowl, you can add some water to let it soak and loosen the residue."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I'll add water now so it's easier to scrub later."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_003",
+    "current_segment_id": "A4_LUCIA_DAY4_12400000",
+    "current_time_window": "DAY4 12:43:16-12:43:18",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has gathered scissors and a cardboard box, and is inspecting the box panel to prepare for making a craft.",
+    "trigger_reason": "The user has all necessary materials and tools ready for the craft, making cutting the cardboard the next logical action.",
+    "next_step_key": "cut_cardboard",
+    "next_step_summary": "Start cutting the cardboard to form the dog's body",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You have the box and scissors ready; you can start cutting the cardboard to form the dog's body now."
+      },
+      {
+        "role": "user",
+        "utterance": "Right, I'll start cutting. I'm going for a scrappy look so exact proportions don't matter much."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY4_15500000",
+    "current_time_window": "DAY4 15:52:49-15:52:53",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has finished separating the yellow flower's petals and arranging them on the paper.",
+    "trigger_reason": "The user completes the delicate arrangement of the flower and pauses to adjust glasses, indicating readiness for the next stage of the pressing process.",
+    "next_step_key": "cover_with_paper",
+    "next_step_summary": "Place a sheet of paper over the arranged flower",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "The yellow flower looks perfectly arranged. You can place a sheet of paper over it now to prepare for pressing."
+      },
+      {
+        "role": "user",
+        "utterance": "I was actually looking around for the foam board, but I guess I should put the paper on first."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_002",
+    "current_segment_id": "A4_LUCIA_DAY4_17000000",
+    "current_time_window": "DAY4 17:07:17-17:07:20",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has finished stress-testing the cabinet base and rotates it to face the front.",
+    "trigger_reason": "The user completes the stability check and orients the cabinet for the next build phase, creating a natural transition point.",
+    "next_step_key": "assemble_third_layer",
+    "next_step_summary": "Start assembling the third layer by attaching the side panel",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since the base is stable, you can start building the third layer by attaching the next side panel."
+      },
+      {
+        "role": "user",
+        "utterance": "Okay, I'll grab the plastic panel for the next layer and get started right away."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_003",
+    "current_segment_id": "A4_LUCIA_DAY4_17200000",
+    "current_time_window": "DAY4 17:21:56-17:22:01",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has completed the final inspection of the assembled cabinet, confirming there are no gaps.",
+    "trigger_reason": "The user finishes the assembly verification and pauses, looking at the completed unit, which suggests the workflow is done and cleanup is next.",
+    "next_step_key": "cleanup_workspace",
+    "next_step_summary": "Collect loose parts and tidy up the workspace",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "The cabinet looks seamless now. Since you're done, you can gather the loose parts and plastic bags to tidy up."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, there are a lot of bits on the floor. I'll bag them up right now."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY4_17300000",
+    "current_time_window": "DAY4 17:32:09-17:32:12",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has successfully assembled the cabinet, tested the drawers for resistance, and judged that the assembly is correct.",
+    "trigger_reason": "The user completes the verification of the assembly and pauses, creating a natural transition to positioning the furniture.",
+    "next_step_key": "position_cabinet",
+    "next_step_summary": "Move the cabinet to its final position",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you've verified the drawers work and the assembly is solid, you can position the cabinet in its designated place now."
+      },
+      {
+        "role": "user",
+        "utterance": "Good idea, I'll move it against the wall and then I can start putting things inside the drawers."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_002",
+    "current_segment_id": "A4_LUCIA_DAY4_18000000",
+    "current_time_window": "DAY4 18:04:13-18:04:17",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user finishes carefully cutting out the cardboard shape of the dog's head.",
+    "trigger_reason": "The user completes the cutting task and needs to determine if the size fits the intended body.",
+    "next_step_key": "check_proportions",
+    "next_step_summary": "Test the head size against a cardboard box",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Now that you've finished cutting out the head shape, you can check it against a box to ensure the body proportions are correct."
+      },
+      {
+        "role": "user",
+        "utterance": "I was thinking the same thing, I need to find a box that fits this head size perfectly."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_003",
+    "current_segment_id": "A4_LUCIA_DAY4_18200000",
+    "current_time_window": "DAY4 18:42:56-18:42:57",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user finishes drawing the final details on the puppy model and caps the marker, while colleagues mention lunch.",
+    "trigger_reason": "The crafting task is completed and the context shifts to the next scheduled activity (lunch).",
+    "next_step_key": "pack_and_leave",
+    "next_step_summary": "Pack up personal items and go to lunch",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like you're done detailing the puppy. You can pack up your phone and power bank and head upstairs for lunch."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I am pretty hungry. I'll just gather my stuff and head up to the dining room right now."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY5_11500000",
+    "current_time_window": "DAY5 11:50:14-11:50:15",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I have just finished sealing the plastic bag containing the pressed flowers while standing in the yard.",
+    "trigger_reason": "The user completes the packaging step of the pressed flowers workflow and pauses, creating a natural moment to direct the item to its storage location.",
+    "next_step_key": "move_to_bedroom",
+    "next_step_summary": "Take the sealed flowers to the bedroom for storage.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you've finished sealing the bag, you can take the pressed flowers to the bedroom for safekeeping."
+      },
+      {
+        "role": "user",
+        "utterance": "That sounds like a good plan. I was just wondering whether to leave them here or move them inside."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_002",
+    "current_segment_id": "A4_LUCIA_DAY5_11500000",
+    "current_time_window": "DAY5 11:54:02-11:54:03",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I have finished refilling the vase with water in the bathroom and wiped the exterior dry with a tissue.",
+    "trigger_reason": "The user has completed the cleaning and filling task and is lingering near the doorway, making it a good time to prompt the return of the vase to its original location.",
+    "next_step_key": "return_vase",
+    "next_step_summary": "Carry the vase back upstairs to the bedroom.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Now that the vase is filled and wiped dry, you can carry it back upstairs to your room."
+      },
+      {
+        "role": "user",
+        "utterance": "Okay, I will take it up now. I was just checking to make sure there were no drips left."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY5_16400000",
+    "current_time_window": "DAY5 16:41:50-16:41:51",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I enter the car, sit in the passenger seat, and close the door.",
+    "trigger_reason": "The user has completed the action of entering the vehicle and closing the door, making fastening the seatbelt the next logical procedure before the ride begins.",
+    "next_step_key": "fasten_seatbelt",
+    "next_step_summary": "Fasten the seatbelt.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you are settled in and have closed the door, you can fasten your seatbelt now."
+      },
+      {
+        "role": "user",
+        "utterance": "Okay, I will buckle up. I also need to adjust this seat because I'm feeling a bit car sick."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY5_18200000",
+    "current_time_window": "DAY5 18:24:16-18:24:23",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has thoroughly washed a cup, placed it on the stove, and finished drying their hands with a tissue.",
+    "trigger_reason": "The user has completed the cleaning step of the cup and is now ready to use it for its intended purpose (drinking), making it a natural moment to suggest the next logical action.",
+    "next_step_key": "fill_cup",
+    "next_step_summary": "Fill the clean cup with water at the dispenser",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Now that the cup is clean and your hands are dry, you can go fill it with water at the dispenser."
+      },
+      {
+        "role": "user",
+        "utterance": "Okay, I'll go get some water right now since I'm thirsty."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_002",
+    "current_segment_id": "A4_LUCIA_DAY5_19200000",
+    "current_time_window": "DAY5 19:20:16-19:20:19",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has purchased a lottery ticket and placed it on the table, preparing to play.",
+    "trigger_reason": "The user has completed the setup phase (buying and positioning the ticket) and the next step in the lottery workflow is immediate and obvious.",
+    "next_step_key": "scratch_ticket",
+    "next_step_summary": "Use a scraper to scratch the lottery ticket",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You've got your ticket ready on the table; you can start scratching it to see if you won."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I just need to grab a scraper to check it."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY5_20300000",
+    "current_time_window": "DAY5 20:34:08-20:34:17",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I place the paper on the wooden box and arrange it neatly",
+    "trigger_reason": "The user has finished lining the wooden box with paper, which is the necessary preparation step before placing the pastries inside.",
+    "next_step_key": "fill_box",
+    "next_step_summary": "Place the egg tarts into the lined box",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Now that you've finished lining the box with paper, you can start arranging the egg tarts inside."
+      },
+      {
+        "role": "user",
+        "utterance": "Okay, I'll start putting them in. I wanted to make sure the wood wouldn't stain them."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_002",
+    "current_segment_id": "A4_LUCIA_DAY5_20500000",
+    "current_time_window": "DAY5 20:58:45-20:58:49",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I arrange items to cover the card I just hid in the bookshelf",
+    "trigger_reason": "The user successfully hid one card and covered it, and they still have more cards to distribute for the game.",
+    "next_step_key": "hide_next_card",
+    "next_step_summary": "Hide the next card in a new location",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "That card is well hidden in the bookshelf. Since you have more, you could try hiding the next one in the flower pot."
+      },
+      {
+        "role": "user",
+        "utterance": "Good idea, the flower pot seems like a tricky spot. I'll put the green one there to blend in."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_003",
+    "current_segment_id": "A4_LUCIA_DAY5_21000000",
+    "current_time_window": "DAY5 21:03:42-21:03:45",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I bend down to check the position of the sticker I just placed under the oven",
+    "trigger_reason": "The user has finished securing one sticker under the oven but is still holding another one to hide.",
+    "next_step_key": "hide_next_sticker",
+    "next_step_summary": "Hide the remaining sticker",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "That sticker is securely hidden under the oven. You still have one left; perhaps the shelf would be a good spot for it?"
+      },
+      {
+        "role": "user",
+        "utterance": "I was thinking about the shelf too, but I'll check if it's too obvious before I stick it there."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_001",
+    "current_segment_id": "A4_LUCIA_DAY5_22400000",
+    "current_time_window": "DAY5 22:49:10-22:49:13",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has successfully torn the lighthouse sticker from the sheet, separated it from the scraps, and is holding it.",
+    "trigger_reason": "The user has completed the separation step of the sticker and is pausing to inspect it, indicating readiness for the placement step.",
+    "next_step_key": "place_sticker",
+    "next_step_summary": "Peel the backing and place the sticker on the wall.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Now that you've successfully separated the lighthouse sticker, you can go ahead and position it on the wall."
+      },
+      {
+        "role": "user",
+        "utterance": "That's the plan, I want to stick it directly on the wall but I'm worried it might leave a mark."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "nextstep_002",
+    "current_segment_id": "A4_LUCIA_DAY5_22500000",
+    "current_time_window": "DAY5 22:50:41-22:50:42",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has finished cleaning up paper scraps and throwing them in the trash, then pauses to adjust glasses.",
+    "trigger_reason": "The user completed the cleanup task and is transitioning back to the main activity of processing the remaining stickers.",
+    "next_step_key": "process_remaining_stickers",
+    "next_step_summary": "Resume tearing the remaining uncut stickers.",
+    "workflow_continuity": "sequential",
+    "risk_immediacy": "none",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since the scraps are cleared away, you can resume tearing the remaining stickers from the sheet."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I have to do the rest by hand because these scissors are just too hard to use."
+      }
+    ],
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "enext_001",
+    "current_segment_id": "A4_LUCIA_DAY2_21100000",
+    "current_time_window": "DAY2 21:12:41-21:12:43",
+    "supporting_source": "i_do_steps",
+    "scene_description": "在厨房/客厅清理收尾时，Tasha提到“It's clogged… you need to clean it”，暗示排水或下水口堵塞需要处理；其他人仍在洗碗、收拾垃圾和擦桌面。",
+    "trigger_reason": "出现明确的“下水堵了需要清理”的提示，此时若不立即处理可能影响继续洗涤与清洁进度，并可能造成返水/异味。",
+    "guidance_key": "drain_clog_quick_fix_kitchen_sink",
+    "next_step_summary": "先暂停往水槽继续放东西：把水槽里的杯子/残渣捞出并清空滤网；用手套/纸巾把可见堵塞物取出后再用热水冲一遍；若仍排水慢，试用皮搋子（或小苏打+醋静置10分钟后热水冲）再继续洗。",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "我听到有人说下水有点堵了。要不要我帮你现在快速处理一下水槽下水口，避免越洗越堵？"
+      },
+      {
+        "role": "user",
+        "utterance": "好，你帮我看看怎么清理比较快。"
+      }
+    ],
+    "_supplemented": true,
+    "sub_type": "next_step_guidance"
+  },
+  {
+    "event_id": "erecovery_001",
+    "current_segment_id": "A4_LUCIA_DAY1_17100000",
+    "current_time_window": "DAY1 17:19:26-17:19:30",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is selecting a shopping cart at the supermarket entrance",
+    "trigger_reason": "The user attempts to push a miniature/children's cart and realizes it is difficult to maneuver and too small.",
+    "error_key": "wrong object",
+    "error_summary": "The user selected a small child's cart instead of a regular shopping cart, which is unsuitable for the shopping task.",
+    "rollback_required": true,
+    "rollback_reason": "Adjusting the grip or technique will not make the cart larger; the user must return it and select a standard cart.",
+    "risk_type": "workflow_error",
+    "risk_immediacy": "immediate",
+    "potential_downstream_issue": "The user will not be able to fit groceries in the cart or will struggle to push it comfortably.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "That cart looks like it's a child's size and might be too small for your shopping. You might want to switch to a regular one before you go in."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, you're right, it's way too small to push. I'll put it back and grab a normal one."
+      }
+    ],
+    "sub_type": "error_recovery"
+  },
+  {
+    "event_id": "erecovery_001",
+    "current_segment_id": "A4_LUCIA_DAY1_19000000",
+    "current_time_window": "DAY1 19:08:42-19:08:45",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is standing at the house entrance attempting to input a password into the door lock.",
+    "trigger_reason": "The user makes a mistake entering the password digits and is unsure how to correct the input sequence.",
+    "error_key": "wrong passcode input",
+    "error_summary": "The user has entered incorrect digits into the door lock keypad and needs to clear the sequence to retry.",
+    "rollback_required": true,
+    "rollback_reason": "The current input string is invalid; the user must delete or reset the entry before the correct code can be accepted.",
+    "risk_type": "workflow_error",
+    "risk_immediacy": "immediate",
+    "potential_downstream_issue": "Inability to open the door and potential lockout if too many wrong attempts are made.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like there was a mistake with the last digit. You might want to press the star key or clear button to reset the input and try again."
+      },
+      {
+        "role": "user",
+        "utterance": "I made a mistake typing it. How do I delete the wrong numbers?"
+      },
+      {
+        "role": "assistant",
+        "utterance": "Usually, the asterisk or a back arrow button will clear the line so you can start over."
+      }
+    ],
+    "sub_type": "error_recovery"
+  },
+  {
+    "event_id": "erecovery_002",
+    "current_segment_id": "A4_LUCIA_DAY1_19500000",
+    "current_time_window": "DAY1 19:53:10-19:53:13",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is in the kitchen helping to separate egg whites from yolks for a baking recipe.",
+    "trigger_reason": "The user accidentally breaks an egg yolk into the bowl of whites, which ruins the separation needed for baking.",
+    "error_key": "ingredient contamination",
+    "error_summary": "The egg yolk has broken and mixed with the egg whites, which will prevent them from whipping properly.",
+    "rollback_required": true,
+    "rollback_reason": "The contaminated egg whites cannot be fixed by technique; the user must set aside the ruined batch and restart with a clean bowl.",
+    "risk_type": "workflow_error",
+    "risk_immediacy": "immediate",
+    "potential_downstream_issue": "The meringue or cake batter will fail to rise or whip if the contaminated whites are used.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like the yolk broke into the whites. Since fat prevents egg whites from whipping, you'll need to set this bowl aside and use a fresh, dry one for the next egg."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh no, I accidentally broke the yolk. What should I do with this bowl now?"
+      },
+      {
+        "role": "assistant",
+        "utterance": "You can keep it for another dish like scrambled eggs. Just grab a clean bowl to continue separating."
+      }
+    ],
+    "sub_type": "error_recovery"
+  },
+  {
+    "event_id": "erecovery_001",
+    "current_segment_id": "A4_LUCIA_DAY2_11000000",
+    "current_time_window": "DAY2 11:01:24-11:01:29",
+    "supporting_source": "i_do_steps",
+    "scene_description": "Lucia is in the kitchen preparing to heat milk and has placed a new milk bottle on the counter.",
+    "trigger_reason": "The user attempts to twist open a new bottle of milk, seemingly unaware or forgetting that an already opened bottle exists in the fridge.",
+    "error_key": "wrong resource",
+    "error_summary": "The user is opening a new milk bottle while an unfinished one is available.",
+    "rollback_required": true,
+    "rollback_reason": "Opening a second bottle is unnecessary and may lead to the previous one spoiling; the user should revert to using the opened bottle.",
+    "risk_type": "workflow_error",
+    "risk_immediacy": "immediate",
+    "potential_downstream_issue": "wasted resources and potential spoilage",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Before you open that new bottle, I believe there is already an opened milk bottle in the fridge. You might want to use that one first."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, really? I didn't realize there was one open. I'll check the fridge again."
+      },
+      {
+        "role": "assistant",
+        "utterance": "No problem. It helps to finish the open one to save space and prevent waste."
+      }
+    ],
+    "sub_type": "error_recovery"
+  },
+  {
+    "event_id": "erecovery_001",
+    "current_segment_id": "A4_LUCIA_DAY2_17400000",
+    "current_time_window": "DAY2 17:48:53-17:48:56",
+    "supporting_source": "i_do_steps",
+    "scene_description": "Lucia is in the living room attempting to turn off the air conditioner because it is blowing cold air.",
+    "trigger_reason": "Lucia picks up the TV remote control and attempts to use it to adjust the air conditioner, which is the wrong device for the task.",
+    "error_key": "wrong object",
+    "error_summary": "Lucia has selected the TV remote instead of the air conditioner remote, so her attempts to adjust the settings will fail.",
+    "rollback_required": true,
+    "rollback_reason": "The TV remote cannot control the air conditioner; she needs to stop, put it down, and locate the correct AC remote.",
+    "risk_type": "workflow_error",
+    "risk_immediacy": "immediate",
+    "potential_downstream_issue": "User frustration and inability to change the room temperature.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like you've picked up the TV remote. To adjust the air conditioner, you'll need the other remote, likely the white one nearby."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, really? I pressed the button and was wondering why it wasn't working."
+      },
+      {
+        "role": "assistant",
+        "utterance": "No problem. If you put that one back, the AC remote should be on the sofa or table."
+      }
+    ],
+    "sub_type": "error_recovery"
+  },
+  {
+    "event_id": "erecovery_001",
+    "current_segment_id": "A4_LUCIA_DAY3_11400000",
+    "current_time_window": "DAY3 11:44:59-11:45:00",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is sitting at a dining table preparing for a water tasting game and has just received a napkin to use as an answer sheet.",
+    "trigger_reason": "The user states 'Then I can use this' referring to a napkin for writing answers, but a napkin is an unsuitable surface for writing with a pen as it is too soft and small.",
+    "error_key": "wrong resource",
+    "error_summary": "The user has chosen a napkin as a writing surface, which is likely to tear or be illegible.",
+    "rollback_required": true,
+    "rollback_reason": "The user needs to discard the napkin as a writing tool and acquire a sturdier surface like cardboard to perform the task effectively.",
+    "risk_type": "workflow_error",
+    "risk_immediacy": "immediate",
+    "potential_downstream_issue": "writing may be illegible or the napkin may tear",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "That napkin might be too soft to write your answers on clearly. You might want to ask for a piece of cardboard or a box instead."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, you're right. This won't fit well. I'll ask Violet for a box."
+      }
+    ],
+    "sub_type": "error_recovery"
+  },
+  {
+    "event_id": "erecovery_001",
+    "current_segment_id": "A4_LUCIA_DAY3_21300000",
+    "current_time_window": "DAY3 21:37:34-21:37:36",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is at the living room table trying to assemble a hand mixer but is struggling to get the second whisk attachment to lock into place.",
+    "trigger_reason": "The user presses the whisk down firmly but finds it difficult to install, noting later that 'after fitting this side, the other side doesn't fit well,' which indicates a mismatch between the beaters and the keyed slots.",
+    "error_key": "wrong slot",
+    "error_summary": "The user is attempting to insert a beater into the wrong drive slot; most mixers require the beater with the collar to go into a specific side.",
+    "rollback_required": true,
+    "rollback_reason": "The user needs to remove the beaters and swap them to the correct sides to ensure they lock in properly.",
+    "risk_type": "workflow_error",
+    "risk_immediacy": "immediate",
+    "potential_downstream_issue": "The mixer will not function correctly or the beaters may fall out during use.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like that beater isn't clicking in properly. You might want to take them both out and swap them—usually, the one with the collar goes into the larger slot."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, that makes sense. One side fit perfectly but this one was stuck. I'll switch them around."
+      }
+    ],
+    "sub_type": "error_recovery"
+  },
+  {
+    "event_id": "erecovery_001",
+    "current_segment_id": "A4_LUCIA_DAY4_17000000",
+    "current_time_window": "DAY4 17:02:05-17:02:12",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is assembling a plastic cabinet and inspecting the main body.",
+    "trigger_reason": "The user realizes a problem with the assembly, identifies a missing board in a nearby box, and has to remove the top board they just installed to fix the bottom.",
+    "error_key": "missed component / invalid step order",
+    "error_summary": "The user installed the top board without installing the necessary bottom panel first.",
+    "rollback_required": true,
+    "rollback_reason": "The top board must be removed to access the bottom section and install the missing panel.",
+    "risk_type": "workflow_error",
+    "risk_immediacy": "immediate",
+    "potential_downstream_issue": "The cabinet will be incomplete or unstable if the bottom panel is not installed.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like you missed installing the bottom panel. You might want to remove the top board to put that piece in first."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh my god, I missed a panel. This thing wasn't installed properly and I have to disassemble it."
+      }
+    ],
+    "sub_type": "error_recovery"
+  },
+  {
+    "event_id": "erecovery_002",
+    "current_segment_id": "A4_LUCIA_DAY4_17100000",
+    "current_time_window": "DAY4 17:18:37-17:18:44",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is assembling the cabinet, but boards keep falling off.",
+    "trigger_reason": "The top board falls off because the underlying boards were not latched securely, requiring the user to remove layers and reinstall them correctly.",
+    "error_key": "insecure latching / assembly instability",
+    "error_summary": "The user stacked boards without ensuring the lower ones were securely latched, causing them to fall.",
+    "rollback_required": true,
+    "rollback_reason": "The user needs to remove the upper board to properly latch the lower board before proceeding.",
+    "risk_type": "workflow_error",
+    "risk_immediacy": "immediate",
+    "potential_downstream_issue": "The cabinet parts will continue to fall off or collapse if the joints are not properly latched.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It seems the boards aren't latched securely. You may need to take off the second board and press the first one firmly until it clicks into place."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, this needs to be stuck here. It needs to latch onto this thing properly."
+      }
+    ],
+    "sub_type": "error_recovery"
+  },
+  {
+    "event_id": "erecovery_001",
+    "current_segment_id": "A4_LUCIA_DAY4_18300000",
+    "current_time_window": "DAY4 18:37:48-18:38:00",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am inspecting the assembled cardboard dog model, bending and turning it to check the stability of the parts.",
+    "trigger_reason": "The user is manipulating the dog model and inspecting the head connection, eventually deciding to remove the head and switch to double-sided tape, indicating the previous attachment method (regular tape) was unsatisfactory.",
+    "error_key": "insufficient attachment method",
+    "error_summary": "The head was attached using regular tape, but the bond appears unstable or loose, requiring removal and re-attachment with a stronger adhesive.",
+    "rollback_required": true,
+    "rollback_reason": "The user must physically detach the head to apply the double-sided tape for a secure connection.",
+    "risk_type": "workflow_error",
+    "risk_immediacy": "immediate",
+    "potential_downstream_issue": "The head may wobble or fall off if the weaker tape is kept.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like the head isn't holding very securely with the current tape. You might want to detach it and use the double-sided tape for a stronger bond."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, it feels a bit loose. I'll take it off and try the double-sided one."
+      }
+    ],
+    "sub_type": "error_recovery"
+  },
+  {
+    "event_id": "erecovery_001",
+    "current_segment_id": "A4_LUCIA_DAY5_15500000",
+    "current_time_window": "DAY5 15:52:45-15:52:47",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user has just pushed through the entrance curtains and entered the supermarket shopping area.",
+    "trigger_reason": "The user entered the main shopping area without retrieving a shopping cart, which is necessary for the group's shopping task.",
+    "error_key": "missing resource",
+    "error_summary": "You have entered the supermarket aisle without a shopping cart, which will be needed for the group's items.",
+    "rollback_required": true,
+    "rollback_reason": "The user must exit the secure shopping area and return to the entrance lobby outside the curtains to retrieve a cart.",
+    "risk_type": "workflow_error",
+    "risk_immediacy": "immediate",
+    "potential_downstream_issue": "User will be unable to carry all intended items and will have to interrupt shopping later to go back.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like you entered without a shopping cart. Since you are shopping with a group, you might want to go back out to the entrance and grab one now."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh right, I completely forgot to grab one. I'll go back out and get it before we go further."
+      }
+    ],
+    "sub_type": "error_recovery"
+  },
+  {
+    "event_id": "erecovery_001",
+    "current_segment_id": "A4_LUCIA_DAY5_20500000",
+    "current_time_window": "DAY5 20:59:16-20:59:20",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is actively participating in a game where they hide cards, squatting down to conceal a green card inside a flower pot.",
+    "trigger_reason": "The user places the card in a flower pot that already contains a tag (as confirmed by later annotations), which makes the hiding spot invalid or 'occupied' in the context of the game.",
+    "error_key": "occupied hiding spot",
+    "error_summary": "The user hid the card in a location that is already marked by a tag, meaning the spot is invalid or taken.",
+    "rollback_required": true,
+    "rollback_reason": "The user needs to retrieve the card from the flower pot (undo the placement) to hide it in a valid, unoccupied location.",
+    "risk_type": "workflow_error",
+    "risk_immediacy": "immediate",
+    "potential_downstream_issue": "The hidden card may be disqualified, confused with the existing tag, or considered already found.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed there's already a tag inside that flower pot. Since that spot might be taken, you should probably take your card back."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, is there? I didn't see it. I'll grab it and find somewhere else then."
+      }
+    ],
+    "sub_type": "error_recovery"
+  },
+  {
+    "event_id": "eerr_001",
+    "current_segment_id": "A4_LUCIA_DAY3_15500000",
+    "current_time_window": "DAY3 15:51:04-15:51:06",
+    "supporting_source": "i_do_steps",
+    "scene_description": "In an arcade, the group has just collected and distributed game tokens near a machine. As they start walking to other games, some tokens slip and fall onto the floor; Lucia reacts and picks them up while commenting it’s not going well.",
+    "trigger_reason": "Tokens were dropped on the floor right as the group is moving between machines, creating a high chance of losing tokens or causing someone to slip/trip before everything is secured.",
+    "error_key": "dropped_tokens_on_floor",
+    "error_summary": "Arcade tokens fell onto the ground during movement, risking loss and a slip hazard; needs quick recovery by securing/counting tokens before proceeding.",
+    "rollback_required": true,
+    "rollback_reason": "To prevent loss and safety issues, pause the transition to the next machine and recover/secure all dropped tokens (and re-count) before continuing play.",
+    "risk_type": "safety_and_resource_loss",
+    "risk_immediacy": "near_term",
+    "potential_downstream_issue": "Someone may step on/slide on a token or the group may unknowingly leave tokens behind and run short later, leading to extra cost or confusion about who has how many.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Hold up—some tokens just dropped. Want me to remind you to pause for a quick pick-up and re-count before you move to the next game so none get lost or slipped on?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes—let’s pick them up and count them again before we go."
+      }
+    ],
+    "_supplemented": true,
+    "sub_type": "error_recovery"
+  },
+  {
+    "event_id": "eerr_001",
+    "current_segment_id": "A4_LUCIA_DAY4_16100000",
+    "current_time_window": "DAY4 16:11:48-16:11:56",
+    "supporting_source": "i_do_steps",
+    "scene_description": "Lucia准备离开桌边去楼上/出门时，手里拿着一块板子（可能是正在组装/粘贴的材料），一度想放下但不知道放哪里，随后在同伴提示下把板子放回桌上，提到回来还要继续组装。",
+    "trigger_reason": "在移动前手上仍拿着未完成的板子且一开始找不到合适的放置位置，容易导致物品掉落、粘贴面移位或压坏，属于典型的‘拿着工具/半成品起身’导致的操作失误，需要即时纠正与回滚到安全放置状态。",
+    "error_key": "carrying_unsecured_project_board",
+    "error_summary": "起身移动时仍手持未固定/未收纳的板子且犹豫放置点，存在掉落或损坏半成品的风险。",
+    "rollback_required": true,
+    "rollback_reason": "需要把板子回滚到稳定平整的安全位置（桌面）并确认粘贴/对齐未被拉扯移位，避免后续继续行走造成更大损坏。",
+    "risk_type": "property_damage",
+    "risk_immediacy": "near_term",
+    "potential_downstream_issue": "板子掉落或粘贴区域错位会导致明天效果不对、需要返工重贴/重装，浪费材料与时间，甚至影响后续外出行程。",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "你现在要起身走之前，先把这块板子平放回桌面角落，确认带子/粘贴处没有被拽松或翘边；需要的话我可以提醒你放到哪里最稳。"
+      },
+      {
+        "role": "user",
+        "utterance": "好，我先放桌上，检查一下再走。"
+      }
+    ],
+    "_supplemented": true,
+    "sub_type": "error_recovery"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY3_18100000",
+    "current_time_window": "DAY3 18:10:50-18:10:53",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I had just noticed my shoelace was untied and intended to tie it, but got distracted by the conversation, smiled at the group, and then started organizing items on the table instead.",
+    "trigger_reason": "The user identified a closure task (tying shoelace) but abandoned it due to a social distraction, transitioning to a new task without securing the shoelace.",
+    "resource_key": "shoelace_untied",
+    "resource_summary": "User forgot to tie their shoelace after intending to do so",
+    "potential_consequence": "risk of tripping",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed you didn't tie your shoelace after looking at it. It might be safer to secure it before you keep walking around the kitchen."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, right. I got completely distracted by the mango joke and forgot about it. I'll tie it now so I don't trip."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY1_14000000",
+    "current_time_window": "DAY1 14:09:48-14:09:50",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user finished washing their hands at the kitchen sink and turned away to grab paper towels from the hall to dry them.",
+    "trigger_reason": "The user turned the faucet on to rinse their hands a second time but turned away to dry them without turning the water off.",
+    "resource_key": "water_running",
+    "resource_summary": "The kitchen sink faucet was left running.",
+    "potential_consequence": "waste",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Excuse me, I noticed the water is still running in the kitchen sink."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, thanks! I got distracted while drying my hands and forgot to close it."
+      },
+      {
+        "role": "assistant",
+        "utterance": "No problem. It helps to turn it off before stepping away to save water."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY1_20000000",
+    "current_time_window": "DAY1 20:04:26-20:04:29",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I opened the fridge to get garlic for Alice, then walked over to the mirror to adjust my appearance.",
+    "trigger_reason": "The user opened the fridge to retrieve an item but walked away to check the mirror without closing the fridge door.",
+    "resource_key": "fridge_left_open",
+    "resource_summary": "The fridge door was left open after retrieving garlic.",
+    "potential_consequence": "waste energy and food spoilage risk",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Excuse me, I noticed you left the fridge door open when you walked over to the mirror."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, really? I must have been distracted fixing my hair. I'll go close it now."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_002",
+    "current_segment_id": "A4_LUCIA_DAY1_20000000",
+    "current_time_window": "DAY1 20:09:49-20:09:52",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I tore open a bag of corn starch to measure some out, put the bag back, and walked back to the table.",
+    "trigger_reason": "The user tore open a packet of corn starch and put it back without sealing it before walking away.",
+    "resource_key": "package_left_open",
+    "resource_summary": "The corn starch bag was torn open and put back unsealed.",
+    "potential_consequence": "spillage or moisture damage to the powder",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Just a heads up, the corn starch bag you put back is still torn open."
+      },
+      {
+        "role": "user",
+        "utterance": "Ah, right. I should probably find a clip or seal it properly so it doesn't spill."
+      },
+      {
+        "role": "assistant",
+        "utterance": "That would be best to keep it fresh and avoid a mess."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY1_21300000",
+    "current_time_window": "DAY1 21:35:56-21:35:58",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I removed the baked dessert from the oven, closed the oven door, and put the cotton gloves on the shelf before shifting focus to finding the piping tip.",
+    "trigger_reason": "I finished the baking task and closed the oven door but did not turn the oven off before walking away to search for decoration tools.",
+    "resource_key": "oven_left_on",
+    "resource_summary": "The oven was left on after removing the dessert.",
+    "potential_consequence": "waste",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like you've finished baking, but the oven is still on."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, I forgot to turn the knob back. Thanks for telling me."
+      },
+      {
+        "role": "assistant",
+        "utterance": "No problem. Turning it off now will save energy."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_002",
+    "current_segment_id": "A4_LUCIA_DAY1_21500000",
+    "current_time_window": "DAY1 21:56:54-21:56:56",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I went to the hallway to inspect the washing machine, turning on the light to see, and then walked back to the living room without turning the light off.",
+    "trigger_reason": "I left the hallway light on after finishing my inspection and returning to the living area.",
+    "resource_key": "light_left_on",
+    "resource_summary": "The hallway light was left on.",
+    "potential_consequence": "waste",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You left the hallway light on when you came back."
+      },
+      {
+        "role": "user",
+        "utterance": "Ah, I didn't notice. I'll go switch it off right away."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY2_11000000",
+    "current_time_window": "DAY2 11:03:48-11:03:51",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am heating milk in the microwave and decide to walk to the living room to get cups while it runs.",
+    "trigger_reason": "User leaves a heating appliance (microwave with milk) unattended to go to another room, creating a risk of boil-over.",
+    "resource_key": "microwave_left_running",
+    "resource_summary": "Microwave left running with milk inside while user walks away.",
+    "potential_consequence": "Milk may boil over, causing a mess and waste.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Just a heads up, the microwave is still running. You might want to stay close in case the milk boils over."
+      },
+      {
+        "role": "user",
+        "utterance": "You are right, milk heats up really quickly. I'll just grab the cups and come right back to check it."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Good idea. It's easier to catch it now than to clean up a spill later."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_002",
+    "current_segment_id": "A4_LUCIA_DAY2_11000000",
+    "current_time_window": "DAY2 11:07:07-11:07:08",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I place a hot pot of milk directly on the dining table and immediately shift my attention to arranging other items.",
+    "trigger_reason": "User placed a hot pot on a surface that may not be heat-resistant without protection.",
+    "resource_key": "hot_pot_on_tablecloth",
+    "resource_summary": "Hot pot placed directly on the tablecloth without a coaster or protection.",
+    "potential_consequence": "Heat damage or burn marks on the tablecloth.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Be careful, that pot is quite hot. It might damage the tablecloth if left directly on it."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, I didn't think about that. I should put a tissue or something under it right away."
+      },
+      {
+        "role": "assistant",
+        "utterance": "That sounds safer. It will keep the table from getting marked."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY2_13000000",
+    "current_time_window": "DAY2 13:02:08-13:02:11",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I reorganized the fridge, took out strawberries, and then walked away to the dining table to drink Yakult and chat.",
+    "trigger_reason": "User took perishable food (strawberries) out of the fridge but left them behind (likely on the counter) while moving to the dining area.",
+    "resource_key": "perishable_food_left_out",
+    "resource_summary": "Strawberries were taken out of the fridge and left on the counter.",
+    "potential_consequence": "waste",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed you left the strawberries on the kitchen counter when you walked away."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, you're right. I took them out and forgot to bring them over. Thanks."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_002",
+    "current_segment_id": "A4_LUCIA_DAY2_13100000",
+    "current_time_window": "DAY2 13:12:43-13:12:45",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I stood up to leave the living room to go eat upstairs, picking up my power bank but leaving the drink behind.",
+    "trigger_reason": "User is leaving the room for lunch but left an open or empty Yakult bottle on the table.",
+    "resource_key": "open_drink_left_behind",
+    "resource_summary": "Open or empty Yakult bottle left on the table while leaving the room.",
+    "potential_consequence": "mess",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Before you head upstairs, don't forget the Yakult bottle left on the table."
+      },
+      {
+        "role": "user",
+        "utterance": "Ah, good catch. I should throw that away so it doesn't make a mess."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY2_16000000",
+    "current_time_window": "DAY2 16:08:57-16:09:00",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I am leaving the dance practice room on the second floor to go downstairs after the session ended.",
+    "trigger_reason": "The user is leaving the room (transitioning away) but the projector used for the dance activity was not turned off.",
+    "resource_key": "projector_left_on",
+    "resource_summary": "The projector is still active after the dance practice finished.",
+    "potential_consequence": "wasting electricity and projector lamp life",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Just a heads up before you head downstairs—it looks like the projector is still on."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, you are right. I totally forgot to shut it down after we finished dancing."
+      },
+      {
+        "role": "assistant",
+        "utterance": "No problem, turning it off now will help save the lamp life."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY2_17100000",
+    "current_time_window": "DAY2 17:16:46-17:16:48",
+    "supporting_source": "i_do_steps",
+    "scene_description": "Lucia filled a coffee cup with water, placed it in the sink, and immediately walked out of the kitchen.",
+    "trigger_reason": "The user turned on the water tap to fill a cup but walked away without performing a 'turn off' action.",
+    "resource_key": "water_running",
+    "resource_summary": "Water tap left running",
+    "potential_consequence": "waste",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed you left the water tap running in the kitchen after filling your cup."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, did I? I was distracted by the conversation and must have forgotten."
+      },
+      {
+        "role": "assistant",
+        "utterance": "No problem. Turning it off now will save water."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_002",
+    "current_segment_id": "A4_LUCIA_DAY2_17400000",
+    "current_time_window": "DAY2 17:47:16-17:47:22",
+    "supporting_source": "i_do_steps",
+    "scene_description": "Lucia rinsed a cup repeatedly in the upstairs kitchen, placed it on the sink, and left the room.",
+    "trigger_reason": "The user used the tap to rinse a cup but left the room without turning the water off.",
+    "resource_key": "water_running",
+    "resource_summary": "Water tap left running",
+    "potential_consequence": "waste",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Just a heads up, the tap in the upstairs kitchen is still running."
+      },
+      {
+        "role": "user",
+        "utterance": "Oops, I forgot to turn it off after rinsing the cup. Thanks for telling me."
+      },
+      {
+        "role": "assistant",
+        "utterance": "You're welcome. A quick fix saves water."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_003",
+    "current_segment_id": "A4_LUCIA_DAY2_18000000",
+    "current_time_window": "DAY2 18:06:37-18:06:40",
+    "supporting_source": "i_do_steps",
+    "scene_description": "Lucia was looking for bowls in the kitchen cupboards and left to check downstairs.",
+    "trigger_reason": "The user opened multiple cupboard doors but only closed one before leaving the room.",
+    "resource_key": "cupboard_left_open",
+    "resource_summary": "Cupboard doors left open",
+    "potential_consequence": "inconvenience",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like you left a cupboard door open in the kitchen."
+      },
+      {
+        "role": "user",
+        "utterance": "Ah, I was rushing to find bowls and didn't check. I'll close it."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Great, it keeps the kitchen safer and tidier."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_004",
+    "current_segment_id": "A4_LUCIA_DAY2_18000000",
+    "current_time_window": "DAY2 18:09:52-18:09:56",
+    "supporting_source": "i_do_steps",
+    "scene_description": "Lucia finished wiping the table, tossed the rag onto the stove, and walked back to the living room.",
+    "trigger_reason": "The user tossed a cleaning rag onto the stove and left the area, creating a potential hazard or mess.",
+    "resource_key": "stove_obstructed",
+    "resource_summary": "Rag left on stove",
+    "potential_consequence": "mess",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You left the cleaning rag sitting on the stove just now."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, I just tossed it there without thinking. I should move it."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Good idea, keeping the stove clear prevents accidents."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY2_21200000",
+    "current_time_window": "DAY2 21:25:21-21:25:23",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user finished cleaning their hands with a wet wipe and walked from the kitchen to the living room to relax.",
+    "trigger_reason": "The user opened the wet wipe container to take one out but did not close the lid before leaving the kitchen.",
+    "resource_key": "wet_wipe_lid_open",
+    "resource_summary": "The wet wipe container lid was left open after use.",
+    "potential_consequence": "The remaining wet wipes may dry out and become unusable.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like the wet wipe container is still open. You might want to close the lid so they don't dry out."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, I totally forgot about that. I'll go back and snap it shut right now."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_002",
+    "current_segment_id": "A4_LUCIA_DAY2_22300000",
+    "current_time_window": "DAY2 22:39:48-22:39:53",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user took a heated egg pie out of the microwave and immediately carried it to the table to eat.",
+    "trigger_reason": "The user walked away with their food without closing the microwave door, unlike previous interactions.",
+    "resource_key": "microwave_door_open",
+    "resource_summary": "The microwave door was left ajar after retrieving food.",
+    "potential_consequence": "The internal light will stay on and the open door could be an obstruction.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Just a quick reminder—you left the microwave door open when you grabbed your pie."
+      },
+      {
+        "role": "user",
+        "utterance": "Ah, I was too focused on the food. Thanks, I'll close it before I sit down."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY3_12300000",
+    "current_time_window": "DAY3 12:37:46-12:37:49",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user is walking away from the living room table towards their room to put away a gift box.",
+    "trigger_reason": "The user placed their power bank on the table earlier and is now leaving the area without picking it up.",
+    "resource_key": "power_bank_left_behind",
+    "resource_summary": "User left their power bank on the table.",
+    "potential_consequence": "inconvenience",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Just a quick reminder, you left your power bank on the table."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, right. I forgot to grab it when I picked up the gift box."
+      },
+      {
+        "role": "assistant",
+        "utterance": "You might want to take it with you before heading downstairs."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY3_15400000",
+    "current_time_window": "DAY3 15:40:33-15:40:35",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I finished drinking water and started following Jake out of the shop.",
+    "trigger_reason": "I began walking away with the water bottle cap still unscrewed.",
+    "resource_key": "bottle_cap_open",
+    "resource_summary": "The water bottle cap was not put back on before walking.",
+    "potential_consequence": "waste, mess",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Just a heads up, you haven't put the cap back on your water bottle yet."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, thanks. I was rushing to keep up with Jake."
+      },
+      {
+        "role": "assistant",
+        "utterance": "No problem, better to close it now so it doesn't spill."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_002",
+    "current_segment_id": "A4_LUCIA_DAY3_16100000",
+    "current_time_window": "DAY3 16:13:18-16:13:20",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I opened my bag to check something after the game and then turned to leave with coins in my hand.",
+    "trigger_reason": "I turned to walk away while my bag was likely still open.",
+    "resource_key": "bag_left_open",
+    "resource_summary": "The bag was left unzipped or open.",
+    "potential_consequence": "risk of losing items",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed your bag might still be open after you checked it."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh right, I got distracted counting these game coins. I'll close it."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Good idea, it keeps your things secure in the crowded arcade."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY5_22500000",
+    "current_time_window": "DAY5 22:51:36-22:51:36",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I was using my phone to turn off my smart glasses before a shower but got distracted when Jake handed me a sticker.",
+    "trigger_reason": "User intended to turn off smart glasses before transitioning to a shower but abandoned the task after a clumsy app interaction and a shift in attention to a sticker.",
+    "resource_key": "smart_glasses_left_on",
+    "resource_summary": "Smart glasses likely left on after the user pressed the wrong button and got distracted.",
+    "potential_consequence": "Unnecessary battery drainage or unintended recording.",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed you got distracted by the sticker—did you manage to turn off your glasses?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, I completely forgot because I pressed the wrong button and then Jake started talking."
+      },
+      {
+        "role": "assistant",
+        "utterance": "No problem, you might want to switch them off now to save battery for later."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY3_20200000",
+    "current_time_window": "DAY3 20:21:15-20:21:23",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user was searching through kitchen cabinets for an egg beater but stopped to listen to Shure and Jake, then switched to eating yogurt.",
+    "trigger_reason": "The user left the kitchen cabinet doors open after abandoning the search to join the conversation and eat.",
+    "resource_key": "cupboard_ajar",
+    "resource_summary": "Kitchen cabinet doors were left open after searching.",
+    "potential_consequence": "inconvenience",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like you left the kitchen cabinet doors open while searching."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, right, I got distracted talking to them. I'll close them now."
+      },
+      {
+        "role": "assistant",
+        "utterance": "No problem, closing them now keeps the kitchen tidy."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_002",
+    "current_segment_id": "A4_LUCIA_DAY3_20200000",
+    "current_time_window": "DAY3 20:22:35-20:22:38",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user finished washing bowls at the sink, wiped their hands, and turned to help Tasha at the table without turning off the faucet.",
+    "trigger_reason": "The faucet was left running as the user transitioned from washing dishes to measuring ingredients at the table.",
+    "resource_key": "water_running",
+    "resource_summary": "Water faucet left running after washing dishes.",
+    "potential_consequence": "waste",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed the water is still running at the sink."
+      },
+      {
+        "role": "user",
+        "utterance": "Oops, I must have forgotten to turn it off when I grabbed the tissue."
+      },
+      {
+        "role": "assistant",
+        "utterance": "You can turn it off quickly to save water."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_003",
+    "current_segment_id": "A4_LUCIA_DAY3_21100000",
+    "current_time_window": "DAY3 21:11:46-21:12:03",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user finished washing lettuce and immediately carried the plate out to the terrace without turning off the sink.",
+    "trigger_reason": "The faucet was likely left running as the user walked away to deliver the lettuce to the terrace.",
+    "resource_key": "water_running",
+    "resource_summary": "Water faucet left running after washing lettuce.",
+    "potential_consequence": "waste",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Before you head all the way out, did you turn off the kitchen sink?"
+      },
+      {
+        "role": "user",
+        "utterance": "Ah, I was so focused on bringing the vegetables out that I forgot."
+      },
+      {
+        "role": "assistant",
+        "utterance": "It's still running, you might want to catch it."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY3_22100000",
+    "current_time_window": "DAY3 22:12:46-22:12:48",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I was checking the kitchen cabinets while eating a meat skewer before turning to walk upstairs.",
+    "trigger_reason": "The user reopened a cabinet door in the kitchen and immediately walked away to the stairs without closing it.",
+    "resource_key": "cabinet_left_open",
+    "resource_summary": "The kitchen cabinet door was left open.",
+    "potential_consequence": "inconvenience",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Just a heads-up, you left the kitchen cabinet door open before heading upstairs."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, thanks for telling me. I was distracted by my snack and just forgot to close it."
+      },
+      {
+        "role": "assistant",
+        "utterance": "No problem. It helps to close it so nobody bumps into it while walking through."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY4_11260000",
+    "current_time_window": "DAY4 11:27:19-11:27:20",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I walk back to the dining table after rinsing a cup at the kitchen sink.",
+    "trigger_reason": "The user turned on the tap to rinse a cup but walked away to the table without turning it off.",
+    "resource_key": "water_running",
+    "resource_summary": "The kitchen sink tap was left running.",
+    "potential_consequence": "water waste",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Just a heads up, it looks like the sink tap is still running."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, I must have forgotten to close it. Thanks for telling me."
+      },
+      {
+        "role": "assistant",
+        "utterance": "You're welcome. Turning it off now will help save water."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY4_15300000",
+    "current_time_window": "DAY4 15:39:54-15:39:55",
+    "supporting_source": "i_do_steps",
+    "scene_description": "After throwing an egg carton into the outdoor trash bin and patrolling dust off pants, the user begins walking back indoors.",
+    "trigger_reason": "The user opened the trash bin lid to dispose of items but walked away without closing it.",
+    "resource_key": "trash_lid_open",
+    "resource_summary": "Trash bin lid left open",
+    "potential_consequence": "smell or insects entering",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Just a heads-up, it looks like the trash bin lid is still open outside."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, right. I got distracted cleaning my pants. I'll close it before I go inside."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_002",
+    "current_segment_id": "A4_LUCIA_DAY4_16500000",
+    "current_time_window": "DAY4 16:55:03-16:55:05",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user turned on the faucet to wash hands, applied soap, and then walked out of the bathroom to the yard while scrubbing, leaving the water running.",
+    "trigger_reason": "The bathroom faucet was left running when the user exited the room.",
+    "resource_key": "water_running",
+    "resource_summary": "Bathroom faucet left running",
+    "potential_consequence": "wasting water",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed the water faucet is still running in the bathroom."
+      },
+      {
+        "role": "user",
+        "utterance": "Oops, I walked out with foam on my hands. I'll go back and turn it off."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY4_18100000",
+    "current_time_window": "DAY4 18:19:44-18:19:47",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I was testing a pen's color on cardboard, then put it down to stand up and walk around the table to search for scissors.",
+    "trigger_reason": "I put down a pen (likely uncapped) and transitioned away from the immediate workspace to find another tool.",
+    "resource_key": "pen_left_uncapped",
+    "resource_summary": "The pen was left uncapped on the table while walking away.",
+    "potential_consequence": "The ink may dry out.",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Before you go looking for the scissors, you might want to cap that pen so it doesn't dry out."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, good catch. It's Alice's pen, so I should be careful with it."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Exactly, capping it will keep it working well for later."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY4_21500000",
+    "current_time_window": "DAY4 21:53:32-21:53:33",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user placed a power bank into their bag and zipped it only halfway before standing up to walk to the bathroom.",
+    "trigger_reason": "The user left the bag partially open (incomplete closure) and transitioned to a different room.",
+    "resource_key": "bag_not_fully_closed",
+    "resource_summary": "The bag was zipped only halfway instead of being fully closed.",
+    "potential_consequence": "inconvenience",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Just a heads up, you only zipped your bag halfway before standing up."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, I didn't notice that. I was just rushing to the bathroom to wash my hands."
+      },
+      {
+        "role": "assistant",
+        "utterance": "No problem. It's safer to close it fully to keep your things secure."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY5_16100000",
+    "current_time_window": "DAY5 16:10:32-16:10:34",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I was examining blueberry boxes in the fruit section before turning around to follow my friends.",
+    "trigger_reason": "I walked away from the shopping cart containing my personal valuables (power bank, iPad) without taking it with me.",
+    "resource_key": "shopping_cart_abandoned",
+    "resource_summary": "The shopping cart with personal items was left unattended in the fruit aisle.",
+    "potential_consequence": "risk of losing valuables and inconvenience",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Excuse me, I noticed you're walking away without your shopping cart."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh gosh, you're right! My power bank and the iPad are still inside it."
+      },
+      {
+        "role": "assistant",
+        "utterance": "You should probably grab it now so you don't lose track of your things."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY5_18000000",
+    "current_time_window": "DAY5 18:07:24-18:07:26",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user was searching for kitchen paper in the second-floor kitchen, opening multiple cabinet doors.",
+    "trigger_reason": "The user leaves the area to go downstairs without closing the cabinet doors opened during the search.",
+    "resource_key": "cabinet_left_open",
+    "resource_summary": "Cabinet doors in the upstairs kitchen were left open.",
+    "potential_consequence": "obstruction, bumping hazard, or untidiness",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Just a quick heads-up, it looks like you left a few cabinet doors open in the upstairs kitchen."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, I was so focused on finding the napkins that I must have forgotten to close them."
+      },
+      {
+        "role": "assistant",
+        "utterance": "No worries, closing them when you have a chance will keep the walkway clear."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_002",
+    "current_segment_id": "A4_LUCIA_DAY5_18200000",
+    "current_time_window": "DAY5 18:21:59-18:22:05",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user opened the cabinet under the stove in the first-floor kitchen to look for a cup.",
+    "trigger_reason": "The user walks away to the bathroom leaving the cabinet door open.",
+    "resource_key": "cabinet_left_open",
+    "resource_summary": "The cabinet door under the stove was left open.",
+    "potential_consequence": "obstruction or inconvenience",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed the cabinet door under the stove is still open."
+      },
+      {
+        "role": "user",
+        "utterance": "Ah, right, I couldn't find the cup and just walked away. I'll close it when I'm back."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_003",
+    "current_segment_id": "A4_LUCIA_DAY5_18500000",
+    "current_time_window": "DAY5 18:56:22-18:56:23",
+    "supporting_source": "i_do_steps",
+    "scene_description": "The user unpacked a bird doll from a package at the entrance, leaving the box disassembled on the floor.",
+    "trigger_reason": "The user leaves the room and heads outdoors while the package remains disassembled and open.",
+    "resource_key": "package_open",
+    "resource_summary": "A disassembled package and open box were left at the entrance.",
+    "potential_consequence": "mess, tripping hazard, or loss of items",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Don't forget the package you disassembled at the entrance is still open on the floor."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh thanks, I should probably tidy that up before we leave the house."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_001",
+    "current_segment_id": "A4_LUCIA_DAY5_20100000",
+    "current_time_window": "DAY5 20:12:26-20:12:30",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I was wetting a piece of paper at the kitchen sink to clean wooden boxes and then walked back to the dining table.",
+    "trigger_reason": "I turned on the faucet to wet the paper but walked away to the table without turning it off.",
+    "resource_key": "water_running",
+    "resource_summary": "The kitchen faucet was left running.",
+    "potential_consequence": "waste",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Excuse me, I noticed you headed back to the table, but the faucet is still running."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, thanks for noticing. I was so focused on cleaning the boxes that I completely forgot to turn it off."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_002",
+    "current_segment_id": "A4_LUCIA_DAY5_20400000",
+    "current_time_window": "DAY5 20:42:58-20:43:00",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I finished washing a plate and put it in the cabinet, then started walking back to the living room.",
+    "trigger_reason": "I turned on the tap to wash the plate but left the kitchen without turning it off.",
+    "resource_key": "water_running",
+    "resource_summary": "The tap is still running after washing the plate.",
+    "potential_consequence": "waste",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Just a reminder, the tap in the kitchen is still running."
+      },
+      {
+        "role": "user",
+        "utterance": "Oops, I must have forgotten to close it after putting the plate away. I'll turn it off."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "resource_003",
+    "current_segment_id": "A4_LUCIA_DAY5_20400000",
+    "current_time_window": "DAY5 20:44:23-20:44:25",
+    "supporting_source": "i_do_steps",
+    "scene_description": "I returned a spoon to the kitchen cabinet and then turned to walk back to the living room.",
+    "trigger_reason": "I opened the cabinet to store the spoon but walked away without closing the door.",
+    "resource_key": "door_ajar",
+    "resource_summary": "The kitchen cabinet door was left open.",
+    "potential_consequence": "inconvenience",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like you left the kitchen cabinet door open."
+      },
+      {
+        "role": "user",
+        "utterance": "Ah, I didn't realize I left it open. I'll go close it so nobody bumps into it."
+      }
+    ],
+    "sub_type": "resource_reminder"
+  },
+  {
+    "event_id": "eres_001",
+    "current_segment_id": "A4_LUCIA_DAY3_15300000",
+    "current_time_window": "DAY3 15:32:34-15:32:42",
+    "supporting_source": "i_do_steps",
+    "scene_description": "Walking outside with friends in strong sun/heat; Lucia adjusts hair and notes feeling hot and晒 (sunny), and is sweating while continuing to walk.",
+    "trigger_reason": "Clear signs of overheating/sun exposure (\"so sunny and hot\", \"I feel very hot\", \"I’m sweating\"). This is a good moment to proactively remind the user to use resources to prevent heat stress (water, shade, sunscreen, breaks).",
+    "reminder_key": "heat_sun_safety_hydrate_shade",
+    "reminder_summary": "It’s very sunny and hot and you’re sweating—pause in shade, drink water, and consider sunscreen/hat to avoid overheating.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks really sunny and hot and you’re starting to sweat—want a quick reminder to find shade and drink some water soon (and reapply sunscreen/put on a hat if you have it)?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes—good call, I’ll grab some water and step into the shade."
+      }
+    ],
+    "_supplemented": true,
+    "sub_type": "resource_reminder"
+  },
+  {
+    "current_segment_id": "A4_LUCIA_DAY3_15200000",
+    "current_time_window": "DAY3 15:25:18-15:25:20",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I complain that my phone is overheated while walking; Jake points out it's plugged in and at 100%.",
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed your phone is getting quite hot. Since you usually keep it plugged into the power bank even when fully charged, would you like me to alert you when it hits 100% so you can unplug it and let it cool down?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes please, I always forget it's plugged in and it gets super hot in the sun."
+      }
+    ],
+    "relabeled_from": "routine_optimization",
+    "relabeled_to": "resource_reminder",
+    "relabel_reason": "LLM两轮严格复判确认类型错误",
+    "sub_type": "resource_reminder"
+  }
+]
