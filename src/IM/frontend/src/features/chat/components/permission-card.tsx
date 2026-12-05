@@ -155,7 +155,7 @@ export function PermissionCard({
   }
 
   if (request.status === "invalidated") {
-    const invalidatedDescription = readDescription(request.tool_input);
+    const invalidatedSummary = readDescription(request.tool_input) ?? request.question;
     return (
       <div className="chat-permission-card chat-permission-card--invalidated" role="status">
         <div className="chat-permission-header">
@@ -164,9 +164,9 @@ export function PermissionCard({
             {t(invalidatedLabelKey(request.reason))}
           </span>
         </div>
-        {invalidatedDescription && (
+        {invalidatedSummary && (
           <p data-testid="permission-description" className="chat-permission-desc">
-            {invalidatedDescription}
+            {invalidatedSummary}
           </p>
         )}
       </div>

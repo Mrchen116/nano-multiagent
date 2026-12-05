@@ -418,4 +418,24 @@ describe("PermissionCard — invalidated state", () => {
     expect(screen.queryAllByRole("button")).toHaveLength(0);
     expect(screen.queryByTestId("permission-reason-input")).not.toBeInTheDocument();
   });
+
+  it("falls back to request.question when invalidated tool_input has no description", () => {
+    const req: PermissionRequest = {
+      ...SAMPLE_REQUEST,
+      status: "invalidated",
+      reason: "agent_disabled",
+      tool_input: { command: "rm -rf /tmp/old" },
+      question: "Allow cleaning old cache?",
+    };
+    render(
+      <PermissionCard
+        request={req}
+        conversationId="conv-1"
+        messageId="msg-1"
+        onResolved={() => {}}
+      />
+    );
+    expect(screen.getByTestId("permission-description")).toHaveTextContent("Allow cleaning old cache?");
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+  });
 });
