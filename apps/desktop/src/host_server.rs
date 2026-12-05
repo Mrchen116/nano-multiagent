@@ -2068,13 +2068,16 @@ fn clear_auth_session_for_origin(state: &HostSharedState, im_origin: &str, expec
     }
     sessions.by_origin.remove(im_origin);
     let _ = write_private_json(&state.paths.sessions_path(), &*sessions);
+    // A late rejection still removes the old service's credentials, but must
+    // leave the newly selected service's WebView and pending refresh intact.
+    if config.im_origin != im_origin {
+        return false;
+    }
     state.auth_cache.lock().unwrap().clear();
     state.trajectory_tickets.lock().unwrap().clear();
     config.context_epoch += 1;
     let _ = state.session_epoch_tx.send(config.context_epoch);
-    if config.im_origin == im_origin {
-        state.set_notification_session(None);
-    }
+    state.set_notification_session(None);
     true
 }
 
@@ -2950,6 +2953,58 @@ mod tests {
         assert_eq!(host.state.sessions.read().unwrap().by_origin[&origin].refresh_token, "ref-2");
         refresh_stored_session_serialized(&host.state, &origin).await.unwrap();
         assert_eq!(host.state.sessions.read().unwrap().by_origin[&origin].refresh_token, "ref-3");
+    }
+
+    #[tokio::test]
+    async fn previous_service_revocation_does_not_cancel_the_new_windows_refresh() {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let origin_a = format!("http://{}", listener.local_addr().unwrap());
+        let endpoint = Router::new().route("/im/v1/auth/refresh", post({
+            let started = started.clone();
+            let release = release.clone();
+            move || async move {
+                started.notify_one();
+                release.notified().await;
+                StatusCode::UNAUTHORIZED
+            }
+        }));
+        tokio::spawn(async move { axum::serve(listener, endpoint).await.unwrap(); });
+        let port = spawn_fake_im(Arc::new(Mutex::new(false)), Arc::new(Mutex::new(false))).await;
+        let origin_b = format!("http://127.0.0.1:{port}");
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root:Some(tmp.path().to_owned()), ..Default::default()
+        }).unwrap();
+        let host = start_host_server(paths, Some(&origin_a), None, Arc::new(NoopUiBridge::default())).await.unwrap();
+        for origin in [&origin_a, &origin_b] {
+            host.state.sessions.write().unwrap().by_origin.insert(origin.clone(), StoredSessionEntry {
+                user_id:"u-1".into(), owner_id:"u-1".into(), username:"xiaolin".into(),
+                refresh_token:"ref-1".into(), updated_at:0, cached_user:None,
+            });
+        }
+        let old_caller = tokio::spawn({
+            let state = host.state.clone();
+            let origin = origin_a.clone();
+            async move { refresh_stored_session_serialized(&state, &origin).await }
+        });
+        started.notified().await;
+        // Switching windows can drop the caller while IM is still processing its request.
+        old_caller.abort();
+        {
+            let mut config = host.state.host_config.write().unwrap();
+            config.im_origin = origin_b.clone();
+            config.context_epoch += 1;
+        }
+        let active = refresh_stored_session_serialized(&host.state, &origin_b);
+        tokio::pin!(active);
+        assert!(futures_util::poll!(&mut active).is_pending());
+        release.notify_one();
+        assert!(active.await.is_ok());
+        let sessions = host.state.sessions.read().unwrap();
+        assert!(!sessions.by_origin.contains_key(&origin_a));
+        assert_eq!(sessions.by_origin[&origin_b].refresh_token, "ref-2");
     }
 
     #[tokio::test]
