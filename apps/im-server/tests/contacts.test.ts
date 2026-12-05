@@ -30,6 +30,8 @@ it('paginates visible contacts without gaps across hidden candidates and keeps U
   const first = (await get('/im/v1/contacts?kind=agent&q=%C3%A4LPHA')).json();
   expect(first.items.map((r:any)=>r.user_id)).toEqual(expected.slice(0,50));
   expect(first.next_cursor).toBe(expected[49]);
+  const owned = (await get('/im/v1/contacts?kind=agent&q=u2')).json();
+  expect(owned.items.map((r:any)=>r.user_id)).toEqual(expected.slice(0,50));
   const second = (await get(`/im/v1/contacts?kind=agent&q=%C3%A4LPHA&cursor=${first.next_cursor}`)).json();
   expect(second.items.map((r:any)=>r.user_id)).toEqual(expected.slice(50));
   expect(second.next_cursor).toBeNull();

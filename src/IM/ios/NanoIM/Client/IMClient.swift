@@ -64,12 +64,35 @@ actor IMClient {
         try IMHTTPRoute.validateReply(data, path: path, method: method, operations: projections, status: response.statusCode)
         return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data)
     }
+    func contactPage(kind: String? = nil, search: String = "", cursor: String? = nil) async throws -> ItemsPage<Contact> {
+        try await get("/im/v1/contacts", query: IMQuery.chatListContacts(q: search, kind: kind, cursor: cursor))
+    }
+
+    func contact(userID: String) async throws -> Contact {
+        try await get("/im/v1/contacts/\(userID.pathComponent)")
+    }
+
+    func agentContact(id: String, userID: String? = nil) async throws -> Contact? {
+        if let userID {
+            let value = try await contact(userID: userID)
+            return value.agent_id == id ? value : nil
+        }
+        // Some deep links have only the Agent ID. Resolve an exact match inside the scoped search.
+        var cursor: String?
+        repeat {
+            let page = try await contactPage(kind: "agent", search: id, cursor: cursor)
+            if let match = page.items.first(where: { $0.agent_id == id }) { return match }
+            cursor = page.next_cursor
+            try Task.checkCancellation()
+        } while cursor != nil
+        return nil
+    }
+
     func contacts(kind: String? = nil, search: String = "") async throws -> [Contact] {
         let account = await session.currentUser()?.id
         var result: [Contact] = [], cursor: String?
         repeat {
-            let query = IMQuery.chatListContacts(q: search, kind: kind, cursor: cursor)
-            let page: ItemsPage<Contact> = try await get("/im/v1/contacts", query: query)
+            let page = try await contactPage(kind: kind, search: search, cursor: cursor)
             result += page.items; cursor = page.next_cursor
         } while cursor != nil
         if let account, !Task.isCancelled, await session.currentUser()?.id == account {

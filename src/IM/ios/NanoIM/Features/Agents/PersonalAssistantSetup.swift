@@ -14,6 +14,52 @@ struct AssistantOnboarding: Decodable, Sendable {
     let install: Install
 }
 
+struct AssistantCreationDraft: Equatable {
+    var nodeID = ""
+    var name = L("小助理", "My assistant")
+    var variant = 0
+    var collaborationScope = "team"
+    var requestKey = UUID().uuidString
+    var previousRequestKey: String?
+
+    mutating func selectAvailableComputer(_ devices: AssistantOnboarding, binding: NativePersonalAgentState.Binding?) {
+        if devices.nodes.contains(where: { $0.id == nodeID }) { return }
+        nodeID = devices.nodes.first { $0.id == binding?.node_id }?.id
+            ?? devices.nodes.first { $0.status == "online" }?.id ?? devices.nodes.first?.id ?? ""
+    }
+
+    mutating func submission(for state: NativePersonalAgentState) -> [String: JSONValue] {
+        let binding = state.binding
+        let pendingKey = state.creation?["request_key"].stringValue
+        let samePendingDraft = pendingKey == requestKey || (pendingKey != nil && pendingKey == previousRequestKey)
+        var key = pendingKey ?? requestKey
+        let scope = binding?.collaboration_scope ?? state.creation?["collaboration_scope"].stringValue
+            ?? (binding == nil || samePendingDraft ? collaborationScope : nil)
+        let avatar = binding?.avatar_variant ?? (binding == nil || samePendingDraft ? variant : nil)
+        if let binding {
+            name = binding.display_name
+            if let scope { collaborationScope = scope }
+            if let avatar { variant = avatar }
+            if pendingKey != nil, binding.node_id != nodeID {
+                // A new key asks the server to reconcile the old operation before replacing an orphan.
+                if key == requestKey {
+                    previousRequestKey = requestKey
+                    requestKey = UUID().uuidString
+                }
+                key = requestKey
+            }
+        }
+        var input: [String: JSONValue] = [
+            "node_id": .string(nodeID),
+            "display_name": .string(name.trimmingCharacters(in: .whitespacesAndNewlines)),
+            "request_key": .string(key)
+        ]
+        if let scope { input["collaboration_scope"] = .string(scope) }
+        if let avatar { input["avatar_variant"] = .number(Double(avatar)) }
+        return input
+    }
+}
+
 struct PersonalAssistantSetup: View {
     let client: IMClient
     let user: AuthUser
@@ -21,15 +67,13 @@ struct PersonalAssistantSetup: View {
     @Environment(\.scenePhase) private var phase
     @State private var personal: NativePersonalAgentState?
     @State private var onboarding: AssistantOnboarding?
-    @State private var nodeID = ""
-    @State private var name = L("小助理", "My assistant")
-    @State private var variant = 0
-    @State private var collaborationScope = "team"
+    @State private var draft = AssistantCreationDraft()
+    @State private var refreshID = UUID()
+    @State private var modelReadID = UUID()
     @State private var setup: ModelState?
     @State private var error: String?
     @State private var creationError: String?
     @State private var busy = false
-    @State private var requestKey = UUID().uuidString
     @State private var copyDone = false
     @State private var choosingAppearance = false
 
@@ -41,7 +85,7 @@ struct PersonalAssistantSetup: View {
         var ready: Bool { models.contains { !$0.model.isEmpty && $0.model == default_model } }
     }
     private var draftKey: String { "crewden.pa-setup:\(client.baseURL.absoluteString):\(user.id)" }
-    private var node: AssistantOnboarding.Computer? { onboarding?.nodes.first { $0.id == nodeID } }
+    private var node: AssistantOnboarding.Computer? { onboarding?.nodes.first { $0.id == draft.nodeID } }
     private var boundChat: String? {
         guard personal?.creation == nil else { return nil }
         return personal?.binding?.conversation_id
@@ -57,7 +101,7 @@ struct PersonalAssistantSetup: View {
                 if let creationError { ErrorNotice(message: creationError) }
                 if let error {
                     ErrorNotice(message: error)
-                    Button(L("重新检查", "Check again")) { Task { await refresh() } }
+                    Button(L("重新检查", "Check again")) { Task { await refresh() } }.disabled(busy)
                 }
                 if let chat = boundChat, let binding = personal?.binding {
                     VStack(spacing: 10) {
@@ -81,7 +125,7 @@ struct PersonalAssistantSetup: View {
                             primaryLabel(personal?.creation == nil ? L("创建个人助手", "Create personal assistant") : L("继续创建", "Resume setup"), symbol: "arrow.right")
                         }.buttonStyle(.plain)
                             .accessibilityIdentifier("assistant.setup.submit")
-                            .disabled(busy || (personal?.binding?.display_name ?? name).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(busy || (personal?.binding?.display_name ?? draft.name).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         DisclosureGroup {
                             VStack(alignment: .leading, spacing: 14) {
                                 computerOptions(onboarding)
@@ -111,11 +155,8 @@ struct PersonalAssistantSetup: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(L("设置个人助手", "Set up your assistant")).navigationBarTitleDisplayMode(.inline)
         .onAppear { restoreDraft() }
-        .onChange(of: name) { saveDraft() }
-        .onChange(of: variant) { saveDraft() }
-        .onChange(of: collaborationScope) { saveDraft() }
-        .onChange(of: nodeID) { saveDraft() }
-        .task(id: nodeID) { setup = nil; await readModel() }
+        .onChange(of: draft) { saveDraft() }
+        .task(id: draft.nodeID) { setup = nil; await readModel() }
         .task(id: phase) {
             guard phase == .active else { return }
             repeat {
@@ -133,26 +174,26 @@ struct PersonalAssistantSetup: View {
             } else {
                 Button { choosingAppearance.toggle() } label: {
                     ZStack(alignment: .bottomTrailing) {
-                        PortraitPreview(personal: true, variant: variant, size: 90)
+                        PortraitPreview(personal: true, variant: draft.variant, size: 90)
                         Image(systemName: "paintpalette.fill").font(.caption.bold()).foregroundStyle(NanoTheme.accent)
                             .frame(width: 26, height: 26).background(NanoTheme.surface, in: Circle())
                     }.padding(6)
                 }.accessibilityLabel(L("选择形象", "Choose appearance")).buttonStyle(.plain)
                 if choosingAppearance {
-                    PortraitPicker(personal: true, variant: $variant)
+                    PortraitPicker(personal: true, variant: $draft.variant)
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L("助手名称", "Assistant name")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
-                    TextField(L("助手名称", "Assistant name"), text: $name).font(.title3.bold()).submitLabel(.done)
+                    TextField(L("助手名称", "Assistant name"), text: $draft.name).font(.title3.bold()).submitLabel(.done)
                 }.padding(.horizontal, 14).padding(.vertical, 10)
                     .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 12))
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L("协作范围", "Collaboration scope")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
-                    Picker(L("协作范围", "Collaboration scope"), selection: $collaborationScope) {
+                    Picker(L("协作范围", "Collaboration scope"), selection: $draft.collaborationScope) {
                         Text(L("团队公开", "Team public")).tag("team")
                         Text(L("私有（仅自己与名下助手）", "Private")).tag("owner_only")
                     }.pickerStyle(.segmented)
-                    Text(collaborationScope == "owner_only"
+                    Text(draft.collaborationScope == "owner_only"
                          ? L("对团队同事隐藏且不对外发言；仍静默观察你允许查看的聊天。", "Hidden from teammates; still silently observes allowed chats.")
                          : L("团队同事可见并可发起协作；随时可在设置中改为私有。", "Visible to teammates; change to Private anytime in settings."))
                         .font(.caption2).foregroundStyle(NanoTheme.muted).fixedSize(horizontal: false, vertical: true)
@@ -174,7 +215,7 @@ struct PersonalAssistantSetup: View {
     private func firstComputer(_ onboarding: AssistantOnboarding) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(spacing: 4) {
-                PortraitPreview(personal: true, variant: variant, size: 68)
+                PortraitPreview(personal: true, variant: draft.variant, size: 68)
                     .frame(width: 118, height: 76)
                     .background(NanoTheme.softAccent, in: RoundedRectangle(cornerRadius: 9))
                     .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(NanoTheme.ink, lineWidth: 3) }
@@ -214,11 +255,11 @@ struct PersonalAssistantSetup: View {
 
     @ViewBuilder private func computerOptions(_ onboarding: AssistantOnboarding) -> some View {
         if !onboarding.nodes.isEmpty {
-            Picker(L("电脑", "Computer"), selection: $nodeID) {
+            Picker(L("电脑", "Computer"), selection: $draft.nodeID) {
                 ForEach(onboarding.nodes) { item in
                     Text(item.name + " · " + settingsStatus(item.status)).tag(item.id)
                 }
-            }.pickerStyle(.menu).disabled(personal?.creation != nil || busy)
+            }.pickerStyle(.menu).disabled(busy).accessibilityIdentifier("assistant.setup.computer")
         }
         if node?.status != "online" {
             Text(node == nil ? L("在电脑上安装 Crewden，然后用绑定链接连接。", "Install Crewden on your computer, then connect it with the binding link.") : L("打开这台电脑上的 Crewden 以继续设置。", "Open Crewden on this computer to continue.")).font(.callout)
@@ -228,62 +269,76 @@ struct PersonalAssistantSetup: View {
 
     @ViewBuilder private var modelOptions: some View {
         if let setup, setup.ready { Label(setup.default_model, systemImage: "checkmark.circle").font(.subheadline) }
-        NavigationLink(L("设置模型服务", "Configure model services")) { ModelServicesView(client: client, nodeID: nodeID) }
+        NavigationLink(L("设置模型服务", "Configure model services")) { ModelServicesView(client: client, nodeID: draft.nodeID) }
     }
 
     private func restoreDraft() {
         let saved = UserDefaults.standard.dictionary(forKey: draftKey)
-        name = saved?["name"] as? String ?? name
-        requestKey = saved?["key"] as? String ?? requestKey
-        nodeID = saved?["node"] as? String ?? nodeID
-        variant = saved?["variant"] as? Int ?? PortraitPreview.defaultVariant(for: user.id)
-        if let scope = saved?["scope"] as? String, ["team", "owner_only"].contains(scope) { collaborationScope = scope }
+        draft.name = saved?["name"] as? String ?? draft.name
+        draft.requestKey = saved?["key"] as? String ?? draft.requestKey
+        draft.previousRequestKey = saved?["previousKey"] as? String
+        draft.nodeID = saved?["node"] as? String ?? draft.nodeID
+        draft.variant = saved?["variant"] as? Int ?? PortraitPreview.defaultVariant(for: user.id)
+        if let scope = saved?["scope"] as? String, ["team", "owner_only"].contains(scope) { draft.collaborationScope = scope }
     }
     private func saveDraft() {
         guard boundChat == nil else { return }
-        UserDefaults.standard.set(["key": requestKey, "name": name, "node": nodeID, "variant": variant, "scope": collaborationScope], forKey: draftKey)
+        var saved: [String: Any] = ["key": draft.requestKey, "name": draft.name, "node": draft.nodeID,
+                                    "variant": draft.variant, "scope": draft.collaborationScope]
+        saved["previousKey"] = draft.previousRequestKey
+        UserDefaults.standard.set(saved, forKey: draftKey)
     }
     private func refresh() async {
+        let id = UUID()
+        refreshID = id
         do {
             let state: NativePersonalAgentState = try await client.get("/im/v1/personal-agent")
-            try Task.checkCancellation()
+            guard !Task.isCancelled, refreshID == id else { return }
             personal = state
             if let existingScope = state.binding?.collaboration_scope ?? state.creation?["collaboration_scope"].stringValue,
                ["team", "owner_only"].contains(existingScope) {
-                collaborationScope = existingScope
+                draft.collaborationScope = existingScope
             }
             if boundChat != nil { error = nil; UserDefaults.standard.removeObject(forKey: draftKey); return }
             let devices: AssistantOnboarding = try await client.get("/im/v1/onboarding")
-            try Task.checkCancellation()
+            guard !Task.isCancelled, refreshID == id else { return }
             onboarding = devices
-            let selected = state.binding?.node_id ?? devices.nodes.first { $0.id == nodeID }?.id
-                ?? devices.nodes.first { $0.status == "online" }?.id ?? devices.nodes.first?.id ?? ""
+            let previousNode = draft.nodeID
+            draft.selectAvailableComputer(devices, binding: state.binding)
             error = nil
-            if nodeID == selected { await readModel() } else { nodeID = selected; setup = nil; saveDraft() }
-        } catch { if !Task.isCancelled { personal = nil; self.error = error.localizedDescription } }
+            if draft.nodeID == previousNode { await readModel() }
+        } catch {
+            guard !Task.isCancelled, refreshID == id else { return }
+            if assistantAccessLost(error) {
+                personal = nil
+                onboarding = nil
+                setup = nil
+                modelReadID = UUID()
+            }
+            self.error = error.localizedDescription
+        }
     }
     private func readModel() async {
+        let id = UUID()
+        modelReadID = id
         guard let node, node.status == "online" else { setup = nil; return }
         do {
             let value: ModelState = try await client.send("/im/v1/nodes/\(node.id.pathComponent)/setup", body: ModelServiceSetupInput(action: .status))
-            try Task.checkCancellation()
-            if nodeID == node.id { setup = value }
-        } catch { if !Task.isCancelled && nodeID == node.id { setup = nil; self.error = error.localizedDescription } }
+            guard !Task.isCancelled, modelReadID == id, draft.nodeID == node.id else { return }
+            setup = value
+        } catch {
+            guard !Task.isCancelled, modelReadID == id, draft.nodeID == node.id else { return }
+            if assistantAccessLost(error) { setup = nil }
+            self.error = error.localizedDescription
+        }
     }
     private func create() async {
-        guard !busy, personal != nil else { return }
-        busy = true; creationError = nil; error = nil; saveDraft()
+        guard !busy, let state = personal, canSetIdentity else { return }
+        refreshID = UUID()
+        busy = true; creationError = nil; error = nil
         defer { busy = false }
-        let binding = personal?.binding
-        let key = personal?.creation?["request_key"].stringValue ?? requestKey
-        let effectiveScope = binding?.collaboration_scope ?? personal?.creation?["collaboration_scope"].stringValue ?? collaborationScope
-        var payload: [String: JSONValue] = [
-            "node_id": .string(binding?.node_id ?? nodeID),
-            "display_name": .string(binding?.display_name ?? name.trimmingCharacters(in: .whitespacesAndNewlines)),
-            "request_key": .string(key),
-            "collaboration_scope": .string(effectiveScope)
-        ]
-        if binding == nil || key == requestKey { payload["avatar_variant"] = .number(Double(variant)) }
+        let payload = draft.submission(for: state)
+        saveDraft()
         do {
             personal = try await client.send("/im/v1/personal-agent", body: payload)
             if let id = boundChat {
@@ -292,4 +347,9 @@ struct PersonalAssistantSetup: View {
             }
         } catch { creationError = error.localizedDescription; await refresh() }
     }
+}
+
+private func assistantAccessLost(_ error: Error) -> Bool {
+    guard let api = error as? APIError else { return false }
+    return [401, 403, 404].contains(api.status)
 }

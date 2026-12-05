@@ -19,15 +19,12 @@ struct ConversationView: View {
     @State private var cardPresentations = InteractiveCardPresentations()
     @State private var confirmFork: ChatMessage?
     @State private var operationError: String?
-    @State private var activityContact: Contact?
-    @State private var activityDetent: PresentationDetent = AgentActivityView.compactDetent
-    @State private var workDestination: WorkDestination?
+    @State private var work = ChatWorkNavigation()
     @State private var workContacts: [String: Contact] = [:]
-    private struct WorkDestination: Hashable {
-        let agentID: String
-        let messageID: String
-        let canManage: Bool
-    }
+    @State private var history: MessageContextPage?
+    @State private var historyVisit: UUID?
+    @State private var targetReply: String?
+    @State private var retryLocation: ChatMessageLocation?
     private var location: ChatMessageLocation? {
         store.messageLocation.flatMap { $0.conversationID == conversationID ? $0 : nil }
     }
@@ -57,7 +54,7 @@ struct ConversationView: View {
         store.unreadThreads[conversationID] ?? []
     }
     private func activeJumpTarget(in items: [TimelineItem]) -> UnreadThreadJumpTarget? {
-        guard location == nil else { return nil }
+        guard location == nil && history == nil else { return nil }
         let unread = conversationUnreadThreads
         if let dismissed = dismissedJump,
            dismissed.conversationID == conversationID,
@@ -76,7 +73,8 @@ struct ConversationView: View {
     private var items: [TimelineItem] {
         // A visitor's cached window can be retained during authority verification.
         guard !store.checkingAccess.contains(conversationID) else { return [] }
-        let timeline = (store.timelines[conversationID] ?? []).filter { $0.message?.thread_root_message_id == nil }
+        let source = history.flatMap { store.visibleContext($0, in: conversationID) } ?? store.timelines[conversationID] ?? []
+        let timeline = source.filter { $0.message?.thread_root_message_id == nil }
         guard timeline.contains(where: { $0.message == nil }) else { return timeline }
         let messageIDs = Set(timeline.compactMap { $0.message?.id })
         return timeline.filter { $0.message != nil || messageIDs.contains($0.before_message_id ?? "") }
@@ -98,7 +96,14 @@ struct ConversationView: View {
             ForEach((conversation?.participants ?? []).filter { $0.type == "agent" }, id: \.id) { agent in
                 AgentLifecycleChatNotice(client: store.client, agent: agent)
             }
-            if let error = store.errors[conversationID] ?? operationError { ErrorNotice(message: error).padding(10) }
+            if let error = store.errors[conversationID] ?? operationError {
+                HStack {
+                    ErrorNotice(message: error)
+                    if let retryLocation {
+                        Button(L("重试", "Retry")) { store.messageLocation = retryLocation }
+                    }
+                }.padding(10)
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: ChatScrollEndpoint.rowSpacing) {
@@ -125,12 +130,12 @@ struct ConversationView: View {
                                 ProgressView(L("正在加载聊天…", "Loading conversation…")).frame(maxWidth: .infinity).padding(.vertical, 24)
                             }
                         }
-                        if !store.checkingAccess.contains(conversationID) && store.olderNeedsNetwork.contains(conversationID) {
+                        if history == nil && !store.checkingAccess.contains(conversationID) && store.olderNeedsNetwork.contains(conversationID) {
                             // B2: the local window was trimmed; offline scrolling must not be
                             // mistaken for "this is the beginning of the conversation".
                             Text(L("更早消息需要连接后才能读取", "Earlier messages need a connection")).font(.caption).foregroundStyle(NanoTheme.muted).frame(maxWidth: .infinity)
                         }
-                        if !store.checkingAccess.contains(conversationID) && store.before[conversationID] != nil {
+                        if !store.checkingAccess.contains(conversationID) && (history == nil ? store.before[conversationID] != nil : history?.previous_cursor != nil) {
                             Button(L("更早的消息", "Earlier messages")) {
                                 Task { await loadEarlier() }
                             }.buttonStyle(.crewdenChip).disabled(loadingHistory).frame(maxWidth: .infinity)
@@ -142,6 +147,10 @@ struct ConversationView: View {
                             } else {
                                 Label(L("Agent 配置已更新", "Agent configuration updated"), systemImage: "slider.horizontal.3").font(.caption).foregroundStyle(.secondary).id(item.id)
                             }
+                        }
+                        if history?.next_cursor != nil {
+                            Button(L("较新的消息", "Newer messages")) { Task { await extendContext(.after) } }
+                                .buttonStyle(.crewdenChip).disabled(loadingHistory)
                         }
                         Color.clear.frame(height: ChatScrollEndpoint.markerHeight).id(ChatScrollEndpoint.latest)
                     }
@@ -180,7 +189,15 @@ struct ConversationView: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    LatestMessagesButton(scroll: scrollState, locating: location != nil) { store.messageLocation = nil }
+                    LatestMessagesButton(scroll: scrollState, locating: location != nil || history != nil) {
+                        history = nil
+                        historyVisit = nil
+                        updateReadingCallbacks(live: true)
+                        retryLocation = nil
+                        operationError = nil
+                        store.messageLocation = nil
+                        Task { await store.loadChat(conversationID) }
+                    }
                 }
                 .onChange(of: conversationUnreadThreads.map(\.root_message_id)) { _, activeRootIDs in
                     let activeSet = Set(activeRootIDs)
@@ -193,7 +210,7 @@ struct ConversationView: View {
                 }
                 .onChange(of: items.compactMap { $0.message?.id }, initial: true) { _, ids in scrollState.contentChanged(orderedMessageIDs: ids) }
                 .onChange(of: store.restoreReadingPositions[conversationID]) { _, anchor in
-                    if let anchor {
+                    if let anchor, history == nil {
                         scrollState.restore(anchor)
                         store.restoreReadingPositions[conversationID] = nil
                     }
@@ -208,12 +225,7 @@ struct ConversationView: View {
                 }
                 .onAppear {
                     // The coordinator lives in this view's state. Its callbacks must not retain that state.
-                    scrollState.invalidateRestoration = { [weak store, conversationID] in
-                        store?.recordReadingPosition(nil, in: conversationID)
-                    }
-                    scrollState.readingAnchorChanged = { [weak store, conversationID] in
-                        store?.recordReadingPosition($0, in: conversationID)
-                    }
+                    updateReadingCallbacks(live: history == nil)
                     scrollAttachment = scrollState.attachMessageScroller { id, anchor in
                         var transaction = Transaction(animation: nil)
                         transaction.disablesAnimations = true
@@ -266,44 +278,51 @@ struct ConversationView: View {
         }
         .background(NanoTheme.surface)
         .overlay(alignment: .top) { if copied { Label(L("已复制正文", "Message copied"), systemImage: "checkmark.circle.fill").font(.callout).padding(12).background(.regularMaterial, in: Capsule()).padding(.top, 8) } }
-        .navigationDestination(isPresented: Binding(get: { threadRoot != nil }, set: { if !$0 { threadRoot = nil } })) {
+        .navigationDestination(isPresented: Binding(get: { threadRoot != nil }, set: { if !$0 { threadRoot = nil; targetReply = nil } })) {
             if let root = threadRoot, let conversation, !store.checkingAccess.contains(conversationID), !store.revokedChats.contains(conversationID) {
-                ThreadView(store: store, conversation: conversation, root: root)
+                ThreadView(store: store, conversation: conversation, root: root, targetReply: targetReply, openChat: openChat)
+                    .id(root.id)
             }
         }
-        .navigationDestination(item: $workDestination) { target in
-            AgentMessageWorkView(client: store.client, agentID: target.agentID, messageID: target.messageID,
-                                 canManage: target.canManage, onOpenChat: openChat)
-        }
-        .sheet(item: $activityContact, onDismiss: { activityDetent = AgentActivityView.compactDetent }) { contact in
-            NavigationStack {
-                AgentActivityView(client: store.client, contact: contact, canManage: contact.owner_id == store.user.id || contact.owner_id == store.user.owner_id, onOpenChat: { id in
-                    activityContact = nil
-                    openChat(id)
-                }, detent: $activityDetent)
-            }.presentationDetents([AgentActivityView.compactDetent, .medium, .large], selection: $activityDetent)
-                .presentationDragIndicator(.visible)
-        }
+        .modifier(ChatWorkDestinations(navigation: work, store: store, openChat: openChat))
         .task(id: location) {
             guard let target = location else { return }
             operationError = nil
+            retryLocation = nil
             let revision = scrollState.beginLocation(target.messageID)
             do {
-                try await store.locate(target)
+                let destination = try await store.locate(target)
                 if !Task.isCancelled, store.messageLocation == target, scrollState.policy.revision == revision {
-                    scrollState.endLocation(target.messageID, revision: revision, found: true)
+                    switch destination {
+                    case .live:
+                        history = nil
+                        historyVisit = nil
+                        updateReadingCallbacks(live: true)
+                        scrollState.endLocation(target.messageID, revision: revision, found: true)
+                    case .history(let page):
+                        history = page
+                        historyVisit = target.id
+                        updateReadingCallbacks(live: false)
+                        scrollState.endLocation(target.messageID, revision: revision, found: true)
+                    case .thread(let root):
+                        scrollState.endLocation(target.messageID, revision: revision, found: false)
+                        targetReply = target.messageID
+                        threadRoot = root
+                    }
                 }
             } catch {
                 if !Task.isCancelled, store.messageLocation == target, scrollState.policy.revision == revision {
                     scrollState.endLocation(target.messageID, revision: revision, found: false)
                     operationError = error.localizedDescription
+                    if ![403, 404].contains((error as? APIError)?.status ?? 0) { retryLocation = target }
+                    if history == nil && store.timelines[conversationID]?.isEmpty != false { await store.loadChat(conversationID) }
                 }
             }
             if !Task.isCancelled, store.messageLocation == target { store.messageLocation = nil }
         }
         .task(id: copied) { if copied { try? await Task.sleep(for: .seconds(2)); if !Task.isCancelled { copied = false } } }
         .chatContinuityTitle(conversation?.title ?? L("聊天", "Conversation"), store: store,
-                             surface: .conversation(conversationID), titleAction: directContact.map { contact in { activityContact = contact } }, loadEarlier: loadEarlier)
+                             surface: .conversation(conversationID), titleAction: directContact.map { contact in { work.activity = contact } }, loadEarlier: loadEarlier)
         .toolbar(.hidden, for: .tabBar)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { NavigationLink {
             ChatInfoView(store: store, conversationID: conversationID, openChat: openChat, openInbox: openInbox)
@@ -314,18 +333,8 @@ struct ConversationView: View {
             do { let result: ItemsPage<ChatCommandSet> = try await store.client.get("/im/v1/conversations/\(conversationID.pathComponent)/commands"); commands = result.items }
             catch { /* Commands are optional when a target device is offline; message sending remains available. */ }
         }
-        .task(id: conversationID + String(phase == .active)) {
-            guard phase == .active else { return }
-            do {
-                let contacts = try await store.client.contacts(kind: "agent")
-                guard !Task.isCancelled else { return }
-                workContacts = Dictionary(contacts.compactMap { contact -> (String, Contact)? in
-                    guard let id = contact.agent_id, contact.work_mode == "global",
-                          contact.role != "personal" || contact.owner_id == store.user.id || contact.owner_id == store.user.owner_id else { return nil }
-                    return (id, contact)
-                }, uniquingKeysWith: { first, _ in first })
-            } catch { if !Task.isCancelled { workContacts = [:] } }
-        }
+        .chatWorkContacts(client: store.client, user: store.user, conversationID: conversationID,
+                          participants: conversation?.participants ?? [], messages: items.compactMap(\.message), contacts: $workContacts)
         .task(id: "\(conversationID)-\(phase == .active)") {
             guard phase == .active else { return }
             await store.interactionDrafts.foreground(activeConversation: store.selectedID)
@@ -345,6 +354,11 @@ struct ConversationView: View {
                 threadRoot = resolved
             }
         }
+        .onChange(of: threadRoot?.id) { previous, next in
+            if previous != nil, next == nil, history == nil, store.timelines[conversationID]?.isEmpty != false {
+                Task { await store.loadChat(conversationID) }
+            }
+        }
         .task(id: store.composeRequest?.id) {
             guard let request = store.composeRequest, request.target == conversationID else { return }
             focusRequest = ComposerFocusRequest(selection: NSRange(location: (request.text as NSString).length, length: 0))
@@ -355,6 +369,13 @@ struct ConversationView: View {
             cardPresentations.clear()
             // Leaving is a draft flush point: the next screen may be a different account.
             Task { await store.flushDrafts() }
+        }
+        .onChange(of: history.map { !store.canDisplayContext($0, in: conversationID) } ?? false) { _, invalid in
+            if invalid {
+                history = nil
+                historyVisit = nil
+                updateReadingCallbacks(live: true)
+            }
         }
         .onChange(of: photo) { _, selected in Task { await uploadPhoto(selected) } }
         .onChange(of: draft.wrappedValue) { _, _ in dismissedCompletion = false }
@@ -498,12 +519,60 @@ struct ConversationView: View {
             .overlay(alignment: .top) { Rectangle().fill(NanoTheme.border).frame(height: 0.5) }
     }
     private func loadEarlier() async {
+        if history != nil { await extendContext(.before); return }
         guard !loadingHistory else { return }
         let revision = scrollState.paginationStarted()
         loadingHistory = true
         await store.loadChat(conversationID, older: true)
         scrollState.paginationFinished(revision: revision)
         loadingHistory = false
+    }
+
+    private func updateReadingCallbacks(live: Bool) {
+        // A disjoint historical window has no cursor in the durable live timeline.
+        guard live else {
+            scrollState.invalidateRestoration = nil
+            scrollState.readingAnchorChanged = nil
+            return
+        }
+        scrollState.invalidateRestoration = { [weak store, conversationID] in store?.recordReadingPosition(nil, in: conversationID) }
+        scrollState.readingAnchorChanged = { [weak store, conversationID] in store?.recordReadingPosition($0, in: conversationID) }
+    }
+
+    private func refreshMessage(_ id: String) async {
+        guard let visit = historyVisit, let page = history else { await store.loadChat(conversationID); return }
+        do {
+            let detail: MessageDetailEnvelope = try await store.client.get("/im/v1/conversations/\(conversationID.pathComponent)/messages/\(id.pathComponent)")
+            guard historyVisit == visit, !Task.isCancelled, detail.execution_cleanup_revision == page.execution_cleanup_revision,
+                  store.canDisplayContext(page, in: conversationID),
+                  let index = history?.items.firstIndex(where: { $0.message?.id == id }) else { return }
+            history?.items[index].message = detail.message
+            operationError = nil
+        } catch {
+            guard historyVisit == visit, !Task.isCancelled else { return }
+            operationError = error.localizedDescription
+            if [403, 404].contains((error as? APIError)?.status ?? 0) {
+                history?.items.removeAll { $0.id == id || $0.before_message_id == id }
+                await store.inspectConversation(conversationID)
+            }
+        }
+    }
+
+    private func extendContext(_ direction: MessageContextPage.Direction) async {
+        guard let current = history, let visit = historyVisit, !loadingHistory,
+              let cursor = direction == .before ? current.previous_cursor : current.next_cursor else { return }
+        loadingHistory = true
+        defer { loadingHistory = false }
+        let revision = scrollState.paginationStarted()
+        do {
+            let page = try await store.readMessageContext(conversationID, cursor: cursor, direction: direction)
+            guard visit == historyVisit, store.canDisplayContext(current, in: conversationID) else { return }
+            history?.extend(with: page, direction: direction)
+            operationError = nil
+            scrollState.paginationFinished(revision: revision)
+        } catch {
+            if !Task.isCancelled, visit == historyVisit { operationError = error.localizedDescription }
+        }
     }
 
     private var completion: ChatText.Completion? {
@@ -603,7 +672,7 @@ struct ConversationView: View {
                 Text(date, format: Calendar.current.isDateInToday(date) ? .dateTime.hour().minute() : .dateTime.year().month().day().hour().minute())
                     .font(.caption2).foregroundStyle(NanoTheme.muted).frame(maxWidth: .infinity)
             }
-            ChatMessageView(client: store.client, chat: store, message: message, selfID: store.user.id, participants: conversation?.participants ?? [], showSenderName: conversation?.type == "group" || conversation?.is_observer == true, readOnly: conversation?.can_write == false, presentations: cardPresentations, scroll: scrollState, openActivity: activityAction(for: message), refreshed: { Task { await store.loadChat(conversationID) } })
+            ChatMessageView(client: store.client, chat: store, message: message, selfID: store.user.id, participants: conversation?.participants ?? [], showSenderName: conversation?.type == "group" || conversation?.is_observer == true, readOnly: conversation?.can_write == false, presentations: cardPresentations, scroll: scrollState, openActivity: work.activityAction(for: message, contact: workContacts[message.sender.id]), refreshed: { Task { await refreshMessage(message.id) } })
             if let thread = message.thread {
                 TopicEntryButton(summary: thread, trailing: message.sender.id == store.user.id) { threadRoot = message }
             }
@@ -626,7 +695,7 @@ struct ConversationView: View {
             } action: { _, visible in
                 if visible { visibleRootIDs.insert(message.id) }
                 else { visibleRootIDs.remove(message.id) }
-                if visible, location == nil { Task { await store.markRead(conversationID, messageID: message.id) } }
+                if visible, location == nil, history == nil { Task { await store.markRead(conversationID, messageID: message.id) } }
             }
             .background(
                 RoundedRectangle(cornerRadius: 12)
@@ -770,11 +839,6 @@ struct ConversationView: View {
         }
     }
 
-    private func activityAction(for message: ChatMessage) -> (() -> Void)? {
-        guard message.sender.type == "agent", message.work_record_deleted != true,
-              let contact = workContacts[message.sender.id] else { return nil }
-        return { activityContact = contact }
-    }
     @ViewBuilder private func messageActions(_ message: ChatMessage) -> some View {
         if let conversation, conversation.can_write != false, conversation.external_source == nil, message.canStartThread {
             Button(L("在话题中回复", "Reply in thread"), systemImage: "bubble.left.and.bubble.right") { threadRoot = message }
@@ -790,13 +854,7 @@ struct ConversationView: View {
                 focusRequest = ComposerFocusRequest(selection: selection)
             }
         }
-        if message.sender.type == "agent", workContacts[message.sender.id] != nil || message.work_record_deleted == true,
-           message.delegation == nil || message.delegation?["authorized_by"].stringValue == store.user.id {
-            Button(L("查看这条回复的工作记录", "View work for this reply"), systemImage: "list.bullet.rectangle") {
-                workDestination = WorkDestination(agentID: message.sender.id, messageID: message.id,
-                                                  canManage: workContacts[message.sender.id]?.owner_id == store.user.id)
-            }
-        }
+        MessageWorkButton(action: work.workAction(for: message, contact: workContacts[message.sender.id], user: store.user))
         if conversation?.can_write != false, conversation?.category == "agent", message.sender.type == "agent", message.kernel_message_id != nil, message.delivery_status == "completed" {
             Button(L("从这里分支", "Fork from here"), systemImage: "arrow.triangle.branch") { confirmFork = message }
         }

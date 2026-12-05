@@ -5,21 +5,19 @@ struct NewChatView: View {
     let userID: String
     let completed: (Conversation) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var contacts: [Contact] = []
-    @State private var selection: Set<String> = []
+    @State private var directory = ContactDirectoryPages()
+    @State private var selectedContacts: [Contact] = []
     @State private var group = false
     @State private var visibility = "public"
     @State private var title = ""
     @State private var search = ""
     @State private var error: String?
     @State private var busy = false
-    @State private var loaded = false
     @State private var confirmCrossGroupShare = false
     private var filtered: [Contact] {
-        contacts.filter { $0.user_id != userID && $0.matchesConversationSearch(search) }
+        directory.items.filter { $0.user_id != userID }
             .sorted { $0.display_name.localizedStandardCompare($1.display_name) == .orderedAscending }
     }
-    private var selectedContacts: [Contact] { contacts.filter { selection.contains($0.id) } }
     private var hasPrivateAgentSelected: Bool { selectedContacts.contains { $0.kind == "agent" && $0.collaboration_scope == "owner_only" } }
     private var hasProjectAgentSelected: Bool { selectedContacts.contains { $0.kind == "agent" && $0.collaboration_scope == "project" } }
     private var lockPrivate: Bool { hasPrivateAgentSelected || hasProjectAgentSelected }
@@ -53,7 +51,7 @@ struct NewChatView: View {
                                 .font(.caption2).foregroundStyle(NanoTheme.muted)
                         }
                         if !selectedContacts.isEmpty {
-                            SelectedChatContacts(contacts: selectedContacts) { selection.remove($0.id) }
+                            SelectedChatContacts(contacts: selectedContacts) { contact in selectedContacts.removeAll { $0.id == contact.id } }
                         }
                     }.padding(12)
                         .background(Color("GroupAvatar").opacity(0.50), in: RoundedRectangle(cornerRadius: 14))
@@ -61,18 +59,25 @@ struct NewChatView: View {
                         .listRowSeparator(.hidden)
                 }
 
-                if let error {
-                    ErrorNotice(message: error)
-                    if !loaded { Button(L("重试", "Retry")) { Task { await loadContacts() } } }
+                if let error { ErrorNotice(message: error) }
+                if let failure = directory.error {
+                    ErrorNotice(message: failure)
+                    Button(L("重试", "Retry")) { Task { await directory.reload(client, kind: nil, search: search) } }
                 }
-                if !loaded && error == nil { ProgressView(L("正在加载联系人…", "Loading contacts…")) }
-                if loaded && filtered.isEmpty && error == nil {
+                if directory.loading && directory.items.isEmpty { ProgressView(L("正在加载联系人…", "Loading contacts…")) }
+                if !directory.loading && filtered.isEmpty && directory.error == nil && directory.nextCursor == nil {
                     Text(search.isEmpty ? L("暂无联系人", "No contacts") : L("没有匹配的联系人", "No matching contacts")).foregroundStyle(.secondary)
                 }
                 let visible = filtered
                 contactSection(visible.filter { $0.kind != "agent" }, title: L("同事", "People"))
                 contactSection(visible.filter { $0.kind == "agent" }, title: L("助手", "Assistants"))
+                if directory.nextCursor != nil {
+                    Button(L("更多联系人", "More contacts")) { Task { await directory.more(client, kind: nil) } }
+                        .disabled(directory.loading)
+                }
             }
+            .contactDirectory(directory, client: client, search: search)
+            .refreshable { await directory.reload(client, kind: nil, search: search) }
             .listStyle(.plain).scrollContentBackground(.hidden).background(NanoTheme.surface)
             .scrollDismissesKeyboard(.interactively).disabled(busy)
             .navigationTitle(L("新建聊天", "New conversation")).navigationBarTitleDisplayMode(.inline)
@@ -90,10 +95,10 @@ struct NewChatView: View {
                 if group {
                     ToolbarItem(placement: .confirmationAction) {
                         Button(L("创建", "Create")) { Task { await create(with: selectedContacts) } }
-                            .disabled(busy || selection.isEmpty)
+                            .disabled(busy || selectedContacts.isEmpty)
                     }
                 }
-            }.task { await loadContacts() }.interactiveDismissDisabled(busy)
+            }.interactiveDismissDisabled(busy)
             .confirmationDialog(L("跨私密群共享项目上下文确认", "Confirm sharing project context across private groups?"), isPresented: $confirmCrossGroupShare, titleVisibility: .visible) {
                 Button(L("继续创建", "Continue")) { Task { await create(with: selectedContacts, confirmProjectContextShare: true) } }
             } message: {
@@ -106,24 +111,19 @@ struct NewChatView: View {
         if !members.isEmpty {
             Section {
                 ForEach(members) { contact in
-                    let isSelected = selection.contains(contact.id)
+                    let isSelected = selectedContacts.contains { $0.id == contact.id }
                     let incompatible = group && !isSelected && ((contact.kind != "agent" && hasPrivateAgentSelected) || (contact.kind == "agent" && contact.collaboration_scope == "owner_only" && hasHumanSelected))
                     ChatContactRow(contact: contact, selected: group ? isSelected : nil, disabledReason: incompatible ? (contact.kind != "agent" ? L("已选私有助手，暂不可与外部同事同群", "Unavailable while a private assistant is selected") : L("已选外部同事，暂不可加入私有助手", "Unavailable while a teammate is selected")) : nil) {
                         guard !incompatible else { return }
                         if !group { Task { await create(with: [contact]) } }
-                        else if isSelected { selection.remove(contact.id) }
-                        else { selection.insert(contact.id) }
+                        else if isSelected { selectedContacts.removeAll { $0.id == contact.id } }
+                        else { selectedContacts.append(contact) }
                     }.disabled(incompatible).opacity(incompatible ? 0.55 : 1)
                 }
             } header: {
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(NanoTheme.muted).textCase(nil)
             }
         }
-    }
-    private func loadContacts() async {
-        error = nil
-        do { contacts = try await client.contacts(); loaded = true }
-        catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
     private func create(with selected: [Contact], confirmProjectContextShare: Bool = false) async {
         guard !busy, !selected.isEmpty else { return }

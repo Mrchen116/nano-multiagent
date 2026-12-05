@@ -199,7 +199,7 @@ struct AgentConfigView: View {
             if old != nil && old != new { Task { await load() } }
         }
         .refreshable { await load() }
-        .task { repeat { lifecycleContact = try? await client.contacts(kind: "agent").first { $0.agent_id == agentID }; try? await Task.sleep(for: .seconds(3)) } while !Task.isCancelled }
+        .task { repeat { lifecycleContact = try? await client.agentContact(id: agentID, userID: lifecycleContact?.user_id); try? await Task.sleep(for: .seconds(3)) } while !Task.isCancelled }
     }
 
     private var scopeWidenMessage: String {

@@ -7,34 +7,30 @@ struct AgentsView: View {
     let onOpenChat: @MainActor (String) -> Void
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var contacts: [Contact] = []
+    @State private var directory = ContactDirectoryPages()
     @State private var personal: NativePersonalAgentState?
     @State private var personalError: String?
     @State private var search = ""
-    @State private var error: String?
-    @State private var loaded = false
     @State private var creating = false
     @State private var openingChatAgentID: String?
     @State private var quickChatError: String?
-    private var filtered: [Contact] { contacts.filter { search.isEmpty || ($0.display_name + ($0.agent_id ?? "") + ($0.node_name ?? "")).localizedCaseInsensitiveContains(search) } }
-
     private var binding: NativePersonalAgentState.Binding? {
         personal?.creation == nil && personal?.binding?.status == "active" ? personal?.binding : nil
     }
-    private var regular: [Contact] { filtered.filter { $0.agent_id != binding?.agent_id } }
+    private var regular: [Contact] { directory.items.filter { $0.agent_id != binding?.agent_id } }
     private var personalMatches: Bool {
         guard let binding else { return false }
-        return filtered.contains { $0.agent_id == binding.agent_id } || search.isEmpty || (binding.display_name + binding.agent_id + L("个人助手", "Personal assistant")).localizedCaseInsensitiveContains(search)
+        return directory.items.contains { $0.agent_id == binding.agent_id } || search.isEmpty || (binding.display_name + binding.agent_id + L("个人助手", "Personal assistant")).localizedCaseInsensitiveContains(search)
     }
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 NanoSearchField(text: $search, prompt: L("搜索助手", "Search assistants"))
-                CrewdenFeedbackBanner(error: error, retryTitle: L("重试", "Retry")) {
+                CrewdenFeedbackBanner(error: directory.error, retryTitle: L("重试", "Retry")) {
                     Task { await load() }
                 }
                 CrewdenFeedbackBanner(error: quickChatError)
-                if !loaded {
+                if directory.loading && directory.items.isEmpty {
                     CrewdenLoadingCard(title: L("正在加载助手…", "Loading assistants…"))
                 }
                 CrewdenFeedbackBanner(error: personalError, retryTitle: L("重试读取个人助手", "Retry personal assistant")) {
@@ -54,13 +50,13 @@ struct AgentsView: View {
                     }
                 }
                 if !regular.isEmpty {
-                    CrewdenSection(L("团队助手", "Team assistants"), trailing: "\(regular.count)") {
+                    CrewdenSection(L("团队助手", "Team assistants"), trailing: directory.nextCursor == nil ? "\(regular.count)" : "\(regular.count)+") {
                         ForEach(Array(regular.enumerated()), id: \.element.id) { index, contact in
                             if index > 0 { CrewdenDivider(inset: 70) }
                             crewCardRow(contact)
                         }
                     }
-                } else if loaded && !personalMatches && error == nil {
+                } else if !directory.loading && !personalMatches && directory.error == nil && directory.nextCursor == nil {
                     CrewdenSection(contentPadding: EdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)) {
                         VStack(spacing: 10) {
                             CrewdenIconBadge(symbol: search.isEmpty ? "person.2.fill" : "magnifyingglass", tone: .brand, size: 42)
@@ -81,6 +77,10 @@ struct AgentsView: View {
                         .frame(maxWidth: .infinity)
                     }
                 }
+                if directory.nextCursor != nil {
+                    Button(L("更多助手", "More assistants")) { Task { await directory.more(client, kind: "agent") } }
+                        .disabled(directory.loading)
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
@@ -98,9 +98,10 @@ struct AgentsView: View {
         }
         .sheet(isPresented: $creating, onDismiss: { Task { await load() } }) { NavigationStack { AgentCreateView(client: client) } }
         .refreshable { await load() }
+        .contactDirectory(directory, client: client, kind: "agent", search: search)
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
-            repeat { await load(); try? await Task.sleep(for: .seconds(3)) } while !Task.isCancelled
+            repeat { await loadPersonal(); try? await Task.sleep(for: .seconds(3)) } while !Task.isCancelled
         }
     }
 
@@ -214,7 +215,7 @@ struct AgentsView: View {
                             .foregroundStyle(NanoTheme.muted)
                             .lineLimit(1)
                     }
-                    AgentLifecycleControls(client: client, agentID: id, canManage: false, online: contact.status == "online", compact: true)
+                    if contact.lifecycle_disabled == true { CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral) }
                 }
                 Spacer(minLength: 4)
                 if isOpening {
@@ -268,16 +269,7 @@ struct AgentsView: View {
     }
 
     private func load() async {
-        do {
-            var all: [Contact] = []; var cursor: String?
-            repeat {
-                let query = IMQuery.chatListContacts(kind: "agent", cursor: cursor)
-                let page: AgentContactPage = try await client.get("/im/v1/contacts", query: query)
-                all += page.items; cursor = page.next_cursor
-            } while cursor != nil
-            guard !Task.isCancelled else { return }
-            contacts = all; error = nil; loaded = true
-        } catch { if !Task.isCancelled { self.error = agentError(error); loaded = true } }
+        await directory.reload(client, kind: "agent", search: search)
         if !Task.isCancelled { await loadPersonal() }
     }
     private func loadPersonal() async {
@@ -387,10 +379,12 @@ struct AgentProfileView: View {
                 guard scenePhase == .active else { return }
                 repeat {
                     do {
-                        let contacts = try await client.contacts(kind: "agent")
+                        let current = try await client.contact(userID: contact.user_id)
                         try Task.checkCancellation()
-                        if let current = contacts.first(where: { $0.user_id == contact.user_id }) { refreshedContact = current; statusError = nil }
-                        else { statusError = L("此 Agent 的公开状态暂不可用。", "This Agent’s public status is unavailable.") }
+                        refreshedContact = current; statusError = nil
+                    } catch let failure as APIError where [403, 404].contains(failure.status) {
+                        dismiss()
+                        return
                     } catch is CancellationError { return } catch { statusError = L("状态更新失败，显示最后已知信息。", "Status update failed. Showing last known information.") }
                     try? await Task.sleep(for: .seconds(3))
                 } while !Task.isCancelled
@@ -406,13 +400,51 @@ struct AgentProfileView: View {
     }
 }
 
+extension Notification.Name {
+    static let crewdenNodeStatusChanged = Notification.Name("Crewden.Node.StatusChanged")
+}
+
+struct CreationNodeDirectory {
+    private(set) var nodes: [AgentNode] = []
+    private var changesDuringRead: [String: String]?
+    var isLoading: Bool { changesDuringRead != nil }
+
+    mutating func beginRead() { changesDuringRead = [:] }
+    mutating func finishRead(_ snapshot: [AgentNode]) {
+        nodes = snapshot.map { node in
+            var node = node
+            if let latest = changesDuringRead?[node.id] { node.status = latest }
+            return node
+        }
+        changesDuringRead = nil
+    }
+
+    mutating func failedRead(_ error: Error) {
+        changesDuringRead = nil
+        if let api = error as? APIError, [401, 403, 404].contains(api.status) { nodes = [] }
+    }
+
+    mutating func updateStatus(id: String, status: String) {
+        changesDuringRead?[id] = status
+        if let index = nodes.firstIndex(where: { $0.id == id }) { nodes[index].status = status }
+    }
+}
+
 struct AgentCreateView: View {
     let client: IMClient
     var nodeID: String? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var capabilityToast: CapabilityToastMessage?
-    @State private var nodes: [AgentNode] = []
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var directory = CreationNodeDirectory()
+    @State private var optionsRetry = 0
+    @State private var nodesError: String?
+    @State private var catalogError: String?
+    @State private var draftCatalogNode: String?
+    @State private var selectionEdited = false
+    private var nodes: [AgentNode] { directory.nodes }
+    private var nodeOnline: Bool { nodes.first { $0.id == selectedNode }?.status == "online" }
     @State private var selectedNode = ""
     @State private var capabilities: AgentCapabilities?
     @State private var draft: AgentDraft
@@ -445,7 +477,7 @@ struct AgentCreateView: View {
     @State private var confirmWorkspace = false
     @State private var confirmLeave = false
     @State private var preview: AgentPrompt?
-    private var canCreate: Bool { !busy && !pending && draft.initialRoleIsValid && draft.workerPolicyValidationError(capabilities: capabilities) == nil && !selectedNode.isEmpty && capabilities?.models.isEmpty == false && !draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!customWorkspace || !draft.workspace_root.isEmpty) && nodes.first(where: { $0.id == selectedNode })?.status == "online" }
+    private var canCreate: Bool { !busy && !pending && nodesError == nil && capabilities?.node_id == selectedNode && draft.initialRoleIsValid && draft.workerPolicyValidationError(capabilities: capabilities) == nil && !selectedNode.isEmpty && capabilities?.models.isEmpty == false && !draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!customWorkspace || !draft.workspace_root.isEmpty) && nodes.first(where: { $0.id == selectedNode })?.status == "online" }
 
     @State private var addingFallback = ""
     @State private var showFallbacks = false
@@ -589,7 +621,7 @@ struct AgentCreateView: View {
                         }
                         .buttonStyle(.plain)
 
-                        if nodes.isEmpty {
+                        if nodes.isEmpty && !directory.isLoading && nodesError == nil {
                             CrewdenDivider()
                             Text(L("还没有已连接的电脑。请先在“我的”绑定设备。", "No connected computers. Bind one in Me first."))
                                 .font(.caption)
@@ -734,6 +766,9 @@ struct AgentCreateView: View {
                 }
                 .disabled(pending)
 
+                CrewdenFeedbackBanner(error: nodesError ?? catalogError, retryTitle: L("重新读取电脑与能力", "Retry computer and capabilities")) {
+                    optionsRetry += 1
+                }
                 CrewdenFeedbackBanner(error: error)
 
                 if pending {
@@ -775,8 +810,19 @@ struct AgentCreateView: View {
         .confirmationDialog(L("放弃未保存的草稿？", "Discard unsaved draft?"), isPresented: $confirmLeave, titleVisibility: .visible) { Button(L("放弃", "Discard"), role: .destructive) { dismiss() } }
         .confirmationDialog(L("该目录已存在。确认使用并初始化工作文件？", "This directory exists. Use it and initialize workspace files?"), isPresented: $confirmWorkspace, titleVisibility: .visible) { Button(L("确认使用此目录", "Use this directory")) { Task { await create(confirmed: true) } } }
         .sheet(item: $preview) { value in AgentTextSheet(title: L("指令预览", "Instruction preview"), text: value.prompt, preview: true) }
-        .task { do { nodes = try await client.get("/im/v1/nodes"); if selectedNode.isEmpty { selectedNode = nodeID ?? nodes.first(where: { $0.status == "online" })?.id ?? "" } } catch { self.error = agentError(error) } }
-        .task(id: selectedNode) { await loadCapabilities() }
+        .task(id: [String(scenePhase == .active), String(optionsRetry)]) {
+            if scenePhase == .active && created == nil { await loadNodes() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenNodeStatusChanged)) { event in
+            guard let sender = event.object as? IMClient, sender === client, scenePhase == .active, created == nil,
+                  let id = event.userInfo?["node_id"] as? String, let status = event.userInfo?["status"] as? String else { return }
+            let unknownNode = !nodes.contains { $0.id == id }
+            directory.updateStatus(id: id, status: status)
+            if unknownNode && !directory.isLoading { optionsRetry += 1 }
+        }
+        .task(id: [selectedNode, String(nodeOnline), String(optionsRetry), String(scenePhase == .active)]) {
+            if scenePhase == .active && created == nil { await loadCapabilities() }
+        }
         .task(id: [selectedNode, approvalWorkspace]) {
             resolvedApproval = nil
             guard !selectedNode.isEmpty, !approvalWorkspace.isEmpty else { return }
@@ -981,26 +1027,53 @@ struct AgentCreateView: View {
         if let block = draft.changeCapabilities(actions, capabilities: capabilities).first {
             capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + block.target.name)
         } else {
+            selectionEdited = true
             if draft.work_mode == "global", let toggle = actions.last(where: { $0.kind == "feature" && $0.name == "proactive_planning" }) {
                 proactiveDisabledInGlobal = !toggle.enabled
             }
             draft.tool_allowlist = draft.sanitizeStaticTools(personal: false, capabilities: capabilities)
         }
     }
-    private func loadCapabilities() async {
-        let changed = hasEdits
-        capabilities = nil
-        guard !selectedNode.isEmpty else { return }
+    private func loadNodes() async {
+        directory.beginRead()
         do {
-            let value: AgentCapabilities = try await client.get("/im/v1/nodes/\(agentSegment(selectedNode))/capabilities")
+            let snapshot: [AgentNode] = try await client.get("/im/v1/nodes")
             guard !Task.isCancelled else { return }
-            capabilities = value; error = nil
-            draft.tool_allowlist = value.tools.filter { $0.default_on == true && $0.source_group != "workspace" }.map(\.name)
-            draft.skills = []; draft.skills_selection_mode = "explicit_denylist"
-            draft.worker_policy = nil
-            draft.initializeCapabilities(value)
+            directory.finishRead(snapshot)
+            if selectedNode.isEmpty || !nodes.contains(where: { $0.id == selectedNode }) {
+                selectedNode = nodeID.flatMap { requested in nodes.first { $0.id == requested }?.id }
+                    ?? nodes.first { $0.status == "online" }?.id ?? nodes.first?.id ?? ""
+            }
+            nodesError = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            directory.failedRead(error)
+            nodesError = agentError(error)
+        }
+    }
+    private func loadCapabilities() async {
+        let requested = selectedNode
+        capabilities = nil
+        catalogError = nil
+        guard nodeOnline, !requested.isEmpty else { return }
+        do {
+            let value: AgentCapabilities = try await client.get("/im/v1/nodes/\(agentSegment(requested))/capabilities")
+            guard !Task.isCancelled, requested == selectedNode, nodeOnline else { return }
+            let changed = hasEdits
+            if let previous = draftCatalogNode, previous != requested {
+                selectionEdited = false
+                draft.worker_policy = nil
+                draft.skills = []
+                draft.skills_selection_mode = "explicit_denylist"
+                proactiveDisabledInGlobal = false
+            }
+            draft.applyCreationCapabilities(value, preserveSelection: selectionEdited)
+            draftCatalogNode = requested
+            capabilities = value
             if !changed { initialDraft = draft }
-        } catch { if !Task.isCancelled { self.error = agentError(error) } }
+        } catch {
+            if !Task.isCancelled, requested == selectedNode { catalogError = agentError(error) }
+        }
     }
     private func create(confirmed: Bool) async {
         guard draft.agent_id.range(of: "^[a-z0-9_-]+$", options: .regularExpression) != nil else { error = L("Agent ID 仅允许小写字母、数字、下划线和短横线。", "Agent ID accepts lowercase letters, digits, underscores, and hyphens only."); return }
@@ -1026,6 +1099,29 @@ struct AgentCreateView: View {
         busy = true; defer { busy = false }
         do { preview = try await client.send("/im/v1/nodes/\(agentSegment(selectedNode))/prompt-preview", body: draft.previewPayload(capabilities: capabilities, creating: true, customWorkspace: customWorkspace)) }
         catch { self.error = agentError(error) }
+    }
+}
+
+extension AgentDraft {
+    mutating func applyCreationCapabilities(_ value: AgentCapabilities, preserveSelection: Bool) {
+        let availableModels = Set(value.models.map(\.name))
+        if !default_model.isEmpty, !availableModels.contains(default_model) {
+            default_model = ""
+            reasoning_effort = ""
+        }
+        model_fallbacks.removeAll { !availableModels.contains($0) }
+        if preserveSelection {
+            fixed_tools = value.fixed_tools ?? []
+            let availableTools = Set(value.tools.map(\.name))
+            tool_allowlist = sanitizeStaticTools(capabilities: value).filter(availableTools.contains)
+            let availableFeatures = Set(value.featuresForMode(mode: work_mode).map(\.key))
+            features = features.filter { availableFeatures.contains($0.key) }
+            let availableSkills = Set(value.skills.map(\.name))
+            skills.removeAll { !availableSkills.contains($0) }
+        } else {
+            tool_allowlist = value.tools.filter { $0.default_on == true && $0.source_group != "workspace" }.map(\.name)
+            initializeCapabilities(value)
+        }
     }
 }
 

@@ -430,7 +430,7 @@ private struct RootTabs: View {
             if parts.count == 2, parts[0] == "chat" {
                 let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
                 let convID = parts[1]
-                if let rootID = query.first(where: { $0.name == "thread" })?.value, !rootID.isEmpty {
+                if ChatMessageLocation.from(url, origin: client.baseURL) == nil, let rootID = query.first(where: { $0.name == "thread" })?.value, !rootID.isEmpty {
                     chat.pendingThreadTarget = .init(conversationID: convID, rootMessageID: rootID)
                 } else {
                     chat.pendingThreadTarget = nil
@@ -450,7 +450,7 @@ private struct RootTabs: View {
                     agentWorkLink = NativeAgentWorkLink(id: parts[2], title: nil)
                 } else {
                     Task {
-                        do { let contacts = try await client.contacts(kind: "agent"); agentLink = contacts.first { $0.agent_id == parts[2] } }
+                        do { agentLink = try await client.agentContact(id: parts[2]) }
                         catch { chat.listError = error.localizedDescription }
                     }
                 }
@@ -523,8 +523,10 @@ private struct RootTabs: View {
             }
             if update.userID == user.id { accountUpdated() }
         }
-        .task(id: scenePhase) {
-            if scenePhase == .active { _ = try? await client.contacts() }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenContactsInvalidated)) { event in
+            guard event.object as? IMClient === client else { return }
+            avatarContacts.removeAll()
+            avatarImages.resetFailures()
         }
         .task(id: scenePhase) { if scenePhase == .active { await chat.run() } }
         .task(id: scenePhase) { if scenePhase == .active { try? await client.syncTimeZone() } }
@@ -541,7 +543,7 @@ private struct RootTabs: View {
             if parts.count == 2, parts[0] == "chat" {
                 let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
                 let convID = String(parts[1])
-                if let rootID = query.first(where: { $0.name == "thread" })?.value, !rootID.isEmpty {
+                if ChatMessageLocation.from(url, origin: client.baseURL) == nil, let rootID = query.first(where: { $0.name == "thread" })?.value, !rootID.isEmpty {
                     chat.pendingThreadTarget = .init(conversationID: convID, rootMessageID: rootID)
                 } else {
                     chat.pendingThreadTarget = nil

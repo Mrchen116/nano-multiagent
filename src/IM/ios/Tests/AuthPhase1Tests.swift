@@ -35,6 +35,17 @@ final class AuthPhase1Tests: XCTestCase {
         )
     }
 
+    func testRegistrationCodeWaitAppliesToTheRecipientOrToTheRateLimitedService() {
+        let now = Date()
+        let sent = RegistrationCodeCooldown(server: "one", email: "ali@example.com", until: now.addingTimeInterval(60))
+        XCTAssertEqual(sent.remaining(server: "one", email: " ALI@example.com ", now: now), 60)
+        XCTAssertEqual(sent.remaining(server: "one", email: "alice@example.com", now: now), 0)
+        let limited = RegistrationCodeCooldown(server: "one", email: nil, until: now.addingTimeInterval(45))
+        XCTAssertEqual(limited.remaining(server: "one", email: "alice@example.com", now: now), 45)
+        XCTAssertEqual(limited.remaining(server: "two", email: "alice@example.com", now: now), 0)
+        XCTAssertEqual(limited.remaining(server: "one", email: "alice@example.com", now: now.addingTimeInterval(45)), 0)
+    }
+
     func testFetchAuthConfigDecodesCapabilitiesWithoutAuthHeader() async throws {
         let payload = Data("""
         {
