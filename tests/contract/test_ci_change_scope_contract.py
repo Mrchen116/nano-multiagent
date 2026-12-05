@@ -381,8 +381,14 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
         "ios-archive",
     ):
         job = jobs[job_name]
-        assert job["env"]["npm_config_cache"] == "${{ runner.temp }}/npm-cache"
+        assert "runner." not in str(job.get("env", {}))
         cache_step = next(
             s for s in job["steps"] if s.get("uses", "").startswith("actions/cache")
         )
         assert cache_step["with"]["path"] == "${{ runner.temp }}/npm-cache"
+        npm_ci_step = next(
+            s
+            for s in job["steps"]
+            if "npm " in s.get("run", "") and " ci" in s.get("run", "")
+        )
+        assert npm_ci_step["env"]["npm_config_cache"] == "${{ runner.temp }}/npm-cache"

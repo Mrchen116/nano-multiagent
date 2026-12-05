@@ -152,8 +152,6 @@ jobs:
         shard: [1, 2, 3, 4]
     # Keep native runtime regression tests on the validated runner image.
     runs-on: ubuntu-24.04
-    env:
-      npm_config_cache: ${{ runner.temp }}/npm-cache
     steps:
       - uses: actions/checkout@v4
 
@@ -182,6 +180,8 @@ jobs:
       - name: Install frozen runtime dependencies
         run: pnpm install --frozen-lockfile
       - name: Install Web dependencies for client to IM wire tests
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
         run: npm --prefix src/IM/frontend ci
       - name: Build workspace
         run: pnpm build
@@ -195,7 +195,6 @@ jobs:
     runs-on: macos-26
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
-      npm_config_cache: ${{ runner.temp }}/npm-cache
     steps:
       - uses: actions/checkout@v4
 
@@ -218,6 +217,8 @@ jobs:
           restore-keys: npm-frontend-${{ runner.os }}-
 
       - name: Install shared renderer dependencies
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
         run: |
           pnpm install --frozen-lockfile
           npm --prefix src/IM/frontend ci
@@ -232,7 +233,6 @@ jobs:
     runs-on: macos-26
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
-      npm_config_cache: ${{ runner.temp }}/npm-cache
     steps:
       - uses: actions/checkout@v4
 
@@ -250,6 +250,8 @@ jobs:
           restore-keys: npm-frontend-${{ runner.os }}-
 
       - name: Install shared renderer dependencies
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
         run: |
           pnpm install --frozen-lockfile
           npm --prefix src/IM/frontend ci
@@ -266,8 +268,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, windows-2025]
-    env:
-      npm_config_cache: ${{ runner.temp }}/npm-cache
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -290,6 +290,7 @@ jobs:
         # Windows may resolve a pnpm hardlink to its extensionless store object during TS type lookup.
         env:
           pnpm_config_package_import_method: ${{ runner.os == 'Windows' && 'copy' || 'auto' }}
+          npm_config_cache: ${{ runner.temp }}/npm-cache
         run: |
           pnpm install --frozen-lockfile
           pnpm --filter "@nano/node..." --filter "@nano/im-server..." -r --if-present build
@@ -323,8 +324,6 @@ jobs:
     if: needs.changes.outputs.frontend == 'true'
     # The locked Playwright build publishes Chromium and its system dependencies for 24.04.
     runs-on: ubuntu-24.04
-    env:
-      npm_config_cache: ${{ runner.temp }}/npm-cache
     defaults:
       run:
         working-directory: src/IM/frontend
@@ -349,6 +348,8 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Install dependencies
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
         run: npm ci
 
       - name: Build shared browser contracts
