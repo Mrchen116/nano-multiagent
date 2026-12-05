@@ -88,7 +88,7 @@ import {
 } from "./components/group-settings";
 import { PersonPopover, type PersonPopoverAnchor } from "./components/person-popover";
 import { PendingConversationPane } from "./components/pending-conversation-pane";
-import { MessagePane } from "./components/message-pane";
+import { clearMessageTargetHighlight, flashMessageTarget, MessagePane } from "./components/message-pane";
 import { listContacts, contactActor, type Contact } from "./contacts-api";
 import { PublicGroupsModal } from "./components/public-groups-modal";
 import { NewChatModal } from "./components/new-chat-modal";
@@ -377,7 +377,6 @@ export function ChatWorkspacePage() {
   const locatedRef = useRef("");
   const [unreadThreads, setUnreadThreads] = useState<UnreadThreadSummary[]>([]);
   const jumpAbortRef = useRef<AbortController | null>(null);
-  const flashTimerRef = useRef<number | null>(null);
   const threadRefreshTimersRef = useRef<Map<string, number>>(new Map());
   const chatRootRef = useRef<HTMLDivElement>(null);
   const isMobile = useIsMobile();
@@ -975,10 +974,7 @@ export function ChatWorkspacePage() {
     historyRequestRef.current?.controller.abort();
     jumpAbortRef.current?.abort();
     jumpAbortRef.current = null;
-    if (flashTimerRef.current !== null) {
-      window.clearTimeout(flashTimerRef.current);
-      flashTimerRef.current = null;
-    }
+    clearMessageTargetHighlight(chatRootRef.current);
     for (const timer of threadRefreshTimersRef.current.values()) {
       window.clearTimeout(timer);
     }
@@ -999,10 +995,7 @@ export function ChatWorkspacePage() {
     return () => {
       jumpAbortRef.current?.abort();
       jumpAbortRef.current = null;
-      if (flashTimerRef.current !== null) {
-        window.clearTimeout(flashTimerRef.current);
-        flashTimerRef.current = null;
-      }
+      clearMessageTargetHighlight(chatRootRef.current);
       for (const timer of threadRefreshTimersRef.current.values()) {
         window.clearTimeout(timer);
       }
@@ -1068,18 +1061,8 @@ export function ChatWorkspacePage() {
       (node) => node.dataset.messageId === rootId
     );
     if (!element) return false;
-    chatRootRef.current?.querySelectorAll(".im-work-message-target").forEach((node) => {
-      node.classList.remove("im-work-message-target");
-    });
     element.scrollIntoView?.({ block: "center", behavior: "smooth" });
-    element.classList.add("im-work-message-target");
-    element.tabIndex = -1;
-    element.focus({ preventScroll: true });
-    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
-    flashTimerRef.current = window.setTimeout(() => {
-      element.classList.remove("im-work-message-target");
-      flashTimerRef.current = null;
-    }, 1800);
+    flashMessageTarget(element, chatRootRef.current);
     return true;
   }, []);
 
@@ -1179,9 +1162,7 @@ export function ChatWorkspacePage() {
   useEffect(() => {
     locatedRef.current = "";
     setLocatorNotice("");
-    chatRootRef.current?.querySelectorAll(".im-work-message-target").forEach(element => {
-      element.classList.remove("im-work-message-target");
-    });
+    clearMessageTargetHighlight(chatRootRef.current);
   }, [conversationId, locatorMessageId, cleanupRevision, membershipReady, location.key]);
 
   useEffect(() => {
@@ -1207,9 +1188,7 @@ export function ChatWorkspacePage() {
       element.scrollIntoView?.({ block: "center", behavior: "instant" });
       locatedRef.current = `${conversationId}:${locatorMessageId}`;
       if (explicitLocator) {
-        element.classList.add("im-work-message-target");
-        element.tabIndex = -1;
-        element.focus({ preventScroll: true });
+        flashMessageTarget(element, chatRootRef.current);
         setLocatorNotice("已定位原消息");
       } else {
         setLocatorNotice("");

@@ -1614,13 +1614,67 @@ export function MessagePane({
   );
 }
 
+export const MESSAGE_TARGET_HIGHLIGHT_MS = 1800;
+
+let activeMessageTargetTimer: number | null = null;
+
+/**
+ * Clears any active jumped-message highlight and cancels its pending auto-clear timer.
+ *
+ * Args:
+ *   root: DOM subtree to clear highlights from; defaults to the full document.
+ */
+export function clearMessageTargetHighlight(root: ParentNode | null = document): void {
+  if (activeMessageTargetTimer !== null) {
+    window.clearTimeout(activeMessageTargetTimer);
+    activeMessageTargetTimer = null;
+  }
+  root?.querySelectorAll(".im-work-message-target").forEach((node) => {
+    node.classList.remove("im-work-message-target");
+  });
+}
+
+/**
+ * Briefly highlights a located target message and clears the highlight automatically.
+ *
+ * Args:
+ *   element: The message container element to highlight and focus.
+ *   root: DOM subtree to clear prior highlights from before applying the new one.
+ */
+export function flashMessageTarget(element: HTMLElement, root: ParentNode | null = document): void {
+  clearMessageTargetHighlight(root);
+  // Trigger reflow so re-clicking the same quote restarts the fade-out keyframes.
+  void element.offsetWidth;
+  element.classList.add("im-work-message-target");
+  element.tabIndex = -1;
+  element.focus({ preventScroll: true });
+  activeMessageTargetTimer = window.setTimeout(() => {
+    element.classList.remove("im-work-message-target");
+    activeMessageTargetTimer = null;
+  }, MESSAGE_TARGET_HIGHLIGHT_MS);
+}
+
 function canReply(message:Message):boolean {
   return message.sender.type !== 'system' && ['completed','sent','pending'].includes(message.delivery_status);
 }
 
+function plainQuoteText(content:string,participants:Actor[]|undefined,zh:boolean):string {
+  return mentionPlainText(content, mentionNameMap(participants))
+    .replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, (_, alt: string) => alt.trim() || (zh ? "[图片]" : "[Image]"))
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/(^|\s)__([^_]+)__(?=\s|$|[.,!?;:，。！？；：])/g, "$1$2")
+    .replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+)/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function replyPreview(reply:ReplyReference,participants:Actor[]|undefined,zh:boolean):React.ReactNode {
-  const text=reply.content.trim();
-  return text ? renderInlineContent(text.slice(0,180),participants)
+  const text=plainQuoteText(reply.content,participants,zh);
+  return text ? text.slice(0,180)
     : reply.attachments.map(attachment=>attachment.file_name || (isRasterImageMime(attachment.content_type) ? (zh?'[图片]':'[Image]') : (zh?'[文件]':'[File]'))).join(' · ') || (zh?'[消息]':'[Message]');
 }
 
@@ -2267,9 +2321,8 @@ function MessageBubble({
               const original=document.getElementById(`chat-message-${message.reply_to!.message_id}`);
               if (!original) return;
               event.preventDefault();
-              document.querySelectorAll('.im-work-message-target').forEach(node=>node.classList.remove('im-work-message-target'));
-              original.scrollIntoView?.({block:'center',behavior:'smooth'});original.classList.add('im-work-message-target');
-              original.tabIndex=-1;original.focus({preventScroll:true});
+              original.scrollIntoView?.({block:'center',behavior:'smooth'});
+              flashMessageTarget(original);
             }}>
             <strong>{message.reply_to.sender.display_name ?? message.reply_to.sender.id}</strong>
             <span>{replyPreview(message.reply_to,participants,t('chat.messagePane.reply','回复')==='回复')}</span>
