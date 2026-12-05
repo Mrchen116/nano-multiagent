@@ -20,7 +20,7 @@
 
 ### Coverage 与证据
 
-本轮按 `change-design-reviewer` 与 `agent-context-review`（设计模式）完整核对了以下维度，所有结论均回到本仓代码、[SPEC.md](../../../SPEC.md) 及 `docs/specs/` 实证核实：
+本轮按 `change-design-reviewer` 与 `agent-context-review`（设计模式）完整核对了以下维度，所有结论均回到本仓代码、[SPEC.md](../../../../SPEC.md) 及 `docs/specs/` 实证核实：
 
 1. **现状断言核对**：
    - 核实了 `apps/node/src/{configuration,main,capabilities,approval,agent-deletion,capability-requests}.ts`、`packages/dsh-integration/src/{index,agent-config,capabilities,workspace-tools,extensions,global-mode,child-role,agent-context,configuration-inspector,plugin-development,personal-security}.ts`、`packages/dsh-integration/src/computer/host.ts`、`packages/dsh-integration/src/local-workers/{manager,drivers,policy,report-bridge,worker-permissions}.ts`、`packages/dsh-integration/src/policy/{approval,sources,rules,file-approval,codex,cc,codex-context,classifier}.ts`、`packages/dsh-integration/assets/auto/cc-2.1.267-nano-v1/defaults.json`、`packages/dsh-integration/src/knowledge/{files,runtime,role-document,memory-documents,document-memory,dreaming,dreaming-agent}.ts`、`packages/dsh-integration/src/workflow/{catalog,tool,engine}.ts`、`packages/personal-assistant/src/{builtin-skills,heartbeat,configuration}.ts`、`packages/product-contracts/src/{index,runtime-control-rpc}.ts`、`apps/im-server/src/{control,control-routes,agent-creation,agent-settings}.ts` 以及 Web/iOS 前端相关文件。

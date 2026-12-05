@@ -38,7 +38,7 @@
 
 ### 既有约束
 
-- **架构红线（[SPEC.md](../../../SPEC.md)）**：主执行运行时仅通过 `@deepseek-ai/*` 公开 exports 接入，不 fork/patch DSH；`apps/node` 仅经 `@nano/dsh-integration/client` 通信；PA/Channels/IM 不 import DSH；不新增内核 HTTP 服务。
+- **架构红线（[SPEC.md](../../../../SPEC.md)）**：主执行运行时仅通过 `@deepseek-ai/*` 公开 exports 接入，不 fork/patch DSH；`apps/node` 仅经 `@nano/dsh-integration/client` 通信；PA/Channels/IM 不 import DSH；不新增内核 HTTP 服务。
 - **主 Agent 硬权限底线（[spec.md](spec.md)）**：IM 聊天与发言、正式记忆与角色、高权主人授权管理（`agent_creation`、`events`、`propose_event_source`、`plugin_manager`、`workflow`）三类工具对所有 Worker 统一不可见，且本期不提供派工参数开关。
 - **范围边界（[spec.md](spec.md)）**：本 unit 不改写“主 Agent 派工纪律”提示词，不设计“Worker 按参数选择主 Agent 工具或权限档位”，不处理共仓并发写代码 worktree 隔离与 thread 退回主对话问题。
 - **Prompt Cache 与工具 Schema 稳定性**：`delegate_worker` 参数 schema 与主会话静态提示词段保持稳定，避免逐轮抖动破坏前缀缓存。

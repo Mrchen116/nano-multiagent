@@ -213,7 +213,7 @@ Agent 设置通过独立“插件”页签管理当前 workspace 的已安装 DS
 - **WHEN** 非管理者浏览公开资料或请求角色设置
 - **THEN** 不获得约定正文或编辑能力。节点当前无法读取时，页面不会将未取得的数据视为未设置。
 
-Global 创建后的管理者私聊首屏引导，见[首次建立合作约定](../../../../specs/im/personal-agent.md#首次建立合作约定)（归并入 canonical 时恢复同目录相对链接 `personal-agent.md#首次建立合作约定`）。
+Global 创建后的管理者私聊首屏引导，见[首次建立合作约定](../../../../../specs/im/personal-agent.md#首次建立合作约定)（归并入 canonical 时恢复同目录相对链接 `personal-agent.md#首次建立合作约定`）。
 
 #### Scenario: 共用同一 Workspace 的两个 Agent 均可独立保存角色约定
 - **GIVEN** 同一节点上 Agent A 与 Agent B 的 `workspace_root` 相同

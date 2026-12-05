@@ -38,7 +38,7 @@
 ### 1. 生产现象与实据
 
 1. **PA 派出的 Worker 撞上“没有足够工具 / 能力不对口”**：
-   - **案例 A（`computer_use` 对 DSH Worker 不可用）**：生产 `mac-mini` 上用户在飞书问 PA「你能computer use吗，帮我安装」（安装本地下载的 DMG）。PA 派出 DSH 一级 Worker（`ed8104d1-dea8-43ee-a000-bad0b7cbadc2`），但系统在 [capabilities.ts](../../../packages/dsh-integration/src/capabilities.ts) 和 [manager.ts](../../../packages/dsh-integration/src/local-workers/manager.ts) 中对 DSH Worker 显式禁用 `computer_use`，写死 `Computer assignment requires a CLI worker`；而该节点未启用外部 CLI Worker，导致 Worker 拿不到 `computer_use` 工具，只能退回用 `bash` 裸跑 `cua-driver` 并卡在 macOS 权限。
+   - **案例 A（`computer_use` 对 DSH Worker 不可用）**：生产 `mac-mini` 上用户在飞书问 PA「你能computer use吗，帮我安装」（安装本地下载的 DMG）。PA 派出 DSH 一级 Worker（`ed8104d1-dea8-43ee-a000-bad0b7cbadc2`），但系统在 [capabilities.ts](../../../../packages/dsh-integration/src/capabilities.ts) 和 [manager.ts](../../../../packages/dsh-integration/src/local-workers/manager.ts) 中对 DSH Worker 显式禁用 `computer_use`，写死 `Computer assignment requires a CLI worker`；而该节点未启用外部 CLI Worker，导致 Worker 拿不到 `computer_use` 工具，只能退回用 `bash` 裸跑 `cua-driver` 并卡在 macOS 权限。
    - **案例 B（主 Agent 专属工具在 Worker 侧全禁）**：生产 `mac-mini` 上用户询问创建长期 Agent 授权失败原因，PA 派出 Worker（`worker-bc3d72953ae500ade242e95362b73833`）只读诊断；因 IM 消息查询（`read_messages`、`search_messages`、`conversations`）与 `agent_creation` 在 Worker 侧全部禁用，Worker 无法读取真实聊天证据，只能在磁盘盲目扫描。
    - **案例 C（Skill 路径与记忆访问割裂）**：历史轨迹中 PA Worker 曾出现 Skill 不可见，且由于所有 Worker 无法读取正式记忆，主 PA 需要在派工消息中重复搬运大量背景。
 2. **主 Agent 越权拆双 Worker 与微管理（背景触发点，本 unit 仅作起因留痕）**：
@@ -48,19 +48,19 @@
 
 1. **Workspace 与 Agent Home 混为一体，导致代码仓污染与多 Agent 共仓冲突**：
    - 现行实现将所有属于单个 Agent 的私有状态与运行态全部写入 `<workspace>/.nanoassistant/`：
-     - `ROLE.md`（[role-document.ts](../../../packages/dsh-integration/src/knowledge/role-document.ts)）：因放在 workspace 内，[configuration.ts](../../../apps/node/src/configuration.ts) 被迫通过 `exclusiveRoleWorkspace` 在多个 Agent 共用同一 workspace 时**直接禁用角色编辑**；
-     - `memory/`（自带内嵌 `.git` 仓库）、`memory-backups/`、`memory-legacy/`（[memory-documents.ts](../../../packages/dsh-integration/src/knowledge/memory-documents.ts)）：为了避开外层代码仓，初始化时甚至自动修改宿主仓库的 `.git/info/exclude` 写入 `.nanoassistant/`；两 Agent 共用代码仓时记忆直接写串；
-     - `maintenance/`（`documents.json`、`dreaming-state.json`、`dreaming/`、`task-summaries/`，见 [dreaming.ts](../../../packages/dsh-integration/src/knowledge/dreaming.ts)）：纯运行态落入用户业务/代码目录；
-     - `HEARTBEAT.md`（[heartbeat.ts](../../../packages/personal-assistant/src/heartbeat.ts)）：共仓时互相覆盖；
-     - `dsh-plugins/`（含 `node_modules/`、`package.json`、`cordis.patch.yml`）与 `plugins.json`（[workspace-tools.ts](../../../packages/dsh-integration/src/workspace-tools.ts)）：往代码仓写入大体积插件依赖，且共仓 Agent 插件互相牵连；
-     - `config.yaml`（[approval.ts](../../../apps/node/src/approval.ts)、[configuration.ts](../../../apps/node/src/configuration.ts)）与 `workflows/`（[catalog.ts](../../../packages/dsh-integration/src/workflow/catalog.ts)）：非标准隐藏目录。
+     - `ROLE.md`（[role-document.ts](../../../../packages/dsh-integration/src/knowledge/role-document.ts)）：因放在 workspace 内，[configuration.ts](../../../../apps/node/src/configuration.ts) 被迫通过 `exclusiveRoleWorkspace` 在多个 Agent 共用同一 workspace 时**直接禁用角色编辑**；
+     - `memory/`（自带内嵌 `.git` 仓库）、`memory-backups/`、`memory-legacy/`（[memory-documents.ts](../../../../packages/dsh-integration/src/knowledge/memory-documents.ts)）：为了避开外层代码仓，初始化时甚至自动修改宿主仓库的 `.git/info/exclude` 写入 `.nanoassistant/`；两 Agent 共用代码仓时记忆直接写串；
+     - `maintenance/`（`documents.json`、`dreaming-state.json`、`dreaming/`、`task-summaries/`，见 [dreaming.ts](../../../../packages/dsh-integration/src/knowledge/dreaming.ts)）：纯运行态落入用户业务/代码目录；
+     - `HEARTBEAT.md`（[heartbeat.ts](../../../../packages/personal-assistant/src/heartbeat.ts)）：共仓时互相覆盖；
+     - `dsh-plugins/`（含 `node_modules/`、`package.json`、`cordis.patch.yml`）与 `plugins.json`（[workspace-tools.ts](../../../../packages/dsh-integration/src/workspace-tools.ts)）：往代码仓写入大体积插件依赖，且共仓 Agent 插件互相牵连；
+     - `config.yaml`（[approval.ts](../../../../apps/node/src/approval.ts)、[configuration.ts](../../../../apps/node/src/configuration.ts)）与 `workflows/`（[catalog.ts](../../../../packages/dsh-integration/src/workflow/catalog.ts)）：非标准隐藏目录。
 2. **Skill 路径违背跨工具标准，且内置 Skill 污染用户全局目录**：
-   - 现行契约 [agent-capabilities.md](../../specs/gateway/agent-capabilities.md) 明确规定只扫描 `<workspace>/.nanoassistant/skills/`、`.claude/skills/`、`.codex/skills/`，**显式排除 `<workspace>/.agents/skills/`**；而 `skill_manage` 写入 `<workspace>/.nanoassistant/skills/` 并在同一目录混入 `.usage.json`、`.curator_state.json`、`.archive/`（[files.ts](../../../packages/dsh-integration/src/knowledge/files.ts)）。
-   - 启动时 [builtin-skills.ts](../../../packages/personal-assistant/src/builtin-skills.ts)（由 [main.ts](../../../apps/node/src/main.ts) 调用）把 39 个随包内置 Skill 拷贝进用户全局 `~/.nanoassistant/skills/`，与用户自装 Skill 混在同一目录；由于该目录优先级高于 `builtinSkillsRoot`，内置 Skill 在运行时被当成 `source: 'global'`，被迫在 [capabilities.ts](../../../packages/dsh-integration/src/capabilities.ts) 写多处特判。
+   - 现行契约 [agent-capabilities.md](../../../specs/gateway/agent-capabilities.md) 明确规定只扫描 `<workspace>/.nanoassistant/skills/`、`.claude/skills/`、`.codex/skills/`，**显式排除 `<workspace>/.agents/skills/`**；而 `skill_manage` 写入 `<workspace>/.nanoassistant/skills/` 并在同一目录混入 `.usage.json`、`.curator_state.json`、`.archive/`（[files.ts](../../../../packages/dsh-integration/src/knowledge/files.ts)）。
+   - 启动时 [builtin-skills.ts](../../../../packages/personal-assistant/src/builtin-skills.ts)（由 [main.ts](../../../../apps/node/src/main.ts) 调用）把 39 个随包内置 Skill 拷贝进用户全局 `~/.nanoassistant/skills/`，与用户自装 Skill 混在同一目录；由于该目录优先级高于 `builtinSkillsRoot`，内置 Skill 在运行时被当成 `source: 'global'`，被迫在 [capabilities.ts](../../../../packages/dsh-integration/src/capabilities.ts) 写多处特判。
    - 现行只对 Worker 隐藏了 3 个内置 Skill（`nano-memory`、`nano-proactive-care`、`nano-event-source-development`），遗漏了同样属于主 Agent 管家的 `nano-role-agreement`、`nano-agent-creation`、`nano-ongoing-work`、`nanoassistant-docs`。
 3. **DSH Worker 与外部 CLI Worker 能力严重不对称**：
    - DSH Worker 有 Nano 插件工具与内置业务 Skill，却被禁用 `computer_use`；
-   - 外部 CLI Worker（Codex / Claude / Antigravity）可通过 [report-bridge.ts](../../../packages/dsh-integration/src/local-workers/report-bridge.ts) 经本地 MCP 桥获得 `computer_use`，却拿不到当前 Agent 已启用的 Nano 插件工具，也看不到 `.nanoassistant/skills/` 与 Nano 内置业务 Skill（如 `lark-*`、`tripai-skill`、`cua-driver`）。
+   - 外部 CLI Worker（Codex / Claude / Antigravity）可通过 [report-bridge.ts](../../../../packages/dsh-integration/src/local-workers/report-bridge.ts) 经本地 MCP 桥获得 `computer_use`，却拿不到当前 Agent 已启用的 Nano 插件工具，也看不到 `.nanoassistant/skills/` 与 Nano 内置业务 Skill（如 `lark-*`、`tripai-skill`、`cua-driver`）。
 
 ### 3. 行业参考对照（Codex / Linger / Claude Code / OpenClaw / Hermes-agent / DSH）
 
@@ -75,7 +75,7 @@
 
 ### 4. 与现行 Spec 的差异声明
 
-- 现行 [agent-capabilities.md](../../specs/gateway/agent-capabilities.md) 约定：① 启动时将内置 Skill 刷新拷贝到用户全局 skill root；② 不新增 `<workspace>/.agents/skills/`，工作区 Skill 走 `<workspace>/.nanoassistant/skills/`；③ `ROLE.md` 位于 `<workspace>/.nanoassistant/ROLE.md` 且多 Agent 共享 workspace 时禁用角色编辑；④ 插件安装在 `<workspace>/.nanoassistant/dsh-plugins/`；⑤ `computer_use` 仅面向外部 CLI Worker 开放。
+- 现行 [agent-capabilities.md](../../../specs/gateway/agent-capabilities.md) 约定：① 启动时将内置 Skill 刷新拷贝到用户全局 skill root；② 不新增 `<workspace>/.agents/skills/`，工作区 Skill 走 `<workspace>/.nanoassistant/skills/`；③ `ROLE.md` 位于 `<workspace>/.nanoassistant/ROLE.md` 且多 Agent 共享 workspace 时禁用角色编辑；④ 插件安装在 `<workspace>/.nanoassistant/dsh-plugins/`；⑤ `computer_use` 仅面向外部 CLI Worker 开放。
 - 本 unit 明确变更上述五项产品契约，使目录结构、内置 Skill 托管边界与多 runtime Worker 能力进入新的权威目标状态。
 
 ## 澄清记录与对齐链路
