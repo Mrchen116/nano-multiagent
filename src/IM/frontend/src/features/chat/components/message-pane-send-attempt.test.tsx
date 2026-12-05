@@ -9,123 +9,126 @@ import { MessagePane } from './message-pane';
 import { listSendAttempts, prepareSendAttempt, removeSendAttempt } from './send-attempt-store';
 import type { ComposerSnapshot } from './composer-draft-store';
 
-vi.mock('../chat-api',()=>({lookupMessageAttempt:vi.fn()}));
+vi.mock('../chat-api', () => ({ lookupMessageAttempt: vi.fn() }));
 const conversation: Conversation = testConversation('chat', 'Assistant', 'u1');
 function pane(extra: Partial<ComponentProps<typeof MessagePane>>) {
-  return <MessagePane conversation={conversation} messages={[]} mentionCandidates={[]} selfUserId="u1" onSend={()=>{}} {...extra}/>;
+  return <MessagePane conversation={conversation} messages={[]} mentionCandidates={[]} selfUserId="u1" onSend={() => {}} {...extra} />;
 }
 
-beforeEach(()=>{ vi.mocked(lookupMessageAttempt).mockReset().mockResolvedValue(null); });
+beforeEach(() => { vi.mocked(lookupMessageAttempt).mockReset().mockResolvedValue(null); });
 
-describe('ordinary composer send identity',()=>{
+describe('ordinary composer send identity', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('persists before POST on plain HTTP, reuses unchanged retries, and gives an edited send a new identity',async()=>{
+  it('persists before POST on plain HTTP, reuses the immutable key on bubble retry, and gives a new send a new identity', async () => {
     vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
     const user = userEvent.setup();
     const snapshots: unknown[] = [];
-    const onSend = vi.fn(async (...args: unknown[])=>{
-      snapshots.push(await listSendAttempts('u1','chat'));
+    const onSend = vi.fn(async (..._args: unknown[]) => {
+      snapshots.push(await listSendAttempts('u1', 'chat'));
       throw new TypeError('connection lost');
     });
-    render(pane({onSend}));
-    await user.type(screen.getByRole('textbox'),'hello');
+    render(pane({ onSend }));
+    await user.type(screen.getByRole('textbox'), 'hello');
     await user.keyboard('{Enter}');
-    await waitFor(()=>expect(onSend).toHaveBeenCalledTimes(1));
-    await waitFor(()=>expect(screen.getByRole('textbox')).not.toBeDisabled());
-    // A second tab can confirm this identity before the first tab retries it.
-    await removeSendAttempt((await listSendAttempts('u1','chat'))[0]!);
-    await user.keyboard('{Enter}');
-    await waitFor(()=>expect(onSend).toHaveBeenCalledTimes(2));
+    // 0ms optimistic send clears and unlocks the composer immediately.
+    expect(screen.getByRole('textbox')).toHaveValue('');
+    expect(screen.getByRole('textbox')).not.toBeDisabled();
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    const retryBtn = await screen.findByRole('button', { name: /Retry|重试/i });
+
+    // Even if another tab removed the persisted attempt row, retrying this failed bubble reuses its original key.
+    const stored = await listSendAttempts('u1', 'chat');
+    expect(stored).toHaveLength(1);
+    await removeSendAttempt(stored[0]!);
+    await user.click(retryBtn);
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
     const firstKey = onSend.mock.calls[0]![3];
     expect(firstKey).toEqual(expect.any(String));
     expect(onSend.mock.calls[1]![3]).toBe(firstKey);
-    expect(snapshots[0]).toEqual([expect.objectContaining({key:firstKey,text:'hello'})]);
+    expect(snapshots[0]).toEqual([expect.objectContaining({ key: firstKey, text: 'hello' })]);
 
-    await waitFor(()=>expect(screen.getByRole('textbox')).not.toBeDisabled());
-    await user.type(screen.getByRole('textbox'),' edited');
+    // Meanwhile the user can compose and send a brand new message with a distinct key.
+    await user.type(screen.getByRole('textbox'), 'hello edited');
     await user.keyboard('{Enter}');
-    await waitFor(()=>expect(onSend).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(3));
     expect(onSend.mock.calls[2]![3]).not.toBe(firstKey);
     expect(onSend.mock.calls[2]![0]).toBe('hello edited');
   });
 
-  it('restores a submitted snapshot after remount and retries with its original key',async()=>{
+  it('restores an unfinished attempt as a failed tail bubble after remount without auto-POST and retries with its original key', async () => {
     const user = userEvent.setup();
     const onSend = vi.fn().mockRejectedValue(new TypeError('response lost'));
-    const submitted = {draft:'persist me',draftMentions:[],pending:[{url:'/upload/one',file_name:'one'}],slashDismissed:false,revision:'submitted'};
-    const frozen = await prepareSendAttempt('u1','chat',submitted,{text:'persist me',attachments:submitted.pending});
-    render(pane({onSend}));
-    await waitFor(()=>expect(screen.getByRole('textbox')).toHaveValue('persist me'));
-    expect(lookupMessageAttempt).toHaveBeenCalledWith('chat',frozen.key);
+    const submitted = { draft: 'persist me', draftMentions: [], pending: [{ url: '/upload/one', file_name: 'one' }], slashDismissed: false, revision: 'submitted' };
+    const frozen = await prepareSendAttempt('u1', 'chat', submitted, { text: 'persist me', attachments: submitted.pending });
+    render(pane({ onSend }));
+    await waitFor(() => expect(lookupMessageAttempt).toHaveBeenCalledWith('chat', frozen.key, expect.anything()));
     expect(onSend).not.toHaveBeenCalled();
-    await user.click(screen.getByRole('textbox'));
-    await user.keyboard('{Enter}');
-    await waitFor(()=>expect(onSend).toHaveBeenCalledWith(frozen.text,frozen.attachments,undefined,frozen.key));
-    // The frozen body no longer carries a client-chosen background, so a retry resends
-    // exactly the content the centre froze with the original message.
+    expect(screen.getByRole('textbox')).toHaveValue('');
+    expect(await screen.findByText('persist me')).toBeInTheDocument();
+    const retryBtn = await screen.findByRole('button', { name: /Retry|重试/i });
+    await user.click(retryBtn);
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith(frozen.text, frozen.attachments, undefined, frozen.key));
     expect(onSend.mock.calls[0]).toHaveLength(4);
   });
 
-  it.each([
-    ['old-version','old',''],
-    ['new-version','new draft','new draft']
-  ])('merges recovered success and clears only the submitted draft version (%s)',async(revision,draft,expected)=>{
-    const submitted = {draft:'old',draftMentions:[],pending:[],slashDismissed:false,revision:'old-version'};
-    await prepareSendAttempt('u1','chat',submitted,{text:'old',attachments:[]});
-    let confirm: (message:Message)=>void = ()=>{};
-    vi.mocked(lookupMessageAttempt).mockReturnValue(new Promise(resolve=>{confirm=resolve;}));
-    const store = new Map<string,ComposerSnapshot>([['chat',{...submitted,draft,revision}]]);
+  it('merges recovered success without disturbing an unrelated composer draft', async () => {
+    const submitted = { draft: 'old', draftMentions: [], pending: [], slashDismissed: false, revision: 'old-version' };
+    await prepareSendAttempt('u1', 'chat', submitted, { text: 'old', attachments: [] });
+    let confirm: (message: Message) => void = () => {};
+    vi.mocked(lookupMessageAttempt).mockReturnValue(new Promise(resolve => { confirm = resolve; }));
+    const store = new Map<string, ComposerSnapshot>([['chat', { ...submitted, draft: 'new draft', revision: 'new-version' }]]);
     const onRecovered = vi.fn();
-    render(pane({composerStore:store,onRecovered}));
-    await waitFor(()=>expect(lookupMessageAttempt).toHaveBeenCalled());
-    const message = {id:'original-message',conversation_id:'chat',content:'old'} as Message;
-    await act(async()=>confirm(message));
-    await waitFor(()=>expect(onRecovered).toHaveBeenCalledWith(message));
-    await waitFor(()=>expect(screen.getByRole('textbox')).toHaveValue(expected));
-    expect(await listSendAttempts('u1','chat')).toEqual([]);
+    render(pane({ composerStore: store, onRecovered }));
+    await waitFor(() => expect(lookupMessageAttempt).toHaveBeenCalled());
+    const message = { id: 'original-message', conversation_id: 'chat', content: 'old' } as Message;
+    await act(async () => confirm(message));
+    await waitFor(() => expect(onRecovered).toHaveBeenCalledWith(message));
+    expect(screen.getByRole('textbox')).toHaveValue('new draft');
+    await waitFor(async () => expect(await listSendAttempts('u1', 'chat')).toEqual([]));
   });
 
-  it('keeps a newly pasted image when an older send lookup completes',async()=>{
-    const submitted = {draft:'old submission',draftMentions:[],pending:[],slashDismissed:false,revision:'old-version'};
-    await prepareSendAttempt('u1','chat',submitted,{text:'old submission',attachments:[]});
+  it('keeps a newly pasted image when an older send lookup completes', async () => {
+    const submitted = { draft: 'old submission', draftMentions: [], pending: [], slashDismissed: false, revision: 'old-version' };
+    await prepareSendAttempt('u1', 'chat', submitted, { text: 'old submission', attachments: [] });
     let confirm!: (message: Message | null) => void;
-    vi.mocked(lookupMessageAttempt).mockReturnValue(new Promise(resolve=>{confirm=resolve;}));
-    const uploadAttachment = vi.fn(()=>new Promise<{url:string}>(()=>{}));
-    render(pane({uploadAttachment}));
-    await waitFor(()=>expect(lookupMessageAttempt).toHaveBeenCalled());
-    fireEvent.paste(screen.getByRole('textbox'),{clipboardData:{items:[],files:[new File(['image'],'new.png',{type:'image/png'})]}});
-    expect(screen.getByRole('img',{name:'new.png'})).toBeInTheDocument();
-    await act(async()=>confirm(null));
-    expect(screen.getByRole('img',{name:'new.png'})).toBeInTheDocument();
+    vi.mocked(lookupMessageAttempt).mockReturnValue(new Promise(resolve => { confirm = resolve; }));
+    const uploadAttachment = vi.fn(() => new Promise<{ url: string }>(() => {}));
+    render(pane({ uploadAttachment }));
+    await waitFor(() => expect(lookupMessageAttempt).toHaveBeenCalled());
+    fireEvent.paste(screen.getByRole('textbox'), { clipboardData: { items: [], files: [new File(['image'], 'new.png', { type: 'image/png' })] } });
+    expect(screen.getByRole('img', { name: 'new.png' })).toBeInTheDocument();
+    await act(async () => confirm(null));
+    expect(screen.getByRole('img', { name: 'new.png' })).toBeInTheDocument();
     expect(screen.getByRole('textbox')).toHaveValue('');
   });
 
-  it('gives two successfully submitted identical messages distinct keys',async()=>{
+  it('gives two successfully submitted identical messages distinct keys', async () => {
     const user = userEvent.setup();
     const onSend = vi.fn().mockResolvedValue(undefined);
-    render(pane({onSend}));
-    for (let index=0; index<2; index++) {
-      await user.type(screen.getByRole('textbox'),'same');
+    render(pane({ onSend }));
+    for (let index = 0; index < 2; index++) {
+      await user.type(screen.getByRole('textbox'), 'same');
       await user.keyboard('{Enter}');
-      await waitFor(()=>expect(screen.getByRole('textbox')).toHaveValue(''));
+      await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue(''));
     }
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
     expect(onSend.mock.calls[0]![3]).toEqual(expect.any(String));
     expect(onSend.mock.calls[1]![3]).not.toBe(onSend.mock.calls[0]![3]);
   });
 
-  it('keeps the draft and existing error feedback when durable storage cannot accept the send',async()=>{
+  it('surfaces a retryable failed bubble without calling onSend when durable storage cannot accept the send', async () => {
     const user = userEvent.setup();
     const onSend = vi.fn();
-    const onSendFailure = vi.fn();
-    const storage = vi.spyOn(indexedDB,'open').mockImplementation(()=>{throw new DOMException('Storage unavailable','QuotaExceededError');});
+    const storage = vi.spyOn(indexedDB, 'open').mockImplementation(() => { throw new DOMException('Storage unavailable', 'QuotaExceededError'); });
     try {
-      render(pane({onSend,onSendFailure}));
-      await user.type(screen.getByRole('textbox'),'keep this draft');
+      render(pane({ onSend }));
+      await user.type(screen.getByRole('textbox'), 'keep this bubble');
       await user.keyboard('{Enter}');
-      await waitFor(()=>expect(onSendFailure).toHaveBeenCalled());
+      expect(await screen.findByText('keep this bubble')).toBeInTheDocument();
+      expect(await screen.findByRole('button', { name: /Retry|重试/i })).toBeInTheDocument();
       expect(onSend).not.toHaveBeenCalled();
-      expect(screen.getByRole('textbox')).toHaveValue('keep this draft');
+      expect(screen.getByRole('textbox')).toHaveValue('');
     } finally { storage.mockRestore(); }
   });
 });

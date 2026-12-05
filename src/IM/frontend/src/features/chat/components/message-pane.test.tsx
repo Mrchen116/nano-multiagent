@@ -654,7 +654,7 @@ describe("MessagePane", () => {
       expect(composer).toHaveValue("");
     });
 
-    it("keeps the draft when the asynchronous send fails", async () => {
+    it("clears the composer at 0ms and shows a retryable failed bubble when the asynchronous send fails", async () => {
       const user = userEvent.setup();
       const onSend = vi.fn().mockRejectedValue(new Error("send failed"));
       render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, onSend }));
@@ -662,11 +662,13 @@ describe("MessagePane", () => {
       await user.type(composer, "retry this draft");
       await user.keyboard("{Enter}");
 
+      expect(composer.value).toBe("");
       await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-      expect(composer.value).toBe("retry this draft");
+      expect(await screen.findByText("retry this draft")).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: /Retry|重试/i })).toBeInTheDocument();
     });
 
-    it("does not submit the retained draft twice while its send is pending", async () => {
+    it("does not submit the same draft twice on rapid Enter presses because the first send clears the composer at 0ms", async () => {
       const user = userEvent.setup();
       const onSend = vi.fn(() => new Promise<void>(() => {}));
       render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, onSend }));
@@ -675,21 +677,25 @@ describe("MessagePane", () => {
       fireEvent.keyDown(composer, { key: "Enter", shiftKey: false });
       fireEvent.keyDown(composer, { key: "Enter", shiftKey: false });
 
-      // Sending now begins with a draft flush, so the POST lands one microtask later; the
-      // second press must still not queue a second one (the slot is claimed before the await).
+      expect(composer.value).toBe("");
       await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
       expect(onSend).toHaveBeenCalledTimes(1);
-      expect(composer.value).toBe("one pending send");
     });
 
-    it("freezes attachment add and remove while an asynchronous send is pending", async () => {
+    it("releases the composer attachments at 0ms so the user can attach files for a follow-up send while the first is in flight", async () => {
       const user = userEvent.setup();
-      const uploadAttachment = vi.fn().mockResolvedValue({
-        url: "http://im.local/im/uploads/first.png",
-        content_type: "image/png",
-        file_name: "first.png"
-      });
+      const uploadAttachment = vi.fn()
+        .mockResolvedValueOnce({
+          url: "http://im.local/im/uploads/first.png",
+          content_type: "image/png",
+          file_name: "first.png"
+        })
+        .mockResolvedValueOnce({
+          url: "http://im.local/im/uploads/second.png",
+          content_type: "image/png",
+          file_name: "second.png"
+        });
       const onSend = vi.fn(() => new Promise<void>(() => {}));
       render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, onSend, uploadAttachment }));
       const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
@@ -697,20 +703,20 @@ describe("MessagePane", () => {
       fireEvent.drop(dropZone, {
         dataTransfer: { files: [new File(["first"], "first.png", { type: "image/png" })], types: ["Files"] }
       });
-      const remove = await screen.findByRole("button", { name: "Remove first.png" });
+      await screen.findByRole("button", { name: "Remove first.png" });
       await user.type(composer, "send with first attachment");
       fireEvent.keyDown(composer, { key: "Enter", shiftKey: false });
 
       await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-      expect(remove).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "Remove first.png" })).not.toBeInTheDocument();
       fireEvent.drop(dropZone, {
         dataTransfer: { files: [new File(["second"], "second.png", { type: "image/png" })], types: ["Files"] }
       });
-      expect(uploadAttachment).toHaveBeenCalledTimes(1);
-      expect(screen.getByRole("button", { name: "Remove first.png" })).toBeInTheDocument();
+      await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(2));
+      expect(await screen.findByRole("button", { name: "Remove second.png" })).toBeInTheDocument();
     });
 
-    it("does not keep a force-scroll request when send resolves without appending a message", async () => {
+    it("scrolls to bottom for the 0ms optimistic bubble and does not force-scroll later external messages once scrolled up", async () => {
       const user = userEvent.setup();
       const onSend = vi.fn();
       const { container, rerender } = render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, selfUserId: "u1", onSend }));
@@ -720,11 +726,15 @@ describe("MessagePane", () => {
       fireEvent.scroll(scroller);
 
       const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
-      await user.type(composer, "send but no append");
+      await user.type(composer, "send optimistic bubble");
       await user.keyboard("{Enter}");
-      await waitFor(() => expect(onSend).toHaveBeenCalledWith("send but no append", [], undefined, expect.any(String)));
-      expect(scroller.scrollTop).toBe(120);
+      await waitFor(() => expect(onSend).toHaveBeenCalledWith("send optimistic bubble", [], undefined, expect.any(String)));
+      expect(scroller.scrollTop).toBe(1200);
 
+      // User scrolls back up to read history; a subsequent external message must not hijack scroll position.
+      metrics.scrollTop = 120;
+      scroller.scrollTop = 120;
+      fireEvent.scroll(scroller);
       metrics.scrollHeight = 1400;
       rerender(pane(DIRECT_CONV, {
         messages: [
@@ -1632,15 +1642,19 @@ describe("MessagePane", () => {
       expect(screen.queryByRole("img")).not.toBeInTheDocument();
     });
 
-    it("does not accept pasted attachments while the composer is busy sending", () => {
+    it("keeps pasted attachments unlocked while an earlier send is in flight", async () => {
       const image = new File([new Uint8Array(4)], "busy.png", { type: "image/png" });
-      const uploadAttachment = vi.fn();
+      const uploadAttachment = vi.fn().mockResolvedValue({
+        url: "http://im.local/im/uploads/busy.png",
+        content_type: "image/png",
+        file_name: "busy.png",
+      });
       render(pane(DIRECT_CONV, { isSending: true, uploadAttachment }));
       const composer = screen.getByRole("textbox");
 
       dispatchPaste(composer, { items: [fileItem(image)], files: [image] });
 
-      expect(uploadAttachment).not.toHaveBeenCalled();
+      await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(1));
     });
 
     it("keeps successful pasted images in order and reports each failed upload without aborting the batch", async () => {

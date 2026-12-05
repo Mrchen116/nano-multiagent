@@ -265,6 +265,8 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     var task_cards: [TaskCardRef]? = nil
     var thread_root_message_id: String?
     var thread: ThreadSummary?
+    /// Sender-only echo of the client Idempotency-Key for zero-flicker optimistic reconciliation.
+    var client_idempotency_key: String? = nil
     var canStartThread: Bool {
         thread_root_message_id == nil && ["agent", "user"].contains(sender_type) && ["completed", "sent", "pending"].contains(delivery_status)
     }
@@ -328,6 +330,63 @@ struct PendingSend: Codable, Sendable {
     let attachments: [ChatAttachment]
     var requestBody: Data?
     var reply: ChatReply?
+    var threadRootMessageID: String? = nil
+    var createdAt: String? = nil
+    var failureKind: String? = nil
+    var lastError: String? = nil
+    var errorCode: String? = nil
+}
+
+enum OptimisticSendState: String, Sendable, Equatable {
+    case queued
+    case sending
+    case recovering
+    case failedRetryable = "failed_retryable"
+    case failedNonRetryable = "failed_non_retryable"
+
+    var isInFlight: Bool { self == .queued || self == .sending || self == .recovering }
+    var isFailed: Bool { self == .failedRetryable || self == .failedNonRetryable }
+}
+
+struct OptimisticMessage: Identifiable, Sendable {
+    let conversationID: String
+    var draft: PendingSend
+    var state: OptimisticSendState
+    var startedAt: Date
+    var hasPosted: Bool
+    var needsCardFlush: Bool
+    var isDirectChat: Bool
+    var errorMessage: String?
+    var errorCode: String?
+    var errorDetail: String?
+
+    var id: String { draft.key }
+    var key: String { draft.key }
+    var threadRootMessageID: String? { draft.threadRootMessageID }
+
+    func projectedMessage(selfUser: AuthUser) -> ChatMessage {
+        let sender = ActorRef(
+            type: "user",
+            id: selfUser.id,
+            display_name: selfUser.display_name,
+            user_id: selfUser.id,
+            avatar_version: selfUser.avatar_version
+        )
+        return ChatMessage(
+            id: draft.key,
+            conversation_id: conversationID,
+            sender: sender,
+            sender_user_id: selfUser.id,
+            sender_type: "user",
+            content: draft.content,
+            attachments: draft.attachments,
+            delivery_status: state.isFailed ? "failed" : "pending",
+            created_at: draft.createdAt ?? ISO8601DateFormatter().string(from: startedAt),
+            reply_to: draft.reply,
+            thread_root_message_id: draft.threadRootMessageID,
+            client_idempotency_key: draft.key
+        )
+    }
 }
 
 enum ChatTimelinePresentation {

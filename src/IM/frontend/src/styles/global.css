@@ -6457,3 +6457,82 @@ button.chat-message-quote {
 .desktop-history-topics .chat-thread-entry { min-width: 0; max-width: 100%; display: flex; gap: 8px; align-items: baseline; text-align: start; }
 .desktop-history-topics .chat-thread-entry time { flex: none; margin-inline-start: auto; }
 .desktop-history-topics .chat-thread-entry span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+
+/* feat-874: Optimistic message send status slot and conversation list badge */
+.chat-optimistic-bubble-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.chat-optimistic-status-slot {
+  flex: 0 0 20px;
+  width: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.chat-optimistic-status-sending {
+  color: var(--im-text-muted);
+  display: inline-flex;
+  align-items: center;
+}
+
+.chat-optimistic-spinner {
+  animation: chat-optimistic-spin 0.9s linear infinite;
+}
+
+@keyframes chat-optimistic-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.chat-optimistic-status-failed {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #e5484d;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.12s ease, color 0.12s ease;
+}
+
+.chat-optimistic-status-failed:hover {
+  color: #d6383d;
+  transform: scale(1.06);
+}
+
+.chat-optimistic-status-failed:active {
+  transform: scale(0.95);
+}
+
+.chat-optimistic-status-failed:focus-visible {
+  outline: 2px solid color-mix(in srgb, #e5484d 45%, transparent);
+  outline-offset: 2px;
+}
+
+.chat-message-action--danger {
+  color: #dc2626;
+}
+
+.chat-message-action--danger:hover {
+  color: #b91c1c;
+}
+
+.chat-sidebar-failed-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  color: #e5484d;
+  margin-inline-end: 4px;
+}

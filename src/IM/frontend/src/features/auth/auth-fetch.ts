@@ -7,6 +7,30 @@ import { forceRefreshSession } from "./auth-session";
 import { readHttpError } from "./http-error";
 import {takePageRead} from './page-bootstrap';
 
+function abortError(reason?: unknown): Error {
+  if (reason instanceof Error || (typeof DOMException !== "undefined" && reason instanceof DOMException)) {
+    return reason as Error;
+  }
+  return new DOMException(typeof reason === "string" && reason ? reason : "The operation was aborted.", "AbortError");
+}
+
+function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal | null): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortError(signal.reason));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      cleanup();
+      reject(abortError(signal.reason));
+    };
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      value => { cleanup(); resolve(value); },
+      error => { cleanup(); reject(error); },
+    );
+  });
+}
+
 function buildHeaders(init: RequestInit | undefined, token: string | null): Headers {
   const headers = new Headers(init?.headers ?? {});
   if (!headers.has("Content-Type") && init?.body && !(init.body instanceof FormData)) {
@@ -71,7 +95,7 @@ export async function authFetch(path: string, init?: RequestInit): Promise<Respo
     }
     // During the initial single-flight refresh on a normal reload, wait for that shared refresh
     // so secondary pages do not flash 503 errors before the fresh access token arrives.
-    const readiness = await forceRefreshSession();
+    const readiness = await raceWithSignal(forceRefreshSession(), init?.signal);
     if (readiness.status !== "ready" || readiness.userId !== initialUserId) {
       return syntheticOffline();
     }
@@ -83,7 +107,7 @@ export async function authFetch(path: string, init?: RequestInit): Promise<Respo
   }
   const first = await send(initialToken);
   if (first.status !== 401) return first;
-  const readiness = await forceRefreshSession();
+  const readiness = await raceWithSignal(forceRefreshSession(), init?.signal);
   if (
     readiness.status === "retry" &&
     initialUserId &&

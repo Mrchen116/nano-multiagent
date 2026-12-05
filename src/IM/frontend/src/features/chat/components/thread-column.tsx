@@ -17,6 +17,22 @@ import { formatHM } from "../message-time";
 import type { InteractionReplyInput } from "../interactive/types";
 import { MentionPicker } from "./mention-picker";
 import { MENTION_RE, reconstructWireContent } from "./mention-parser";
+import {
+  consumeOptimisticForReedit,
+  deleteOptimisticSend,
+  enqueueOptimisticSend,
+  reconcileConfirmedMessages,
+  registerOptimisticCallbacks,
+  retryOptimisticSend,
+  useOptimisticSends,
+  visualMessageKey,
+} from "../optimistic-send-store";
+import {
+  OptimisticFailedContextMenu,
+  OptimisticStatusSlot,
+  ReeditConflictDialog,
+  optimisticItemToMessage,
+} from "./optimistic-send-bubble";
 
 import { AvatarIdentities } from "./avatar";
 
@@ -113,8 +129,16 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
   },[denied,goneRoot,desktopHistory,conversation.id,rootId]);
   const store = composerStore ?? composerStoreFor(selfUserId ?? null);
   const draftKey = threadDraftKey(conversation.id, rootId);
-  const { snapshot, readDraft, sending, isSending, setSending } = useComposerDraft(store, draftKey, conversation.id);
+  const { snapshot, readDraft } = useComposerDraft(store, draftKey, conversation.id);
   const {draft, draftMentions: mentions, replyTo, uploads = []} = snapshot;
+  const optimisticOwner = selfUserId ?? "";
+  const optimisticItems = useOptimisticSends(optimisticOwner, conversation.id, rootId);
+  const confirmedThreadKeys = new Set<string>();
+  for (const item of data?.items ?? []) {
+    confirmedThreadKeys.add(item.message.id);
+    if (item.message.client_idempotency_key) confirmedThreadKeys.add(item.message.client_idempotency_key);
+  }
+  const tailOptimistic = optimisticItems.filter(item => !confirmedThreadKeys.has(item.key));
   const retryClock = useUploadRetryClock(uploads);
   const uploadsReady = uploads.every(item => item.status === "ready");
   function save(patch: Partial<ComposerSnapshot>) {
@@ -135,10 +159,41 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
   const pendingTarget = quoteTarget && quoteTarget.route === targetId ? quoteTarget.id : targetId;
   const anchor = useRef<{id:string; top:number; pageCount:number} | null>(null);
   const readRef = useRef<string | undefined>(undefined);
+  const onSentRef = useRef(onSent);
+  onSentRef.current = onSent;
+  const refetchLatestRef = useRef(() => { void latest.refetch(); });
+  refetchLatestRef.current = () => { void latest.refetch(); };
 
   const lastId = data?.items.at(-1)?.message.id;
   const canWrite = conversation.can_write !== false;
   const mentionMatch = conversation.type === "group" ? MENTION_RE.exec(draft) : null;
+
+  useEffect(() => {
+    if (!data?.items.length) return;
+    reconcileConfirmedMessages(optimisticOwner, data.items.map(item => item.message));
+  }, [optimisticOwner, data?.items]);
+
+  useEffect(() => {
+    return registerOptimisticCallbacks(optimisticOwner, {
+      onConfirmed: created => {
+        if (created.conversation_id !== conversation.id || created.thread_root_message_id !== rootId) return;
+        stickRef.current = true;
+        queryClient.setQueryData<ThreadPage>(key, page => page && ({
+          ...page,
+          following: true,
+          items: page.items.some(item => item.message.id === created.id)
+            ? page.items
+            : [...page.items, { message: created }],
+        }));
+        onSentRef.current(created);
+      },
+      onThreadUnavailable: (cid, unavailableRootId) => {
+        if (cid === conversation.id && unavailableRootId === rootId) {
+          refetchLatestRef.current();
+        }
+      },
+    });
+  }, [optimisticOwner, conversation.id, rootId, queryClient]);
 
   const ready = Boolean(data && canWrite);
   useComposerHeight(inputRef, draft, ready);
@@ -221,7 +276,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
       node.scrollTop = node.scrollHeight;
       markVisibleTail();
     }
-  }, [latest.data, pageCount, pendingTarget, nextCursor, fetchingOlder, latest.isFetching, olderError?.error]);
+  }, [latest.data, pageCount, pendingTarget, nextCursor, fetchingOlder, latest.isFetching, olderError?.error, tailOptimistic.length]);
   useLayoutEffect(() => {
     document.addEventListener("visibilitychange", markVisibleTail);
     return () => document.removeEventListener("visibilitychange", markVisibleTail);
@@ -241,7 +296,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
     }
   }
   function addFiles(files: File[]) {
-    if (sending || !files.length) return;
+    if (!files.length) return;
     if (files.length + uploads.length > 5) {
       setError(t("chat.messagePane.threadFileLimit"));
       return;
@@ -267,26 +322,61 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
   const submissions=new Map(data?.items.map(item => item.message)
     .filter(m => m.sender_user_id===selfUserId && m.interaction_reply)
     .map(m => [m.interaction_reply!.source_message_id,m.id]));
-  async function send() {
+  function send() {
     const submitted = readDraft();
     const files = submitted.uploads ?? [];
     const text = reconstructWireContent(submitted.draft.trim(), submitted.draftMentions);
     const attachments = files.flatMap(item => item.attachment ? [item.attachment] : []);
-    if ((!text && !attachments.length) || files.some(file => file.status !== "ready") || isSending()) return;
-    setSending(true);
+    if ((!text && !attachments.length) || files.some(file => file.status !== "ready")) return;
     setError("");
-    const idempotencyKey = submitted.revision ?? randomUuid();
-    if (!submitted.revision) save({revision: idempotencyKey});
-    try {
-      const created = await createMessage({conversationId: conversation.id, content: text,
-        ...(attachments.length ? {attachments} : {}), threadRootMessageId: rootId, replyToMessageId: submitted.replyTo?.message_id, idempotencyKey});
-      appendReply(created);
-      if (readDraft().revision === idempotencyKey) save(EMPTY_COMPOSER_SNAPSHOT);
-    } catch {
-      setError(t("chat.messagePane.sendError"));
-    } finally {
-      setSending(false);
+    stickRef.current = true;
+    enqueueOptimisticSend({
+      userId: optimisticOwner,
+      conversationId: conversation.id,
+      threadRootMessageId: rootId,
+      isDirectChat: conversation.type === "direct",
+      text,
+      displayDraft: submitted.draft.trim(),
+      draftMentions: submitted.draftMentions,
+      attachments,
+      replyTo: submitted.replyTo,
+      draftSnapshot: submitted,
+    });
+    save(EMPTY_COMPOSER_SNAPSHOT);
+  }
+  const [pendingReeditKey, setPendingReeditKey] = useState<string | null>(null);
+  const [optimisticMenu, setOptimisticMenu] = useState<{ key: string; anchor: { x: number; y: number } } | null>(null);
+  const optimisticLongPressRef = useRef<number | null>(null);
+  function applyReedit(itemKey: string) {
+    const payload = consumeOptimisticForReedit(optimisticOwner, itemKey);
+    if (!payload) return;
+    save({
+      draft: payload.displayDraft,
+      draftMentions: payload.draftMentions,
+      pending: payload.attachments,
+      uploads: payload.attachments.map(att => ({
+        id: randomUuid(),
+        file: new File([], att.file_name ?? "attachment", { type: att.content_type ?? "application/octet-stream" }),
+        status: "ready" as const,
+        attachment: att,
+      })),
+      replyTo: payload.replyTo,
+      slashDismissed: false,
+    });
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }
+  function handleReedit(itemKey: string) {
+    const current = readDraft();
+    const hasConflict = Boolean(
+      current.draft.trim()
+      || current.pending.length > 0
+      || (current.uploads?.length ?? 0) > 0,
+    );
+    if (hasConflict) {
+      setPendingReeditKey(itemKey);
+      return;
     }
+    applyReedit(itemKey);
   }
   async function toggleFollow() {
     if (!data || updatingFollow) return;
@@ -305,8 +395,9 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
     }
   }
   function bubble(message: Message) {
+    const renderKey = visualMessageKey(optimisticOwner, message);
     if (message.system_notice) {
-      return <div key={message.id} id={`thread-message-${message.id}`} data-message-id={message.id} tabIndex={-1}
+      return <div key={renderKey} id={`thread-message-${message.id}`} data-message-id={message.id} tabIndex={-1}
         className={`chat-bubble-system${highlight === message.id ? " im-work-message-target" : ""}`}>
         {message.content}
       </div>;
@@ -314,7 +405,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
     const sender = message.sender;
     const name = sender.display_name || sender.id;
 
-    return <div key={message.id} id={`thread-message-${message.id}`} data-message-id={message.id} tabIndex={-1}
+    return <div key={renderKey} id={`thread-message-${message.id}`} data-message-id={message.id} tabIndex={-1}
       className={`chat-thread-message${highlight === message.id ? " im-work-message-target" : ""}`}>
       {renderAvatar(message)}
       <div className="chat-thread-message-body">
@@ -325,7 +416,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
           <time dateTime={message.created_at}>{formatHM(message.created_at)}</time>
           {renderReceipt?.(message)}
           {canWrite && ["completed", "sent", "pending"].includes(message.delivery_status) && <div className="chat-thread-reply-action">
-            <button type="button" className="chat-message-action" disabled={sending} title={t("chat.messagePane.reply")} aria-label={t("chat.messagePane.reply")}
+            <button type="button" className="chat-message-action" title={t("chat.messagePane.reply")} aria-label={t("chat.messagePane.reply")}
               onClick={() => { save({replyTo: {message_id: message.id, sender, content: message.content, attachments: message.attachments}}); inputRef.current?.focus(); }}><Reply size={16} /></button>
           </div>}
         </div>
@@ -335,6 +426,62 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
             <span>{renderQuote(message.reply_to)}</span>
           </button>}
           {renderBody(message,sendCard,submissions.get(message.id),locate)}
+        </div>
+      </div>
+    </div>;
+  }
+  const selfParticipant = conversation.participants.find(p => p.type === "user" && (p.user_id === selfUserId || p.id === selfUserId));
+  function optimisticBubble(item: (typeof tailOptimistic)[number]) {
+    const projected = optimisticItemToMessage(item, selfParticipant);
+    const name = projected.sender.display_name || projected.sender.id;
+    const isFailed = item.state === "failed_retryable" || item.state === "failed_non_retryable";
+    return <div key={item.key} id={`thread-message-${item.key}`} data-message-id={item.key} data-optimistic-state={item.state}
+      className="chat-thread-message chat-thread-message--optimistic">
+      {renderAvatar(projected)}
+      <div className="chat-thread-message-body">
+        <div className="chat-thread-byline">
+          <strong>{name}</strong>
+          <time dateTime={projected.created_at}>{formatHM(projected.created_at)}</time>
+          <OptimisticStatusSlot
+            item={item}
+            onRetry={() => retryOptimisticSend(optimisticOwner, item.key)}
+            onReedit={() => handleReedit(item.key)}
+          />
+        </div>
+        <div
+          className="chat-bubble-card"
+          onContextMenu={isFailed ? event => {
+            event.preventDefault();
+            setOptimisticMenu({ key: item.key, anchor: { x: event.clientX, y: event.clientY } });
+          } : undefined}
+          onTouchStart={isFailed ? event => {
+            const touch = event.touches[0];
+            if (!touch) return;
+            const anchor = { x: touch.clientX, y: touch.clientY };
+            if (optimisticLongPressRef.current !== null) window.clearTimeout(optimisticLongPressRef.current);
+            optimisticLongPressRef.current = window.setTimeout(() => {
+              optimisticLongPressRef.current = null;
+              setOptimisticMenu({ key: item.key, anchor });
+            }, 450);
+          } : undefined}
+          onTouchEnd={() => {
+            if (optimisticLongPressRef.current !== null) {
+              window.clearTimeout(optimisticLongPressRef.current);
+              optimisticLongPressRef.current = null;
+            }
+          }}
+          onTouchMove={() => {
+            if (optimisticLongPressRef.current !== null) {
+              window.clearTimeout(optimisticLongPressRef.current);
+              optimisticLongPressRef.current = null;
+            }
+          }}
+        >
+          {projected.reply_to && <button type="button" className="chat-message-quote" onClick={() => { const id = projected.reply_to!.message_id; if (!locate(id)) { locatedRef.current = null; setQuoteTarget({id,route:targetId}); } }}>
+            <strong>{projected.reply_to.sender.display_name ?? projected.reply_to.sender.id}</strong>
+            <span>{renderQuote(projected.reply_to)}</span>
+          </button>}
+          {renderBody(projected, sendCard, undefined, locate)}
         </div>
       </div>
     </div>;
@@ -363,6 +510,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
           </button>}
           <DesktopHistoryRows id={conversation.id} root={rootId} onlineIds={new Set(data.items.map(item => item.message.id))}/>
           {data.items.map(item => bubble(item.message))}
+          {tailOptimistic.map(item => optimisticBubble(item))}
         </>}
         {!data && !denied && <DesktopHistoryRows id={conversation.id} onlyId={rootId}/>}
         {!data && !denied && <DesktopHistoryRows id={conversation.id} root={rootId} empty={needsConnection ? <p role="status">{t("chat.messagePane.savedMiss")}</p> : !latest.isError && <p role="status">{t("common.loading")}</p>} />}
@@ -370,18 +518,18 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
       </div>
     </div>
     {error && <p role="alert" className="tasks-notice">{error}</p>}
-    {canWrite && data && <form className="chat-pane-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
+    {canWrite && data && <form className="chat-pane-composer" onSubmit={event => { event.preventDefault(); send(); }}>
       {replyTo && <div className="chat-composer-reply"><div><strong>{t("chat.messagePane.reply")} {replyTo.sender.display_name ?? replyTo.sender.id}</strong>
         <span>{renderQuote(replyTo)}</span></div>
-        <button type="button" aria-label={t("common.cancel")} disabled={sending} onClick={() => { save({replyTo: undefined}); inputRef.current?.focus(); }}>×</button></div>}
-      <AttachmentDropzone className="chat-pane-composer-dropzone" onAdd={addFiles} disabled={sending}>
+        <button type="button" aria-label={t("common.cancel")} onClick={() => { save({replyTo: undefined}); inputRef.current?.focus(); }}>×</button></div>}
+      <AttachmentDropzone className="chat-pane-composer-dropzone" onAdd={addFiles}>
         <div className="chat-composer-input">
         {uploads.length > 0 && <div className="chat-pane-composer-chips">
-          {uploads.map(item => <ComposerAttachmentCard key={item.id} item={item} busy={sending} retryClock={retryClock}
+          {uploads.map(item => <ComposerAttachmentCard key={item.id} item={item} busy={false} retryClock={retryClock}
             onRemove={() => setUploads(current => current.filter(file => file.id !== item.id))} onRetry={() => void upload(item)} />)}
         </div>}
         <div className="chat-pane-composer-row">
-        <ComposerAttachmentButton onAdd={addFiles} disabled={sending} />
+        <ComposerAttachmentButton onAdd={addFiles} disabled={false} />
         {mentionMatch && <MentionPicker candidates={mentionCandidates} query={mentionMatch[1]} onClose={() => save({draft: draft.replace(MENTION_RE, "")})}
           onSelect={candidate => {
             const label = "@" + candidate.display_name;
@@ -389,18 +537,41 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
             inputRef.current?.focus();
           }}/>}
         <div className="chat-composer-highlight-wrapper"><textarea ref={inputRef} className="chat-pane-composer-input" rows={1}
-          value={draft} disabled={sending} placeholder={t("chat.messagePane.threadPlaceholder")} aria-label={t("chat.messagePane.threadTitle")}
+          value={draft} placeholder={t("chat.messagePane.threadPlaceholder")} aria-label={t("chat.messagePane.threadTitle")}
           onPaste={event => pasteComposerImages(event, addFiles)}
           onChange={event => save({draft: event.target.value})} onKeyDown={event => {
             if (handleNativeComposerEnter(event, isMobile)) return;
             if (event.key === "Enter" && !mentionMatch && !event.shiftKey) {
               event.preventDefault();
-              void send();
+              send();
             }
           }}/></div>
-        <button type="submit" className="chat-pane-composer-send" disabled={sending || !uploadsReady || (!draft.trim() && !uploads.length)} aria-label={t("chat.messagePane.send", "Send")}>
+        <button type="submit" className="chat-pane-composer-send" disabled={!uploadsReady || (!draft.trim() && !uploads.length)} aria-label={t("chat.messagePane.send", "Send")}>
           <ArrowUp size={18}/></button>
       </div></div></AttachmentDropzone>
     </form>}
+    {optimisticMenu && (() => {
+      const menuItem = tailOptimistic.find(candidate => candidate.key === optimisticMenu.key);
+      if (!menuItem) return null;
+      return (
+        <OptimisticFailedContextMenu
+          item={menuItem}
+          anchor={optimisticMenu.anchor}
+          onRetry={() => retryOptimisticSend(optimisticOwner, menuItem.key)}
+          onReedit={() => handleReedit(menuItem.key)}
+          onCancelSend={() => deleteOptimisticSend(optimisticOwner, menuItem.key)}
+          onClose={() => setOptimisticMenu(null)}
+        />
+      );
+    })()}
+    <ReeditConflictDialog
+      open={pendingReeditKey !== null}
+      onCancel={() => setPendingReeditKey(null)}
+      onConfirm={() => {
+        const key = pendingReeditKey;
+        setPendingReeditKey(null);
+        if (key) applyReedit(key);
+      }}
+    />
   </aside></AvatarIdentities>;
 }

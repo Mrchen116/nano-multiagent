@@ -82,6 +82,65 @@ export function getMessageDetail(conversationId: string, messageId: string, sign
 
 import type { InteractionDraft, InteractionReplyInput } from "./interactive/types";
 
+export const CREATE_MESSAGE_TIMEOUT_MS = 15_000;
+export const LOOKUP_MESSAGE_ATTEMPT_TIMEOUT_MS = 8_000;
+export const INTERACTION_DRAFT_TIMEOUT_MS = 8_000;
+
+function withTimeoutSignal(timeoutMs: number, externalSignal?: AbortSignal): {
+  signal: AbortSignal;
+  isTimedOut: () => boolean;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort(externalSignal?.reason);
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+  const timer = timeoutMs > 0
+    ? setTimeout(() => {
+        timedOut = true;
+        controller.abort(new DOMException("Request timed out", "TimeoutError"));
+      }, timeoutMs)
+    : null;
+  return {
+    signal: controller.signal,
+    isTimedOut: () => timedOut,
+    cleanup: () => {
+      if (timer !== null) clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener("abort", onExternalAbort);
+    },
+  };
+}
+
+function parseApiErrorDetail(rawText: string): { code?: string; detail: string; submissionMessageId?: string } {
+  try {
+    const parsed = JSON.parse(rawText) as { detail?: unknown; code?: unknown; message?: unknown };
+    const detail = parsed?.detail;
+    if (typeof detail === "string") {
+      return { code: typeof parsed.code === "string" ? parsed.code : undefined, detail };
+    }
+    if (detail && typeof detail === "object") {
+      const obj = detail as { code?: unknown; message?: unknown; submission_message_id?: unknown };
+      return {
+        code: typeof obj.code === "string" ? obj.code : undefined,
+        detail: typeof obj.message === "string" ? obj.message : rawText,
+        submissionMessageId: typeof obj.submission_message_id === "string" ? obj.submission_message_id : undefined,
+      };
+    }
+    if (typeof parsed?.message === "string") {
+      return { code: typeof parsed.code === "string" ? parsed.code : undefined, detail: parsed.message };
+    }
+  } catch {
+    // Non-JSON error body; keep raw text.
+  }
+  return { detail: rawText };
+}
+
 export interface CreateMessageRequest {
   replyToMessageId?: string;
   threadRootMessageId?: string;
@@ -90,6 +149,8 @@ export interface CreateMessageRequest {
   conversationId: string;
   content: string;
   attachments?: Attachment[];
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }
 
 function requireSelfUser(): { id: string } {
@@ -121,42 +182,48 @@ export async function createMessage(req: CreateMessageRequest): Promise<Message>
     timezone: browserTimezone(),
     ...(req.interactionReply ? { interaction_reply: req.interactionReply } : {})
   };
+  const timeout = withTimeoutSignal(req.timeoutMs ?? CREATE_MESSAGE_TIMEOUT_MS, req.signal);
   const request = chatRequest('createMessage',{params:{conversation_id:req.conversationId},body},
-    req.idempotencyKey ? {headers:{'Idempotency-Key':req.idempotencyKey}} : undefined);
-  const send = async (): Promise<Message> => {
+    {
+      signal: timeout.signal,
+      ...(req.idempotencyKey ? {headers:{'Idempotency-Key':req.idempotencyKey}} : {}),
+    });
+  try {
     self.assert();
     const response = await authFetch(request.path, request.init);
     self.assert();
     if (!response.ok) {
       const text = await response.text();
-      if (response.status === 422) {
-        let detail: {code?: string} = {};
-        try { detail = JSON.parse(text).detail ?? {}; } catch { /* Keep unrelated failures in their original form. */ }
-        if (detail.code === "interaction_background_too_large") {
-          throw Object.assign(new Error(i18n.t("chat.interactive.backgroundTooLarge")), {status:422});
-        }
+      const parsed = parseApiErrorDetail(text);
+      if (response.status === 422 && parsed.code === "interaction_background_too_large") {
+        throw Object.assign(new Error(i18n.t("chat.interactive.backgroundTooLarge")), {
+          status: 422,
+          code: "interaction_background_too_large",
+          detail: parsed.detail,
+        });
       }
       if (req.interactionReply && response.status === 409) {
-        let detail: {code?: string; submission_message_id?: string} = {};
-        try { detail = JSON.parse(text).detail ?? {}; } catch { /* Preserve the original response below. */ }
-        if (detail.code === "interaction_already_submitted") throw new InteractionSubmissionError("alreadySubmitted", detail.submission_message_id);
-        if (detail.code === "interaction_read_only") throw new InteractionSubmissionError("stale");
+        if (parsed.code === "interaction_already_submitted") throw new InteractionSubmissionError("alreadySubmitted", parsed.submissionMessageId);
+        if (parsed.code === "interaction_read_only") throw new InteractionSubmissionError("stale");
       }
-      throw Object.assign(new Error(`createMessage failed: ${response.status} ${text}`), { status: response.status });
+      throw Object.assign(new Error(`createMessage failed: ${response.status} ${text}`), {
+        status: response.status,
+        ...(parsed.code ? { code: parsed.code } : {}),
+        detail: parsed.detail,
+      });
     }
     const message = request.decode(await response.json());
     self.assert();
     return message;
-  };
-  try { return await send(); }
-  catch (error) {
-    const status = (error as { status?: number }).status;
-    if (!req.idempotencyKey || req.interactionReply || status !== undefined && status < 500) throw error;
-    self.assert();
-    const committed = await lookupMessageAttempt(req.conversationId, req.idempotencyKey);
-    self.assert();
-    return committed ?? await send();
-  } finally { self.release(); }
+  } catch (error) {
+    if (timeout.isTimedOut()) {
+      throw Object.assign(new Error("createMessage timed out"), { isTimeout: true });
+    }
+    throw error;
+  } finally {
+    timeout.cleanup();
+    self.release();
+  }
 }
 
 /** Resolve a submitted snapshot without creating or resending a message.
@@ -164,21 +231,43 @@ export async function createMessage(req: CreateMessageRequest): Promise<Message>
  * Args:
  *   conversationId: Current user's conversation.
  *   key: Original immutable send identity.
+ *   opts: Optional abort signal and timeout override (defaults to 8s).
  * Returns:
  *   The committed message, or null when it cannot currently be found.
  */
-export async function lookupMessageAttempt(conversationId: string, key: string): Promise<Message | null> {
+export async function lookupMessageAttempt(
+  conversationId: string,
+  key: string,
+  opts?: { signal?: AbortSignal; timeoutMs?: number },
+): Promise<Message | null> {
   const self = messageOwner();
+  const timeout = withTimeoutSignal(opts?.timeoutMs ?? LOOKUP_MESSAGE_ATTEMPT_TIMEOUT_MS, opts?.signal);
   try {
-    const request = chatRequest('lookupMessageAttempt',{params:{conversation_id:conversationId,key}});
+    const request = chatRequest('lookupMessageAttempt',{params:{conversation_id:conversationId,key}}, { signal: timeout.signal });
     const response = await authFetch(request.path,request.init);
     self.assert();
     if (response.status === 404) return null;
-    if (!response.ok) throw Object.assign(new Error(`message attempt failed: ${response.status}`), { status: response.status });
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      const parsed = parseApiErrorDetail(text);
+      throw Object.assign(new Error(`message attempt failed: ${response.status}`), {
+        status: response.status,
+        ...(parsed.code ? { code: parsed.code } : {}),
+        detail: parsed.detail,
+      });
+    }
     const message = request.decode(await response.json());
     self.assert();
     return message;
-  } finally { self.release(); }
+  } catch (error) {
+    if (timeout.isTimedOut()) {
+      throw Object.assign(new Error("lookupMessageAttempt timed out"), { isTimeout: true });
+    }
+    throw error;
+  } finally {
+    timeout.cleanup();
+    self.release();
+  }
 }
 
 export type CreateConversationRequest = ChatBody<'createConversation'>;
@@ -307,11 +396,21 @@ export async function listPublicConversations(): Promise<Conversation[]> {
   return (await readChat(chatRequest('listConversations',{query:{scope:'public'}}))).items;
 }
 
-export function readInteractionDraft(cid: string, mid: string): Promise<InteractionDraft> {
-  return readChat(chatRequest('readInteractionDraft',{params:{conversation_id:cid,message_id:mid}}));
+export async function readInteractionDraft(cid: string, mid: string, opts?: { signal?: AbortSignal; timeoutMs?: number }): Promise<InteractionDraft> {
+  const timeout = withTimeoutSignal(opts?.timeoutMs ?? INTERACTION_DRAFT_TIMEOUT_MS, opts?.signal);
+  try {
+    return await readChat(chatRequest('readInteractionDraft',{params:{conversation_id:cid,message_id:mid}}), undefined, timeout.signal);
+  } finally {
+    timeout.cleanup();
+  }
 }
-export function saveInteractionDraft(cid: string, mid: string, revision: number, state: Record<string, unknown>): Promise<InteractionDraft> {
-  return readChat(chatRequest('saveInteractionDraft',{params:{conversation_id:cid,message_id:mid},body:{expected_draft_revision:revision,state}}),'saveInteractionDraft');
+export async function saveInteractionDraft(cid: string, mid: string, revision: number, state: Record<string, unknown>, opts?: { signal?: AbortSignal; timeoutMs?: number }): Promise<InteractionDraft> {
+  const timeout = withTimeoutSignal(opts?.timeoutMs ?? INTERACTION_DRAFT_TIMEOUT_MS, opts?.signal);
+  try {
+    return await readChat(chatRequest('saveInteractionDraft',{params:{conversation_id:cid,message_id:mid},body:{expected_draft_revision:revision,state}}),'saveInteractionDraft', timeout.signal);
+  } finally {
+    timeout.cleanup();
+  }
 }
 /** Report the highest draft save this browser confirmed before leaving a conversation.
  *

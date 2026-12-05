@@ -80,6 +80,12 @@ import {
 } from "./components/slash-candidates";
 import { ConversationSidebar } from "./components/conversation-sidebar";
 import { PersonalAgentEntry } from "./components/personal-agent-entry";
+import {
+  hydrateOptimisticSends,
+  reconcileConfirmedMessages,
+  registerOptimisticCallbacks,
+  useFailedSendConversationIds,
+} from "./optimistic-send-store";
 import { isDistillConversationEligible } from "./components/distill-selection";
 import {
   GroupSettings,
@@ -1423,6 +1429,24 @@ export function ChatWorkspacePage() {
           }
         }
         const chatEvent = toChatWsEvent(event.eventType, event.payload, event.eventId);
+        if (chatEvent?.type === "message.created" && chatEvent.client_idempotency_key) {
+          const wsMessage: Message = {
+            id: chatEvent.message_id,
+            conversation_id: chatEvent.conversation_id,
+            sender: chatEvent.sender ?? { type: chatEvent.sender_type === "agent" ? "agent" : chatEvent.sender_type === "system" ? "system" : "user", id: chatEvent.sender_user_id, display_name: chatEvent.sender_display_name ?? null },
+            sender_user_id: chatEvent.sender_user_id,
+            sender_type: chatEvent.sender_type,
+            content: chatEvent.content,
+            attachments: chatEvent.attachments ?? [],
+            delivery_status: chatEvent.delivery_status,
+            created_at: chatEvent.created_at,
+            permission_requests: [],
+            ...(chatEvent.reply_to ? { reply_to: chatEvent.reply_to } : {}),
+            ...(chatEvent.thread_root_message_id ? { thread_root_message_id: chatEvent.thread_root_message_id } : {}),
+            client_idempotency_key: chatEvent.client_idempotency_key,
+          };
+          reconcileConfirmedMessages(useAuthStore.getState().user?.id, [wsMessage]);
+        }
         if (chatEvent?.type === "message.discarded") {
           if (chatEvent.conversation_id === conversationIdRef.current) visitDiscards.current.add(chatEvent.message_id);
           else pruneDiscardedHistory(queryClient, chatEvent.conversation_id, new Set([chatEvent.message_id]));
@@ -1553,6 +1577,46 @@ export function ChatWorkspacePage() {
     dispatch({ type: "append_optimistic", message: created });
     void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
   }
+
+  const acceptCreatedMessageRef = useRef(acceptCreatedMessage);
+  acceptCreatedMessageRef.current = acceptCreatedMessage;
+  const closeDeniedConversationRef = useRef(closeDeniedConversation);
+  closeDeniedConversationRef.current = closeDeniedConversation;
+  const localConversationsRef = useRef(localConversations);
+  localConversationsRef.current = localConversations;
+  const failedSendConversationIds = useFailedSendConversationIds(selfUserId);
+
+  useEffect(() => {
+    if (!selfUserId) return;
+    void hydrateOptimisticSends(selfUserId, {
+      isDirectChat: cid => localConversationsRef.current.find(c => c.id === cid)?.type === "direct",
+    });
+    return registerOptimisticCallbacks(selfUserId, {
+      onConfirmed: message => acceptCreatedMessageRef.current(message),
+      onRevoked: cid => {
+        if (conversationIdRef.current === cid) {
+          closeDeniedConversationRef.current(cid);
+        } else {
+          retireConversationReads(cid);
+          queryClient.setQueryData<Conversation[]>(["chat", "conversations"], rows => rows?.filter(c => c.id !== cid));
+          forgetComposerConversation(composerStoreFor(selfUserId), cid);
+          void forgetInteractionBackground(selfUserId, cid).catch(() => {});
+        }
+      },
+      onReadOnlyOrDissolved: cid => {
+        void queryClient.invalidateQueries({ queryKey: ["chat", "conversation-detail", cid, selfUserId] });
+        void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+      },
+    });
+  }, [selfUserId, queryClient]);
+
+  useEffect(() => {
+    if (!selfUserId || !messagesQuery.data?.items.length) return;
+    reconcileConfirmedMessages(
+      selfUserId,
+      messagesQuery.data.items.flatMap(item => item.type === "message" ? [item.message] : []),
+    );
+  }, [selfUserId, messagesQuery.data]);
 
   const sendMutation = useMutation({
     mutationFn: (payload: { conversationId: string; text: string; attachments: Attachment[]; replyToMessageId?:string; interactionReply?: import("./interactive/types").InteractionReplyInput; idempotencyKey?: string }) =>
@@ -1965,6 +2029,7 @@ export function ChatWorkspacePage() {
               pending={personalSetupPending}
               conversation={personalBinding ? localConversations.find(c => c.id === personalBinding.conversation_id) : undefined}
               active={isPersonalConversation}
+              hasFailedSend={Boolean(personalBinding && failedSendConversationIds.has(personalBinding.conversation_id))}
               onSelect={() => personalBinding
                 ? navigate(`/chat/${personalBinding.conversation_id}`)
                 : personalSetupPending
@@ -2085,6 +2150,7 @@ export function ChatWorkspacePage() {
               text,
               attachments, interactionReply, idempotencyKey, replyToMessageId
             })}
+            useDirectOutbox
             onRecovered={acceptCreatedMessage}
             onSendFailure={() => setWorkspaceError({
               conversationId: activeConversation.id,

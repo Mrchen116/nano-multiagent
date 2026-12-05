@@ -12,6 +12,8 @@ struct ChatMessageView: View {
     var scroll: ChatScrollCoordinator?
     var locateQuote: ((String) -> Void)?
     var openActivity: (() -> Void)?
+    var optimisticLeadingStatus: AnyView?
+    var suppressDeliveryMetadata = false
     let refreshed: () -> Void
     @State private var showProcess = false
     private var mine: Bool { message.sender.id == selfID }
@@ -67,13 +69,22 @@ struct ChatMessageView: View {
     }
     private var bubble: some View {
         HStack(alignment: .top, spacing: 8) {
-            if mine { Spacer(minLength: 28) }
+            // Reserve 4pt + 20pt status slot + 6pt spacing = 30pt (matching confirmed 28pt) so
+            // optimistic and confirmed multi-line bubbles share the same width without reflow jump.
+            if mine { Spacer(minLength: optimisticLeadingStatus == nil ? 28 : 4) }
             else if message.system_notice == nil { senderAvatar }
             VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
                 if message.system_notice == nil && ((showSenderName && !mine) || message.pa_agent_id != nil || message.delegation != nil) {
                     senderIdentity
                 }
-                messageContent
+                if mine, let optimisticLeadingStatus {
+                    HStack(alignment: .center, spacing: 6) {
+                        optimisticLeadingStatus
+                        messageContent
+                    }
+                } else {
+                    messageContent
+                }
                 if hasMetadata { metadata }
             }
             if !mine { Spacer(minLength: 14) }
@@ -166,7 +177,8 @@ struct ChatMessageView: View {
                 }
     }
     private var hasMetadata: Bool {
-        message.delivery_status == "running" || (message.delivery_status == "failed" && receipts.isEmpty)
+        if suppressDeliveryMetadata { return false }
+        return message.delivery_status == "running" || (message.delivery_status == "failed" && receipts.isEmpty)
             || (message.sender_type == "agent" && (message.token_usage != nil || message.elapsed_ms != nil))
     }
     private var metadata: some View {

@@ -210,6 +210,7 @@ function liveMessage(ev: LiveMessageEvent, current?: Message, names?: SenderName
     reply_to: ev.reply_to,
     thread_root_message_id: ev.type === "message.created" ? ev.thread_root_message_id : ev.thread_root_message_id ?? current?.thread_root_message_id,
     pa_agent_id: ev.pa_agent_id,
+    ...(ev.client_idempotency_key ? { client_idempotency_key: ev.client_idempotency_key } : current?.client_idempotency_key ? { client_idempotency_key: current.client_idempotency_key } : {}),
     attachments: ev.type === "message.created" ? ev.attachments ?? [] : ev.attachments,
     ...(cards || (ev.type === "message.reconciled" && ev.task_cards !== undefined) ? { task_cards: cards } : {}),
     ...(proposals || (ev.type === "message.reconciled" && ev.event_source_proposals !== undefined) ? { event_source_proposals: proposals } : {}),

@@ -182,11 +182,14 @@ export interface ChatMessage {
   update_wait?: 'updating' | 'recovery_required' | null;
   receipts_requested?: true;
   receipts?: MessageReceipt[];
+  /** Sender-only echo of the client's ordinary-send Idempotency-Key for optimistic deduplication. */
+  client_idempotency_key?: string;
   pa_agent_id?: string;
   delegation?: Pick<PersonalDelegation, 'agent_id' | 'authorized_by' | 'display_name' | 'label'>;
   /** Internal non-enumerable projection details, never copied into client JSON. */
   awaiting_permission_at?: string | null;
   sender_source_id?: string | null;
+  caller_idempotency_key?: string | null;
 }
 /** Counts displayed by the collapsed process panel before its details are read. */
 export interface ChatProcessSummary {

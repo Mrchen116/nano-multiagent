@@ -65,6 +65,22 @@ function chatActor(user: MessageUser, profile?: {binding_id?: unknown; avatar_va
   };
 }
 
+function ordinaryClientIdempotencyKey(m: {
+  sender_type: string;
+  sender_source_id?: string | null;
+  caller_idempotency_key?: string | null;
+}): string | undefined {
+  const key = m.caller_idempotency_key;
+  if (
+    m.sender_type !== 'user'
+    || m.sender_source_id
+    || !key
+    || key.startsWith('shadow:')
+    || key.startsWith('interaction:')
+  ) return undefined;
+  return key;
+}
+
 /** Own message SQL/JSON and projection; authorization and relay policy belong to callers. */
 export class MessageRecords {
   /** Bind persistence to the existing interaction owner and event delivery hooks. */
@@ -186,9 +202,13 @@ export class MessageRecords {
   process(id:string,items:ChatProcessItem[]):void {this.db.prepare('UPDATE messages SET reply_process_json=? WHERE id=?').run(JSON.stringify(items),id);}
   /** Refresh an already active permission wait after an authorized native heartbeat. */
   heartbeat(id:string):void {this.db.prepare('UPDATE messages SET awaiting_permission_at=? WHERE id=?').run(now(),id);}
-  /** Attach viewer-scoped thread unread count and per-recipient receipt details. */
+  /** Attach viewer-scoped thread unread count, sender-only idempotency echo, and receipt details. */
   senderView<T extends ChatMessage>(message: T, viewerId: string): T {
     let next: T = message;
+    if (viewerId && message.sender_user_id === viewerId) {
+      const clientKey = ordinaryClientIdempotencyKey(message);
+      if (clientKey) next = { ...next, client_idempotency_key: clientKey };
+    }
     if (message.thread && viewerId) {
       const row = this.db.prepare(
         'SELECT unread_count FROM thread_follows WHERE conversation_id=? AND root_message_id=? AND user_id=?',
@@ -233,7 +253,7 @@ export class MessageRecords {
         FROM messages WHERE conversation_id=? AND id=?
       )
       SELECT id,conversation_id,sender_user_id,sender_type,lifecycle_revision,content,attachments_json,task_cards_json,
-        delivery_status,created_at,sender_display_name,sender_source_id,timezone,
+        delivery_status,created_at,caller_idempotency_key,sender_display_name,sender_source_id,timezone,
         token_usage_json,system_notice_json,interaction_reply_json,reply_to_json,thread_root_id,elapsed_ms,kernel_message_id,
         awaiting_permission_at,
         CASE WHEN summarized THEN (
@@ -263,7 +283,7 @@ export class MessageRecords {
           )
         ) END AS reply_process_counts
       FROM scoped
-    `).get(conversationId,id) as unknown as Omit<MessageRecord,'caller_idempotency_key'|'caller_payload_json'> & {
+    `).get(conversationId,id) as unknown as Omit<MessageRecord,'caller_payload_json'> & {
       tool_facts: string|null; thinking_count: number|null; background_return_count: number|null; reply_process_counts: string|null;
     } | undefined;
     if(!m)fail(404,'message not found');
@@ -311,7 +331,7 @@ export class MessageRecords {
     });
     return {thread:{reply_count:count.count, latest_preview:latest.content.trim().slice(0,80), latest_at:latest.created_at, recent_replies, participants}};
   }
-  private projectMessage(m:Omit<MessageRecord,'caller_idempotency_key'|'caller_payload_json'>):ChatMessage {
+  private projectMessage(m:Omit<MessageRecord,'caller_payload_json'>):ChatMessage {
     const {id}=m;
     const u=this.db.prepare('SELECT * FROM users WHERE id=?').get(m.sender_user_id) as unknown as MessageUser;
     const delegation=this.db.prepare('SELECT * FROM pa_delegated_messages WHERE message_id=?').get(id) as unknown as MessageDelegation|undefined;
@@ -366,7 +386,11 @@ export class MessageRecords {
       }));
     }
     const interactive=this.ports.interactions.message(id);if(interactive)result.interactive=interactive;
-    Object.defineProperties(result,{awaiting_permission_at:{value:m.awaiting_permission_at},sender_source_id:{value:m.sender_source_id}});
+    Object.defineProperties(result,{
+      awaiting_permission_at:{value:m.awaiting_permission_at},
+      sender_source_id:{value:m.sender_source_id},
+      caller_idempotency_key:{value:m.caller_idempotency_key ?? null},
+    });
     return result;
   }
   /** Create or reuse a scoped message, retaining interaction/provenance transaction ordering.
@@ -489,10 +513,13 @@ export class MessageRecords {
         (c.type='group' OR (c.type='direct' AND (a.agent_id IS NULL OR a.work_mode='global')))
     `).run(id,cId,sender,id,id,id,extra.thread_root_id ?? null,extra.thread_root_id ?? null);
     const m = this.message(id);
+    const clientKey = ordinaryClientIdempotencyKey(m);
     // Shadow messages store under the local owner even when the provider has no display name.
-    const data = {...m,message_id:id,...(extra.sender_source_id
-      ? {sender_display_name:extra.sender_display_name?.trim() || extra.sender_source_id}
-      : {})};
+    const data = {...m,message_id:id,
+      ...(clientKey ? {client_idempotency_key:clientKey} : {}),
+      ...(extra.sender_source_id
+        ? {sender_display_name:extra.sender_display_name?.trim() || extra.sender_source_id}
+        : {})};
     this.chatEvent(cId, id, {type:"message.created", data}, status, extra.publish !== false);
     return m;
   }

@@ -1,6 +1,10 @@
 import Foundation
 
 extension IMClient {
+    static let sendMessageTimeout: TimeInterval = 15
+    static let lookupAttemptTimeout: TimeInterval = 8
+    static let interactionDraftTimeout: TimeInterval = 8
+
     func messages(_ id: String, before: String? = nil) async throws -> MessagePage {
         let query = IMQuery.chatListMessages(limit: "60", before_message_id: before)
         return try await get("/im/v1/conversations/\(id.pathComponent)/messages", query: query)
@@ -15,16 +19,20 @@ extension IMClient {
     }
     nonisolated func prepareMessage(_ draft: PendingSend, userID: String, participants: [ActorRef] = [], interaction: InteractionReplyInput? = nil) throws -> PendingSend {
         struct Body: Encodable, Sendable {
-            let sender: ActorRef; let content: String; let attachments: [ChatAttachment]; let timezone: String
+            let sender: ActorRef; let content: String; let attachments: [ChatAttachment]?; let timezone: String
             let interaction_reply: InteractionReplyInput?
             let reply_to_message_id: String?
+            let thread_root_message_id: String?
         }
         var frozen = draft
         if frozen.requestBody == nil {
+            let isThreadWithoutAttachments = interaction == nil && draft.threadRootMessageID != nil && draft.attachments.isEmpty
             frozen.requestBody = try JSONEncoder().encode(Body(sender: ActorRef(type: "user", id: userID),
-                content: ChatText.wire(draft.content, participants: participants), attachments: draft.attachments,
+                content: ChatText.wire(draft.content, participants: participants),
+                attachments: isThreadWithoutAttachments ? nil : draft.attachments,
                 timezone: TimeZone.autoupdatingCurrent.identifier, interaction_reply: interaction,
-                reply_to_message_id: interaction == nil ? draft.reply?.message_id : nil))
+                reply_to_message_id: interaction == nil ? draft.reply?.message_id : nil,
+                thread_root_message_id: interaction == nil ? draft.threadRootMessageID : nil))
         }
         return frozen
     }
@@ -35,12 +43,10 @@ extension IMClient {
     func unreadThreads(_ id: String) async throws -> UnreadThreadsResponse {
         try await get("/im/v1/conversations/\(id.pathComponent)/unread-threads")
     }
-    func sendThread(_ id: String, root: String, text: String, userID: String, replyTo: String? = nil) async throws -> ChatMessage {
-        struct Body: Encodable, Sendable, IMHTTPBody {
-            static let imRequests: Set<IMNativeOperation> = [.chatCreateMessage]
-            let sender: ActorRef; let content: String; let thread_root_message_id: String; let reply_to_message_id: String?; let timezone: String
-        }
-        return try await send("/im/v1/conversations/\(id.pathComponent)/messages", body: Body(sender: ActorRef(type: "user", id: userID), content: text, thread_root_message_id: root, reply_to_message_id: replyTo, timezone: TimeZone.autoupdatingCurrent.identifier))
+    func sendThread(_ id: String, root: String, text: String, userID: String, replyTo: String? = nil, idempotencyKey: String? = nil) async throws -> ChatMessage {
+        let reply = replyTo.map { ChatReply(message_id: $0, sender: ActorRef(type: "user", id: userID), content: "", attachments: []) }
+        let draft = PendingSend(key: idempotencyKey ?? UUID().uuidString, content: text, attachments: [], reply: reply, threadRootMessageID: root)
+        return try await sendMessage(id, draft: draft, userID: userID)
     }
     func setThreadFollow(_ id: String, root: String, following: Bool) async throws {
         struct Body: Encodable, Sendable, IMHTTPBody {
@@ -53,7 +59,8 @@ extension IMClient {
         let frozen = try prepareMessage(draft, userID: userID, participants: participants)
         do {
             return try await encodedRequest(.chatCreateMessage, "/im/v1/conversations/\(id.pathComponent)/messages",
-                                     body: frozen.requestBody.map(IMHTTPPayload.json) ?? .none, idempotencyKey: frozen.key)
+                                     body: frozen.requestBody.map(IMHTTPPayload.json) ?? .none,
+                                     idempotencyKey: frozen.key, timeout: Self.sendMessageTimeout)
         } catch let error as APIError where error.status == 422 && error.code == "interaction_background_too_large" {
             throw APIError(status: error.status, detail: L(
                 "待发送的卡片背景过大，消息尚未发送。请缩减卡片内容后重试；如需清除待发背景，请在做过改动的设备上离开此聊天。正文和卡片编辑都会保留。",
@@ -68,7 +75,7 @@ extension IMClient {
         } catch let error as APIError where [404, 501].contains(error.status) { return false }
     }
     func lookupMessageAttempt(_ id: String, key: String) async throws -> ChatMessage? {
-        do { return try await get("/im/v1/conversations/\(id.pathComponent)/message-attempts/\(key.pathComponent)") }
+        do { return try await get("/im/v1/conversations/\(id.pathComponent)/message-attempts/\(key.pathComponent)", timeout: Self.lookupAttemptTimeout) }
         catch let error as APIError where error.status == 404 { return nil }
     }
     func upload(_ data: Data, fileName: String, contentType: String, conversationID: String) async throws -> ChatAttachment {

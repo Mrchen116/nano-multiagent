@@ -2,6 +2,7 @@ import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import { fixture } from './control-fixture.js';
 import { Messaging } from '../src/messaging.js';
+import { Gateway } from '../src/gateway.js';
 import { assertMessageAttempt, messageAttemptPayload, registerMessageAttemptRoutes } from '../src/message-attempts.js';
 
 describe('human message attempt lookup', () => {
@@ -82,4 +83,81 @@ it('recognizes a historical attempt that also froze private background', () => {
   expect(() => assertMessageAttempt({sender_user_id:'u1',sender_type:'user',caller_payload_json:previous}, 'u1', 'user', payload)).not.toThrow();
   expect(() => assertMessageAttempt({sender_user_id:'u1',sender_type:'user',caller_payload_json:previous}, 'u1', 'user',
     messageAttemptPayload({"content":"changed","attachments":[]}))).toThrowError(expect.objectContaining({statusCode:409}));
+});
+
+describe('sender-only client_idempotency_key echo', () => {
+  it('echoes client_idempotency_key only to the human sender across HTTP projections and excludes internal/external keys', async () => {
+    const {ctx, db} = fixture();
+    ctx.gateway.broadcast = () => {};
+    ctx.messaging = new Messaging(ctx);
+    db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('chat','u2')").run();
+
+    const ordinary = ctx.messaging.insertMessage('chat', 'u1', 'user', 'hello', [], 'key-ordinary-1');
+    const threadReply = ctx.messaging.insertMessage('chat', 'u1', 'user', 'reply', [], 'key-thread-1', 'completed', { thread_root_id: ordinary.id });
+    const interaction = ctx.messaging.insertMessage('chat', 'u1', 'user', 'card', [], 'interaction:u1:key-card-1');
+    const shadow = ctx.messaging.insertMessage('chat', 'u1', 'user', 'from-feishu', [], 'shadow:feishu:1', 'completed', { sender_source_id: 'ext-1' });
+    const extRawKey = ctx.messaging.insertMessage('chat', 'u1', 'user', 'mirror-raw', [], 'raw-ext-key', 'completed', { sender_source_id: 'ext-2' });
+
+    // Full projection + summary projection via senderView
+    expect(ctx.messaging.records.senderView(ctx.messaging.message(ordinary.id), 'u1').client_idempotency_key).toBe('key-ordinary-1');
+    expect(ctx.messaging.records.senderView(ctx.messaging.message(ordinary.id), 'u2').client_idempotency_key).toBeUndefined();
+    expect(ctx.messaging.records.senderView(ctx.messaging.records.historySummary('chat', ordinary.id), 'u1').client_idempotency_key).toBe('key-ordinary-1');
+    expect(ctx.messaging.records.senderView(ctx.messaging.records.historySummary('chat', ordinary.id), 'u2').client_idempotency_key).toBeUndefined();
+    expect(ctx.messaging.records.senderView(ctx.messaging.message(threadReply.id), 'u1').client_idempotency_key).toBe('key-thread-1');
+    expect(ctx.messaging.records.senderView(ctx.messaging.message(threadReply.id), 'u2').client_idempotency_key).toBeUndefined();
+
+    // Non-ordinary keys are never echoed even to the sender
+    expect(ctx.messaging.records.senderView(ctx.messaging.message(interaction.id), 'u1').client_idempotency_key).toBeUndefined();
+    expect(ctx.messaging.records.senderView(ctx.messaging.message(shadow.id), 'u1').client_idempotency_key).toBeUndefined();
+    expect(ctx.messaging.records.senderView(ctx.messaging.message(extRawKey.id), 'u1').client_idempotency_key).toBeUndefined();
+
+    // lookupMessageAttempt also includes client_idempotency_key for the sender
+    const app = Fastify();
+    registerMessageAttemptRoutes(app, ctx);
+    try {
+      const res = (await app.inject({ url: '/im/v1/conversations/chat/message-attempts/key-ordinary-1' })).json();
+      expect(res.client_idempotency_key).toBe('key-ordinary-1');
+      const threadRes = (await app.inject({ url: '/im/v1/conversations/chat/message-attempts/key-thread-1' })).json();
+      expect(threadRes.client_idempotency_key).toBe('key-thread-1');
+      expect(threadRes.thread_root_message_id).toBe(ordinary.id);
+    } finally { await app.close(); }
+  });
+
+  it('includes client_idempotency_key on WS message.created for the sender and strips it for other members on broadcast and replay', () => {
+    const {ctx, db} = fixture();
+    ctx.gateway = new Gateway(ctx);
+    db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('chat','u2')").run();
+    const expires = Math.floor(Date.now() / 1000) + 3600;
+    db.prepare("INSERT INTO auth_sessions(session_id,user_id,epoch,refresh_hash,browser_session,expires_at,revoked) VALUES('s1','u1',0,'h1',1,?,0)").run(expires);
+    db.prepare("INSERT INTO auth_sessions(session_id,user_id,epoch,refresh_hash,browser_session,expires_at,revoked) VALUES('s2','u2',0,'h2',1,?,0)").run(expires);
+    const sentU1: Record<string, unknown>[] = [];
+    const sentU2: Record<string, unknown>[] = [];
+    const makeSocket = (bucket: Record<string, unknown>[]) => ({
+      readyState: 1,
+      send: (raw: string) => { bucket.push(JSON.parse(raw)); },
+      close: () => {},
+    });
+    const b1 = { socket: makeSocket(sentU1), userId: 'u1', sessionId: 's1', cursor: 0, ready: true };
+    const b2 = { socket: makeSocket(sentU2), userId: 'u2', sessionId: 's2', cursor: 0, ready: true };
+    ctx.gateway.browsers.add(b1 as never);
+    ctx.gateway.browsers.add(b2 as never);
+
+    ctx.messaging = new Messaging(ctx);
+    ctx.messaging.insertMessage('chat', 'u1', 'user', 'hello ws', [], 'key-ws-1');
+
+    const u1Created = sentU1.find(f => f.event_type === 'message.created') as { data: Record<string, unknown> } | undefined;
+    const u2Created = sentU2.find(f => f.event_type === 'message.created') as { data: Record<string, unknown> } | undefined;
+    expect(u1Created?.data.client_idempotency_key).toBe('key-ws-1');
+    expect(u2Created?.data.client_idempotency_key).toBeUndefined();
+
+    // Replay path also keeps sender key and strips for other recipients
+    const replayU1: Record<string, unknown>[] = [];
+    const replayU2: Record<string, unknown>[] = [];
+    ctx.gateway.replay({ socket: makeSocket(replayU1), userId: 'u1', sessionId: 's1', cursor: 0, ready: false } as never, 0);
+    ctx.gateway.replay({ socket: makeSocket(replayU2), userId: 'u2', sessionId: 's2', cursor: 0, ready: false } as never, 0);
+    const r1 = replayU1.find(f => f.event_type === 'message.created') as { data: Record<string, unknown> } | undefined;
+    const r2 = replayU2.find(f => f.event_type === 'message.created') as { data: Record<string, unknown> } | undefined;
+    expect(r1?.data.client_idempotency_key).toBe('key-ws-1');
+    expect(r2?.data.client_idempotency_key).toBeUndefined();
+  });
 });

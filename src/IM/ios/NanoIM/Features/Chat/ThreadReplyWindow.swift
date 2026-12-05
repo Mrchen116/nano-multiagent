@@ -63,4 +63,21 @@ struct ThreadReplyWindow {
         nextBefore = page.next_before
         return true
     }
+
+    /// Merge a confirmed live thread reply in place without triggering a full page reload.
+    mutating func upsertLiveReply(_ message: ChatMessage) {
+        if let idx = live.firstIndex(where: { $0.id == message.id }) {
+            live[idx] = message
+            return
+        }
+        if let idx = earlier.firstIndex(where: { $0.id == message.id }) {
+            earlier[idx] = message
+            return
+        }
+        live.append(message)
+        if message.system_notice == nil, var summary = root?.thread {
+            summary.reply_count += 1
+            root?.thread = summary
+        }
+    }
 }

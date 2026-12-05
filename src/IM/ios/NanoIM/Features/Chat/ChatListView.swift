@@ -79,10 +79,10 @@ struct ChatListView: View {
             }
             if showPersonalRow {
                 if let chat = store.conversations.first(where: { $0.id == personalID }) {
-                    personalRow(chat: chat, name: chat.title, identity: .conversation(chat, selfID: store.user.id)) { open(chat.id) }
+                    personalRow(chat: chat, conversationID: chat.id, name: chat.title, identity: .conversation(chat, selfID: store.user.id)) { open(chat.id) }
                         .modifier(ChatRowActions(chat: chat, patch: patch))
                 } else if let binding = personal?.binding, let id = personalID {
-                    personalRow(chat: nil, name: binding.display_name, identity: .personal(binding)) { open(id) }
+                    personalRow(chat: nil, conversationID: id, name: binding.display_name, identity: .personal(binding)) { open(id) }
                 } else if personal != nil {
                     setupRow
                 }
@@ -177,10 +177,11 @@ struct ChatListView: View {
             .listRowSeparator(.hidden)
     }
 
-    private func personalRow(chat: Conversation?, name: String, identity: AvatarIdentity,
+    private func personalRow(chat: Conversation?, conversationID: String?, name: String, identity: AvatarIdentity,
                              open: @escaping () -> Void) -> some View {
         let emptyPrompt = chat != nil && chat?.last_message_at == nil
             ? L("开始第一次交办", "Start your first request") : L("打开聊天", "Open chat")
+        let rowID = chat?.id ?? conversationID
         return Button(action: open) {
             HStack(spacing: 12) {
                 AvatarView(id: identity, size: 55)
@@ -197,6 +198,7 @@ struct ChatListView: View {
                         if chat?.run_state == "running" { Label(L("进行中", "Running"), systemImage: "ellipsis.circle").font(.caption).foregroundStyle(NanoTheme.accent) }
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let rowID, store.hasFailedSends(rowID) { FailedSendBadgeView() }
                         Text(chat.flatMap(preview) ?? emptyPrompt)
                             .font(.subheadline).foregroundStyle(NanoTheme.ink.opacity(0.8)).lineLimit(2)
                         Spacer(minLength: 0)
@@ -242,6 +244,7 @@ struct ChatListView: View {
                         if let time = chat.last_message_at { NanoTimestamp(value: time) }
                     }
                     HStack(spacing: 6) {
+                        if store.hasFailedSends(chat.id) { FailedSendBadgeView() }
                         if chat.run_state == "running" { Label(L("进行中", "Running"), systemImage: "ellipsis.circle").font(.caption).foregroundStyle(NanoTheme.accent) }
                         Text(preview(chat) ?? L("开始聊天", "Start a conversation"))
                             .font(.subheadline).foregroundStyle(NanoTheme.muted).lineLimit(1)

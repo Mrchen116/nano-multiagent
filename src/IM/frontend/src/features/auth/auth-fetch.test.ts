@@ -212,4 +212,36 @@ describe("authFetch", () => {
     expect(useAuthStore.getState().user?.id).toBe(SAMPLE_USER.id);
     expect(useAuthStore.getState().accessToken).toBe("expired");
   });
+
+  it("aborts immediately when the caller signal fires during offline_cached single-flight refresh", async () => {
+    useAuthStore.setState({
+      user: SAMPLE_USER,
+      accessToken: null,
+      hydrated: true,
+      sessionMode: "offline_cached",
+      offlineRecovering: false,
+      offlineRetryAt: null,
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementationOnce(() => new Promise<Response>(() => {}));
+    const controller = new AbortController();
+    const pending = authFetch("/im/v1/conversations/c1/messages", { method: "POST", signal: controller.signal });
+    controller.abort(new DOMException("Timed out", "TimeoutError"));
+    await expect(pending).rejects.toMatchObject({ name: "TimeoutError" });
+  });
+
+  it("aborts immediately when the caller signal fires during a 401 refresh retry", async () => {
+    useAuthStore.getState().setSession({
+      access_token: "expired",
+      user: SAMPLE_USER,
+    });
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(makeResponse(401, { detail: "expired" }))
+      .mockImplementationOnce(() => new Promise<Response>(() => {}));
+    const controller = new AbortController();
+    const pending = authFetch("/im/v1/agents", { signal: controller.signal });
+    await Promise.resolve();
+    await Promise.resolve();
+    controller.abort(new DOMException("Timed out", "TimeoutError"));
+    await expect(pending).rejects.toMatchObject({ name: "TimeoutError" });
+  });
 });

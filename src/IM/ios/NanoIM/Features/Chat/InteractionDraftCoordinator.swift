@@ -46,6 +46,8 @@ final class InteractionDraftCoordinator {
     @ObservationIgnored private var departures: [String: [Departure]] = [:]
     @ObservationIgnored private var leaves: [String: (UUID, Task<Void, Never>)] = [:]
     @ObservationIgnored private var lateDiscards: [UUID: (String, Task<Void, Never>)] = [:]
+    @ObservationIgnored private var dmSendBarriers: [String: Int] = [:]
+    @ObservationIgnored private var deferredLeaves: Set<String> = []
     @ObservationIgnored private var removed: Set<String> = []
     @ObservationIgnored private var epoch = UUID()
     @ObservationIgnored private var hydration: Task<[String: String], Never>?
@@ -146,13 +148,44 @@ final class InteractionDraftCoordinator {
             }
         }
     }
-    func flush(_ cid: String) async -> Bool {
+    /// Keep unsaved DM card edits alive across an immediate chat switch until an enqueued send settles.
+    func beginDmSend(_ cid: String) {
+        dmSendBarriers[cid, default: 0] += 1
+    }
+
+    func endDmSend(_ cid: String) {
+        guard let current = dmSendBarriers[cid] else { return }
+        if current > 1 {
+            dmSendBarriers[cid] = current - 1
+            return
+        }
+        dmSendBarriers.removeValue(forKey: cid)
+        if deferredLeaves.remove(cid) != nil, !removed.contains(cid) {
+            leave(cid)
+        }
+    }
+
+    func resume(_ cid: String) {
+        deferredLeaves.remove(cid)
+    }
+
+    func flush(_ cid: String, timeout: Duration = .seconds(8)) async -> Bool {
         _ = await restoreWatermarks()
         await awaitPendingDiscard(cid)
         let values = liveRuntimes(cid)
-        for runtime in values {
-            let result = await runtime.flush()
-            if let reason = result.reason, failures[cid]?[runtime.message.id] == nil { record(runtime, reason: reason) }
+        guard !values.isEmpty else { return failures[cid]?.isEmpty != false }
+        let flushTask = Task { @MainActor [self] in
+            for runtime in values {
+                let result = await runtime.flush()
+                if let reason = result.reason, failures[cid]?[runtime.message.id] == nil { record(runtime, reason: reason) }
+            }
+        }
+        let completed = await waitWithoutCancelling(flushTask, timeout: timeout)
+        if !completed {
+            if let first = values.first, failures[cid]?[first.message.id] == nil {
+                record(first, reason: .transient)
+            }
+            return false
         }
         return failures[cid]?.isEmpty != false
     }
@@ -162,6 +195,11 @@ final class InteractionDraftCoordinator {
         for (conversation, task) in Array(lateDiscards.values) where conversation == cid { await task.value }
     }
     func leave(_ cid: String) {
+        if (dmSendBarriers[cid] ?? 0) > 0 {
+            // An enqueued DM optimistic send owns pending card drafts; defer discard until it settles.
+            deferredLeaves.insert(cid)
+            return
+        }
         let values = liveRuntimes(cid)
         let departure = Departure(values, through: watermarks[cid])
         departures[cid, default: []].append(departure)
@@ -200,11 +238,11 @@ final class InteractionDraftCoordinator {
     func remove(_ cid: String) {
         removed.insert(cid)
         runtimes[cid] = nil; retained[cid] = nil; failures[cid] = nil; watermarks[cid] = nil
-        leaves[cid] = nil; departures[cid] = nil
+        leaves[cid] = nil; departures[cid] = nil; dmSendBarriers[cid] = nil; deferredLeaves.remove(cid)
     }
     func clear() {
         epoch = UUID(); runtimes = [:]; retained = [:]; failures = [:]; watermarks = [:]
-        departures = [:]; leaves = [:]; lateDiscards = [:]; removed = []; hydration = nil; restorationApplied = false
+        departures = [:]; leaves = [:]; lateDiscards = [:]; dmSendBarriers = [:]; deferredLeaves = []; removed = []; hydration = nil; restorationApplied = false
     }
     private func liveRuntimes(_ cid: String) -> [InteractiveRuntime] { runtimes[cid]?.values.compactMap(\.value) ?? [] }
     private func discard(_ cid: String, through: String?, token: UUID) async {
