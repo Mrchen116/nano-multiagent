@@ -83,8 +83,8 @@ struct ChatInfoView: View {
                         }
                     }
                     if chat.type == "group" {
-                        NavigationLink { GroupTasksView(client: store.client, conversationID: conversationID) { id, text in
-                            store.setDraft(id, [store.drafts[id] ?? "", text].filter { !$0.isEmpty }.joined(separator: "\n\n"))
+                        NavigationLink { GroupTasksView(client: store.client, conversationID: conversationID) { id, text, threadRootID in
+                            store.prepareTaskReference(conversationID: id, text: text, threadRootID: threadRootID)
                             openChat(id)
                         } } label: {
                             CrewdenDestination(title: L("群任务", "Group tasks"), symbol: "checklist")

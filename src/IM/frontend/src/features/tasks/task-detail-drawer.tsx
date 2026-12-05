@@ -13,6 +13,7 @@ import {
   isTaskPrereqBlocked,
   applyTaskOperations,
   deleteTaskGraph,
+  taskChatPath,
   type TaskGraph,
   type TaskNode,
   type TaskStatus,
@@ -219,6 +220,8 @@ function TaskDetailDrawerContent({
   const timeLabel = formatCompactTime(node.updated_at, i18n.language);
   const noteLabel = node.change_note?.trim() || "";
   const fallbackChatTarget = returnChatId || conversation?.id || null;
+  const returnThreadRoot = returnChatId && returnChatId === conversation?.id ? (graph.thread_root_id ?? null) : null;
+  const fallbackThreadRoot = fallbackChatTarget && fallbackChatTarget === conversation?.id ? (graph.thread_root_id ?? null) : null;
 
   return (
     <div className="tasks-drawer-inner">
@@ -236,7 +239,7 @@ function TaskDetailDrawerContent({
             ) : !docked && returnChatId ? (
               <Link
                 className="tasks-goal-crumb"
-                to={`/chat/${encodeURIComponent(returnChatId)}`}
+                to={taskChatPath(returnChatId, returnThreadRoot)}
                 state={returnMessageId ? { returnAnchorMessageId: returnMessageId } : undefined}
               >
                 {t("tasks.panorama.backToChat")}
@@ -650,7 +653,7 @@ function TaskDetailDrawerContent({
         ) : !docked && fallbackChatTarget ? (
           <Link
             className="tasks-pill-btn tasks-pill-btn--soft"
-            to={`/chat/${encodeURIComponent(fallbackChatTarget)}`}
+            to={taskChatPath(fallbackChatTarget, fallbackThreadRoot)}
           >
             {t("tasks.goChat")}
           </Link>

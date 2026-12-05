@@ -17,7 +17,7 @@ const details = {
   created_by:actor.nullish(), assignee:actor.nullish(), can_edit:flag.optional(), can_delete:flag.optional(),
   can_claim:flag.optional(), direct_counts:counts.optional(),
 };
-const meta = {graph_id:text, root_node_id:text, revision:integer, updated_at:text, updated_by:text, relative_url:text};
+const meta = {graph_id:text, root_node_id:text, revision:integer, updated_at:text, updated_by:text, relative_url:text, conversation_id:text.optional(), thread_root_id:nullableText.optional()};
 const node = z.object({...details, id:text, container_id:nullableText, description:text, result:text,
   change_note:text.optional(), derived_from_id:nullableText, selected_candidate_id:nullableText, selection_reason:text,
   links:z.array(text), order:integer, created_at:text, updated_at:text, updated_by:text, updated_by_actor:actor.nullish(),
@@ -64,7 +64,7 @@ export const taskHttp = {
   runtime: imJsonOperation(`${graphPath}/runtime`,'GET',z.object({state:z.enum(['running','idle','offline','unknown'])})),
   create: imJsonOperation(base,'POST',created,z.object({...write,title:text,description:text.optional(),result:text.optional(),
     mode:mode.optional(),status:status.optional(),assignee:actorRef.nullish(),proposed_for_user_id:text.nullish(),wait:wait.optional(),
-    operations:z.array(operation).optional()})),
+    thread_root_id:text.nullish(),operations:z.array(operation).optional()})),
   apply: imJsonOperation(`${graphPath}/apply`,'POST',changed,z.object({...revision,operations:z.array(operation),change_note:text.optional()})),
   delete: imJsonOperation(graphPath,'DELETE',deleted,z.object({...revision,node_id:text.optional()})),
 };

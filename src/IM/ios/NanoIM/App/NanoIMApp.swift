@@ -432,7 +432,10 @@ private struct RootTabs: View {
                 let convID = parts[1]
                 let location = ChatMessageLocation.from(url, origin: client.baseURL)
                 if location == nil, let rootID = query.first(where: { $0.name == "thread" })?.value, !rootID.isEmpty {
-                    chat.pendingThreadTarget = .init(conversationID: convID, rootMessageID: rootID)
+                    let existingFallback = (chat.pendingThreadTarget?.conversationID == convID && chat.pendingThreadTarget?.rootMessageID == rootID)
+                        ? chat.pendingThreadTarget?.fallbackDraft
+                        : nil
+                    chat.pendingThreadTarget = .init(conversationID: convID, rootMessageID: rootID, fallbackDraft: existingFallback)
                 } else {
                     chat.pendingThreadTarget = nil
                 }
@@ -461,7 +464,7 @@ private struct RootTabs: View {
         })
         .sheet(item: $taskLink) { link in
             NavigationStack {
-                TaskGraphView(client: client, graphID: link.id, scopeID: link.scope, initialNodeID: link.node, onReference: { id, text in taskLink = nil; reference(id, text) })
+                TaskGraphView(client: client, graphID: link.id, scopeID: link.scope, initialNodeID: link.node, onReference: { id, text, threadRootID in taskLink = nil; reference(id, text, threadRootID) })
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { taskLink = nil } } }
             }
         }
@@ -546,7 +549,10 @@ private struct RootTabs: View {
                 let convID = String(parts[1])
                 let location = ChatMessageLocation.from(url, origin: client.baseURL)
                 if location == nil, let rootID = query.first(where: { $0.name == "thread" })?.value, !rootID.isEmpty {
-                    chat.pendingThreadTarget = .init(conversationID: convID, rootMessageID: rootID)
+                    let existingFallback = (chat.pendingThreadTarget?.conversationID == convID && chat.pendingThreadTarget?.rootMessageID == rootID)
+                        ? chat.pendingThreadTarget?.fallbackDraft
+                        : nil
+                    chat.pendingThreadTarget = .init(conversationID: convID, rootMessageID: rootID, fallbackDraft: existingFallback)
                 } else {
                     chat.pendingThreadTarget = nil
                 }
@@ -563,10 +569,8 @@ private struct RootTabs: View {
         let requestID = chat.messageLocation.flatMap { $0.conversationID == id ? $0.id : nil }
         chatPath = [ChatRoute(conversationID: id, requestID: requestID)]
     }
-    private func reference(_ id: String, _ text: String) {
-        if !text.isEmpty {
-            chat.setDraft(id, [chat.drafts[id] ?? "", text].filter { !$0.isEmpty }.joined(separator: "\n\n"))
-        }
+    private func reference(_ id: String, _ text: String, _ threadRootID: String? = nil) {
+        chat.prepareTaskReference(conversationID: id, text: text, threadRootID: threadRootID)
         openChat(id)
     }
 }

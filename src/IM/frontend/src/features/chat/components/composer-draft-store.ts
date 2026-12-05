@@ -211,7 +211,7 @@ export function writeComposerSnapshot(
 }
 
 /** Only edits to the message or its attachment cards change a main-chat send identity. */
-export function editComposerDraft(store: DraftStore, id: string, patch: Partial<ComposerSnapshot>): void {
+export function editComposerDraft(store: DraftStore, id: string, patch: Partial<ComposerSnapshot>, membershipId = id): void {
   const current = store.get(id) ?? EMPTY_COMPOSER_SNAPSHOT;
   const next = { ...current, ...patch };
   const uploads = current.uploads ?? [];
@@ -220,7 +220,7 @@ export function editComposerDraft(store: DraftStore, id: string, patch: Partial<
     || (patch.pending && JSON.stringify(current.pending) !== JSON.stringify(next.pending))
     || (patch.uploads && (patch.uploads.length !== uploads.length || patch.uploads.some((item, i) => item.id !== uploads[i]?.id)));
   if (changed) next.revision = randomUuid();
-  writeComposerSnapshot(store, id, next);
+  writeComposerSnapshot(store, id, next, membershipId);
 }
 
 export function subscribeComposerStore(

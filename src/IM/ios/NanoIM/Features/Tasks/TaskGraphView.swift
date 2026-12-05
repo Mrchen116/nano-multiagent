@@ -4,7 +4,7 @@ struct TaskDetailLoader: View {
     let client: IMClient
     let graphID: String
     let nodeID: String
-    let onReference: (String, String) -> Void
+    let onReference: (String, String, String?) -> Void
     var onOpenGraph: ((String, String?) -> Void)? = nil
     @State private var graph: TaskGraph?
     @State private var error: String?
@@ -32,7 +32,7 @@ struct TaskGraphView: View {
     let graphID: String
     var scopeID: String? = nil
     var initialNodeID: String? = nil
-    let onReference: (String, String) -> Void
+    let onReference: (String, String, String?) -> Void
 
     @State private var graph: TaskGraph?
     @State private var selected: TaskNode?
@@ -118,9 +118,9 @@ struct TaskGraphView: View {
         .sheet(item: $selected, onDismiss: { Task { await load() } }) { node in
             if let graph {
                 NavigationStack {
-                    TaskNodeView(client: client, graph: graph, nodeID: node.id, onReference: { chatID, text in
+                    TaskNodeView(client: client, graph: graph, nodeID: node.id, onReference: { chatID, text, threadRootID in
                         selected = nil
-                        onReference(chatID, text)
+                        onReference(chatID, text, threadRootID)
                     }, onOpenGraph: { _, targetScope in
                         selected = nil
                         if let targetScope { browsingScopeID = targetScope }
@@ -194,7 +194,7 @@ struct TaskGraphView: View {
             }
 
             HStack(spacing: 10) {
-                Button { onReference(graph.conversation.id, "") } label: {
+                Button { onReference(graph.conversation.id, "", graph.thread_root_id) } label: {
                     Label(L("回聊天讨论", "Discuss in chat"), systemImage: "bubble.left")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(NanoTheme.accent)
@@ -559,7 +559,7 @@ struct TaskNodeView: View {
     let client: IMClient
     let graph: TaskGraph
     let nodeID: String
-    let onReference: (String, String) -> Void
+    let onReference: (String, String, String?) -> Void
     var onOpenGraph: ((String, String?) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -593,7 +593,7 @@ struct TaskNodeView: View {
                                 }
                             }
                         } else {
-                            Button { onReference(graph.conversation.id, "") } label: {
+                            Button { onReference(graph.conversation.id, "", graph.thread_root_id) } label: {
                                 HStack(spacing: 5) {
                                     Label(graph.conversation.title, systemImage: "bubble.left.and.bubble.right")
                                     Image(systemName: "arrow.up.right").font(.caption2)
@@ -795,7 +795,9 @@ struct TaskNodeView: View {
                     }
 
                     Button {
-                        onReference(node.last_chat_id ?? graph.conversation.id, referenceText(node, graph: graph, base: client.baseURL))
+                        let targetChatID = node.last_chat_id ?? graph.conversation.id
+                        let targetThreadRoot = targetChatID == graph.conversation.id ? graph.thread_root_id : nil
+                        onReference(targetChatID, referenceText(node, graph: graph, base: client.baseURL), targetThreadRoot)
                     } label: {
                         Label(L("回聊天讨论并引用", "Discuss & reference in chat"), systemImage: "arrowshape.turn.up.left")
                     }
@@ -976,7 +978,7 @@ struct TaskNodeView: View {
 struct GroupTasksView: View {
     let client: IMClient
     let conversationID: String
-    var onReference: (String, String) -> Void = { _, _ in }
+    var onReference: (String, String, String?) -> Void = { _, _, _ in }
     @State private var items: [TaskActivity] = []
     @State private var error: String?
     @State private var creating = false

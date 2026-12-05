@@ -446,6 +446,50 @@ final class ChatStateTests: XCTestCase {
         }
     }
 
+    func testTaskReferenceThreadDraftFallbackAndLifecycleCleanup() async throws {
+        let pair = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
+        let transport = HistoryTransport(pair: pair, latest: Data(#"{"items":[],"has_more":false}"#.utf8), bridge: Data(#"{"items":[],"has_more":false}"#.utf8))
+        let store = try await authenticatedStore(transport)
+        defer { store.stop() }
+
+        // 1. Live thread root already in timeline keeps reference draft in threadDrafts.
+        store.timelines["chat"] = [try message(1)]
+        store.prepareTaskReference(conversationID: "chat", text: "Ref [Task A](/tasks/tg_1)", threadRootID: "m1")
+        XCTAssertEqual(store.threadDraft(conversationID: "chat", rootMessageID: "m1"), "Ref [Task A](/tasks/tg_1)")
+        XCTAssertEqual(store.drafts["chat"] ?? "", "")
+        let resolvedLive = await store.resolvePendingThreadRoot(conversationID: "chat")
+        XCTAssertEqual(resolvedLive?.id, "m1")
+        XCTAssertEqual(store.threadDraft(conversationID: "chat", rootMessageID: "m1"), "Ref [Task A](/tasks/tg_1)")
+        XCTAssertEqual(store.drafts["chat"] ?? "", "")
+
+        // 2. Stale/deleted thread root fails to resolve and gracefully falls back to main composer draft.
+        store.prepareTaskReference(conversationID: "chat", text: "Ref [Task B](/tasks/tg_2)", threadRootID: "deleted_root")
+        XCTAssertEqual(store.threadDraft(conversationID: "chat", rootMessageID: "deleted_root"), "Ref [Task B](/tasks/tg_2)")
+        let resolvedStale = await store.resolvePendingThreadRoot(conversationID: "chat")
+        XCTAssertNil(resolvedStale)
+        XCTAssertNil(store.pendingThreadTarget)
+        XCTAssertEqual(store.threadDraft(conversationID: "chat", rootMessageID: "deleted_root"), "")
+        XCTAssertEqual(store.drafts["chat"], "Ref [Task B](/tasks/tg_2)")
+
+        // 3. resetProjection clears threadDrafts as well as main drafts (R2-R1).
+        store.setThreadDraft(conversationID: "chat", rootMessageID: "m1", text: "Keep before reset")
+        store.setThreadDraft(conversationID: "other", rootMessageID: "m2", text: "Other chat thread draft")
+        store.resetProjection()
+        XCTAssertTrue(store.threadDrafts.isEmpty)
+        XCTAssertTrue(store.drafts.isEmpty)
+
+        // 4. Revoked conversation membership clears only that conversation's threadDrafts (R2-R1).
+        let revokedStore = try await makeStore(detail: Data("{}".utf8), detailStatus: 404)
+        revokedStore.setThreadDraft(conversationID: "chat", rootMessageID: "m1", text: "Private thread draft")
+        revokedStore.setThreadDraft(conversationID: "other", rootMessageID: "m2", text: "Still valid")
+        let event = try JSONDecoder().decode(UserEvent.self, from: Data(#"{"op":"event","event_type":"conversation.membership_changed","data":{"conversation_id":"chat"}}"#.utf8))
+        await revokedStore.consume(event)
+        await revokedStore.loadConversations()
+        XCTAssertEqual(revokedStore.threadDraft(conversationID: "chat", rootMessageID: "m1"), "")
+        XCTAssertEqual(revokedStore.threadDraft(conversationID: "other", rootMessageID: "m2"), "Still valid")
+        revokedStore.resetProjection()
+    }
+
     private func makeUploadStore(statuses: [Int], gated: Bool = false) async throws -> (ChatStore, UploadTransport) {
         let pair = TokenPair(access_token: "test", refresh_token: "test", user: user)
         let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)

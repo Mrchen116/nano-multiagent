@@ -20,6 +20,7 @@ final class ChatStore {
     struct PendingThreadTarget: Equatable, Sendable {
         let conversationID: String
         let rootMessageID: String
+        var fallbackDraft: String? = nil
     }
 
     var conversations: [Conversation] = []
@@ -36,6 +37,7 @@ final class ChatStore {
     /// Conversations with a known incomplete local window: older history needs the network.
     var olderNeedsNetwork: Set<String> = []
     var drafts: [String: String] = [:]
+    var threadDrafts: [String: String] = [:]
     private(set) var replies: [String: ChatReply] = [:]
     var messageLocation: ChatMessageLocation?
 
@@ -556,7 +558,7 @@ final class ChatStore {
         queuedDrafts = [:]; dirtyDraftIDs = []
         stop()
         pendingDelivery.removeAll()
-        timelines = [:]; unreadThreads = [:]; drafts = [:]; replies = [:]; messageLocation = nil; attachments = [:]; uploadDrafts = [:]; pending = [:]; conversations = []
+        timelines = [:]; unreadThreads = [:]; drafts = [:]; threadDrafts = [:]; replies = [:]; messageLocation = nil; attachments = [:]; uploadDrafts = [:]; pending = [:]; conversations = []
         inspectedConversation = nil; before = [:]; olderNeedsNetwork = []; receivedTimelineResults = []
         interactionPending = [:]; interactionSending = []; sending = []
         discarded = []; revokedChats = []; checkingAccess = []; selectedID = nil; interactionDrafts.clear(); composeRequest = nil; banner = nil
@@ -649,6 +651,46 @@ final class ChatStore {
         }
     }
 
+    static func threadDraftKey(conversationID: String, rootMessageID: String) -> String {
+        "\(conversationID):\(rootMessageID)"
+    }
+
+    func threadDraft(conversationID: String, rootMessageID: String) -> String {
+        threadDrafts[Self.threadDraftKey(conversationID: conversationID, rootMessageID: rootMessageID)] ?? ""
+    }
+
+    func setThreadDraft(conversationID: String, rootMessageID: String, text: String) {
+        let key = Self.threadDraftKey(conversationID: conversationID, rootMessageID: rootMessageID)
+        if text.isEmpty {
+            threadDrafts[key] = nil
+        } else {
+            threadDrafts[key] = text
+        }
+    }
+
+    func appendThreadDraft(conversationID: String, rootMessageID: String, text: String) {
+        guard !text.isEmpty else { return }
+        let existing = threadDraft(conversationID: conversationID, rootMessageID: rootMessageID)
+        setThreadDraft(conversationID: conversationID, rootMessageID: rootMessageID,
+                       text: [existing, text].filter { !$0.isEmpty }.joined(separator: "\n\n"))
+    }
+
+    /// Prepare navigation + optional reference draft from a task entry back to its chat or thread.
+    func prepareTaskReference(conversationID: String, text: String, threadRootID: String?) {
+        if let rootID = threadRootID, !rootID.isEmpty {
+            if !text.isEmpty {
+                appendThreadDraft(conversationID: conversationID, rootMessageID: rootID, text: text)
+            }
+            pendingThreadTarget = .init(conversationID: conversationID, rootMessageID: rootID,
+                                        fallbackDraft: text.isEmpty ? nil : text)
+        } else {
+            pendingThreadTarget = nil
+            if !text.isEmpty {
+                setDraft(conversationID, [drafts[conversationID] ?? "", text].filter { !$0.isEmpty }.joined(separator: "\n\n"))
+            }
+        }
+    }
+
     /// Resolve a pending thread jump scoped strictly to `conversationID`, decoding the
     /// `{ message, execution_cleanup_revision }` detail envelope when outside the loaded window.
     func resolvePendingThreadRoot(conversationID: String) async -> ChatMessage? {
@@ -661,6 +703,16 @@ final class ChatStore {
         let loaded = (try? await client.get(path) as MessageDetailEnvelope)?.message
         if pendingThreadTarget == target {
             pendingThreadTarget = nil
+        }
+        if loaded == nil, let fallback = target.fallbackDraft, !fallback.isEmpty {
+            // Stale thread root could not be loaded: preserve the reference draft on the main timeline.
+            let key = Self.threadDraftKey(conversationID: conversationID, rootMessageID: target.rootMessageID)
+            if threadDrafts[key] == fallback {
+                threadDrafts[key] = nil
+            } else if let existing = threadDrafts[key], existing.hasSuffix("\n\n" + fallback) {
+                threadDrafts[key] = String(existing.dropLast(fallback.count + 2))
+            }
+            setDraft(conversationID, [drafts[conversationID] ?? "", fallback].filter { !$0.isEmpty }.joined(separator: "\n\n"))
         }
         return loaded
     }
@@ -2005,6 +2057,10 @@ final class ChatStore {
         readSucceeded(.detail(id)); readSucceeded(.timeline(id)); readSucceeded(.earlier(id)); readSucceeded(.access(id))
         recordReadingPosition(nil, in: id)
         timelines[id] = nil; before[id] = nil; drafts[id] = nil; replies[id] = nil; attachments[id] = nil; uploadDrafts[id] = nil
+        let threadPrefix = "\(id):"
+        for key in threadDrafts.keys where key.hasPrefix(threadPrefix) {
+            threadDrafts[key] = nil
+        }
         olderNeedsNetwork.remove(id); receivedTimelineResults.remove(id)
         clearPending(id)
     }

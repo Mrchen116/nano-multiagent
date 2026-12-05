@@ -1,3 +1,4 @@
+import { joinThreadTarget } from './tool-references.js';
 import type { ControlIntent } from './session-controls.js';
 import { randomUUID } from 'node:crypto';
 import type { AgentConfiguration, RelayInput, RuntimePort, SessionBinding, TaskExecutionSnapshot, TaskResponsibility, TaskWaitInspection } from '@nano/product-contracts';
@@ -54,9 +55,18 @@ export class TaskExecution {
             unwoken_doing=item.doing_wake.revision>this.options.store.doingWatermark(binding.agentId,item.graph_id,item.node_id);
           }
         }
+        const refs = this.options.store.toolReferences;
+        const conversationRef = refs.conversationRef(binding.agentId, item.conversation.id);
+        const threadRootRef = typeof item.thread_root_id === 'string' && item.thread_root_id
+          ? refs.messageRef(binding.agentId, item.thread_root_id)
+          : null;
+        const deliveryTarget = joinThreadTarget(conversationRef, threadRootRef ?? undefined);
         return {
           graph_id:item.graph_id,node_id:item.node_id,title:item.title,status:item.status,
           revision:item.revision,updated_at:item.updated_at,conversation:{id:item.conversation.id},
+          conversation_ref:conversationRef,
+          thread_root_id:threadRootRef,
+          delivery_target:deliveryTarget,
           relative_url:item.relative_url,
           ...(item.root_node_id?{root_node_id:item.root_node_id}:{}),
           ...(item.root_title?{root_title:item.root_title}:{}),

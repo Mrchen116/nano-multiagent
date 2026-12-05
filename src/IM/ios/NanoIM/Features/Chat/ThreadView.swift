@@ -164,7 +164,19 @@ struct ThreadView: View {
         .onChange(of: offline) { _, disconnected in
             if !disconnected && !confirmed { store.threadRevision += 1 }
         }
-        .onAppear { store.openThreadRoot = root.id }
+        .onAppear {
+            store.openThreadRoot = root.id
+            let stored = store.threadDraft(conversationID: conversation.id, rootMessageID: root.id)
+            if draft != stored { draft = stored }
+        }
+        .onChange(of: draft) { _, next in
+            if store.threadDraft(conversationID: conversation.id, rootMessageID: root.id) != next {
+                store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: next)
+            }
+        }
+        .onChange(of: store.threadDraft(conversationID: conversation.id, rootMessageID: root.id)) { _, stored in
+            if draft != stored { draft = stored }
+        }
         .onDisappear {
             paging?.cancel()
             if store.openThreadRoot == root.id { store.openThreadRoot = nil }
@@ -438,6 +450,7 @@ struct ThreadView: View {
             _ = try await store.client.sendThread(conversation.id, root: root.id,
                 text: ChatText.wire(text, participants: conversation.participants), userID: store.user.id, replyTo: quote?.id)
             draft = ""
+            store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: "")
             quote = nil
             error = nil
             store.threadRevision += 1
