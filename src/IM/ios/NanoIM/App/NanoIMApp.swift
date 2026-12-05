@@ -430,12 +430,13 @@ private struct RootTabs: View {
             if parts.count == 2, parts[0] == "chat" {
                 let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
                 let convID = parts[1]
-                if ChatMessageLocation.from(url, origin: client.baseURL) == nil, let rootID = query.first(where: { $0.name == "thread" })?.value, !rootID.isEmpty {
+                let location = ChatMessageLocation.from(url, origin: client.baseURL)
+                if location == nil, let rootID = query.first(where: { $0.name == "thread" })?.value, !rootID.isEmpty {
                     chat.pendingThreadTarget = .init(conversationID: convID, rootMessageID: rootID)
                 } else {
                     chat.pendingThreadTarget = nil
                 }
-                chat.messageLocation = ChatMessageLocation.from(url, origin: client.baseURL)
+                chat.messageLocation = location
                 openChat(convID)
                 return .handled
             }
@@ -543,12 +544,13 @@ private struct RootTabs: View {
             if parts.count == 2, parts[0] == "chat" {
                 let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
                 let convID = String(parts[1])
-                if ChatMessageLocation.from(url, origin: client.baseURL) == nil, let rootID = query.first(where: { $0.name == "thread" })?.value, !rootID.isEmpty {
+                let location = ChatMessageLocation.from(url, origin: client.baseURL)
+                if location == nil, let rootID = query.first(where: { $0.name == "thread" })?.value, !rootID.isEmpty {
                     chat.pendingThreadTarget = .init(conversationID: convID, rootMessageID: rootID)
                 } else {
                     chat.pendingThreadTarget = nil
                 }
-                chat.messageLocation = ChatMessageLocation.from(url, origin: client.baseURL)
+                chat.messageLocation = location
                 openChat(convID)
             }
         }

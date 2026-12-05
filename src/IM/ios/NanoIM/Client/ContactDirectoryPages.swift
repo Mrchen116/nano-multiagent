@@ -8,15 +8,23 @@ extension Notification.Name {
 @MainActor @Observable final class ContactDirectoryPages {
     private(set) var items: [Contact] = []
     private(set) var nextCursor: String?
-    private(set) var loading = false
+    private(set) var loading = true
     private(set) var error: String?
     private var generation = UUID()
     private var query: String?
 
-    func reload(_ client: IMClient, kind: String?, search: String, invalidate: Bool = false) async {
+    func invalidate() {
+        generation = UUID()
+        items = []
+        nextCursor = nil
+        loading = true
+        error = nil
+    }
+
+    func reload(_ client: IMClient, kind: String?, search: String) async {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let changed = term != query
-        if changed || invalidate { items = []; nextCursor = nil }
+        if changed { items = []; nextCursor = nil }
         generation = UUID()
         query = term
         await read(client, kind: kind, cursor: nil, debounce: changed && !term.isEmpty)
@@ -72,10 +80,13 @@ private struct ContactDirectoryLoader: ViewModifier {
         content
             .task(id: [search, String(phase == .active), String(invalidation)]) {
                 guard phase == .active else { return }
-                await pages.reload(client, kind: kind, search: search, invalidate: invalidation > 0)
+                await pages.reload(client, kind: kind, search: search)
             }
             .onReceive(NotificationCenter.default.publisher(for: .crewdenContactsInvalidated)) { event in
-                if event.object as? IMClient === client { invalidation += 1 }
+                if event.object as? IMClient === client {
+                    pages.invalidate()
+                    invalidation += 1
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { event in
                 guard event.object as? IMClient === client, let data = event.userInfo?["data"] as? JSONValue else { return }
