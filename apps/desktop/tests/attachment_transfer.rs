@@ -57,10 +57,6 @@ impl Fixture {
 
     // A raw upstream socket lets the fixture stop after valid headers and part of a chunked body.
     async fn accept(&self, method: &str, path: &str) -> TcpStream {
-        self.accept_with_headers(method, path).await.0
-    }
-
-    async fn accept_with_headers(&self, method: &str, path: &str) -> (TcpStream, String) {
         loop {
             let (mut socket, _) = timeout(WAIT, self.upstream.accept())
                 .await
@@ -88,7 +84,7 @@ impl Fixture {
             if path != LOGIN {
                 assert!(headers.contains("authorization: bearer test-member\r\n"));
             }
-            return (socket, headers);
+            return socket;
         }
     }
 
@@ -227,28 +223,5 @@ async fn conversation_write_updates_badge_only_after_complete_response() {
             assert_eq!(response.text().await.unwrap(), body);
         }
         assert_eq!(fixture.host.state.notification_center.unread(), 3);
-    }
-}
-
-#[tokio::test]
-async fn history_get_negotiates_the_webviews_encoding_and_streams_the_matching_representation() {
-    let fixture = Fixture::start().await;
-    let path = "/im/v1/conversations/c1/messages?limit=50&view=summary";
-    // A gzip member containing {"items":[]}.
-    let gzip = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\xab\x56\xca\x2c\x49\xcd\x2d\x56\xb2\x8a\x8e\xad\x05\x00\x1d\x1f\x43\xea\x0c\x00\x00\x00";
-    for (encoding, encoded) in [("gzip", true), ("identity", false)] {
-        let response = tokio::spawn(fixture.request(Method::GET, path).header("accept-encoding", encoding).send());
-        let (mut socket, headers) = fixture.accept_with_headers("GET", path).await;
-        assert!(headers.lines().any(|line| line == format!("accept-encoding: {encoding}")));
-        let bytes: &[u8] = if encoded { gzip } else { br#"{"items":[]}"# };
-        let encoding_header = if encoded { "Content-Encoding: gzip\r\n" } else { "" };
-        let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{encoding_header}Vary: Accept-Encoding\r\nContent-Length: {}\r\n\r\n", bytes.len());
-        socket.write_all(reply.as_bytes()).await.unwrap();
-        socket.write_all(bytes).await.unwrap();
-        let response = response.await.unwrap().unwrap();
-        assert_eq!(response.headers()["vary"], "Accept-Encoding");
-        assert_eq!(response.headers().get("content-encoding").is_some(), encoded);
-        assert_eq!(response.content_length(), Some(bytes.len() as u64));
-        assert_eq!(response.bytes().await.unwrap().as_ref(), bytes);
     }
 }

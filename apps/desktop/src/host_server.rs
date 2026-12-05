@@ -2360,13 +2360,6 @@ async fn handle_im_http_proxy(
             }
         }
     }
-    // GET bodies stream unchanged to the WebView. Mutation responses may be
-    // inspected as JSON by the notification center and keep their current encoding.
-    if method == Method::GET {
-        for value in headers.get_all("accept-encoding").iter() {
-            builder = builder.header("accept-encoding", value.clone());
-        }
-    }
     if !body.is_empty() {
         builder = builder.body(body);
     }
@@ -2397,9 +2390,6 @@ async fn handle_im_http_proxy(
                 response_builder = response_builder.header(pass_hdr, hv);
             }
         }
-    }
-    for value in res.headers().get_all("vary").iter() {
-        response_builder = response_builder.header("vary", value.clone());
     }
     // Only conversation mutations need a complete body for the desktop notification cache.
     let body = if status.is_success()
