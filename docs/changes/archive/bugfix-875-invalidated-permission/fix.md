@@ -35,7 +35,7 @@
 3. **Web 端（含 Desktop WebView 共享）**：
    - 更新 `chat-types.ts`、`chat-stream-reducer.ts`（`message.completed` 同步 `permission_requests`，且 `permission.submitted` 忽略已处于 `resolved`/`invalidated` 终态的回退）与 `chat-workspace-page.tsx`（`mergePermissionRequests` 终态权重含 `invalidated: 2`）。
    - 在 `permission-card.tsx` 中新增只读 `invalidated` 分支（无操作按钮/输入框，`tool_input.description` 缺失时回退展示 `request.question`），并在 `global.css` 中使用符合 Crewden 浅色阅读面的白底虚线只读样式（位于 `.chat-permission-desc` 之后，清除深色卡片黑底与琥珀色左边框，并支持窄屏换行）。
-4. **iOS 原生端**：在 `ChatModels.swift` 增加 `ChatPermission.reason`，在 `ChatMessageView.swift` 的 `ChatPermissionCard` 中以中性只读样式呈现 `invalidated` 及对应原因文案，隐藏交互按钮。
+4. **iOS 原生端与停用提示文案对齐**：在 `ChatModels.swift` 增加 `ChatPermission.reason`，在 `ChatMessageView.swift` 的 `ChatPermissionCard` 中以中性只读样式呈现 `invalidated` 及对应原因文案并隐藏交互按钮；按用户界面确认反馈，同步将 Web `agent-lifecycle.tsx` 与 iOS `AgentLifecycleView.swift` 聊天底部停用提示条文案从重复的“不处理新消息”调整为明确说明原因的「`{name} · 已停用` / `新消息会保留，但该 Agent 不会处理。`」。
 
 Platform-Parity-Exempt: Web 与 iOS 已在本 unit 同步实现；macOS/Windows Desktop 主窗口共享 Web 聊天渲染层无需独立改动；Node 端未变更协议字段。
 

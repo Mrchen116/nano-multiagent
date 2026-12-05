@@ -25,6 +25,7 @@
 6. **`F6`（P1 · 真实浏览器视觉自检 · CLOSED）**：`.chat-permission-card--invalidated` 原沿用半透明深灰底 + `opacity: 0.85`，在浅色聊天气泡上浑浊且失效文案对比度不足。已改为符合 Crewden 浅色表面的白底虚线中性卡（`var(--im-surface)` + `1px dashed var(--im-border-strong)` + `var(--im-text-muted)`）并支持表头 `flex-wrap`，复拍桌面与 390px 移动宽度清晰可读。
 7. **`F7`（P1 · 真实浏览器视觉自检 · CLOSED）**：`permission-card.tsx` 失效态原仅读 `tool_input.description`，缺少 `description` 字段时不显示原审批问题。已增加 `?? request.question` 回退并补齐 `permission-card.test.tsx` 单测，复拍确认问题文案正常显示。
 8. **`F8`（P1 · 真实浏览器视觉自检 · CLOSED）**：`global.css` 下方 `.chat-permission-desc` 自带深黑底色与琥珀色左边框，将白底失效卡内的说明压成黑条。已将 `.chat-permission-card--invalidated` 规则整体移至 `.chat-permission-desc` 之后并清空背景与左边框，复拍确认恢复整洁白底文本。
+9. **`F9`（用户目视截图反馈 · CLOSED）**：聊天底部停用提示条原文案“不处理新消息 / 消息会保留，但该 Agent 不会处理。”重复说明后果却未明示已停用原因。已同步在 Web `agent-lifecycle.tsx`（含 `agent-lifecycle.test.tsx`）与 iOS `AgentLifecycleView.swift` 更新为「`{name} · 已停用` / `新消息会保留，但该 Agent 不会处理。`」（英文 `Disabled` / `New messages are kept, but this Agent will not process them.`），并完成 Web 单测与 iOS 编译验证。
 
 ## 自动化验证证据
 
