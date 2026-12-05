@@ -51,6 +51,10 @@ struct ThreadView: View {
     @Bindable var store: ChatStore
     let conversation: Conversation
     let root: ChatMessage
+    let targetReply: String?
+    let openChat: (String) -> Void
+    @State private var work = ChatWorkNavigation()
+    @State private var workContacts: [String: Contact] = [:]
     @State private var window = ThreadReplyWindow()
     @State private var cached: [CachedThreadReply] = []
     @State private var acceptedCleanup: Int?
@@ -100,6 +104,10 @@ struct ThreadView: View {
         guard !unavailable, acceptedCleanup == cleanup else { return [] }
         return window.items.filter { !store.isThreadMessageDiscarded($0.id) }
     }
+    private var visibleMessages: [ChatMessage] {
+        guard !unavailable, acceptedCleanup == cleanup, let liveRoot = window.root else { return [] }
+        return [liveRoot] + items
+    }
     private var cachedItems: [CachedThreadReply] {
         guard !unavailable, acceptedCleanup == cleanup else { return [] }
         return cached.filter { !store.isThreadMessageDiscarded($0.id) }
@@ -132,7 +140,13 @@ struct ThreadView: View {
                 }
             }
         }
-        .transformEnvironment(\.avatarDirectory) { $0 = $0.includingHistory((window.root.map { [$0] } ?? []) + items) }
+        .modifier(ChatWorkDestinations(navigation: work, store: store, openChat: openChat))
+        .chatWorkContacts(client: store.client, user: store.user, conversationID: conversation.id,
+                          participants: conversation.participants, messages: visibleMessages, contacts: $workContacts)
+        .transformEnvironment(\.avatarDirectory) { $0 = $0.includingHistory(visibleMessages) }
+        .onChange(of: unavailable) { _, inaccessible in
+            if inaccessible { work.activity = nil; work.destination = nil }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) { if writable { composer } }
         .background(NanoTheme.canvas)
         .navigationTitle(L("话题", "Thread"))
@@ -216,11 +230,14 @@ struct ThreadView: View {
         .onScrollGeometryChange(for: Bool.self) { nearTail($0) } action: { _, near in
             if userScrolling { followsTail = near }
         }
+        .onChange(of: window.root == nil ? nil : targetReply, initial: true) { _, id in
+            if let id { locate(id) }
+        }
         .onChange(of: destination) { _, target in
             if let target { proxy.scrollTo(target.messageID, anchor: .center) }
         }
         .onChange(of: Tail(isLive: window.root != nil, messageID: replies.last?.id ?? cachedItems.last?.id)) { _, tail in
-            if followsTail, let id = tail.messageID { proxy.scrollTo(id, anchor: .bottom) }
+            if followsTail, (targetReply == nil || destination != nil), let id = tail.messageID { proxy.scrollTo(id, anchor: .bottom) }
         }
     }
 
@@ -233,13 +250,16 @@ struct ThreadView: View {
     private func row(_ message: ChatMessage) -> some View {
         ChatMessageView(client: store.client, chat: store, message: message, selfID: store.user.id,
                         participants: conversation.participants, showSenderName: conversation.type == "group",
-                        readOnly: !writable, locateQuote: locate, refreshed: { store.threadRevision += 1 })
+                        readOnly: !writable, locateQuote: locate,
+                        openActivity: work.activityAction(for: message, contact: workContacts[message.sender.id]),
+                        refreshed: { store.threadRevision += 1 })
             .background(RoundedRectangle(cornerRadius: 12).fill(destination?.messageID == message.id ? NanoTheme.accent.opacity(0.14) : .clear))
             .id(message.id)
             .contextMenu {
                 if writable && message.system_notice == nil && ["sent", "completed", "pending"].contains(message.delivery_status) {
                     Button(L("回复", "Reply"), systemImage: "arrowshape.turn.up.left") { quote = message }
                 }
+                MessageWorkButton(action: work.workAction(for: message, contact: workContacts[message.sender.id], user: store.user))
             }
     }
 

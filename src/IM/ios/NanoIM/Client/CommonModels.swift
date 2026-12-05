@@ -11,6 +11,7 @@ struct Contact: Codable, Identifiable, Sendable, Hashable {
     var status: String?
     var work_mode: String?
     var collaboration_scope: String?
+    var lifecycle_disabled: Bool?
     var role: String?
     var avatar_variant: Int?
     var avatar_version: String? = nil

@@ -60,9 +60,9 @@ struct ConversationStarters: View {
         ownerAgent = nil; needsRole = false; deferred = false
         guard let conversation, conversation.can_write != false, conversation.is_observer != true, let actor = conversation.peerAgent else { return }
         do {
-            let contacts = try await store.client.contacts(kind: "agent", search: actor.id)
+            let contact = try await store.client.agentContact(id: actor.id, userID: actor.user_id)
             try Task.checkCancellation()
-            guard let agent = contacts.first(where: { $0.agent_id == actor.id }),
+            guard let agent = contact,
                   agent.owner_id == store.user.owner_id || agent.owner_id == store.user.id,
                   agent.role == "personal" || agent.work_mode == "global" else { return }
             ownerAgent = agent

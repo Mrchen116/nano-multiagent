@@ -13,7 +13,7 @@ struct AuthView: View {
     @State private var connectionSettings = false
     @State private var forgotPasswordPresented = false
     @State private var codeSending = false
-    @State private var codeCooldownUntil: Date?
+    @State private var codeCooldown: RegistrationCodeCooldown?
     @State private var infoMessage: String?
     @State private var now = Date()
     @AppStorage("nano.locale") private var locale = "zh"
@@ -33,8 +33,7 @@ struct AuthView: View {
 
     private var coolingDown: Bool { (model.retryUntil ?? .distantPast) > now }
     private var codeCooldownRemaining: Int {
-        guard let until = codeCooldownUntil else { return 0 }
-        return max(0, Int(ceil(until.timeIntervalSince(now))))
+        codeCooldown?.remaining(server: server, email: email, now: now) ?? 0
     }
     private var registrationAllowed: Bool { config.registration_mode != "closed" }
     private var requiresEmailRegistration: Bool { register && config.email_verification_required }
@@ -48,6 +47,7 @@ struct AuthView: View {
             field = .invite
             return
         }
+        let requestedServer = server
         codeSending = true
         model.error = nil
         infoMessage = nil
@@ -55,17 +55,27 @@ struct AuthView: View {
             defer { codeSending = false }
             do {
                 let seconds = try await model.sendEmailCode(
-                    server: server,
+                    server: requestedServer,
                     purpose: "register",
                     email: trimmedEmail,
                     inviteCode: requiresInviteCode ? inviteCode : nil,
                     locale: locale
                 )
-                codeCooldownUntil = Date().addingTimeInterval(TimeInterval(seconds))
+                guard requestedServer == server else { return }
+                now = Date()
+                codeCooldown = .init(server: requestedServer, email: trimmedEmail, until: now.addingTimeInterval(TimeInterval(seconds)))
+                guard register, RegistrationCodeCooldown.address(email) == RegistrationCodeCooldown.address(trimmedEmail) else { return }
                 infoMessage = L("验证码已发送至你的邮箱，15 分钟内有效。", "Verification code sent to your email (valid for 15 minutes).")
                 field = .code
             } catch {
-                model.error = error.localizedDescription
+                guard requestedServer == server else { return }
+                if let api = error as? APIError, api.status == 429 {
+                    now = Date()
+                    codeCooldown = .init(server: requestedServer, email: nil, until: now.addingTimeInterval(api.retryAfter > 0 ? api.retryAfter : 60))
+                    model.error = L("发送过于频繁，请在倒计时结束后重试。", "Too many requests. Try again when the countdown ends.")
+                } else if register, RegistrationCodeCooldown.address(email) == RegistrationCodeCooldown.address(trimmedEmail) {
+                    model.error = error.localizedDescription
+                }
             }
         }
     }
@@ -359,8 +369,12 @@ struct AuthView: View {
                     register = false
                 }
             }
+            .onChange(of: RegistrationCodeCooldown.address(email)) {
+                emailCode = ""
+                infoMessage = nil
+            }
             .task(id: cooldownTickerKey) {
-                while (model.retryUntil ?? .distantPast) > now || (codeCooldownUntil ?? .distantPast) > now {
+                while (model.retryUntil ?? .distantPast) > now || (codeCooldown?.until ?? .distantPast) > now {
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
                     now = Date()
                 }
@@ -396,7 +410,7 @@ struct AuthView: View {
     }
 
     private var cooldownTickerKey: String {
-        "\(model.retryUntil?.timeIntervalSince1970 ?? 0)-\(codeCooldownUntil?.timeIntervalSince1970 ?? 0)"
+        "\(model.retryUntil?.timeIntervalSince1970 ?? 0)-\(codeCooldown?.until.timeIntervalSince1970 ?? 0)"
     }
 
     private var formTitle: some View {
@@ -420,6 +434,23 @@ struct AuthView: View {
             Image(systemName: symbol).frame(width: 19).foregroundStyle(active ? NanoTheme.accent : NanoTheme.muted)
             content().padding(.vertical, 16)
         }.padding(.horizontal, 16)
+    }
+}
+
+/// A successful send limits one recipient. A server rate limit applies to all sends on that service.
+struct RegistrationCodeCooldown {
+    let server: String
+    let email: String?
+    let until: Date
+
+    static func address(_ email: String) -> String {
+        email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    func remaining(server: String, email: String, now: Date) -> Int {
+        guard self.server == server else { return 0 }
+        if let recipient = self.email, Self.address(recipient) != Self.address(email) { return 0 }
+        return max(0, Int(ceil(until.timeIntervalSince(now))))
     }
 }
 
