@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { access, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { packagedBuiltinSkillNames } from '@nano/personal-assistant';
 
 export interface AgentMigrationTarget {
@@ -26,6 +26,46 @@ export interface AgentHomeMigrationSummary {
 }
 
 const exists = (target: string) => access(target).then(() => true, () => false);
+
+/**
+ * Copy a legacy `plugins.json` manifest to a new directory level, resolving relative `./` or `../`
+ * `module` specifiers against the legacy manifest directory (and remapping `dsh-plugins/*` into
+ * the migrated `agentHome/plugins/*` directory when provided) so they keep loading after the move.
+ */
+async function copyPluginsManifest(
+  srcPath: string,
+  destPath: string,
+  remapDir?: { from: string; to: string },
+): Promise<boolean> {
+  if (!(await exists(srcPath)) || (await exists(destPath))) return false;
+  await mkdir(dirname(destPath), { recursive: true });
+  try {
+    const raw = await readFile(srcPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      const baseDir = dirname(srcPath);
+      const fromPrefix = remapDir ? `${resolve(remapDir.from)}${sep}` : undefined;
+      const rewritten = parsed.map((entry: unknown) => {
+        if (!entry || typeof entry !== 'object') return entry;
+        const mod = (entry as { module?: unknown }).module;
+        if (typeof mod === 'string' && /^(\.\.?[\\/])/.test(mod)) {
+          const abs = resolve(baseDir, mod);
+          const next = fromPrefix && abs.startsWith(fromPrefix)
+            ? join(remapDir!.to, relative(remapDir!.from, abs))
+            : abs;
+          return { ...(entry as Record<string, unknown>), module: next };
+        }
+        return entry;
+      });
+      await writeFile(destPath, `${JSON.stringify(rewritten, null, 2)}\n`, 'utf8');
+      return true;
+    }
+  } catch {
+    // Fall back to verbatim copy if manifest is not standard JSON array.
+  }
+  await cp(srcPath, destPath);
+  return true;
+}
 
 async function canonicalPath(target: string): Promise<string> {
   let current = resolve(target);
@@ -152,9 +192,7 @@ export async function migrateAgentHomes(options: AgentHomeMigrationOptions): Pro
     let legacyGlobalSkillsBackup: string | null = null;
     const oldPlugins = join(ownerRoot, 'plugins.json');
     const newPlugins = join(ownerRoot, 'plugins', 'plugins.json');
-    if ((await exists(oldPlugins)) && !(await exists(newPlugins))) {
-      await mkdir(dirname(newPlugins), { recursive: true });
-      await cp(oldPlugins, newPlugins);
+    if (await copyPluginsManifest(oldPlugins, newPlugins)) {
       summary.migratedGlobalPlugins = true;
     }
 
@@ -213,12 +251,16 @@ export async function migrateAgentHomes(options: AgentHomeMigrationOptions): Pro
       ['memory-legacy', 'memory-legacy'],
       ['maintenance', 'maintenance'],
       ['dsh-plugins', 'plugins'],
-      ['plugins.json', join('plugins', 'plugins.json')],
       ['workflows', 'workflows'],
     ];
     for (const [fromRel, toRel] of mappings) {
       await copyMissing(join(legacyDir, fromRel), join(agentHome, toRel));
     }
+    await copyPluginsManifest(
+      join(legacyDir, 'plugins.json'),
+      join(agentHome, 'plugins', 'plugins.json'),
+      { from: join(legacyDir, 'dsh-plugins'), to: join(agentHome, 'plugins') },
+    );
 
     let hadLegacyConfig = false;
     const legacyConfig = join(legacyDir, 'config.yaml');

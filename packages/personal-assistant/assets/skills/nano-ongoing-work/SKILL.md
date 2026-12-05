@@ -1,6 +1,6 @@
 ---
 name: nano-ongoing-work
-description: Carry accepted multi-turn commitments across turns using progressive task graphs, event-driven doing wakes, flexible waiting, and background workers until verified delivery. Use for Global Agents, Personal Assistants, and their internal workers; skip for single-turn Q&A.
+description: Carry accepted multi-turn commitments across turns using progressive task graphs, event-driven doing wakes, flexible waiting, and background workers until verified delivery. Use for Global Agents and Personal Assistants; skip for single-turn Q&A.
 ---
 
 # Follow Through on Ongoing Work

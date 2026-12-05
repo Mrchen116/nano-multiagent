@@ -141,6 +141,7 @@ type Active = {
   hasComputer: boolean;
   hasPlugins: boolean;
   rebindComputer: (ref: string, signal: AbortSignal) => Promise<void>;
+  releaseComputer: () => void;
   setPermission: (handler: CliWorkerOptions['onPermission']) => void;
   setPluginApproval: (handler: PluginApprovalHandler | undefined) => void;
   revoke: () => void;
@@ -818,6 +819,7 @@ export class LocalWorkers {
         await this.close(row.workerId);
       } else {
         if (computer && live.hasComputer) await live.rebindComputer(computer.ref, computer.signal);
+        else if (!computer && live.hasComputer) live.releaseComputer();
         live.setPermission(await this.bindPermissions?.(root, row, assignment, callId));
         live.setPluginApproval(await this.bindPluginApproval?.(root, row, assignment, callId));
         return live.cli;
@@ -847,9 +849,12 @@ export class LocalWorkers {
     };
     const lifetime = new AbortController();
     let release = computer && await this.ctx.nanoComputer.bindWorker(root, row.workerId, computer.ref, computer.signal);
-    const rebindComputer = async (ref: string, signal: AbortSignal) => {
+    const releaseComputer = () => {
       release?.();
       release = undefined;
+    };
+    const rebindComputer = async (ref: string, signal: AbortSignal) => {
+      releaseComputer();
       release = await this.ctx.nanoComputer.bindWorker(root, row.workerId, ref, signal);
     };
     const revoke = () => {
@@ -1067,6 +1072,7 @@ export class LocalWorkers {
         hasComputer: Boolean(bridge.computer),
         hasPlugins: Boolean(bridge.tools),
         rebindComputer,
+        releaseComputer,
         setPermission: (handler) => {
           currentPermission = handler;
         },

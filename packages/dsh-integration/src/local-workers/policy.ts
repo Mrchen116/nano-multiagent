@@ -69,8 +69,7 @@ export interface WorkerDispatchRejection {
     | 'worker_runtime_not_allowed'
     | 'worker_runtime_unavailable'
     | 'worker_model_not_allowed'
-    | 'worker_reasoning_effort_not_allowed'
-    | 'computer_use_requires_cli_worker';
+    | 'worker_reasoning_effort_not_allowed';
   message: string;
   available_workers: AvailableWorkerSummary[];
 }

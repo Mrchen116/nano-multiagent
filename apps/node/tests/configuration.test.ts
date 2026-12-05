@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, writeFile, rm, stat, symlink, realpath } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm, stat, symlink, realpath } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -285,4 +285,45 @@ it('selects the machine worker runtime for new Global and PA delegations', async
     await writeFile(path,JSON.stringify({...base,gateway:{worker_runtime:'unknown'}}));
     await expect(NodeConfiguration.read(path)).rejects.toThrow(/worker_runtime/);
   } finally { await rm(dir,{recursive:true,force:true}); }
+});
+
+it('cleans up agentHome on removeAgent and recovers surviving agentHome/stash on crash-retry', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nano-remove-home-'));
+  try {
+    const ownerRoot = join(dir, 'owner');
+    const sharedRepo = join(dir, 'shared-repo');
+    await mkdir(sharedRepo, { recursive: true });
+    const homeA = join(ownerRoot, 'agents', 'agent-a');
+    const homeB = join(ownerRoot, 'agents', 'agent-b');
+    await mkdir(homeA, { recursive: true });
+    await mkdir(homeB, { recursive: true });
+    await writeFile(join(homeA, 'ROLE.md'), 'Role A');
+    await writeFile(join(homeB, 'ROLE.md'), 'Role B');
+
+    const cfgPath = join(dir, 'node.json');
+    await writeFile(cfgPath, JSON.stringify({
+      node: { user_id: 'owner' },
+      gateway: { environment: { NANO_OWNER_CONFIG_ROOT: ownerRoot } },
+      agents: [
+        { agent_id: 'agent-a', workspace_root: sharedRepo },
+        { agent_id: 'agent-b', workspace_root: sharedRepo },
+      ],
+      llm: { default_model: 'test', providers: [{ name: 'test', models: [{ name: 'test' }] }] },
+    }));
+
+    const config = await NodeConfiguration.read(cfgPath);
+    await config.removeAgent('agent-a', 'op-1', undefined, () => []);
+    await expect(readFile(join(homeA, 'ROLE.md'), 'utf8')).rejects.toThrow();
+    expect(await readFile(join(homeB, 'ROLE.md'), 'utf8')).toBe('Role B');
+
+    // Simulate crash-retry where config.yaml already dropped agent-a but agentHome + stash survived
+    const crashStash = join(ownerRoot, 'agents', '.nano-delete-home-op-crash');
+    await mkdir(homeA, { recursive: true });
+    await writeFile(join(homeA, 'ROLE.md'), 'Orphan A');
+    await config.removeAgent('agent-a', 'op-crash', undefined, () => []);
+    await expect(readFile(join(homeA, 'ROLE.md'), 'utf8')).rejects.toThrow();
+    await expect(readFile(join(crashStash, 'ROLE.md'), 'utf8')).rejects.toThrow();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

@@ -340,7 +340,6 @@ export class NodeConfiguration {
     const stash = workspace && join(dirname(workspace.path),`.nano-delete-${operationId}`);
     const homePath = this.agentHome(agentId);
     const homeStash = join(dirname(homePath), `.nano-delete-home-${operationId}`);
-    let stashedHome = false;
     await this.serialize(async()=>{
       if (workspace && stash) {
         const detached = await workspaceIdentity(stash);
@@ -352,19 +351,28 @@ export class NodeConfiguration {
           await rename(workspace.path,stash);
         }
       }
+      // Stash Agent Home before writing config.yaml and even on crash-retry when the config entry is already gone.
+      const hasHome = await lstat(homePath).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
+      const hasHomeStash = await lstat(homeStash).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
+      let renamedHome = false;
+      if (hasHome && !hasHomeStash) {
+        await rename(homePath, homeStash);
+        renamedHome = true;
+      }
       const agents = this.value.agents.filter(item=>item.agent_id!==agentId);
       const channels = this.value.channels?.filter(channel=>channel.name!==`feishu:${agentId}` && channel.name!==`wechat:${agentId}`);
       if (agents.length===this.value.agents.length && channels?.length===this.value.channels?.length) return;
-      await this.writeFile({...this.value,agents,channels});
-      this.value.agents=agents;
-      this.value.channels=channels;
-      if (await lstat(homePath).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; })) {
-        await rename(homePath, homeStash);
-        stashedHome = true;
+      try {
+        await this.writeFile({...this.value,agents,channels});
+        this.value.agents=agents;
+        this.value.channels=channels;
+      } catch (error) {
+        if (renamedHome) await rename(homeStash, homePath).catch(() => {});
+        throw error;
       }
     });
     if (stash) await rm(stash,{recursive:true,force:true});
-    if (stashedHome) await rm(homeStash, { recursive: true, force: true });
+    await rm(homeStash, { recursive: true, force: true });
   }
 
   /** A persistent version also fences key-only edits and survives node restarts. */

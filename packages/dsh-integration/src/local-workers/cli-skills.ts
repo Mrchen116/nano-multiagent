@@ -77,6 +77,23 @@ async function scanRoot(rootPath: string, source: string): Promise<CliSkillEntry
   return found;
 }
 
+/** Truncate a UTF-8 string cleanly on character boundaries so multi-byte sequences never split into U+FFFD. */
+function truncateUtf8Bytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.length <= maxBytes) return text;
+  let end = maxBytes;
+  // Walk back past any trailing UTF-8 continuation bytes (10xxxxxx).
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end--;
+  // If the byte at `end` is a multi-byte lead byte whose sequence extends past `maxBytes`, drop it too.
+  if (end > 0) {
+    const lead = buf[end]!;
+    const expectedLen = lead < 0x80 ? 1 : (lead & 0xe0) === 0xc0 ? 2 : (lead & 0xf0) === 0xe0 ? 3 : 4;
+    if (end + expectedLen <= maxBytes) end += expectedLen;
+  }
+  return buf.subarray(0, end).toString('utf8');
+}
+
 /**
  * Build external-CLI Skill context (`--add-dir` list for Claude + bounded single-line Skill catalog
  * and optional `explicit_denylist` notice for all external CLIs), excluding `root_only` builtin skills.
@@ -113,14 +130,30 @@ export async function buildCliSkillContext(
     }
   }
 
+  // Build Disabled Skills directive first so it is never truncated by catalog overflow.
+  let disabledSection = '';
+  if (config?.skillSelection?.mode === 'explicit_denylist' && config.skillSelection.names.length > 0) {
+    const denied = [...new Set(config.skillSelection.names)].sort().join(', ');
+    disabledSection = `Disabled Skills (do NOT load or follow these even if discovered locally): ${denied}`;
+    const maxDisabledBytes = MAX_SKILL_CATALOG_BYTES - 8;
+    if (Buffer.byteLength(disabledSection, 'utf8') > maxDisabledBytes) {
+      disabledSection = `${truncateUtf8Bytes(disabledSection, maxDisabledBytes - 4)}…`;
+    }
+  }
+
   // Codex and Antigravity natively discover project/global `.agents/skills/`; inject shared builtin skills.
   // Claude relies on `--add-dir` plus this index for both `.agents/skills/` and shared builtin skills.
   const catalogEntries = [...resolved.values()]
     .filter(entry => runtime === 'claude' || entry.source === 'builtin')
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  const sections: string[] = [];
-  if (catalogEntries.length > 0) {
+  const disabledOverhead = disabledSection ? Buffer.byteLength(`\n\n${disabledSection}`, 'utf8') : 0;
+  // Reserve exact byte budget for leading `\n\n`, disabledSection, and an overflow footer.
+  const catalogBudget = Math.max(0, MAX_SKILL_CATALOG_BYTES - 2 - disabledOverhead);
+  const footerHeadroom = 256;
+
+  let catalogSection = '';
+  if (catalogEntries.length > 0 && catalogBudget > 64) {
     const header =
       runtime === 'claude'
         ? 'Available Skills (read the referenced SKILL.md when a task matches):'
@@ -130,8 +163,7 @@ export async function buildCliSkillContext(
     const overflowDirs = new Set<string>();
     let omitted = 0;
 
-    // Reserve headroom for a possible truncation footer + denylist notice.
-    const lineBudget = MAX_SKILL_CATALOG_BYTES - 512;
+    const lineBudget = Math.max(usedBytes, catalogBudget - footerHeadroom);
     for (const entry of catalogEntries) {
       const line = `- ${entry.name}: ${entry.description} (${entry.path})`;
       const lineBytes = Buffer.byteLength(`\n${line}`, 'utf8');
@@ -144,20 +176,21 @@ export async function buildCliSkillContext(
       usedBytes += lineBytes;
     }
     if (omitted > 0) {
-      lines.push(`(+${omitted} more skills available under: ${[...overflowDirs].sort().join(', ')})`);
+      const footer = `(+${omitted} more skills available under: ${[...overflowDirs].sort().join(', ')})`;
+      const remaining = catalogBudget - usedBytes - 1;
+      if (remaining >= Buffer.byteLength(footer, 'utf8')) {
+        lines.push(footer);
+      } else if (remaining > 16) {
+        lines.push(`${truncateUtf8Bytes(footer, remaining - 4)}…)`);
+      }
     }
-    sections.push(lines.join('\n'));
+    catalogSection = lines.join('\n');
+    if (Buffer.byteLength(catalogSection, 'utf8') > catalogBudget) {
+      catalogSection = `${truncateUtf8Bytes(catalogSection, Math.max(0, catalogBudget - 5))}\n…`;
+    }
   }
 
-  if (config?.skillSelection?.mode === 'explicit_denylist' && config.skillSelection.names.length > 0) {
-    const denied = [...new Set(config.skillSelection.names)].sort().join(', ');
-    sections.push(`Disabled Skills (do NOT load or follow these even if discovered locally): ${denied}`);
-  }
-
-  let instructionsSuffix = sections.length ? `\n\n${sections.join('\n\n')}` : '';
-  if (Buffer.byteLength(instructionsSuffix, 'utf8') > MAX_SKILL_CATALOG_BYTES) {
-    const buf = Buffer.from(instructionsSuffix, 'utf8');
-    instructionsSuffix = `${buf.subarray(0, MAX_SKILL_CATALOG_BYTES - 16).toString('utf8')}\n…`;
-  }
+  const sections = [catalogSection, disabledSection].filter(Boolean);
+  const instructionsSuffix = sections.length ? `\n\n${sections.join('\n\n')}` : '';
   return { instructionsSuffix, addDirs };
 }

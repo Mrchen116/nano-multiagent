@@ -141,6 +141,22 @@ it('projects external CLI Skill context excluding root_only builtins, checking e
     expect(codexCtx.instructionsSuffix).toContain('shared-skill-001');
     expect(codexCtx.instructionsSuffix).toContain('Disabled Skills');
     expect(Buffer.byteLength(codexCtx.instructionsSuffix, 'utf8')).toBeLessThanOrEqual(8192);
+
+    // Multi-byte CJK descriptions + >600B denylist must never corrupt UTF-8 or drop Disabled Skills
+    await mkdir(join(sharedDir, 'cjk-skill'), { recursive: true });
+    await writeFile(
+      join(sharedDir, 'cjk-skill', 'SKILL.md'),
+      `---\nname: cjk-skill\ndescription: ${'中文技能描述用于验证多字节截断边界'.repeat(12)}\n---\nBody`,
+    );
+    const largeDenylist = Array.from({ length: 45 }, (_, i) => `blocked-custom-skill-${String(i).padStart(3, '0')}`);
+    const cjkCtx = await buildCliSkillContext(
+      { ...config, skillSelection: { mode: 'explicit_denylist', names: largeDenylist } },
+      'claude',
+    );
+    expect(Buffer.byteLength(cjkCtx.instructionsSuffix, 'utf8')).toBeLessThanOrEqual(8192);
+    expect(cjkCtx.instructionsSuffix).not.toContain('\uFFFD');
+    expect(cjkCtx.instructionsSuffix).toContain('Disabled Skills');
+    expect(cjkCtx.instructionsSuffix).toContain('blocked-custom-skill-044');
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

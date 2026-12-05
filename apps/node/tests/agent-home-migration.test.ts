@@ -66,7 +66,7 @@ it('migrates legacy node skills/plugins and single-agent workspace .nanoassistan
     expect(warnings.some(msg => msg.includes('config.yaml'))).toBe(true);
 
     // Verify node-level results
-    expect(await readFile(join(ownerRoot, 'plugins', 'plugins.json'), 'utf8')).toContain('./shared.mjs');
+    expect(await readFile(join(ownerRoot, 'plugins', 'plugins.json'), 'utf8')).toContain(join(ownerRoot, 'shared.mjs'));
     expect(await readFile(join(userGlobalSkills, 'my-custom-global', 'SKILL.md'), 'utf8')).toBe('custom global skill');
     expect(await readFile(join(userGlobalSkills, 'already-exists', 'SKILL.md'), 'utf8')).toBe('newer user copy');
     expect(await exists(join(userGlobalSkills, 'nano-memory'))).toBe(false);
@@ -79,7 +79,7 @@ it('migrates legacy node skills/plugins and single-agent workspace .nanoassistan
     expect(await readFile(join(agentHome, 'memory', 'MEMORY.md'), 'utf8')).toBe('# Agent Memory');
     expect(await exists(join(agentHome, 'memory', '.git'))).toBe(true);
     expect(await readFile(join(agentHome, 'plugins', 'cordis.patch.yml'), 'utf8')).toContain('plugins: []');
-    expect(await readFile(join(agentHome, 'plugins', 'plugins.json'), 'utf8')).toContain('./agent.mjs');
+    expect(await readFile(join(agentHome, 'plugins', 'plugins.json'), 'utf8')).toContain('agent.mjs');
     expect(await readFile(join(agentHome, 'workflows', 'deploy.js'), 'utf8')).toContain('deploy');
     expect(await readFile(join(agentHome, 'maintenance', 'legacy-workspace-config.yaml.bak'), 'utf8')).toContain('enabled: false');
 
@@ -122,6 +122,7 @@ it('migrates shared-workspace legacy .nanoassistant to every sharing Agent befor
     await mkdir(join(legacyWs, 'memory'), { recursive: true });
     await writeFile(join(legacyWs, 'ROLE.md'), 'Shared legacy role.');
     await writeFile(join(legacyWs, 'memory', 'MEMORY.md'), '# Shared legacy memory');
+    await writeFile(join(legacyWs, 'plugins.json'), JSON.stringify([{ module: './local-ext.mjs' }, { module: '@scope/pkg' }]));
 
     const result = await migrateAgentHomes({
       ownerRoot,
@@ -139,6 +140,10 @@ it('migrates shared-workspace legacy .nanoassistant to every sharing Agent befor
     expect(await readFile(join(ownerRoot, 'agents', 'agent-b', 'ROLE.md'), 'utf8')).toBe('Shared legacy role.');
     expect(await readFile(join(ownerRoot, 'agents', 'agent-a', 'memory', 'MEMORY.md'), 'utf8')).toBe('# Shared legacy memory');
     expect(await readFile(join(ownerRoot, 'agents', 'agent-b', 'memory', 'MEMORY.md'), 'utf8')).toBe('# Shared legacy memory');
+    const migratedPlugins = JSON.parse(await readFile(join(ownerRoot, 'agents', 'agent-a', 'plugins', 'plugins.json'), 'utf8'));
+    expect(migratedPlugins[0].module).toMatch(/^[/A-Za-z].*local-ext\.mjs$/);
+    expect(migratedPlugins[0].module).not.toMatch(/^\.\//);
+    expect(migratedPlugins[1].module).toBe('@scope/pkg');
     const backupDirs = await readdir(join(ownerRoot, 'backups', 'legacy-workspace-migration'));
     expect(backupDirs).toHaveLength(1);
   } finally {

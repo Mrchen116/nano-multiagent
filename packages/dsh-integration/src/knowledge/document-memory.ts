@@ -160,7 +160,28 @@ export class DocumentMemory {
         this.roleAgents.delete(agent);
         this.prepared.delete(agent);
       }
-      if (!agent || !config || options.isWorkWorker(agent) || config.knowledge?.memoryMode === 'legacy' || ![...options.bindings.values()].some(binding => binding.agentId === config.agentId)) return assembly;
+      if (!agent || !config || options.isWorkWorker(agent) || config.knowledge?.memoryMode === 'legacy') return assembly;
+      const hasBinding = [...options.bindings.values()].some(binding => binding.agentId === config.agentId);
+      if (!hasBinding) {
+        // Read-only prompt preview for existing Agents: inject ROLE.md without opening or mutating disk memory state.
+        if (config.agentId.startsWith('preview-') && config.agentHome) {
+          const role = await this.readRole(config, false);
+          if (role && !('error' in role) && role.content && role.content.length <= roleLimit) {
+            const agreementPath = rolePath(config.agentHome);
+            assembly.contexts.push({
+              name: 'nano-role-agreement',
+              text: [
+                config.personal
+                  ? 'ROLE.md records how your owner wants you to help over time. Use it to understand what they want ongoing support with, what you should follow up on proactively, and what they handle themselves.'
+                  : 'ROLE.md records the long-term responsibilities, goals, and division of work you agreed on with your administrator. Use it to decide what you own, what you need to deliver, and what other collaborators are responsible for.',
+                `Contents of ${agreementPath} — your confirmed role agreement:\n<role_content>\n${role.content}\n</role_content>`,
+              ].join('\n\n'),
+              interpolate: false,
+            });
+          }
+        }
+        return assembly;
+      }
       const binding = options.bindings.get(agent.id);
       const main = binding?.agentId === config.agentId;
       const documents = await this.forConfig(config);

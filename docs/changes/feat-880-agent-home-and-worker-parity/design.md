@@ -289,7 +289,7 @@ sequenceDiagram
 |---|---|---|
 | `Web` | `native-sync` | ① `src/IM/frontend/src/features/settings/agents/skill-source-selector.tsx` 更新缺省路径回退（识别 `/.agents/skills/` 与 `/.nanoassistant/builtin-skills/`）；② 同步 `src/IM/frontend/src/i18n/{zh,en}.json` 中 `agents.plugins.scopeHelp`、`providedByPluginGeneric`、`pluginRequiresManagerGeneric`，移除“同 workspace 的其他 Agent 共享”旧表述，改为每 Agent 独立插件语义；③ 验证设置页内置 Skill（`global` 组）与共仓双 Agent 角色编辑正常（投影至 M1 `[worker]` 与 `[reviewer]`） |
 | `Desktop (macOS)` | `shared` | 桌面主窗口复用 Web 前端，Rust 宿主无 `<workspace>/.nanoassistant/` 硬编码；macOS 下验证 `~/.nanoassistant/builtin-skills/` 短路径无空格脚本可执行且升级不损既有数据（投影至 M1 `[worker]`） |
-| `Desktop (Windows)` | `native-sync` | 桌面主窗口复用 Web 前端；Node 侧 `builtin-skills` 同步采用文件锁 + 原子目录替换（不依赖管理员 symlink 权限），外部 CLI `claude` 采用 `0o600` 临时 `mcp.json` 与 `prompt.txt` 规避 `.cmd` 命令行长度上限；单测覆盖 Windows 路径分隔符与 batch 驱动行为（投影至 M1 & M2 `[worker]`） |
+| `Desktop (Windows)` | `shared` | 桌面主窗口复用 Web 前端；Node 侧 `builtin-skills` 同步采用文件锁 + 原子目录替换（不依赖管理员 symlink 权限），外部 CLI `claude` 采用 `0o600` 临时 `mcp.json` 与 `prompt.txt` 规避 `.cmd` 命令行长度上限；单测覆盖 Windows 路径分隔符与 batch 驱动行为（投影至 M1 & M2 `[worker]`） |
 | `iOS` | `native-sync` | ① 同步更新 `src/IM/ios/NanoIM/Features/Agents/AgentModels.swift` 中 `skillGroup` 缺省回退路径规则；② 同步更新 `src/IM/ios/NanoIM/Features/Agents/CapabilitySelection.swift` 中插件作用域说明文案（每 Agent 独立而非共享 workspace）；③ 回归共仓 Agent 角色编辑与设置页分组展示（投影至 M1 `[worker]`） |
 | `Node (macOS / Windows / Linux)` | `native-sync` | 核心变更落点：三平面目录、`agentHome`（含沙箱/审批/删除/Workflow/Heartbeat/Preview）、`builtin-skills` 三区托管与 `default_on` 投影、存量幂等迁移器、DSH `computer_use` 单次审批席位、外部 CLI `nano-tools` 动态 MCP 桥与冻结派工审批、Skill 发现对齐（投影至 M1 & M2 全部 `[worker]` / `[reviewer]` 标准） |
 
@@ -305,6 +305,7 @@ sequenceDiagram
 - **`docs/specs/gateway/agent-capabilities.md`** → [specs/gateway/agent-capabilities.md](specs/gateway/agent-capabilities.md)：修改 10 项 Requirements（保留全部仍适用 canonical Scenarios，并补齐 `Skill 维护工具` 与 `无摘要换窗` 冲突条款）：`computer_use` 全 runtime 对齐、内置 Skill 独立托管与 `root_only/shared` 隔离、两层标准 `.agents/skills/` 发现与写入、每 Agent 与节点两层插件、`agentHome` 记忆与 `ROLE.md` 解耦、以及全 runtime Worker 能力对称与主 Agent 专属工具硬隔离。
 - **`docs/specs/gateway/service-lifecycle.md`** → [specs/gateway/service-lifecycle.md](specs/gateway/service-lifecycle.md)：修改 3 项 Requirements（完整保留既有场景）：三平面目录边界、`HEARTBEAT.md` 归入 `agentHome`、永久删除清理 `agentHome` 且保留共享/外部代码仓。
 - **`docs/specs/gateway/tool-approval.md`** → [specs/gateway/tool-approval.md](specs/gateway/tool-approval.md)：修改 4 项 Requirements（完整保留既有场景，并补齐 `Codex Auto` 与 `共享宿主操作` 条款）：移除工作区局部 `config.yaml`、角色约定来源更新为 `agentHome/ROLE.md`、`computer_use` 非审批卡退回覆盖 DSH 与外部 CLI 两类 Worker、以及外部 CLI `nano-tools` 走冻结派工审批链路。
+- **`docs/specs/gateway/global-agent.md`** → [specs/gateway/global-agent.md](specs/gateway/global-agent.md)：修改 1 项 Requirement（完整保留既有场景）：移除默认首选为 DSH 时附带 `computer_request_ref` 即被拒绝的旧条款，与全 runtime `computer_use` 对齐一致。
 - **`docs/specs/im/agents-nodes.md`** → [specs/im/agents-nodes.md](specs/im/agents-nodes.md)：修改 4 项 Requirements（完整保留既有场景，并补齐 `Agent 创建` 共仓允许与 `插件页` Agent 独占语义）：解除同节点共享 canonical workspace 互斥、解除共仓角色编辑禁用、插件页改为每 Agent 独占说明、内置 Skill 保留在 `global` 分组。
 - **`docs/specs/im/web-chat-ux.md` / `desktop-client.md`**：`no spec delta`，沿用既有 `source_group` 与按 `agent_id` 读写配置交互。
 

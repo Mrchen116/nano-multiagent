@@ -164,6 +164,7 @@ export default class NanoRuntime {
       if (message.type === 'error') cleanup.getStore()?.push(String(message.args[0]?.stack ?? message.args[0] ?? 'Runtime cleanup error'));
     }});
     const liveAgents = new WeakSet<Agent>();
+    const previewRoleHomes = new Map<string, string>();
     let workers!: LocalWorkers;
     ctx.on('agent/inbox/inserted', ({agent, message}) => {
       if (!liveAgents.has(agent)) return;
@@ -306,7 +307,11 @@ export default class NanoRuntime {
     };
     const knowledgeFiber = ctx.plugin(KnowledgeRuntime, { configOf: (agent: Agent) => configurationService.forAgent(agent), configs: this.configurations, bindings: this.bindings,
       childConfiguration: (sessionId: string) => history.childConfiguration(sessionId),
-      roleWorkspace: async (agentId: string) => (await this.peer.request('knowledge.role.workspace', {agentId}) as {workspace: string | null}).workspace,
+      roleWorkspace: async (agentId: string) => {
+        const previewHome = previewRoleHomes.get(agentId);
+        if (previewHome !== undefined) return previewHome;
+        return (await this.peer.request('knowledge.role.workspace', {agentId}) as {workspace: string | null}).workspace;
+      },
       notify: () => this.peer.notify('knowledge.changed', {}),
       held: (agentId: string, kind: 'memory' | 'skills') => lifecycle.current(agentId).disabled === true || this.capabilities.held(agentId, {kind: 'feature', name: kind === 'memory' ? 'memory_curation' : 'skill_creation'}),
       timeZone: () => this.ownerTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -679,6 +684,9 @@ export default class NanoRuntime {
       let unregister: (() => Promise<void>) | undefined;
       let handle: AgentHandle | undefined;
       this.configurations.set(preset, config);
+      if (!isolatedAgentHome && !catalogOnly && requested.agentHome) {
+        previewRoleHomes.set(previewId, requested.agentHome);
+      }
       observe('preview.start');
       try {
         inspectionAbort.signal.throwIfAborted();
@@ -711,6 +719,7 @@ export default class NanoRuntime {
           try {await dispose();} catch (error) {errors.push(error);}
         }
         this.configurations.delete(preset);
+        previewRoleHomes.delete(previewId);
         observe(errors.length ? 'cleanup.error' : 'cleanup.done');
         if (errors.length) throw new AggregateError(errors,'Temporary preview cleanup failed');
       }

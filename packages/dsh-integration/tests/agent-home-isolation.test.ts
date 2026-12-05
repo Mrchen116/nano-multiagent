@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 import { syncBuiltinSkills } from '@nano/personal-assistant';
-import { prepareProfile, RuntimeClient } from '../lib/client.js';
+import { ConfigurationInspector, prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 const execFileAsync = promisify(execFile);
@@ -93,6 +93,50 @@ export function apply(ctx) {
     expect(await readFile(join(repo, '.git', 'info', 'exclude'), 'utf8')).toBe(excludeBefore);
     const { stdout: gitStatus } = await execFileAsync('git', ['status', '--porcelain'], { cwd: repo });
     expect(gitStatus.trim()).toBe('?? README.md');
+
+    // Prompt preview for existing Agent reads its real ROLE.md from agentHome read-only without leaking into new-Agent preview
+    const inspector = new ConfigurationInspector({ root: join(runtimeHome, '.inspections'), env: { NANO_TEST_KEY: 'fixture' }, onLog: text => { logs += text; } });
+    try {
+      const providers = { fixture: { api: 'openai-completions' as const, baseURL: 'http://127.0.0.1:9', apiKeyEnv: 'NANO_TEST_KEY', models: [{ id: 'test' }] } };
+      const previewFeatures = { dreaming: false, task_graph: false, proactive_planning: false, memory_curation: false, skill_creation: false, cron_scheduling: false, heartbeat: false };
+      const existingPreview = await inspector.inspect({
+        method: 'preview',
+        cwd: repo,
+        providers,
+        config: {
+          agentId: 'alpha',
+          agentHome: canonHomeA,
+          workspace: repo,
+          mode: 'global',
+          revision: '1',
+          provider: 'fixture',
+          model: 'test',
+          features: previewFeatures,
+          skillRoots,
+        },
+      }) as { prompt: string };
+      expect(existingPreview.prompt).toContain('Alpha owns frontend.');
+      expect(existingPreview.prompt).not.toContain('Beta owns backend.');
+
+      const newAgentPreview = await inspector.inspect({
+        method: 'preview',
+        cwd: repo,
+        providers,
+        config: {
+          agentId: 'preview',
+          workspace: repo,
+          mode: 'global',
+          revision: '1',
+          provider: 'fixture',
+          model: 'test',
+          features: previewFeatures,
+          skillRoots,
+        },
+      }) as { prompt: string };
+      expect(newAgentPreview.prompt).not.toContain('Alpha owns frontend.');
+    } finally {
+      await inspector.close();
+    }
   } catch (error) {
     throw new Error(`${String(error)}\n${logs}`, { cause: error });
   } finally {
