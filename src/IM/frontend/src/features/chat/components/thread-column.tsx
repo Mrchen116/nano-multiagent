@@ -150,6 +150,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
   const [updatingFollow, setUpdatingFollow] = useState(false);
   const [error, setError] = useState("");
   const [highlight, setHighlight] = useState<string>();
+  const highlightTimerRef = useRef<number | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
@@ -206,10 +207,22 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
       onRead?.(lastId);
     }
   }
+  useEffect(() => () => {
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+  }, []);
+
   function locate(id: string) {
     const element = document.getElementById(`thread-message-${id}`);
     if (!element) return false;
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
     setHighlight(id);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlight(current => (current === id ? undefined : current));
+      highlightTimerRef.current = null;
+    }, 1800);
     element.scrollIntoView?.({block: "center"});
     element.focus({preventScroll: true});
     trackScroll();

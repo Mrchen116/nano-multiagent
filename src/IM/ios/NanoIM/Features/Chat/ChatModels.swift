@@ -192,6 +192,7 @@ struct ChatPermission: Codable, Sendable, Identifiable {
     var status: String
     var decided_by: String?
     var decision: String?
+    var reason: String?
     var agent_id: String?
     var id: String { request_id }
 }

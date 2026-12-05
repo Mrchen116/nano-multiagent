@@ -272,6 +272,39 @@ describe("chat-stream-reducer", () => {
     expect(next.messages[0]!.delivery_status).toBe("failed");
   });
 
+  it("updates permission_requests to invalidated when message.completed arrives on Agent disable", () => {
+    const seed: Message = {
+      ...userMessage("m-inv", "partial"),
+      sender: { type: "agent", id: "agent-a" },
+      sender_type: "agent",
+      delivery_status: "running",
+      permission_requests: [{ request_id: "p1", tool_name: "bash", status: "pending", options: [{ id: "allow_once", label: "Allow" }] }],
+    };
+    const state: ConversationState = { ...emptyConversationState, messages: [seed] };
+    const next = applyWsEvent(state, {
+      type: "message.completed",
+      conversation_id: "c1",
+      message_id: "m-inv",
+      content: "partial",
+      token_usage: null,
+      delivery_status: "failed",
+      permission_requests: [{ request_id: "p1", tool_name: "bash", status: "invalidated", reason: "agent_disabled", options: [{ id: "allow_once", label: "Allow" }] }],
+    });
+    expect(next.messages[0]!.delivery_status).toBe("failed");
+    expect(next.messages[0]!.permission_requests).toMatchObject([{ request_id: "p1", status: "invalidated", reason: "agent_disabled" }]);
+
+    // A late permission.submitted event must not regress an invalidated terminal card.
+    const afterLateSubmit = applyWsEvent(next, {
+      type: "permission.submitted",
+      conversation_id: "c1",
+      message_id: "m-inv",
+      request_id: "p1",
+      decision: "allow_once",
+      decided_by: "u1",
+    });
+    expect(afterLateSubmit.messages[0]!.permission_requests).toMatchObject([{ request_id: "p1", status: "invalidated", reason: "agent_disabled" }]);
+  });
+
   it("upserts a running tool_call onto the in-flight message and updates it on completion", () => {
     const seed: Message = { ...userMessage("m2", ""), sender: { type: "agent", id: "agent-a" }, sender_type: "agent", delivery_status: "running" };
     const state: ConversationState = { ...emptyConversationState, messages: [seed] };

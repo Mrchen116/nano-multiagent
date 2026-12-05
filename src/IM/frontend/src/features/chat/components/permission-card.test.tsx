@@ -390,3 +390,52 @@ describe("PermissionCard — deny reason input (feat-440-M1)", () => {
     expect("reason" in allowBody).toBe(false);
   });
 });
+
+describe("PermissionCard — invalidated state", () => {
+  it.each([
+    ["agent_disabled", /Agent disabled/i],
+    ["collaboration_scope_restricted", /Collaboration scope changed/i],
+    [undefined, /^Permission expired$/i],
+  ] as const)("renders read-only expired status for reason=%s with no action controls", (reason, expectedText) => {
+    const req: PermissionRequest = {
+      ...SAMPLE_REQUEST,
+      status: "invalidated",
+      ...(reason ? { reason } : {}),
+      tool_input: { command: "rm -rf /tmp/old", description: "Clean temp dir" },
+    };
+    render(
+      <PermissionCard
+        request={req}
+        conversationId="conv-1"
+        messageId="msg-1"
+        onResolved={() => {}}
+      />
+    );
+    const card = screen.getByRole("status");
+    expect(card).toHaveTextContent("bash");
+    expect(screen.getByText(expectedText)).toBeInTheDocument();
+    expect(screen.getByTestId("permission-description")).toHaveTextContent("Clean temp dir");
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(screen.queryByTestId("permission-reason-input")).not.toBeInTheDocument();
+  });
+
+  it("falls back to request.question when invalidated tool_input has no description", () => {
+    const req: PermissionRequest = {
+      ...SAMPLE_REQUEST,
+      status: "invalidated",
+      reason: "agent_disabled",
+      tool_input: { command: "rm -rf /tmp/old" },
+      question: "Allow cleaning old cache?",
+    };
+    render(
+      <PermissionCard
+        request={req}
+        conversationId="conv-1"
+        messageId="msg-1"
+        onResolved={() => {}}
+      />
+    );
+    expect(screen.getByTestId("permission-description")).toHaveTextContent("Allow cleaning old cache?");
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+  });
+});

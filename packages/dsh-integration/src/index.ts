@@ -26,6 +26,7 @@ import { dispatchRuntime, runtimeMethods, RuntimeRpcValidationError, type Runtim
 import { RpcError, RpcPeer } from './rpc.js';
 import { recordToolPresentations } from './tool-presentation.js';
 import { scheduleEvidence } from './schedule-evidence.js';
+import { nodeShutdown } from './input-evidence.js';
 import { isHumanSource } from './input-source.js';
 import { CapabilityState, capabilityDraft, needsSchedules, configurationBlocks } from './capability-state.js';
 import {workObject, type ProactiveSyncObservationsResult, type RuntimeEvent} from '@nano/product-contracts';
@@ -1502,13 +1503,13 @@ export default class NanoRuntime {
       await update.stop();
       trajectory.dispose();
       await this.cron.dispose();
-      for (const id of this.bindings.keys()) ctx.agents.get(SessionId(id))?.cancel({ kind: 'user' }, { keepInbox: true });
+      for (const id of this.bindings.keys()) ctx.agents.get(SessionId(id))?.cancel(nodeShutdown, { keepInbox: true });
       await (await models).stop();
       await (await knowledge).stop();
       await (await workflow).stop();
       await Promise.allSettled([...this.inputs.values()]);
       const agents = [...this.bindings.keys()].map(id => ctx.agents.get(SessionId(id))).filter((agent): agent is Agent => !!agent);
-      for (const agent of agents) agent.cancel({ kind: 'user' }, { keepInbox: true });
+      for (const agent of agents) agent.cancel(nodeShutdown, { keepInbox: true });
       await Promise.all(agents.map(async agent => { await agent.whenIdle(); await this.flush(agent); }));
       await history.stop();
       await this.controller.dispose();

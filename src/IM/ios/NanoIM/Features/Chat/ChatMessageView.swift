@@ -382,8 +382,20 @@ struct ChatPermissionCard: View {
     @State private var error: String?
 
     private var isResolved: Bool { permission.status == "resolved" }
+    private var isInvalidated: Bool { permission.status == "invalidated" }
     private var isSubmitted: Bool { permission.status == "submitted" || submitted }
-    private var isPendingActionable: Bool { !isResolved && !isSubmitted && !readOnly }
+    private var isPendingActionable: Bool { !isResolved && !isInvalidated && !isSubmitted && !readOnly }
+
+    private var invalidatedLabel: String {
+        switch permission.reason {
+        case "agent_disabled":
+            return L("审批已失效 · Agent 已停用", "Permission expired · Agent disabled")
+        case "collaboration_scope_restricted":
+            return L("审批已失效 · 协作权限已变更", "Permission expired · Collaboration scope changed")
+        default:
+            return L("审批已失效", "Permission expired")
+        }
+    }
 
     private var summarySnippet: String? {
         guard case .object(let dict) = permission.tool_input else {
@@ -497,6 +509,16 @@ struct ChatPermissionCard: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else if isInvalidated {
+                HStack(spacing: 6) {
+                    Image(systemName: "slash.circle").foregroundStyle(NanoTheme.muted)
+                    Text(invalidatedLabel)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(NanoTheme.muted)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             } else if isSubmitted {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini).tint(NanoTheme.accent)
@@ -554,14 +576,14 @@ struct ChatPermissionCard: View {
     private var headerIdentity: some View {
         HStack(alignment: .center, spacing: 8) {
             CrewdenIconBadge(
-                symbol: isResolved ? "checkmark.shield.fill" : "hand.raised.fill",
-                tone: isResolved ? .success : .warm,
+                symbol: isResolved ? "checkmark.shield.fill" : isInvalidated ? "slash.circle" : "hand.raised.fill",
+                tone: isResolved ? .success : isInvalidated ? .neutral : .warm,
                 size: 28
             )
             VStack(alignment: .leading, spacing: 2) {
-                Text(isResolved ? L("操作已审批", "Action reviewed") : L("需要你确认操作", "Approval needed"))
+                Text(isResolved ? L("操作已审批", "Action reviewed") : isInvalidated ? L("审批已失效", "Approval expired") : L("需要你确认操作", "Approval needed"))
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(isResolved ? .green : .orange)
+                    .foregroundStyle(isResolved ? Color.green : isInvalidated ? NanoTheme.muted : Color.orange)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(permission.tool_name)
                     .font(.subheadline.weight(.bold))

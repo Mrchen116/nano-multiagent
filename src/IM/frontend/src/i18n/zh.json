@@ -1777,7 +1777,10 @@
       "optionDeny": "拒绝",
       "reasonPlaceholder": "拒绝理由（选填）",
       "reasonLabel": "拒绝理由（选填）",
-      "submitted": "决定已提交，等待设备确认"
+      "submitted": "决定已提交，等待设备确认",
+      "invalidated": "审批已失效",
+      "invalidatedAgentDisabled": "审批已失效 · Agent 已停用",
+      "invalidatedScopeRestricted": "审批已失效 · 协作权限已变更"
     },
     "slash": {
       "header": "选择 slash 命令或 skill",

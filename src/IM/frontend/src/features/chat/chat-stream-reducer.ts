@@ -278,6 +278,7 @@ export function applyWsEvent(
         ...m,
         content: ev.content,
         ...(ev.task_cards ? { task_cards: ev.task_cards } : {}),
+        ...(ev.permission_requests !== undefined ? { permission_requests: ev.permission_requests } : {}),
         ...(ev.event_source_proposals !== undefined ? { event_source_proposals: ev.event_source_proposals } : {}),
         reply_process: m.reply_process?.map(item => item.kind === "revalidation" && item.status === "running" ? {...item, status: ev.delivery_status === "failed" ? "failed" : "completed"} : item),
         delivery_status: ev.delivery_status === "failed" ? "failed" : "completed",
@@ -337,10 +338,10 @@ export function applyWsEvent(
         const idx = current.findIndex((r) => r.request_id === ev.request_id);
         if (idx < 0) return m;
         const prior = current[idx]!;
-        // A stale submission cannot reopen a resolved summary that omits the actionable card fields.
+        // A stale submission cannot reopen a resolved or invalidated terminal card.
         const updated = ev.type === "permission.resolved"
           ? {...prior,status:"resolved" as const,decision:ev.decision}
-          : prior.status === "resolved" ? prior : {...prior,status:"submitted" as const,decision:ev.decision,decided_by:ev.decided_by};
+          : prior.status === "resolved" || prior.status === "invalidated" ? prior : {...prior,status:"submitted" as const,decision:ev.decision,decided_by:ev.decided_by};
         const next = current.map((r, i) => (i === idx ? updated : r));
         return { ...m, permission_requests: next };
       });

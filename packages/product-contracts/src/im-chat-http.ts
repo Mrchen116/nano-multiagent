@@ -69,7 +69,8 @@ const tool = z.object({
 const fullPermission = z.object({
   request_id:string,tool_name:string.optional(),tool_input:record.optional(),question:string.optional(),
   options:z.array(z.object({id:string,label:string.optional(),description:string.optional()})).optional(),
-  status:z.enum(['pending','submitted','resolved']),decided_by:string.optional(),agent_id:string.optional(),decision:string.optional(),
+  status:z.enum(['pending','submitted','resolved','invalidated']),decided_by:string.optional(),agent_id:string.optional(),decision:string.optional(),
+  reason:text,
 });
 // The terminal summary deliberately omits the resolved card's question, options and tool input.
 const resolvedPermission = fullPermission.partial().extend({

@@ -1798,7 +1798,10 @@
       "optionDeny": "Deny",
       "reasonPlaceholder": "Reason for denying (optional)",
       "reasonLabel": "Denial reason (optional)",
-      "submitted": "Decision submitted. Waiting for the device to confirm."
+      "submitted": "Decision submitted. Waiting for the device to confirm.",
+      "invalidated": "Permission expired",
+      "invalidatedAgentDisabled": "Permission expired · Agent disabled",
+      "invalidatedScopeRestricted": "Permission expired · Collaboration scope changed"
     },
     "slash": {
       "header": "Select a slash command or skill",
