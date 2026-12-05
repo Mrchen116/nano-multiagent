@@ -22,7 +22,7 @@ nano-multiagent 是使用 DSH 执行运行时的多节点个人助手项目。`a
 |---|---|
 | 产品定位与稳定体验原则 | [docs/product/](docs/product/README.md) |
 | 单包 current behavior | [docs/specs/](docs/specs/README.md) |
-| 是否建立 change unit、选择生命周期或实施方式、查看门禁 | [docs/development/change-workflow.md](docs/development/change-workflow.md) |
+| 默认强制流程、PR 归档门禁、生命周期与交付规范 | [docs/development/change-workflow.md](docs/development/change-workflow.md) |
 | 按需求选择设计、实施与审查能力 | [流程与能力组合](docs/development/skill-composition.md) |
 | 开发环境、测试、注释、worktree E2E 与 LLM 联调 | [docs/development/](docs/development/README.md) |
 | 模型可见信息及其选择、注入、加载、更新与恢复 | [Agent Context Engineering](docs/development/agent-context-engineering.md) |
@@ -33,12 +33,13 @@ nano-multiagent 是使用 DSH 执行运行时的多节点个人助手项目。`a
 | 测试和验收证据、日志的入口与保存约束 | [Nano Evidence](docs/development/evidence.md) |
 | Agent 评测集、物化方法和实验协议 | [evals/README.md](evals/README.md) |
 
-当前任务涉及用户可观察行为时，先读对应 `docs/specs/<package>/`；active change 描述目标状态，完成归并前不能覆盖 current spec。需要 change unit 的工作按 `change-workflow.md` 调用相应 `change-*` skills；符合“不建 unit”判据的小修可以直接实施。Full 完成设计或 Bugfix lite 完成实施前首文档后，默认使用 `change-orchestrator-simple`；用户点名 `$change-orchestrator` 时改用原流程。用户明确选择快速开发模式时可以边对齐边实现，但交付前必须调用 `change-fast-close` 补齐 unit 并完成 code review。
+当前任务涉及用户可观察行为时，先读对应 `docs/specs/<package>/`；active change 描述目标状态，完成归并前不能覆盖 current spec。本仓代码与行为变更默认必须按 `change-workflow.md` 建立 change unit 并调用对应 `change-*` skills 推进；Full 完成设计或 Bugfix lite 完成实施前首文档后，默认使用 `change-orchestrator-simple`，用户点名 `$change-orchestrator` 时改用原流程。仅用户明确选择快速开发时才可边对齐边实现，且交付前必须调用 `change-fast-close` 补齐 unit 并完成 code review。
 
-试验期间默认基于 `origin/develop` 开发，PR 目标为 `develop`；无需用户逐次重申。完整分支与恢复规则见 [开发基线与 PR 目标](docs/development/change-workflow.md#开发基线与-pr-目标)。
+试验期间默认基于 `origin/develop` 开发，PR 目标为 `develop`；无需用户逐次重申。创建 PR（含 CLI/Agent）统一按 [.github/pull_request_template.md](.github/pull_request_template.md) 使用中文与用户侧语言分点说明变化。完整分支与恢复规则见 [开发基线与 PR 目标](docs/development/change-workflow.md#开发基线与-pr-目标)。
 
 ## 工作红线
 
+- **默认强制开发流程**：凡涉及修改代码、产品行为、UI、契约、脚本或评测的请求，一律默认建立 change unit 并按开发流程推进（不以用户是否提及“按开发流程”为前提，排查/运维长对话中途转入修复时同样适用）；是否免建 unit 或改走快速开发由用户明确提出，严禁 Agent 自行跳过流程或先改代码后补文档。
 - 先确认 checkout、branch 和 `git status`；保留用户已有 dirty/untracked 内容，只提交本任务明确修改的文件。换机或建立开发环境时，先按 [本机开发配置](docs/development/local-development.md#本机开发配置) 运行 `python3 scripts/dev_host.py check`，不把历史机器路径当作当前事实。
 - 主仓交付时不遗留本任务的未提交修改；未完成工作保存在独立分支/worktree，恢复位置明确。收尾与本地产物规则见 [提交与边界](docs/development/local-development.md#提交与边界)。
 - PR 提交后保留开发 worktree；确认 PR 合入后，执行合并或接手同一任务后续工作的 Agent 须在本轮结束前按 [合入后清理规则](docs/development/change-workflow.md#pr-合入后的-worktree-清理)清理并核实结果，或报告具体保留原因；不等待用户停止聊天。
