@@ -66,6 +66,10 @@ struct ThreadView: View {
     @State private var destination: QuoteDestination?
     @State private var retry: Retry = .latest
     private enum Retry { case latest, earlier, quote(String) }
+    private struct Tail: Equatable {
+        let isLive: Bool
+        let messageID: String?
+    }
     private struct Load: Equatable {
         let revision: Int
         let cleanup: Int
@@ -198,11 +202,11 @@ struct ThreadView: View {
                         Text(L("这个话题还没有已缓存的回复。", "No replies have been saved on this device."))
                     } else { ProgressView() }
                 }
-            }.scrollTargetLayout().padding()
+            }.scrollTargetLayout().padding().id(window.root != nil)
         }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(followsTail ? .bottom : .top, for: .sizeChanges)
-        .scrollPosition(id: $visibleID, anchor: followsTail ? .bottom : .top)
+        .defaultScrollAnchor(followsTail ? .bottom : nil, for: .sizeChanges)
+        .scrollPosition(id: $visibleID, anchor: .top)
         .onScrollPhaseChange { _, phase, context in
             let wasUserScrolling = userScrolling
             userScrolling = phase == .interacting || phase == .decelerating
@@ -215,8 +219,8 @@ struct ThreadView: View {
         .onChange(of: destination) { _, target in
             if let target { proxy.scrollTo(target.messageID, anchor: .center) }
         }
-        .onChange(of: replies.last?.id ?? cachedItems.last?.id) { _, id in
-            if followsTail, let id { proxy.scrollTo(id, anchor: .bottom) }
+        .onChange(of: Tail(isLive: window.root != nil, messageID: replies.last?.id ?? cachedItems.last?.id)) { _, tail in
+            if followsTail, let id = tail.messageID { proxy.scrollTo(id, anchor: .bottom) }
         }
     }
 
