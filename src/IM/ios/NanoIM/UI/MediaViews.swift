@@ -5,43 +5,100 @@ struct ProtectedImageView: View {
     let client: IMClient
     let source: String
     var label: String = ""
+    var contentType: String?
+
+    var body: some View {
+        ImageRow(client: client, source: source, label: label, contentType: contentType)
+            .id(source).id(ObjectIdentifier(client))
+    }
+}
+
+private struct ImageRow: View {
+    let client: IMClient
+    let source: String
+    let label: String
+    let contentType: String?
     @State private var image: UIImage?
     @State private var error: String?
+    @State private var visible = false
     @State private var preview = false
+
+    private var thumbnail: Bool {
+        if let contentType, !ChatMediaRoute.isRaster(contentType) { return false }
+        guard let url = try? ServerOrigin.resource(source, base: client.baseURL), url.query == nil else { return false }
+        return ChatMediaRoute(url) != nil
+    }
+
     var body: some View {
         Group {
             if let image {
-                Button { preview = true } label: { Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 320).clipShape(RoundedRectangle(cornerRadius: 10)) }
-                    .accessibilityLabel(label.isEmpty ? L("查看图片", "View image") : label)
-            } else if let error { ErrorNotice(message: error) }
-            else { ProgressView().frame(minHeight: 70) }
-        }.task(id: source) { await load() }
-            .sheet(isPresented: $preview) { if let image { ImagePreview(image: image) } }
-    }
-    private func load() async {
-        do {
-            let data: Data
-            if let url = URL(string: source, relativeTo: client.baseURL)?.absoluteURL, !ServerOrigin.same(url, client.baseURL) {
-                guard let external = ExternalImageURL(url, imOrigin: client.baseURL) else { throw URLError(.unsupportedURL) }
-                data = try await external.data()
-            } else { data = try await client.protectedResource(source).0 }
-            try Task.checkCancellation()
-            guard let decoded = UIImage(data: data) else { throw URLError(.cannotDecodeContentData) }
-            image = decoded
-        } catch is CancellationError {} catch { self.error = error.localizedDescription }
+                Button { preview = true } label: {
+                    Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 320)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }.accessibilityLabel(label.isEmpty ? L("查看图片", "View image") : label)
+                    .accessibilityIdentifier("chat-image-preview")
+            } else if let error {
+                VStack(alignment: .leading) {
+                    ErrorNotice(message: error)
+                    if thumbnail { Button(L("查看原图", "View original image")) { preview = true } }
+                }
+            } else { ProgressView().frame(minHeight: 70) }
+        }
+        .onGeometryChange(for: Bool.self) { geometry in
+            guard let viewport = geometry.bounds(of: .scrollView) else { return true }
+            return viewport.intersects(CGRect(origin: .zero, size: geometry.size))
+        } action: { visible = $0 }
+        .task(id: visible) {
+            guard visible, image == nil else { return }
+            do {
+                let data: Data
+                if thumbnail { data = try await client.chatImageThumbnail(source).0 }
+                else if let url = URL(string: source, relativeTo: client.baseURL)?.absoluteURL,
+                        let external = ExternalImageURL(url, imOrigin: client.baseURL) { data = try await external.data() }
+                else { data = try await client.protectedResource(source).0 }
+                try Task.checkCancellation()
+                guard let decoded = UIImage(data: data) else { throw URLError(.cannotDecodeContentData) }
+                image = decoded; error = nil
+            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        }
+        .sheet(isPresented: $preview) {
+            if thumbnail {
+                ImagePreview(image: nil) {
+                    let bytes = try await client.protectedResource(source).0
+                    guard let original = UIImage(data: bytes) else { throw URLError(.cannotDecodeContentData) }
+                    return original
+                }
+            } else if let image { ImagePreview(image: image) }
+        }
     }
 }
 
 struct ImagePreview: View {
-    let image: UIImage
+    let image: UIImage?
+    var fetchOriginal: (() async throws -> UIImage)? = nil
     @Environment(\.dismiss) private var dismiss
+    @State private var original: UIImage?
+    @State private var error: String?
+
     var body: some View {
         NavigationStack {
-            ScrollView { Image(uiImage: image).resizable().scaledToFit().padding() }
-                .navigationTitle(L("图片", "Image"))
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { dismiss() } }
-                }
+            ScrollView {
+                if let visible = original ?? image { Image(uiImage: visible).resizable().scaledToFit().padding() }
+                else if let error { ErrorNotice(message: error) }
+                else { ProgressView(L("正在加载原图", "Loading original image")) }
+            }
+            .navigationTitle(L("图片", "Image"))
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { dismiss() } }
+            }
+            .task {
+                guard let fetchOriginal else { return }
+                do {
+                    let loaded = try await fetchOriginal()
+                    try Task.checkCancellation()
+                    original = loaded
+                } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            }
         }
     }
 }
@@ -56,7 +113,7 @@ struct AttachmentView: View {
     @State private var download: Task<Void, Never>?
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if attachment.content_type?.hasPrefix("image/") == true { ProtectedImageView(client: client, source: attachment.url, label: attachment.file_name ?? "") }
+            if attachment.content_type?.hasPrefix("image/") == true { ProtectedImageView(client: client, source: attachment.url, label: attachment.file_name ?? "", contentType: attachment.content_type) }
             HStack {
                 Button { download = Task { await prepare() } } label: { Label(attachment.file_name ?? L("附件", "Attachment"), systemImage: "paperclip").lineLimit(2) }.disabled(loading)
                 if loading { ProgressView() }

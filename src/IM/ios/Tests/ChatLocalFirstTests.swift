@@ -39,6 +39,43 @@ final class ChatLocalFirstTests: XCTestCase {
         store.stop()
     }
 
+    func testDeletedThreadRejectsInFlightReadAndConversationDenialClearsOtherWindows() async throws {
+        let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
+        let repo = try XCTUnwrap(store.repository)
+        let context = try await repo.writeContext()
+        var reply = try message(1, conversation: "a")
+        for root in ["m0", "other"] {
+            reply.thread_root_message_id = root
+            try await repo.saveThreadReplies("a", rootID: root, replies: [reply], cleanupRevision: 0, write: context)
+        }
+        reply.thread_root_message_id = "m0"
+        let body = try JSONSerialization.data(withJSONObject: [
+            "root": JSONSerialization.jsonObject(with: wireFixture(try message(0, conversation: "a"))),
+            "items": [JSONSerialization.jsonObject(with: wireFixture(TimelineItem(type: "message", message: reply)))],
+            "following": true, "next_before": NSNull(),
+        ])
+        await stub.hold("/im/v1/conversations/a/threads/m0", body: body)
+        let delayed = Task { try await store.readThreadPage(conversationID: "a", rootID: "m0") }
+        await stub.waitUntilHeld()
+        await stub.setDetail(nil, status: 404)
+        do { _ = try await store.readThreadPage(conversationID: "a", rootID: "m0"); XCTFail("deleted root was accepted") }
+        catch let error as APIError { XCTAssertTrue(error.isThreadUnavailable) }
+        await stub.release()
+        do { _ = try await delayed.value; XCTFail("delayed response restored the deleted thread") }
+        catch is CancellationError {}
+        let deleted = await store.cachedThreadReplies(conversationID: "a", rootID: "m0")
+        let other = await store.cachedThreadReplies(conversationID: "a", rootID: "other")
+        XCTAssertTrue(deleted.isEmpty)
+        XCTAssertEqual(other.map(\.id), ["m1"])
+
+        await stub.setDetail(nil, status: 403)
+        do { _ = try await store.readThreadPage(conversationID: "a", rootID: "other"); XCTFail("room denial was accepted") }
+        catch let error as APIError { XCTAssertTrue(error.isThreadUnavailable) }
+        XCTAssertTrue(store.revokedChats.contains("a"))
+        let denied = try await repo.cachedThreadReplies("a", rootID: "other")
+        XCTAssertTrue(denied.isEmpty)
+    }
+
     func testFirstSnapshotIsTheOnlyAuthorityForAbsence() async throws {
         let (store, stub) = try await seededStore(conversations: ["a", "b"], messages: 0)
         // A `/conversations` page that omits `b` says nothing about access to `b`.

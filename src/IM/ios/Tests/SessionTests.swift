@@ -51,6 +51,45 @@ final class SessionTests: XCTestCase {
         }
         XCTAssertEqual(try vault.load()?.refresh_token, "rotated")
     }
+    func testThumbnailAndOriginalUseAuthorizedIMMediaRoutes() async throws {
+        let transport = SessionTestTransport(refreshData: try pair(user()))
+        let vault = LockedMemoryCredentials(StoredSession(refresh_token: "old", user: user()))
+        let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: attemptStore)
+        let client = IMClient(baseURL: origin, session: session)
+        let image = "/im/v1/conversations/chat/images/original"
+        let attachment = "/im/v1/conversations/chat/attachments/original"
+        _ = try await client.chatImageThumbnail(image)
+        _ = try await client.chatImageThumbnail(attachment)
+        _ = try await client.protectedResource(image)
+        do {
+            _ = try await client.chatImageThumbnail("https://elsewhere.example.test" + image)
+            XCTFail("Off-origin thumbnail requested")
+        } catch {}
+        let requests = await transport.recorded().filter { $0.url?.path != "/im/v1/auth/refresh" }
+        XCTAssertEqual(requests.map { $0.url?.path }, [image, attachment, image])
+        XCTAssertEqual(requests.map { $0.url?.query }, ["view=thumbnail", "view=thumbnail", nil])
+        XCTAssertTrue(requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer access-rotated" })
+    }
+
+    func testReadingForegroundAndPreviewPoolsExcludeAuxiliaryRequestsAndWrites() {
+        let prefix = "/im/v1/conversations/chat"
+        func lane(_ path: String, _ method: String = "GET") -> LiveTransport.Lane {
+            var request = URLRequest(url: URL(string: path, relativeTo: origin)!)
+            request.httpMethod = method
+            return LiveTransport.lane(for: request)
+        }
+        for suffix in ["", "/messages", "/messages/m", "/messages/m/context", "/threads/root", "/images/a", "/attachments/a"] {
+            XCTAssertEqual(lane(prefix + suffix), .foreground, suffix)
+        }
+        XCTAssertEqual(lane(prefix + "/images/a?view=thumbnail"), .preview)
+        XCTAssertEqual(lane(prefix + "/attachments/a?view=thumbnail"), .preview)
+        XCTAssertEqual(lane("/im/v1/users/alice/avatar?v=chosen"), .preview)
+        XCTAssertEqual(lane("/im/v1/contacts"), .standard)
+        XCTAssertEqual(lane("/im/v1/nodes"), .standard)
+        XCTAssertEqual(lane(prefix + "/read", "POST"), .standard)
+        XCTAssertEqual(lane(prefix + "/messages", "POST"), .standard)
+    }
+
     func testSwiftDTOAndDictionaryFieldDriftStopsBeforeTokenRefresh() async throws {
         let transport = SessionTestTransport(refreshData: try pair(user()))
         let vault = LockedMemoryCredentials(StoredSession(refresh_token: "old", user: user()))

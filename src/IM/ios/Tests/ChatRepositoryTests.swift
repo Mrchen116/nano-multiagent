@@ -712,7 +712,7 @@ final class ChatRepositoryTests: XCTestCase {
         let schemaVer = try await rawQueue.read { db in
             try String.fetchOne(db, sql: "SELECT value FROM cache_meta WHERE key='schema.version'")
         }
-        XCTAssertEqual(schemaVer, "10")
+        XCTAssertEqual(schemaVer, "11")
         try rawQueue.close()
 
         let reopened = try open(location)
@@ -728,6 +728,90 @@ final class ChatRepositoryTests: XCTestCase {
         let cleared = try await reopened.updateActorProfile(userID: "u1", displayName: nil, avatarVersion: nil, hasAvatarVersion: true)
         XCTAssertNil(cleared.first?.participants.first(where: { $0.id == "u1" })?.avatar_version)
         try await reopened.close()
+    }
+
+    func testThreadTextColdOpenBoundsAndRestoresEntryWithoutPrivatePayloads() async throws {
+        let (repo, context) = try await openConversation("a")
+        _ = try await repo.applyPage("a", items: [item(try message(0))], write: context)
+        var replies = try (1...20).map { try message($0, extra: ["thread_root_message_id": "m0"]) }
+        replies[18] = try message(19, extra: [
+            "thread_root_message_id": "m0", "sender_type": "agent",
+            "content": "Visible ![image](/im/v1/conversations/a/images/private-image)",
+            "tool_calls": [["id": "t", "name": "desk", "status": "done", "output": "private-tool"]],
+            "thinking": [["seq": 1, "text": "private-thinking"]],
+            "interactive": ["format": "jsx", "catalog_version": "1", "source": "private-card"]
+        ])
+        replies[19] = try message(20, extra: [
+            "thread_root_message_id": "m0", "content": "",
+            "attachments": [["url": "/im/v1/conversations/a/attachments/private-file", "file_name": "private-name"]]
+        ])
+        try await repo.saveThreadReplies("a", rootID: "m0", replies: replies, replyCount: 20, cleanupRevision: 0, write: context)
+        try await repo.close()
+
+        let reopened = try open()
+        let window = try await reopened.cachedThreadReplies("a", rootID: "m0")
+        XCTAssertEqual(window.map(\.id), (6...20).map { "m\($0)" })
+        XCTAssertEqual(window[13].text.trimmingCharacters(in: .whitespacesAndNewlines), "Visible")
+        XCTAssertEqual(window.last?.text, "")
+        let main = try await reopened.timeline("a")
+        XCTAssertEqual(main.items.map(\.id), ["m0"])
+        XCTAssertEqual(main.items.first?.message?.thread?.reply_count, 20)
+    }
+
+    func testDiscardAndCleanupFencePreviouslyVisitedThreads() async throws {
+        let (repo, original) = try await openConversation("a")
+        let replies = try (1...2).map { try message($0, extra: ["thread_root_message_id": "root"]) }
+        func save(_ context: ChatWriteContext, revision: Int = 0) async throws {
+            try await repo.saveThreadReplies("a", rootID: "root", replies: replies, cleanupRevision: revision, write: context)
+        }
+        func discard(_ id: String, eventID: Int, context: ChatWriteContext) async throws {
+            let event = try JSONDecoder().decode(UserEvent.self, from: Data("""
+                {"op":"event","event_id":\(eventID),"event_type":"message.discarded","data":{"conversation_id":"a","message_id":"\(id)"}}
+                """.utf8))
+            _ = try await repo.applyEvent(event, write: context)
+        }
+        try await save(original)
+        try await discard("m2", eventID: 1, context: original)
+        do { try await save(original); XCTFail("discard must fence old requests") } catch ChatRepositoryError.staleWrite {}
+        let current = try await repo.writeContext()
+        try await save(current)
+        let surviving = try await repo.cachedThreadReplies("a", rootID: "root")
+        XCTAssertEqual(surviving.map(\.id), ["m1"])
+        _ = try await repo.applyPage("a", items: [], executionCleanupRevision: 1, write: current)
+        do { try await save(current); XCTFail("cleanup must fence old requests") } catch ChatRepositoryError.staleWrite {}
+        let cleaned = try await repo.cachedThreadReplies("a", rootID: "root")
+        XCTAssertTrue(cleaned.isEmpty)
+        try await save(current, revision: 1)
+        try await discard("root", eventID: 2, context: current)
+        try await save(try await repo.writeContext(), revision: 1)
+        let removed = try await repo.cachedThreadReplies("a", rootID: "root")
+        XCTAssertTrue(removed.isEmpty)
+    }
+
+    func testVisitorRevokeAndGlobalRetentionOfVisitedThreads() async throws {
+        let (repo, context) = try await openConversation("a")
+        func save(_ n: Int) async throws {
+            let id = "root-\(n)"
+            let reply = try message(n, extra: ["thread_root_message_id": id])
+            try await repo.saveThreadReplies("a", rootID: id, replies: [reply], cleanupRevision: 0, write: context)
+        }
+        for i in 0...64 { try await save(i) }
+        let oldest = try await repo.cachedThreadReplies("a", rootID: "root-0")
+        let latest = try await repo.cachedThreadReplies("a", rootID: "root-64")
+        XCTAssertTrue(oldest.isEmpty)
+        XCTAssertEqual(latest.first?.id, "m64")
+
+        var visitor = conversation("a")
+        visitor.is_member = nil
+        _ = try await repo.applyConversation(visitor, members: visitor.participants, write: context)
+        try await save(64)
+        let denied = try await repo.cachedThreadReplies("a", rootID: "root-64")
+        XCTAssertTrue(denied.isEmpty)
+        _ = try await repo.applyConversation(conversation("a"), members: [], write: context)
+        try await save(64)
+        try await repo.revoke("a", reason: .detailForbidden, write: context)
+        let revoked = try await repo.cachedThreadReplies("a", rootID: "root-64")
+        XCTAssertTrue(revoked.isEmpty)
     }
 
     // MARK: - Helpers

@@ -80,6 +80,13 @@ actor IMClient {
         }
         return result
     }
+    func chatImageThumbnail(_ source: String) async throws -> (Data, String) {
+        let url = try ServerOrigin.resource(source, base: baseURL)
+        guard let route = ChatMediaRoute(url), url.query == nil else { throw URLError(.unsupportedURL) }
+        let query: IMQuery = route == .image ? IMQuery.mediaReadImage(view: "thumbnail") : IMQuery.mediaReadFile(view: "thumbnail")
+        return try await protectedResource(source, query: query)
+    }
+
     func protectedResource(_ source: String, query: IMQuery = .empty) async throws -> (Data, String) {
         let url = try ServerOrigin.resource(source, base: baseURL)
         let path = url.path(percentEncoded: true) + (url.query(percentEncoded: true).map { "?" + $0 } ?? "")

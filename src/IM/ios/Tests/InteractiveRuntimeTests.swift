@@ -263,7 +263,7 @@ final class InteractiveRuntimeTests: XCTestCase {
             do { _ = try await fetch(index); XCTFail("Unexpected attachment index accepted: \(index)") } catch {}
         }
         let requests = await transport.imageRequests
-        XCTAssertEqual(requests, [path])
+        XCTAssertEqual(requests, [path + "?view=thumbnail"])
 
         runtime.leave()
         do { _ = try await fetch(1); XCTFail("Detached card could still fetch an attachment") } catch {}
@@ -295,6 +295,9 @@ final class InteractiveRuntimeTests: XCTestCase {
         _ = try await view.evaluateJavaScript("document.querySelector('[data-attachment-preview]').click()")
         for _ in 0..<100 where runtime.attachmentPreview == nil { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(runtime.attachmentPreview?.size.width, 2)
+        let images = await transport.imageRequests
+        XCTAssertTrue(images.contains(before.url + "?view=thumbnail"))
+        XCTAssertEqual(images.filter { $0 == before.url }.count, 1)
         let sends = await transport.sends
         XCTAssertTrue(sends.isEmpty)
 
@@ -597,7 +600,7 @@ private actor InteractiveTestTransport: HTTPTransport {
         var status = 200, data = Data("{}".utf8)
         if path.hasSuffix("/login") || path.hasSuffix("/refresh") { data = pair }
         else if path.contains("/images/") {
-            imageRequests.append(path)
+            imageRequests.append(path + (request.url?.query.map { "?" + $0 } ?? ""))
             let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg==")!
             let status = path.hasSuffix("/unavailable") ? 404 : request.value(forHTTPHeaderField: "Authorization") == "Bearer test" ? 200 : 401
             return (png, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "image/png"])!)

@@ -103,6 +103,7 @@ final class ChatStore {
     private var projectionRevision = UUID()
     /// An authoritative discard retires reads, not unrelated frozen send ownership.
     private var discardReadRevision = UUID()
+    @ObservationIgnored private var threadAccessGeneration = UUID()
     @ObservationIgnored private var readSequence: UInt64 = 0
     @ObservationIgnored private var latestReadResult: [ChatReadScope: UInt64] = [:]
 
@@ -567,6 +568,65 @@ final class ChatStore {
         cancelContinuityDeadline()
         executionCleanupRevisions = [:]; knownDeletedActorIDs = []; readingPositions = [:]; pendingReadingPositions = [:]; restoreReadingPositions = [:]
         taskCardsRevision = 0
+    }
+
+    func isThreadMessageDiscarded(_ id: String) -> Bool { discarded.contains(id) }
+
+    func threadCleanupRevision(_ conversationID: String) -> Int { executionCleanupRevisions[conversationID] ?? 0 }
+
+    func cachedThreadReplies(conversationID: String, rootID: String) async -> [CachedThreadReply] {
+        guard !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID), !discarded.contains(rootID),
+              let request = try? await readRequest(), let repository = request.repository else { return [] }
+        let revision = threadCleanupRevision(conversationID), generation = threadAccessGeneration
+        let rows = (try? await repository.cachedThreadReplies(conversationID, rootID: rootID)) ?? []
+        guard await isCurrent(request), generation == threadAccessGeneration, revision == threadCleanupRevision(conversationID),
+              !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID) else { return [] }
+        return rows.filter { !discarded.contains($0.id) }
+    }
+
+    func readThreadPage(conversationID: String, rootID: String, before: String? = nil,
+                        fromCursor: String? = nil, limit: Int = 15) async throws -> ThreadPage {
+        let request = try await readRequest()
+        let revision = threadCleanupRevision(conversationID), generation = threadAccessGeneration
+        func checkAccess() throws {
+            guard !revokedChats.contains(conversationID), !discarded.contains(rootID) else {
+                throw APIError(status: 404, detail: "thread root is not available")
+            }
+            guard !checkingAccess.contains(conversationID), revision == threadCleanupRevision(conversationID),
+                  generation == threadAccessGeneration else { throw CancellationError() }
+        }
+        try checkAccess()
+        let page: ThreadPage
+        do {
+            page = try await client.threadMessages(conversationID, root: rootID, before: before, fromCursor: fromCursor, limit: limit)
+        } catch let error as APIError where error.isThreadUnavailable {
+            guard await isCurrent(request) else { throw CancellationError() }
+            try checkAccess()
+            threadAccessGeneration = UUID()
+            // The thread route checks conversation access first, then looks up the root.
+            if error.status == 403 || (error.status == 404 && error.detail == "conversation_id not found") {
+                await revokeConversation(conversationID, reason: .detailForbidden)
+            } else if let repository = request.repository, let context = request.context {
+                try? await repository.clearThreadReplies(conversationID, rootID: rootID, write: context)
+            }
+            throw error
+        }
+        guard await isCurrent(request) else { throw CancellationError() }
+        try checkAccess()
+        guard page.root.id == rootID, page.root.conversation_id == conversationID else {
+            throw APIError(status: 0, detail: L("服务器返回了其他话题。", "The server returned a different thread."))
+        }
+        if before == nil, let repository = request.repository, let context = request.context {
+            let participants = conversations.first { $0.id == conversationID }?.participants ?? []
+            do {
+                try await repository.saveThreadReplies(conversationID, rootID: rootID, replies: page.replies, participants: participants,
+                                                       replyCount: page.root.thread?.reply_count, cleanupRevision: revision, write: context)
+            } catch ChatRepositoryError.staleWrite { throw CancellationError() }
+            catch { /* Online reading survives local storage failures. */ }
+            guard await isCurrent(request) else { throw CancellationError() }
+            try checkAccess()
+        }
+        return page
     }
 
     func refreshUnreadThreads(_ id: String) async {

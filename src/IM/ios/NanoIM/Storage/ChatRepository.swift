@@ -207,11 +207,20 @@ actor ChatRepository {
                 try db.execute(sql: "ALTER TABLE conversations ADD COLUMN unread_thread_count INTEGER")
             }
         }
+        migrator.registerMigration("v11_thread_reply_text") { db in
+            try db.execute(sql: """
+                CREATE TABLE thread_reply_text(
+                    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                    root_id TEXT NOT NULL, message_id TEXT NOT NULL,
+                    sender_name TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL,
+                    PRIMARY KEY(conversation_id, root_id, message_id));
+                """)
+        }
         try migrator.migrate(queue)
         let policy = try persistence.policy()
         let handoffs = try persistence.loadHandoffs()
         try queue.write { db in
-            try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('schema.version', '10')")
+            try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('schema.version', '11')")
             try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('partition.origin', ?)", arguments: [partition.origin.absoluteString])
             try db.execute(sql: "INSERT OR REPLACE INTO cache_meta(key, value) VALUES('partition.user_id', ?)", arguments: [partition.userID])
             try applyPolicy(policy, db: db)
@@ -432,6 +441,69 @@ actor ChatRepository {
         try read { db in try Self.timelinePage(db, id: id, limit: limit) }
     }
 
+    private static let threadWindowCount = 64
+
+    func cachedThreadReplies(_ conversationID: String, rootID: String) throws -> [CachedThreadReply] {
+        try read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT message_id,sender_name,body,created_at FROM thread_reply_text
+                WHERE conversation_id=? AND root_id=? ORDER BY rowid
+                """, arguments: [conversationID, rootID])
+            return rows.map { CachedThreadReply(id: $0["message_id"], senderName: $0["sender_name"],
+                                               text: $0["body"], createdAt: $0["created_at"]) }
+        }
+    }
+
+    /// Only the latest confirmed page becomes a cold-open window. Earlier pagination never displaces it.
+    func saveThreadReplies(_ conversationID: String, rootID: String, replies: [ChatMessage], participants: [ActorRef] = [],
+                           replyCount: Int? = nil, cleanupRevision: Int, write context: ChatWriteContext) throws {
+        try write { db in
+            try validate(context, db: db)
+            guard cleanupRevision == (try Self.executionCleanupRevision(conversationID, db: db)) else {
+                throw ChatRepositoryError.staleWrite
+            }
+            try db.execute(sql: "DELETE FROM thread_reply_text WHERE conversation_id=? AND root_id=?", arguments: [conversationID, rootID])
+            guard try !Self.isRevoked(conversationID, db: db) else { return }
+            let member = try Bool.fetchOne(db, sql: """
+                SELECT dissolved_at IS NULL AND coalesce(is_observer,0)=0
+                    AND coalesce(is_member, EXISTS(SELECT 1 FROM json_each(participant_ids_json) WHERE value=?))
+                FROM conversations WHERE id=?
+                """, arguments: [partition.userID, conversationID])
+            guard member == true else { return }
+            let discarded = Set(try String.fetchAll(db, sql:
+                "SELECT message_id FROM discarded_messages WHERE conversation_id=?", arguments: [conversationID]))
+            guard !discarded.contains(rootID) else { return }
+            // A previously cached main message may predate its first reply. Keep its offline entry tappable.
+            if let replyCount {
+                try db.execute(sql: """
+                    UPDATE messages SET payload_json=json_set(payload_json,'$.thread.reply_count',?)
+                    WHERE id=? AND conversation_id=?
+                    """, arguments: [replyCount, rootID, conversationID])
+            }
+            for message in replies.suffix(15) {
+                guard message.conversation_id == conversationID, message.thread_root_message_id == rootID,
+                      !discarded.contains(message.id), let reply = CachedThreadReply(message, participants: participants) else { continue }
+                try db.execute(sql: """
+                    INSERT INTO thread_reply_text(conversation_id,root_id,message_id,sender_name,body,created_at)
+                    VALUES(?,?,?,?,?,?)
+                    """, arguments: [conversationID, rootID, reply.id, reply.senderName, reply.text, reply.createdAt])
+            }
+            // Replacing a page refreshes its rowids; evict whole least-recently-written windows.
+            try db.execute(sql: """
+                DELETE FROM thread_reply_text WHERE (conversation_id,root_id) IN
+                    (SELECT conversation_id,root_id FROM thread_reply_text GROUP BY conversation_id,root_id
+                     ORDER BY max(rowid) DESC LIMIT -1 OFFSET ?)
+                """, arguments: [Self.threadWindowCount])
+        }
+    }
+
+    func clearThreadReplies(_ id: String, rootID: String, write context: ChatWriteContext) throws {
+        try write { db in
+            try validate(context, db: db)
+            try db.execute(sql: "DELETE FROM thread_reply_text WHERE conversation_id=? AND root_id=?", arguments: [id, rootID])
+        }
+    }
+
     func cachedTaskCards(_ refs: [TaskCardRef]) throws -> [String: TaskCardNodeSummary] {
         guard !refs.isEmpty else { return [:] }
         let keys = Array(Set(refs.map(\.cardKey)))
@@ -520,7 +592,7 @@ actor ChatRepository {
             }
             for var item in items {
                 item.execution_cleanup_revision = max(item.execution_cleanup_revision ?? 0, executionCleanupRevisions[item.id] ?? 0)
-                try Self.upsertConversation(item, db: db)
+                try Self.upsertConversation(item, ownerID: partition.userID, db: db)
             }
             for item in items where item.can_write == false || item.dissolved_at != nil {
                 try discardPendingRowsAndSources(item.id, db: db)
@@ -553,7 +625,7 @@ actor ChatRepository {
                 try validate(context, db: db)
                 accepted = true
                 for item in items {
-                    try Self.upsertConversation(item, members: detail?.members, db: db)
+                    try Self.upsertConversation(item, members: detail?.members, ownerID: partition.userID, db: db)
                     if item.can_write == false || item.dissolved_at != nil { try discardPendingRowsAndSources(item.id, db: db) }
                 }
                 return try Self.loadConversations(db, only: detail?.id)
@@ -655,6 +727,8 @@ actor ChatRepository {
                 let identityKey = "preview.message_id.\(conversation)"
                 let previewID = try String.fetchOne(db, sql: "SELECT value FROM cache_meta WHERE key=?", arguments: [identityKey])
                 try Self.deleteMessages([messageID], conversationID: conversation, db: db)
+                try db.execute(sql: "DELETE FROM thread_reply_text WHERE conversation_id=? AND (root_id=? OR message_id=?)",
+                               arguments: [conversation, messageID, messageID])
                 try db.execute(sql: "DELETE FROM conversation_boundaries WHERE conversation_id=? AND before_message_id=?",
                                arguments: [conversation, messageID])
                 if previewID == nil || previewID == messageID {
@@ -981,7 +1055,7 @@ actor ChatRepository {
     /// row first, and `messages` / `conversation_boundaries` / `drafts` / `read_state` cascade
     /// from `conversations(id)`, so a title refresh would silently drop the whole timeline.
     /// `trimmed_at` keeps its first value; everything else follows the freshest projection.
-    private static func upsertConversation(_ item: Conversation, members: [ActorRef]? = nil, db: Database) throws {
+    private static func upsertConversation(_ item: Conversation, members: [ActorRef]? = nil, ownerID: String, db: Database) throws {
         let revision = item.execution_cleanup_revision ?? 0
         guard revision >= (try executionCleanupRevision(item.id, db: db)) else { throw ChatRepositoryError.staleWrite }
         try applyExecutionCleanup(item.id, revision: revision, db: db)
@@ -1000,6 +1074,9 @@ actor ChatRepository {
         // A server list/detail refresh supplies time and preview but no identity; do not
         // associate its card title with a previously cached row merely by equal timestamp.
         try db.execute(sql: "DELETE FROM cache_meta WHERE key IN (?,?)", arguments: ["preview.message_id.\(item.id)", "preview.awaiting_server.\(item.id)"])
+        if !(item.is_member ?? item.participant_ids.contains(ownerID)) || item.dissolved_at != nil || item.is_observer == true {
+            try db.execute(sql: "DELETE FROM thread_reply_text WHERE conversation_id=?", arguments: [item.id])
+        }
         let participants = members ?? item.participants
         for (position, actor) in participants.enumerated() {
             // Same reason as above: an actor row is referenced by `conversation_members`, so a
@@ -1035,6 +1112,7 @@ actor ChatRepository {
     @discardableResult
     private static func applyExecutionCleanup(_ id: String, revision: Int, db: Database) throws -> Bool {
         guard revision > (try executionCleanupRevision(id, db: db)) else { return false }
+        try db.execute(sql: "DELETE FROM thread_reply_text WHERE conversation_id=?", arguments: [id])
         try db.execute(sql: "DELETE FROM messages WHERE conversation_id=?", arguments: [id])
         try db.execute(sql: "DELETE FROM conversation_boundaries WHERE conversation_id=?", arguments: [id])
         try db.execute(sql: "UPDATE conversations SET trimmed_at=NULL, last_message_preview=NULL, last_message_sender_name=NULL, last_message_card_json=NULL, last_message_notice_json=NULL, last_message_at=NULL, sort_at=created_at WHERE id=?", arguments: [id])
