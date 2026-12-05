@@ -26,37 +26,95 @@ struct AgentPluginsView: View {
     @State private var hadPending = false
     private var writable: Bool { !busy && error == nil && read?.source == "current" && read?.data?.pending == nil }
     var body: some View {
-        List {
-            if let error { Section { ErrorNotice(message: error); Button(L("重新读取", "Refresh")) { Task { await refresh() } } } }
-            if read == nil && error == nil { ProgressView() }
-            if let read { AgentSettingsNotice(read: read) }
+        CrewdenFormPage {
+            CrewdenFeedbackBanner(error: error, retryTitle: L("重新读取", "Refresh")) {
+                Task { await refresh() }
+            }
+            if read == nil && error == nil {
+                CrewdenLoadingCard(title: L("正在加载插件…", "Loading plugins…"))
+            }
+            if let read, read.source != "current" {
+                CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+                    AgentSettingsNotice(read: read)
+                }
+            }
             if let catalog = read?.data {
                 if let pending = catalog.pending {
-                    Label(pending.target + " · " + (pending.phase == "waiting" ? L("等待电脑空闲", "Waiting for computer") : L("应用中", "Applying")), systemImage: "clock")
-                }
-                if let error = catalog.error { ErrorNotice(message: error) }
-                if catalog.entries.isEmpty { Text(L("此工作区尚无插件", "No plugins in this workspace")).foregroundStyle(.secondary) }
-                ForEach(catalog.entries) { plugin in
-                    Section {
-                        Toggle(isOn: Binding(get: { plugin.enabled }, set: { enabled in Task { await manage(plugin, enabled: enabled) } })) {
-                            Text(local(plugin.display_name)).font(.headline)
-                            if let version = plugin.version { Text(version).font(.caption).foregroundStyle(.secondary) }
-                        }.disabled(!writable)
-                        Text(local(plugin.description)).font(.subheadline)
-                        if plugin.state == "failed" { Label(L("加载失败", "Failed to load"), systemImage: "exclamationmark.triangle") }
-                        DisclosureGroup(L("插件详情", "Plugin details")) {
-                            Text(plugin.name).font(.footnote.monospaced()).textSelection(.enabled)
-                            ForEach(plugin.rows) { row in Text(local(row.name)) }
-                            ForEach(plugin.diagnostics, id: \.self) { Text($0).font(.callout).textSelection(.enabled) }
-                            if plugin.removable {
-                                Button(L("卸载插件", "Uninstall plugin"), role: .destructive) { removing = plugin }.disabled(!writable)
-                            }
+                    CrewdenSection {
+                        CrewdenRow(
+                            pending.target,
+                            subtitle: pending.phase == "waiting" ? L("等待电脑空闲", "Waiting for computer") : L("应用中", "Applying"),
+                            symbol: "clock",
+                            tone: .warm
+                        ) {
+                            ProgressView().controlSize(.small).tint(NanoTheme.accent)
                         }
                     }
                 }
-                Section(L("工作目录", "Workspace")) { Text(catalog.workspace).font(.footnote.monospaced()).textSelection(.enabled) }
+                CrewdenFeedbackBanner(error: catalog.error)
+                if catalog.entries.isEmpty {
+                    CrewdenSection(contentPadding: EdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)) {
+                        VStack(spacing: 8) {
+                            CrewdenIconBadge(symbol: "puzzlepiece.extension", tone: .neutral, size: 40)
+                            Text(L("此工作区尚无插件", "No plugins in this workspace"))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(NanoTheme.muted)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                ForEach(catalog.entries) { plugin in
+                    CrewdenSection {
+                        CrewdenToggleRow(
+                            title: local(plugin.display_name),
+                            subtitle: [plugin.version, local(plugin.description)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
+                            symbol: "puzzlepiece.extension.fill",
+                            tone: plugin.state == "failed" ? .danger : (plugin.enabled ? .brand : .neutral),
+                            isOn: Binding(get: { plugin.enabled }, set: { enabled in Task { await manage(plugin, enabled: enabled) } })
+                        )
+                        .disabled(!writable)
+
+                        if plugin.state == "failed" {
+                            CrewdenDivider()
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                                Text(L("加载失败", "Failed to load")).font(.caption.weight(.medium)).foregroundStyle(.red)
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                        }
+
+                        CrewdenDivider()
+                        DisclosureGroup(L("插件详情", "Plugin details")) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(plugin.name).font(.footnote.monospaced()).foregroundStyle(NanoTheme.muted).textSelection(.enabled)
+                                ForEach(plugin.rows) { row in
+                                    Text("· " + local(row.name)).font(.caption)
+                                }
+                                ForEach(plugin.diagnostics, id: \.self) { diag in
+                                    Text(diag).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                                }
+                                if plugin.removable {
+                                    Button(L("卸载插件", "Uninstall plugin"), role: .destructive) { removing = plugin }
+                                        .buttonStyle(.crewdenDestructiveFull)
+                                        .disabled(!writable)
+                                        .padding(.top, 4)
+                                }
+                            }
+                            .padding(.top, 8)
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                    }
+                }
+                CrewdenSection(L("工作目录", "Workspace"), contentPadding: EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)) {
+                    Text(catalog.workspace)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(NanoTheme.muted)
+                        .textSelection(.enabled)
+                }
             }
-        }.navigationTitle(L("插件", "Plugins")).navigationBarTitleDisplayMode(.inline)
+        }
+        .navigationTitle(L("插件", "Plugins")).navigationBarTitleDisplayMode(.inline)
         .confirmationDialog(removing.map { L("卸载", "Uninstall") + " " + local($0.display_name) + "?" } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { plugin in
             Button(L("确认卸载", "Confirm uninstall"), role: .destructive) { Task { await manage(plugin, enabled: nil) } }
         }

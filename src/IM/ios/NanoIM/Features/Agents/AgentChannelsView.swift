@@ -12,16 +12,37 @@ struct AgentChannelsView: View {
     @State private var deleting: AgentChannel?
     private var base: String { agentPath(agentID) + "/channels" }
     var body: some View {
-        List {
-            if let error { ErrorNotice(message: error); Button(L("重试", "Retry")) { Task { await load() } } }
-            if !loaded { ProgressView() }
-            if loaded && channels.isEmpty { ContentUnavailableView(L("暂无通道", "No channels"), systemImage: "point.3.connected.trianglepath.dotted") }
+        CrewdenFormPage {
+            CrewdenFeedbackBanner(error: error, retryTitle: L("重试", "Retry")) {
+                Task { await load() }
+            }
+            if !loaded {
+                CrewdenLoadingCard(title: L("正在加载外部通道…", "Loading channels…"))
+            }
+            if loaded && channels.isEmpty {
+                CrewdenSection(contentPadding: EdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)) {
+                    VStack(spacing: 10) {
+                        CrewdenIconBadge(symbol: "antenna.radiowaves.left.and.right", tone: .brand, size: 42)
+                        Text(L("暂无通道", "No channels")).font(.headline)
+                        Text(L("添加飞书或微信通道后，助手可在外部平台与你对话。", "Add a Feishu or WeChat channel so this assistant can reply outside Crewden."))
+                            .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
+                        if AgentChannel.canAddAnyChannel(in: channels) {
+                            Button { adding = true } label: { Label(L("添加通道", "Add channel"), systemImage: "plus") }
+                                .buttonStyle(.crewdenPrimary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
             ForEach(channels) { channel in
-                Section(channel.providerTitle) {
+                CrewdenSection(channel.providerTitle) {
                     if channel.isRemoval { removal(channel) } else { active(channel) }
                 }
             }
-            Section { Text(L("每个 Agent 每种 provider 仅一个通道。凭据由节点安全存储；删除通道保留聊天历史。", "One channel per provider per Agent. Credentials use node secure storage. Removing a channel preserves chat history.")).font(.caption).foregroundStyle(.secondary) }
+            Text(L("每个 Agent 每种 provider 仅一个通道。凭据由节点安全存储；删除通道保留聊天历史。", "One channel per provider per Agent. Credentials use node secure storage. Removing a channel preserves chat history."))
+                .font(.caption)
+                .foregroundStyle(NanoTheme.muted)
+                .padding(.horizontal, 4)
         }
         .navigationTitle(L("外部通道", "Channels")).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .toolbar {
@@ -47,54 +68,128 @@ struct AgentChannelsView: View {
         .task(id: scenePhase) { guard scenePhase == .active else { return }; var firstLoad = true; repeat { await load(clearError: firstLoad); firstLoad = false; try? await Task.sleep(for: .seconds(3)) } while !Task.isCancelled }
     }
     @ViewBuilder private func active(_ channel: AgentChannel) -> some View {
-        LabeledContent(channel.identityLabel, value: channel.maskedIdentitySummary)
+        CrewdenKeyValueRow(label: channel.identityLabel, value: channel.maskedIdentitySummary, monospaced: true, selectable: true)
         if channel.isWeChat {
+            CrewdenDivider()
             Text(L("仅限扫码绑定者本人 1:1 私聊；如需更换绑定微信号或重新授权，请在网页端或桌面端扫码。", "Owner 1:1 DM only. To re-bind or renew WeChat authorization, scan QR on Web or Desktop."))
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(NanoTheme.muted)
+                .padding(.horizontal, 14).padding(.vertical, 9)
         }
-        LabeledContent(L("期望状态", "Desired state"), value: channel.enabled == true ? L("启用", "Enabled") : L("停用", "Disabled"))
-        LabeledContent(L("配置版本 / 同步", "Revision / sync"), value: "\(channel.channel_revision ?? 0) · \(channel.sync_state ?? "unknown")")
+        CrewdenDivider()
+        CrewdenKeyValueRow(label: L("期望状态", "Desired state"), value: channel.enabled == true ? L("启用", "Enabled") : L("停用", "Disabled"))
+        CrewdenDivider()
+        CrewdenKeyValueRow(label: L("配置版本 / 同步", "Revision / sync"), value: "\(channel.channel_revision ?? 0) · \(channel.sync_state ?? "unknown")")
+        CrewdenDivider()
         if let observed = channel.observed {
-            LabeledContent(observed.status_stale == true ? L("最后已知连接状态", "Last known connection state") : L("实际连接状态", "Observed connection state"), value: connectionLabel(observed.connection_state))
-            NanoDateTime(value: observed.status_updated_at).font(.caption).foregroundStyle(.secondary)
-            if observed.status_stale == true { Text(L("节点离线或状态已过期；此状态并非当前连接确认。", "Node offline or status stale; this is not a current connection confirmation.")).font(.caption) }
-            if let message = observed.status_message, !message.isEmpty { Text(message) }
-            if let code = observed.status_code, !code.isEmpty { Text(code).font(.caption).textSelection(.enabled) }
-            if channel.isFeishu, observed.diagnostics_state == "unknown" { Text(L("权限状态暂时无法确认。可重连后重试诊断。", "Permission status is unknown. Reconnect to retry diagnostics.")) }
+            CrewdenRow(
+                observed.status_stale == true ? L("最后已知连接状态", "Last known connection state") : L("实际连接状态", "Observed connection state"),
+                subtitle: observed.status_message
+            ) {
+                CrewdenStatusPill(
+                    text: connectionLabel(observed.connection_state),
+                    tone: observed.connection_state == "connected" ? .success : (observed.connection_state == "failed" ? .danger : .warm)
+                )
+            }
+            HStack {
+                Text(L("状态更新时间", "Status updated")).font(.caption).foregroundStyle(NanoTheme.muted)
+                Spacer()
+                NanoDateTime(value: observed.status_updated_at).font(.caption)
+            }
+            .padding(.horizontal, 14).padding(.bottom, 8)
+            if observed.status_stale == true {
+                Text(L("节点离线或状态已过期；此状态并非当前连接确认。", "Node offline or status stale; this is not a current connection confirmation."))
+                    .font(.caption).foregroundStyle(.orange).padding(.horizontal, 14).padding(.bottom, 8)
+            }
+            if let code = observed.status_code, !code.isEmpty {
+                Text(code).font(.caption.monospaced()).foregroundStyle(NanoTheme.muted).textSelection(.enabled)
+                    .padding(.horizontal, 14).padding(.bottom, 8)
+            }
+            if channel.isFeishu, observed.diagnostics_state == "unknown" {
+                Text(L("权限状态暂时无法确认。可重连后重试诊断。", "Permission status is unknown. Reconnect to retry diagnostics."))
+                    .font(.caption).foregroundStyle(NanoTheme.muted).padding(.horizontal, 14).padding(.bottom, 8)
+            }
             ForEach(observed.checks ?? []) { check in
+                CrewdenDivider()
                 DisclosureGroup(check.check_id + " · " + check.state) {
-                    Text(check.effect)
-                    if check.check_id == "feishu.receive_group_message" && check.state == "missing" { Text(L("未 @Bot 的普通群消息不会进入 Agent 上下文。", "Group messages without @Bot do not enter Agent context.")) }
-                    Text(check.remediation)
-                    Text(L("建议权限", "Recommended scopes") + ": " + check.required.recommended_scopes.joined(separator: ", "))
-                    ForEach(Array(check.required.accepted_scope_sets.enumerated()), id: \.offset) { _, scopes in Text(scopes.joined(separator: " + ")).font(.caption) }
-                }.textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(check.effect).font(.caption)
+                        if check.check_id == "feishu.receive_group_message" && check.state == "missing" {
+                            Text(L("未 @Bot 的普通群消息不会进入 Agent 上下文。", "Group messages without @Bot do not enter Agent context.")).font(.caption).foregroundStyle(.orange)
+                        }
+                        Text(check.remediation).font(.caption).foregroundStyle(NanoTheme.muted)
+                        Text(L("建议权限", "Recommended scopes") + ": " + check.required.recommended_scopes.joined(separator: ", ")).font(.caption2).foregroundStyle(NanoTheme.muted)
+                        ForEach(Array(check.required.accepted_scope_sets.enumerated()), id: \.offset) { _, scopes in
+                            Text(scopes.joined(separator: " + ")).font(.caption2.monospaced()).foregroundStyle(NanoTheme.muted)
+                        }
+                    }.padding(.top, 6)
+                }
+                .font(.caption.weight(.medium))
+                .textSelection(.enabled)
+                .padding(.horizontal, 14).padding(.vertical, 10)
             }
-        } else { Text(L("连接状态尚未报告", "Connection status has not been reported")) }
-        if let failure = channel.apply_error { ErrorNotice(message: failure.code + ": " + failure.message) }
-        HStack {
-            if channel.canEditInApp {
-                Button(L("编辑", "Edit")) { editing = channel }
-            }
-            Spacer()
-            Button(channel.enabled == true ? L("停用", "Disable") : L("启用", "Enable")) { Task { await toggle(channel) } }
-            if channel.canReconnect {
-                Button(L("重连", "Reconnect")) { Task { await action(channel, removal: false) } }
-            }
-        }.disabled(busy).buttonStyle(.borderless)
-        Button(L("删除通道", "Delete channel"), role: .destructive) { deleting = channel }.disabled(busy)
-        if let permissionsURL = channel.feishuPermissionsURL {
-            Link(L("检查飞书开放平台权限", "Check Feishu permissions"), destination: permissionsURL)
+        } else {
+            Text(L("连接状态尚未报告", "Connection status has not been reported"))
+                .font(.caption).foregroundStyle(NanoTheme.muted).padding(14)
         }
+        if let failure = channel.apply_error {
+            CrewdenFeedbackBanner(error: failure.code + ": " + failure.message)
+                .padding(.horizontal, 14).padding(.bottom, 8)
+        }
+        CrewdenDivider()
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if channel.canEditInApp {
+                    Button(L("编辑", "Edit")) { editing = channel }
+                        .buttonStyle(.crewdenSecondary)
+                }
+                Button(channel.enabled == true ? L("停用", "Disable") : L("启用", "Enable")) { Task { await toggle(channel) } }
+                    .buttonStyle(.crewdenOutline)
+                if channel.canReconnect {
+                    Button(L("重连", "Reconnect")) { Task { await action(channel, removal: false) } }
+                        .buttonStyle(.crewdenOutline)
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 8) {
+                Button(L("删除通道", "Delete channel"), role: .destructive) { deleting = channel }
+                    .buttonStyle(.crewdenDestructive)
+                if let permissionsURL = channel.feishuPermissionsURL {
+                    Link(destination: permissionsURL) {
+                        Label(L("检查飞书权限", "Feishu permissions"), systemImage: "arrow.up.right.square")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(NanoTheme.accent)
+                            .padding(.horizontal, 11).padding(.vertical, 7)
+                            .background(NanoTheme.softAccent, in: Capsule())
+                    }
+                }
+            }
+        }
+        .disabled(busy)
+        .padding(14)
     }
     @ViewBuilder private func removal(_ channel: AgentChannel) -> some View {
-        Text(L("通道正在删除；等待节点实际停止连接。", "Channel removal is pending until the node actually stops its connection."))
-        LabeledContent(channel.identityLabel, value: channel.removalIdentitySummary)
-        LabeledContent(L("删除状态", "Removal state"), value: channel.apply_state ?? "pending")
-        LabeledContent(L("删除版本", "Removal revision"), value: String(channel.deletion_manifest_revision ?? 0))
-        if let failure = channel.apply_error { ErrorNotice(message: failure.code + ": " + failure.message) }
-        Button(L("重试停止与删除", "Retry stop and removal")) { Task { await action(channel, removal: true) } }.disabled(busy)
+        VStack(alignment: .leading, spacing: 6) {
+            CrewdenStatusPill(text: L("删除中", "Removing"), tone: .warm)
+            Text(L("通道正在删除；等待节点实际停止连接。", "Channel removal is pending until the node actually stops its connection."))
+                .font(.caption).foregroundStyle(NanoTheme.muted)
+        }
+        .padding(14)
+        CrewdenDivider()
+        CrewdenKeyValueRow(label: channel.identityLabel, value: channel.removalIdentitySummary, monospaced: true)
+        CrewdenDivider()
+        CrewdenKeyValueRow(label: L("删除状态", "Removal state"), value: channel.apply_state ?? "pending")
+        CrewdenDivider()
+        CrewdenKeyValueRow(label: L("删除版本", "Removal revision"), value: String(channel.deletion_manifest_revision ?? 0))
+        if let failure = channel.apply_error {
+            CrewdenFeedbackBanner(error: failure.code + ": " + failure.message)
+                .padding(.horizontal, 14).padding(.bottom, 8)
+        }
+        CrewdenDivider()
+        Button(L("重试停止与删除", "Retry stop and removal")) { Task { await action(channel, removal: true) } }
+            .buttonStyle(.crewdenSecondaryFull)
+            .disabled(busy)
+            .padding(14)
     }
     private func connectionLabel(_ state: String) -> String {
         switch state { case "connected": return L("已连接", "Connected"); case "limited": return L("连接受限", "Limited"); case "connecting": return L("连接中", "Connecting"); case "reconnecting": return L("正在重连", "Reconnecting"); case "failed": return L("连接失败", "Failed"); case "disabled": return L("已停用", "Disabled"); default: return state }
@@ -139,32 +234,44 @@ private struct AgentChannelAddPicker: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        List {
-            Section(L("选择外部通道类型", "Choose channel provider")) {
+        CrewdenFormPage {
+            CrewdenSection(L("选择外部通道类型", "Choose channel provider")) {
                 if existingProviders.contains("feishu") {
-                    LabeledContent(L("飞书", "Feishu"), value: L("已添加", "Added")).foregroundStyle(.secondary)
+                    CrewdenRow(L("飞书", "Feishu"), subtitle: L("已添加", "Added"), symbol: "paperplane.fill", tone: .neutral) {
+                        CrewdenStatusPill(text: L("已添加", "Added"), tone: .neutral)
+                    }
                 } else {
                     NavigationLink {
                         AgentChannelEditor(client: client, agentID: agentID)
                     } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(L("飞书", "Feishu")).font(.headline)
-                            Text(L("连接飞书开放平台应用机器人", "Connect a Feishu Open Platform bot")).font(.caption).foregroundStyle(.secondary)
-                        }
+                        CrewdenNavRow(
+                            title: L("飞书", "Feishu"),
+                            subtitle: L("连接飞书开放平台应用机器人", "Connect a Feishu Open Platform bot"),
+                            symbol: "paperplane.fill",
+                            tone: .brand
+                        )
                     }
+                    .buttonStyle(.plain)
                 }
 
+                CrewdenDivider()
+
                 if existingProviders.contains("wechat") {
-                    LabeledContent(L("微信", "WeChat"), value: L("已添加", "Added")).foregroundStyle(.secondary)
+                    CrewdenRow(L("微信", "WeChat"), subtitle: L("已添加", "Added"), symbol: "message.fill", tone: .neutral) {
+                        CrewdenStatusPill(text: L("已添加", "Added"), tone: .neutral)
+                    }
                 } else {
                     NavigationLink {
                         WeChatWebSetupGuideView()
                     } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(L("微信", "WeChat")).font(.headline)
-                            Text(L("手机微信扫码绑定专属机器人，仅限本人 1:1 私聊", "Scan QR with personal WeChat; owner 1:1 DM only")).font(.caption).foregroundStyle(.secondary)
-                        }
+                        CrewdenNavRow(
+                            title: L("微信", "WeChat"),
+                            subtitle: L("手机微信扫码绑定专属机器人，仅限本人 1:1 私聊", "Scan QR with personal WeChat; owner 1:1 DM only"),
+                            symbol: "message.fill",
+                            tone: .success
+                        )
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -182,16 +289,25 @@ private struct WeChatWebSetupGuideView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        List {
-            Section(L("前往网页端或桌面端扫码绑定", "Scan QR on Web or Desktop")) {
+        CrewdenFormPage {
+            CrewdenHeroCard(tint: NanoTheme.softAccent.opacity(0.65)) {
+                HStack(spacing: 10) {
+                    CrewdenIconBadge(symbol: "qrcode", tone: .brand, size: 34)
+                    Text(L("前往网页端或桌面端扫码绑定", "Scan QR on Web or Desktop"))
+                        .font(.headline)
+                }
                 Text(L("个人微信通道需要使用手机微信摄像头现场扫描屏幕二维码完成授权，无需填写 App ID 或密钥。", "Personal WeChat binding uses your phone camera to scan a live QR code on screen — no App ID or secret required."))
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            CrewdenSection(L("操作步骤", "Steps"), contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
                 Text(L("请在电脑浏览器或桌面端打开 Crewden → 进入该助手设置 → 外部通道 → 选择「微信」完成扫码。绑定成功后，你可以在 iPhone 上实时查看连接状态，并随时启用、停用、重连或删除。", "Open Crewden on your computer browser or desktop app → Assistant Settings → External Channels → WeChat to scan. Once bound, you can view status and enable, disable, reconnect, or delete it right here on iPhone."))
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(NanoTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Section {
-                Button(L("知道了", "Got it")) { dismiss() }
-            }
+            Button(L("知道了", "Got it")) { dismiss() }
+                .buttonStyle(.crewdenPrimaryFull)
         }
         .navigationTitle(L("绑定微信", "Bind WeChat"))
         .navigationBarTitleDisplayMode(.inline)
@@ -216,36 +332,77 @@ struct AgentChannelEditor: View {
     private var dirty: Bool { !saved && (appID != (existing?.config?["app_id"] ?? "") || enabled != (existing?.enabled ?? true) || !secret.isEmpty || (existing != nil && replace)) }
     private var needsSecret: Bool { existing == nil || replace || appID != baseline?.config?["app_id"] }
     var body: some View {
-        Form {
-            Section(L("飞书机器人", "Feishu bot")) {
-                Text(L("在飞书开放平台创建应用、启用机器人及长连接。节点必须具备安全凭据存储。", "Create an app on Feishu Open Platform, enable its bot and long connection. The node must support secure credential storage."))
-                Link(L("打开飞书开放平台", "Open Feishu Open Platform"), destination: URL(string: "https://open.feishu.cn/page/launcher?from=backend_oneclick")!)
-                TextField("App ID", text: $appID).textInputAutocapitalization(.never).autocorrectionDisabled()
-                Toggle(L("启用通道", "Enable channel"), isOn: $enabled)
-                if existing != nil { Toggle(L("替换密钥", "Replace secret"), isOn: $replace).disabled(appID != baseline?.config?["app_id"]) }
-                if needsSecret { SecureField("App Secret", text: $secret).textInputAutocapitalization(.never).autocorrectionDisabled() }
-                Text(L("已保存的密钥不可读取。修改 App ID 必须提供新密钥；提交后输入的密钥立即清除。", "Saved secrets cannot be read. Changing App ID requires a new secret. Entered secrets are cleared after submission.")).font(.caption).foregroundStyle(.secondary)
-            }
-            Section {
-                if let latest {
-                    DisclosureGroup(L("最新服务器配置", "Latest server configuration")) {
-                        LabeledContent("App ID", value: latest.config?["app_id"] ?? "—")
-                        LabeledContent(L("启用", "Enabled"), value: latest.enabled == true ? L("是", "Yes") : L("否", "No"))
-                        LabeledContent(L("版本", "Revision"), value: String(latest.channel_revision ?? 0))
+        CrewdenFormPage {
+            CrewdenSection(
+                L("飞书机器人", "Feishu bot"),
+                footer: L("已保存的密钥不可读取。修改 App ID 必须提供新密钥；提交后输入的密钥立即清除。", "Saved secrets cannot be read. Changing App ID requires a new secret. Entered secrets are cleared after submission.")
+            ) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(L("在飞书开放平台创建应用、启用机器人及长连接。节点必须具备安全凭据存储。", "Create an app on Feishu Open Platform, enable its bot and long connection. The node must support secure credential storage."))
+                        .font(.caption)
+                        .foregroundStyle(NanoTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Link(destination: URL(string: "https://open.feishu.cn/page/launcher?from=backend_oneclick")!) {
+                        Label(L("打开飞书开放平台", "Open Feishu Open Platform"), systemImage: "arrow.up.right.square")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(NanoTheme.accent)
+                            .padding(.horizontal, 11).padding(.vertical, 6)
+                            .background(NanoTheme.softAccent, in: Capsule())
                     }
                 }
-                if let error { ErrorNotice(message: error) }
-                if conflict {
-                    Button(L("重读通道版本，保留表单", "Reload channel version and keep form")) { Task { await reload() } }
-                } else if saved {
-                    Text(L("期望配置已保存。请返回查看实际连接与诊断。", "Desired configuration saved. Return to check the actual connection and diagnostics."))
-                    Button(L("完成", "Done")) { dismiss() }
-                } else {
-                    Button(L("保存", "Save")) { Task { await save() } }.disabled(busy || appID.trimmingCharacters(in: .whitespaces).isEmpty || (needsSecret && secret.isEmpty))
+                .padding(14)
+
+                CrewdenDivider()
+                CrewdenFieldRow(label: "App ID", prompt: "cli_...", text: $appID, monospaced: true, autocapitalization: .never, autocorrectionDisabled: true)
+                CrewdenDivider()
+                CrewdenToggleRow(title: L("启用通道", "Enable channel"), isOn: $enabled)
+                if existing != nil {
+                    CrewdenDivider()
+                    CrewdenToggleRow(title: L("替换密钥", "Replace secret"), isOn: $replace)
+                        .disabled(appID != baseline?.config?["app_id"])
                 }
-                if busy { ProgressView() }
+                if needsSecret {
+                    CrewdenDivider()
+                    CrewdenFieldRow(label: "App Secret", prompt: L("输入飞书 App Secret", "Enter Feishu App Secret"), text: $secret, secure: true)
+                }
             }
-        }.navigationTitle(existing == nil ? L("添加通道", "Add channel") : L("编辑通道", "Edit channel"))
+
+            if let latest {
+                CrewdenSection(L("最新服务器配置", "Latest server configuration")) {
+                    CrewdenKeyValueRow(label: "App ID", value: latest.config?["app_id"] ?? "—", monospaced: true)
+                    CrewdenDivider()
+                    CrewdenKeyValueRow(label: L("启用", "Enabled"), value: latest.enabled == true ? L("是", "Yes") : L("否", "No"))
+                    CrewdenDivider()
+                    CrewdenKeyValueRow(label: L("版本", "Revision"), value: String(latest.channel_revision ?? 0))
+                }
+            }
+
+            CrewdenFeedbackBanner(
+                error: error,
+                notice: saved ? L("期望配置已保存。请返回查看实际连接与诊断。", "Desired configuration saved. Return to check the actual connection and diagnostics.") : nil
+            )
+
+            if conflict {
+                Button(L("重读通道版本，保留表单", "Reload channel version and keep form")) { Task { await reload() } }
+                    .buttonStyle(.crewdenSecondaryFull)
+            } else if saved {
+                Button(L("完成", "Done")) { dismiss() }
+                    .buttonStyle(.crewdenPrimaryFull)
+            } else {
+                Button {
+                    Task { await save() }
+                } label: {
+                    HStack(spacing: 6) {
+                        if busy { ProgressView().controlSize(.mini).tint(NanoTheme.surface) }
+                        Text(busy ? L("保存中…", "Saving…") : L("保存", "Save"))
+                    }
+                }
+                .buttonStyle(.crewdenPrimaryFull)
+                .disabled(busy || appID.trimmingCharacters(in: .whitespaces).isEmpty || (needsSecret && secret.isEmpty))
+            }
+        }
+        .navigationTitle(existing == nil ? L("添加通道", "Add channel") : L("编辑通道", "Edit channel"))
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button(L("取消", "Cancel")) { if dirty { confirmCancel = true } else { secret = ""; dismiss() } } }
             ToolbarItem(placement: .confirmationAction) { if !saved && !conflict { Button(L("保存", "Save")) { Task { await save() } }.disabled(busy || appID.trimmingCharacters(in: .whitespaces).isEmpty || (needsSecret && secret.isEmpty)) } }
