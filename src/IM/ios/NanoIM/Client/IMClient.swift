@@ -41,26 +41,27 @@ actor IMClient {
         }
         let _: Result = try await send("/im/v1/me/timezone", method: "PATCH", body: ["timezone": timezone])
     }
-    func get<T: IMHTTPReply>(_ path: String, query: IMQuery = .empty) async throws -> T {
-        try await decode(path, query: query)
+    func get<T: IMHTTPReply>(_ path: String, query: IMQuery = .empty, timeout: TimeInterval? = nil) async throws -> T {
+        try await decode(path, query: query, timeout: timeout)
     }
-    func send<T: IMHTTPReply, B: IMHTTPBody>(_ path: String, method: String = "POST", body: B) async throws -> T {
-        try await decode(path, method: method, body: .json(try JSONEncoder().encode(body)), requests: B.imRequests)
+    func send<T: IMHTTPReply, B: IMHTTPBody>(_ path: String, method: String = "POST", body: B, timeout: TimeInterval? = nil) async throws -> T {
+        try await decode(path, method: method, body: .json(try JSONEncoder().encode(body)), requests: B.imRequests, timeout: timeout)
     }
-    func delete<T: IMHTTPReply>(_ path: String, query: IMQuery = .empty) async throws -> T {
-        try await decode(path, method: "DELETE", query: query)
+    func delete<T: IMHTTPReply>(_ path: String, query: IMQuery = .empty, timeout: TimeInterval? = nil) async throws -> T {
+        try await decode(path, method: "DELETE", query: query, timeout: timeout)
     }
     /// Persisted message bytes and binary uploads use their specific wire operation on replay.
     func encodedRequest<T: IMHTTPReply>(_ operation: IMNativeOperation, _ path: String, body: IMHTTPPayload,
-                                        query: IMQuery = .empty, idempotencyKey: String? = nil) async throws -> T {
+                                        query: IMQuery = .empty, idempotencyKey: String? = nil, timeout: TimeInterval? = nil) async throws -> T {
         try await decode(path, method: operation.method, body: body, query: query,
-                         idempotencyKey: idempotencyKey, requests: [operation])
+                         idempotencyKey: idempotencyKey, requests: [operation], timeout: timeout)
     }
     private func decode<T: IMHTTPReply>(_ path: String, method: String = "GET", body: IMHTTPPayload = .none,
-                                         query: IMQuery = .empty, idempotencyKey: String? = nil, requests: Set<IMNativeOperation>? = nil) async throws -> T {
+                                         query: IMQuery = .empty, idempotencyKey: String? = nil,
+                                         requests: Set<IMNativeOperation>? = nil, timeout: TimeInterval? = nil) async throws -> T {
         let projections = requests.map(T.imReplies.intersection) ?? T.imReplies
         let (data, response) = try await session.request(path: path, method: method, body: body, query: query.items,
-                                                  idempotencyKey: idempotencyKey, operations: projections)
+                                                  idempotencyKey: idempotencyKey, operations: projections, timeout: timeout)
         try IMHTTPRoute.validateReply(data, path: path, method: method, operations: projections, status: response.statusCode)
         return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data)
     }

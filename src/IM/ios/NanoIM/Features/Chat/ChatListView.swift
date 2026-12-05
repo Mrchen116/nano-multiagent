@@ -197,6 +197,7 @@ struct ChatListView: View {
                         if chat?.run_state == "running" { Label(L("进行中", "Running"), systemImage: "ellipsis.circle").font(.caption).foregroundStyle(NanoTheme.accent) }
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let chat, store.hasFailedSends(chat.id) { FailedSendBadgeView() }
                         Text(chat.flatMap(preview) ?? emptyPrompt)
                             .font(.subheadline).foregroundStyle(NanoTheme.ink.opacity(0.8)).lineLimit(2)
                         Spacer(minLength: 0)
@@ -242,6 +243,7 @@ struct ChatListView: View {
                         if let time = chat.last_message_at { NanoTimestamp(value: time) }
                     }
                     HStack(spacing: 6) {
+                        if store.hasFailedSends(chat.id) { FailedSendBadgeView() }
                         if chat.run_state == "running" { Label(L("进行中", "Running"), systemImage: "ellipsis.circle").font(.caption).foregroundStyle(NanoTheme.accent) }
                         Text(preview(chat) ?? L("开始聊天", "Start a conversation"))
                             .font(.subheadline).foregroundStyle(NanoTheme.muted).lineLimit(1)

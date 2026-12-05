@@ -48,7 +48,7 @@ struct InteractionDraft: Codable, Sendable {
 
 extension IMClient {
     func interactionDraft(_ cid: String, messageID: String) async throws -> InteractionDraft {
-        try await get("/im/v1/conversations/\(cid.pathComponent)/messages/\(messageID.pathComponent)/interaction-state")
+        try await get("/im/v1/conversations/\(cid.pathComponent)/messages/\(messageID.pathComponent)/interaction-state", timeout: Self.interactionDraftTimeout)
     }
     func saveInteractionDraft(_ cid: String, messageID: String, revision: Int, state: [String: JSONValue]) async throws -> InteractionDraft {
         struct Body: Encodable, Sendable, IMHTTPBody {
@@ -56,7 +56,7 @@ extension IMClient {
             let expected_draft_revision: Int; let state: [String: JSONValue]
         }
         return try await send("/im/v1/conversations/\(cid.pathComponent)/messages/\(messageID.pathComponent)/interaction-state", method: "PUT",
-                              body: Body(expected_draft_revision: revision, state: state))
+                              body: Body(expected_draft_revision: revision, state: state), timeout: Self.interactionDraftTimeout)
     }
 }
 

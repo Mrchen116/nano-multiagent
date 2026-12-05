@@ -334,11 +334,29 @@ actor Session {
     }
 
     func request(path: String, method: String = "GET", body: IMHTTPPayload = .none,
-                 query: [URLQueryItem] = [], idempotencyKey: String? = nil, operations: Set<IMNativeOperation>? = nil) async throws -> (Data, HTTPURLResponse) {
+                 query: [URLQueryItem] = [], idempotencyKey: String? = nil, operations: Set<IMNativeOperation>? = nil,
+                 timeout: TimeInterval? = nil) async throws -> (Data, HTTPURLResponse) {
+        if let timeout, timeout > 0 {
+            return try await withRequestTimeout(timeout) {
+                try await self.performAuthenticatedRequest(
+                    path: path, method: method, body: body, query: query,
+                    idempotencyKey: idempotencyKey, operations: operations, timeout: timeout
+                )
+            }
+        }
+        return try await performAuthenticatedRequest(
+            path: path, method: method, body: body, query: query,
+            idempotencyKey: idempotencyKey, operations: operations, timeout: timeout
+        )
+    }
+
+    private func performAuthenticatedRequest(path: String, method: String, body: IMHTTPPayload,
+                                             query: [URLQueryItem], idempotencyKey: String?,
+                                             operations: Set<IMNativeOperation>?, timeout: TimeInterval?) async throws -> (Data, HTTPURLResponse) {
         let expected = generation
         if stored == nil { stored = try credentials.load() }
         guard stored != nil else { throw APIError(status: 401, detail: L("请重新登录。", "Please sign in again.")) }
-        var request = try makeRequest(path: path, method: method, body: body, query: query, operations: operations)
+        var request = try makeRequest(path: path, method: method, body: body, query: query, operations: operations, timeout: timeout)
         if access == nil { _ = try await refresh() }
         guard generation == expected else { throw CancellationError() }
         if let idempotencyKey { request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key") }
@@ -349,6 +367,20 @@ actor Session {
             guard generation == expected else { throw CancellationError() }
             request.setValue("Bearer \(access ?? "")", forHTTPHeaderField: "Authorization")
             return try await tracked(request, expected: expected)
+        }
+    }
+
+    /// Bounds an authenticated request—including any single-flight token refresh wait—to `timeout` seconds.
+    private func withRequestTimeout<T: Sendable>(_ timeout: TimeInterval, operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(max(1, timeout * 1_000_000_000)))
+                throw URLError(.timedOut)
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else { throw CancellationError() }
+            return first
         }
     }
 
@@ -414,7 +446,7 @@ actor Session {
                         operations: B.imRequests.intersection([operation]))
     }
 
-    private func makeRequest(path: String, method: String, body: IMHTTPPayload, query: [URLQueryItem] = [], operations: Set<IMNativeOperation>? = nil) throws -> URLRequest {
+    private func makeRequest(path: String, method: String, body: IMHTTPPayload, query: [URLQueryItem] = [], operations: Set<IMNativeOperation>? = nil, timeout: TimeInterval? = nil) throws -> URLRequest {
         guard path.hasPrefix("/im/"), !path.hasPrefix("//"),
               var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
         // Feature paths are composed from server IDs; preserve explicit query strings for resource URLs.
@@ -425,6 +457,7 @@ actor Session {
         guard let url = components.url else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        if let timeout, timeout > 0 { request.timeoutInterval = timeout }
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         try IMHTTPRoute.encode(body, into: &request, operations: operations)
