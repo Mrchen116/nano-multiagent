@@ -31,7 +31,8 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 it('explains that chat retains messages without processing them while stopping',async()=>{
   setLanguage('en');vi.stubGlobal('fetch',vi.fn(async()=>Response.json(snapshot('disabled','stopping',2))));
   render(withQueryClient(new QueryClient(), <AgentLifecycleChatNotice agentId="a" name="Assistant" />));
-  await screen.findByText('Messages are kept, but this Agent will not process them.');
+  await screen.findByText('Assistant · Disabled');
+  await screen.findByText('New messages are kept, but this Agent will not process them.');
   expect(screen.queryByRole('button')).toBeNull();
 });
 it('stops while offline without saving a draft and cannot enable until cleanup is confirmed', async () => {
