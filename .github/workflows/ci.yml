@@ -20,10 +20,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Check change unit
         env:
+          GITHUB_BASE_REF: ${{ github.base_ref }}
           GITHUB_HEAD_REF: ${{ github.head_ref }}
-        run: python3 scripts/check_change_unit_archived.py --head-ref "$GITHUB_HEAD_REF"
+          GITHUB_PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 scripts/check_change_unit_archived.py --base-ref "$GITHUB_BASE_REF" --head-ref "$GITHUB_HEAD_REF"
 
   changes:
     name: Detect affected CI scopes

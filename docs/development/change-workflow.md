@@ -4,7 +4,29 @@
 
 ## 什么时候不建 unit
 
-小修与 change unit 的判据见 [通用流程](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#什么时候不建-unit)。用户能够感知到错误行为时，建立 bugfix unit。
+本仓对 [通用流程的小修判据](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#什么时候不建-unit) 作如下显式收紧与覆盖：
+
+- **通用小修判据不授予 Agent 自行跳过权**：凡涉及代码、产品行为、UI、契约、脚本或评测的变更，本仓默认一律建立 change unit 并按流程推进；是否免建 unit 或改走快速开发须由用户明确提出。
+- **纯文档免建 unit**：仅修改 `docs/` 或 `*.md`（排除随包运行资产 `packages/*/assets/`、`apps/*/assets/`）的纯文档与研究笔记 PR，可直接提交，不要求 change unit。
+- **极窄代码小修豁免**：仅在用户明确指示（或开源贡献者提交极窄修复）且同时满足下方 [PR 归档与产物门禁](#pr-归档与产物门禁) 全部机械阈值时，才允许非 `unit/` 分支免建 unit。
+
+## PR 归档与产物门禁
+
+本仓 CI 的 `Change unit is archived` job（[`scripts/check_change_unit_archived.py`](../../scripts/check_change_unit_archived.py)）对**所有修改代码的 PR** 生效，面向项目维护者与所有开源贡献者统一执行：
+
+1. **常规代码 PR（必须走 change unit）**：
+   - 分支名使用 `unit/<type>-<num>-<slug>`（兼容 `codex/<type>-<num>-<slug>`，其中 `<type>` 为 `feat` / `bugfix` / `refactor` / `perf`），且唯一归档目录位于 `docs/changes/archive/<type>-<num>[-<slug>]/`。
+   - 归档目录须包含对应路径的最小闭环产物（均须非空）：
+     - **Full（事前设计）**：首文档（`spec.md` / `incident.md` / `motivation.md`）+ `design.md` + `design-review.md`（末轮 `## Round` 的 `### Verdict` 明确为 `Approved`）+ `review.md`。
+     - **Bugfix lite**：`fix.md` + `review.md`。
+     - **Fast-close（事后补 unit）**：首文档 + 首部标明 `As-built Design` / `事后形成` 的 `design.md` + `review.md`。
+2. **极窄机械豁免（仅限非 `unit/` 分支的极小代码改动）**：
+   - 须**同时满足**以下 5 项条件，任一项超限均须改建 change unit：
+     1. PR 正文或提交说明中（非 HTML 注释内）显式声明 `No-Unit-Reason: <非空具体理由>`；
+     2. 变更的非纯文档代码文件数 `<= 2`；
+     3. 变更代码文件的总增删行数 `<= 30`（二进制文件不可豁免）；
+     4. 未新增功能代码文件（允许新增测试文件，但计入上述文件数与行数上限）；
+     5. 未触及 `packages/product-contracts/`。
 
 ## 开发基线与 PR 目标
 
@@ -47,7 +69,7 @@ PR 触及共享契约（`packages/product-contracts`）、共享向量（`src/IM
 
 ## 收尾
 
-本地 CI 以 [当前 CI 工作流](../../.github/workflows/ci.yml) 为准，按实际 job 命令执行。涉及受影响产品面时确认已按 [随包内置 Skill 同步](#随包内置-skill-同步) 完成更新。PR 的独立 job `Change unit is archived` 与后端测试并行，检查符合 unit 分支格式的 change 已归档。CI 和 [文档检查](../../scripts/docs-check) 都在 Nano checkout 内运行。远端 CI 结束后交棒给人审查和合并。
+本地 CI 以 [当前 CI 工作流](../../.github/workflows/ci.yml) 为准，按实际 job 命令执行。涉及受影响产品面时确认已按 [随包内置 Skill 同步](#随包内置-skill-同步) 完成更新。创建 PR（含 GitHub 网页与 CLI/Agent 提交）统一按 [PR 中文描述模板](../../.github/pull_request_template.md) 填写，包含 Change Unit 编号与名称（或豁免说明），并用中文与用户侧语言分点简述变化。PR 的独立 job `Change unit is archived` 与后端测试并行，对所有修改代码的 PR 校验归档闭环产物或极窄豁免边界。CI 和 [文档检查](../../scripts/docs-check) 都在 Nano checkout 内运行。远端 CI 结束后交棒给人审查和合并。
 
 ### PR 合入后的 worktree 清理
 
