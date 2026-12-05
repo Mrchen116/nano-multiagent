@@ -133,6 +133,8 @@ def test_docs_and_pure_python_paths_skip_heavy_jobs(path: str) -> None:
         "scripts/generate-client-contracts.ts",
         "scripts/contract-inventory/index.ts",
         "unknown-top-level/file.txt",
+        "e2e.sh",
+        "unknown/e2e_probe.py",
     ],
 )
 def test_shared_infrastructure_and_unclassified_paths_trigger_full_ci(
@@ -145,6 +147,7 @@ def test_shared_infrastructure_and_unclassified_paths_trigger_full_ci(
     ("path", "expected_true"),
     [
         ("scripts/docs_check.py", {"repo_contracts"}),
+        ("scripts/e2e.py", {"repo_contracts"}),
         ("scripts/check_platform_parity.py", {"repo_contracts"}),
         ("tests/contract/test_runtime_dependency_contract.py", {"repo_contracts"}),
         ("tests/contract/test_client_contract_parity.py", {"repo_contracts"}),
@@ -155,6 +158,7 @@ def test_shared_infrastructure_and_unclassified_paths_trigger_full_ci(
         ),
         ("config/e2e/gateway.yaml", {"backend_tests"}),
         ("evals/memory/cli.ts", {"repo_contracts", "backend_tests"}),
+        ("evals/a/e2e.py", {"repo_contracts", "backend_tests"}),
         ("apps/node/src/cli.ts", {"repo_contracts", "backend_tests", "desktop"}),
         (
             "apps/desktop/src/host_server.rs",
@@ -317,10 +321,16 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
     assert tooling["steps"][0]["with"]["fetch-depth"] == "0"
     tooling_pytest = next(s for s in tooling["steps"] if "pytest" in s.get("run", ""))
     assert "NANO_TEST_BASE_REF" in tooling_pytest["env"]
-    assert (
-        "--deselect=tests/contract/test_client_contract_parity.py::"
-        "test_generated_client_contracts_are_fresh_and_complete"
-    ) in tooling_pytest["run"]
+    checks_pytest = next(
+        s for s in jobs["backend-checks"]["steps"] if "pytest" in s.get("run", "")
+    )
+    for excluded in (
+        "tests/contract/test_runtime_dependency_contract.py",
+        "tests/contract/test_trajectory_fork_materialization.py",
+        "tests/contract/test_client_contract_parity.py::test_generated_client_contracts_are_fresh_and_complete",
+        "tests/unit/test_desktop_packaging.py::test_build_graph_closes_multi_version_hoists_and_dsh_web_zod_edge",
+    ):
+        assert excluded in tooling_pytest["run"] and excluded in checks_pytest["run"]
 
     assert jobs["backend-checks"]["if"] == (
         "needs.changes.outputs.repo_contracts == 'true'"

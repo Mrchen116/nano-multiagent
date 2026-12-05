@@ -186,13 +186,18 @@ def _is_pure_local_script(path: str) -> bool:
     """Match only the 6 script classes confirmed skipped by inventory:contracts and vitest."""
     if path in {"scripts/docs-check", "scripts/fixtures/README.md"}:
         return True
+    if not path.startswith("scripts/"):
+        return False
     name = Path(path).name
     if path.startswith("scripts/fixtures/") and path.endswith(".py"):
         return True
     if "/" not in path[len("scripts/") :]:
-        if name.startswith("e2e") and name.endswith((".sh", ".py")):
+        if name.startswith(("e2e-", "e2e_")) and name.endswith((".sh", ".py")):
             return True
-        if name.startswith("verify_") and name.endswith("_proactivity_24h.py"):
+        if name in {
+            "verify_pa_proactivity_24h.py",
+            "verify_global_agent_proactivity_24h.py",
+        }:
             return True
     return False
 
@@ -210,11 +215,11 @@ def _is_pure_python_tooling(path: str) -> bool:
         return True
     if path in NODE_CONTRACT_TESTS:
         return False
-    if path.startswith("tests/unit/"):
+    if path.startswith("tests/unit/") and path.endswith(".py"):
         return True
     if path.startswith("tests/integration/") and path.endswith(".py"):
         return True
-    if path.startswith("tests/contract/"):
+    if path.startswith("tests/contract/") and path.endswith(".py"):
         return True
     return _is_pure_local_script(path)
 
