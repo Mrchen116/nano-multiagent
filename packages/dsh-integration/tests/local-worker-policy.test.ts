@@ -187,7 +187,7 @@ describe('local-workers policy resolution & context formatting', () => {
     });
   });
 
-  it('rejects node-disabled, unauthorized, unavailable, and dsh computer_use requests without silent fallback', () => {
+  it('rejects node-disabled, unauthorized, and unavailable runtimes while allowing computer_use on DSH workers', () => {
     const cfg = baseConfig();
     const catalog = sampleCatalog();
 
@@ -203,10 +203,10 @@ describe('local-workers policy resolution & context formatting', () => {
       code: 'worker_runtime_unavailable',
     });
 
-    // computer_use on dsh rejected explicitly
+    // computer_use on dsh is allowed on par with external CLI workers
     expect(resolveWorkerDispatch(cfg, catalog, dshModels, { runtime: 'dsh', computerRequestRef: 'msg-1' })).toMatchObject({
-      ok: false,
-      code: 'computer_use_requires_cli_worker',
+      ok: true,
+      runtime: 'dsh',
     });
 
     // dsh explicit registered model resolves to pinned dshRoute

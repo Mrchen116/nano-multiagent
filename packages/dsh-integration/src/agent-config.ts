@@ -8,7 +8,8 @@ import type { ProfilePnpmInvocation } from '@deepseek-ai/dsh-app-boot';
 import { Context, Service } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import * as Skills from './capabilities.js';
-import { ToolSelection } from './capabilities.js';
+import { MAIN_AGENT_EXCLUSIVE_TOOLS, ToolSelection } from './capabilities.js';
+import { contextTools } from './agent-context.js';
 import { mountExtensions } from './extensions.js';
 import * as GlobalMode from './global-mode.js';
 import * as ContextOrder from './context-order.js';
@@ -92,6 +93,21 @@ export class ConfigurationScopes extends Service {
       ...(this.agentDeclarativeTools.get(agentId) ?? []),
       ...this.globalPluginTools,
     ]);
+  }
+  /** Resolve the exact plugin tool names exportable to external CLI workers over nano-tools MCP. */
+  exportedPluginTools(agentId: string, config: AgentConfiguration, allToolNames: string[]): string[] {
+    const candidates = this.pluginToolsForAgent(agentId);
+    if (!candidates.size) return [];
+    const selected = new Set(this.tools.selection(config, allToolNames));
+    const defaults = this.tools.defaults();
+    return [...candidates]
+      .filter(name =>
+        selected.has(name)
+        && !contextTools.has(name)
+        && !defaults.has(name)
+        && !MAIN_AGENT_EXCLUSIVE_TOOLS.has(name),
+      )
+      .sort();
   }
   /** Refresh tool restrictions for all live scopes belonging to an Agent (e.g. after seat changes). */
   refreshTools(agentId: string): void {
@@ -248,9 +264,7 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
   }
   private async mountDelegation(scope: AgentScope) {
     const {config, agent} = scope;
-    const allowed = effectiveAllowedRuntimes(config, this.host.nanoWorkers?.getWorkerCatalog() ?? []);
-    const hasCliRuntime = allowed.some(rt => rt !== 'dsh');
-    const computerUse = config.toolAllowlist?.includes('computer_use') === true && hasCliRuntime;
+    const computerUse = config.toolAllowlist?.includes('computer_use') === true;
     const key = JSON.stringify([computerUse]);
     if (key === scope.delegationConfig) return;
     await scope.delegation?.dispose();

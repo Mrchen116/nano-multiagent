@@ -83,9 +83,16 @@ export class WorkerPermissions {
 export type WorkerMcpLaunch = { command: string; args: string[]; env: Record<string, string> };
 
 /** Only host-launched servers with their own authorization belong in this registration. */
-export function hostedWorkerMcp(parent: WorkerMcpLaunch, computer?: WorkerMcpLaunch) {
+export function hostedWorkerMcp(
+  parent: WorkerMcpLaunch,
+  computer?: WorkerMcpLaunch,
+  plugins?: { launch: WorkerMcpLaunch; tools: string[] },
+) {
   const servers = [{ server: 'nano-parent', launch: parent, tools: ['send_message'] }];
   if (computer) servers.push({ server: 'nano-computer', launch: computer, tools: ['computer_use'] });
+  if (plugins && plugins.tools.length > 0) {
+    servers.push({ server: 'nano-tools', launch: plugins.launch, tools: [...plugins.tools] });
+  }
   return servers;
 }
 

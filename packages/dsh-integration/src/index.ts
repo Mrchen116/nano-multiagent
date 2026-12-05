@@ -205,6 +205,15 @@ export default class NanoRuntime {
     });
     this.chatScope = new ChatScope(ctx,id=>this.bindings.get(id)?.agentId);
     new TrajectoryRuns(ctx);
+    const askWorkerOwner = (root: Agent, row: import('./local-workers/manager.js').WorkerRecord) =>
+      async (callId: string, toolName: string, summary: Record<string, unknown>, escalation: string, signal: AbortSignal, timeout: number) => {
+        if (disabled(root.id) || !this.bindings.has(root.id)) return {allow:false, reason:'Worker root is unavailable.'};
+        const worker = {workerId:row.workerId, label:row.label, runtime:row.runtime};
+        const reason = `${JSON.stringify(worker.label)} (${worker.runtime}, ${worker.workerId}) · ${toolName}\n${JSON.stringify(summary)}\n${escalation}`;
+        const result = await this.waitForApproval({sessionId:root.id, callId, toolName, worker, reason,
+          toolInput:{arguments:summary}}, signal, timeout);
+        return {allow:result.outcome === 'allowed-once', reason:result.reason || result.outcome};
+      };
     workers=new LocalWorkers(ctx,async(root,worker,event,text)=>{
       const binding=this.bindings.get(root);
       if(!binding)throw new Error('Worker parent is no longer bound');
@@ -213,15 +222,12 @@ export default class NanoRuntime {
         source:{kind:'system',channel:'worker-report',actorId:binding.agentId,senderSessionId:worker,messageId}});
       if(!receipt.accepted)throw new Error('Parent did not accept the worker report');
     },id=>this.bindings.has(id),root=>this.peer.notify('session.work.changed',{sessionId:root,rootSessionId:root}),
-    async (root, row, assignment, dispatchCallId) => (await approval).bindWorker(root, row, assignment, dispatchCallId,
-      async (callId, toolName, summary, escalation, signal, timeout) => {
-        if (disabled(root.id) || !this.bindings.has(root.id)) return {allow:false, reason:'Worker root is unavailable.'};
-        const worker = {workerId:row.workerId, label:row.label, runtime:row.runtime};
-        const reason = `${JSON.stringify(worker.label)} (${worker.runtime}, ${worker.workerId}) · ${toolName}\n${JSON.stringify(summary)}\n${escalation}`;
-        const result = await this.waitForApproval({sessionId:root.id, callId, toolName, worker, reason,
-          toolInput:{arguments:summary}}, signal, timeout);
-        return {allow:result.outcome === 'allowed-once', reason:result.reason || result.outcome};
-      }));
+    async (root, row, assignment, dispatchCallId) => (await approval).bindWorker(root, row, assignment, dispatchCallId, askWorkerOwner(root, row)),
+    async (root, row, assignment, dispatchCallId) => {
+      const reviewer = await approval;
+      const dispatchCtx = reviewer.createWorkerDispatchContext(root, row, assignment, dispatchCallId, askWorkerOwner(root, row));
+      return (toolName, args, signal) => reviewer.reviewWorkerPluginCall(dispatchCtx, toolName, args, signal);
+    });
     let configurationService: ConfigurationScopes;
     new ComputerHost(ctx,this.bindings,agent=>configurationService?.forAgent(agent));
     this.capabilities = new CapabilityState((config, names) => configurationService.selection(config, names));

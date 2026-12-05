@@ -45,6 +45,29 @@ function withNonInteractiveGuidance(
   return `${reason}\nNote: This action was blocked before execution and no live approval prompt was sent in this turn. Proceed only in a way without external outbound side effects; if you contact the owner, state your recommendation or ask for confirmation directly without claiming a send attempt failed or that the tool itself is locked.`;
 }
 
+export type WorkerAskFn = (
+  callId: string,
+  tool: string,
+  summary: Record<string, unknown>,
+  reason: string,
+  signal: AbortSignal,
+  timeout: number,
+) => Promise<{ allow: boolean; reason: string }>;
+
+export interface WorkerDispatchContext {
+  agent: Agent;
+  row: WorkerRecord;
+  assignment: string;
+  dispatchCallId: string;
+  dispatchTurn?: number;
+  dispatchSeq?: number;
+  externalEvent: boolean;
+  unattended: boolean;
+  interactive: boolean;
+  humanEvidence?: ReturnType<typeof retainInstructions>;
+  ask: WorkerAskFn;
+}
+
 export type NanoApprovalOptions =
   | ((agent: Agent) => AgentConfiguration | undefined)
   | {
@@ -233,12 +256,15 @@ export class NanoApproval extends Service {
     return this.classifyAction(exec, config, messageContext, (reason, source) => this.escalate(exec, config, reason, source));
   }
 
-  /** Bind an external process to its dispatch evidence and attendance, even after the root goes idle. */
-  bindWorker(agent: Agent, row: WorkerRecord, assignment: string, dispatchCallId: string,
-    ask: (callId: string, tool: string, summary: Record<string, unknown>, reason: string, signal: AbortSignal, timeout: number) => Promise<{allow:boolean; reason:string}>,
-  ): NonNullable<CliWorkerOptions['onPermission']> {
+  /** Freeze the dispatch turn's attendance, provenance and approval callback for an external worker activation. */
+  createWorkerDispatchContext(
+    agent: Agent,
+    row: WorkerRecord,
+    assignment: string,
+    dispatchCallId: string,
+    ask: WorkerAskFn,
+  ): WorkerDispatchContext {
     const config = this.config(agent);
-    const policy = config?.approval;
     const events = agent.session.snapshotEvents();
     const dispatch = events.findLast(event => event.type === 'turn/start');
     const inputs = events.slice(dispatch ? events.lastIndexOf(dispatch) + 1 : events.length)
@@ -249,14 +275,35 @@ export class NanoApproval extends Service {
     const interactive = !unattended && inputs.some(source => isHumanSource(source) ||
       source.kind === 'nano-system' && ['inbox', 'task-execution', 'task-change'].includes(source.channel));
     const owner = config?.personal?.ownerId;
-    const delegation = row.runtime === 'antigravity' && dispatch ? {
-      root: agent.id, turn: dispatch.data.turn, dispatchCallId, assignment,
-      humanEvidence: retainInstructions(agent, [], owner, dispatch.seq),
+    return {
+      agent,
+      row,
+      assignment,
+      dispatchCallId,
+      dispatchTurn: dispatch?.data.turn,
+      dispatchSeq: dispatch?.seq,
+      externalEvent,
+      unattended,
+      interactive,
+      humanEvidence: dispatch ? retainInstructions(agent, [], owner, dispatch.seq) : undefined,
+      ask,
+    };
+  }
+
+  /** Bind an external process to its dispatch evidence and attendance, even after the root goes idle. */
+  bindWorker(agent: Agent, row: WorkerRecord, assignment: string, dispatchCallId: string, ask: WorkerAskFn): NonNullable<CliWorkerOptions['onPermission']> {
+    const dispatchCtx = this.createWorkerDispatchContext(agent, row, assignment, dispatchCallId, ask);
+    const config = this.config(agent);
+    const policy = config?.approval;
+    const owner = config?.personal?.ownerId;
+    const delegation = row.runtime === 'antigravity' && dispatchCtx.dispatchSeq !== undefined ? {
+      root: agent.id, turn: dispatchCtx.dispatchTurn, dispatchCallId, assignment,
+      humanEvidence: dispatchCtx.humanEvidence,
     } : undefined;
 
     return async (action, signal) => {
       signal.throwIfAborted();
-      if (!config || !policy || !dispatch) return {allow:false, reason:'Worker approval has no bound dispatch or policy.'};
+      if (!config || !policy || dispatchCtx.dispatchSeq === undefined) return {allow:false, reason:'Worker approval has no bound dispatch or policy.'};
       const callId = ToolCallId(randomUUID());
       const exec: ReviewAction = {agent, callId, signal, name:'external_worker_action', arguments:{
         worker:{workerId:row.workerId, label:row.label, runtime:row.runtime}, delegation, tool:action.name, input:action.input,
@@ -267,7 +314,7 @@ export class NanoApproval extends Service {
         else if (policy.enabled) {
           const before = JSON.stringify(retainInstructions(agent, [], owner));
           decision = await this.classifyAction(exec, config, undefined, async (reason, source) =>
-            source === 'worker_evidence_changed' && !interactive ? {kind:'deny', reason} : {kind:'ask', reason}, () => {
+            source === 'worker_evidence_changed' && !dispatchCtx.interactive ? {kind:'deny', reason} : {kind:'ask', reason}, () => {
             if (JSON.stringify(retainInstructions(agent, [], owner)) !== before)
               throw new Error('Root human evidence changed during worker review');
           });
@@ -275,18 +322,104 @@ export class NanoApproval extends Service {
       }
       signal.throwIfAborted();
       if (decision.kind === 'ask') {
-        if (interactive) return ask(callId, action.name, action.summary, decision.reason ?? 'Permission required', signal, policy.askTimeoutSec);
-        const allow = !externalEvent && policy.unattendedFallback === 'allow';
-        await this.record(exec, externalEvent ? 'external_event' : 'unattended', allow ? 'allow' : 'deny', decision.reason ?? '', policy);
-        return {allow, reason: externalEvent ? 'External event turn fail-closed: denied.' : `Unattended fallback: ${allow ? 'allowed once' : 'denied'}.`, report:true};
+        if (dispatchCtx.interactive) return ask(callId, action.name, action.summary, decision.reason ?? 'Permission required', signal, policy.askTimeoutSec);
+        const allow = !dispatchCtx.externalEvent && policy.unattendedFallback === 'allow';
+        await this.record(exec, dispatchCtx.externalEvent ? 'external_event' : 'unattended', allow ? 'allow' : 'deny', decision.reason ?? '', policy);
+        return {allow, reason: dispatchCtx.externalEvent ? 'External event turn fail-closed: denied.' : `Unattended fallback: ${allow ? 'allowed once' : 'denied'}.`, report:true};
       }
       return {allow:decision.kind === 'allow', reason:decision.kind === 'deny' ? decision.reason ?? 'Worker action denied.' : decision.kind,
-        report:!interactive};
+        report:!dispatchCtx.interactive};
+    };
+  }
+
+  /** Review one nano-tools plugin call from an external CLI worker against the frozen dispatch context. */
+  async reviewWorkerPluginCall(
+    dispatchCtx: WorkerDispatchContext,
+    toolName: string,
+    args: unknown,
+    signal: AbortSignal,
+  ): Promise<{ allow: boolean; reason: string }> {
+    signal.throwIfAborted();
+    const { agent, row } = dispatchCtx;
+    const config = this.config(agent);
+    const policy = config?.approval;
+    if (!config || !policy || dispatchCtx.dispatchSeq === undefined) {
+      return { allow: false, reason: 'Worker plugin approval has no bound dispatch or policy.' };
+    }
+    const callId = ToolCallId(randomUUID());
+    const exec: ReviewAction = {
+      agent,
+      callId,
+      signal,
+      name: 'external_worker_action',
+      arguments: {
+        worker: { workerId: row.workerId, label: row.label, runtime: row.runtime },
+        delegation: {
+          root: agent.id,
+          turn: dispatchCtx.dispatchTurn,
+          dispatchCallId: dispatchCtx.dispatchCallId,
+          assignment: dispatchCtx.assignment,
+          humanEvidence: dispatchCtx.humanEvidence,
+        },
+        tool: toolName,
+        input: args,
+      },
+    };
+    if (policy.dangerouslySkipPermissions) {
+      await this.record(exec, 'explicit_skip', 'allow', '', policy);
+      return { allow: true, reason: 'explicit_skip' };
+    }
+    if (policy.alwaysAllowTools.includes(toolName)) {
+      await this.record(exec, 'safe_tool', 'allow', '', policy);
+      return { allow: true, reason: 'safe_tool' };
+    }
+    let decision: PreToolDecision = { kind: 'ask', reason: `Permission required for plugin tool ${toolName}.` };
+    if (policy.enabled) {
+      const owner = config.personal?.ownerId;
+      const before = JSON.stringify(retainInstructions(agent, [], owner));
+      decision = await this.classifyAction(
+        exec,
+        config,
+        undefined,
+        async (reason, source) =>
+          source === 'worker_evidence_changed' && !dispatchCtx.interactive ? { kind: 'deny', reason } : { kind: 'ask', reason },
+        () => {
+          if (JSON.stringify(retainInstructions(agent, [], owner)) !== before) {
+            throw new Error('Root human evidence changed during worker review');
+          }
+        },
+        true,
+      );
+    }
+    signal.throwIfAborted();
+    if (decision.kind === 'ask') {
+      if (dispatchCtx.interactive) {
+        return dispatchCtx.ask(
+          callId,
+          toolName,
+          { tool: toolName, arguments: args },
+          decision.reason ?? 'Permission required',
+          signal,
+          policy.askTimeoutSec,
+        );
+      }
+      const allow = !dispatchCtx.externalEvent && policy.unattendedFallback === 'allow';
+      await this.record(exec, dispatchCtx.externalEvent ? 'external_event' : 'unattended', allow ? 'allow' : 'deny', decision.reason ?? '', policy);
+      return {
+        allow,
+        reason: dispatchCtx.externalEvent
+          ? 'External event turn fail-closed: denied.'
+          : `Unattended fallback: ${allow ? 'allowed once' : 'denied'}.`,
+      };
+    }
+    return {
+      allow: decision.kind === 'allow',
+      reason: decision.kind === 'deny' ? decision.reason ?? 'Worker plugin action denied.' : decision.kind,
     };
   }
 
   private async classifyAction(exec: ReviewAction, config: AgentConfiguration, messageContext: MessageApprovalContext | undefined,
-    escalate: (reason:string, source:string) => Promise<PreToolDecision>, checkWorkerEvidence?: () => void): Promise<PreToolDecision> {
+    escalate: (reason:string, source:string) => Promise<PreToolDecision>, checkWorkerEvidence?: () => void, includeRole = false): Promise<PreToolDecision> {
     const agent = exec.agent!;
     const policy = config.approval!;
     const header = agent.session.requestHeader();
@@ -304,7 +437,7 @@ export class NanoApproval extends Service {
     let result: ApprovalReviewResult;
     try {
       const baseInherited = await this.inherited(agent.id, policy.rules === 'codex');
-      const roleAgreement = agent.session.header.origin !== 'subagent' && !checkWorkerEvidence
+      const roleAgreement = (includeRole || (agent.session.header.origin !== 'subagent' && !checkWorkerEvidence))
         ? await this.readRole?.(config)
         : undefined;
       const inherited = roleAgreement

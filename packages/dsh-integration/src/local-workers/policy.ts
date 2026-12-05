@@ -423,13 +423,6 @@ export function resolveWorkerDispatch(
     );
   }
 
-  if (request.computerRequestRef && targetRuntime === 'dsh') {
-    return reject(
-      'computer_use_requires_cli_worker',
-      'Computer assignment requires an external CLI worker (codex, claude, or antigravity). Pass runtime explicitly using an available CLI worker.',
-    );
-  }
-
   const modelPolicy = config.workerPolicy?.runtime_models?.[targetRuntime];
   const whitelist = modelPolicy?.allowed_models && modelPolicy.allowed_models.length > 0 ? modelPolicy.allowed_models : null;
   const overrideDefault = modelPolicy?.default_model ?? null;

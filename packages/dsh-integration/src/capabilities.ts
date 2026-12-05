@@ -15,6 +15,17 @@ import type { WorkspaceToolMetadata } from './workspace-tools.js';
 
 export const goalTools = ['create_goal', 'get_goal', 'update_goal'];
 export const cordisInspectTools = ['cordis_inspect_list', 'cordis_inspect_query'] as const;
+/** Tools strictly reserved for the main Agent and never exposed to external CLI or DSH workers via plugin bridges. */
+export const MAIN_AGENT_EXCLUSIVE_TOOLS: ReadonlySet<string> = new Set([
+  'inbox', 'conversations', 'read_messages', 'search_messages', 'threads', 'download_attachment',
+  'send_message', 'send_user_message',
+  'memory', 'memory_maintenance',
+  'agent_creation', 'events', 'propose_event_source', 'plugin_manager', 'workflow',
+  ...cordisInspectTools,
+  'delegate_worker', 'read_worker', 'personal_sources',
+  'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history',
+  'task_graph', 'computer_use', 'run_code',
+]);
 const cordisInspectSet = new Set<string>(cordisInspectTools);
 const defaultOff = ['computer_use', ...goalTools, 'subagent_fork', 'exit_plan_mode'];
 const userEntryTools = new Set(['ask_user_question', 'present', 'enter_plan_mode', 'exit_plan_mode', 'plugin_manager', 'workflow', ...cordisInspectTools]);
@@ -74,6 +85,8 @@ export class ToolSelection {
   }
   /** Snapshot the loaded runtime before Nano mounts product or workspace contributions. */
   captureDefaults(): void { this.nativeDefaults ??= new Set(this.ctx.tools.schemas().map(tool => tool.name)); }
+  /** Return the captured native default tool names (excluding product and plugin additions). */
+  defaults(): ReadonlySet<string> { return this.nativeDefaults ?? new Set(); }
   /** Whether a Global child tool remains available independently of root selection. */
   independentTool(agent: Agent, config: AgentConfiguration, name: string): boolean {
     return !!globalWorkRole(agent, config) && !!this.nativeDefaults?.has(name) && !goalTools.includes(name) && !userEntryTools.has(name);
@@ -126,15 +139,17 @@ export class ToolSelection {
     // already unloading; rebuilding their restrictions would register new effects.
     if (agent.ctx.fiber.uid === null) return;
     state.dispose?.(); state.dispose = undefined;
+    const workRole = globalWorkRole(agent, state.config);
+    const hasWorkerComputerSeat = workRole === 'worker' && this.ctx.get('nanoComputer')?.hasWorkerSeat(agent.id) === true;
     const disabled: string[] = [state.config.knowledge?.memoryMode === 'legacy' ? 'memory_maintenance' : 'memory'];
     if (state.isWorkWorker) disabled.push('memory', 'memory_maintenance');
     if (!allowsCordisInspect(state.config, agent)) disabled.push(...cordisInspectTools);
-    if (state.config.toolAllowlist === undefined) disabled.push('computer_use', ...goalTools, 'exit_plan_mode', ...(!globalWorkRole(agent, state.config) ? ['subagent_fork'] : []));
+    if (state.config.toolAllowlist === undefined) disabled.push(...(hasWorkerComputerSeat ? [] : ['computer_use']), ...goalTools, 'exit_plan_mode', ...(!workRole ? ['subagent_fork'] : []));
     // Explicit root forks inherit the root declarations, including its delegation boundary.
     if (state.config.mode === 'global' && (agent.session.header.origin !== 'subagent' ||
       agent.session.header.delegationDepth === 1 && !isOrdinaryChild(agent))) disabled.push('subagent', 'list_agents', 'interrupt_agent');
-    if (globalWorkRole(agent, state.config)) disabled.push(...userEntryTools);
-    if (isOrdinaryChild(agent) || globalWorkRole(agent, state.config)) disabled.push('computer_use', 'conversations', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'read_worker', 'personal_sources', 'agent_creation', 'schedule_run', 'schedule_history', 'events', 'propose_event_source');
+    if (workRole) disabled.push(...userEntryTools, 'memory', 'memory_maintenance', 'task_graph', 'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete');
+    if (isOrdinaryChild(agent) || workRole) disabled.push(...(hasWorkerComputerSeat ? [] : ['computer_use']), 'conversations', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'read_worker', 'personal_sources', 'agent_creation', 'schedule_run', 'schedule_history', 'events', 'propose_event_source', 'plugin_manager', 'workflow');
     if (state.config.toolAllowlist === undefined && !disabled.length) return;
     const known = new Set(agent.ctx.tools.schemas(agent).map(tool => tool.name));
     // Global root communication is part of the work mode, not an optional selection.
