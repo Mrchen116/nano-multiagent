@@ -42,6 +42,31 @@ describe("authFetch", () => {
     expect(headers.get("Authorization")).toBe("Bearer tok-1");
   });
 
+  it("dispatches foreground conversation and thread history while shell requests fill the background budget", async () => {
+    useAuthStore.getState().setSession({access_token: "test", user: SAMPLE_USER});
+    const finish: Array<() => void> = [];
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      new Promise<Response>(resolve => finish.push(() => resolve(makeResponse(200, {})))));
+    const pending = ["/im/v1/contacts", "/im/v1/conversations", "/im/v1/conversations/c/commands"].map(path => authFetch(path));
+    const receipt = authFetch("/im/v1/conversations/c/read", {method: "POST", body: "{}"});
+    const cancelled = new AbortController();
+    const reconcile = authFetch("/im/v1/conversations/c/read-history/reconcile", {method: "POST", body: "{}", signal: cancelled.signal});
+    const detail = authFetch("/im/v1/conversations/c", {priority: "high"});
+    const main = authFetch("/im/v1/conversations/c/messages?limit=30", {priority: "high"});
+    const thread = authFetch("/im/v1/conversations/c/threads/m?limit=15", {priority: "high"});
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      "/im/v1/contacts", "/im/v1/conversations", "/im/v1/conversations/c/commands",
+      "/im/v1/conversations/c", "/im/v1/conversations/c/messages?limit=30", "/im/v1/conversations/c/threads/m?limit=15"
+    ]);
+    cancelled.abort();
+    await expect(reconcile).rejects.toHaveProperty("name", "AbortError");
+    finish.splice(0).forEach(done => done());
+    await Promise.all([...pending, detail, main, thread]);
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe("/im/v1/conversations/c/read");
+    finish[0]();
+    await receipt;
+  });
+
   it("on 401 calls /im/v1/auth/refresh once and retries the original request with the new token", async () => {
     useAuthStore.getState().setSession({
       access_token: "expired",

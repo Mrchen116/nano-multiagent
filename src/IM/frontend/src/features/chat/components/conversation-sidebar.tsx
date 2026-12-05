@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { conversationPreview, formatConversationDate } from "./conversation-preview";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { MessageSearchResult } from '../chat-api';
@@ -39,6 +40,7 @@ export interface ConversationSidebarProps {
   searchConversations?: Conversation[];
   personalAgentEntry?: ReactNode;
   emptyLabel?: string;
+  savedChats?: {conversation_id:string;title:string}[];
   selfUserId?: string | null;
   activeConversationId: string | null;
   onSelect(conversationId: string): void;
@@ -103,11 +105,31 @@ function SidebarRowContents({ avatar, avatarTestId, title, titleSuffix, detail, 
   </>;
 }
 
+// Selection changes the row button. Keep the other conversations' message previews and avatars mounted.
+const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStatus, preview, query, reason}: {
+  chat:Conversation; selfUserId:string|null; agentStatus:"online"|"offline"|null; preview:string; query:string; reason:string|null;
+}) {
+  const {t} = useTranslation();
+  const date = formatConversationDate(chat.last_message_at);
+  return <SidebarRowContents
+    avatar={chat.type === "group" ? <GroupAvatar groupId={chat.id} size={36} label={t("chat.list.filters.group")} />
+      : <Avatar id={directAvatarId(chat,selfUserId)} size={36} status={agentStatus} />}
+    avatarTestId={`conv-avatar-${chat.id}`}
+    title={query ? highlightMatch(chat.title,query) : chat.title}
+    titleSuffix={<ConversationMutedIcon muted={chat.is_muted} />}
+    detail={reason ? <span className="chat-sidebar-run-state">{reason}</span>
+      : date && <span className="chat-sidebar-row-time">{date}</span>}
+    preview={query ? highlightMatch(preview,query) : preview}
+    badge={<ConversationUnreadBadge conversation={chat} />}
+  />;
+});
+
 export function ConversationSidebar({
   conversations,
   searchConversations = conversations,
   personalAgentEntry,
   emptyLabel,
+  savedChats = [],
   selfUserId = null,
   activeConversationId,
   onSelect,
@@ -426,14 +448,17 @@ export function ConversationSidebar({
       <ul ref={listRef} className="chat-sidebar-list" onScroll={event => { if (search.trim() && !searchLoading) saveSearch({scrollTop:event.currentTarget.scrollTop}); }}>
         {searchActive && !search.trim() ? <li className="chat-search-hint">{t('chat.list.searchHint')}</li> : null}
         {search.trim() && searchMessages && !distillMode && filtered.length > 0 ? <li className="chat-search-heading">{t('chat.list.conversationResults')}</li> : null}
-        {filtered.length === 0 && !searchActive && matchedContacts.length === 0 && unchattedColleagues.length === 0 ? (
+        {!searchActive && !distillMode && filter === "all" && savedChats.map(chat => (
+          <li key={chat.conversation_id}><button type="button" className="chat-sidebar-row" onClick={() => onSelect(chat.conversation_id)}>
+            <span className="chat-sidebar-row-title">{chat.title}</span></button></li>
+        ))}
+        {(filter !== "all" || !savedChats.length) && filtered.length === 0 && !searchActive && matchedContacts.length === 0 && unchattedColleagues.length === 0 ? (
           <li className="chat-sidebar-empty">{search.trim() ? t('chat.list.noConversationResults') : emptyLabel ?? t("chat.list.empty")}</li>
         ) : (
           (searchActive && !search.trim() ? [] : filtered).map((c) => {
             const active = c.id === activeConversationId;
-            const dateStr = formatConversationDate(c.last_message_at);
             const kind = classifyConversationKind(c);
-            const distillUnavailableKey = getDistillConversationUnavailableKey(c);
+            const distillUnavailableKey = distillMode ? getDistillConversationUnavailableKey(c) : null;
             const crossGateway = Boolean(
               selectedDistillSourceNodeId
               && c.source_node_id
@@ -456,21 +481,8 @@ export function ConversationSidebar({
               : null;
             const preview = previews.get(c.id) ?? "";
             const highlight = searchActive && !distillMode;
-            const content = (
-              <SidebarRowContents
-                avatar={c.type === "group"
-                  ? <GroupAvatar groupId={c.id} size={36} label={t("chat.list.filters.group")} />
-                  : <Avatar id={directAvatarId(c, selfUserId)} size={36} status={agentStatus} />}
-                avatarTestId={`conv-avatar-${c.id}`}
-                title={highlight ? highlightMatch(c.title, search) : c.title}
-                titleSuffix={<ConversationMutedIcon muted={c.is_muted} />}
-                detail={distillMode && distillUnavailableReason
-                  ? <span className="chat-sidebar-run-state">{distillUnavailableReason}</span>
-                  : dateStr && <span className="chat-sidebar-row-time">{dateStr}</span>}
-                preview={highlight ? highlightMatch(preview, search) : preview}
-                badge={<ConversationUnreadBadge conversation={c} />}
-              />
-            );
+            const content = <ChatRowSummary chat={c} selfUserId={selfUserId} agentStatus={agentStatus}
+              preview={preview} query={highlight ? search : ""} reason={distillMode ? distillUnavailableReason : null}/>;
             return (
               <li key={c.id}>
                 {distillMode ? (

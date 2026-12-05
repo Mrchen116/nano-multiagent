@@ -29,7 +29,7 @@ export function NodesPage() {
   const returnFocus = useRef<HTMLElement | null>(null);
   const autoOpenedPairRef = useRef<string | null>(null);
   const [panel, setPanel] = useState<{ kind: 'detail' | 'connect' | 'recovery'; id?: string; pairBrowser?: boolean } | null>(null);
-  const query = useQuery({ queryKey: ['settings', 'nodes'], queryFn: listNodes,
+  const query = useQuery({ queryKey: ['settings', 'nodes'], queryFn: ({signal}) => listNodes(signal),
     refetchInterval: query => query.state.data?.some(n => nodeUpdateActive(n.update)) ? 2000 : 60000 });
   const localInspectQuery = useQuery({
     queryKey: ['desktop', 'local-node', userId],

@@ -440,7 +440,7 @@ describe("ChatWorkspacePage — integration", () => {
         return jsonResponse({...FIXTURES.conversations[1], can_write: false});
       }
       if (url.includes("/conversations/c2/messages?")) return jsonResponse({ items:messageRows(roots),next_before_message_id:null });
-      const root = roots.find(message => url.endsWith(`/conversations/c2/threads/${message.id}`));
+      const root = roots.find(message => url.split("?")[0].endsWith(`/conversations/c2/threads/${message.id}`));
       if (root) return jsonResponse({ root, following: true, items: [{ type:"message",message: {
         ...root, id: `${root.id}-reply`, content: `Reply ${root.id}`, thread: undefined, thread_root_message_id: root.id,
       } }] });

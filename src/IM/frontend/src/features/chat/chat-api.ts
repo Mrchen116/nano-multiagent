@@ -47,10 +47,11 @@ export async function listMessages(
   opts: ListMessagesOptions = {}
 ): Promise<ListMessagesResult> {
   const viewer = useAuthStore.getState().user?.id;
-  const page = await readChat(chatRequest('listMessages',{
+  const request = chatRequest('listMessages',{
     params:{conversation_id:conversationId},
     query:{limit:opts.limit || undefined,before_message_id:opts.beforeMessageId || undefined,view:opts.view},
-  },{signal:opts.signal}), 'listMessages');
+  });
+  const page = request.decode(await authFetchJson(request.path, { ...request.init, signal: opts.signal, priority: 'high' }, 'listMessages'));
   if (viewer && useAuthStore.getState().user?.id === viewer && !opts.signal?.aborted) {
     confirmMessageDelivery(page.items.flatMap(item => item.type === "message" ? [item.message] : []));
   }
@@ -291,12 +292,13 @@ export async function markConversationRead(conversationId: string, messageId: st
 }
 
 export type ConversationCommands = ChatResult<'getConversationCommands'>['items'][number];
-export async function getConversationCommands(conversationId: string): Promise<ConversationCommands[]> {
-  return (await readChat(chatRequest('getConversationCommands',{params:{conversation_id:conversationId}}))).items;
+export async function getConversationCommands(conversationId: string, signal?: AbortSignal): Promise<ConversationCommands[]> {
+  return (await readChat(chatRequest('getConversationCommands',{params:{conversation_id:conversationId}},{signal}))).items;
 }
 
-export function getConversation(id: string, signal?: AbortSignal): Promise<Conversation> {
-  return readChat(chatRequest('getConversation',{params:{conversation_id:id}},{signal}), 'getConversation');
+export function getConversation(id: string, signal?: AbortSignal, priority?: RequestPriority): Promise<Conversation> {
+  const request = chatRequest('getConversation',{params:{conversation_id:id}});
+  return readChat({...request, init: {...request.init, signal, priority}}, 'getConversation');
 }
 export function joinConversation(id: string): Promise<Conversation> {
   return readChat(chatRequest('joinConversation',{params:{conversation_id:id},body:{}}));

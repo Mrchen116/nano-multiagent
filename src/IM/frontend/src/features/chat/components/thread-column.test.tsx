@@ -1,5 +1,5 @@
 import { createTestQueryClient, withQueryClient } from "../../../test/query-providers";
-import { QueryClient } from "@tanstack/react-query";
+import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { Avatar } from "./avatar";
@@ -151,4 +151,78 @@ it("renders thread_unfollowed system notices with system styling and excludes th
   const noticeEl = await screen.findByText(notice.content);
   expect(noticeEl).toHaveClass("chat-bubble-system");
   expect(screen.getByRole("separator")).toHaveTextContent(/1\s*(reply|条回复)/);
+});
+
+it("retains the earliest loaded reply when a new reply advances the live page", async () => {
+  let last = 31;
+  const requests: string[] = [];
+  vi.mocked(authFetchJson).mockImplementation(async path => {
+    const query = new URL(String(path), "http://im.test").searchParams;
+    const before = Number(query.get("before")?.split(":")[1] ?? last+1);
+    const lower = Number(query.get("from_cursor")?.split(":")[1] ?? 1);
+    const first = Math.max(lower, before-Number(query.get("limit")));
+    requests.push(String(path));
+    return {root,following:true,next_before:first>lower ? root.id+":"+first : null,
+      items:Array.from({length:before-first},(_,i)=>({type:"message",message:message("Row "+(i+first))}))};
+  });
+  const client=createTestQueryClient();
+  render(withQueryClient(client,<ThreadColumn conversation={group} selfUserId="me" isMobile={false}
+    rootId={root.id} onSent={()=>{}} onClose={()=>{}} mentionCandidates={[]}
+    renderAvatar={renderAvatar} renderBody={item=>item.content} renderQuote={item=>item.content}/>));
+  await screen.findByText("Row 31");
+  fireEvent.click(screen.getByRole("button",{name:/earlier replies|更早回复/i}));
+  await screen.findByText("Row 2");
+  const start=requests.length;
+  last=32;
+  await act(async()=>{await client.invalidateQueries({queryKey:["chat","thread",group.id,root.id,"me"],exact:true});});
+  expect(await screen.findByText("Row 32")).toBeVisible();
+  expect(screen.getByText("Row 2")).toBeInTheDocument();
+  expect(requests.slice(start)).toHaveLength(1);
+});
+
+it("pins the first historical cursor only after an in-flight live refresh settles", async () => {
+  const page = (from:number,to:number) => ({root,following:true,next_before:from>1 ? "proposal:"+from : null,
+    items:Array.from({length:to-from+1},(_,i)=>({type:"message",message:message("Reply "+(from+i))}))});
+  let finish!: (p: ReturnType<typeof page>) => void;
+  vi.mocked(authFetchJson).mockResolvedValueOnce(page(17,31))
+    .mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;})).mockResolvedValueOnce(page(3,17));
+  const client=createTestQueryClient();
+  render(withQueryClient(client,<ThreadColumn conversation={group} selfUserId="me" isMobile={false}
+    rootId={root.id} onSent={()=>{}} onClose={()=>{}} mentionCandidates={[]}
+    renderAvatar={renderAvatar} renderBody={item=>item.content} renderQuote={item=>item.content}/>));
+  await screen.findByText("Reply 31");
+  act(()=>{void client.invalidateQueries({queryKey:["chat","thread",group.id,root.id,"me"],exact:true});});
+  const earlier=screen.getByRole("button",{name:/earlier replies|更早回复/i});
+  await waitFor(()=>expect(earlier).toBeDisabled());
+  await act(async()=>finish(page(18,32)));
+  await waitFor(()=>expect(earlier).toBeEnabled());
+  fireEvent.click(earlier);
+  expect(await screen.findByText("Reply 17")).toBeVisible();
+  expect(screen.getByText("Reply 18")).toBeVisible();
+  expect(String(vi.mocked(authFetchJson).mock.lastCall?.[0])).toContain("proposal%3A18");
+});
+
+
+it("preserves visible replies while offline and resumes the requested older page on reconnect", async () => {
+  const recent = message("recent reply"), early = message("earlier reply");
+  vi.mocked(authFetchJson).mockResolvedValueOnce({root, following:true, items:[{type:"message",message:recent}], next_before:"proposal:10"})
+    .mockResolvedValue({root, following:true, items:[{type:"message",message:early}], next_before:null});
+  const client = createTestQueryClient();
+  const view = render(withQueryClient(client, <ThreadColumn conversation={group} selfUserId="me" isMobile={false}
+    rootId={root.id} onSent={() => {}} onClose={() => {}} mentionCandidates={[]}
+    renderAvatar={renderAvatar} renderBody={item => item.content} renderQuote={item => item.content}/>));
+  try {
+    const earlier = await screen.findByRole("button", {name: /earlier replies|更早回复/i});
+    act(() => onlineManager.setOnline(false));
+    fireEvent.click(earlier);
+    await waitFor(() => expect(earlier).toHaveTextContent(/connect to load more history|联网后可读取更多历史/i));
+    expect(earlier).toBeDisabled();
+    expect(screen.getByText(recent.content)).toBeVisible();
+    act(() => onlineManager.setOnline(true));
+    expect(await screen.findByText(early.content)).toBeVisible();
+  } finally {
+    view.unmount();
+    onlineManager.setOnline(true);
+    client.clear();
+  }
 });

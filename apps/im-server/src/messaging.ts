@@ -1,5 +1,6 @@
 import { chatHttp, chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { chatRoute } from './chat-http.js';
+import { readHistoryItems } from './read-history.js';
 import {
   chatAllowed,
   canAgentAccessConversation,
@@ -29,6 +30,7 @@ import { assertMessageAttempt, messageAttemptPayload } from './message-attempts.
 import { executionCleanupRevision } from './agent-deletion.js';
 import {
   defaultSpace,
+  isHumanAccount,
   canAccessSpace,
   canActorAccess,
   agentAvailable,
@@ -1523,6 +1525,29 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     if (!result.applied) { reply.code(204).send(); return; }
     return {discarded_through: result.discarded_through};
   } });
+  app.route({ ...chatRoute('reconcileReadHistory'), handler: (req, reply) => {
+    const principal = s.principal(req);
+    if (principal.kind === 'gateway' || !isHumanAccount(db, principal)) fail(403, 'Human viewer required');
+    const input = chatHttp.reconcileReadHistory.body.safeParse(req.body);
+    if (!input.success) fail(400, 'invalid read history message IDs');
+    const id = params(req).conversation_id;
+    reply.header('Cache-Control', 'no-store');
+    return transaction(db, () => {
+      let conversation: Row;
+      try { conversation = s.access(principal, id); }
+      catch (error) {
+        // Older IM versions return an unstructured 404 for the entire capability.
+        if ((error as {statusCode?:number}).statusCode === 404) fail(404, {code:'read_history_conversation_unavailable'});
+        throw error;
+      }
+      return {
+        access: conversation.is_member ? 'member' : conversation.is_observer ? 'observer' : 'visitor',
+        dissolved_at: conversation.dissolved_at ?? null,
+        execution_cleanup_revision: executionCleanupRevision(ctx, id),
+        items: readHistoryItems(db, id, input.data.message_ids),
+      };
+    }, 'read');
+  } });
   app.route({ ...chatRoute('getMessageDetail'), handler: req => {
     const {conversation_id, message_id}=params(req);
     const principal = s.principal(req);
@@ -1532,12 +1557,32 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
   } });
   app.route({ ...chatRelayHttp.thread.route, handler: (req) => {
     const p = s.principal(req), id = params(req).conversation_id, root = params(req).root_id;
-    s.access(p, id, query(req, chatRelayHttp.thread.route).agent_id);
+    const q = query(req, chatRelayHttp.thread.route);
+    s.access(p, id, q.agent_id);
     threadRootOrFail(db, id, root);
-    const reader = p.kind==='gateway' ? s.agentUser(query(req, chatRelayHttp.thread.route).agent_id).id : p.id;
-    const rows = all(db, 'SELECT id FROM messages WHERE conversation_id=? AND thread_root_id=? ORDER BY rowid', id, root);
+    const reader = p.kind==='gateway' ? s.agentUser(q.agent_id).id : p.id;
+    // Older native clients consume the unpaged response. Web opts into cursor pages.
+    const limit = q.limit === undefined ? undefined : Number(q.limit);
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 50)) fail(400, "invalid thread page size");
+    function rowAt(cursor: string | undefined, fallback: number) {
+      if (cursor === undefined) return fallback;
+      const prefix = root + ":";
+      const rowid = Number(cursor.slice(prefix.length));
+      if (limit === undefined || !cursor.startsWith(prefix) || !Number.isSafeInteger(rowid) || rowid < 1) {
+        fail(400, "invalid thread cursor");
+      }
+      return rowid;
+    }
+    const before = rowAt(q.before, Number.MAX_SAFE_INTEGER);
+    const lower = rowAt(q.from_cursor, 0);
+    const rows = limit === undefined
+      ? all(db, "SELECT id FROM messages WHERE conversation_id=? AND thread_root_id=? ORDER BY rowid", id, root)
+      : all(db, "SELECT id,rowid FROM messages INDEXED BY messages_thread_page WHERE conversation_id=? AND thread_root_id=? AND rowid>=? AND rowid<? ORDER BY rowid DESC LIMIT ?", id, root, lower, before, limit + 1);
+    const hasOlder = limit !== undefined && rows.length > limit;
+    if (hasOlder) rows.pop();
+    if (limit !== undefined) rows.reverse();
     const follow = one(db, 'SELECT following FROM thread_follows WHERE conversation_id=? AND root_message_id=? AND user_id=?', id, root, reader);
-    const res = {root:s.records.senderView(s.message(root),reader), following:follow?.following===1, items: rows.map(row => ({type:'message', message:s.records.senderView(s.message(row.id),reader)}))};
+    const res = {...(limit !== undefined && {next_before:hasOlder ? root + ":" + rows[0]!.rowid : null}), root:s.records.senderView(s.message(root),reader), following:follow?.following===1, items: rows.map(row => ({type:'message', message:s.records.senderView(s.message(row.id),reader)}))};
     return chatRelayHttp.thread.response.parse(p.kind === 'gateway' ? res : attachHumanAvatars(db,res));
   } });
   app.route({ ...chatRelayHttp.follow.route, handler: (req) => {

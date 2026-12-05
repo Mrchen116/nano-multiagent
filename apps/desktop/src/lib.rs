@@ -6,6 +6,7 @@ pub mod generated_contracts;
 pub mod host_server;
 pub mod local_node;
 pub mod notifications;
+mod read_history;
 pub mod tray;
 pub mod updater;
 
@@ -25,6 +26,8 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
+
+const DESKTOP_QUIT_GRACE: Duration = Duration::from_secs(10);
 use tauri::RunEvent;
 
 #[cfg(target_os = "windows")]
@@ -407,7 +410,8 @@ fn acquire_instance_or_forward(
 ) -> Result<Option<InstanceLock>, String> {
     if cli.stop {
         let _ = forward_to_running_instance(paths, cli);
-        for _ in 0..50 {
+        let deadline = std::time::Instant::now() + DESKTOP_QUIT_GRACE + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
             if let Ok(Some(lock)) = InstanceLock::try_acquire(&paths.instance_lock_path()) {
                 stop_all_managed_local_nodes(paths, cli.dev_repo_root.as_deref());
                 drop(lock);
@@ -415,8 +419,7 @@ fn acquire_instance_or_forward(
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        stop_all_managed_local_nodes(paths, cli.dev_repo_root.as_deref());
-        return Ok(None);
+        return Err("Desktop did not finish stopping before the deadline".into());
     }
     if forward_to_running_instance(paths, cli)? {
         return Ok(None);
@@ -470,6 +473,8 @@ pub fn run_from_env() -> Result<(), String> {
             if let Some(rx) = running.take_shutdown_receiver() {
                 let _ = rx.await;
             }
+            running.state.finish_auth_for_exit(DESKTOP_QUIT_GRACE).await;
+            let _ = fs::remove_file(paths.host_state_path());
             Ok(())
         });
     }
@@ -529,10 +534,10 @@ pub fn run_from_env() -> Result<(), String> {
             if let Some(rx) = shutdown_rx {
                 let exit_handle = handle.clone();
                 let exit_coord = coord_setup.clone();
+                let exit_state = state_setup.clone();
                 tokio::spawn(async move {
                     if rx.await.is_ok() {
-                        exit_coord.explicit_quit.store(true, Ordering::SeqCst);
-                        exit_handle.exit(0);
+                        exit_coord.quit_after_history(&exit_handle,exit_state);
                     }
                 });
             }

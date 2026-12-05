@@ -57,6 +57,22 @@ describe("inline reply images", () => {
     expect(img.compareDocumentPosition(screen.getByText("After")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("waits until a protected thumbnail enters the viewport before fetching it", async () => {
+    let enter!: () => void;
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(callback: (entries: {isIntersecting: boolean}[]) => void) {
+        enter = () => callback([{isIntersecting: true}]);
+      }
+      observe() {}
+      disconnect() {}
+    });
+    render(pane(`![screenshot](${imagePath})`));
+    expect(fetch).not.toHaveBeenCalled();
+    act(() => enter());
+    expect(await screen.findByRole("img", {name: "screenshot"})).toBeVisible();
+    expect(String(vi.mocked(fetch).mock.calls[0][0])).toContain("?view=thumbnail");
+  });
+
   it("refreshes an expired token through the existing auth flow and retries failed image GET in place", async () => {
     vi.mocked(fetch)
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
@@ -76,15 +92,30 @@ describe("inline reply images", () => {
     fireEvent.error(await screen.findByRole("img", { name: "screenshot" }));
     await userEvent.click(screen.getByRole("button", { name: /retry|重试/i }));
     await screen.findByRole("img", { name: "screenshot" });
+    const requests = () => vi.mocked(fetch).mock.calls.map(([input]) => String(input));
+    expect(requests().filter(url => url.endsWith(imagePath))).toHaveLength(0);
+    expect(requests().some(url => url.endsWith(imagePath + "?view=thumbnail"))).toBe(true);
     const trigger = screen.getByRole("button", { name: /enlarge|放大/i });
     await userEvent.click(trigger);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+    await waitFor(() => expect(requests().filter(url => url.endsWith(imagePath))).toHaveLength(1));
     const close = screen.getByRole("button", { name: /close|关闭/i });
     expect(close.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
     expect(close).not.toHaveTextContent(/close|关闭/i);
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(trigger).toHaveFocus();
+  });
+
+  it("keeps an authorized original available on demand when the thumbnail cannot be generated", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, {status:500}));
+    render(pane(`![original](${imagePath})`));
+    const original = await screen.findByRole("button", {name: /view original|查看原图/i});
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([expect.stringContaining("?view=thumbnail")]);
+    await userEvent.click(original);
+    await screen.findByRole("img", {name: "original"});
+    expect(String(vi.mocked(fetch).mock.calls.at(-1)?.[0])).toMatch(/images\/image-1$/);
+    expect(new Headers(vi.mocked(fetch).mock.calls.at(-1)?.[1]?.headers).get("Authorization")).toBe("Bearer token-a");
   });
 
   it("revokes displayed blobs on logout and prevents late image responses after unmount", async () => {

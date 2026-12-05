@@ -94,7 +94,7 @@ export function AppProviders({ children }: PropsWithChildren) {
       ) {
         // Reconcile any active secondary-page queries and failed avatars once an offline-cached shell reconnects.
         resetFailedAvatarBlobs();
-        void queryClient.invalidateQueries();
+        void queryClient.invalidateQueries({predicate:query => query.queryKey[0] !== "desktop-read-text"});
       }
       previousUserId = nextUserId;
       previousMembership = state.user?.membership_status;

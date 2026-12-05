@@ -15,7 +15,7 @@ function fields<const R extends readonly string[], const O extends readonly stri
 const noQuery = fields([], []);
 const agent = fields([], ['agent_id']);
 const receipt = fields(['agent_id', 'upload_key'], ['lifecycle_revision']);
-const download = fields([], ['agent_id', 'filename']);
+const download = fields([], ['agent_id', 'filename', 'view']);
 const media = fields(['file_name'], ['agent_id', 'lifecycle_revision', 'external_incoming', 'screenshot', 'file']);
 const actorFilter = ['assignee_type', 'assignee_id', 'conversation_id', 'query', 'limit', 'cursor'] as const;
 const work = '/im/v1/agents/:agent_id/work';
@@ -35,7 +35,7 @@ export const imHttpQueries = {
   [`GET ${conversation}/commands`]: agent,
   [`GET ${conversation}/messages/:message_id/context`]: fields(['direction'], []),
   [`GET ${conversation}/messages/:message_id`]: agent,
-  [`GET ${conversation}/threads/:root_id`]: agent,
+  [`GET ${conversation}/threads/:root_id`]: fields([], ['agent_id','limit','before','from_cursor']),
   [`GET ${conversation}/unread-threads`]: agent,
   [`POST ${conversation}/external-incoming`]: agent,
   [`GET ${conversation}/images`]: receipt,

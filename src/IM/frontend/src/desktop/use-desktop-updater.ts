@@ -119,7 +119,7 @@ export function useDesktopUpdater(): MergedDesktopUpdaterView {
 
   const nodesQuery = useQuery({
     queryKey: ["settings", "nodes"],
-    queryFn: listNodes,
+    queryFn: ({signal}) => listNodes(signal),
     enabled: desktop && Boolean(userId && hasAccessToken),
     staleTime: 15_000,
     refetchInterval: (q) =>

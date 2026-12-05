@@ -509,8 +509,8 @@ async function requestJson<T>(request: {path: string; init: RequestInit; decode(
   return request.decode(response.status === 204 ? undefined : await response.json());
 }
 
-export async function listAgentSummaries() {
-  const payload = await requestJson(controlHttp.agents.request({}));
+export async function listAgentSummaries(signal?: AbortSignal) {
+  const payload = await requestJson(controlHttp.agents.request({}), signal);
   return normalizeItemsEnvelope(payload);
 }
 

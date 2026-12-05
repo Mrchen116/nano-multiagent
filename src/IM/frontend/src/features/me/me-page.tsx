@@ -34,7 +34,7 @@ export function MePage() {
   const user = useAuthStore((s) => s.user);
   const lang = getCurrentLanguage();
 
-  const nodesQuery = useQuery({ queryKey: ["settings", "nodes"], queryFn: listNodes, enabled: isMobile, staleTime: 30_000 });
+  const nodesQuery = useQuery({ queryKey: ["settings", "nodes"], queryFn: ({signal}) => listNodes(signal), enabled: isMobile, staleTime: 30_000 });
   const ownedNodes = (nodesQuery.data ?? []).filter((n) => user?.owned_node_ids?.includes(n.node_id));
   const onlineCount = ownedNodes.filter((n) => n.status === "online").length;
   const offlineCount = ownedNodes.length - onlineCount;

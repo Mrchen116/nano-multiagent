@@ -4,6 +4,7 @@ import { defaultUrlTransform, type UrlTransform } from "react-markdown";
 
 import { isDesktopClient } from "../../../desktop/desktop-context";
 import { useTranslation } from "../../../i18n";
+import { backgroundRead } from "../../auth/background-read";
 import { authFetch } from "../../auth/auth-fetch";
 import { useAuthStore } from "../../auth/auth-store";
 import { AttachmentPreviewTrigger } from "../interactive/open-intelligent-ui/attachment-images";
@@ -58,37 +59,27 @@ export function MessageImage({ src = "", alt = "", title, onCardVisibility }: Me
   return <img src={src} alt={alt} title={title} />;
 }
 
-function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: MessageImageProps & { url: string; signedIn: boolean; alt: string }) {
-  const { t } = useTranslation();
+/** Fetch a protected image only while its owning view is mounted. */
+function useImageBlob(url: string, enabled: boolean, attempt: number, thumbnail: boolean) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
-  const [loaded, setLoaded] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
-  const [open, setOpen] = useState(false);
-  const cardTrigger = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
-    const invalidate = (event: Event) => {
-      const id = (event as CustomEvent<string>).detail;
-      if (new URL(url).pathname.split("/")[4] !== id) return;
-      setOpen(false); setBlobUrl(null); setAttempt(n => n + 1);
-    };
-    window.addEventListener("im:conversation-invalidated", invalidate);
-    return () => window.removeEventListener("im:conversation-invalidated", invalidate);
-  }, [url]);
-
-  useEffect(() => {
-    if (!signedIn) return;
+    if (!enabled) return;
     const controller = new AbortController();
     let objectUrl: string | null = null;
     setBlobUrl(null);
     setFailed(false);
-    setLoaded(null);
     void (async () => {
       try {
-        const response = await authFetch(url, { signal: controller.signal, cache: "no-store", redirect: "error" });
-        if (!response.ok) throw new Error("Image request failed");
-        const blob = await response.blob();
+        const read = async () => {
+          const response = await authFetch(thumbnail ? url + "?view=thumbnail" : url, {
+            signal: controller.signal, cache: "no-store", redirect: "error", priority: thumbnail ? "low" : "high"
+          });
+          if (!response.ok) throw new Error("Image request failed");
+          return response.blob();
+        };
+        const blob = await (thumbnail ? backgroundRead(controller.signal, read) : read());
         if (controller.signal.aborted) return;
         objectUrl = URL.createObjectURL(blob);
         setBlobUrl(objectUrl);
@@ -100,7 +91,47 @@ function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: Me
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [url, signedIn, attempt]);
+  }, [url, enabled, attempt, thumbnail]);
+
+  return {blobUrl, failed, setFailed};
+}
+
+function OriginalImage({url, alt}: {url:string; alt?:string}) {
+  const {t} = useTranslation();
+  const [attempt, setAttempt] = useState(0);
+  const {blobUrl, failed, setFailed} = useImageBlob(url, true, attempt, false);
+  if (failed) return <button type="button" className="tasks-button" onClick={() => setAttempt(n => n + 1)}>{t("chat.messagePane.imageRetry")}</button>;
+  if (!blobUrl) return <span role="status">{t("chat.messagePane.imageLoading")}</span>;
+  return <img src={blobUrl} alt={alt} onError={() => setFailed(true)} />;
+}
+
+function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: MessageImageProps & { url: string; signedIn: boolean; alt: string }) {
+  const { t } = useTranslation();
+  const [loaded, setLoaded] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [open, setOpen] = useState(false);
+  const placeholder = useRef<HTMLSpanElement>(null);
+  const [inView, setInView] = useState(() => typeof IntersectionObserver !== "function");
+  useEffect(() => {
+    if (inView || !placeholder.current) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) setInView(true);
+    });
+    observer.observe(placeholder.current);
+    return () => observer.disconnect();
+  }, [inView]);
+  const {blobUrl, failed, setFailed} = useImageBlob(url, signedIn && inView, attempt, true);
+  const cardTrigger = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    const invalidate = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      if (new URL(url).pathname.split("/")[4] !== id) return;
+      setOpen(false); setLoaded(null); setAttempt(n => n + 1);
+    };
+    window.addEventListener("im:conversation-invalidated", invalidate);
+    return () => window.removeEventListener("im:conversation-invalidated", invalidate);
+  }, [url]);
 
   const visible = signedIn && !failed && !!blobUrl && loaded === blobUrl;
   useEffect(() => {
@@ -109,22 +140,19 @@ function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: Me
     return () => onCardVisibility(false);
   }, [visible, onCardVisibility]);
 
-  if (failed || !signedIn) {
-    return (
-      <span className="chat-message-image-state chat-message-image-state--error" role="status">
-        {t("chat.messagePane.imageFailed")}
-        {signedIn && <button type="button" onClick={() => setAttempt((value) => value + 1)}>{t("chat.messagePane.imageRetry")}</button>}
-      </span>
-    );
+  if (!signedIn) return <span className="chat-message-image-state chat-message-image-state--error" role="status">{t("chat.messagePane.imageFailed")}</span>;
+  if (!blobUrl && !failed) {
+    return <span ref={placeholder} className="chat-message-image-state" role="status">{t("chat.messagePane.imageLoading")}</span>;
   }
-  if (!blobUrl) {
-    return <span className="chat-message-image-state" role="status">{t("chat.messagePane.imageLoading")}</span>;
-  }
-  const image = <img key={blobUrl} src={blobUrl} alt={alt} title={title}
-    onLoad={onCardVisibility ? () => setLoaded(blobUrl) : undefined} onError={() => setFailed(true)} />;
-  const previewLabel = t("chat.messagePane.imageEnlarge", { name: alt });
+  const image = failed ? t("chat.messagePane.viewOriginalImage") :
+    <img key={blobUrl} src={blobUrl!} alt={alt} title={title}
+      onLoad={onCardVisibility ? () => setLoaded(blobUrl) : undefined} onError={() => setFailed(true)} />;
+  const previewLabel = failed ? t("chat.messagePane.viewOriginalImage") : t("chat.messagePane.imageEnlarge", { name: alt });
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
+      {failed && <span className="chat-message-image-state chat-message-image-state--error" role="status">{t("chat.messagePane.imageFailed")}
+        <button type="button" onClick={() => setAttempt(value => value + 1)}>{t("chat.messagePane.imageRetry")}</button>
+      </span>}
       {onCardVisibility
         ? <AttachmentPreviewTrigger ref={cardTrigger} aria-label={previewLabel} aria-haspopup="dialog"
             aria-expanded={open} onActivate={() => setOpen(true)}>{image}</AttachmentPreviewTrigger>
@@ -145,7 +173,7 @@ function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: Me
               <path d="M6 6l12 12M18 6 6 18" />
             </svg>
           </Dialog.Close>
-          <img src={blobUrl} alt={alt} />
+          {open && <OriginalImage url={url} alt={alt} />}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

@@ -44,6 +44,15 @@ it('sends chat operations through the current IM listener and checks their actua
     expect(attempt.id).toBe(msg.id);
     const detail = await read(chatRequest('getMessageDetail',{params:{...params,message_id:msg.id}}));
     expect(detail.message.id).toBe(msg.id);
+    const known = chatRequest('reconcileReadHistory',{params,body:{message_ids:[msg.id]}});
+    expect(await read(known)).toMatchObject({access:'member',items:[{id:msg.id,message:{id:msg.id,text:'wire message'}}]});
+    const denied = await send(known, bob.access_token);
+    expect(denied.status).toBe(404);
+    expect(await denied.json()).toMatchObject({detail:{code:'read_history_conversation_unavailable'}});
+    const oldRoute = await send({...known,path:known.path + '/missing'});
+    expect(oldRoute.status).toBe(404);
+    expect(await oldRoute.json()).toEqual({detail:'not found'});
+    expect((await send(known, 'expired-credential')).status).toBe(401);
     expect((await read(chatRequest('listMessages',{params,query:{limit:1}}))).items).toMatchObject([{type:'message',message:{id:msg.id}}]);
     expect((await read(chatRequest('markConversationRead',{params,body:{last_read_message_id:msg.id}}))).unread_count).toBe(0);
     const hits = await read(chatRequest('searchMessages',{query:{q:'wire message',kind:'group'}}));

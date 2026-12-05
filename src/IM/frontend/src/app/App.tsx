@@ -1,3 +1,4 @@
+import { DesktopHistoryProvider } from "../features/chat/desktop-history-view";
 import { useMembershipCache } from "../features/chat/use-membership-cache";
 import { useEffect, useRef } from "react";
 import { Outlet, useLocation, useMatch } from "react-router-dom";
@@ -44,7 +45,7 @@ export function App() {
           onDismiss={dismiss}
         />
       )}
-      <Outlet />
+      <DesktopHistoryProvider><Outlet /></DesktopHistoryProvider>
     </AppShell>
   );
 }

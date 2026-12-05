@@ -105,6 +105,30 @@ pub struct TauriUiCoordinator {
 }
 
 impl TauriUiCoordinator {
+    /// Keep an active reader and its loopback host alive until accepted text writes settle.
+    pub fn quit_after_history(self: &Arc<Self>, app: &AppHandle, state: Arc<HostSharedState>) {
+        if self.explicit_quit.swap(true, Ordering::SeqCst) { return; }
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let deadline = std::time::Instant::now() + crate::DESKTOP_QUIT_GRACE;
+            if let Some(window) = handle.get_webview_window(MAIN_WINDOW_LABEL) {
+                while std::time::Instant::now() < deadline {
+                    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+                    let sent = window.eval_with_callback("Boolean(window.__crewdenPendingHistoryWrites)", move |result| {
+                        let _ = tx.try_send(result == "true");
+                    });
+                    if sent.is_err() || !matches!(tokio::time::timeout(std::time::Duration::from_millis(400), rx.recv()).await, Ok(Some(true))) { break; }
+                    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                }
+            }
+            // IM rotates refresh tokens. Finish an already accepted exchange before
+            // exiting, or the next cold start may reuse a token the server retired.
+            state.finish_auth_for_exit(deadline.saturating_duration_since(std::time::Instant::now())).await;
+            let _ = std::fs::remove_file(state.paths.host_state_path());
+            handle.exit(0);
+        });
+    }
+
     pub fn with_window_visible(window_visible: bool) -> Self {
         let coord = Self::default();
         coord.attention.write().unwrap().window_visible = window_visible;
@@ -809,17 +833,17 @@ pub fn install_system_tray(
                         "node_restart" => "restart",
                         _ => "stop",
                     };
+                    let (origin, owner) = {
+                        let config = state_for_menu.host_config.read().unwrap();
+                        let sessions = state_for_menu.sessions.read().unwrap();
+                        let owner = sessions.by_origin.get(&config.im_origin).map(|s| s.owner_id.clone());
+                        (config.im_origin.clone(), owner)
+                    };
                     spawn_tray_lifecycle_action(
                         state_for_menu.paths.clone(),
                         state_for_menu.dev_repo_root.clone(),
-                        state_for_menu.host_config.read().unwrap().im_origin.clone(),
-                        state_for_menu
-                            .sessions
-                            .read()
-                            .unwrap()
-                            .by_origin
-                            .get(&state_for_menu.host_config.read().unwrap().im_origin)
-                            .map(|s| s.owner_id.clone()),
+                        origin,
+                        owner,
                         action,
                         state_for_menu.node_lifecycle.clone(),
                     );
@@ -828,9 +852,7 @@ pub fn install_system_tray(
                     spawn_tray_login_toggle(state_for_menu.clone());
                 }
                 "quit" => {
-                    coord_for_menu.explicit_quit.store(true, Ordering::SeqCst);
-                    let _ = std::fs::remove_file(state_for_menu.paths.host_state_path());
-                    app_handle.exit(0);
+                    coord_for_menu.quit_after_history(app_handle,state_for_menu.clone());
                 }
                 _ => {}
             }

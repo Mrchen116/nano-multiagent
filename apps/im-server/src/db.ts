@@ -38,6 +38,7 @@ export function openDatabase(path: string): DatabaseSync {
   addColumn("thread_follows", "followed_at", "TEXT");
   addColumn("thread_follows", "reactivated_by_message_id", "TEXT");
   db.exec('CREATE INDEX IF NOT EXISTS messages_thread_root ON messages(thread_root_id, created_at, id)');
+  db.exec('CREATE INDEX IF NOT EXISTS messages_thread_page ON messages(conversation_id,thread_root_id) WHERE thread_root_id IS NOT NULL');
   // CREATE TABLE does not upgrade deployed databases. Keep the old company rows
   // intact; new private inserts must choose their scope explicitly.
   db.exec("BEGIN IMMEDIATE");

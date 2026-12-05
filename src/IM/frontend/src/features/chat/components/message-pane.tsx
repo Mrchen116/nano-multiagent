@@ -3,6 +3,7 @@ import { randomUuid } from "../../../random-uuid";
 import { ComposerAttachmentButton, useComposerHeight } from "./composer-controls";
 import { timelineDividerMessageIds } from "@nano/product-contracts/client-parity";
 import { formatHM } from "../message-time";
+import { DesktopHistoryRows, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
 import { ThreadColumn } from "./thread-column";
 import { ThreadUnreadJumpPill, type UnreadThreadJumpOutcome } from "./thread-unread-jump-pill";
 import { CooperationGuide, type CooperationGuideAgent } from "./cooperation-guide";
@@ -112,6 +113,7 @@ export interface ReadingPosition {
 export interface MessagePaneProps {
   readingPositions?: Map<string, ReadingPosition>;
   initialHistoryStatus?: React.ReactNode;
+  savedTopicLinks?: React.ReactNode;
   cooperationAgent?: CooperationGuideAgent;
   conversation: Conversation;
   historyProcess?: { accountId: string; revision: number; load: (id: string, signal: AbortSignal) => Promise<Message> };
@@ -241,6 +243,7 @@ export function MessagePane({
   conversation,
   readingPositions,
   initialHistoryStatus,
+  savedTopicLinks,
   historyProcess,
   collaborationContent,
   lifecycleNotice,
@@ -309,6 +312,7 @@ export function MessagePane({
     (message.sender.type !== "agent" || message.delivery_status === "completed");
   const timeDividers = timelineTimeDividers(renderedTimeline, i18n.language);
   const anchoredMessageIds = new Set(messages.map((message) => message.id));
+  const {session:desktopHistory} = useDesktopHistory();
   const [sendAttempts, setSendAttempts] = useState<Record<string, SendAttempt>>({});
   // The unconfirmed-send notice must survive the removal of client-side background data.
   const attemptScope = JSON.stringify([selfUserId, conversation.id]);
@@ -971,6 +975,12 @@ export function MessagePane({
     const el = messagesContainerRef.current;
     // An empty chat is an introduction to read from the top, not a message stream.
     if (!el || messages.length === 0) return;
+    if (!hasFocusedMessage && restoreDesktopReadingAnchor(desktopHistory,el,conversation.id,null,true)) {
+      lastMessageIdRef.current = latest?.id ?? null;
+      updateNearBottom();
+      returnPosition.current = undefined;
+      return;
+    }
     if (returnPosition.current) {
       const saved = returnPosition.current;
       if (!hasFocusedMessage && latest?.id === saved.latestId && latestAt <= saved.latestAt) {
@@ -1343,6 +1353,8 @@ export function MessagePane({
       )}
       <div ref={messagesContainerRef} className="chat-pane-messages" onScroll={handleMessagesScroll}>
         <div ref={messageListRef} className="chat-pane-message-list">
+          {messages.length > 0 && !hasFocusedMessage && <DesktopHistoryRows id={conversation.id} onlineIds={anchoredMessageIds}/>}
+          {savedTopicLinks}
           {messages.length === 0 && !initialHistoryStatus && cooperationAgent && <CooperationGuide key={conversation.id} agent={cooperationAgent}
             canStart={!composerBusy && !draft.trim() && pending.length === 0 && uploading === 0 && failed.length === 0}
             onStart={text => { editDraft({ draft: text }); composerRef.current?.focus(); }} />}
@@ -2345,13 +2357,30 @@ function ThreadEntry({message, participants, expanded, onOpen}: {
   message: Message; participants?: Conversation["participants"]; expanded: boolean; onOpen(): void;
 }) {
   const {t} = useTranslation();
+  const pressAt = useRef<{x:number; y:number} | null>(null);
   const thread = message.thread!;
   const names = mentionNameMap(participants);
   const unreadCount = Math.max(0, thread.unread_count ?? 0);
   const hasUnread = unreadCount > 0;
+  // If a thumbnail resizes during a stationary mouse press, WebKit may
+  // otherwise deliver the click to the message bubble underneath the button.
   return (
     <button type="button" className={`chat-thread-entry${hasUnread ? " chat-thread-entry--unread" : ""}`}
-      aria-expanded={expanded} data-testid={`thread-entry-${message.id}`} data-unread-count={hasUnread ? unreadCount : undefined} onClick={onOpen}>
+      aria-expanded={expanded} data-testid={`thread-entry-${message.id}`} data-unread-count={hasUnread ? unreadCount : undefined}
+      onPointerDown={event => {
+        pressAt.current = null;
+        if (event.pointerType !== "mouse" || event.button !== 0 || !event.currentTarget.setPointerCapture) return;
+        pressAt.current = {x: event.clientX, y: event.clientY};
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerCancel={() => { pressAt.current = null; }}
+      onClick={event => {
+        const start = pressAt.current;
+        pressAt.current = null;
+        if (event.detail > 0 && start && (event.clientX !== start.x || event.clientY !== start.y) &&
+          !event.currentTarget.contains(document.elementFromPoint(event.clientX, event.clientY))) return;
+        onOpen();
+      }}>
       {thread.recent_replies?.map(reply => <span className="chat-thread-preview" key={reply.id}>
         <strong>{reply.display_name}</strong>
         <span>{mentionPlainText(reply.preview, names) || t("chat.messagePane.threadMessage")}</span>
@@ -2737,6 +2766,9 @@ function MessageContents({message, participants, onActorClick, bodyRef, onCopyCo
     {message.content && (
       <div
         ref={bodyRef}
+        data-history-chat={message.conversation_id}
+        data-history-message={!message.system_notice && (message.delivery_status === "completed" || message.delivery_status === "sent" ||
+          (isHuman && message.delivery_status === "pending")) ? message.id : undefined}
         className={`chat-message-body${isHuman && !message.pa_agent_id ? " chat-bubble-content" : ""}`}
       >
         {isHuman && !message.pa_agent_id

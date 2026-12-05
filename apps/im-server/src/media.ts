@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import { mediaHttp } from '@nano/product-contracts/im-media-http';
 import { jsonRouteOptions } from './json-response.js';
 import { requireLifecycle } from './agent-lifecycle.js';
@@ -82,10 +83,11 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
       ownerBytes.set(row.owner_id, row.n);
     }
   };
-  const read = (req: FastifyRequest, reply: FastifyReply) => {
+  const read = async (req: FastifyRequest, reply: FastifyReply) => {
     const p = ctx.messaging.principal(req),
       r = params(req);
-    ctx.messaging.access(p, r.conversation_id, query(req, mediaHttp.readImage, mediaHttp.readFile).agent_id);
+    const q = query(req, mediaHttp.readImage, mediaHttp.readFile);
+    ctx.messaging.access(p, r.conversation_id, q.agent_id);
     const resource = one(
       db,
       "SELECT * FROM message_images WHERE conversation_id=? AND image_id=?",
@@ -98,6 +100,13 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
       .header("Cache-Control", "private, no-store")
       .header("X-Content-Type-Options", "nosniff")
       .type(resource.content_type);
+    if (q.view !== undefined) {
+      if (q.view !== 'thumbnail' || !isRasterImageMime(resource.content_type)) fail(400, 'invalid image view');
+      const thumbnail = await sharp(join(directory, resource.storage_name))
+        .rotate().resize({width: 480, height: 480, fit: 'inside', withoutEnlargement: true})
+        .webp({quality: 76}).toBuffer();
+      return reply.type('image/webp').send(thumbnail);
+    }
     if (isRasterImageMime(resource.content_type)) {
       reply.header("Content-Disposition", buildContentDisposition(resource.file_name, "inline"));
     } else {
