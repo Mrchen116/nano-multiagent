@@ -116,7 +116,7 @@ function rootDefinition(args: Obj) {
 function initialTaskGraph(
   args: Obj,
   root: ReturnType<typeof rootDefinition>,
-  scope: {graph_id: string; owner_id?: string; conversation_id: string},
+  scope: {graph_id: string; owner_id?: string; conversation_id: string; thread_root_id?: string | null},
   identity: Obj,
   author: string,
   at: string,
@@ -135,6 +135,7 @@ function initialTaskGraph(
   return {
     schema_version: 2,
     ...scope,
+    thread_root_id: scope.thread_root_id ?? null,
     root_node_id: node.id,
     revision: 1,
     nodes: [node],
@@ -166,6 +167,7 @@ function acyclic(edges: Obj[]) {
 }
 export function validateDocument(doc: Obj) {
   if (doc.schema_version !== 2) invalid("Unsupported task graph schema_version");
+  if (doc.thread_root_id != null) text(doc.thread_root_id, "thread_root_id", 128);
   if (
     !Array.isArray(doc.nodes) ||
     doc.nodes.length < 1 ||
@@ -473,11 +475,14 @@ function taskCardPage(cards: Obj[], limit: number, identity: Obj, after?: Obj) {
 }
 
 /** Graph metadata with the root or the requested card as its subject. */
-function summary(d: Obj, card?: Obj): Obj {
+function summary(d: Obj, card?: Obj, liveThreadRoot?: string | null): Obj {
   const root = graphNode(d, d.root_node_id)!;
   const subject = card ?? root;
+  const threadRootId = liveThreadRoot !== undefined ? liveThreadRoot : (d.thread_root_id ?? null);
   return {
     graph_id: d.graph_id,
+    conversation_id: d.conversation_id,
+    thread_root_id: threadRootId,
     root_node_id: d.root_node_id,
     revision: d.revision,
     created_at: d.created_at,
@@ -503,7 +508,7 @@ const fields: Obj = {
   nodes: ["refs"],
   activity: ["conversation_id"],
   get: ["graph_id", "scope_id", "view"],
-  create: ["conversation_id", "title", "description", "mode", "request_key", "assignee", "status", "result", "proposed_for_user_id", "wait", "operations"],
+  create: ["conversation_id", "thread_root_id", "title", "description", "mode", "request_key", "assignee", "status", "result", "proposed_for_user_id", "wait", "operations"],
   apply: [
     "graph_id",
     "base_revision",
@@ -675,7 +680,8 @@ export class TaskGraphService {
       next=applyOperations(before!,args.operations,actor.id,nowIso,text(args.change_note,'change_note',8000,true),identity).document;
     } else {
       const chat = text(args.conversation_id, 'conversation_id');
-      const draft = initialTaskGraph(args, rootDefinition(args), {graph_id: 'tg_preview', conversation_id: chat}, identity, actor.id, nowIso);
+      const threadRoot = this.resolveCreateThreadRoot(chat, args.thread_root_id);
+      const draft = initialTaskGraph(args, rootDefinition(args), {graph_id: 'tg_preview', conversation_id: chat, thread_root_id: threadRoot}, identity, actor.id, nowIso);
       next = args.operations !== undefined ? applyOperations(draft, args.operations, actor.id, nowIso, '', identity).document : (validateDocument(draft), draft);
     }
     const checked:CheckedWait[]=[];
@@ -849,11 +855,12 @@ export class TaskGraphService {
       source_chat_id: source?.conversation_id ?? null,
     };
     const persistNotices = () => {
+      const noticeThreadRoot = this.liveThreadRoot(doc) ?? undefined;
       for (const notice of taskNotices(doc, before, p.display_name, ref => this.identity(ref), uid => !!this.row("SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?", doc.conversation_id, uid) && !!qualifiedUser(this.db, uid), { kind: actor.kind, id: actor.id }))
         notices.push(this.messaging.persistTaskNotice(doc.conversation_id, p.id, notice.content, {...notice.metadata,actor:{type:actor.kind,id:actor.id},
           ...(actor.kind==='user'&&doc.nodes.some((n:Obj)=>n.id===notice.metadata.node_id&&graphNode(before, n.id)?.status!==n.status&&(n.status==='paused'||n.status==='doing'&&n.resume_request?.revision===doc.revision))
             ?{human_control:{action:graphNode(doc, notice.metadata.node_id)!.status==='paused'?'pause':'resume',actor:{type:'user',id:actor.id},task_refs:notice.metadata.task_refs,revision:doc.revision,event_time:doc.updated_at}}:{}),
-          ...(delegatedOwner?{authorized_by:delegatedOwner}:{})}));
+          ...(delegatedOwner?{authorized_by:delegatedOwner}:{})}, undefined, noticeThreadRoot));
     };
     const now = new Date().toISOString();
     let changed: string[] = [],
@@ -862,23 +869,24 @@ export class TaskGraphService {
       const root = rootDefinition(args);
       if (!isTaskMode(root.mode))
         fail("invalid_arguments", "Root mode must be none, dag or explore");
+      const threadRoot = this.resolveCreateThreadRoot(chat, args.thread_root_id);
       let graphId: string;
       do {
         graphId = `tg_${randomUUID().replaceAll("-", "").slice(0, 8)}`;
       } while (this.row("SELECT 1 FROM task_graphs WHERE graph_id=?", graphId));
-      doc = initialTaskGraph(args, root, {graph_id: graphId, owner_id: p.owner_id, conversation_id: chat}, identity, actorName, now);
+      doc = initialTaskGraph(args, root, {graph_id: graphId, owner_id: p.owner_id, conversation_id: chat, thread_root_id: threadRoot}, identity, actorName, now);
       doc.nodes[0].last_chat_id = chat;
       if (args.operations !== undefined) {
         const applied = applyOperations(doc, args.operations, actorName, now, "", identity);
         doc = { ...applied.document, revision: 1 };
         for (const n of doc.nodes) n.last_chat_id = chat;
         changed = [...new Set(["n1", ...applied.changed])].sort();
-        result = { ...summary(doc), client_refs: applied.refs };
+        result = { ...summary(doc, undefined, threadRoot), client_refs: applied.refs };
       } else {
         for (const n of doc.nodes) if (n.status !== "waiting") delete n.wait;
         validateDocument(doc);
         changed = ["n1"];
-        result = summary(doc);
+        result = summary(doc, undefined, threadRoot);
       }
     } else {
       if (!Number.isInteger(args.base_revision) || args.base_revision < 1)
@@ -1035,13 +1043,14 @@ export class TaskGraphService {
         delete n.wait.next_check_at;
       }
     }
-    result={...result,...summary(doc)};
+    const liveRoot = this.liveThreadRoot(doc);
+    result={...result,...summary(doc, undefined, liveRoot)};
     if (action==='apply') {
       // Keep feedback tied to this committed revision, including on receipt replay.
       // A later read may fail or observe a different state or conversation access.
       const feedback=doc.nodes.filter((n:Obj)=>changed.includes(n.id)&&['waiting','in_review','done'].includes(n.status))
         .map((n:Obj)=>({node_id:n.id,title:n.title,status:n.status,...(n.wait?{wait:n.wait}:{}),result:n.result}));
-      if(feedback.length)result.feedback={conversation_id:doc.conversation_id,tasks:feedback};
+      if(feedback.length)result.feedback={conversation_id:doc.conversation_id,...(liveRoot?{thread_root_id:liveRoot}:{}),tasks:feedback};
     }
     // Only a create or apply can add an active assignment. The transaction already owns its prior graph.
     const active = (node: Obj) => node.assignee?.type === 'agent' && ['doing','waiting'].includes(node.status);
@@ -1122,8 +1131,9 @@ export class TaskGraphService {
           }
           this.save({...next,owner_id:row.owner_id});
           const stopActorLabel=this.identity(stopActor)?.display_name??stopActor.id;
+          const stopThreadRoot=this.liveThreadRoot(next) ?? undefined;
           for(const notice of taskNotices(next,before,stopActorLabel,ref=>this.identity(ref),uid=>!!this.row('SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?',next.conversation_id,uid)))
-            notices.push(this.messaging.persistTaskNotice(next.conversation_id,this.messaging.agentUser(actor.id).id,notice.content,{...notice.metadata,actor:stopActor,...(original?{human_control:{action:'pause',actor:stopActor,original_user_message_id:original.id,original_user_message_time:original.created_at,task_refs:notice.metadata.task_refs,revision:next.revision,event_time:now,scope:{agent_id:actor.id,conversation_id:conversationId??null}}}:{})},actor.id));
+            notices.push(this.messaging.persistTaskNotice(next.conversation_id,this.messaging.agentUser(actor.id).id,notice.content,{...notice.metadata,actor:stopActor,...(original?{human_control:{action:'pause',actor:stopActor,original_user_message_id:original.id,original_user_message_time:original.created_at,task_refs:notice.metadata.task_refs,revision:next.revision,event_time:now,scope:{agent_id:actor.id,conversation_id:conversationId??null}}}:{})},actor.id,stopThreadRoot));
         }
         result={paused:items.length};
         this.db.prepare('INSERT INTO task_execution_stops VALUES(?,?,?,?)').run(actor.id,requestKey,conversationId??'',JSON.stringify(result));
@@ -1197,8 +1207,9 @@ export class TaskGraphService {
         if(changed) {
           const next={...doc,owner_id:row.owner_id,revision:doc.revision+1,updated_at:at,updated_by:userId};this.save(next);
           const freezeActorLabel=this.identity({type:'user',id:userId})?.display_name??userId;
+          const freezeThreadRoot=this.liveThreadRoot(next) ?? undefined;
           for(const notice of taskNotices(next,JSON.parse(row.document_json),freezeActorLabel,ref=>this.identity(ref),uid=>!!this.row('SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?',doc.conversation_id,uid)))
-            notices.push(this.messaging.persistTaskNotice(doc.conversation_id,userId,notice.content,{...notice.metadata,actor:{type:'user',id:userId}}));
+            notices.push(this.messaging.persistTaskNotice(doc.conversation_id,userId,notice.content,{...notice.metadata,actor:{type:'user',id:userId}},undefined,freezeThreadRoot));
         }
       }
       this.db.exec('COMMIT');
@@ -1233,6 +1244,45 @@ export class TaskGraphService {
       }
       node.wait_health=await check;
     }
+  }
+  private resolveCreateThreadRoot(conversationId: string, raw: unknown): string | null {
+    if (raw === undefined || raw === null) return null;
+    const rootId = text(raw, "thread_root_id", 128);
+    const chat = this.row("SELECT external_source FROM conversations WHERE id=?", conversationId);
+    if (chat?.external_source) fail("invalid_arguments", "thread_root_id is not available in external chats");
+    const root = this.row(
+      "SELECT thread_root_id, sender_type, delivery_status FROM messages WHERE id=? AND conversation_id=?",
+      rootId,
+      conversationId,
+    );
+    if (
+      !root ||
+      root.thread_root_id ||
+      !["user", "agent"].includes(root.sender_type) ||
+      !["completed", "sent", "pending"].includes(root.delivery_status)
+    ) {
+      fail("invalid_arguments", "thread_root_id must reference a top-level message in the task conversation");
+    }
+    return rootId;
+  }
+  private liveThreadRoot(doc: Obj): string | null {
+    if (typeof doc.thread_root_id !== "string" || !doc.thread_root_id) return null;
+    const chat = this.row("SELECT external_source FROM conversations WHERE id=?", doc.conversation_id);
+    if (!chat || chat.external_source) return null;
+    const root = this.row(
+      "SELECT thread_root_id, sender_type, delivery_status FROM messages WHERE id=? AND conversation_id=?",
+      doc.thread_root_id,
+      doc.conversation_id,
+    );
+    if (
+      !root ||
+      root.thread_root_id ||
+      !["user", "agent"].includes(root.sender_type) ||
+      !["completed", "sent", "pending"].includes(root.delivery_status)
+    ) {
+      return null;
+    }
+    return doc.thread_root_id;
   }
   private requireHumanMember(conversation: string, id: string, field: string): void {
     const member = this.row(
@@ -1290,8 +1340,9 @@ export class TaskGraphService {
     const blockedByDag =
       parent?.mode === "dag" &&
       d.dependencies.some((e: Obj) => e.to === n.id && graphNode(d, e.from)?.status !== "done");
+    const liveRoot = this.liveThreadRoot(d);
     return {
-      ...summary(d, n),
+      ...summary(d, n, liveRoot),
       node_id: n.id,
       scope_id: n.container_id,
       description: n.description,
@@ -1522,7 +1573,9 @@ export class TaskGraphService {
     return { items };
   }
   private get(doc: Obj, args: Obj, user: string, actor: Obj) {
+    const liveRoot = this.liveThreadRoot(doc);
     const { owner_id: _owner, ...projected } = doc;
+    projected.thread_root_id = liveRoot;
     projected.conversation = this.projection(doc,user);
     const nodes = new Map<string, Obj>();
     projected.nodes = doc.nodes.map((n: Obj) => {
@@ -1578,7 +1631,7 @@ export class TaskGraphService {
     const breadcrumbs = [];
     for (let n: Obj | undefined = scope; n; n = nodes.get(n.container_id)) breadcrumbs.unshift(n);
     return {
-      ...summary(doc),
+      ...summary(doc, undefined, liveRoot),
       schema_version: 2,
       conversation: projected.conversation,
       root: nodes.get(doc.root_node_id),

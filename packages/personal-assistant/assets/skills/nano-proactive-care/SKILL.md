@@ -48,9 +48,9 @@ Triggered at most once per night (`03:00–06:00` local time, after >= 30 minute
 
 1. **Originating-conversation continuity & bounded `proposed` candidates**:
    - Review today's joined group/thread discussions and 1-on-1 DMs alongside active goal graphs and `ROLE.md` duties; perform safe, read-only workspace checks or draft preparation within your standing authority.
-   - Create at most **1 to 3** high-signal `status="proposed"` cards strictly in each matter's **originating `conversation_id`**:
-     - **Shared group goal / discussion**: create/add under that group's conversation or goal graph and set `proposed_for_user_id` to the goal/module owner's short user ID (`u_xxxxxx`).
-     - **1-on-1 DM with a collaborator**: keep the card strictly in that exact 1-on-1 DM (never copy private DM matters into public groups; `proposed_for_user_id` automatically routes to that DM peer's focus tray).
+   - Create at most **1 to 3** high-signal `status="proposed"` cards strictly in each matter's **originating conversation** (and when the matter was discussed inside a thread, pass that thread target `<chat_id>:<root_id>` as `target` on `task_graph(action="create")` so task notices and follow-ups stay associated with that thread):
+     - **Shared group goal / discussion**: create/add under that group's conversation (or `<chat_id>:<root_id>` when discussed in a thread) or goal graph and set `proposed_for_user_id` to the goal/module owner's short user ID (`u_xxxxxx`).
+     - **1-on-1 DM with a collaborator**: keep the card strictly in that exact 1-on-1 DM (passing `<chat_id>:<root_id>` when the discussion happened in a DM thread; never copy private DM matters into public groups; `proposed_for_user_id` automatically routes to that DM peer's focus tray).
      - **Net-new `ROLE.md` duty with no prior chat**: bind the card to the target business group served by that responsibility (falling back to your bound administrator's DM **only** when the duty is unassociated with any group, such as `owner_only` assistants).
      - **Casual chat or no role gap**: create **0** `proposed` cards.
 2. **Low-noise team delivery (no morning greetings)**:

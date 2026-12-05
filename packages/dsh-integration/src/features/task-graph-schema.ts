@@ -19,7 +19,7 @@ export const taskGraphParameters: ToolDefinition['parameters'] = {
     },
     target: {
       type: 'string',
-      description: 'For create, the existing conversation target fixes ownership; single_thread may omit it to use its bound conversation, global must supply it. For apply/delete, optional discussion source only; ownership never moves.',
+      description: 'For create, an existing conversation target (<chat_id>) or thread target (<chat_id>:<root_id>, including current:<root_id> in single_thread) fixes conversation ownership and optionally associates the task with that thread as its default notice and reply location; single_thread may omit it to use its bound conversation, global must supply it. For apply/delete, optional discussion source only (thread targets resolve their parent conversation); ownership and thread association never move.',
     },
     assignee,
     proposed_for_user_id: {

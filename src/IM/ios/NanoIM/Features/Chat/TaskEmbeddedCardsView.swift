@@ -52,12 +52,16 @@ struct TaskEmbeddedCardsView: View {
                     client: client,
                     graphID: target.graph_id,
                     nodeID: target.node_id,
-                    onReference: { chatID, text in
+                    onReference: { chatID, text, threadRootID in
                         inspectedRef = nil
-                        if !text.isEmpty {
-                            chat.setDraft(chatID, [chat.drafts[chatID] ?? "", text].filter { !$0.isEmpty }.joined(separator: "\n\n"))
+                        chat.prepareTaskReference(conversationID: chatID, text: text, threadRootID: threadRootID)
+                        var url = client.baseURL.appending(path: "chat").appending(component: chatID)
+                        if let rootID = threadRootID, !rootID.isEmpty {
+                            var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                            comps?.queryItems = [.init(name: "thread", value: rootID)]
+                            if let next = comps?.url { url = next }
                         }
-                        openURL(client.baseURL.appending(path: "chat").appending(component: chatID))
+                        openURL(url)
                     },
                     onOpenGraph: { graphID, scopeID in
                         inspectedRef = nil

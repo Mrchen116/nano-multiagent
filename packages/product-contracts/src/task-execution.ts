@@ -20,6 +20,9 @@ export interface TaskResponsibility {
   revision: number;
   updated_at: string;
   conversation: {id: string};
+  conversation_ref?: string;
+  thread_root_id?: string | null;
+  delivery_target?: string;
   relative_url: string;
   root_node_id?: string;
   root_title?: string;

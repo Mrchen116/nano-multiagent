@@ -15,6 +15,12 @@ export type {
 } from '@nano/product-contracts/im-task-http';
 export type TaskFocusScope = 'mine' | 'assignee' | 'all';
 
+/** Build a chat navigation path, targeting an associated thread only when provided. */
+export function taskChatPath(conversationId: string, threadRootId?: string | null): string {
+  const base = `/chat/${encodeURIComponent(conversationId)}`;
+  return threadRootId ? `${base}?thread=${encodeURIComponent(threadRootId)}` : base;
+}
+
 export class TaskGraphReadError extends Error {
   constructor(public status: number, public code: string, message: string) {
     super(message);

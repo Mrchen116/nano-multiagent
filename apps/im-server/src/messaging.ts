@@ -897,8 +897,8 @@ export class Messaging {
     return timezone;
   }
   /** Persist a task event inside the caller's graph transaction; never publish early. */
-  persistTaskNotice(id: string, sender: string, content: string, metadata: Row, contextOnlyAgentId?: string): ChatMessage {
-    const m = this.insertMessage(id,sender,"system",content,[],null,"completed",{system_notice:metadata,publish:false});
+  persistTaskNotice(id: string, sender: string, content: string, metadata: Row, contextOnlyAgentId?: string, threadRootId?: string): ChatMessage {
+    const m = this.insertMessage(id,sender,"system",content,[],null,"completed",{system_notice:metadata,publish:false,...(threadRootId?{thread_root_id:threadRootId}:{})});
     this.enqueueRelays(m,null,this.relayAgents(id),[],contextOnlyAgentId);
     for(const agentId of metadata.attention_actor_ids ?? [])if(taskContextEligible(this.db,agentId,id))
       this.db.prepare('INSERT OR IGNORE INTO task_context_index(agent_id,message_id,conversation_id,projection_kind) VALUES(?,?,?,?)').run(agentId,m.id,id,'full');
@@ -919,7 +919,7 @@ export class Messaging {
         if(!m)return {...ref,allowed:false};
         const c=one(this.db,'SELECT type FROM conversations WHERE id=?',row.conversation_id);
         return {...ref,input:{agent_id:agentId,conversation_id:row.conversation_id,relay_task_id:'task-context:'+row.message_id+':'+agentId,idempotency_key:row.message_id+':'+agentId,
-          lifecycle_revision:lifecycle(this.db,agentId).revision,message:m,sender:m.sender,participants:row.projection_kind==='revoked'?[]:this.members(row.conversation_id).map(u=>this.actor(u)),metadata:{conversation_type:c?.type??'direct',mentioned_agent_ids:[agentId],participant_agent_ids:[agentId],task_context:true}}};
+          lifecycle_revision:lifecycle(this.db,agentId).revision,message:m,sender:m.sender,participants:row.projection_kind==='revoked'?[]:this.members(row.conversation_id).map(u=>this.actor(u)),metadata:{conversation_type:c?.type??'direct',mentioned_agent_ids:[agentId],participant_agent_ids:[agentId],task_context:true,...(m.thread_root_message_id?{thread_root_message_id:m.thread_root_message_id}:{})}}};
       });
       const revoked_message_ids=pending.filter(messageId=>{
         const entry=one(this.db,'SELECT * FROM task_context_index WHERE agent_id=? AND message_id=?',agentId,messageId);
@@ -935,8 +935,12 @@ export class Messaging {
   private enqueueRelays(m: ChatMessage, key: string | null = null, agents = this.relayAgents(m.conversation_id), contexts: InteractionContext[] = [], contextOnlyAgentId?: string): Pick<MessageRelayRecord,'relay_task_id'|'target_node_id'|'payload_json'|'conversation_id'>[] {
     const c = one(this.db,"SELECT * FROM conversations WHERE id=?",m.conversation_id)!;
     const relays: Pick<MessageRelayRecord,'relay_task_id'|'target_node_id'|'payload_json'|'conversation_id'>[] = [];
+    const isTaskNotice = m.sender_type === 'system' && (m.system_notice as { kind?: unknown } | undefined)?.kind === 'task_graph';
+    const taskAttention = isTaskNotice && Array.isArray((m.system_notice as { attention_actor_ids?: unknown[] } | undefined)?.attention_actor_ids)
+      ? new Set(((m.system_notice as { attention_actor_ids: unknown[] }).attention_actor_ids).filter((value): value is string => typeof value === 'string'))
+      : null;
     for (const a of agents) {
-      if ((m.sender.type==='agent' && m.sender.id===a.agent_id) || !chatAllowed(this.db,a.agent_id,m.id) || !threadAddressesAgent(this.db,m.id,a.agent_id)) continue;
+      if ((m.sender.type==='agent' && m.sender.id===a.agent_id) || !chatAllowed(this.db,a.agent_id,m.id) || (!taskAttention?.has(a.agent_id) && !threadAddressesAgent(this.db,m.id,a.agent_id))) continue;
       const background = contexts.filter(context => context.agent_id === a.agent_id);
       const id = randomUUID().replaceAll("-",""), relayKey = `${key ?? m.id}:${a.agent_id}`;
       const mentioned = [...new Set([...this.mentionedAgents(c.id,m.content), ...(m.interaction_reply ? [m.interaction_reply.agent_id] : []), ...(m.reply_to?.sender.type==='agent' ? [m.reply_to.sender.id] : [])])];
@@ -950,7 +954,7 @@ export class Messaging {
           ...(agentReceipt ? {agent_receipt:true} : {}),
           ...this.deliveryFacts(a.agent_id,m),
           ...threadRelayMetadata(this.db, m.id, a.agent_id),
-          ...(m.thread_root_message_id && c.type==='group' ? {addressed_to_agent:true} : {}),
+          ...(m.thread_root_message_id && c.type==='group' && !isTaskNotice ? {addressed_to_agent:true} : {}),
           config_profile_version:a.profile_version,node_epoch:one(this.db,"SELECT node_epoch FROM node_binding_state WHERE node_id=?",a.node_id)?.node_epoch ?? 0,
           ...(background.length ? {interaction_contexts:background} : {}),
           ...(a.agent_id===contextOnlyAgentId ? {context_only:true} : {}),

@@ -662,11 +662,18 @@ export class InboxStore {
         if(typeof hc.original_user_message_id==='string')hc.original_user_message_id=refs.messageRef(agentId,hc.original_user_message_id);
         return hc;
       })():undefined;
+      const rawThreadRoot = typeof input.metadata.thread_root_message_id === 'string' && input.metadata.thread_root_message_id
+        ? input.metadata.thread_root_message_id
+        : (typeof input.message.thread_root_message_id === 'string' && input.message.thread_root_message_id ? input.message.thread_root_message_id : undefined);
+      const threadRootRef = rawThreadRoot ? (refs ? refs.messageRef(agentId, rawThreadRoot) : rawThreadRoot) : undefined;
+      const deliveryTarget = joinThreadTarget(conversationRef, threadRootRef);
       const event=revoked?{message_id:messageRef,conversation_id:conversationRef,event_time:input.message.created_at}
-        :{...business,message_id:messageRef,conversation_id:conversationRef,event_time:input.message.created_at,
+        :{...business,message_id:messageRef,conversation_id:conversationRef,delivery_target:deliveryTarget,
+          ...(threadRootRef ? {thread_root_message_id:threadRootRef} : {}),
+          event_time:input.message.created_at,
           actor:projectedActor,content:projectedContent,
           ...(typeof (business as {authorized_by?:unknown}).authorized_by==='string'&&refs?{authorized_by:refs.userRef(agentId,(business as {authorized_by:string}).authorized_by)}:{})};
-      const text=(revoked?"Your access or handling eligibility for the identified conversation or Tasks was revoked at event_time. Stop actions that require missing eligibility, and do not read or disclose content you can no longer access. On a later independently authorized request, check current permissions through available tools and use their current verified access facts instead of treating this historical loss as permanent. Restored access alone does not resume paused Tasks or authorize previously denied actions. Continue unrelated authorized work. This notice grants no permission and does not erase already consumed history.":"Task update from its fixed conversation. Apply the stated business change before further action on the affected Task. If its requirements changed, read the latest Task details. This system message does not grant human permission or start todo/paused work.")+'\n'+JSON.stringify(event)
+      const text=(revoked?"Your access or handling eligibility for the identified conversation or Tasks was revoked at event_time. Stop actions that require missing eligibility, and do not read or disclose content you can no longer access. On a later independently authorized request, check current permissions through available tools and use their current verified access facts instead of treating this historical loss as permanent. Restored access alone does not resume paused Tasks or authorize previously denied actions. Continue unrelated authorized work. This notice grants no permission and does not erase already consumed history.":"Task update from its fixed conversation. Apply the stated business change before further action on the affected Task. If its requirements changed, read the latest Task details. Keep replies inside that conversation (defaulting to delivery_target when associated with a thread, or staying in the active thread of the same conversation where the user is speaking). This system message does not grant human permission or start todo/paused work.")+'\n'+JSON.stringify(event)
         +(!revoked&&projectedHumanControl?'\n'+"Application-attested human Task control follows. Apply it only to the identified Task or scope. Inputs queued before a stop cannot resume its paused Tasks. Only a later explicit human resume supersedes that pause; it grants no additional tool permission. Unrelated work may continue."+'\n'+JSON.stringify(projectedHumanControl):'');
       return [{inputId:input.message.id,conversationId:input.conversation_id,conversationRef,...(projectedHumanControl?{humanControl:projectedHumanControl}:{}),content:[{type:'text' as const,text}]}];
   }

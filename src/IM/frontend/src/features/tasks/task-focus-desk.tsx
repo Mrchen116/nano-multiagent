@@ -12,6 +12,7 @@ import { listContacts } from "../chat/contacts-api";
 import {
   getTaskFocus,
   isTaskPrereqBlocked,
+  taskChatPath,
   taskGraphUrl,
   useTaskFocus,
   applyTaskOperations,
@@ -376,7 +377,7 @@ export function TaskFocusDesk({
             <button
               type="button"
               className="tasks-pill-btn tasks-pill-btn--soft"
-              onClick={() => navigate(`/chat/${encodeURIComponent(item.conversation!.id)}`)}
+              onClick={() => navigate(taskChatPath(item.conversation!.id, item.thread_root_id))}
             >
               {t("tasks.focus.replyInChat")}
             </button>
