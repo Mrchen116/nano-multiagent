@@ -14,6 +14,8 @@ struct AgentsView: View {
     @State private var error: String?
     @State private var loaded = false
     @State private var creating = false
+    @State private var openingChatAgentID: String?
+    @State private var quickChatError: String?
     private var filtered: [Contact] { contacts.filter { search.isEmpty || ($0.display_name + ($0.agent_id ?? "") + ($0.node_name ?? "")).localizedCaseInsensitiveContains(search) } }
 
     private var binding: NativePersonalAgentState.Binding? {
@@ -26,44 +28,74 @@ struct AgentsView: View {
     }
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18) {
+            LazyVStack(alignment: .leading, spacing: 12) {
                 NanoSearchField(text: $search, prompt: L("搜索助手", "Search assistants"))
-                if let error {
-                    ErrorNotice(message: error)
-                    Button(L("重试", "Retry")) { Task { await load() } }
+                CrewdenFeedbackBanner(error: error, retryTitle: L("重试", "Retry")) {
+                    Task { await load() }
                 }
-                if !loaded { ProgressView() }
-                if let personalError {
-                    ErrorNotice(message: personalError)
-                    Button(L("重试读取个人助手", "Retry personal assistant")) { Task { await loadPersonal() } }
+                CrewdenFeedbackBanner(error: quickChatError)
+                if !loaded {
+                    CrewdenLoadingCard(title: L("正在加载助手…", "Loading assistants…"))
+                }
+                CrewdenFeedbackBanner(error: personalError, retryTitle: L("重试读取个人助手", "Retry personal assistant")) {
+                    Task { await loadPersonal() }
                 }
                 if let binding, personalMatches { personalEntry(binding) }
                 if personal?.creation != nil {
-                    Text(L("个人助手正在设置。", "Personal assistant setup is in progress.")).foregroundStyle(.secondary)
+                    CrewdenSection {
+                        CrewdenRow(
+                            L("个人助手正在设置", "Setting up personal assistant"),
+                            subtitle: L("完成后会显示在顶部入口。", "It will appear at the top once ready."),
+                            symbol: "sparkles",
+                            tone: .brand
+                        ) {
+                            ProgressView().controlSize(.small).tint(NanoTheme.accent)
+                        }
+                    }
                 }
                 if !regular.isEmpty {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(L("团队助手", "Team assistants")).font(.title3.bold())
-                        Text(regular.count, format: .number).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                    }.accessibilityAddTraits(.isHeader)
-                    LazyVGrid(columns: typeSize.isAccessibilitySize ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 136), spacing: 14)], alignment: .leading, spacing: 20) {
-                        ForEach(regular) { contact in
-                            NavigationLink {
-                                AgentProfileView(client: client, user: user, contact: contact, onOpenChat: onOpenChat)
-                            } label: { directoryEntry(contact) }
-                            .buttonStyle(.plain)
+                    CrewdenSection(L("团队助手", "Team assistants"), trailing: "\(regular.count)") {
+                        ForEach(Array(regular.enumerated()), id: \.element.id) { index, contact in
+                            if index > 0 { CrewdenDivider(inset: 70) }
+                            crewCardRow(contact)
                         }
                     }
                 } else if loaded && !personalMatches && error == nil {
-                    ContentUnavailableView(search.isEmpty ? L("还没有助手", "No assistants yet") : L("没有找到助手", "No matching assistants"),
-                        systemImage: search.isEmpty ? "person.2" : "magnifyingglass",
-                        description: Text(search.isEmpty ? L("连接电脑后就可以创建助手。", "Connect a computer to create an assistant.") : L("试试其他名称、ID 或设备。", "Try another name, ID, or device.")))
+                    CrewdenSection(contentPadding: EdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)) {
+                        VStack(spacing: 10) {
+                            CrewdenIconBadge(symbol: search.isEmpty ? "person.2.fill" : "magnifyingglass", tone: .brand, size: 42)
+                            Text(search.isEmpty ? L("还没有助手", "No assistants yet") : L("没有找到助手", "No matching assistants"))
+                                .font(.headline)
+                            Text(search.isEmpty ? L("连接电脑后就可以创建你的第一位助手。", "Connect a computer to create your first assistant.") : L("试试其他名称、ID 或设备名。", "Try another name, ID, or computer name."))
+                                .font(.caption)
+                                .foregroundStyle(NanoTheme.muted)
+                                .multilineTextAlignment(.center)
+                            if search.isEmpty {
+                                Button { creating = true } label: {
+                                    Label(L("新建助手", "New assistant"), systemImage: "plus")
+                                }
+                                .buttonStyle(.crewdenPrimary)
+                                .padding(.top, 2)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
                 }
-            }.padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 28)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 24)
         }
-        .background(NanoTheme.surface).foregroundStyle(NanoTheme.ink)
-        .navigationTitle(L("助手", "Assistants")).navigationBarTitleDisplayMode(.large)
-        .toolbar { Button { creating = true } label: { Label(L("新建助手", "New assistant"), systemImage: "plus") } }
+        .background(NanoTheme.canvas).foregroundStyle(NanoTheme.ink)
+        .scrollDismissesKeyboard(.interactively)
+        .nanoRootTitle(L("助手", "Assistants"))
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { creating = true } label: { Image(systemName: "plus") }
+                    .buttonStyle(.glassProminent).tint(NanoTheme.accent)
+                    .accessibilityLabel(L("新建助手", "New assistant"))
+            }
+        }
         .sheet(isPresented: $creating, onDismiss: { Task { await load() } }) { NavigationStack { AgentCreateView(client: client) } }
         .refreshable { await load() }
         .task(id: scenePhase) {
@@ -73,55 +105,168 @@ struct AgentsView: View {
     }
 
     private func personalEntry(_ assistant: NativePersonalAgentState.Binding) -> some View {
-        HStack(spacing: 12) {
-            NavigationLink {
-                PersonalAgentManagementView(client: client, agentID: assistant.agent_id)
-            } label: {
-                HStack(spacing: 12) {
-                    AvatarView(id: .personal(assistant), size: 36)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(L("我的个人助手", "My personal assistant")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
-                        Text(assistant.display_name).font(.headline).foregroundStyle(NanoTheme.ink)
+        NavigationLink {
+            PersonalAgentManagementView(client: client, agentID: assistant.agent_id)
+        } label: {
+            HStack(spacing: 12) {
+                AvatarView(id: .personal(assistant), size: 46)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(L("我的个人助手", "My personal assistant"))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(NanoTheme.accent)
+                        if let scope = scopeTag(assistant.collaboration_scope) {
+                            CrewdenStatusPill(text: scope.title, tone: scope.tone)
+                        }
                     }
-                    Spacer(minLength: 2)
-                }.contentShape(Rectangle())
+                    Text(assistant.display_name)
+                        .font(.system(.headline, design: .rounded, weight: .bold))
+                        .foregroundStyle(NanoTheme.ink)
+                        .lineLimit(1)
+                    Text(L("管理设置与观察范围", "Manage settings & scope"))
+                        .font(.caption)
+                        .foregroundStyle(NanoTheme.muted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(NanoTheme.muted.opacity(0.65))
             }
-            .accessibilityIdentifier("personal-agent-settings")
-            .accessibilityHint(L("打开个人助手配置", "Open personal assistant settings"))
-            if let chat = assistant.conversation_id {
-                Button { onOpenChat(chat) } label: {
-                    Image(systemName: "bubble.left").font(.body.weight(.semibold)).frame(width: 44, height: 44)
-                        .background(NanoTheme.surface, in: Circle()).foregroundStyle(NanoTheme.accent)
-                }.accessibilityLabel(L("和\(assistant.display_name)聊天", "Chat with \(assistant.display_name)"))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(NanoTheme.softAccent.opacity(0.75), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(NanoTheme.accent.opacity(0.18), lineWidth: 1)
             }
-        }.buttonStyle(.plain).padding(.horizontal, 14).padding(.vertical, 9)
-            .background(NanoTheme.softAccent, in: RoundedRectangle(cornerRadius: 19))
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("personal-agent-settings")
+        .accessibilityHint(L("打开个人助手配置", "Open personal assistant settings"))
+        .accessibilityAction(named: L("发消息", "Message")) {
+            if let chat = assistant.conversation_id { onOpenChat(chat) }
+        }
     }
 
-    private func directoryEntry(_ contact: Contact) -> some View {
+    private func crewCardRow(_ contact: Contact) -> some View {
         let id = contact.agent_id ?? contact.user_id
         let owned = contact.owner_id != nil && (contact.owner_id == user.id || contact.owner_id == user.owner_id)
-        return HStack(spacing: 9) {
-            AvatarView(id: .contact(contact), size: 32)
+        let isOpening = openingChatAgentID == id
+        let subtitleParts: [String] = {
+            var parts: [String] = []
+            if !owned, let owner = contact.owner_display_name, !owner.isEmpty {
+                parts.append(owner)
+            }
+            if let node = contact.node_name, !node.isEmpty {
+                parts.append(node)
+            }
+            return parts
+        }()
+
+        return NavigationLink {
+            AgentProfileView(client: client, user: user, contact: contact, onOpenChat: onOpenChat)
+        } label: {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(assistantPaper(id, contact.avatar_variant))
+                        .frame(width: 44, height: 44)
+                    AvatarView(id: .contact(contact), size: 36)
+                }
                 .overlay(alignment: .bottomTrailing) {
                     if let status = contact.status {
-                        Circle().fill(status == "online" ? Color.green : Color.secondary)
-                            .frame(width: 7, height: 7)
+                        Circle()
+                            .fill(status == "online" ? Color.green : Color.secondary)
+                            .frame(width: 9, height: 9)
                             .overlay(Circle().stroke(NanoTheme.surface, lineWidth: 1.5))
+                            .offset(x: 2, y: 2)
                             .accessibilityLabel(settingsStatus(status))
                     }
                 }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(contact.display_name).font(.subheadline.weight(.semibold)).foregroundStyle(NanoTheme.ink)
-                if let owner = contact.owner_display_name {
-                    Text(owned ? L("我管理的助手", "Managed by me") : L("\(owner) 的助手", "Assistant for \(owner)"))
-                        .font(.caption).foregroundStyle(NanoTheme.muted)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    if typeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(contact.display_name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(NanoTheme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let scope = scopeTag(contact.collaboration_scope) {
+                                CrewdenStatusPill(text: scope.title, tone: scope.tone)
+                            }
+                        }
+                    } else {
+                        HStack(spacing: 6) {
+                            Text(contact.display_name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(NanoTheme.ink)
+                                .lineLimit(1)
+                            if let scope = scopeTag(contact.collaboration_scope) {
+                                CrewdenStatusPill(text: scope.title, tone: scope.tone)
+                            }
+                        }
+                    }
+                    if !subtitleParts.isEmpty {
+                        Text(subtitleParts.joined(separator: " · "))
+                            .font(.caption)
+                            .foregroundStyle(NanoTheme.muted)
+                            .lineLimit(1)
+                    }
+                    AgentLifecycleControls(client: client, agentID: id, canManage: false, online: contact.status == "online", compact: true)
                 }
-                AgentLifecycleControls(client: client, agentID: id, canManage: false, online: contact.status == "online", compact: true)
+                Spacer(minLength: 4)
+                if isOpening {
+                    ProgressView().controlSize(.mini).tint(NanoTheme.muted)
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(NanoTheme.muted.opacity(0.5))
+                }
             }
-        }.frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-            .contentShape(Rectangle()).accessibilityElement(children: .combine)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAction(named: L("发消息", "Message")) {
+            Task { await openDirectChat(contact) }
+        }
     }
+
+    private func scopeTag(_ scope: String?) -> (title: String, tone: CrewdenIconTone)? {
+        switch scope {
+        case "owner_only": return (L("私有", "Private"), .neutral)
+        case "project": return (L("项目级", "Project"), .warm)
+        case "team": return (L("团队", "Team"), .brand)
+        default: return nil
+        }
+    }
+
+    private func openDirectChat(_ contact: Contact) async {
+        let agentID = contact.agent_id ?? contact.user_id
+        guard openingChatAgentID == nil else { return }
+        openingChatAgentID = agentID
+        quickChatError = nil
+        defer { openingChatAgentID = nil }
+        do {
+            let body: [String: JSONValue] = [
+                "title": .string(contact.display_name),
+                "type": .string("direct"),
+                "participants": .array([
+                    .object(["type": .string("user"), "id": .string(user.id)]),
+                    .object(["type": .string("agent"), "id": .string(agentID)]),
+                ]),
+            ]
+            let chat: AgentChatCreated = try await client.send("/im/v1/conversations", body: body)
+            onOpenChat(chat.id)
+        } catch {
+            quickChatError = agentError(error)
+        }
+    }
+
     private func load() async {
         do {
             var all: [Contact] = []; var cursor: String?
@@ -142,12 +287,6 @@ struct AgentsView: View {
             personal = value; personalError = nil
         } catch { if !Task.isCancelled { personalError = L("个人助手暂时无法读取，其他助手仍可使用。", "Personal assistant unavailable. Other assistants are still available.") } }
     }
-}
-
-/// Keep the profile tint keyed to the selected assistant identity.
-private func assistantPaper(_ id: String, _ selected: Int?) -> Color {
-    let variant = selected.flatMap { (0..<24).contains($0) ? $0 : nil } ?? PortraitPreview.defaultVariant(for: id)
-    return [Color.purple, .mint, .blue, .orange, .pink, .yellow][variant % 6].opacity(0.12)
 }
 
 struct NativePersonalAgentState: Decodable, Sendable {
@@ -308,93 +447,321 @@ struct AgentCreateView: View {
     @State private var preview: AgentPrompt?
     private var canCreate: Bool { !busy && !pending && draft.initialRoleIsValid && draft.workerPolicyValidationError(capabilities: capabilities) == nil && !selectedNode.isEmpty && capabilities?.models.isEmpty == false && !draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!customWorkspace || !draft.workspace_root.isEmpty) && nodes.first(where: { $0.id == selectedNode })?.status == "online" }
 
+    @State private var addingFallback = ""
+    @State private var showFallbacks = false
+    private var models: [AgentModelOption] { capabilities?.models ?? [] }
+    private var reasoning: AgentModelOption.Reasoning? {
+        models.first { $0.name == (draft.default_model.isEmpty ? capabilities?.platform_default_model : draft.default_model) }?.reasoning
+    }
+    private var defaultModelLabel: String {
+        L("平台默认", "Platform default") + (capabilities?.platform_default_model.map { " · " + modelLabel($0) } ?? "")
+    }
+    private func modelLabel(_ name: String) -> String { models.first { $0.name == name }?.displayLabel ?? name }
+
     var body: some View {
-        Form {
+        CrewdenFormPage {
             if let created {
-                Section {
-                    VStack(spacing: 10) {
+                CrewdenHeroCard(tint: NanoTheme.softAccent.opacity(0.75)) {
+                    VStack(spacing: 12) {
                         AvatarView(id: .created(created), size: 84)
-                        Text(created.display_name).font(.title.bold())
-                        Label(L("助手已创建", "Assistant created"), systemImage: "checkmark.circle.fill").font(.subheadline).foregroundStyle(.secondary)
-                        Button(L("开始聊天", "Start chatting")) { Task { await openCreatedChat(created) } }
-                            .buttonStyle(.borderedProminent).disabled(openingChat)
-                    }.frame(maxWidth: .infinity).padding(.vertical, 10)
-                        .listRowBackground(NanoTheme.softAccent)
-                    if let error { ErrorNotice(message: error) }
+                        Text(created.display_name).font(.title2.bold()).foregroundStyle(NanoTheme.ink)
+                        CrewdenStatusPill(text: L("助手已创建", "Assistant created"), tone: .success, dot: .green)
+                        Button(openingChat ? L("正在打开…", "Opening…") : L("开始聊天", "Start chatting")) {
+                            Task { await openCreatedChat(created) }
+                        }
+                        .buttonStyle(.crewdenPrimaryFull)
+                        .disabled(openingChat)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
                 }
+                CrewdenFeedbackBanner(error: error)
             } else {
                 Group {
-                Section {
-                    HStack(spacing: 14) {
-                        Button { choosingAppearance.toggle() } label: {
-                            ZStack(alignment: .bottomTrailing) {
-                                PortraitPreview(personal: false, variant: selectedVariant, size: 58)
-                                Image(systemName: "paintpalette.fill").font(.caption2).frame(width: 22, height: 22)
-                                    .foregroundStyle(NanoTheme.accent).background(NanoTheme.surface, in: Circle())
+                    // Identity & purpose hero
+                    CrewdenHeroCard(tint: assistantPaper(draft.agent_id, selectedVariant)) {
+                        HStack(spacing: 14) {
+                            Button { choosingAppearance.toggle() } label: {
+                                ZStack(alignment: .bottomTrailing) {
+                                    PortraitPreview(personal: false, variant: selectedVariant, size: 58)
+                                    Image(systemName: "paintpalette.fill").font(.caption2).frame(width: 22, height: 22)
+                                        .foregroundStyle(NanoTheme.accent).background(NanoTheme.surface, in: Circle())
+                                }
                             }
-                        }.buttonStyle(.plain).accessibilityLabel(L("助手形象", "Appearance"))
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(L("名称", "Name")).font(.caption).foregroundStyle(NanoTheme.muted)
-                            TextField(L("例如：研究助手", "For example: Research assistant"), text: $draft.display_name).font(.headline)
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L("助手形象", "Appearance"))
+
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(L("名称", "Name")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
+                                TextField(L("例如：研究助手", "For example: Research assistant"), text: $draft.display_name)
+                                    .font(.headline)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(NanoTheme.surface.opacity(0.88), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(NanoTheme.border, lineWidth: 1)
+                                    }
+                            }
                         }
-                    }.padding(.vertical, 4).listRowBackground(NanoTheme.softAccent)
-                    if choosingAppearance { PortraitPicker(personal: false, variant: $selectedVariant) }
-                    Picker(L("用途", "Purpose"), selection: $purpose) {
-                        Text(L("日常协助", "Everyday help")).tag("general")
-                        Text(L("研究与资料比较", "Research and comparison")).tag("research")
-                        Text(L("写作与内容策划", "Writing and planning")).tag("writing")
+                        if choosingAppearance {
+                            PortraitPicker(personal: false, variant: $selectedVariant)
+                                .padding(.top, 4)
+                        }
                     }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(L("初始角色约定", "Initial role agreement")).font(.caption).foregroundStyle(NanoTheme.muted)
-                        TextField(L("说明目标或偏好，可稍后调整", "Describe goals or preferences; edit later"), text: $draft.initial_role, axis: .vertical).lineLimit(2...5).accessibilityLabel(L("初始角色约定", "Initial role agreement"))
-                        if !draft.initialRoleIsValid { Text(L("初始角色约定超过 2,000 个 UTF-16 码元上限。", "The initial role exceeds the 2,000 UTF-16 unit limit.")).font(.caption).foregroundStyle(.red) }
+
+                    // Purpose, Role, Scope
+                    CrewdenSection(L("让它帮你做什么？", "What should it help with?")) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(L("用途模板", "Purpose preset"))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(NanoTheme.muted)
+                            CrewdenSegmentControl(
+                                options: [
+                                    CrewdenSegmentOption(value: "general", title: L("日常协助", "General")),
+                                    CrewdenSegmentOption(value: "research", title: L("研究对比", "Research")),
+                                    CrewdenSegmentOption(value: "writing", title: L("写作策划", "Writing")),
+                                ],
+                                selection: $purpose
+                            )
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+
+                        CrewdenDivider()
+
+                        CrewdenFieldRow(
+                            label: L("初始角色约定", "Initial role agreement"),
+                            prompt: L("说明目标或偏好，可稍后调整", "Describe goals or preferences; edit later"),
+                            text: $draft.initial_role,
+                            axis: .vertical,
+                            lineLimit: 2...5,
+                            accessibilityLabel: L("初始角色约定", "Initial role agreement")
+                        )
+                        if !draft.initialRoleIsValid {
+                            Text(L("初始角色约定超过 2,000 个 UTF-16 码元上限。", "The initial role exceeds the 2,000 UTF-16 unit limit."))
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .padding(.horizontal, 14)
+                                .padding(.bottom, 8)
+                        }
+
+                        CrewdenDivider()
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(L("协作范围", "Collaboration scope"))
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(NanoTheme.muted)
+                            CrewdenSegmentControl(
+                                options: [
+                                    CrewdenSegmentOption(value: "team", title: L("团队公开", "Team public")),
+                                    CrewdenSegmentOption(value: "project", title: L("项目级", "Project")),
+                                    CrewdenSegmentOption(value: "owner_only", title: L("私有", "Private")),
+                                ],
+                                selection: $draft.collaboration_scope
+                            )
+                            Text(draft.collaboration_scope == "owner_only"
+                                 ? L("对团队同事隐藏，仅可与你及你名下的其他助手通信或组建内部私密群。", "Hidden from teammates; collaborates only with you and your own assistants.")
+                                 : draft.collaboration_scope == "project"
+                                   ? L("仅面向与该助手共处同一私密群的项目同事开放发现与私聊（全局模式下含工作记录）。", "Visible and open for direct chat (and Global Work in global mode) only to teammates sharing an active private group with this assistant.")
+                                   : L("团队同事可发现并私聊该助手，也可拉入协作群。", "Teammates can find and message this assistant or add it to groups."))
+                                .font(.caption)
+                                .foregroundStyle(NanoTheme.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
                     }
-                    Picker(L("协作范围", "Collaboration scope"), selection: $draft.collaboration_scope) {
-                        Text(L("团队公开", "Team public")).tag("team")
-                        Text(L("项目级（共处私密群成员）", "Project (shared private group members)")).tag("project")
-                        Text(L("私有（仅自己与名下助手）", "Private (you & your assistants)")).tag("owner_only")
+
+                    // Run location
+                    CrewdenSection(L("运行位置", "Run on")) {
+                        let selectedNodeObj = nodes.first(where: { $0.id == selectedNode })
+                        let nodeTitle = selectedNodeObj.map { $0.name + " · " + settingsStatus($0.status) } ?? L("选择电脑", "Select computer")
+                        Menu {
+                            Picker(L("电脑", "Computer"), selection: $selectedNode) {
+                                Text(L("选择电脑", "Select computer")).tag("")
+                                ForEach(nodes) { Text($0.name + " · " + settingsStatus($0.status)).tag($0.node_id) }
+                            }
+                        } label: {
+                            CrewdenRow(L("运行电脑", "Computer"), subtitle: nodeTitle, symbol: "desktopcomputer", tone: .brand) {
+                                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        if nodes.isEmpty {
+                            CrewdenDivider()
+                            Text(L("还没有已连接的电脑。请先在“我的”绑定设备。", "No connected computers. Bind one in Me first."))
+                                .font(.caption)
+                                .foregroundStyle(NanoTheme.muted)
+                                .padding(14)
+                        }
+                        if !selectedNode.isEmpty {
+                            CrewdenDivider()
+                            NavigationLink {
+                                ModelServicesView(client: client, nodeID: selectedNode)
+                            } label: {
+                                CrewdenNavRow(
+                                    title: L("管理这台电脑的模型服务", "Manage this computer's models"),
+                                    symbol: "square.stack.3d.up",
+                                    tone: .neutral
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            if capabilities?.models.isEmpty == true {
+                                Text(L("还没有可用模型，请先添加模型服务。", "No models are available. Add a model service first."))
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                                    .padding(.horizontal, 14)
+                                    .padding(.bottom, 10)
+                            }
+                        }
+                        if selectedNodeObj?.status == "offline" {
+                            CrewdenDivider()
+                            Text(L("电脑离线，恢复连接后可创建助手。", "This computer is offline. Reconnect it to create an assistant."))
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .padding(14)
+                        }
                     }
-                    Text(draft.collaboration_scope == "owner_only"
-                         ? L("对团队同事隐藏，仅可与你及你名下的其他助手通信或组建内部私密群。", "Hidden from teammates; collaborates only with you and your own assistants.")
-                         : draft.collaboration_scope == "project"
-                           ? L("仅面向与该助手共处同一私密群的项目同事开放发现与私聊（全局模式下含工作记录）。", "Visible and open for direct chat (and Global Work in global mode) only to teammates sharing an active private group with this assistant.")
-                           : L("团队同事可发现并私聊该助手，也可拉入协作群。", "Teammates can find and message this assistant or add it to groups."))
-                        .font(.caption).foregroundStyle(NanoTheme.muted)
-                } header: { Text(L("让它帮你做什么？", "What should it help with?")) }
-                Section(L("运行位置", "Run on")) {
-                    Picker(L("电脑", "Computer"), selection: $selectedNode) {
-                        Text(L("选择电脑", "Select computer")).tag("")
-                        ForEach(nodes) { Text($0.name + " · " + settingsStatus($0.status)).tag($0.node_id) }
+
+                    // Models, Approval & Background Engine
+                    createModelAndApprovalSection
+
+                    // Advanced settings
+                    CrewdenSection {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) { advanced.toggle() }
+                        } label: {
+                            CrewdenRow(
+                                L("高级设置", "Advanced settings"),
+                                subtitle: L("标识、工作模式、目录与能力定制", "ID, work mode, directory & capabilities"),
+                                symbol: "slider.horizontal.3",
+                                tone: .neutral
+                            ) {
+                                Image(systemName: advanced ? "chevron.up" : "chevron.down")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(NanoTheme.muted)
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        if advanced {
+                            CrewdenDivider()
+                            CrewdenFieldRow(
+                                label: L("助手标识", "Assistant ID"),
+                                prompt: "Agent ID",
+                                text: $draft.agent_id,
+                                monospaced: true,
+                                autocapitalization: .never,
+                                autocorrectionDisabled: true
+                            )
+                            CrewdenDivider()
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(L("工作模式", "Work mode"))
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(NanoTheme.muted)
+                                CrewdenSegmentControl(
+                                    options: [
+                                        CrewdenSegmentOption(value: "global", title: L("全局模式", "Global")),
+                                        CrewdenSegmentOption(value: "single_thread", title: L("单会话", "Single chat")),
+                                    ],
+                                    selection: $draft.work_mode
+                                )
+                                Text(L("工作模式和目录在创建后固定。", "Work mode and directory are fixed after creation."))
+                                    .font(.caption)
+                                    .foregroundStyle(NanoTheme.muted)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+
+                            CrewdenDivider()
+                            CrewdenToggleRow(
+                                title: L("自定义工作目录", "Custom working directory"),
+                                subtitle: customWorkspace ? nil : L("使用电脑默认目录", "Use the computer's default directory"),
+                                isOn: $customWorkspace
+                            )
+                            if customWorkspace {
+                                CrewdenFieldRow(
+                                    label: L("工作目录路径", "Directory path"),
+                                    prompt: L("电脑上的绝对路径", "Absolute path on computer"),
+                                    text: $draft.workspace_root,
+                                    monospaced: true,
+                                    autocapitalization: .never,
+                                    autocorrectionDisabled: true
+                                )
+                            }
+
+                            CrewdenDivider()
+                            NavigationLink {
+                                AgentToolsAndFeaturesView(
+                                    draft: $draft,
+                                    capabilities: capabilities,
+                                    personal: false,
+                                    disabled: pending,
+                                    onCapabilityChange: changeCapabilities,
+                                    capabilityToast: $capabilityToast
+                                )
+                            } label: {
+                                CrewdenNavRow(
+                                    title: L("工具与特性", "Tools & features"),
+                                    symbol: "wrench.and.screwdriver.fill",
+                                    tone: .brand
+                                )
+                            }
+                            .buttonStyle(.plain)
+
+                            CrewdenDivider()
+                            NavigationLink {
+                                AgentSkillsPickerView(
+                                    draft: $draft,
+                                    capabilities: capabilities,
+                                    personal: false,
+                                    disabled: pending,
+                                    onCapabilityChange: changeCapabilities,
+                                    capabilityToast: $capabilityToast
+                                )
+                            } label: {
+                                CrewdenNavRow(
+                                    title: L("技能选择", "Skills"),
+                                    symbol: "sparkles",
+                                    tone: .warm
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    if nodes.isEmpty { Text(L("还没有已连接的电脑。请先在“我的”绑定设备。", "No connected computers. Bind one in Me first.")).font(.callout) }
-                    if !selectedNode.isEmpty {
-                        NavigationLink { ModelServicesView(client: client, nodeID: selectedNode) } label: { Label(L("管理这台电脑的模型服务", "Manage this computer's models"), systemImage: "square.stack.3d.up") }
-                        if capabilities?.models.isEmpty == true { Text(L("还没有可用模型，请先添加模型服务。", "No models are available. Add a model service first.")).font(.caption).foregroundStyle(.secondary) }
-                    }
-                    if nodes.first(where: { $0.id == selectedNode })?.status == "offline" { Text(L("电脑离线，恢复连接后可创建助手。", "This computer is offline. Reconnect it to create an assistant.")).font(.caption).foregroundStyle(.secondary) }
                 }
-                AgentEditorFields(draft: $draft, capabilities: capabilities, onCapabilityChange: changeCapabilities, client: client, nodeID: selectedNode, onWorkersRefreshed: { refreshed in capabilities?.worker_runtimes = refreshed }, approvalRules: resolvedApproval, customApprovalWorkspace: customWorkspace || !approvalWorkspace.isEmpty, showProfile: false, showCapabilities: false)
-                Section {
-                    DisclosureGroup(L("高级设置", "Advanced settings"), isExpanded: $advanced) {
-                        VStack(alignment: .leading, spacing: 6) { Text(L("助手标识", "Assistant ID")).font(.caption).foregroundStyle(.secondary); TextField("Agent ID", text: $draft.agent_id).textInputAutocapitalization(.never).autocorrectionDisabled() }
-                        Picker(L("工作模式", "Work mode"), selection: $draft.work_mode) { Text(L("全局模式", "Global")).tag("global"); Text(L("单会话", "Single conversation")).tag("single_thread") }
-                        Text(L("工作模式和目录在创建后固定。", "Work mode and directory are fixed after creation.")).font(.caption).foregroundStyle(.secondary)
-                        Toggle(L("自定义工作目录", "Custom working directory"), isOn: $customWorkspace)
-                        if customWorkspace { TextField(L("电脑上的绝对路径", "Absolute path on computer"), text: $draft.workspace_root).textInputAutocapitalization(.never).autocorrectionDisabled() }
-                        else { Text(L("使用电脑默认目录", "Use the computer's default directory")).font(.callout).foregroundStyle(.secondary) }
+                .disabled(pending)
+
+                CrewdenFeedbackBanner(error: error)
+
+                if pending {
+                    CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(L("创建已提交，等待电脑确认。", "Creation submitted; waiting for the computer."))
+                                .font(.subheadline)
+                            Button(L("重读创建结果", "Check creation result")) { Task { await reconcile() } }
+                                .buttonStyle(.crewdenSecondaryFull)
+                        }
                     }
-                }
-                if advanced { AgentEditorFields(draft: $draft, capabilities: capabilities, onCapabilityChange: changeCapabilities, showProfile: false, showModels: false) }
-                }.disabled(pending)
-                Section {
-                    if let error { ErrorNotice(message: error) }
-                    if pending {
-                        Text(L("创建已提交，等待电脑确认。", "Creation submitted; waiting for the computer."))
-                        Button(L("重读创建结果", "Check creation result")) { Task { await reconcile() } }
-                    } else {
-                        Button(L("预览指令", "Preview instructions")) { Task { await loadPreview() } }.disabled(capabilities == nil)
+                } else {
+                    VStack(spacing: 10) {
+                        Button {
+                            Task { await create(confirmed: false) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if busy { ProgressView().controlSize(.mini).tint(NanoTheme.surface) }
+                                Text(busy ? L("创建中…", "Creating…") : L("创建助手", "Create assistant"))
+                            }
+                        }
+                        .buttonStyle(.crewdenPrimaryFull)
+                        .disabled(!canCreate)
+
+                        Button(L("预览指令", "Preview instructions")) { Task { await loadPreview() } }
+                            .buttonStyle(.crewdenOutlineFull)
+                            .disabled(capabilities == nil || busy)
                     }
-                    if busy { ProgressView() }
                 }
             }
         }
@@ -444,6 +811,157 @@ struct AgentCreateView: View {
                 _ = draft.changeCapability(.init(kind: "feature", name: "proactive_planning", enabled: true), capabilities: capabilities)
             }
             draft.tool_allowlist = draft.sanitizeStaticTools(personal: false, capabilities: capabilities)
+        }
+    }
+
+    private var createModelAndApprovalSection: some View {
+        let rules = (customWorkspace || !approvalWorkspace.isEmpty) ? resolvedApproval : capabilities?.inherited_approval_rules
+        let inherited = ["cc": "CC", "codex": "Codex", "dsh": "DSH"][rules ?? ""] ?? L("待电脑确认", "Awaiting computer")
+        let selectedModelDisplay = draft.default_model.isEmpty ? defaultModelLabel : modelLabel(draft.default_model)
+        let reasoningDisplay: String = {
+            if reasoning?.kind == "selectable" {
+                return draft.reasoning_effort.isEmpty
+                    ? (L("模型默认", "Model default") + (reasoning?.default.map { " · \($0)" } ?? ""))
+                    : draft.reasoning_effort
+            }
+            return draft.reasoning_effort.isEmpty ? L("模型固定或未报告", "Fixed or unreported") : draft.reasoning_effort
+        }()
+
+        return CrewdenSection(L("模型与执行", "Model & execution")) {
+            Menu {
+                Picker(L("主模型", "Primary model"), selection: Binding(
+                    get: { draft.default_model },
+                    set: { next in
+                        guard next != draft.default_model else { return }
+                        draft.default_model = next
+                        draft.reasoning_effort = ""
+                        let effective = next.isEmpty ? capabilities?.platform_default_model : next
+                        draft.model_fallbacks.removeAll { $0 == effective }
+                    }
+                )) {
+                    Text(defaultModelLabel).tag("")
+                    if !draft.default_model.isEmpty && !models.contains(where: { $0.name == draft.default_model }) {
+                        Text(draft.default_model + L("（当前不可用）", " (unavailable)")).tag(draft.default_model)
+                    }
+                    ForEach(models) { model in Text(model.displayLabel).tag(model.name) }
+                }
+            } label: {
+                CrewdenRow(L("主模型", "Primary model"), subtitle: selectedModelDisplay, symbol: "sparkles", tone: .brand) {
+                    Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(capabilities == nil)
+
+            CrewdenDivider()
+
+            if reasoning?.kind == "selectable" {
+                Menu {
+                    Picker(L("推理强度", "Reasoning effort"), selection: $draft.reasoning_effort) {
+                        Text(L("模型默认", "Model default") + (reasoning?.default.map { " · \($0)" } ?? "")).tag("")
+                        if !draft.reasoning_effort.isEmpty && !(reasoning?.levels ?? []).contains(draft.reasoning_effort) {
+                            Text(draft.reasoning_effort + L("（原配置）", " (stored)")).tag(draft.reasoning_effort)
+                        }
+                        ForEach(reasoning?.levels ?? [], id: \.self) { Text($0).tag($0) }
+                    }
+                } label: {
+                    CrewdenRow(L("推理强度", "Reasoning effort"), subtitle: reasoningDisplay, symbol: "gauge.with.dots.needle.67percent", tone: .neutral) {
+                        Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
+                    }
+                }
+                .buttonStyle(.plain)
+            } else {
+                CrewdenKeyValueRow(label: L("推理强度", "Reasoning effort"), value: reasoningDisplay)
+            }
+
+            CrewdenDivider()
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) { showFallbacks.toggle() }
+            } label: {
+                CrewdenRow(
+                    L("备用模型", "Fallback models"),
+                    subtitle: draft.model_fallbacks.isEmpty ? L("未设置", "None") : draft.model_fallbacks.map(modelLabel).joined(separator: " → "),
+                    symbol: "arrow.triangle.branch",
+                    tone: .neutral
+                ) {
+                    HStack(spacing: 4) {
+                        Text("\(draft.model_fallbacks.count)").font(.caption.monospacedDigit()).foregroundStyle(NanoTheme.muted)
+                        Image(systemName: showFallbacks ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(NanoTheme.muted)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+
+            if showFallbacks {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(draft.model_fallbacks.enumerated()), id: \.offset) { index, model in
+                        HStack(spacing: 8) {
+                            Text("\(index + 1). " + modelLabel(model)).font(.caption.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 4)
+                            Button { draft.model_fallbacks.swapAt(index, index - 1) } label: { Image(systemName: "arrow.up") }
+                                .buttonStyle(.crewdenChip).disabled(index == 0).accessibilityLabel(L("上移备用模型", "Move fallback up"))
+                            Button { draft.model_fallbacks.remove(at: index) } label: { Image(systemName: "minus") }
+                                .buttonStyle(.crewdenChip).accessibilityLabel(L("移除备用模型", "Remove fallback"))
+                        }
+                    }
+                    let candidates = models.filter {
+                        $0.name != (draft.default_model.isEmpty ? capabilities?.platform_default_model : draft.default_model)
+                            && !draft.model_fallbacks.contains($0.name)
+                    }
+                    Menu {
+                        ForEach(candidates) { model in
+                            Button(model.displayLabel) { draft.model_fallbacks.append(model.name) }
+                        }
+                    } label: {
+                        Label(L("添加备用模型", "Add fallback model"), systemImage: "plus")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(NanoTheme.accent)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(NanoTheme.softAccent, in: Capsule())
+                    }
+                    .disabled(capabilities == nil || candidates.isEmpty)
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
+            }
+
+            CrewdenDivider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    CrewdenIconBadge(symbol: "checkmark.shield", tone: .warm)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("操作审批", "Operation approval")).font(.subheadline.weight(.medium))
+                        Text(L("下轮生效 · 电脑默认：\(inherited)", "Next task · Computer default: \(inherited)"))
+                            .font(.caption).foregroundStyle(NanoTheme.muted)
+                    }
+                }
+                CrewdenSegmentControl(
+                    options: [
+                        CrewdenSegmentOption(value: "", title: L("沿用电脑", "Follow PC")),
+                        CrewdenSegmentOption(value: "cc", title: "CC"),
+                        CrewdenSegmentOption(value: "codex", title: "Codex"),
+                    ],
+                    selection: $draft.approval_mode
+                )
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+
+            if draft.work_mode != "single_thread" {
+                CrewdenDivider()
+                AgentWorkerPolicySection(
+                    draft: $draft,
+                    capabilities: capabilities,
+                    client: client,
+                    nodeID: selectedNode,
+                    personal: false,
+                    embeddedInCard: true,
+                    onWorkersRefreshed: { refreshed in capabilities?.worker_runtimes = refreshed }
+                )
+            }
         }
     }
     private func openCreatedChat(_ agent: AgentConfig) async {

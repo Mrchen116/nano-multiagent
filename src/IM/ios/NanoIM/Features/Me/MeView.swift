@@ -118,14 +118,40 @@ struct MeView: View {
     @ViewBuilder private var teamAccess: some View {
         if user.membership_status == "active" {
             NavigationLink {
-                List {
-                    if user.is_company_admin {
-                        NavigationLink(L("团队成员", "Team members")) {
-                            SettingsCompanyView(client: client, user: user, onAccountUpdated: onAccountUpdated)
+                CrewdenFormPage {
+                    CrewdenSection(L("团队管理", "Team")) {
+                        if user.is_company_admin {
+                            NavigationLink {
+                                SettingsCompanyView(client: client, user: user, onAccountUpdated: onAccountUpdated)
+                            } label: {
+                                CrewdenNavRow(
+                                    title: L("团队成员", "Team members"),
+                                    subtitle: L("审批加入、管理成员与注册邀请码", "Approve members & registration invites"),
+                                    symbol: "person.2.fill",
+                                    tone: .brand,
+                                    exactAccessibilityLabel: L("团队成员", "Team members")
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            CrewdenDivider()
                         }
+                        NavigationLink {
+                            SettingsPoliciesView(client: client, isAdmin: user.is_company_admin)
+                        } label: {
+                            CrewdenNavRow(
+                                title: L("团队设置", "Team settings"),
+                                subtitle: L("默认模型、审计级别与存储配额", "Default model, audit & storage quotas"),
+                                symbol: "slider.horizontal.3",
+                                tone: .neutral,
+                                exactAccessibilityLabel: L("团队设置", "Team settings")
+                            )
+                        }
+                        .buttonStyle(.plain)
                     }
-                    NavigationLink(L("团队设置", "Team settings")) { SettingsPoliciesView(client: client, isAdmin: user.is_company_admin) }
-                }.navigationTitle(L("我的团队", "My team")).toolbar(.hidden, for: .tabBar)
+                }
+                .navigationTitle(L("我的团队", "My team"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(.hidden, for: .tabBar)
             } label: {
                 CrewdenDestination(title: L("我的团队", "My team"), symbol: "person.2",
                     detail: user.is_company_admin ? L("管理员", "Admin") : L("成员", "Member"))
@@ -152,14 +178,58 @@ struct MeView: View {
     }
 
     private var preferences: some View {
-        List {
-            if user.accountEnabled {
-                NavigationLink(L("个人资料与语言", "Profile and language")) { SettingsAccountView(client: client, onAccountUpdated: onAccountUpdated) }
-                NavigationLink(L("模型服务", "Model services")) { ModelServicesNodesView(client: client, ownerID: user.owner_id) }
+        CrewdenFormPage {
+            CrewdenSection(L("账号与服务", "Account & services")) {
+                if user.accountEnabled {
+                    NavigationLink {
+                        SettingsAccountView(client: client, onAccountUpdated: onAccountUpdated)
+                    } label: {
+                        CrewdenNavRow(
+                            title: L("个人资料与语言", "Profile and language"),
+                            subtitle: L("头像、显示名称、语言与账号安全", "Photo, display name, language & security"),
+                            symbol: "person.crop.circle",
+                            tone: .brand,
+                            exactAccessibilityLabel: L("个人资料与语言", "Profile and language")
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    CrewdenDivider()
+                    NavigationLink {
+                        ModelServicesNodesView(client: client, ownerID: user.owner_id)
+                    } label: {
+                        CrewdenNavRow(
+                            title: L("模型服务", "Model services"),
+                            subtitle: L("管理各台电脑上可用的模型与密钥", "Manage models & keys per computer"),
+                            symbol: "square.stack.3d.up.fill",
+                            tone: .warm,
+                            exactAccessibilityLabel: L("模型服务", "Model services")
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    CrewdenDivider()
+                }
+                NavigationLink {
+                    SettingsHelpView()
+                } label: {
+                    CrewdenNavRow(
+                        title: L("提醒与安装", "Reminders and installation"),
+                        subtitle: L("前台提醒与 AltStore 安装续签说明", "Foreground alerts & AltStore guide"),
+                        symbol: "bell.badge",
+                        tone: .neutral,
+                        exactAccessibilityLabel: L("提醒与安装", "Reminders and installation")
+                    )
+                }
+                .buttonStyle(.plain)
             }
-            NavigationLink(L("提醒与安装", "Reminders and installation")) { SettingsHelpView() }
-            Section { Button(L("退出登录", "Sign out"), role: .destructive) { confirmSignOut = true } }
-        }.navigationTitle(L("设置", "Settings")).toolbar(.hidden, for: .tabBar)
+
+            Button(L("退出登录", "Sign out"), role: .destructive) {
+                confirmSignOut = true
+            }
+            .buttonStyle(.crewdenDestructiveFull)
+        }
+        .navigationTitle(L("设置", "Settings"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .confirmationDialog(L("退出当前账号？", "Sign out of this account?"), isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button(L("退出登录", "Sign out"), role: .destructive) { onSignOut() }
         } message: {
@@ -192,75 +262,181 @@ struct SettingsAccountView: View {
     @State private var avatarBusy = false
     @State private var pickedPhoto: PhotosPickerItem?
     @State private var cropCandidate: IdentifiableCropImage?
+    @State private var showAccountMeta = false
 
     private var dirty: Bool {
         guard let profile else { return false }
         return name != profile.display_name || defaultNode != (profile.default_entry_node_id ?? "") || locale != profile.locale
     }
+    private var canSave: Bool {
+        !busy && !avatarBusy && dirty && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
-        Form {
+        CrewdenFormPage {
             if let profile {
-                SettingsFeedback(error: error, success: success)
-                Section(L("个人资料", "Profile")) {
+                CrewdenFeedbackBanner(error: error, notice: success)
+
+                CrewdenHeroCard(tint: NanoTheme.softAccent.opacity(0.60)) {
                     HStack(spacing: 14) {
-                        AvatarView(id: .account(profile), size: 64)
+                        AvatarView(id: .account(profile), size: 62)
                             .environment(\.avatarDirectory, AvatarDirectory())
                         VStack(alignment: .leading, spacing: 3) {
                             Text(profile.display_name.isEmpty ? profile.username : profile.display_name)
                                 .font(.headline)
+                                .foregroundStyle(NanoTheme.ink)
                             Text("@" + profile.username)
                                 .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(NanoTheme.muted)
                         }
-                        Spacer(minLength: 8)
+                        Spacer(minLength: 4)
+                    }
+
+                    HStack(spacing: 8) {
                         PhotosPicker(selection: $pickedPhoto, matching: .images) {
-                            Text(profile.avatar_version != nil ? L("更换头像", "Change photo") : L("上传头像", "Upload photo"))
-                                .font(.subheadline.weight(.semibold))
+                            Label(
+                                profile.avatar_version != nil ? L("更换头像", "Change photo") : L("上传头像", "Upload photo"),
+                                systemImage: "camera.fill"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(NanoTheme.accent)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .frame(minHeight: 38)
+                            .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .strokeBorder(NanoTheme.accent.opacity(0.24), lineWidth: 1)
+                            }
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.plain)
                         .disabled(busy || avatarBusy)
-                    }
-                    .padding(.vertical, 4)
-                    if profile.avatar_version != nil {
-                        Button(L("移除头像", "Remove photo"), role: .destructive) {
-                            Task { await removeAvatar() }
+
+                        if profile.avatar_version != nil {
+                            Button(L("移除头像", "Remove photo"), role: .destructive) {
+                                Task { await removeAvatar() }
+                            }
+                            .buttonStyle(.crewdenDestructive)
+                            .disabled(busy || avatarBusy)
                         }
-                        .disabled(busy || avatarBusy)
-                    }
-                    LabeledContent(L("用户名", "Username"), value: profile.username)
-                    VStack(alignment: .leading, spacing: 6) { Text(L("显示名称", "Display name")).font(.caption).foregroundStyle(NanoTheme.muted); TextField(L("显示名称", "Display name"), text: $name) }.padding(.vertical, 4)
-                    DisclosureGroup(L("账号信息", "Account information")) {
-                        LabeledContent(L("账号 ID", "Account ID"), value: profile.user_id).textSelection(.enabled)
-                        LabeledContent(L("创建时间", "Created")) { NanoDateTime(value: profile.created_at) }
+                        Spacer(minLength: 0)
                     }
                 }
-                Section {
-                    Picker(L("默认入口设备", "Default entry device"), selection: $defaultNode) {
-                        Text(L("不指定", "None")).tag("")
-                        ForEach(nodes.filter { profile.owned_node_ids.contains($0.node_id) }) { node in
-                            Text(node.name + " · " + settingsStatus(node.status)).tag(node.node_id)
-                        }
-                        if let current = profile.default_entry_node_id, !nodes.contains(where: { $0.node_id == current }) {
-                            Text(current).tag(current)
+
+                CrewdenSection(L("个人资料", "Profile")) {
+                    CrewdenKeyValueRow(label: L("用户名", "Username"), value: profile.username)
+                    CrewdenDivider()
+                    CrewdenFieldRow(
+                        label: L("显示名称", "Display name"),
+                        prompt: L("显示名称", "Display name"),
+                        text: $name,
+                        accessibilityLabel: L("显示名称", "Display name")
+                    )
+                    CrewdenDivider()
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) { showAccountMeta.toggle() }
+                    } label: {
+                        CrewdenRow(L("账号信息", "Account information"), symbol: "person.text.rectangle", tone: .neutral) {
+                            Image(systemName: showAccountMeta ? "chevron.up" : "chevron.down")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(NanoTheme.muted)
                         }
                     }
-                    Picker(L("语言", "Language"), selection: $locale) {
-                        Text("中文").tag(locale.hasPrefix("zh") ? locale : "zh")
-                        Text("English").tag(locale.hasPrefix("en") ? locale : "en")
+                    .buttonStyle(.plain)
+
+                    if showAccountMeta {
+                        CrewdenDivider()
+                        CrewdenKeyValueRow(label: L("账号 ID", "Account ID"), value: profile.user_id, monospaced: true, selectable: true)
+                        CrewdenDivider()
+                        HStack {
+                            Text(L("创建时间", "Created")).font(.subheadline).foregroundStyle(NanoTheme.muted)
+                            Spacer()
+                            NanoDateTime(value: profile.created_at).font(.subheadline)
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 9)
                     }
-                } header: { Text(L("偏好", "Preferences")) } footer: {
-                    Text(L("保存后，语言选择会同步到账号。", "Your language preference is saved to your account."))
                 }
-                if dirty { Section {
-                    Button(L("放弃修改", "Discard changes")) { reset(profile); error = nil; success = nil }.disabled(busy)
-                } }
+
+                let ownedNodes = nodes.filter { profile.owned_node_ids.contains($0.node_id) }
+                let selectedNodeLabel: String = {
+                    if defaultNode.isEmpty { return L("不指定", "None") }
+                    if let matched = ownedNodes.first(where: { $0.node_id == defaultNode }) {
+                        return matched.name + " · " + settingsStatus(matched.status)
+                    }
+                    return defaultNode
+                }()
+
+                CrewdenSection(
+                    L("偏好", "Preferences"),
+                    footer: L("保存后，语言选择会同步到账号。", "Your language preference is saved to your account.")
+                ) {
+                    Menu {
+                        Picker(L("默认入口设备", "Default entry device"), selection: $defaultNode) {
+                            Text(L("不指定", "None")).tag("")
+                            ForEach(ownedNodes) { node in
+                                Text(node.name + " · " + settingsStatus(node.status)).tag(node.node_id)
+                            }
+                            if let current = profile.default_entry_node_id, !nodes.contains(where: { $0.node_id == current }) {
+                                Text(current).tag(current)
+                            }
+                        }
+                    } label: {
+                        CrewdenRow(L("默认入口设备", "Default entry device"), subtitle: selectedNodeLabel, symbol: "desktopcomputer", tone: .brand) {
+                            Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    CrewdenDivider()
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(L("语言", "Language"))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(NanoTheme.muted)
+                        CrewdenSegmentControl(
+                            options: [
+                                CrewdenSegmentOption(value: locale.hasPrefix("zh") ? locale : "zh", title: "中文"),
+                                CrewdenSegmentOption(value: locale.hasPrefix("en") ? locale : "en", title: "English"),
+                            ],
+                            selection: $locale
+                        )
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                }
+
                 AccountSecuritySection(client: client, locale: locale, onAccountUpdated: onAccountUpdated)
-            } else { SettingsLoading(retry: { Task { await load() } }, error: error) }
+            } else {
+                if let error {
+                    CrewdenFeedbackBanner(error: error, retryTitle: L("重试", "Retry")) {
+                        Task { await load() }
+                    }
+                } else {
+                    CrewdenLoadingCard(title: L("正在读取个人资料…", "Loading profile…"))
+                }
+            }
+        } footer: {
+            if let profile {
+                CrewdenSaveBar(
+                    dirty: dirty,
+                    canSave: canSave,
+                    busy: busy,
+                    discardTitle: L("放弃修改", "Discard changes"),
+                    onDiscard: { reset(profile); error = nil; success = nil },
+                    onSave: { Task { await save() } }
+                )
+            }
         }
         .navigationTitle(L("个人资料与语言", "Profile and language"))
         .navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .nanoUnsavedChanges(dirty)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button(busy ? L("保存中…", "Saving…") : L("保存", "Save")) { Task { await save() } }.disabled(busy || avatarBusy || !dirty || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) } }
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button(busy ? L("保存中…", "Saving…") : L("保存", "Save")) { Task { await save() } }
+                    .fontWeight(.semibold)
+                    .disabled(!canSave)
+            }
+        }
         .onChange(of: pickedPhoto) { _, nextItem in
             guard let nextItem else { return }
             pickedPhoto = nil

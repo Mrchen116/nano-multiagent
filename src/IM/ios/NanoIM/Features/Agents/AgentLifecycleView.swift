@@ -121,44 +121,82 @@ struct AgentLifecycleControls: View {
         case nil: return state == nil ? L("读取状态…", "Loading state…") : L("正在停用…", "Disabling…")
         }
     }
+    private var hasFeedback: Bool {
+        (state?.canEnable == true && !readFailed)
+            || (!compact && !busy && state?.disablingFeedback(online: online) != nil)
+            || (!compact && error != nil)
+            || (readFailed && !compact)
+    }
+
     var body: some View {
-        if canManage && !deleting {
-            if configuration && !busy && (action == .disable || action == .enable) {
-                Toggle(L("启用 Agent", "Enable Agent"), isOn: Binding(get: { state?.desired == "enabled" }, set: { enabled in Task { await change(enabled ? .enable : .disable) } }))
+        // Keep the 3s lifecycle polling task mounted on a permanent container even when no status text is shown.
+        VStack(alignment: .leading, spacing: 6) {
+            if canManage && !deleting {
+                if configuration && !busy && (action == .disable || action == .enable) {
+                    Toggle(isOn: Binding(get: { state?.desired == "enabled" }, set: { enabled in Task { await change(enabled ? .enable : .disable) } })) {
+                        Text(L("启用 Agent", "Enable Agent"))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(NanoTheme.ink)
+                    }
+                    .tint(NanoTheme.accent)
                     .disabled(readFailed)
-                    .frame(minHeight: 44)
-            } else if groupDisableAction && action == .disable && !busy {
-                Menu {
-                    Button(actionLabel, role: .destructive) { Task { await change(.disable) } }
-                } label: { Label(L("管理助手", "Manage assistant"), systemImage: "ellipsis.circle") }
+                    .frame(minHeight: 36)
+                } else if groupDisableAction && action == .disable && !busy {
+                    Menu {
+                        Button(actionLabel, role: .destructive) { Task { await change(.disable) } }
+                    } label: {
+                        Label(L("管理助手", "Manage assistant"), systemImage: "ellipsis.circle")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(NanoTheme.ink)
+                    }
                     .disabled(readFailed)
-            } else { actionButton }
-        }
-        VStack(alignment: .leading, spacing: 4) {
-            if state?.canEnable == true && !readFailed {
-                Text(L("已停用", "Disabled")).font(.subheadline.weight(.medium))
-                if !compact {
-                    Text(L("重新启用后可以接收新工作，旧任务继续暂停。", "Re-enabling allows new work. Previous tasks stay paused.")).font(.caption).foregroundStyle(.secondary)
+                } else {
+                    actionButton
                 }
             }
-            if !compact && !busy, let detail = state?.disablingFeedback(online: online) {
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+            if hasFeedback {
+                VStack(alignment: .leading, spacing: 4) {
+                    if state?.canEnable == true && !readFailed {
+                        if compact {
+                            CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
+                        } else {
+                            HStack(spacing: 6) {
+                                CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .warm)
+                            }
+                            Text(L("重新启用后可以接收新工作，旧任务继续暂停。", "Re-enabling allows new work. Previous tasks stay paused."))
+                                .font(.caption)
+                                .foregroundStyle(NanoTheme.muted)
+                        }
+                    }
+                    if !compact && !busy, let detail = state?.disablingFeedback(online: online) {
+                        Text(detail).font(.caption).foregroundStyle(NanoTheme.muted)
+                    }
+                    if !compact, let error {
+                        Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if readFailed && !compact {
+                        Button(L("刷新状态", "Refresh state")) { Task { await refresh() } }
+                            .buttonStyle(.crewdenChipAccent)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .contain)
             }
-            if !compact, let error { Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
-            if readFailed && !compact { Button(L("刷新状态", "Refresh state")) { Task { await refresh() } }.frame(minHeight: 44) }
-        }.fixedSize(horizontal: false, vertical: true).accessibilityElement(children: .contain)
-            .task(id: scenePhase) {
-                guard scenePhase == .active else { return }
-                repeat { await refresh(); try? await Task.sleep(for: .seconds(3)) } while !Task.isCancelled
+            if canManage, let deletionName, state?.canEnable == true || deleting {
+                AgentDeletionControl(client: client, agentID: agentID, name: deletionName, online: online, deleting: deletionInProgress, onDeleted: onDeleted)
             }
-        if canManage, let deletionName, state?.canEnable == true || deleting {
-            AgentDeletionControl(client: client, agentID: agentID, name: deletionName, online: online, deleting: deletionInProgress, onDeleted: onDeleted)
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            repeat { await refresh(); try? await Task.sleep(for: .seconds(3)) } while !Task.isCancelled
         }
     }
     private var actionButton: some View {
         Button(actionLabel, role: action == .disable || action == .retry ? .destructive : nil) {
             if let action { Task { await change(action) } }
-        }.disabled(busy || readFailed || action == nil).frame(minHeight: 44)
+        }
+        .buttonStyle(CrewdenButtonStyle(action == .disable || action == .retry ? .destructive : .secondary))
+        .disabled(busy || readFailed || action == nil)
     }
     private func refresh() async {
         guard !busy else { return }
@@ -250,21 +288,25 @@ private struct AgentDeletionControl: View {
         // Keep the refresh task mounted before the first deletion snapshot arrives.
         VStack(alignment: .leading, spacing: 8) {
             if let operation = snapshot?.operation {
-                Text(statusTitle(operation.state)).font(.subheadline.weight(.medium))
-                if let detail = operation.error_detail { ErrorNotice(message: detail) }
+                Text(statusTitle(operation.state)).font(.subheadline.weight(.semibold))
+                if let detail = operation.error_detail { CrewdenFeedbackBanner(error: detail) }
                 if operation.state == "failed" {
-                    Button(L("重试清理", "Retry cleanup")) { Task { await retry(operation) } }.disabled(!online || busy)
+                    Button(L("重试清理", "Retry cleanup")) { Task { await retry(operation) } }
+                        .buttonStyle(.crewdenSecondary)
+                        .disabled(!online || busy)
                 }
             } else if let snapshot, snapshot.eligible {
                 Button(L("永久删除 Agent", "Permanently delete Agent"), role: .destructive) {
                     includeWorkspace = false
                     error = nil
                     pendingConfirmation = Confirmation(scope: snapshot)
-                }.disabled(!online || busy || readError)
+                }
+                .buttonStyle(.crewdenDestructiveFull)
+                .disabled(!online || busy || readError)
             } else if let reason = snapshot?.reason, !reason.isEmpty {
-                Text(availabilityMessage(reason)).font(.caption).foregroundStyle(.secondary)
+                Text(availabilityMessage(reason)).font(.caption).foregroundStyle(NanoTheme.muted)
             }
-            if let error, pendingConfirmation == nil { ErrorNotice(message: error) }
+            if let error, pendingConfirmation == nil { CrewdenFeedbackBanner(error: error) }
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
@@ -295,21 +337,56 @@ private struct AgentDeletionControl: View {
 
     private func confirmation(_ confirmed: Confirmation) -> some View {
         NavigationStack {
-            Form {
-                Section {
-                    Text(name).font(.headline)
+            CrewdenFormPage {
+                CrewdenHeroCard(tint: Color.red.opacity(0.08)) {
+                    HStack(spacing: 10) {
+                        CrewdenIconBadge(symbol: "trash.fill", tone: .danger, size: 32)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name).font(.headline)
+                            Text(L("永久清理执行状态与工作记录", "Permanently remove execution state & work records"))
+                                .font(.caption)
+                                .foregroundStyle(NanoTheme.muted)
+                        }
+                    }
                     Text(L("此操作会永久清理该 Agent 的执行会话、子会话和工作记录。聊天正文、附件和发送者身份会保留。", "This permanently removes this Agent’s execution sessions, child sessions, and work records. Chat messages, attachments, and sender identity are kept."))
-                    if let workspace = confirmed.scope.workspace {
-                        Toggle(L("同时删除专用工作区", "Also delete the dedicated workspace"), isOn: $includeWorkspace).disabled(busy)
-                        Text(workspace.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    } else { Text(L("无法确认此工作区由该 Agent 独占，文件会保留。", "We couldn't verify that this Agent has exclusive use of the workspace. Its files will be kept.")).font(.caption).foregroundStyle(.secondary) }
+                        .font(.caption)
+                        .foregroundStyle(NanoTheme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                if !scopeCurrent(confirmed.scope) { ErrorNotice(message: L("删除范围已变化，请关闭后重新确认。", "The deletion scope changed. Close and review it again.")) }
-                if !online { Text(L("等待设备重新在线。", "Waiting for the device to come online.")) }
-                if let error { ErrorNotice(message: error) }
+
+                CrewdenSection(L("工作区文件", "Workspace files")) {
+                    if let workspace = confirmed.scope.workspace {
+                        CrewdenToggleRow(
+                            title: L("同时删除专用工作区", "Also delete the dedicated workspace"),
+                            subtitle: workspace.path,
+                            symbol: "folder.badge.minus",
+                            tone: .danger,
+                            isOn: $includeWorkspace
+                        )
+                        .disabled(busy)
+                    } else {
+                        CrewdenRow(
+                            L("保留工作区文件", "Keep workspace files"),
+                            subtitle: L("无法确认此工作区由该 Agent 独占，文件会保留。", "We couldn't verify that this Agent has exclusive use of the workspace. Its files will be kept."),
+                            symbol: "folder",
+                            tone: .neutral
+                        )
+                    }
+                }
+
+                if !scopeCurrent(confirmed.scope) {
+                    CrewdenFeedbackBanner(error: L("删除范围已变化，请关闭后重新确认。", "The deletion scope changed. Close and review it again."))
+                }
+                if !online {
+                    CrewdenFeedbackBanner(error: L("等待设备重新在线。", "Waiting for the device to come online."))
+                }
+                CrewdenFeedbackBanner(error: error)
+
                 Button(busy ? L("提交中…", "Submitting…") : L("确认永久删除", "Confirm permanent deletion"), role: .destructive) {
                     Task { await submit(confirmed) }
-                }.disabled(!scopeCurrent(confirmed.scope) || !online || readError || busy)
+                }
+                .buttonStyle(.crewdenDestructiveFull)
+                .disabled(!scopeCurrent(confirmed.scope) || !online || readError || busy)
             }
             .navigationTitle(L("永久删除 Agent", "Permanently delete Agent"))
             .navigationBarTitleDisplayMode(.inline)

@@ -108,7 +108,7 @@ private struct MarkdownBlockView: View {
             return AnyView(SwiftUI.Text(inline(heading)).font(heading.level <= 2 ? .title3.bold() : .headline).accessibilityAddTraits(.isHeader))
         }
         if node is ThematicBreak { return AnyView(Divider()) }
-        if node is BlockQuote { return AnyView(HStack(alignment: .top, spacing: 10) { Rectangle().fill(.teal.opacity(0.4)).frame(width: 3); children(node) }.fixedSize(horizontal: false, vertical: true)) }
+        if node is BlockQuote { return AnyView(HStack(alignment: .top, spacing: 10) { RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(NanoTheme.accent.opacity(0.45)).frame(width: 3); children(node) }.fixedSize(horizontal: false, vertical: true)) }
         if node is UnorderedList || node is OrderedList {
             let start = (node as? OrderedList)?.startIndex ?? 1
             return AnyView(VStack(alignment: .leading, spacing: 8) {
@@ -140,7 +140,7 @@ private struct MarkdownBlockView: View {
         return AnyView(VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(MarkdownContent.pieces(node, baseURL: client.baseURL).enumerated()), id: \.offset) { _, piece in
                 switch piece {
-                case .text(let text): SwiftUI.Text(text).font(baseFont).tint(.teal).fixedSize(horizontal: false, vertical: true)
+                case .text(let text): SwiftUI.Text(text).font(baseFont).tint(NanoTheme.accent).fixedSize(horizontal: false, vertical: true)
                 case .image(let source, let label): ProtectedImageView(client: client, source: source, label: label)
                 case .attachment(let attachment): AttachmentView(client: client, attachment: attachment)
                 }
