@@ -1687,7 +1687,7 @@ pub fn dismiss_updater_notice(state: &HostSharedState, kind: &str) -> DesktopUpd
     build_updater_snapshot(state)
 }
 
-async fn obtain_im_access_token(state: &HostSharedState, im_origin: &str, bearer_override: Option<String>) -> Option<(String, String)> {
+async fn obtain_im_access_token(state: &Arc<HostSharedState>, im_origin: &str, bearer_override: Option<String>) -> Option<(String, String)> {
     if let Some(token) = bearer_override {
         if let Ok(res) = desktop_http::IM_ME.request(&state.http_client, im_origin).bearer_auth(&token).send().await {
             if res.status().is_success() {

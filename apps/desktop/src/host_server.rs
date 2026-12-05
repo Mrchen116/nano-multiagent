@@ -31,7 +31,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -69,6 +69,29 @@ pub enum SeedPreparationState {
     Failed(String),
 }
 
+type RefreshError = (StatusCode, String);
+type RefreshResult = Result<(Value, String), RefreshError>;
+
+struct RefreshFlight {
+    origin: String,
+    epoch: u64,
+    refresh_token: String,
+    result: watch::Receiver<Option<RefreshResult>>,
+}
+
+impl RefreshFlight {
+    fn matches_session(&self, state: &HostSharedState, token: &str) -> bool {
+        let config = state.host_config.read().unwrap();
+        config.im_origin == self.origin && config.context_epoch == self.epoch
+            && state.sessions.read().unwrap().by_origin.get(&self.origin)
+                .is_some_and(|entry| entry.refresh_token == token)
+    }
+}
+
+fn session_changed() -> RefreshError {
+    (StatusCode::CONFLICT, "Desktop session changed".into())
+}
+
 pub struct HostSharedState {
     pub paths: DesktopPaths,
     pub seed_archives_dir: Option<PathBuf>,
@@ -92,7 +115,8 @@ pub struct HostSharedState {
     pub ui_bridge: Arc<dyn DesktopUiBridge>,
     pub shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     pub node_lifecycle: Arc<Mutex<()>>,
-    pub refresh_lock: tokio::sync::Mutex<()>,
+    refresh_lock: tokio::sync::Mutex<()>,
+    refresh_flight: Mutex<Weak<RefreshFlight>>,
     finishing_session: std::sync::atomic::AtomicBool,
     pub updater: crate::updater::DesktopUpdaterController,
 }
@@ -439,6 +463,7 @@ pub async fn start_host_server_full(
         shutdown_tx: Mutex::new(Some(shutdown_tx)),
         node_lifecycle: Arc::new(Mutex::new(())),
         refresh_lock: tokio::sync::Mutex::new(()),
+        refresh_flight: Mutex::new(Weak::new()),
         finishing_session: std::sync::atomic::AtomicBool::new(false),
         updater: crate::updater::DesktopUpdaterController::default(),
     });
@@ -2030,11 +2055,11 @@ fn persist_auth_session_from_im(
     }))
 }
 
-fn clear_auth_session_for_origin(state: &HostSharedState, im_origin: &str, expected_token: Option<&str>) {
+fn clear_auth_session_for_origin(state: &HostSharedState, im_origin: &str, expected_token: Option<&str>) -> bool {
     let mut config = state.host_config.write().unwrap();
     let mut sessions = state.sessions.write().unwrap();
     if expected_token.is_some_and(|t| sessions.by_origin.get(im_origin).is_none_or(|s| s.refresh_token != t)) {
-        return;
+        return false;
     }
     if let Some(old) = sessions.by_origin.get(im_origin) {
         // Revocation proceeds even if the disk is full. The deletion is retried on
@@ -2050,6 +2075,7 @@ fn clear_auth_session_for_origin(state: &HostSharedState, im_origin: &str, expec
     if config.im_origin == im_origin {
         state.set_notification_session(None);
     }
+    true
 }
 
 async fn forward_im_auth_establish(
@@ -2116,27 +2142,55 @@ async fn handle_im_auth_register(
     forward_im_auth_establish(state, headers, desktop_http::AUTH_REGISTER, body).await
 }
 
-/// Serialized refresh_token exchange shared by both WebView `/im/v1/auth/refresh` and the
-/// background notification daemon so concurrent callers never trigger replay revocation on JTI rotation.
+/// Share one upstream exchange among concurrent consumers of the same rotating credential.
 pub async fn refresh_stored_session_serialized(
-    state: &HostSharedState,
+    state: &Arc<HostSharedState>,
     im_origin: &str,
 ) -> Result<Value, (StatusCode, String)> {
-    let _guard = state.refresh_lock.lock().await;
-    if state.finishing_session.load(std::sync::atomic::Ordering::SeqCst) {
-        return Err((StatusCode::SERVICE_UNAVAILABLE,"Desktop is closing".into()));
-    }
-    let stored = state
-        .sessions
-        .read()
-        .unwrap()
-        .by_origin
-        .get(im_origin)
-        .cloned();
-    let Some(entry) = stored else {
-        return Err((StatusCode::UNAUTHORIZED, "Not signed in".to_string()));
+    let flight = {
+        let config = state.host_config.read().unwrap();
+        if config.im_origin != im_origin { return Err(session_changed()); }
+        let sessions = state.sessions.read().unwrap();
+        let entry = sessions.by_origin.get(im_origin)
+            .ok_or_else(|| (StatusCode::UNAUTHORIZED, "Not signed in".to_string()))?;
+        let mut active = state.refresh_flight.lock().unwrap();
+        if let Some(flight) = active.upgrade().filter(|f| f.origin == im_origin
+            && f.epoch == config.context_epoch && f.refresh_token == entry.refresh_token) {
+            flight
+        } else {
+            let (sender, result) = watch::channel(None);
+            let flight = Arc::new(RefreshFlight {
+                origin: im_origin.to_owned(), epoch: config.context_epoch,
+                refresh_token: entry.refresh_token.clone(), result,
+            });
+            *active = Arc::downgrade(&flight);
+            let host = Arc::clone(state);
+            let exchange = Arc::clone(&flight);
+            // A closed window must not abandon a token rotation already accepted by IM.
+            tokio::spawn(async move {
+                let _guard = host.refresh_lock.lock().await;
+                let result = if host.finishing_session.load(std::sync::atomic::Ordering::SeqCst) {
+                    Err((StatusCode::SERVICE_UNAVAILABLE, "Desktop is closing".into()))
+                } else if !exchange.matches_session(&host, &exchange.refresh_token) {
+                    Err(session_changed())
+                } else {
+                    exchange_refresh_token(&host, &exchange.origin, &exchange.refresh_token).await
+                };
+                sender.send_replace(Some(result));
+            });
+            flight
+        }
     };
-    let res = match desktop_http::AUTH_REFRESH.request(&state.http_client, im_origin, &json!({ "refresh_token": entry.refresh_token }))
+    let mut receiver = flight.result.clone();
+    let ready = receiver.wait_for(Option::is_some).await
+        .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "Desktop refresh interrupted".to_owned()))?;
+    let (view, rotated) = ready.as_ref().unwrap().as_ref().map_err(Clone::clone)?;
+    if !flight.matches_session(state, rotated) { return Err(session_changed()); }
+    Ok(view.clone())
+}
+
+async fn exchange_refresh_token(state: &HostSharedState, im_origin: &str, token: &str) -> RefreshResult {
+    let res = match desktop_http::AUTH_REFRESH.request(&state.http_client, im_origin, &json!({ "refresh_token": token }))
         .timeout(Duration::from_secs(8))
         .send()
         .await
@@ -2152,7 +2206,9 @@ pub async fn refresh_stored_session_serialized(
 
     let code = res.status().as_u16();
     if code == 401 || code == 403 {
-        clear_auth_session_for_origin(state, im_origin, Some(&entry.refresh_token));
+        if !clear_auth_session_for_origin(state, im_origin, Some(token)) {
+            return Err(session_changed());
+        }
         return Err((
             StatusCode::UNAUTHORIZED,
             "Session expired or revoked".to_string(),
@@ -2176,8 +2232,9 @@ pub async fn refresh_stored_session_serialized(
             "Malformed refresh payload".to_string(),
         ));
     };
-    persist_auth_session_from_im(state, im_origin, &parsed, Some(&entry.refresh_token))
-        .map_err(|msg| (StatusCode::BAD_GATEWAY, msg))
+    let view = persist_auth_session_from_im(state, im_origin, &parsed, Some(token))
+        .map_err(|msg| (StatusCode::BAD_GATEWAY, msg))?;
+    Ok((view, parsed["refresh_token"].as_str().unwrap().to_owned()))
 }
 
 async fn handle_im_auth_refresh(
@@ -2870,6 +2927,29 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         port
+    }
+
+    #[tokio::test]
+    async fn concurrent_desktop_readers_share_a_refresh_but_later_reads_revalidate() {
+        let port = spawn_fake_im(Arc::new(Mutex::new(false)), Arc::new(Mutex::new(false))).await;
+        let origin = format!("http://127.0.0.1:{port}");
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()), ..Default::default()
+        }).unwrap();
+        let host = start_host_server(paths, Some(&origin), None, Arc::new(NoopUiBridge::default())).await.unwrap();
+        host.state.sessions.write().unwrap().by_origin.insert(origin.clone(), StoredSessionEntry {
+            user_id:"u-1".into(), owner_id:"u-1".into(), username:"xiaolin".into(),
+            refresh_token:"ref-1".into(), updated_at:0, cached_user:None,
+        });
+        let (notification, window) = tokio::join!(
+            refresh_stored_session_serialized(&host.state, &origin),
+            refresh_stored_session_serialized(&host.state, &origin)
+        );
+        assert_eq!(notification.unwrap(), window.unwrap());
+        assert_eq!(host.state.sessions.read().unwrap().by_origin[&origin].refresh_token, "ref-2");
+        refresh_stored_session_serialized(&host.state, &origin).await.unwrap();
+        assert_eq!(host.state.sessions.read().unwrap().by_origin[&origin].refresh_token, "ref-3");
     }
 
     #[tokio::test]

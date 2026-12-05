@@ -1265,7 +1265,7 @@ async fn sync_conversations_and_cursor(
 }
 
 async fn run_single_session_stream(
-    host_state: &crate::host_server::HostSharedState,
+    host_state: &Arc<crate::host_server::HostSharedState>,
     active: &ActiveDaemonSession,
     tracker: &mut SessionCursorTracker,
 ) {
