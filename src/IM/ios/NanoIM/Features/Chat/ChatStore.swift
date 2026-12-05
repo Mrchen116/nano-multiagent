@@ -2157,11 +2157,13 @@ final class ChatStore {
         errors[item.conversationID] = message
         syncLegacyPending()
         if persist, let revision = try? await sessionRevision() {
+            guard token == sendEpoch, optimisticMessages.contains(where: { $0.key == key }) else { return }
             let attempt = SendAttempt(conversationID: item.conversationID, sourceMessageID: nil, draft: item.draft)
             if let repository, let context = try? await repository.writeContext() {
                 try? await repository.updatePendingFailure(attempt, failureKind: failureKindStr, lastError: message, errorCode: code, write: context)
             } else {
                 if let stamp = try? await client.session.reserveSendAttempt(item.conversationID, userID: user.id, revision: revision) {
+                    guard token == sendEpoch, optimisticMessages.contains(where: { $0.key == key }) else { return }
                     try? await client.session.saveSendAttempt(attempt, stamp: stamp, userID: user.id, revision: revision)
                 }
             }

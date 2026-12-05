@@ -29,8 +29,16 @@ export interface SendAttempt extends SendAttemptPayload {
 }
 
 const generations = new Map<string, number>();
+const keyGenerations = new Map<string, number>();
 function generation(userId: string, conversationId?: string) {
   return `${generations.get(userId) ?? 0}:${generations.get(JSON.stringify([userId,conversationId])) ?? 0}`;
+}
+function keyGeneration(userId: string, conversationId: string, key: string): number {
+  return keyGenerations.get(JSON.stringify([userId, conversationId, key])) ?? 0;
+}
+function bumpKeyGeneration(userId: string, conversationId: string, key: string): void {
+  const id = JSON.stringify([userId, conversationId, key]);
+  keyGenerations.set(id, (keyGenerations.get(id) ?? 0) + 1);
 }
 
 function sortAttempts(items: SendAttempt[]): SendAttempt[] {
@@ -115,10 +123,14 @@ export async function prepareSendAttempt(
   options?: PrepareSendAttemptOptions,
 ): Promise<SendAttempt> {
   const epoch = generation(userId,conversationId);
+  const keyEpoch = options?.key ? keyGeneration(userId, conversationId, options.key) : undefined;
   return transact('readwrite',(store,result) => {
     const request = store.index('conversation').getAll([userId,conversationId]);
     request.onsuccess = () => {
-      if (epoch !== generation(userId,conversationId)) { store.transaction.abort(); return; }
+      if (
+        epoch !== generation(userId,conversationId)
+        || (options?.key && keyEpoch !== keyGeneration(userId, conversationId, options.key))
+      ) { store.transaction.abort(); return; }
       const previous = request.result as SendAttempt[];
       if (options?.key) {
         const byKey = previous.find(item => item.key === options.key);
@@ -163,10 +175,14 @@ export async function updateSendAttemptFailure(
   failure: { failureKind: SendAttemptFailureKind; errorMessage?: string; errorCode?: string },
 ): Promise<void> {
   const epoch = generation(attempt.userId, attempt.conversationId);
+  const keyEpoch = keyGeneration(attempt.userId, attempt.conversationId, attempt.key);
   await transact<void>('readwrite', (store, result) => {
     const request = store.get([attempt.userId, attempt.conversationId, attempt.key]);
     request.onsuccess = () => {
-      if (epoch !== generation(attempt.userId, attempt.conversationId)) { store.transaction.abort(); return; }
+      if (
+        epoch !== generation(attempt.userId, attempt.conversationId)
+        || keyEpoch !== keyGeneration(attempt.userId, attempt.conversationId, attempt.key)
+      ) { store.transaction.abort(); return; }
       const current = request.result as SendAttempt | undefined;
       if (current) {
         store.put({
@@ -188,6 +204,7 @@ export async function updateSendAttemptFailure(
  *   attempt: Exact account, conversation and key to remove.
  */
 export function removeSendAttempt(attempt: Pick<SendAttempt, 'userId' | 'conversationId' | 'key'>): Promise<void> {
+  bumpKeyGeneration(attempt.userId, attempt.conversationId, attempt.key);
   return transact('readwrite',(store,result) => {
     store.delete([attempt.userId,attempt.conversationId,attempt.key]);
     result(undefined);

@@ -421,4 +421,36 @@ describe("optimistic-send-store", () => {
     expect(screen.getByTestId("failed-ids")).toHaveTextContent("");
     expect(screen.getByTestId("pa-state")).toHaveTextContent("none");
   });
+
+  it("permanently deletes re-edited and deleted failed attempts so reload hydration never resurrects them", async () => {
+    vi.mocked(createMessage).mockRejectedValueOnce(apiError(404, undefined, "reply target not found"));
+
+    function Probe() {
+      const items = useOptimisticSends("u1", "c-reedit");
+      return <span data-testid="items">{items.map(i => `${i.text}:${i.state}`).join("|")}</span>;
+    }
+
+    render(<Probe />);
+    const item = enqueue({
+      conversationId: "c-reedit",
+      text: "Needs reedit",
+      displayDraft: "Needs reedit",
+      replyTo: { message_id: "gone", sender: { type: "user", id: "u2" }, content: "old", attachments: [] },
+    });
+
+    await waitFor(() => expect(screen.getByTestId("items")).toHaveTextContent("Needs reedit:failed_non_retryable"));
+
+    // Immediately consume for Re-edit the moment failed UI appears.
+    const payload = consumeOptimisticForReedit("u1", item.key);
+    expect(payload?.displayDraft).toBe("Needs reedit");
+    expect(payload?.replyTo).toBeUndefined();
+    await waitFor(async () => {
+      expect(await listSendAttempts("u1", "c-reedit")).toHaveLength(0);
+    });
+
+    // Simulate a full page reload: reset in-memory stores and re-hydrate from IndexedDB.
+    resetOptimisticSendStores();
+    await hydrateOptimisticSends("u1");
+    expect(await listSendAttempts("u1", "c-reedit")).toHaveLength(0);
+  });
 });

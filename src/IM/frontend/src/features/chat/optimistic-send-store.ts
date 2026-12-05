@@ -292,18 +292,21 @@ async function markFailed(
   errorDetail?: string,
 ): Promise<void> {
   releaseDmBarrier(bucket, item.key);
+  // Persist failure metadata before exposing Delete/Re-edit buttons so an immediate user click
+  // never contends with or loses a race against an in-flight failure write.
+  if (bucket.userId && errorCode !== "storage_unavailable") {
+    await updateSendAttemptFailure(
+      { userId: bucket.userId, conversationId: item.conversationId, key: item.key },
+      { failureKind, errorMessage, errorCode },
+    ).catch(() => {});
+  }
+  if (!bucket.items.has(item.key)) return;
   updateLocalItem(bucket, item.key, {
     state: failureKind === "retryable" ? "failed_retryable" : "failed_non_retryable",
     errorMessage,
     errorCode,
     errorDetail,
   });
-  if (bucket.userId) {
-    await updateSendAttemptFailure(
-      { userId: bucket.userId, conversationId: item.conversationId, key: item.key },
-      { failureKind, errorMessage, errorCode },
-    ).catch(() => {});
-  }
 }
 
 function clearScopeItems(bucket: OwnerBucket, conversationId: string, threadRootMessageId?: string): void {
@@ -669,12 +672,13 @@ export function retryOptimisticSend(
 }
 
 /** Delete one failed optimistic message immediately (zero extra confirmation). */
-export function deleteOptimisticSend(userId: string, key: string): void {
+export function deleteOptimisticSend(userId: string, key: string): Promise<void> {
   const bucket = getOrCreateBucket(userId);
   const removed = removeLocalItem(bucket, key);
   if (removed && userId) {
-    void removeSendAttempt({ userId, conversationId: removed.conversationId, key }).catch(() => {});
+    return removeSendAttempt({ userId, conversationId: removed.conversationId, key }).catch(() => {});
   }
+  return Promise.resolve();
 }
 
 export interface ReeditDraftPayload {
