@@ -488,6 +488,37 @@ final class ChatStateTests: XCTestCase {
         XCTAssertEqual(revokedStore.threadDraft(conversationID: "chat", rootMessageID: "m1"), "")
         XCTAssertEqual(revokedStore.threadDraft(conversationID: "other", rootMessageID: "m2"), "Still valid")
         revokedStore.resetProjection()
+
+        // 5. In-flight resolvePendingThreadRoot cancelled by SwiftUI .task restart keeps target and thread draft intact (F1).
+        let cancelTransport = HistoryTransport(pair: pair, latest: Data(#"{"items":[],"has_more":false}"#.utf8), bridge: Data(#"{"items":[],"has_more":false}"#.utf8))
+        let cancelStore = try await authenticatedStore(cancelTransport)
+        defer { cancelStore.stop() }
+        var startedCancel = false
+        await cancelTransport.holdContext { startedCancel = true }
+        cancelStore.prepareTaskReference(conversationID: "chat", text: "Ref [Task C](/tasks/tg_3)", threadRootID: "remote_root")
+        let inFlight = Task { await cancelStore.resolvePendingThreadRoot(conversationID: "chat") }
+        for _ in 0..<40 where !startedCancel { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(startedCancel)
+        inFlight.cancel()
+        await cancelTransport.releaseContext()
+        let cancelledResult = await inFlight.value
+        XCTAssertNil(cancelledResult)
+        XCTAssertEqual(cancelStore.pendingThreadTarget?.rootMessageID, "remote_root")
+        XCTAssertEqual(cancelStore.threadDraft(conversationID: "chat", rootMessageID: "remote_root"), "Ref [Task C](/tasks/tg_3)")
+        XCTAssertEqual(cancelStore.drafts["chat"] ?? "", "")
+
+        // 6. resetProjection() during an in-flight stale root lookup never leaks fallbackDraft into fresh state (F1).
+        var startedReset = false
+        await cancelTransport.holdContext { startedReset = true }
+        let resetInFlight = Task { await cancelStore.resolvePendingThreadRoot(conversationID: "chat") }
+        for _ in 0..<40 where !startedReset { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(startedReset)
+        cancelStore.resetProjection()
+        await cancelTransport.releaseContext()
+        _ = await resetInFlight.value
+        XCTAssertNil(cancelStore.pendingThreadTarget)
+        XCTAssertTrue(cancelStore.drafts.isEmpty)
+        XCTAssertTrue(cancelStore.threadDrafts.isEmpty)
     }
 
     private func makeUploadStore(statuses: [Int], gated: Bool = false) async throws -> (ChatStore, UploadTransport) {

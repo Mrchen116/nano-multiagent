@@ -700,10 +700,20 @@ final class ChatStore {
             return found
         }
         let path = "/im/v1/conversations/\(conversationID.pathComponent)/messages/\(target.rootMessageID.pathComponent)"
-        let loaded = (try? await client.get(path) as MessageDetailEnvelope)?.message
-        if pendingThreadTarget == target {
-            pendingThreadTarget = nil
+        let loaded: ChatMessage?
+        do {
+            loaded = (try await client.get(path) as MessageDetailEnvelope).message
+        } catch is CancellationError {
+            return nil
+        } catch let error as URLError where error.code == .cancelled {
+            return nil
+        } catch {
+            loaded = nil
         }
+        // Ignore superseded targets (e.g., sign-out, conversation revocation, or a newer jump)
+        // and cancelled SwiftUI .task runs so valid thread targets/drafts are never dropped or leaked.
+        guard !Task.isCancelled, pendingThreadTarget == target else { return nil }
+        pendingThreadTarget = nil
         if loaded == nil, let fallback = target.fallbackDraft, !fallback.isEmpty {
             // Stale thread root could not be loaded: preserve the reference draft on the main timeline.
             let key = Self.threadDraftKey(conversationID: conversationID, rootMessageID: target.rootMessageID)

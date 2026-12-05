@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fixture } from './control-fixture.js';
+import { personalFixture } from './personal-fixture.js';
 import { TaskGraphService } from '../src/task-graphs.js';
 import { Messaging } from '../src/messaging.js';
 import { one, all } from '../src/context.js';
@@ -266,5 +267,85 @@ describe('task graph lightweight thread affinity', () => {
     expect(applied.feedback.thread_root_id ?? null).toBeNull();
     const lastNotice = all(db, "SELECT * FROM messages WHERE sender_type='system' ORDER BY rowid").at(-1)!;
     expect(lastNotice.thread_root_id).toBeNull();
+  });
+
+  it('preserves and validates thread_root_id through PA shared-group approval (prepareChecked -> review -> commitChecked -> executeDelegated)', async () => {
+    const { db, ctx, service, principal, args } = personalFixture();
+    ctx.gateway.tasks = new TaskGraphService(db, ctx.messaging);
+    db.prepare("UPDATE conversations SET type='group' WHERE id='peer'").run();
+    db.prepare("UPDATE agent_profiles SET collaboration_scope='team' WHERE agent_id='a'").run();
+    db.prepare("INSERT OR REPLACE INTO pa_binding_scopes(binding_id,collaboration_scope) VALUES('binding','team')").run();
+    insertMessage(db, { id: 'peer_root_1', conversation_id: 'peer', sender_user_id: 'u2', content: 'Peer thread root' });
+    insertMessage(db, { id: 'chat_other_root', conversation_id: 'chat', sender_user_id: 'u1', content: 'Owner DM root' });
+
+    // 1. Valid thread_root_id in shared group passes approval and persists thread_root_id + thread-scoped notice.
+    const proposal = await service.actions.prepareChecked(principal, {
+      ...args,
+      request_key: 'pa-shared-thread-create',
+      task: {
+        action: 'create',
+        arguments: {
+          conversation_id: 'peer',
+          thread_root_id: 'peer_root_1',
+          title: 'Shared group thread task',
+          status: 'todo',
+          request_key: 'pa-shared-thread-create',
+        },
+      },
+    });
+    expect(proposal.state).toBe('prepared');
+    const verdict = service.actions.review(principal, {
+      ...args,
+      proposal_ref: proposal.proposal_ref,
+      payload_digest: proposal.payload_digest,
+      evidence_digest: proposal.evidence_digest,
+      verdict: { decision: 'allow', reason: 'Owner approved shared thread task creation' },
+    });
+    const committed = await service.actions.commitChecked(principal, {
+      ...args,
+      proposal_ref: proposal.proposal_ref,
+      verdict_ref: verdict.verdict_ref,
+    });
+    expect(committed).toMatchObject({
+      state: 'confirmed',
+      result: expect.objectContaining({
+        conversation_id: 'peer',
+        thread_root_id: 'peer_root_1',
+      }),
+    });
+    const peerNotices = all(db, "SELECT * FROM messages WHERE conversation_id='peer' AND sender_type='system'");
+    expect(peerNotices).toHaveLength(1);
+    expect(peerNotices[0].thread_root_id).toBe('peer_root_1');
+
+    // 2. Cross-conversation thread_root_id is rejected on the delegated PA path without creating a graph.
+    const badProposal = await service.actions.prepareChecked(principal, {
+      ...args,
+      request_key: 'pa-shared-bad-thread',
+      task: {
+        action: 'create',
+        arguments: {
+          conversation_id: 'peer',
+          thread_root_id: 'chat_other_root',
+          title: 'Bad cross-chat thread task',
+          status: 'todo',
+          request_key: 'pa-shared-bad-thread',
+        },
+      },
+    });
+    const badVerdict = service.actions.review(principal, {
+      ...args,
+      proposal_ref: badProposal.proposal_ref,
+      payload_digest: badProposal.payload_digest,
+      evidence_digest: badProposal.evidence_digest,
+      verdict: { decision: 'allow', reason: 'Allow to verify server thread validation' },
+    });
+    await expect(
+      service.actions.commitChecked(principal, {
+        ...args,
+        proposal_ref: badProposal.proposal_ref,
+        verdict_ref: badVerdict.verdict_ref,
+      }),
+    ).rejects.toThrow('thread_root_id');
+    expect(all(db, "SELECT * FROM task_graphs WHERE conversation_id='peer'")).toHaveLength(1);
   });
 });
