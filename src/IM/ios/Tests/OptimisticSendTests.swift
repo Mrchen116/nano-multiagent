@@ -25,7 +25,7 @@ final class OptimisticSendTests: XCTestCase {
 
     override func tearDownWithError() throws {
         if FileManager.default.fileExists(atPath: rootDir.path) {
-            try FileManager.default.removeItem(at: rootDir)
+            try? FileManager.default.removeItem(at: rootDir)
         }
     }
 
