@@ -70,7 +70,6 @@ struct ThreadView: View {
         let revision: Int
         let cleanup: Int
         let checkingAccess: Bool
-        let offline: Bool
     }
     @State private var voice = VoiceDraft()
     @State private var composing = false
@@ -105,7 +104,7 @@ struct ThreadView: View {
     var body: some View {
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
-                if let error {
+                if let error, !(offline && window.root == nil && !cachedItems.isEmpty) {
                     VStack {
                         ErrorNotice(message: error)
                         if !unavailable {
@@ -144,12 +143,15 @@ struct ThreadView: View {
                 }
             }
         }
+        .onChange(of: offline) { _, disconnected in
+            if !disconnected && !confirmed { store.threadRevision += 1 }
+        }
         .onAppear { store.openThreadRoot = root.id }
         .onDisappear {
             paging?.cancel()
             if store.openThreadRoot == root.id { store.openThreadRoot = nil }
         }
-        .task(id: Load(revision: store.threadRevision, cleanup: cleanup, checkingAccess: store.checkingAccess.contains(conversation.id), offline: offline)) {
+        .task(id: Load(revision: store.threadRevision, cleanup: cleanup, checkingAccess: store.checkingAccess.contains(conversation.id))) {
             if !store.checkingAccess.contains(conversation.id) { await load() }
         }
     }
@@ -168,7 +170,7 @@ struct ThreadView: View {
                     }
                     if window.nextBefore != nil {
                         Button(L("更早的回复", "Earlier replies")) { readEarlier() }
-                            .disabled(paging != nil || offline).accessibilityIdentifier("thread.earlier")
+                            .disabled(paging != nil).accessibilityIdentifier("thread.earlier")
                     }
                     ForEach(replies) { message in
                         row(message)
@@ -316,7 +318,6 @@ struct ThreadView: View {
             cached = saved
         }
         acceptedCleanup = cleanup
-        if offline { return }
         do {
             repeat {
                 let plan = window.range
@@ -346,7 +347,7 @@ struct ThreadView: View {
         catch is CancellationError {
             try Task.checkCancellation()
             // A discard in another conversation can invalidate the shared storage read generation.
-            guard cleanup == revision, !unavailable, !offline else { throw CancellationError() }
+            guard cleanup == revision, !unavailable else { throw CancellationError() }
             return try await fetch()
         }
     }
@@ -367,7 +368,6 @@ struct ThreadView: View {
     }
 
     private func prepend() async throws -> Bool {
-        guard !offline else { throw URLError(.notConnectedToInternet) }
         guard !unavailable, let before = window.nextBefore else { return false }
         window.retainReadingPosition()
         let page = try await readPage(before: before)
