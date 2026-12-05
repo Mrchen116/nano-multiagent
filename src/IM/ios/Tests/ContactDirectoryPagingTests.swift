@@ -23,8 +23,10 @@ final class ContactDirectoryPagingTests: XCTestCase {
         XCTAssertEqual(directory.items.map(\.id), ["u20"])
         let profile = try await client.agentContact(id: "agent-u20", userID: "u20")
         XCTAssertEqual(profile?.id, "u20")
+        await directory.refreshContact("u20", client: client)
+        XCTAssertEqual(directory.items.first?.status, "offline")
         requests = await transport.reads
-        XCTAssertEqual(requests, ["agent//", "agent//u1", "agent/remote/", "contact/u20"])
+        XCTAssertEqual(requests, ["agent//", "agent//u1", "agent/remote/", "contact/u20", "contact/u20"])
     }
 }
 
@@ -52,7 +54,7 @@ private actor DirectoryTransport: HTTPTransport {
             body = try JSONSerialization.data(withJSONObject: page)
         } else if url.path == "/im/v1/contacts/u20" {
             reads.append("contact/u20")
-            body = try JSONSerialization.data(withJSONObject: contact("u20"))
+            body = try JSONSerialization.data(withJSONObject: contact("u20").merging(["status": "offline"]) { _, current in current })
         } else {
             throw URLError(.badURL)
         }

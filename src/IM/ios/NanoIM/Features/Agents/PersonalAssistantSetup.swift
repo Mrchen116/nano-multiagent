@@ -260,14 +260,21 @@ struct PersonalAssistantSetup: View {
     }
 
     @ViewBuilder private func computerOptions(_ onboarding: AssistantOnboarding) -> some View {
-        if !onboarding.nodes.isEmpty {
+        let alternatives = onboarding.nodes.filter { $0.status == "online" && $0.id != draft.nodeID }
+        if personal?.creation != nil, node?.status != "online", !alternatives.isEmpty {
+            if let node { Label(node.name + " · " + settingsStatus(node.status), systemImage: "desktopcomputer") }
+            ForEach(alternatives) { other in
+                Button(L("改用", "Use ") + other.name) { draft.nodeID = other.id }
+                    .disabled(busy)
+            }
+        } else if !onboarding.nodes.isEmpty {
             Picker(L("电脑", "Computer"), selection: $draft.nodeID) {
                 ForEach(onboarding.nodes) { item in
                     Text(item.name + " · " + settingsStatus(item.status)).tag(item.id)
                 }
             }.pickerStyle(.menu).disabled(busy).accessibilityIdentifier("assistant.setup.computer")
         }
-        if node?.status != "online" {
+        if node?.status != "online" && (personal?.creation == nil || alternatives.isEmpty) {
             Text(node == nil ? L("在电脑上安装 Crewden，然后用绑定链接连接。", "Install Crewden on your computer, then connect it with the binding link.") : L("打开这台电脑上的 Crewden 以继续设置。", "Open Crewden on this computer to continue.")).font(.callout)
             connectionActions(onboarding)
         }
@@ -360,7 +367,7 @@ struct PersonalAssistantSetup: View {
     }
 }
 
-private func assistantAccessLost(_ error: Error) -> Bool {
+func assistantAccessLost(_ error: Error) -> Bool {
     guard let api = error as? APIError else { return false }
     return [401, 403, 404].contains(api.status)
 }

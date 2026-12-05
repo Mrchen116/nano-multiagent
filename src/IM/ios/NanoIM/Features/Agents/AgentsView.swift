@@ -232,6 +232,7 @@ struct AgentsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(ColleaguePresence(contactID: contact.id, enabled: !owned, client: client, directory: directory))
         .accessibilityAction(named: L("发消息", "Message")) {
             Task { await openDirectChat(contact) }
         }
@@ -277,7 +278,32 @@ struct AgentsView: View {
             let value: NativePersonalAgentState = try await client.get("/im/v1/personal-agent")
             guard !Task.isCancelled else { return }
             personal = value; personalError = nil
-        } catch { if !Task.isCancelled { personalError = L("个人助手暂时无法读取，其他助手仍可使用。", "Personal assistant unavailable. Other assistants are still available.") } }
+        } catch {
+            guard !Task.isCancelled else { return }
+            if assistantAccessLost(error) { personal = nil }
+            personalError = L("个人助手暂时无法读取，其他助手仍可使用。", "Personal assistant unavailable. Other assistants are still available.")
+        }
+    }
+}
+
+/// Presence events are private to the computer owner. Refresh colleagues only while their rows are on screen.
+private struct ColleaguePresence: ViewModifier {
+    let contactID: String
+    let enabled: Bool
+    let client: IMClient
+    let directory: ContactDirectoryPages
+    @Environment(\.scenePhase) private var phase
+    @State private var visible = false
+
+    func body(content: Content) -> some View {
+        content.onScrollVisibilityChange { visible = $0 }
+            .task(id: enabled && visible && phase == .active) {
+                guard enabled && visible && phase == .active else { return }
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    await directory.refreshContact(contactID, client: client)
+                }
+            }
     }
 }
 

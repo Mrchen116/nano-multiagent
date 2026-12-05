@@ -58,6 +58,18 @@ extension Notification.Name {
         }
     }
 
+    func refreshContact(_ id: String, client: IMClient) async {
+        let owner = generation
+        do {
+            let contact = try await client.contact(userID: id)
+            guard !Task.isCancelled, owner == generation,
+                  let index = items.firstIndex(where: { $0.id == id }) else { return }
+            items[index] = contact
+        } catch let error as APIError where [401, 403, 404].contains(error.status) {
+            if !Task.isCancelled, owner == generation { items.removeAll { $0.id == id } }
+        } catch { /* Keep the last confirmed row until this visible contact can be refreshed. */ }
+    }
+
     func applyStatus(_ data: JSONValue) {
         guard let agentID = data["agent_id"].stringValue,
               let index = items.firstIndex(where: { $0.agent_id == agentID }) else { return }
