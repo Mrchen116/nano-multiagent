@@ -277,6 +277,93 @@ final class OptimisticSendTests: XCTestCase {
         }
     }
 
+    func testRequestTimeoutCancelsStalledTokenRefreshWaitWithoutHanging() async throws {
+        let transport = OptimisticTransport(user: user)
+        await transport.setRefreshDelay(5.0)
+        let vault = LockedMemoryCredentials()
+        try vault.save(StoredSession(refresh_token: "ref", user: user))
+        let disk = SendAttemptStore(directory: rootDir.appendingPathComponent("attempts-\(UUID().uuidString)", isDirectory: true))
+        let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: disk)
+        // Cold start: access token is nil, so request triggers single-flight /im/v1/auth/refresh.
+        let started = Date()
+        do {
+            _ = try await session.request(path: "/im/v1/conversations/chat", method: "GET", timeout: 0.15)
+            XCTFail("Expected URLError(.timedOut)")
+        } catch let err as URLError {
+            XCTAssertEqual(err.code, .timedOut)
+            XCTAssertLessThan(Date().timeIntervalSince(started), 1.0, "withRequestTimeout must not block on stalled refresh()")
+        }
+    }
+
+    func testDrainLiveThreadConfirmationsPreventsStaleReplayAndBumpsSeqOnHttp201AfterWs() async throws {
+        let transport = OptimisticTransport(user: user)
+        let (store, _) = try await makeStore(transport: transport, type: "group")
+        let scopeKey = "chat::root-1"
+
+        // Send a thread reply and confirm via WS echo first, then via HTTP 201 with updated fields.
+        await transport.setPostGate(forContent: "reply-1")
+        _ = store.enqueueThreadSend("chat", rootID: "root-1", text: "reply-1", reply: nil)
+        await transport.waitForPosted(count: 1)
+        let item = try XCTUnwrap(store.optimisticMessages.first)
+        let seqBefore = store.liveThreadConfirmationSeq[scopeKey] ?? 0
+
+        let wsEcho = UserEvent(
+            op: "event",
+            event_type: "message.created",
+            event_id: 99,
+            conversation_id: "chat",
+            data: .object([
+                "conversation_id": .string("chat"),
+                "message_id": .string("srv-1"),
+                "thread_root_message_id": .string("root-1"),
+                "sender_user_id": .string(user.id),
+                "sender_type": .string("user"),
+                "content": .string("reply-1"),
+                "client_idempotency_key": .string(item.key),
+                "delivery_status": .string("sent"),
+                "created_at": .string("2026-05-01T00:00:11Z"),
+            ]),
+            notification_hint: nil
+        )
+        await store.consume(wsEcho)
+
+        let seqAfterWs = store.liveThreadConfirmationSeq[scopeKey] ?? 0
+        XCTAssertEqual(seqAfterWs, seqBefore + 1)
+        let drainedWs = store.drainLiveThreadConfirmations(scopeKey: scopeKey)
+        XCTAssertEqual(drainedWs.map(\.id), ["srv-1"])
+        // Draining consumes entries so reopening the thread never replays stale messages.
+        XCTAssertTrue(store.drainLiveThreadConfirmations(scopeKey: scopeKey).isEmpty)
+
+        // Release HTTP 201 for the same message.id -> seq MUST still increment so ThreadView updates in place.
+        await transport.releasePost(forContent: "reply-1", status: 201)
+        try await waitUntil { (store.liveThreadConfirmationSeq[scopeKey] ?? 0) > seqAfterWs }
+        let drainedHttp = store.drainLiveThreadConfirmations(scopeKey: scopeKey)
+        XCTAssertEqual(drainedHttp.map(\.id), ["srv-1"])
+        XCTAssertTrue(store.drainLiveThreadConfirmations(scopeKey: scopeKey).isEmpty)
+        store.resetProjection()
+    }
+
+    func testRetryLookupFailureRunsSingleLookupInsteadOfDuplicate() async throws {
+        let transport = OptimisticTransport(user: user)
+        await transport.setNextError(status: 504, code: nil, detail: "gateway timeout")
+        let (store, _) = try await makeStore(transport: transport, type: "group")
+
+        store.drafts["chat"] = "retry-once"
+        await store.send("chat")
+        let failed = try XCTUnwrap(store.optimisticMessages.first)
+        XCTAssertEqual(failed.state, .failedRetryable)
+        let lookupsAfterInitialFail = await transport.recordedLookupTimeouts().count
+        XCTAssertEqual(lookupsAfterInitialFail, 1)
+
+        // Now make lookup itself fail with 503; manual Retry must run ONLY ONE lookup (not two).
+        await transport.setLookupStatus(503)
+        store.retryOptimistic(failed.key)
+        try await waitUntil { store.optimisticMessages.first?.state == .failedRetryable }
+        let lookupsAfterRetryFail = await transport.recordedLookupTimeouts().count
+        XCTAssertEqual(lookupsAfterRetryFail - lookupsAfterInitialFail, 1, "Pre-POST retry lookup error must not trigger duplicate lookup")
+        store.resetProjection()
+    }
+
     // MARK: - Helpers
 
     private func makeStore(transport: OptimisticTransport, type: String) async throws -> (ChatStore, Session) {
@@ -342,12 +429,16 @@ private actor OptimisticTransport: HTTPTransport {
     private var postGates: [String: CheckedContinuation<Int, Never>] = [:]
     private var postedWaiters: [(Int, CheckedContinuation<Void, Never>)] = []
     private var nextError: (status: Int, code: String?, detail: String)?
+    private var refreshDelay: TimeInterval = 0
+    private var lookupStatus: Int = 404
     private var msgCounter = 0
 
     init(user: AuthUser) { self.user = user }
 
     func setPostGate(forContent content: String) { gatedContents.insert(content) }
     func setNextError(status: Int, code: String?, detail: String) { nextError = (status, code, detail) }
+    func setRefreshDelay(_ seconds: TimeInterval) { refreshDelay = seconds }
+    func setLookupStatus(_ status: Int) { lookupStatus = status }
     func postedContents() -> [String] { posted.map(\.content) }
     func recordedTimeouts() -> [TimeInterval] { posted.map(\.timeout) }
     func recordedLookupTimeouts() -> [TimeInterval] { lookupTimeouts }
@@ -371,6 +462,9 @@ private actor OptimisticTransport: HTTPTransport {
         let method = request.httpMethod ?? "GET"
 
         if path == "/im/v1/auth/refresh" {
+            if refreshDelay > 0 {
+                try await Task.sleep(nanoseconds: UInt64(refreshDelay * 1_000_000_000))
+            }
             let pair = TokenPair(access_token: "tok", refresh_token: "ref", user: user)
             let data = try pair.responseFixture()
             return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
@@ -385,7 +479,7 @@ private actor OptimisticTransport: HTTPTransport {
         if path.contains("/message-attempts/") {
             lookupTimeouts.append(request.timeoutInterval)
             return (Data(#"{"detail":"not found"}"#.utf8),
-                    HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+                    HTTPURLResponse(url: url, statusCode: lookupStatus, httpVersion: nil, headerFields: nil)!)
         }
 
         if path.hasSuffix("/messages") && method == "POST" {

@@ -111,6 +111,7 @@ import {
 import {
   OptimisticFailureFooter,
   OptimisticStatusSlot,
+  ReeditConflictDialog,
   optimisticItemToMessage,
 } from "./optimistic-send-bubble";
 
@@ -391,6 +392,7 @@ export function MessagePane({
   const forceScrollToBottomRef = useRef(false);
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
+  const [pendingReeditKey, setPendingReeditKey] = useState<string | null>(null);
   // Sending never locks the composer; only read-only or dissolved states disable input.
   const composerBusy = Boolean(
     conversation.can_write === false
@@ -738,14 +740,7 @@ export function MessagePane({
     });
   }
 
-  function handleReeditOptimistic(itemKey: string) {
-    const current = readDraft();
-    const hasConflict = Boolean(
-      current.draft.trim()
-      || current.pending.length > 0
-      || (current.uploads?.length ?? 0) > 0,
-    );
-    if (hasConflict && !window.confirm(t("chat.messagePane.sendReeditReplaceConfirm"))) return;
+  function applyReeditOptimistic(itemKey: string) {
     const payload = consumeOptimisticForReedit(optimisticOwner, itemKey);
     if (!payload) return;
     writeComposerSnapshot(composerSnapshots, conversation.id, {
@@ -758,6 +753,20 @@ export function MessagePane({
       revision: randomUuid(),
     });
     requestAnimationFrame(() => composerRef.current?.focus());
+  }
+
+  function handleReeditOptimistic(itemKey: string) {
+    const current = readDraft();
+    const hasConflict = Boolean(
+      current.draft.trim()
+      || current.pending.length > 0
+      || (current.uploads?.length ?? 0) > 0,
+    );
+    if (hasConflict) {
+      setPendingReeditKey(itemKey);
+      return;
+    }
+    applyReeditOptimistic(itemKey);
   }
 
   function handleSubmit(e: FormEvent) {
@@ -976,7 +985,7 @@ export function MessagePane({
   useLayoutEffect(() => {
     const el = messagesContainerRef.current;
     // An empty chat is an introduction to read from the top, not a message stream.
-    if (!el || messages.length === 0) return;
+    if (!el || (messages.length === 0 && tailOptimistic.length === 0)) return;
     if (!hasFocusedMessage && restoreDesktopReadingAnchor(desktopHistory,el,conversation.id,null,true)) {
       lastMessageIdRef.current = latest?.id ?? null;
       updateNearBottom();
@@ -1043,7 +1052,7 @@ export function MessagePane({
   useLayoutEffect(() => {
     const scroller = messagesContainerRef.current;
     const list = messageListRef.current;
-    if (!scroller || !list || messages.length === 0 || hasFocusedMessage || typeof ResizeObserver === "undefined") return;
+    if (!scroller || !list || (messages.length === 0 && tailOptimistic.length === 0) || hasFocusedMessage || typeof ResizeObserver === "undefined") return;
 
     // Cards and media can grow after the message data has already rendered.
     const observer = new ResizeObserver(() => {
@@ -1054,7 +1063,7 @@ export function MessagePane({
     observer.observe(list);
     observer.observe(scroller);
     return () => observer.disconnect();
-  }, [hasFocusedMessage, messages.length === 0]);
+  }, [hasFocusedMessage, messages.length === 0 && tailOptimistic.length === 0]);
 
   useEffect(() => {
     reportReadBoundary();
@@ -1683,6 +1692,15 @@ export function MessagePane({
           onClose={closeThread}
           onSent={message => onRecoveredRef.current?.(message)} />
       )}
+      <ReeditConflictDialog
+        open={pendingReeditKey !== null}
+        onCancel={() => setPendingReeditKey(null)}
+        onConfirm={() => {
+          const key = pendingReeditKey;
+          setPendingReeditKey(null);
+          if (key) applyReeditOptimistic(key);
+        }}
+      />
     </section>
     </AvatarIdentities>
   );

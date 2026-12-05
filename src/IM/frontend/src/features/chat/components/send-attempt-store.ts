@@ -1,3 +1,4 @@
+import { desktopScopedKey } from "../../../desktop/desktop-context";
 import { randomUuid } from "../../../random-uuid";
 import type { Attachment, ReplyReference } from '../chat-types';
 import type { ComposerSnapshot } from './composer-draft-store';
@@ -41,6 +42,71 @@ function bumpKeyGeneration(userId: string, conversationId: string, key: string):
   keyGenerations.set(id, (keyGenerations.get(id) ?? 0) + 1);
 }
 
+// Synchronous tombstone journal so an immediate hard reload / navigation right after Delete or
+// Re-edit never resurrects a row whose async IndexedDB delete transaction was aborted by unload.
+function tombstoneStorageKey(): string {
+  return desktopScopedKey("im-deleted-send-attempts");
+}
+
+function tombstoneId(attempt: Pick<SendAttempt, "userId" | "conversationId" | "key">): string {
+  return JSON.stringify([attempt.userId, attempt.conversationId, attempt.key]);
+}
+
+function readTombstones(): Set<string> {
+  if (typeof window === "undefined" || typeof window.localStorage?.getItem !== "function") {
+    return new Set();
+  }
+  try {
+    const raw = window.localStorage.getItem(tombstoneStorageKey());
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((item): item is string => typeof item === "string")) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function writeTombstones(set: Set<string>): void {
+  if (typeof window === "undefined" || typeof window.localStorage?.setItem !== "function") return;
+  try {
+    if (set.size === 0) {
+      window.localStorage.removeItem(tombstoneStorageKey());
+    } else {
+      window.localStorage.setItem(tombstoneStorageKey(), JSON.stringify([...set].slice(-64)));
+    }
+  } catch {
+    // Ignore storage quota / private mode failures.
+  }
+}
+
+function addTombstone(attempt: Pick<SendAttempt, "userId" | "conversationId" | "key">): void {
+  const set = readTombstones();
+  set.add(tombstoneId(attempt));
+  writeTombstones(set);
+}
+
+function clearTombstone(attempt: Pick<SendAttempt, "userId" | "conversationId" | "key">): void {
+  const set = readTombstones();
+  if (set.delete(tombstoneId(attempt))) writeTombstones(set);
+}
+
+function pruneTombstonedRows(rows: SendAttempt[]): SendAttempt[] {
+  const tombstones = readTombstones();
+  if (tombstones.size === 0) return rows;
+  const kept: SendAttempt[] = [];
+  for (const row of rows) {
+    if (tombstones.has(tombstoneId(row))) {
+      void transact<void>("readwrite", (store, result) => {
+        store.delete([row.userId, row.conversationId, row.key]);
+        result(undefined);
+      }).then(() => clearTombstone(row)).catch(() => {});
+    } else {
+      kept.push(row);
+    }
+  }
+  return kept;
+}
+
 function sortAttempts(items: SendAttempt[]): SendAttempt[] {
   return [...items].sort((a, b) => {
     const seqA = a.enqueueSeq ?? Number.MAX_SAFE_INTEGER;
@@ -79,7 +145,7 @@ export async function listSendAttempts(userId: string, conversationId: string): 
     const request = store.index('conversation').getAll([userId,conversationId]);
     request.onsuccess = () => result(request.result as SendAttempt[]);
   });
-  return sortAttempts(rows);
+  return sortAttempts(pruneTombstonedRows(rows));
 }
 
 /** Read all submitted snapshots across every conversation owned by this account.
@@ -94,7 +160,7 @@ export async function listAllSendAttempts(userId: string): Promise<SendAttempt[]
     const request = store.index('user').getAll(userId);
     request.onsuccess = () => result(request.result as SendAttempt[]);
   });
-  return sortAttempts(rows);
+  return sortAttempts(pruneTombstonedRows(rows));
 }
 
 export interface PrepareSendAttemptOptions {
@@ -205,9 +271,12 @@ export async function updateSendAttemptFailure(
  */
 export function removeSendAttempt(attempt: Pick<SendAttempt, 'userId' | 'conversationId' | 'key'>): Promise<void> {
   bumpKeyGeneration(attempt.userId, attempt.conversationId, attempt.key);
-  return transact('readwrite',(store,result) => {
+  addTombstone(attempt);
+  return transact<void>('readwrite',(store,result) => {
     store.delete([attempt.userId,attempt.conversationId,attempt.key]);
     result(undefined);
+  }).then(() => {
+    clearTombstone(attempt);
   });
 }
 
@@ -220,6 +289,18 @@ export function removeSendAttempt(attempt: Pick<SendAttempt, 'userId' | 'convers
 export function forgetSendAttempts(userId: string, conversationId?: string): Promise<void> {
   const key = conversationId === undefined ? userId : JSON.stringify([userId,conversationId]);
   generations.set(key,(generations.get(key) ?? 0)+1);
+  const tombstones = readTombstones();
+  let changed = false;
+  for (const id of [...tombstones]) {
+    try {
+      const [uid, cid] = JSON.parse(id) as [string, string, string];
+      if (uid === userId && (conversationId === undefined || cid === conversationId)) {
+        tombstones.delete(id);
+        changed = true;
+      }
+    } catch { /* ignore malformed entry */ }
+  }
+  if (changed) writeTombstones(tombstones);
   return transact('readwrite',(store,result) => {
     const request = conversationId === undefined ? store.index('user').getAllKeys(userId)
       : store.index('conversation').getAllKeys([userId,conversationId]);

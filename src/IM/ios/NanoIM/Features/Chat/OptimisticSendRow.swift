@@ -56,49 +56,71 @@ struct OptimisticBubbleView: View {
     var body: some View {
         let projected = item.projectedMessage(selfUser: store.user)
         VStack(alignment: .trailing, spacing: 4) {
-            HStack(alignment: .center, spacing: 6) {
-                Spacer(minLength: 8)
-                OptimisticStatusIndicator(item: item)
-                ChatMessageView(
-                    client: store.client,
-                    chat: store,
-                    message: projected,
-                    selfID: store.user.id,
-                    participants: participants,
-                    showSenderName: showSenderName,
-                    readOnly: true,
-                    refreshed: {}
-                )
-            }
+            ChatMessageView(
+                client: store.client,
+                chat: store,
+                message: projected,
+                selfID: store.user.id,
+                participants: participants,
+                showSenderName: showSenderName,
+                readOnly: true,
+                optimisticLeadingStatus: AnyView(OptimisticStatusIndicator(item: item)),
+                suppressDeliveryMetadata: true,
+                refreshed: {}
+            )
             if item.state.isFailed {
-                HStack(spacing: 8) {
-                    if let reason = item.errorMessage, !reason.isEmpty {
-                        Text(reason)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .multilineTextAlignment(.trailing)
-                            .lineLimit(2)
-                    }
-                    if item.state == .failedRetryable {
-                        Button(L("重试", "Retry"), action: onRetry)
-                            .buttonStyle(.crewdenChipAccent)
-                            .accessibilityIdentifier("optimistic.retry.\(item.key)")
-                    } else if item.state == .failedNonRetryable {
-                        Button(L("重新编辑", "Re-edit"), action: onReedit)
-                            .buttonStyle(.crewdenChipAccent)
-                            .accessibilityIdentifier("optimistic.reedit.\(item.key)")
-                    }
-                    Button(L("删除", "Delete"), action: onDelete)
-                        .buttonStyle(.crewdenChip)
-                        .accessibilityIdentifier("optimistic.delete.\(item.key)")
-                }
-                .padding(.trailing, 2)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("optimistic.failure.\(item.key)")
+                failureFooter
+                    .padding(.trailing, 2)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("optimistic.failure.\(item.key)")
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityIdentifier("optimistic.bubble.\(item.key)")
+    }
+
+    @ViewBuilder
+    private var failureFooter: some View {
+        let reason = item.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if reason.isEmpty {
+            failureButtons
+        } else {
+            // Single row when reason + chips fit; wrap cleanly into two right-aligned rows on narrow widths.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Text(reason)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: true, vertical: false)
+                    failureButtons
+                }
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(reason)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                    failureButtons
+                }
+            }
+        }
+    }
+
+    private var failureButtons: some View {
+        HStack(spacing: 8) {
+            if item.state == .failedRetryable {
+                Button(L("重试", "Retry"), action: onRetry)
+                    .buttonStyle(.crewdenChipAccent)
+                    .accessibilityIdentifier("optimistic.retry.\(item.key)")
+            } else if item.state == .failedNonRetryable {
+                Button(L("重新编辑", "Re-edit"), action: onReedit)
+                    .buttonStyle(.crewdenChipAccent)
+                    .accessibilityIdentifier("optimistic.reedit.\(item.key)")
+            }
+            Button(L("删除", "Delete"), action: onDelete)
+                .buttonStyle(.crewdenChip)
+                .accessibilityIdentifier("optimistic.delete.\(item.key)")
+        }
     }
 }
 

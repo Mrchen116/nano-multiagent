@@ -185,7 +185,10 @@ export function acquireDmSendBarrier(cid: string): () => void {
     if (deferredLeaves.has(cid)) {
       const through = deferredLeaves.get(cid);
       deferredLeaves.delete(cid);
-      void discardOnLeave(cid, through);
+      // Capture any newer watermark flushed while the send barrier was active.
+      const latest = watermarks.get(cid);
+      const target = !through || (latest && latest > through) ? latest : through;
+      void discardOnLeave(cid, target);
     }
   };
 }

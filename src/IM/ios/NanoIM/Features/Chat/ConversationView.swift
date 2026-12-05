@@ -165,6 +165,8 @@ struct ConversationView: View {
                                         confirmReeditKey = opt.key
                                     } else {
                                         store.applyReeditToMainComposer(opt.key)
+                                        let end = ((store.drafts[conversationID] ?? "") as NSString).length
+                                        selection = NSRange(location: end, length: 0)
                                         focusRequest = ComposerFocusRequest(selection: selection)
                                     }
                                 },
@@ -413,6 +415,8 @@ struct ConversationView: View {
                 if let key = confirmReeditKey {
                     store.applyReeditToMainComposer(key)
                     confirmReeditKey = nil
+                    let end = ((store.drafts[conversationID] ?? "") as NSString).length
+                    selection = NSRange(location: end, length: 0)
                     focusRequest = ComposerFocusRequest(selection: selection)
                 }
             }

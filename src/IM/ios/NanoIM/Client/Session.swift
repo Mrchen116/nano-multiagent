@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Why the signed-in account stopped being usable.
 ///
@@ -384,6 +385,59 @@ actor Session {
         }
     }
 
+    private struct CancellableWaitState<T: Sendable> {
+        var continuation: CheckedContinuation<T, Error>?
+        var cancelled = false
+    }
+
+    /// Awaits an unstructured shared task while respecting the caller's structured cancellation
+    /// without cancelling the underlying single-flight task for other callers.
+    private static func awaitCancellable<T: Sendable>(_ task: Task<T, Error>) async throws -> T {
+        try Task.checkCancellation()
+        let state = OSAllocatedUnfairLock(initialState: CancellableWaitState<T>())
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let shouldCancel = state.withLock { s -> Bool in
+                    if s.cancelled || Task.isCancelled {
+                        s.cancelled = true
+                        return true
+                    }
+                    s.continuation = continuation
+                    return false
+                }
+                if shouldCancel {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                Task {
+                    let result: Result<T, Error>
+                    do { result = .success(try await task.value) }
+                    catch { result = .failure(error) }
+                    let cont = state.withLock { s -> CheckedContinuation<T, Error>? in
+                        let c = s.continuation
+                        s.continuation = nil
+                        return c
+                    }
+                    cont?.resume(with: result)
+                }
+            }
+        } onCancel: {
+            let cont = state.withLock { s -> CheckedContinuation<T, Error>? in
+                s.cancelled = true
+                let c = s.continuation
+                s.continuation = nil
+                return c
+            }
+            cont?.resume(throwing: CancellationError())
+        }
+    }
+
+    private func clearRefreshFlight(id: UUID) {
+        if refreshFlight?.id == id {
+            refreshFlight = nil
+        }
+    }
+
     private func refresh() async throws -> TokenPair {
         let expected = generation
         guard let stored else { throw APIError(status: 401, detail: L("请重新登录。", "Please sign in again.")) }
@@ -392,17 +446,25 @@ actor Session {
         else {
             let request = try authRequest(.identityRefresh, body: IMRefreshCredential(refresh_token: stored.refresh_token))
             let transport = self.transport
-            flight = (UUID(), Task {
+            let flightID = UUID()
+            let task = Task {
                 let (data, _) = try await Self.perform(request, transport: transport)
                 return try TokenPair.decode(data, for: .identityRefresh)
-            })
+            }
+            flight = (flightID, task)
             refreshFlight = flight
+            Task { [weak self] in
+                _ = try? await task.value
+                await self?.clearRefreshFlight(id: flightID)
+            }
         }
-        defer { if refreshFlight?.id == flight.id { refreshFlight = nil } }
         do {
-            let pair = try await flight.task.value
+            let pair = try await Self.awaitCancellable(flight.task)
+            try Task.checkCancellation()
             try install(pair, expected: expected)
             return pair
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             if generation != expected { throw CancellationError() }
             if (error as? APIError)?.status == 401 {

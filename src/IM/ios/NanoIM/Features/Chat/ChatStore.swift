@@ -43,8 +43,10 @@ final class ChatStore {
     var uploadDrafts: [String: [AttachmentUpload]] = [:]
     /// Ordered local optimistic/failed outbox covering both main chat and thread scopes.
     var optimisticMessages: [OptimisticMessage] = [] { didSet { pendingRevision = UUID() } }
-    /// Confirmed thread replies delivered via HTTP 201 or WS echo for in-place ThreadView convergence.
+    /// Confirmed thread replies delivered via HTTP 201 or WS echo pending consumption by ThreadView.
     var liveThreadConfirmations: [String: [ChatMessage]] = [:]
+    /// Monotonic counter incremented on every thread confirmation (including HTTP 201 updates after WS echo).
+    var liveThreadConfirmationSeq: [String: Int] = [:]
     /// Thread roots known to have been deleted or become unavailable during a send.
     var unavailableThreadRoots: Set<String> = []
     /// Maps confirmed server message.id -> original client Idempotency-Key so SwiftUI keeps stable row identity.
@@ -631,7 +633,7 @@ final class ChatStore {
         stop()
         pendingDelivery.removeAll()
         timelines = [:]; unreadThreads = [:]; drafts = [:]; replies = [:]; messageLocation = nil; attachments = [:]; uploadDrafts = [:]
-        optimisticMessages = []; liveThreadConfirmations = [:]; unavailableThreadRoots = []; visualKeysByMessageID = [:]
+        optimisticMessages = []; liveThreadConfirmations = [:]; liveThreadConfirmationSeq = [:]; unavailableThreadRoots = []; visualKeysByMessageID = [:]
         syncLegacyPending()
         conversations = []
         inspectedConversation = nil; before = [:]; olderNeedsNetwork = []; receivedTimelineResults = []
@@ -1987,11 +1989,28 @@ final class ChatStore {
             let cleanupRevision = try await repository?.executionCleanupRevision(conversationID) ?? executionCleanupRevisions[conversationID] ?? 0
 
             // On retry of an already-posted message, verify server state first so we never duplicate work
-            // or fail because of a later unrelated card edit.
+            // or fail because of a later unrelated card edit. Handle lookup errors locally so we never
+            // fall into the outer catch and run a duplicate 8s lookup.
             if optimisticMessages[postIdx].hasPosted {
-                if let committed = try await client.lookupMessageAttempt(conversationID, key: key) {
-                    guard token == sendEpoch else { return }
-                    await convergeOptimistic(key: key, message: committed, cleanupRevision: cleanupRevision)
+                do {
+                    if let committed = try await client.lookupMessageAttempt(conversationID, key: key) {
+                        guard token == sendEpoch else { return }
+                        await convergeOptimistic(key: key, message: committed, cleanupRevision: cleanupRevision)
+                        return
+                    }
+                } catch {
+                    guard token == sendEpoch, !(error is CancellationError) else { return }
+                    let message = (error as? URLError)?.code == .timedOut
+                        ? L("发送超时，未确认送达，请重试。", "Send timed out before confirmation. Please retry.")
+                        : unconfirmedText
+                    await markOptimisticFailed(
+                        key: key,
+                        kind: .failedRetryable,
+                        message: message,
+                        code: (error as? APIError)?.code,
+                        detail: error.localizedDescription,
+                        token: token
+                    )
                     return
                 }
             }
@@ -2068,10 +2087,12 @@ final class ChatStore {
                 // 5. Idempotency conflict (409) -> verify once before classifying non-retryable.
                 if api.status == 409 {
                     if let committed = try? await client.lookupMessageAttempt(conversationID, key: key) {
+                        guard token == sendEpoch else { return }
                         let cleanupRev = (try? await repository?.executionCleanupRevision(conversationID)) ?? executionCleanupRevisions[conversationID] ?? 0
                         await convergeOptimistic(key: key, message: committed, cleanupRevision: cleanupRev)
                         return
                     }
+                    guard token == sendEpoch else { return }
                     await markOptimisticFailed(
                         key: key,
                         kind: .failedNonRetryable,
@@ -2097,6 +2118,7 @@ final class ChatStore {
                                 return
                             }
                         } catch let probe as APIError where [403, 404].contains(probe.status) {
+                            guard token == sendEpoch else { return }
                             await clearOutboxScope(conversationID: conversationID, threadRootID: nil, revision: revision)
                             await revokeConversation(conversationID, reason: .detailForbidden)
                             return
@@ -2191,12 +2213,24 @@ final class ChatStore {
                 list.append(message)
             }
             liveThreadConfirmations[threadScope] = list
+            liveThreadConfirmationSeq[threadScope, default: 0] += 1
         } else {
             await appendSent(message, cleanupRevision: cleanupRevision)
         }
         if !hasFailedSends(message.conversation_id) {
             errors[message.conversation_id] = nil
         }
+    }
+
+    /// Consume and clear queued live confirmations for a thread scope so reopened or multi-page
+    /// threads never replay stale replies or inflate `reply_count`.
+    func drainLiveThreadConfirmations(scopeKey: String) -> [ChatMessage] {
+        liveThreadConfirmations.removeValue(forKey: scopeKey) ?? []
+    }
+
+    /// Clear queued confirmations for a thread scope after an authoritative server page load.
+    func clearLiveThreadConfirmations(scopeKey: String) {
+        liveThreadConfirmations.removeValue(forKey: scopeKey)
     }
 
     /// Reconcile confirmed messages from history refreshes against in-flight/failed outbox items by `client_idempotency_key`.

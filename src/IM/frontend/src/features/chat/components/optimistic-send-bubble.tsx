@@ -1,3 +1,4 @@
+import * as Dialog from "@radix-ui/react-dialog";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { useTranslation } from "../../../i18n";
 import type { Actor, Message } from "../chat-types";
@@ -125,5 +126,41 @@ export function FailedSendRowIndicator() {
     >
       <AlertCircle size={13} strokeWidth={2.2} aria-hidden="true" />
     </span>
+  );
+}
+
+/** Lightweight in-app confirmation modal before Re-edit replaces an existing unsent composer draft. */
+export function ReeditConflictDialog({
+  open,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Dialog.Root open={open} onOpenChange={next => { if (!next) onCancel(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="chat-modal-backdrop" />
+        <Dialog.Content className="chat-modal chat-rename-dialog" data-testid="reedit-conflict-dialog">
+          <div className="chat-modal-header">
+            <Dialog.Title>{t("chat.messagePane.sendReeditReplaceTitle")}</Dialog.Title>
+          </div>
+          <div className="chat-modal-body">
+            <Dialog.Description>{t("chat.messagePane.sendReeditReplaceConfirm")}</Dialog.Description>
+          </div>
+          <div className="chat-modal-footer">
+            <button type="button" className="chat-modal-btn-ghost" onClick={onCancel}>
+              {t("common.cancel")}
+            </button>
+            <button type="button" className="chat-modal-btn-primary" onClick={onConfirm}>
+              {t("chat.messagePane.sendReeditReplaceAction")}
+            </button>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

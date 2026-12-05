@@ -170,8 +170,9 @@ struct ThreadView: View {
         .onChange(of: offline) { _, disconnected in
             if !disconnected && !confirmed { store.threadRevision += 1 }
         }
-        .onChange(of: store.liveThreadConfirmations[threadScopeKey]?.map(\.id) ?? []) { _, _ in
-            guard let updates = store.liveThreadConfirmations[threadScopeKey], !updates.isEmpty else { return }
+        .onChange(of: store.liveThreadConfirmationSeq[threadScopeKey] ?? 0) { _, _ in
+            let updates = store.drainLiveThreadConfirmations(scopeKey: threadScopeKey)
+            guard !updates.isEmpty else { return }
             for msg in updates {
                 window.upsertLiveReply(msg)
             }
@@ -384,6 +385,7 @@ struct ThreadView: View {
         }
         acceptedCleanup = cleanup
         do {
+            let preLoadSeq = store.liveThreadConfirmationSeq[threadScopeKey] ?? 0
             repeat {
                 let plan = window.range
                 let (page, bridge) = try await ThreadReplyWindow.readLive(plan) { before, lower, limit in
@@ -393,6 +395,13 @@ struct ThreadView: View {
                 if window.applyLive(page, bridge: bridge, for: plan) { break }
                 // A reader requested history during the refresh. Revalidate the retained range instead.
             } while true
+            if (store.liveThreadConfirmationSeq[threadScopeKey] ?? 0) == preLoadSeq {
+                store.clearLiveThreadConfirmations(scopeKey: threadScopeKey)
+            } else {
+                for msg in store.drainLiveThreadConfirmations(scopeKey: threadScopeKey) {
+                    window.upsertLiveReply(msg)
+                }
+            }
             confirmed = true; denied = false; cached = []
             if case .latest = retry { error = nil }
         } catch {

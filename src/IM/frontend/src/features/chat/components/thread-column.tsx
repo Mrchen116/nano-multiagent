@@ -30,6 +30,7 @@ import {
 import {
   OptimisticFailureFooter,
   OptimisticStatusSlot,
+  ReeditConflictDialog,
   optimisticItemToMessage,
 } from "./optimistic-send-bubble";
 
@@ -330,14 +331,8 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
     });
     save(EMPTY_COMPOSER_SNAPSHOT);
   }
-  function handleReedit(itemKey: string) {
-    const current = readDraft();
-    const hasConflict = Boolean(
-      current.draft.trim()
-      || current.pending.length > 0
-      || (current.uploads?.length ?? 0) > 0,
-    );
-    if (hasConflict && !window.confirm(t("chat.messagePane.sendReeditReplaceConfirm"))) return;
+  const [pendingReeditKey, setPendingReeditKey] = useState<string | null>(null);
+  function applyReedit(itemKey: string) {
     const payload = consumeOptimisticForReedit(optimisticOwner, itemKey);
     if (!payload) return;
     save({
@@ -354,6 +349,19 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
       slashDismissed: false,
     });
     requestAnimationFrame(() => inputRef.current?.focus());
+  }
+  function handleReedit(itemKey: string) {
+    const current = readDraft();
+    const hasConflict = Boolean(
+      current.draft.trim()
+      || current.pending.length > 0
+      || (current.uploads?.length ?? 0) > 0,
+    );
+    if (hasConflict) {
+      setPendingReeditKey(itemKey);
+      return;
+    }
+    applyReedit(itemKey);
   }
   async function toggleFollow() {
     if (!data || updatingFollow) return;
@@ -500,5 +508,14 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
           <ArrowUp size={18}/></button>
       </div></div></AttachmentDropzone>
     </form>}
+    <ReeditConflictDialog
+      open={pendingReeditKey !== null}
+      onCancel={() => setPendingReeditKey(null)}
+      onConfirm={() => {
+        const key = pendingReeditKey;
+        setPendingReeditKey(null);
+        if (key) applyReedit(key);
+      }}
+    />
   </aside></AvatarIdentities>;
 }
