@@ -28,8 +28,9 @@ extension IMClient {
         }
         return frozen
     }
-    func threadMessages(_ id: String, root: String) async throws -> ThreadPage {
-        try await get("/im/v1/conversations/\(id.pathComponent)/threads/\(root.pathComponent)")
+    func threadMessages(_ id: String, root: String, before: String? = nil, fromCursor: String? = nil, limit: Int = 15) async throws -> ThreadPage {
+        let query = IMQuery.chatRelayThread(limit: String(limit), before: before, from_cursor: fromCursor)
+        return try await get("/im/v1/conversations/\(id.pathComponent)/threads/\(root.pathComponent)", query: query)
     }
     func unreadThreads(_ id: String) async throws -> UnreadThreadsResponse {
         try await get("/im/v1/conversations/\(id.pathComponent)/unread-threads")

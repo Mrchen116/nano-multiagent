@@ -23,6 +23,7 @@ final class InteractiveRuntime {
     var pendingCompose: ChatStore.ComposeRequest?
     var attachmentPreview: UIImage?
     private var visibleAttachmentIndexes: Set<Int> = []
+    @ObservationIgnored private var attachmentReads: [UUID: Task<(Data, String), Error>] = [:]
     @ObservationIgnored private var left = false
     @ObservationIgnored private var context: JSContext?
     @ObservationIgnored private var engine: JSValue?
@@ -77,6 +78,7 @@ final class InteractiveRuntime {
             left = false
         } else {
             presentationLease = nil
+            attachmentReads.values.forEach { $0.cancel() }
             attachmentPreview = nil
             pendingCompose = nil
         }
@@ -240,13 +242,10 @@ final class InteractiveRuntime {
         }
         let index = position - 1
         let attachment = message.attachments[index]
-        let imageTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"]
         let url = try ServerOrigin.resource(attachment.url, base: client.baseURL)
-        let path = url.pathComponents
-        guard imageTypes.contains(attachment.content_type ?? ""),
-              url.query == nil, url.fragment == nil, path.count == 7,
-              Array(path.prefix(5)) == ["/", "im", "v1", "conversations", message.conversation_id],
-              ["images", "attachments"].contains(path[5]) else {
+        guard ChatMediaRoute.isRaster(attachment.content_type ?? ""),
+              url.query == nil, url.fragment == nil, ChatMediaRoute(url) != nil,
+              url.pathComponents[4] == message.conversation_id else {
             throw runtimeError("This image is not attached to the message")
         }
         if type == .attachmentVisible {
@@ -254,11 +253,18 @@ final class InteractiveRuntime {
             if visible { visibleAttachmentIndexes.insert(index) } else { visibleAttachmentIndexes.remove(index) }
             return .null
         }
-        let (data, mime) = try await client.protectedResource(attachment.url)
+        let id = UUID()
+        let read = Task { [client] in
+            if type == .attachmentOpen { return try await client.protectedResource(attachment.url) }
+            return try await client.chatImageThumbnail(attachment.url)
+        }
+        attachmentReads[id] = read
+        defer { attachmentReads[id] = nil }
+        let (data, mime) = try await withTaskCancellationHandler { try await read.value } onCancel: { read.cancel() }
         guard await current(), loaded, acceptsPresentation(token, lease: lease) else {
             throw runtimeError("This card session is no longer active")
         }
-        guard imageTypes.contains(mime) else { throw URLError(.cannotDecodeContentData) }
+        guard ChatMediaRoute.isRaster(mime) else { throw URLError(.cannotDecodeContentData) }
         if type == .attachmentOpen {
             guard let image = UIImage(data: data) else { throw URLError(.cannotDecodeContentData) }
             attachmentPreview = image
@@ -268,6 +274,7 @@ final class InteractiveRuntime {
     }
 
     func resetAttachmentPresentation() {
+        attachmentReads.values.forEach { $0.cancel() }
         visibleAttachmentIndexes.removeAll()
         attachmentPreview = nil
     }

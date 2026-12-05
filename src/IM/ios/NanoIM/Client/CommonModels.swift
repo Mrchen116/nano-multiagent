@@ -39,6 +39,7 @@ struct ActorRef: Codable, Sendable, Hashable {
 struct APIError: Error, LocalizedError, Sendable {
     var status: Int
     var detail: String
+    var isThreadUnavailable: Bool { [401, 403, 404].contains(status) || (status == 422 && detail == "thread root is not available") }
     var retryAfter: TimeInterval = 0
     var code: String? = nil
     var blocks: [CapabilityBlock] = []

@@ -1,0 +1,66 @@
+import Foundation
+
+/// The live segment starts at an inclusive server cursor. Older reads end strictly before it.
+struct ThreadReplyWindow {
+    enum LiveRange: Equatable {
+        case latest
+        case retained(from: String?)
+
+        var lower: String? {
+            if case let .retained(from) = self { return from }
+            return nil
+        }
+    }
+
+    private(set) var root: ChatMessage?
+    var following: Bool?
+    private(set) var nextBefore: String?
+    private(set) var range = LiveRange.latest
+    private var earlier: [ChatMessage] = []
+    private var live: [ChatMessage] = []
+    var items: [ChatMessage] { earlier + live }
+    var tailID: String? { live.last?.id ?? earlier.last?.id }
+
+    mutating func retainReadingPosition() {
+        if range == .latest, root != nil { range = .retained(from: nextBefore) }
+    }
+
+    /// Bridge any burst beyond one page before publishing, so an incomplete read cannot create a gap.
+    static func readLive(_ range: LiveRange, read: (_ before: String?, _ lower: String?, _ limit: Int) async throws -> ThreadPage) async throws -> (ThreadPage, [ChatMessage]) {
+        let limit = range == .latest ? 15 : 50
+        let head = try await read(nil, range.lower, limit)
+        var bridge: [[ChatMessage]] = []
+        if case .retained = range {
+            var cursor = head.next_before
+            while let before = cursor {
+                try Task.checkCancellation()
+                let page = try await read(before, range.lower, limit)
+                bridge.append(page.replies)
+                cursor = page.next_before
+            }
+        }
+        return (head, bridge.reversed().flatMap { $0 })
+    }
+
+    @discardableResult mutating func applyLive(_ head: ThreadPage, bridge: [ChatMessage], for requested: LiveRange) -> Bool {
+        guard requested == range else { return false }
+        root = head.root
+        following = head.following
+        if range == .latest {
+            nextBefore = head.next_before
+        } else if let lower = head.next_before {
+            earlier += bridge
+            // Older live pages are now fixed history; later refreshes stay bounded by the new edge.
+            range = .retained(from: lower)
+        }
+        live = head.replies
+        return true
+    }
+
+    @discardableResult mutating func prepend(_ page: ThreadPage, before cursor: String) -> Bool {
+        guard nextBefore == cursor else { return false }
+        earlier.insert(contentsOf: page.replies, at: 0)
+        nextBefore = page.next_before
+        return true
+    }
+}

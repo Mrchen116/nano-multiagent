@@ -296,7 +296,13 @@ struct TimelineItem: Codable, Sendable, Identifiable {
     var id: String { message?.id ?? boundaryID ?? "" }
     enum CodingKeys: String, CodingKey { case type, message, boundaryID = "id", conversation_id, agent_id, before_message_id, applied_at }
 }
-struct ThreadPage: Codable, Sendable { var root: ChatMessage; var following: Bool; var items: [TimelineItem] }
+struct ThreadPage: Codable, Sendable {
+    let root: ChatMessage
+    let following: Bool
+    let items: [TimelineItem]
+    let next_before: String?
+    var replies: [ChatMessage] { items.compactMap(\.message) }
+}
 struct MessagePage: Codable, Sendable {
     var items: [TimelineItem]
     var unread_threads: [UnreadThreadSummary]? = nil

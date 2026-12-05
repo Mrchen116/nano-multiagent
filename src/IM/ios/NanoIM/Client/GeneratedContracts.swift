@@ -373,11 +373,20 @@ struct IMQuery: Sendable {
     static func chatRelayUserSocket(ticket: String) -> Self {
         Self([("ticket", ticket)])
     }
+    static func chatRelayThread(agent_id: String? = nil, limit: String? = nil, before: String? = nil, from_cursor: String? = nil) -> Self {
+        Self([("agent_id", agent_id), ("limit", limit), ("before", before), ("from_cursor", from_cursor)])
+    }
     static func identityMembers(cursor: String? = nil) -> Self {
         Self([("cursor", cursor)])
     }
     static func mediaUpload(file_name: String, conversation_id: String, agent_id: String? = nil, lifecycle_revision: String? = nil, external_incoming: String? = nil, screenshot: String? = nil, file: String? = nil) -> Self {
         Self([("file_name", file_name), ("conversation_id", conversation_id), ("agent_id", agent_id), ("lifecycle_revision", lifecycle_revision), ("external_incoming", external_incoming), ("screenshot", screenshot), ("file", file)])
+    }
+    static func mediaReadImage(agent_id: String? = nil, filename: String? = nil, view: String? = nil) -> Self {
+        Self([("agent_id", agent_id), ("filename", filename), ("view", view)])
+    }
+    static func mediaReadFile(agent_id: String? = nil, filename: String? = nil, view: String? = nil) -> Self {
+        Self([("agent_id", agent_id), ("filename", filename), ("view", view)])
     }
     static func mediaReadAvatar(v: String? = nil) -> Self {
         Self([("v", v)])

@@ -55,13 +55,30 @@ struct ThreadView: View {
     let openChat: (String) -> Void
     @State private var work = ChatWorkNavigation()
     @State private var workContacts: [String: Contact] = [:]
-    @State private var focusedReply: String?
-    @State private var loadedRoot: ChatMessage?
-    @State private var unavailable = false
-    private var visibleRoot: ChatMessage? { unavailable ? nil : (loadedRoot ?? root) }
-    private var visibleMessages: [ChatMessage] { [visibleRoot].compactMap { $0 } + items }
-    @State private var items: [ChatMessage] = []
-    @State private var following: Bool?
+    @State private var window = ThreadReplyWindow()
+    @State private var cached: [CachedThreadReply] = []
+    @State private var acceptedCleanup: Int?
+    @State private var confirmed = false
+    @State private var denied = false
+    @State private var visibleID: String?
+    @State private var paging: Task<Void, Never>?
+    @State private var pageOwner = UUID()
+    private struct QuoteDestination: Equatable {
+        let messageID: String
+        let requestID: UUID
+    }
+    @State private var destination: QuoteDestination?
+    @State private var retry: Retry = .latest
+    private enum Retry { case latest, earlier, quote(String) }
+    private struct Tail: Equatable {
+        let isLive: Bool
+        let messageID: String?
+    }
+    private struct Load: Equatable {
+        let revision: Int
+        let cleanup: Int
+        let checkingAccess: Bool
+    }
     @State private var voice = VoiceDraft()
     @State private var composing = false
     @State private var draft = ""
@@ -71,48 +88,55 @@ struct ThreadView: View {
     @State private var followsTail = true
     @State private var userScrolling = false
     @State private var error: String?
-    private var writable: Bool { !unavailable && conversation.can_write != false }
+    private var cleanup: Int { store.threadCleanupRevision(conversation.id) }
+    private var unavailable: Bool {
+        denied || store.connection.requiresSignOut || store.revokedChats.contains(conversation.id) || store.checkingAccess.contains(conversation.id)
+            || store.isThreadMessageDiscarded(root.id)
+    }
+    private var offline: Bool {
+        if case .offline = store.connection { return true }
+        return false
+    }
+    private var writable: Bool {
+        !offline && confirmed && !unavailable && acceptedCleanup == cleanup && conversation.can_write != false
+    }
+    private var items: [ChatMessage] {
+        guard !unavailable, acceptedCleanup == cleanup else { return [] }
+        return window.items.filter { !store.isThreadMessageDiscarded($0.id) }
+    }
+    private var visibleMessages: [ChatMessage] {
+        guard !unavailable, acceptedCleanup == cleanup, let liveRoot = window.root else { return [] }
+        return [liveRoot] + items
+    }
+    private var cachedItems: [CachedThreadReply] {
+        guard !unavailable, acceptedCleanup == cleanup else { return [] }
+        return cached.filter { !store.isThreadMessageDiscarded($0.id) }
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let error { ErrorNotice(message: error).padding(10) }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
-                        if let visibleRoot { row(visibleRoot, proxy: proxy) }
-                        HStack {
-                            line
-                            let replyCount = items.filter { $0.system_notice == nil }.count
-                            Text(L("\(replyCount) 条回复", "\(replyCount) replies")).font(.caption)
-                                .foregroundStyle(NanoTheme.muted).fixedSize()
-                            line
-                        }
-                        ForEach(items) { message in
-                            row(message, proxy: proxy)
-                                .onScrollVisibilityChange(threshold: 0.2) { visible in
-                                    if visible, writable, message.id == items.last?.id {
-                                        Task { await store.markRead(conversation.id, messageID: message.id) }
-                                    }
+        ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                if let error, !(offline && window.root == nil && !cachedItems.isEmpty) {
+                    VStack {
+                        ErrorNotice(message: error)
+                        if !unavailable {
+                            Button(L("重试", "Retry")) {
+                                switch retry {
+                                case .latest: store.threadRevision += 1
+                                case .earlier: readEarlier()
+                                case .quote(let id): locate(id)
                                 }
+                            }
                         }
-                    }.padding()
+                    }.padding(8)
                 }
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .onScrollPhaseChange { _, phase, context in
-                    userScrolling = phase == .interacting || phase == .decelerating
-                    if userScrolling || phase == .idle { followsTail = nearTail(context.geometry) }
-                }
-                .onScrollGeometryChange(for: Bool.self) { nearTail($0) } action: { _, near in
-                    if userScrolling { followsTail = near }
-                }
-                .onChange(of: items.last?.id) { _, id in
-                    if followsTail, targetReply == nil || focusedReply != nil, let id { proxy.scrollTo(id, anchor: .bottom) }
-                }
-                .onChange(of: availableTarget, initial: true) { _, target in
-                    guard let target, focusedReply != target else { return }
-                    followsTail = false
-                    focusedReply = target
-                    proxy.scrollTo(target, anchor: .center)
+                if store.checkingAccess.contains(conversation.id) {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if unavailable {
+                    Text(L("这个话题已不可访问。", "This thread is no longer available."))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    timeline(proxy)
                 }
             }
         }
@@ -120,6 +144,9 @@ struct ThreadView: View {
         .chatWorkContacts(client: store.client, user: store.user, conversationID: conversation.id,
                           participants: conversation.participants, messages: visibleMessages, contacts: $workContacts)
         .transformEnvironment(\.avatarDirectory) { $0 = $0.includingHistory(visibleMessages) }
+        .onChange(of: unavailable) { _, inaccessible in
+            if inaccessible { work.activity = nil; work.destination = nil }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) { if writable { composer } }
         .background(NanoTheme.canvas)
         .navigationTitle(L("话题", "Thread"))
@@ -128,20 +155,90 @@ struct ThreadView: View {
         .toolbar {
             if writable && conversation.type == "group" {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(following == true ? L("关注中", "Following") : L("关注", "Follow")) {
+                    Button(window.following == true ? L("关注中", "Following") : L("关注", "Follow")) {
                         Task { await toggle() }
-                    }.disabled(following == nil || changingFollow).accessibilityIdentifier("thread.follow")
+                    }.disabled(window.following == nil || changingFollow).accessibilityIdentifier("thread.follow")
                 }
             }
         }
+        .onChange(of: offline) { _, disconnected in
+            if !disconnected && !confirmed { store.threadRevision += 1 }
+        }
         .onAppear { store.openThreadRoot = root.id }
-        .onDisappear { if store.openThreadRoot == root.id { store.openThreadRoot = nil } }
-        .task(id: store.threadRevision) { await load() }
+        .onDisappear {
+            paging?.cancel()
+            if store.openThreadRoot == root.id { store.openThreadRoot = nil }
+        }
+        .task(id: Load(revision: store.threadRevision, cleanup: cleanup, checkingAccess: store.checkingAccess.contains(conversation.id))) {
+            if !store.checkingAccess.contains(conversation.id) { await load() }
+        }
     }
 
-    private var availableTarget: String? {
-        guard let targetReply, root.id == targetReply || items.contains(where: { $0.id == targetReply }) else { return nil }
-        return targetReply
+    private func timeline(_ proxy: ScrollViewProxy) -> some View {
+        let replies = items
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                if let liveRoot = window.root, acceptedCleanup == cleanup {
+                    row(liveRoot)
+                    HStack {
+                        line
+                        let count = liveRoot.thread?.reply_count ?? replies.filter { $0.system_notice == nil }.count
+                        Text(L("\(count) 条回复", "\(count) replies")).font(.caption)
+                        line
+                    }
+                    if window.nextBefore != nil {
+                        Button(L("更早的回复", "Earlier replies")) { readEarlier() }
+                            .disabled(paging != nil).accessibilityIdentifier("thread.earlier")
+                    }
+                    ForEach(replies) { message in
+                        row(message)
+                            .onScrollVisibilityChange(threshold: 0.2) { visible in
+                                if visible, writable, message.id == window.tailID {
+                                    Task { await store.markRead(conversation.id, messageID: message.id) }
+                                }
+                            }
+                    }
+                } else {
+                    if let localRoot = store.timelines[conversation.id]?.first(where: { $0.message?.id == root.id })?.message,
+                       !localRoot.content.isEmpty {
+                        Text(ChatText.display(localRoot.content, participants: conversation.participants))
+                    }
+                    if !cachedItems.isEmpty {
+                        Text(L("已缓存 \(cachedItems.count) 条回复", "\(cachedItems.count) cached replies"))
+                            .font(.caption).foregroundStyle(.secondary)
+                        ForEach(cachedItems) { reply in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(reply.senderName).font(.caption).foregroundStyle(.secondary)
+                                Text(verbatim: reply.text.isEmpty ? L("附件", "Attachment") : reply.text)
+                            }.id(reply.id)
+                        }
+                    } else if error != nil || (offline && acceptedCleanup == cleanup) {
+                        Text(L("这个话题还没有已缓存的回复。", "No replies have been saved on this device."))
+                    } else { ProgressView() }
+                }
+            }.scrollTargetLayout().padding().id(window.root != nil)
+        }
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(followsTail ? .bottom : nil, for: .sizeChanges)
+        .scrollPosition(id: $visibleID, anchor: .top)
+        .onScrollPhaseChange { _, phase, context in
+            let wasUserScrolling = userScrolling
+            userScrolling = phase == .interacting || phase == .decelerating
+            if userScrolling || (phase == .idle && wasUserScrolling) { followsTail = nearTail(context.geometry) }
+            if userScrolling && !followsTail { window.retainReadingPosition() }
+        }
+        .onScrollGeometryChange(for: Bool.self) { nearTail($0) } action: { _, near in
+            if userScrolling { followsTail = near }
+        }
+        .onChange(of: window.root == nil ? nil : targetReply, initial: true) { _, id in
+            if let id { locate(id) }
+        }
+        .onChange(of: destination) { _, target in
+            if let target { proxy.scrollTo(target.messageID, anchor: .center) }
+        }
+        .onChange(of: Tail(isLive: window.root != nil, messageID: replies.last?.id ?? cachedItems.last?.id)) { _, tail in
+            if followsTail, (targetReply == nil || destination != nil), let id = tail.messageID { proxy.scrollTo(id, anchor: .bottom) }
+        }
     }
 
     private var line: some View { Rectangle().fill(.separator).frame(height: 1) }
@@ -150,15 +247,13 @@ struct ThreadView: View {
         geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY < 48
     }
 
-    private func row(_ message: ChatMessage, proxy: ScrollViewProxy) -> some View {
+    private func row(_ message: ChatMessage) -> some View {
         ChatMessageView(client: store.client, chat: store, message: message, selfID: store.user.id,
                         participants: conversation.participants, showSenderName: conversation.type == "group",
-                        readOnly: !writable, locateQuote: { id in
-                            followsTail = false
-                            proxy.scrollTo(id, anchor: .center)
-                        }, openActivity: work.activityAction(for: message, contact: workContacts[message.sender.id]),
+                        readOnly: !writable, locateQuote: locate,
+                        openActivity: work.activityAction(for: message, contact: workContacts[message.sender.id]),
                         refreshed: { store.threadRevision += 1 })
-            .background(RoundedRectangle(cornerRadius: 12).fill(focusedReply == message.id ? NanoTheme.accent.opacity(0.14) : .clear))
+            .background(RoundedRectangle(cornerRadius: 12).fill(destination?.messageID == message.id ? NanoTheme.accent.opacity(0.14) : .clear))
             .id(message.id)
             .contextMenu {
                 if writable && message.system_notice == nil && ["sent", "completed", "pending"].contains(message.delivery_status) {
@@ -235,28 +330,108 @@ struct ThreadView: View {
     }
 
     private func load() async {
-        do {
-            let page = try await store.client.threadMessages(conversation.id, root: root.id)
+        if acceptedCleanup != cleanup {
+            paging?.cancel()
+            window = ThreadReplyWindow()
+            cached = []
+            confirmed = false
+        }
+        if window.root == nil && !denied {
+            let saved = await store.cachedThreadReplies(conversationID: conversation.id, rootID: root.id)
             guard !Task.isCancelled else { return }
-            unavailable = false
-            loadedRoot = page.root
-            items = page.items.compactMap(\.message)
-            following = page.following
-            error = targetReply != nil && availableTarget == nil ? L("找不到这条原文。", "The original message could not be found.") : nil
+            cached = saved
+        }
+        acceptedCleanup = cleanup
+        do {
+            repeat {
+                let plan = window.range
+                let (page, bridge) = try await ThreadReplyWindow.readLive(plan) { before, lower, limit in
+                    try await readPage(before: before, lower: lower, limit: limit)
+                }
+                try Task.checkCancellation()
+                if window.applyLive(page, bridge: bridge, for: plan) { break }
+                // A reader requested history during the refresh. Revalidate the retained range instead.
+            } while true
+            confirmed = true; denied = false; cached = []
+            if case .latest = retry { error = nil }
         } catch {
             guard !Task.isCancelled else { return }
-            if let api = error as? APIError, [401, 403, 404].contains(api.status) {
-                unavailable = true
-                loadedRoot = nil; items = []; following = nil
-                work.activity = nil; work.destination = nil
+            confirmed = false
+            readFailed(error, retry: .latest)
+        }
+    }
+
+    private func readPage(before: String?, lower: String? = nil, limit: Int = 15) async throws -> ThreadPage {
+        let revision = cleanup
+        func fetch() async throws -> ThreadPage {
+            try await store.readThreadPage(conversationID: conversation.id, rootID: root.id,
+                                           before: before, fromCursor: lower, limit: limit)
+        }
+        do { return try await fetch() }
+        catch is CancellationError {
+            try Task.checkCancellation()
+            // A discard in another conversation can invalidate the shared storage read generation.
+            guard cleanup == revision, !unavailable else { throw CancellationError() }
+            return try await fetch()
+        }
+    }
+
+    private func readFailed(_ failure: Error, retry action: Retry) {
+        if let api = failure as? APIError, api.isThreadUnavailable {
+            paging?.cancel()
+            denied = true; confirmed = false; window = ThreadReplyWindow(); cached = []
+        }
+        retry = action
+        error = failure.localizedDescription
+    }
+
+    private func readEarlier() {
+        guard paging == nil else { return }
+        followsTail = false
+        startPaging { _ = try await prepend() }
+    }
+
+    private func prepend() async throws -> Bool {
+        guard !unavailable, let before = window.nextBefore else { return false }
+        window.retainReadingPosition()
+        let page = try await readPage(before: before)
+        try Task.checkCancellation()
+        return window.prepend(page, before: before)
+    }
+
+    private func locate(_ id: String) {
+        followsTail = false
+        window.retainReadingPosition()
+        startPaging(retry: .quote(id)) {
+            while id != root.id && !items.contains(where: { $0.id == id }) {
+                if !(try await prepend()) {
+                    throw APIError(status: 0, detail: L("找不到这条原文。", "The original reply could not be found."))
+                }
             }
-            self.error = error.localizedDescription
+            try Task.checkCancellation()
+            // Scroll after SwiftUI has installed the final preceding page.
+            destination = QuoteDestination(messageID: id, requestID: pageOwner)
+        }
+    }
+
+    private func startPaging(retry action: Retry = .earlier, operation: @escaping @MainActor () async throws -> Void) {
+        paging?.cancel()
+        let owner = UUID()
+        pageOwner = owner
+        paging = Task {
+            defer { if pageOwner == owner { paging = nil } }
+            do {
+                try await operation()
+                if !Task.isCancelled { error = nil }
+            } catch {
+                if !Task.isCancelled { readFailed(error, retry: action) }
+            }
         }
     }
 
     private func send() async {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending else { return }
+        guard writable, !text.isEmpty, !sending else { return }
         sending = true
         defer { sending = false }
         do {
@@ -270,12 +445,12 @@ struct ThreadView: View {
     }
 
     private func toggle() async {
-        guard let following, !changingFollow else { return }
+        guard writable, let following = window.following, !changingFollow else { return }
         changingFollow = true
         defer { changingFollow = false }
         do {
             try await store.client.setThreadFollow(conversation.id, root: root.id, following: !following)
-            self.following = !following
+            window.following = !following
             error = nil
             store.threadRevision += 1
         } catch { self.error = error.localizedDescription }

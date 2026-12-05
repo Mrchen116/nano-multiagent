@@ -409,7 +409,7 @@ struct ConversationView: View {
             if !(store.attachments[conversationID] ?? []).isEmpty {
                 ScrollView(.horizontal) { HStack { ForEach(store.attachments[conversationID] ?? []) { item in
                     HStack {
-                        if item.content_type?.hasPrefix("image/") == true { ProtectedImageView(client: store.client, source: item.url, label: item.file_name ?? L("待发图片", "Image to send")).frame(width: 64, height: 64) }
+                        if item.content_type?.hasPrefix("image/") == true { ProtectedImageView(client: store.client, source: item.url, label: item.file_name ?? L("待发图片", "Image to send"), contentType: item.content_type).frame(width: 64, height: 64) }
                         else { Image(systemName: "paperclip"); Text(item.file_name ?? L("附件", "Attachment")).lineLimit(1) }
                         Button { store.attachments[conversationID]?.removeAll { $0.id == item.id } } label: { Image(systemName: "xmark.circle.fill") }.accessibilityLabel(L("移除附件", "Remove attachment"))
                     }.font(.caption).padding(8).background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
