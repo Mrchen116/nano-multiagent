@@ -5184,6 +5184,19 @@ body {
   gap: 5px;
 }
 
+.chat-permission-card--invalidated {
+  background: oklch(0.14 0.008 240 / 0.72);
+  border-color: oklch(0.24 0.01 240 / 0.7);
+  box-shadow: none;
+  opacity: 0.85;
+}
+
+.chat-permission-hint.chat-permission-hint--invalidated {
+  color: oklch(0.68 0.02 240);
+  text-transform: none;
+  letter-spacing: 0.01em;
+}
+
 .chat-permission-pulse {
   width: 6px;
   height: 6px;

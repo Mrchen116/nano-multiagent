@@ -51,6 +51,12 @@ const OPTION_LABEL_KEYS: Record<string, string> = {
   deny: "chat.permission.optionDeny",
 };
 
+function invalidatedLabelKey(reason: string | null | undefined): string {
+  if (reason === "agent_disabled") return "chat.permission.invalidatedAgentDisabled";
+  if (reason === "collaboration_scope_restricted") return "chat.permission.invalidatedScopeRestricted";
+  return "chat.permission.invalidated";
+}
+
 function readDescription(input: Record<string, unknown> | null | undefined): string | null {
   // bugfix-367: bash / task / agent 工具的 input_schema 给 LLM 留了 `description`
   // 字段(参见 src/agent/platform/tools/builtins/{bash,task,agent}.py)。LLM 会
@@ -146,6 +152,25 @@ export function PermissionCard({
   // PermissionCard 自此只负责「待决」职责（pending）。
   if (request.status === "resolved" || transient.kind === "resolved") {
     return null;
+  }
+
+  if (request.status === "invalidated") {
+    const invalidatedDescription = readDescription(request.tool_input);
+    return (
+      <div className="chat-permission-card chat-permission-card--invalidated" role="status">
+        <div className="chat-permission-header">
+          {request.tool_name && <span className="chat-permission-tool-name">{request.tool_name}</span>}
+          <span className="chat-permission-hint chat-permission-hint--invalidated">
+            {t(invalidatedLabelKey(request.reason))}
+          </span>
+        </div>
+        {invalidatedDescription && (
+          <p data-testid="permission-description" className="chat-permission-desc">
+            {invalidatedDescription}
+          </p>
+        )}
+      </div>
+    );
   }
 
   if (request.status === "submitted" || transient.kind === "submitted") {
