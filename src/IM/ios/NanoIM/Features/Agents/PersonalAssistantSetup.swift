@@ -72,6 +72,7 @@ struct PersonalAssistantSetup: View {
     @State private var modelReadID = UUID()
     @State private var setup: ModelState?
     @State private var error: String?
+    @State private var modelError: String?
     @State private var creationError: String?
     @State private var busy = false
     @State private var copyDone = false
@@ -95,12 +96,17 @@ struct PersonalAssistantSetup: View {
         node?.status == "online" && personal != nil && (setup?.ready == true || personal?.creation != nil)
     }
 
+    private var canSubmit: Bool {
+        !busy && error == nil && modelError == nil && canSetIdentity
+            && !(personal?.binding?.display_name ?? draft.name).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if let creationError { ErrorNotice(message: creationError) }
-                if let error {
-                    ErrorNotice(message: error)
+                if let problem = error ?? modelError {
+                    ErrorNotice(message: problem)
                     Button(L("重新检查", "Check again")) { Task { await refresh() } }.disabled(busy)
                 }
                 if let chat = boundChat, let binding = personal?.binding {
@@ -125,7 +131,7 @@ struct PersonalAssistantSetup: View {
                             primaryLabel(personal?.creation == nil ? L("创建个人助手", "Create personal assistant") : L("继续创建", "Resume setup"), symbol: "arrow.right")
                         }.buttonStyle(.plain)
                             .accessibilityIdentifier("assistant.setup.submit")
-                            .disabled(busy || (personal?.binding?.display_name ?? draft.name).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(!canSubmit)
                         DisclosureGroup {
                             VStack(alignment: .leading, spacing: 14) {
                                 computerOptions(onboarding)
@@ -156,7 +162,7 @@ struct PersonalAssistantSetup: View {
         .navigationTitle(L("设置个人助手", "Set up your assistant")).navigationBarTitleDisplayMode(.inline)
         .onAppear { restoreDraft() }
         .onChange(of: draft) { saveDraft() }
-        .task(id: draft.nodeID) { setup = nil; await readModel() }
+        .task(id: draft.nodeID) { setup = nil; modelError = nil; await readModel() }
         .task(id: phase) {
             guard phase == .active else { return }
             repeat {
@@ -299,7 +305,11 @@ struct PersonalAssistantSetup: View {
                ["team", "owner_only"].contains(existingScope) {
                 draft.collaborationScope = existingScope
             }
-            if boundChat != nil { error = nil; UserDefaults.standard.removeObject(forKey: draftKey); return }
+            if boundChat != nil {
+                error = nil; modelError = nil; modelReadID = UUID()
+                UserDefaults.standard.removeObject(forKey: draftKey)
+                return
+            }
             let devices: AssistantOnboarding = try await client.get("/im/v1/onboarding")
             guard !Task.isCancelled, refreshID == id else { return }
             onboarding = devices
@@ -313,6 +323,7 @@ struct PersonalAssistantSetup: View {
                 personal = nil
                 onboarding = nil
                 setup = nil
+                modelError = nil
                 modelReadID = UUID()
             }
             self.error = error.localizedDescription
@@ -321,19 +332,19 @@ struct PersonalAssistantSetup: View {
     private func readModel() async {
         let id = UUID()
         modelReadID = id
-        guard let node, node.status == "online" else { setup = nil; return }
+        guard let node, node.status == "online" else { setup = nil; modelError = nil; return }
         do {
             let value: ModelState = try await client.send("/im/v1/nodes/\(node.id.pathComponent)/setup", body: ModelServiceSetupInput(action: .status))
             guard !Task.isCancelled, modelReadID == id, draft.nodeID == node.id else { return }
-            setup = value
+            setup = value; modelError = nil
         } catch {
             guard !Task.isCancelled, modelReadID == id, draft.nodeID == node.id else { return }
             if assistantAccessLost(error) { setup = nil }
-            self.error = error.localizedDescription
+            modelError = error.localizedDescription
         }
     }
     private func create() async {
-        guard !busy, let state = personal, canSetIdentity else { return }
+        guard canSubmit, let state = personal else { return }
         refreshID = UUID()
         busy = true; creationError = nil; error = nil
         defer { busy = false }
