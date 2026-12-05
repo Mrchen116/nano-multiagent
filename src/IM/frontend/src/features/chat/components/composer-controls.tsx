@@ -1,6 +1,22 @@
-import { useLayoutEffect, useRef, type RefObject } from "react";
+import { useLayoutEffect, useRef, type KeyboardEvent, type RefObject } from "react";
 import { Paperclip } from "lucide-react";
 import { useTranslation } from "../../../i18n";
+
+/** Let the keyboard finish composing or inserting a mobile newline before app shortcuts run. */
+export function handleNativeComposerEnter(event: KeyboardEvent<HTMLTextAreaElement>, isMobile: boolean): boolean {
+  if (event.key !== "Enter") return false;
+  // WebKit may report only keyCode 229 when compositionend precedes the confirmation keydown.
+  if (isMobile || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+    event.stopPropagation();
+    return true;
+  }
+  if (event.repeat && !event.shiftKey) {
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+  return false;
+}
 
 export function ComposerAttachmentButton({ onAdd, disabled }: {
   onAdd(files: File[]): void; disabled: boolean;

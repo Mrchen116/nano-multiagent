@@ -55,6 +55,35 @@ it("locates the searched reply, quotes it in the same thread and keeps failed dr
   expect(onRead).toHaveBeenCalledWith("answer");
 });
 
+it.each([
+  { isComposing: true, keyCode: 13 },
+  { isComposing: false, keyCode: 229 },
+])("keeps confirmed IME text until a separate Enter sends the thread reply (%j)", async ime => {
+  vi.mocked(authFetchJson).mockResolvedValue({root, following: false, items: []});
+  vi.mocked(createMessage).mockClear().mockResolvedValue(message("hello"));
+  render(withQueryClient(createTestQueryClient(),
+    <ThreadColumn conversation={group} composerStore={new Map()} rootId={root.id} isMobile={false}
+      onSent={() => {}} onClose={() => {}} mentionCandidates={[]} renderAvatar={renderAvatar}
+      renderBody={item => item.content} renderQuote={item => item.content} />,
+  ));
+  const input = await screen.findByRole("textbox");
+  fireEvent.change(input, {target: {value: "hello"}});
+  await act(async () => {
+    expect(fireEvent.keyDown(input, {key: "Enter", ...ime})).toBe(true);
+    expect(createMessage).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, {key: "Enter", keyCode: 13, repeat: true});
+  });
+  expect(createMessage).not.toHaveBeenCalled();
+  expect(input).toHaveValue("hello");
+
+  fireEvent.keyUp(input, {key: "Enter"});
+  fireEvent.keyDown(input, {key: "Enter"});
+  await waitFor(() => expect(input).toHaveValue(""));
+  expect(createMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    content: "hello", threadRootMessageId: root.id,
+  }));
+});
+
 it("keeps a newer topic draft when an earlier reply is confirmed", async () => {
   vi.mocked(authFetchJson).mockResolvedValue({root, following: false, items: []});
   let confirm!: (created: Message) => void;
