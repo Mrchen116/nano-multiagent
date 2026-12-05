@@ -178,17 +178,24 @@ export class TaskExecutionDriver {
   }
   private prompt(agent:Agent,snapshot:TaskExecutionSnapshot,automatic=true,checks:{graph_id:string;node_id:string;schedule_id:string;occurrence_id:string;planned_check_at?:string|null;checked_at:string}[]=[]):string {
     const closing=this.options.configuration(agent)?.mode==='global'
-      ? "Deliver meaningful results or a new blocker with send_message to the Task's fixed conversation. Skip confirmed feedback and unchanged routine progress. End with a brief non-empty private closing note."
-      : "Deliver meaningful results or a new blocker to the Task's fixed conversation. Skip confirmed feedback and unchanged routine progress. Use NO_REPLY only when the SingleThread delivery protocol requires silence.";
-    const tasks=snapshot.tasks.map(task=>({
-      graph_id:task.graph_id,node_id:task.node_id,title:task.title,status:task.status,
-      ...(task.root_node_id?{root_node_id:task.root_node_id}:{}),
-      ...(task.root_title?{root_title:task.root_title}:{}),
-      ...(task.root_goal_summary?{root_goal_summary:task.root_goal_summary}:{}),
-      ...(task.parent_path?.length?{parent_path:task.parent_path}:{}),
-      conversation_id:task.conversation.id,relative_url:task.relative_url,
-      ...(task.wait?{wait:{reason:task.wait.reason,...(task.wait.schedule_id?{schedule_id:task.wait.schedule_id,next_check_at:task.wait.next_check_at}:{}),...(task.wait.asked_user_id?{asked_user_id:task.wait.asked_user_id}:{})}}:{}),
-    }));
+      ? "Deliver meaningful results or a new blocker with send_message to the Task's delivery_target (within its fixed conversation, including any associated thread; if unbound, stay in the active thread of that same conversation when the user is speaking there). Skip confirmed feedback and unchanged routine progress. End with a brief non-empty private closing note."
+      : "Deliver meaningful results or a new blocker within the Task's fixed conversation: when delivery_target includes a thread (<chat>:<root>), deliver with send_message(target=delivery_target) and end with NO_REPLY; otherwise deliver to the current conversation (or stay in the active thread). Skip confirmed feedback and unchanged routine progress. Use NO_REPLY only when the SingleThread delivery protocol requires silence.";
+    const tasks=snapshot.tasks.map(task=>{
+      const conversationId = task.conversation_ref ?? task.conversation.id;
+      const deliveryTarget = task.delivery_target ?? (task.thread_root_id ? `${conversationId}:${task.thread_root_id}` : conversationId);
+      return {
+        graph_id:task.graph_id,node_id:task.node_id,title:task.title,status:task.status,
+        ...(task.root_node_id?{root_node_id:task.root_node_id}:{}),
+        ...(task.root_title?{root_title:task.root_title}:{}),
+        ...(task.root_goal_summary?{root_goal_summary:task.root_goal_summary}:{}),
+        ...(task.parent_path?.length?{parent_path:task.parent_path}:{}),
+        conversation_id:conversationId,
+        ...(task.thread_root_id?{thread_root_id:task.thread_root_id}:{}),
+        delivery_target:deliveryTarget,
+        relative_url:task.relative_url,
+        ...(task.wait?{wait:{reason:task.wait.reason,...(task.wait.schedule_id?{schedule_id:task.wait.schedule_id,next_check_at:task.wait.next_check_at}:{}),...(task.wait.asked_user_id?{asked_user_id:task.wait.asked_user_id}:{})}}:{}),
+      };
+    });
     const context={tasks,...(checks.length?{checks}:{})};
     return [
       automatic?"A Task newly entered doing or was assigned/resumed for you in this session. Anchor your work to each Task's root goal (root_title and root_goal_summary) and inspect current workspace, tool results and durable Task details before acting.\n\nMake concrete, verified progress on executable work. When a Task must wait on a future date/time or cross-day milestone, create a native Schedule (up to 180 days out) and record status=waiting with wait={reason, schedule_id}. When waiting on a human reply or external event with no fixed check time, deliver a clear question/update first and record status=waiting with wait={reason, asked_user_id} (omit asked_user_id if waiting on an external event rather than a person) without a schedule_id. Do not reopen paused, backlog, closed, done or in_review Tasks because of this wake; it grants no new human authority.":undefined,

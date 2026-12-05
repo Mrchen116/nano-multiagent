@@ -447,6 +447,81 @@ final class ChatStateTests: XCTestCase {
         }
     }
 
+    func testTaskReferenceThreadDraftFallbackAndLifecycleCleanup() async throws {
+        let pair = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
+        let transport = HistoryTransport(pair: pair, latest: Data(#"{"items":[],"has_more":false}"#.utf8), bridge: Data(#"{"items":[],"has_more":false}"#.utf8))
+        let store = try await authenticatedStore(transport)
+        defer { store.stop() }
+
+        // 1. Live thread root already in timeline keeps reference draft in threadDrafts.
+        store.timelines["chat"] = [try message(1)]
+        store.prepareTaskReference(conversationID: "chat", text: "Ref [Task A](/tasks/tg_1)", threadRootID: "m1")
+        XCTAssertEqual(store.threadDraft(conversationID: "chat", rootMessageID: "m1"), "Ref [Task A](/tasks/tg_1)")
+        XCTAssertEqual(store.drafts["chat"] ?? "", "")
+        let resolvedLive = await store.resolvePendingThreadRoot(conversationID: "chat")
+        XCTAssertEqual(resolvedLive?.id, "m1")
+        XCTAssertEqual(store.threadDraft(conversationID: "chat", rootMessageID: "m1"), "Ref [Task A](/tasks/tg_1)")
+        XCTAssertEqual(store.drafts["chat"] ?? "", "")
+
+        // 2. Stale/deleted thread root fails to resolve and gracefully falls back to main composer draft.
+        store.prepareTaskReference(conversationID: "chat", text: "Ref [Task B](/tasks/tg_2)", threadRootID: "deleted_root")
+        XCTAssertEqual(store.threadDraft(conversationID: "chat", rootMessageID: "deleted_root"), "Ref [Task B](/tasks/tg_2)")
+        let resolvedStale = await store.resolvePendingThreadRoot(conversationID: "chat")
+        XCTAssertNil(resolvedStale)
+        XCTAssertNil(store.pendingThreadTarget)
+        XCTAssertEqual(store.threadDraft(conversationID: "chat", rootMessageID: "deleted_root"), "")
+        XCTAssertEqual(store.drafts["chat"], "Ref [Task B](/tasks/tg_2)")
+
+        // 3. resetProjection clears threadDrafts as well as main drafts (R2-R1).
+        store.setThreadDraft(conversationID: "chat", rootMessageID: "m1", text: "Keep before reset")
+        store.setThreadDraft(conversationID: "other", rootMessageID: "m2", text: "Other chat thread draft")
+        store.resetProjection()
+        XCTAssertTrue(store.threadDrafts.isEmpty)
+        XCTAssertTrue(store.drafts.isEmpty)
+
+        // 4. Revoked conversation membership clears only that conversation's threadDrafts (R2-R1).
+        let revokedStore = try await makeStore(detail: Data("{}".utf8), detailStatus: 404)
+        revokedStore.setThreadDraft(conversationID: "chat", rootMessageID: "m1", text: "Private thread draft")
+        revokedStore.setThreadDraft(conversationID: "other", rootMessageID: "m2", text: "Still valid")
+        let event = try JSONDecoder().decode(UserEvent.self, from: Data(#"{"op":"event","event_type":"conversation.membership_changed","data":{"conversation_id":"chat"}}"#.utf8))
+        await revokedStore.consume(event)
+        await revokedStore.loadConversations()
+        XCTAssertEqual(revokedStore.threadDraft(conversationID: "chat", rootMessageID: "m1"), "")
+        XCTAssertEqual(revokedStore.threadDraft(conversationID: "other", rootMessageID: "m2"), "Still valid")
+        revokedStore.resetProjection()
+
+        // 5. In-flight resolvePendingThreadRoot cancelled by SwiftUI .task restart keeps target and thread draft intact (F1).
+        let cancelTransport = HistoryTransport(pair: pair, latest: Data(#"{"items":[],"has_more":false}"#.utf8), bridge: Data(#"{"items":[],"has_more":false}"#.utf8))
+        let cancelStore = try await authenticatedStore(cancelTransport)
+        defer { cancelStore.stop() }
+        var startedCancel = false
+        await cancelTransport.holdContext { startedCancel = true }
+        cancelStore.prepareTaskReference(conversationID: "chat", text: "Ref [Task C](/tasks/tg_3)", threadRootID: "remote_root")
+        let inFlight = Task { await cancelStore.resolvePendingThreadRoot(conversationID: "chat") }
+        for _ in 0..<40 where !startedCancel { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(startedCancel)
+        inFlight.cancel()
+        await cancelTransport.releaseContext()
+        let cancelledResult = await inFlight.value
+        XCTAssertNil(cancelledResult)
+        XCTAssertEqual(cancelStore.pendingThreadTarget?.rootMessageID, "remote_root")
+        XCTAssertEqual(cancelStore.threadDraft(conversationID: "chat", rootMessageID: "remote_root"), "Ref [Task C](/tasks/tg_3)")
+        XCTAssertEqual(cancelStore.drafts["chat"] ?? "", "")
+
+        // 6. resetProjection() during an in-flight stale root lookup never leaks fallbackDraft into fresh state (F1).
+        var startedReset = false
+        await cancelTransport.holdContext { startedReset = true }
+        let resetInFlight = Task { await cancelStore.resolvePendingThreadRoot(conversationID: "chat") }
+        for _ in 0..<40 where !startedReset { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(startedReset)
+        cancelStore.resetProjection()
+        await cancelTransport.releaseContext()
+        _ = await resetInFlight.value
+        XCTAssertNil(cancelStore.pendingThreadTarget)
+        XCTAssertTrue(cancelStore.drafts.isEmpty)
+        XCTAssertTrue(cancelStore.threadDrafts.isEmpty)
+    }
+
     func testInvalidatedPermissionRequestDecodesReasonAndPassesNativeHTTPValidation() throws {
         let payload = Data(#"{"items":[{"type":"message","message":{"id":"m-inv","conversation_id":"chat","sender":{"type":"agent","id":"agent"},"sender_user_id":"agent-user","sender_type":"agent","content":"interrupted","attachments":[],"delivery_status":"failed","created_at":"2026-12-05T15:21:15.556Z","permission_requests":[{"request_id":"req-1","tool_name":"bash","tool_input":{"command":"ls"},"question":"Allow bash?","options":[{"id":"allow_once","label":"Allow once","description":"Allow"}],"status":"invalidated","reason":"agent_disabled"},{"request_id":"req-2","tool_name":"bash","tool_input":{"command":"pwd"},"question":"Allow pwd?","options":[{"id":"allow_once","label":"Allow once","description":"Allow"}],"status":"submitted","decision":"allow_once","decided_by":"u1","reason":null}]}}],"next_before_message_id":null}"#.utf8)
         XCTAssertTrue(IMNativeValidator.shared.accepts(payload, operation: .chatListMessages, reply: true, status: 200))

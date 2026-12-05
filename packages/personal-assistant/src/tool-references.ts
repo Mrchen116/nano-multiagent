@@ -376,12 +376,22 @@ export class ToolReferences {
   private projectTaskGraphObject(agent: string, raw: ObjectValue, cursor: (object: ObjectValue) => ObjectValue): ObjectValue {
     const out: ObjectValue = { ...raw };
     if (typeof out.conversation_id === 'string') out.conversation_id = this.conversationRef(agent, out.conversation_id);
+    if (typeof out.thread_root_id === 'string') out.thread_root_id = this.messageRef(agent, out.thread_root_id);
     if (typeof out.last_chat_id === 'string') out.last_chat_id = this.conversationRef(agent, out.last_chat_id);
     if (typeof out.proposed_for_user_id === 'string') out.proposed_for_user_id = this.userRef(agent, out.proposed_for_user_id);
     if (out.conversation && typeof out.conversation === 'object' && !Array.isArray(out.conversation)) {
       const conv: ObjectValue = { ...(out.conversation as ObjectValue) };
       if (typeof conv.id === 'string') conv.id = this.conversationRef(agent, conv.id);
       out.conversation = conv;
+    }
+    const convRef = typeof out.conversation_id === 'string'
+      ? out.conversation_id
+      : (out.conversation && typeof out.conversation === 'object' && !Array.isArray(out.conversation) && typeof (out.conversation as ObjectValue).id === 'string'
+        ? (out.conversation as ObjectValue).id as string
+        : undefined);
+    if (convRef) {
+      const rootRef = typeof out.thread_root_id === 'string' && out.thread_root_id ? out.thread_root_id : undefined;
+      out.delivery_target = joinThreadTarget(convRef, rootRef);
     }
     for (const actorField of ['created_by', 'updated_by_actor', 'assignee'] as const) {
       if (out[actorField] !== undefined) out[actorField] = this.projectTaskActor(agent, out[actorField]);
@@ -413,6 +423,10 @@ export class ToolReferences {
     if (out.feedback && typeof out.feedback === 'object' && !Array.isArray(out.feedback)) {
       const fb: ObjectValue = { ...(out.feedback as ObjectValue) };
       if (typeof fb.conversation_id === 'string') fb.conversation_id = this.conversationRef(agent, fb.conversation_id);
+      if (typeof fb.thread_root_id === 'string') fb.thread_root_id = this.messageRef(agent, fb.thread_root_id);
+      if (typeof fb.conversation_id === 'string') {
+        fb.delivery_target = joinThreadTarget(fb.conversation_id, typeof fb.thread_root_id === 'string' && fb.thread_root_id ? fb.thread_root_id : undefined);
+      }
       if (Array.isArray(fb.tasks)) {
         fb.tasks = fb.tasks.map(t => (t && typeof t === 'object' && !Array.isArray(t) ? this.projectTaskGraphObject(agent, t as ObjectValue, cursor) : t));
       }

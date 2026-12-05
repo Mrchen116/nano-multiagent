@@ -29,7 +29,7 @@ Control and completion
 Schedule reminders recheck facts; read current Task state and Inbox messages first, and do not reopen paused, backlog, closed, done, or in_review Tasks from a timer alone. /stop pauses owned doing and waiting within the product scope.
 
 Verify the whole objective and record evidence before completion. Prefer in_review when human confirmation is expected, or done when directly verified. When presenting actionable cards in Nano IM, you may attach live task_cards=[{graph_id, node_id}] on send_message so users can act on them inline.`,
-    `Deliver results and meaningful waiting questions to the Task's fixed conversation. Skip already-confirmed feedback and unchanged routine progress. A state-change system message is passive context—it does not wake Inbox or replace substantive result delivery.`,
+    `Deliver results and meaningful waiting questions within the Task's fixed conversation—prefer its delivery_target (including any associated thread) by default, and never pull an active thread discussion back to the main timeline just because the Task has no thread association. Skip already-confirmed feedback and unchanged routine progress. A state-change system message is passive context—it does not wake Inbox or replace substantive result delivery.`,
   ].join('\n\n') });
 }
 
@@ -39,18 +39,18 @@ export function registerTool(ctx: Context, configuration: (agent: Agent) => Agen
     output: { schema: { type: 'object', additionalProperties: true }, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
     execute: async (args, exec) => {
       const value=await ctx.nanoProduct.call('task_graph',args,exec);
-      const response=value as {ok:boolean;result?:{graph_id:string;revision:number;feedback?:{conversation_id:string;tasks:{status:string;[key:string]:unknown}[]}}};
+      const response=value as {ok:boolean;result?:{graph_id:string;revision:number;feedback?:{conversation_id:string;thread_root_id?:string|null;delivery_target?:string;tasks:{status:string;[key:string]:unknown}[]}}};
       const config = exec.agent && configuration(exec.agent);
       const internal = exec.agent?.session.header.origin === 'subagent';
       if(exec.agent&&config?.features?.task_graph !== false&&(args as {action:string}).action==='apply'&&response.ok===true&&response.result?.feedback?.tasks.length) {
         exec.deferContext(createUserMessage({
           source:{kind:'nano-system',actorId:exec.agent!.id,channel:'task-feedback',messageId:`task-feedback:${exec.callId}`},
           content:[{type:'text',text:[
-            "The following Task changes were confirmed at the recorded revision. Check newer Task state and messages before responding. Use each Task's fixed conversation, not the latest chat or a presumed human owner; another Agent may have assigned the work.",
+            "The following Task changes were confirmed at the recorded revision. Check newer Task state and messages before responding. Stay within each Task's fixed conversation (not another unrelated chat or a presumed human owner; another Agent may have assigned the work), preferring delivery_target when associated with a thread—or staying in the current thread of that same conversation when the user is speaking there.",
             JSON.stringify({graph_id:response.result.graph_id,revision:response.result.revision,...response.result.feedback}),
             ...(response.result.feedback.tasks.some(task=>task.status==='waiting')?['For waiting Tasks, communicate actual progress, the specific blocker, alternatives tried, what is needed from whom and the next check.']:[]),
             ...(response.result.feedback.tasks.some(task=>task.status==='in_review'||task.status==='done')?['For in_review or done Tasks, communicate the verified result and evidence needed to use or assess it.']:[]),
-            internal?"Report this meaningful feedback to your parent with the fixed conversation for the root's public delivery. Internal send_message uses agent/message; accepted input is not public delivery.":'Deliver this meaningful feedback to the fixed conversation. In Global mode use send_message; a private closing note is not delivery.',
+            internal?"Report this meaningful feedback to your parent with the Task's fixed conversation and delivery_target for the root's public delivery. Internal send_message uses agent/message; accepted input is not public delivery.":"Deliver this meaningful feedback within the Task's fixed conversation, using delivery_target by default (or the current thread of that same conversation when the user is speaking there). In Global mode use send_message; a private closing note is not delivery.",
             'Skip feedback already confirmed delivered. Receipt replay or routine waiting renewal is not a reason to resend unchanged content. A failed or unknown send is not delivery and does not undo waiting or its valid Schedule. Continue other executable responsibilities after this feedback.',
           ].join('\n')}],
         }));

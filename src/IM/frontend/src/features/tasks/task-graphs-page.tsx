@@ -10,6 +10,7 @@ import {
   composerStoreFor,
   EMPTY_COMPOSER_SNAPSHOT,
   editComposerDraft,
+  threadDraftKey,
 } from "../chat/components/composer-draft-store";
 import { TaskDetailDrawer } from "./task-detail-drawer";
 import { TaskEditor, type TaskEditTarget } from "./task-editor";
@@ -17,6 +18,7 @@ import { TaskFocusDesk } from "./task-focus-desk";
 import { layoutTaskScope } from "./task-graph-layout";
 import {
   isTaskPrereqBlocked,
+  taskChatPath,
   taskGraphUrl,
   useTaskGraph,
   applyTaskOperations,
@@ -382,17 +384,24 @@ export function TaskGraphsPage() {
   function discuss(node: TaskNode) {
     if (!graph || !node.last_chat_id) return;
     const store = composerStoreFor(useAuthStore.getState().user?.id ?? null);
-    const current = store.get(node.last_chat_id) ?? EMPTY_COMPOSER_SNAPSHOT;
+    const threadRoot = node.last_chat_id === graph.conversation?.id ? (graph.thread_root_id ?? null) : null;
+    const draftKey = threadRoot ? threadDraftKey(node.last_chat_id, threadRoot) : node.last_chat_id;
+    const current = store.get(draftKey) ?? EMPTY_COMPOSER_SNAPSHOT;
     const title = node.title.replace(/([\\[\]])/g, "\\$1");
     const reference = `[${t("tasks.taskReference")}: ${title}](${taskGraphUrl(
       graph.graph_id,
       node.container_id ?? node.id,
       node.id,
     )})`;
-    editComposerDraft(store, node.last_chat_id, {
-      draft: `${current.draft}${current.draft ? "\n\n" : ""}${reference}\n`,
-    });
-    navigate(`/chat/${encodeURIComponent(node.last_chat_id)}`);
+    editComposerDraft(
+      store,
+      draftKey,
+      {
+        draft: `${current.draft}${current.draft ? "\n\n" : ""}${reference}\n`,
+      },
+      node.last_chat_id,
+    );
+    navigate(taskChatPath(node.last_chat_id, threadRoot));
   }
 
   async function copyReference(node: TaskNode) {
@@ -475,7 +484,7 @@ export function TaskGraphsPage() {
                     · {conversation.title}
                   </span>
                 ) : (
-                  <Link className="tasks-context" to={`/chat/${encodeURIComponent(conversation.id)}`}>
+                  <Link className="tasks-context" to={taskChatPath(conversation.id, graph?.thread_root_id)}>
                     {t(
                       conversation.dissolved_at
                         ? "tasks.history"
@@ -508,7 +517,10 @@ export function TaskGraphsPage() {
               {params.get("return_chat") && (
                 <Link
                   className="tasks-button"
-                  to={`/chat/${encodeURIComponent(params.get("return_chat")!)}`}
+                  to={taskChatPath(
+                    params.get("return_chat")!,
+                    params.get("return_chat") === conversation?.id ? graph?.thread_root_id : null,
+                  )}
                   state={
                     params.get("return_message")
                       ? { returnAnchorMessageId: params.get("return_message") }

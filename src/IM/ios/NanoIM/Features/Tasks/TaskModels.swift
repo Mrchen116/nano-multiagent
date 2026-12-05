@@ -76,6 +76,7 @@ struct TaskDependency: Codable, Sendable, Hashable {
 struct TaskGraph: Codable, Sendable {
     var schema_version: Int
     var graph_id: String
+    var thread_root_id: String? = nil
     var root_node_id: String
     var revision: Int
     var nodes: [TaskNode]
@@ -154,6 +155,7 @@ private enum LegacyTaskKey: String, CodingKey {
 
 struct TaskSummary: Codable, Identifiable, Sendable, Hashable {
     var graph_id: String
+    var thread_root_id: String? = nil
     var root_node_id: String
     var revision: Int
     var updated_at: String
@@ -190,6 +192,7 @@ struct TaskSummary: Codable, Identifiable, Sendable, Hashable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         graph_id = try c.decode(String.self, forKey: .graph_id)
+        thread_root_id = try c.decodeIfPresent(String.self, forKey: .thread_root_id)
         root_node_id = try c.decode(String.self, forKey: .root_node_id)
         revision = try c.decodeIfPresent(Int.self, forKey: .revision) ?? 1
         updated_at = try c.decodeIfPresent(String.self, forKey: .updated_at) ?? ""
@@ -226,6 +229,7 @@ struct TaskSummary: Codable, Identifiable, Sendable, Hashable {
 /// Live node summary returned by `GET /im/v1/task-graphs/nodes` and cached locally for chat task cards.
 struct TaskCardNodeSummary: Codable, Identifiable, Sendable, Hashable {
     var graph_id: String
+    var thread_root_id: String? = nil
     var node_id: String
     var root_node_id: String
     var revision: Int
@@ -259,6 +263,7 @@ struct TaskCardNodeSummary: Codable, Identifiable, Sendable, Hashable {
         let gid = try c.decode(String.self, forKey: .graph_id)
         let nid = try c.decode(String.self, forKey: .node_id)
         graph_id = gid
+        thread_root_id = try c.decodeIfPresent(String.self, forKey: .thread_root_id)
         node_id = nid
         root_node_id = try c.decodeIfPresent(String.self, forKey: .root_node_id) ?? nid
         revision = try c.decodeIfPresent(Int.self, forKey: .revision) ?? 1

@@ -49,7 +49,7 @@ const deletionPlan = z.object({version:z.literal(1),agentId:id,revision:count,se
   header:z.object({id,version:count,createdAt:z.number(),isSeeded:bool,cwd:text.optional(),parentSession:id.optional(),delegationDepth:count.optional(),agentPreset:id.optional()}),
   directory:id,artifacts:z.array(z.object({name:id,witness:id})).min(1),
 }))});
-const task = z.object({graph_id:id,node_id:id,title:text,status:z.enum(['doing','waiting']),revision:count,updated_at:text,conversation:z.object({id}),relative_url:text});
+const task = z.object({graph_id:id,node_id:id,title:text,status:z.enum(['doing','waiting']),revision:count,updated_at:text,conversation:z.object({id}),conversation_ref:id.optional(),thread_root_id:id.nullish(),delivery_target:text.optional(),relative_url:text});
 const part = z.object({type:id,text:text.optional()});
 const evidence = z.object({inputId:id,content:z.array(part),turn:count,consumedSeq:count});
 const message = z.object({inputId:id,conversationId:id,content:z.array(part)});

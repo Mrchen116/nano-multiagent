@@ -187,7 +187,19 @@ struct ThreadView: View {
             }
             Button(L("取消", "Cancel"), role: .cancel) { confirmReeditKey = nil }
         }
-        .onAppear { store.openThreadRoot = root.id }
+        .onAppear {
+            store.openThreadRoot = root.id
+            let stored = store.threadDraft(conversationID: conversation.id, rootMessageID: root.id)
+            if draft != stored { draft = stored }
+        }
+        .onChange(of: draft) { _, next in
+            if store.threadDraft(conversationID: conversation.id, rootMessageID: root.id) != next {
+                store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: next)
+            }
+        }
+        .onChange(of: store.threadDraft(conversationID: conversation.id, rootMessageID: root.id)) { _, stored in
+            if draft != stored { draft = stored }
+        }
         .onDisappear {
             paging?.cancel()
             if store.openThreadRoot == root.id { store.openThreadRoot = nil }
@@ -486,6 +498,7 @@ struct ThreadView: View {
         guard store.enqueueThreadSend(conversation.id, rootID: root.id, text: text, reply: selectedQuote) != nil else { return }
         // 0ms composer release: clear immediately so user can keep typing without waiting on network.
         draft = ""
+        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: "")
         quote = nil
         error = nil
         followsTail = true
@@ -494,6 +507,7 @@ struct ThreadView: View {
     private func applyReedit(_ key: String) {
         guard let payload = store.consumeOptimisticForReedit(key) else { return }
         draft = payload.content
+        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: payload.content)
         quote = payload.reply
     }
 

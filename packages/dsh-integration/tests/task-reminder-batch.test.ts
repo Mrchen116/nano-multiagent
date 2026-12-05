@@ -71,7 +71,7 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o){await writeFil
   const messages=JSON.parse(await readFile(join(home,'call'),'utf8')) as {id:string;content:{type:string;text?:string}[];source?:{channel?:string}}[];
   const text=messages.flatMap(message=>message.content).filter(part=>part.type==='text').map(part=>part.text??'').join('\n');
   expect(text.match(/Current Task context:/g)).toHaveLength(1);
-  expect(text.match(/Deliver meaningful results or a new blocker to the Task's fixed conversation[.]/g)).toHaveLength(1);
+  expect(text.match(/Deliver meaningful results or a new blocker within the Task's fixed conversation/g)).toHaveLength(1);
   const pack=messages.find(message=>message.content.some(part=>part.text?.includes('Current Task context:')))!;
   const lines=pack.content.find(part=>part.text?.includes('Current Task context:'))!.text!.split('\n');
   const context=JSON.parse(lines.find(line=>line.startsWith('{'))!);

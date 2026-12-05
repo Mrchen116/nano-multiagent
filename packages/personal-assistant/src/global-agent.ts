@@ -1268,14 +1268,20 @@ export class GlobalAgent {
             || source?.kind === 'user' && 'actorId' in source && 'channel' in source && 'messageId' in source).at(-1)?.messageId;
         const { action, target, ...args } = call.args;
         const bound = config?.mode === 'single_thread' && !binding.conversationId.startsWith('owner:') ? binding.conversationId : undefined;
-        const source = typeof target === 'string' && target !== 'current' ? target.replace(/^conversation:/, '')
+        const parsedTarget = typeof target === 'string' && target.trim()
+          ? this.options.store.toolReferences.splitResolvedTarget(binding.agentId, target)
+          : undefined;
+        const rawBase = parsedTarget?.base;
+        const source = rawBase !== undefined
+          ? (rawBase === 'current' ? bound : rawBase.replace(/^conversation:/, ''))
           : ['create', 'apply', 'delete'].includes(String(action)) ? bound : undefined;
+        const threadRoot = action === 'create' ? parsedTarget?.root : undefined;
         const conversationId = source ? this.options.store.imConversation(binding.agentId, source) : undefined;
         if ((action === 'create' || target !== undefined) && !conversationId) return { ok: false, error: {
           code: 'conversation_required', message: 'Choose an existing conversation target; creation requires a bound IM conversation or a verified external shadow.',
         } };
         try {
-          const commandArgs={...args, ...(conversationId === undefined ? {} : {conversation_id:conversationId})};
+          const commandArgs={...args, ...(conversationId === undefined ? {} : {conversation_id:conversationId}), ...(threadRoot ? {thread_root_id:threadRoot} : {})};
           if(personalConfig && ['create','apply','delete'].includes(String(action))) {
             const result=await this.personal.task(personalConfig,call,{action,arguments:commandArgs,source_message_id:human ?? null});
             if(result !== undefined) return result;
