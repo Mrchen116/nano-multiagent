@@ -245,24 +245,6 @@ function localizedFailureMessage(error: unknown): string {
   if (meta.code === "interaction_background_too_large") {
     return i18n.t("chat.interactive.backgroundTooLarge");
   }
-  if (meta.isTimeout) {
-    return i18n.t("chat.messagePane.sendTimeout");
-  }
-  if (typeof navigator !== "undefined" && navigator.onLine === false) {
-    return i18n.t("chat.messagePane.sendOffline");
-  }
-  if (meta.status === 404 && /reply target not found/i.test(meta.detail)) {
-    return i18n.t("chat.messagePane.sendReplyTargetMissing");
-  }
-  if (meta.status === 404 && /resource not found/i.test(meta.detail)) {
-    return i18n.t("chat.messagePane.sendAttachmentMissing");
-  }
-  if (meta.code === "message_attempt_conflict") {
-    return i18n.t("chat.messagePane.sendConflict");
-  }
-  if (meta.status && meta.status >= 400 && meta.status < 500 && meta.status !== 408 && meta.status !== 429) {
-    return i18n.t("chat.messagePane.sendRejected");
-  }
   return i18n.t("chat.messagePane.sendError");
 }
 

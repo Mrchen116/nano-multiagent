@@ -109,7 +109,7 @@ import {
   type OptimisticSendItem,
 } from "../optimistic-send-store";
 import {
-  OptimisticFailureFooter,
+  OptimisticFailedContextMenu,
   OptimisticStatusSlot,
   ReeditConflictDialog,
   optimisticItemToMessage,
@@ -393,6 +393,8 @@ export function MessagePane({
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
   const [pendingReeditKey, setPendingReeditKey] = useState<string | null>(null);
+  const [optimisticMenu, setOptimisticMenu] = useState<{ key: string; anchor: { x: number; y: number } } | null>(null);
+  const optimisticLongPressRef = useRef<number | null>(null);
   // Sending never locks the composer; only read-only or dissolved states disable input.
   const composerBusy = Boolean(
     conversation.can_write === false
@@ -1443,6 +1445,19 @@ export function MessagePane({
               {tailOptimistic.map(item => {
                 const selfParticipant = conversation.participants.find(p => p.type === "user" && (p.user_id === selfUserId || p.id === selfUserId));
                 const projected = optimisticItemToMessage(item, selfParticipant);
+                const isFailed = item.state === "failed_retryable" || item.state === "failed_non_retryable";
+                const retryItem = () => retryOptimisticSend(
+                  optimisticOwner,
+                  item.key,
+                  useDirectOutbox
+                    ? undefined
+                    : async args => {
+                      const sendArgs: Parameters<typeof onSend> = [args.text, args.attachments, undefined, args.idempotencyKey];
+                      if (args.replyToMessageId) sendArgs.push(args.replyToMessageId);
+                      const result = await onSendRef.current(...sendArgs);
+                      return result ?? undefined;
+                    },
+                );
                 return (
                   <div
                     key={item.key}
@@ -1454,8 +1469,41 @@ export function MessagePane({
                     {renderMessageAvatar(projected, "timeline")}
                     <div className="chat-bubble-column flex flex-col min-w-0">
                       <div className="chat-optimistic-bubble-row">
-                        <OptimisticStatusSlot item={item} />
-                        <div className="chat-bubble-card" data-testid={`message-bubble-${item.key}`}>
+                        <OptimisticStatusSlot
+                          item={item}
+                          onRetry={retryItem}
+                          onReedit={() => handleReeditOptimistic(item.key)}
+                        />
+                        <div
+                          className="chat-bubble-card"
+                          data-testid={`message-bubble-${item.key}`}
+                          onContextMenu={isFailed ? event => {
+                            event.preventDefault();
+                            setOptimisticMenu({ key: item.key, anchor: { x: event.clientX, y: event.clientY } });
+                          } : undefined}
+                          onTouchStart={isFailed ? event => {
+                            const touch = event.touches[0];
+                            if (!touch) return;
+                            const anchor = { x: touch.clientX, y: touch.clientY };
+                            if (optimisticLongPressRef.current !== null) window.clearTimeout(optimisticLongPressRef.current);
+                            optimisticLongPressRef.current = window.setTimeout(() => {
+                              optimisticLongPressRef.current = null;
+                              setOptimisticMenu({ key: item.key, anchor });
+                            }, 450);
+                          } : undefined}
+                          onTouchEnd={() => {
+                            if (optimisticLongPressRef.current !== null) {
+                              window.clearTimeout(optimisticLongPressRef.current);
+                              optimisticLongPressRef.current = null;
+                            }
+                          }}
+                          onTouchMove={() => {
+                            if (optimisticLongPressRef.current !== null) {
+                              window.clearTimeout(optimisticLongPressRef.current);
+                              optimisticLongPressRef.current = null;
+                            }
+                          }}
+                        >
                           {projected.reply_to && (
                             <div className="chat-message-quote">
                               <strong>{projected.reply_to.sender.display_name ?? projected.reply_to.sender.id}</strong>
@@ -1478,23 +1526,6 @@ export function MessagePane({
                           />
                         </div>
                       </div>
-                      <OptimisticFailureFooter
-                        item={item}
-                        onRetry={() => retryOptimisticSend(
-                          optimisticOwner,
-                          item.key,
-                          useDirectOutbox
-                            ? undefined
-                            : async args => {
-                              const sendArgs: Parameters<typeof onSend> = [args.text, args.attachments, undefined, args.idempotencyKey];
-                              if (args.replyToMessageId) sendArgs.push(args.replyToMessageId);
-                              const result = await onSendRef.current(...sendArgs);
-                              return result ?? undefined;
-                            },
-                        )}
-                        onReedit={() => handleReeditOptimistic(item.key)}
-                        onDelete={() => deleteOptimisticSend(optimisticOwner, item.key)}
-                      />
                     </div>
                   </div>
                 );
@@ -1692,6 +1723,31 @@ export function MessagePane({
           onClose={closeThread}
           onSent={message => onRecoveredRef.current?.(message)} />
       )}
+      {optimisticMenu && (() => {
+        const menuItem = tailOptimistic.find(candidate => candidate.key === optimisticMenu.key);
+        if (!menuItem) return null;
+        return (
+          <OptimisticFailedContextMenu
+            item={menuItem}
+            anchor={optimisticMenu.anchor}
+            onRetry={() => retryOptimisticSend(
+              optimisticOwner,
+              menuItem.key,
+              useDirectOutbox
+                ? undefined
+                : async args => {
+                  const sendArgs: Parameters<typeof onSend> = [args.text, args.attachments, undefined, args.idempotencyKey];
+                  if (args.replyToMessageId) sendArgs.push(args.replyToMessageId);
+                  const result = await onSendRef.current(...sendArgs);
+                  return result ?? undefined;
+                },
+            )}
+            onReedit={() => handleReeditOptimistic(menuItem.key)}
+            onCancelSend={() => deleteOptimisticSend(optimisticOwner, menuItem.key)}
+            onClose={() => setOptimisticMenu(null)}
+          />
+        );
+      })()}
       <ReeditConflictDialog
         open={pendingReeditKey !== null}
         onCancel={() => setPendingReeditKey(null)}

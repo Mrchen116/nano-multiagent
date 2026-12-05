@@ -1,5 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { AlertCircle, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
+import { useEffect, useRef } from "react";
 import { useTranslation } from "../../../i18n";
 import type { Actor, Message } from "../chat-types";
 import { useQuietWindowElapsed, type OptimisticSendItem } from "../optimistic-send-store";
@@ -29,24 +30,55 @@ export function optimisticItemToMessage(item: OptimisticSendItem, selfActor?: Ac
   };
 }
 
-/** Fixed-width status indicator positioned immediately to the left of an outgoing optimistic bubble. */
-export function OptimisticStatusSlot({ item }: { item: OptimisticSendItem }) {
+/** Crisp solid red circle with white exclamation mark (commercial IM failed-send glyph). */
+function SolidExclamationIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <circle cx="10" cy="10" r="9" fill="currentColor" />
+      <rect x="9.1" y="5.1" width="1.8" height="6.4" rx="0.9" fill="#ffffff" />
+      <circle cx="10" cy="14.1" r="1.15" fill="#ffffff" />
+    </svg>
+  );
+}
+
+/** Fixed-width leading indicator next to an outgoing optimistic bubble: quiet spinner or 1-click red `!`. */
+export function OptimisticStatusSlot({
+  item,
+  onRetry,
+  onReedit,
+}: {
+  item: OptimisticSendItem;
+  onRetry?: () => void;
+  onReedit?: () => void;
+}) {
   const { t } = useTranslation();
   const isInFlight = item.state === "queued" || item.state === "sending" || item.state === "recovering";
-  const isFailed = item.state === "failed_retryable" || item.state === "failed_non_retryable";
+  const isRetryable = item.state === "failed_retryable";
+  const isNonRetryable = item.state === "failed_non_retryable";
+  const isFailed = isRetryable || isNonRetryable;
   const showSpinner = useQuietWindowElapsed(isInFlight, item.startedAtMs);
+
+  const action = isRetryable ? onRetry : isNonRetryable ? onReedit : undefined;
+  const label = isRetryable ? t("chat.messagePane.sendRetry") : t("chat.messagePane.sendReedit");
+  const title = item.errorCode === "interaction_background_too_large" && item.errorMessage
+    ? item.errorMessage
+    : isRetryable
+      ? t("chat.messagePane.sendRetryTitle")
+      : t("chat.messagePane.sendReeditTitle");
 
   return (
     <span className="chat-optimistic-status-slot" aria-live="polite">
       {isFailed ? (
-        <span
+        <button
+          type="button"
           className="chat-optimistic-status-failed"
-          role="img"
-          aria-label={t("chat.messagePane.sendErrorTitle")}
-          title={item.errorMessage ?? t("chat.messagePane.sendErrorTitle")}
+          aria-label={label}
+          title={title}
+          data-testid={`optimistic-failed-${item.key}`}
+          onClick={action}
         >
-          <AlertCircle size={16} strokeWidth={2} aria-hidden="true" />
-        </span>
+          <SolidExclamationIcon size={18} />
+        </button>
       ) : isInFlight && showSpinner ? (
         <span
           className="chat-optimistic-status-sending"
@@ -61,53 +93,89 @@ export function OptimisticStatusSlot({ item }: { item: OptimisticSendItem }) {
   );
 }
 
-/** Compact secondary row below a failed outgoing bubble with localized reason and recovery actions. */
-export function OptimisticFailureFooter({
+/** Context menu shown on right-click / long-press of a failed optimistic bubble (Resend/Re-edit & Cancel send). */
+export function OptimisticFailedContextMenu({
   item,
+  anchor,
   onRetry,
   onReedit,
-  onDelete,
+  onCancelSend,
+  onClose,
 }: {
   item: OptimisticSendItem;
+  anchor: { x: number; y: number };
   onRetry?: () => void;
   onReedit?: () => void;
-  onDelete: () => void;
+  onCancelSend: () => void;
+  onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const isRetryable = item.state === "failed_retryable";
-  const isNonRetryable = item.state === "failed_non_retryable";
-  if (!isRetryable && !isNonRetryable) return null;
+
+  useEffect(() => {
+    const onPointerDown = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) onClose();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [onClose]);
+
+  const left = typeof window !== "undefined" ? Math.min(Math.max(8, anchor.x), Math.max(8, window.innerWidth - 170)) : anchor.x;
+  const top = typeof window !== "undefined" ? Math.min(Math.max(8, anchor.y), Math.max(8, window.innerHeight - 104)) : anchor.y;
 
   return (
-    <div className="chat-optimistic-failure-footer" role="alert" data-testid={`optimistic-failure-${item.key}`}>
-      {item.errorMessage && <span className="chat-optimistic-failure-reason">{item.errorMessage}</span>}
-      <span className="chat-optimistic-failure-actions">
-        {isRetryable && onRetry && (
-          <button
-            type="button"
-            className="chat-optimistic-action-btn chat-optimistic-action-btn--primary"
-            onClick={onRetry}
-          >
-            {t("chat.messagePane.sendRetry")}
-          </button>
-        )}
-        {isNonRetryable && onReedit && (
-          <button
-            type="button"
-            className="chat-optimistic-action-btn chat-optimistic-action-btn--primary"
-            onClick={onReedit}
-          >
-            {t("chat.messagePane.sendReedit")}
-          </button>
-        )}
+    <div
+      ref={menuRef}
+      role="menu"
+      className="chat-message-menu"
+      data-testid={`optimistic-menu-${item.key}`}
+      style={{ left, top }}
+    >
+      {isRetryable && onRetry && (
         <button
           type="button"
-          className="chat-optimistic-action-btn"
-          onClick={onDelete}
+          role="menuitem"
+          className="chat-message-action"
+          onClick={() => {
+            onClose();
+            onRetry();
+          }}
         >
-          {t("chat.messagePane.sendDelete")}
+          {t("chat.messagePane.sendResend")}
         </button>
-      </span>
+      )}
+      {!isRetryable && onReedit && (
+        <button
+          type="button"
+          role="menuitem"
+          className="chat-message-action"
+          onClick={() => {
+            onClose();
+            onReedit();
+          }}
+        >
+          {t("chat.messagePane.sendReedit")}
+        </button>
+      )}
+      <button
+        type="button"
+        role="menuitem"
+        className="chat-message-action chat-message-action--danger"
+        onClick={() => {
+          onClose();
+          onCancelSend();
+        }}
+      >
+        {t("chat.messagePane.sendCancel")}
+      </button>
     </div>
   );
 }
@@ -124,7 +192,7 @@ export function FailedSendRowIndicator() {
       title={label}
       data-testid="conversation-failed-send-badge"
     >
-      <AlertCircle size={13} strokeWidth={2.2} aria-hidden="true" />
+      <SolidExclamationIcon size={14} />
     </span>
   );
 }

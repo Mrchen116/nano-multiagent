@@ -28,7 +28,7 @@ import {
   visualMessageKey,
 } from "../optimistic-send-store";
 import {
-  OptimisticFailureFooter,
+  OptimisticFailedContextMenu,
   OptimisticStatusSlot,
   ReeditConflictDialog,
   optimisticItemToMessage,
@@ -345,6 +345,8 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
     save(EMPTY_COMPOSER_SNAPSHOT);
   }
   const [pendingReeditKey, setPendingReeditKey] = useState<string | null>(null);
+  const [optimisticMenu, setOptimisticMenu] = useState<{ key: string; anchor: { x: number; y: number } } | null>(null);
+  const optimisticLongPressRef = useRef<number | null>(null);
   function applyReedit(itemKey: string) {
     const payload = consumeOptimisticForReedit(optimisticOwner, itemKey);
     if (!payload) return;
@@ -432,6 +434,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
   function optimisticBubble(item: (typeof tailOptimistic)[number]) {
     const projected = optimisticItemToMessage(item, selfParticipant);
     const name = projected.sender.display_name || projected.sender.id;
+    const isFailed = item.state === "failed_retryable" || item.state === "failed_non_retryable";
     return <div key={item.key} id={`thread-message-${item.key}`} data-message-id={item.key} data-optimistic-state={item.state}
       className="chat-thread-message chat-thread-message--optimistic">
       {renderAvatar(projected)}
@@ -439,21 +442,47 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
         <div className="chat-thread-byline">
           <strong>{name}</strong>
           <time dateTime={projected.created_at}>{formatHM(projected.created_at)}</time>
-          <OptimisticStatusSlot item={item} />
+          <OptimisticStatusSlot
+            item={item}
+            onRetry={() => retryOptimisticSend(optimisticOwner, item.key)}
+            onReedit={() => handleReedit(item.key)}
+          />
         </div>
-        <div className="chat-bubble-card">
+        <div
+          className="chat-bubble-card"
+          onContextMenu={isFailed ? event => {
+            event.preventDefault();
+            setOptimisticMenu({ key: item.key, anchor: { x: event.clientX, y: event.clientY } });
+          } : undefined}
+          onTouchStart={isFailed ? event => {
+            const touch = event.touches[0];
+            if (!touch) return;
+            const anchor = { x: touch.clientX, y: touch.clientY };
+            if (optimisticLongPressRef.current !== null) window.clearTimeout(optimisticLongPressRef.current);
+            optimisticLongPressRef.current = window.setTimeout(() => {
+              optimisticLongPressRef.current = null;
+              setOptimisticMenu({ key: item.key, anchor });
+            }, 450);
+          } : undefined}
+          onTouchEnd={() => {
+            if (optimisticLongPressRef.current !== null) {
+              window.clearTimeout(optimisticLongPressRef.current);
+              optimisticLongPressRef.current = null;
+            }
+          }}
+          onTouchMove={() => {
+            if (optimisticLongPressRef.current !== null) {
+              window.clearTimeout(optimisticLongPressRef.current);
+              optimisticLongPressRef.current = null;
+            }
+          }}
+        >
           {projected.reply_to && <button type="button" className="chat-message-quote" onClick={() => { const id = projected.reply_to!.message_id; if (!locate(id)) { locatedRef.current = null; setQuoteTarget({id,route:targetId}); } }}>
             <strong>{projected.reply_to.sender.display_name ?? projected.reply_to.sender.id}</strong>
             <span>{renderQuote(projected.reply_to)}</span>
           </button>}
           {renderBody(projected, sendCard, undefined, locate)}
         </div>
-        <OptimisticFailureFooter
-          item={item}
-          onRetry={() => retryOptimisticSend(optimisticOwner, item.key)}
-          onReedit={() => handleReedit(item.key)}
-          onDelete={() => deleteOptimisticSend(optimisticOwner, item.key)}
-        />
       </div>
     </div>;
   }
@@ -521,6 +550,20 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
           <ArrowUp size={18}/></button>
       </div></div></AttachmentDropzone>
     </form>}
+    {optimisticMenu && (() => {
+      const menuItem = tailOptimistic.find(candidate => candidate.key === optimisticMenu.key);
+      if (!menuItem) return null;
+      return (
+        <OptimisticFailedContextMenu
+          item={menuItem}
+          anchor={optimisticMenu.anchor}
+          onRetry={() => retryOptimisticSend(optimisticOwner, menuItem.key)}
+          onReedit={() => handleReedit(menuItem.key)}
+          onCancelSend={() => deleteOptimisticSend(optimisticOwner, menuItem.key)}
+          onClose={() => setOptimisticMenu(null)}
+        />
+      );
+    })()}
     <ReeditConflictDialog
       open={pendingReeditKey !== null}
       onCancel={() => setPendingReeditKey(null)}

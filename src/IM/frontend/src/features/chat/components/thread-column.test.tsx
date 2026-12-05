@@ -47,10 +47,10 @@ it("locates the searched reply, quotes it in the same thread and retries failed 
   const input = screen.getByRole("textbox");
   fireEvent.change(input, {target: {value: "answer"}});
   fireEvent.submit(input.closest("form")!);
-  // 0ms optimistic send immediately clears the composer while keeping the bubble retryable on failure.
+  // 0ms optimistic send immediately clears the composer while keeping the bubble retryable via the clickable red `!`.
   expect(input).toHaveValue("");
-  expect(await screen.findByRole("alert")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: /Retry|重试/i }));
+  const retryBtn = await screen.findByRole("button", { name: /Retry|重试/i });
+  fireEvent.click(retryBtn);
   await waitFor(() => expect(createMessage).toHaveBeenCalledTimes(2));
   expect(createMessage).toHaveBeenLastCalledWith(expect.objectContaining({
     content: "answer",

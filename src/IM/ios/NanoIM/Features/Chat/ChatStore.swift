@@ -2000,9 +2000,7 @@ final class ChatStore {
                     }
                 } catch {
                     guard token == sendEpoch, !(error is CancellationError) else { return }
-                    let message = (error as? URLError)?.code == .timedOut
-                        ? L("发送超时，未确认送达，请重试。", "Send timed out before confirmation. Please retry.")
-                        : unconfirmedText
+                    let message = L("发送失败", "Failed to send")
                     await markOptimisticFailed(
                         key: key,
                         kind: .failedRetryable,
@@ -2148,10 +2146,7 @@ final class ChatStore {
                 await convergeOptimistic(key: key, message: committed, cleanupRevision: cleanupRev)
                 return
             }
-            let message = (error as? URLError)?.code == .timedOut
-                ? L("发送超时，未确认送达，请重试。", "Send timed out before confirmation. Please retry.")
-                : unconfirmedText
-            await markOptimisticFailed(key: key, kind: .failedRetryable, message: message, code: (error as? APIError)?.code, detail: error.localizedDescription, token: token)
+            await markOptimisticFailed(key: key, kind: .failedRetryable, message: L("发送失败", "Failed to send"), code: (error as? APIError)?.code, detail: error.localizedDescription, token: token)
             _ = item // silence unused warning when branches diverge
         }
     }
