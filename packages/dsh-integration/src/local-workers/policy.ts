@@ -69,8 +69,7 @@ export interface WorkerDispatchRejection {
     | 'worker_runtime_not_allowed'
     | 'worker_runtime_unavailable'
     | 'worker_model_not_allowed'
-    | 'worker_reasoning_effort_not_allowed'
-    | 'computer_use_requires_cli_worker';
+    | 'worker_reasoning_effort_not_allowed';
   message: string;
   available_workers: AvailableWorkerSummary[];
 }
@@ -420,13 +419,6 @@ export function resolveWorkerDispatch(
     return reject(
       'worker_runtime_unavailable',
       `Worker runtime "${targetRuntime}" is currently unavailable on this node (${entry.detail || 'CLI executable not found'}).`,
-    );
-  }
-
-  if (request.computerRequestRef && targetRuntime === 'dsh') {
-    return reject(
-      'computer_use_requires_cli_worker',
-      'Computer assignment requires an external CLI worker (codex, claude, or antigravity). Pass runtime explicitly using an available CLI worker.',
     );
   }
 

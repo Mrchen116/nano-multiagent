@@ -302,7 +302,7 @@ export function apply(ctx) {
       expect(globalDreamCall?.msgText).not.toContain('conv-raw-bob-dm-0001');
 
       const approvalCall = allCalls.find(c => !c.sessionId.startsWith('dreaming-') && c.sessionId !== 'q-root' && c.sessionId !== 's-root');
-      expect(approvalCall?.msgText).toContain('.nanoassistant/ROLE.md');
+      expect(approvalCall?.msgText).toContain('ROLE.md');
       expect(approvalCall?.msgText).toContain('role_agreement');
       expect(approvalCall?.msgText).toContain('发版质量负责人');
     } catch (error) {

@@ -32,11 +32,12 @@ import { buildWorkerProbeEnv, configuredWorkerPath } from './service-path.js';
 import { registeredDshModelDescriptors, WorkerModelCatalogManager } from './worker-models.js';
 import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
-import { WorkSync, NodeStore, TaskExecution, TaskContext, ScheduleDeletions, SingleThread, WorkerApprovals, GlobalAgent, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, ProactiveCoordinator, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, installBuiltinSkills, needsAttention, type HeartbeatSettings, type ProductCall } from '@nano/personal-assistant';
+import { WorkSync, NodeStore, TaskExecution, TaskContext, ScheduleDeletions, SingleThread, WorkerApprovals, GlobalAgent, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, ProactiveCoordinator, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, syncBuiltinSkills, needsAttention, type HeartbeatSettings, type ProductCall } from '@nano/personal-assistant';
 import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type WorkerRuntime} from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector } from '@nano/dsh-integration/client';
 import { LocalEventPluginRuntime } from './event-plugin-host.js';
 import { LogicalClockController } from './logical-clock.js';
+import { migrateAgentHomes } from './agent-home-migration.js';
 
 const configIndex = process.argv.indexOf('--config');
 if (configIndex < 0 || !process.argv[configIndex + 1]) throw new Error('Usage: node apps/node/lib/main.js --config <gateway.yaml>');
@@ -184,7 +185,8 @@ const inspector = new ConfigurationInspector({root:join(home,'.configuration-ins
 // Failed inspection recovery must not prevent durable conversation runtimes from starting.
 await inspector.initialize().then(() => inspector.prewarm()).catch(error => process.stderr.write(`${String(error)}\n`));
 const machineBoot = await readMachineBootToken();
-await installBuiltinSkills(join(configuration.ownerRoot, 'skills'));
+await migrateAgentHomes({ ownerRoot: configuration.ownerRoot, agents: config.agents });
+await syncBuiltinSkills(configuration.builtinSkillsRoot());
 for (const agent of config.agents) {
   // Persisted explicit tool restrictions may leave new Dreaming or legacy proactive_planning unavailable after upgrade.
   const workMode = agent.work_mode === 'global' ? 'global' : 'single_thread';
@@ -680,15 +682,17 @@ const handlers:NodeHandlers = {
     } catch {return {agent_id:input.agent_id,error:{code:'capability_usage_unavailable',message:'Unable to confirm capability usage'}};}
   },
   'node.heartbeat.md.request':async input=>{
-    const content = await readFile(join(workspaceAgent(input).workspace,'.nanoassistant','HEARTBEAT.md'),'utf8')
+    const targetAgent = workspaceAgent(input);
+    const agentHome = targetAgent.agentHome ?? configuration.agentHome(targetAgent.agentId);
+    const content = await readFile(join(agentHome, 'HEARTBEAT.md'),'utf8')
       .catch(error=>{if(error.code==='ENOENT') return '';throw error;});
     return {content};
   },
   'node.agent.role.request':async input=>{
     try {
-      const workspace = await configuration.roleWorkspace(input.agent_id);
-      if (!workspace) return {error:'role_unavailable'};
-      const response = await runtime.request('configuration.role',{agentId:input.agent_id,workspace,...(input.update ? {update:input.update} : {})}) as
+      const agentHome = await configuration.roleHome(input.agent_id);
+      if (!agentHome) return {error:'role_unavailable'};
+      const response = await runtime.request('configuration.role',{agentId:input.agent_id,agentHome,...(input.update ? {update:input.update} : {})}) as
         NonNullable<NodeParams<'node.agent.role.request'>['update']> | {error:'role_conflict'|'role_unavailable'|'role_too_long'};
       return 'error' in response ? {error:response.error} : {role:response};
     } catch {return {error:'role_unavailable'};}
@@ -947,7 +951,7 @@ runtime.handle('configuration.workflow', async value => {
 });
 runtime.handle('model.check', value => product.modelCheck(value as { sessionId: string; turn: number }));
 runtime.handle('knowledge.role.workspace', async value => ({
-  workspace: await configuration.roleWorkspace((value as {agentId: string}).agentId),
+  workspace: await configuration.roleHome((value as {agentId: string}).agentId),
 }));
 const scheduleDeletions=new ScheduleDeletions({ownerId:config.node.user_id,agents,store,runtime: runtime.product,onError:reportError,
  notify:async intent=>{
@@ -998,10 +1002,10 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
     // A persisted creation may already have a later user edit: only initialize before the first config write.
     const initialRole = configuration.current(candidate.agent_id) ? undefined : intent.initial_role;
     try {
-      if (initialRole !== undefined && !await configuration.creationRoleWorkspace(candidate)) {
+      if (initialRole !== undefined && !await configuration.creationRoleHome(candidate)) {
         heartbeat.release(candidate.agent_id, intent.operation_id);
         proactiveCoordinator.release(candidate.agent_id, intent.operation_id);
-        return {ready:false, error_code:'role_unavailable', message:'Initial role requires an exclusive document workspace'};
+        return {ready:false, error_code:'role_unavailable', message:'Initial role requires document memory mode'};
       }
       return await runtime.request('configuration.prepare', {operationId: intent.operation_id, fingerprint: intent.candidate_fingerprint,
         config: configuration.runtime(candidate), ...(configuration.isFreshDefaultWorkspace(candidate.agent_id) ? {freshDefaultWorkspace:true} : {}),

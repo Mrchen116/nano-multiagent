@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, writeFile, rm, stat, symlink, realpath } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm, stat, symlink, realpath } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -20,18 +20,21 @@ it('preserves default versus empty selections and ordered local/global Skill roo
     expect(config.runtime(agent)).toMatchObject({displayName:'a'});
     const personal=config.runtime({...agent,work_mode:'global',personal_agent:{bindingId:'binding',ownerId:'owner',conversationId:'c_owner',epoch:1}});
     const ordinary=config.runtime({...agent,work_mode:'global'});
+    const builtinRoot = config.builtinSkillsRoot();
     expect(personal.extensions).toEqual(ordinary.extensions);
-    expect(personal.skillRoots).toEqual([...ordinary.skillRoots!, {path:personalSkillsRoot,source:'builtin'}]);
-    expect(config.runtime(agent).skillRoots).not.toContainEqual({path:personalSkillsRoot,source:'builtin'});
+    expect(personal.skillRoots).toEqual([...ordinary.skillRoots!, {path:join(builtinRoot,'personal'),source:'builtin',audience:'shared'}]);
+    expect(config.runtime(agent).skillRoots).not.toContainEqual({path:join(builtinRoot,'personal'),source:'builtin',audience:'shared'});
     expect(personal.knowledge).toEqual(ordinary.knowledge);
     expect(personal.toolAllowlist).toEqual(ordinary.toolAllowlist);
     expect(config.runtime({ ...agent, tool_allowlist: [], skills: [], skills_selection_mode: 'explicit_allowlist' })).toMatchObject({ toolAllowlist: [], skillSelection: { mode: 'explicit_allowlist', names: [] } });
     expect(config.runtime({ ...agent, skills: ['one'] }).skillSelection).toEqual({ mode: 'explicit_allowlist', names: ['one'] });
     expect(config.runtime(agent).skillRoots).toEqual([
-      ...['.nanoassistant', '.claude', '.codex'].map(dir => ({ path: join(home, dir, 'skills'), source: 'workspace' })),
-      ...['.nanoassistant', '.agents'].map(dir => ({ path: join(homedir(), dir, 'skills'), source: 'global' })),
-      ...['.claude', '.codex'].map(dir => ({ path: join(homedir(), dir, 'skills'), source: 'compat' })),
-      {path:builtinSkillsRoot,source:'builtin'},
+      { path: join(home, '.agents', 'skills'), source: 'project', audience: 'shared' },
+      ...['.claude', '.codex'].map(dir => ({ path: join(home, dir, 'skills'), source: 'compat', audience: 'shared' })),
+      { path: join(homedir(), '.agents', 'skills'), source: 'global', audience: 'shared' },
+      ...['.claude', '.codex'].map(dir => ({ path: join(homedir(), dir, 'skills'), source: 'compat', audience: 'shared' })),
+      { path: join(builtinRoot, 'root'), source: 'builtin', audience: 'root_only' },
+      { path: join(builtinRoot, 'shared'), source: 'builtin', audience: 'shared' },
     ]);
   } finally { await rm(home, { recursive: true, force: true }); }
 });
@@ -229,15 +232,17 @@ it('checks an in-flight Agent workspace reservation before removing an exclusive
 });
 
 
-it('checks ROLE workspace ownership across configured and prepared Agent paths before any session exists', async () => {
+it('allows independent ROLE homes for multiple Agents sharing the same workspace and rejects only legacy/absent Agents', async () => {
   const home = await mkdtemp(join(tmpdir(), 'nano-role-ownership-'));
   try {
+    const ownerRoot = join(home, 'owner');
     const workspace = await realpath(home);
     const alias = join(home, 'alias');
     await symlink(workspace, alias, 'dir');
     const path = join(home, 'node.json');
     await writeFile(path, JSON.stringify({
       node: {user_id: 'owner'},
+      gateway: {environment: {NANO_OWNER_CONFIG_ROOT: ownerRoot}},
       agents: [
         {agent_id: 'ordinary', workspace_root: workspace},
         {agent_id: 'pa', workspace_root: alias, work_mode: 'global', personal_agent: {
@@ -248,24 +253,21 @@ it('checks ROLE workspace ownership across configured and prepared Agent paths b
       llm: {default_model: 'test', providers: [{name: 'test', models: [{name: 'test'}]}]},
     }));
     const config = await NodeConfiguration.read(path);
-    expect(await config.roleWorkspace('ordinary')).toBeNull();
-    expect(await config.roleWorkspace('pa')).toBeNull();
-    expect(await config.roleWorkspace('legacy')).toBeNull();
-    expect(await config.roleWorkspace('absent')).toBeNull();
-    await config.removeAgent('pa', 'delete-pa', undefined, () => []);
-    expect(await config.roleWorkspace('ordinary')).toBe(workspace);
+    const canonOwner = join(workspace, 'owner');
+    expect(await config.roleHome('ordinary')).toBe(join(canonOwner, 'agents', 'ordinary'));
+    expect(await config.roleHome('pa')).toBe(join(canonOwner, 'agents', 'pa'));
+    expect(await config.roleWorkspace('ordinary')).toBe(join(canonOwner, 'agents', 'ordinary'));
+    expect(await config.roleHome('legacy')).toBeNull();
+    expect(await config.roleHome('absent')).toBeNull();
 
     const pending = await config.resolve(canonicalAgentConfiguration({
       agent_id: 'pending', workspace_root: alias,
       features: {intelligent_ui: false, task_graph: false, dreaming: false},
     }), true);
-    expect(await config.roleWorkspace('ordinary')).toBeNull();
-    expect(await config.creationRoleWorkspace(pending)).toBeNull();
-    expect(await config.creationRoleWorkspace(config.current('legacy')!)).toBeNull();
-    const fresh = await config.resolve(canonicalAgentConfiguration({agent_id:'fresh',workspace_root:join(home,'fresh'),features:{intelligent_ui:false,task_graph:false,dreaming:false}}),true);
-    expect(await config.creationRoleWorkspace(fresh)).toBe(await realpath(fresh.workspace_root!));
+    expect(await config.roleHome('ordinary')).toBe(join(canonOwner, 'agents', 'ordinary'));
+    expect(await config.creationRoleHome(pending)).toBe(join(canonOwner, 'agents', 'pending'));
+    expect(await config.creationRoleHome(config.current('legacy')!)).toBeNull();
     config.releaseWorkspace('pending');
-    expect(await config.roleWorkspace('ordinary')).toBe(workspace);
   } finally { await rm(home, {recursive: true, force: true}); }
 });
 
@@ -283,4 +285,45 @@ it('selects the machine worker runtime for new Global and PA delegations', async
     await writeFile(path,JSON.stringify({...base,gateway:{worker_runtime:'unknown'}}));
     await expect(NodeConfiguration.read(path)).rejects.toThrow(/worker_runtime/);
   } finally { await rm(dir,{recursive:true,force:true}); }
+});
+
+it('cleans up agentHome on removeAgent and recovers surviving agentHome/stash on crash-retry', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nano-remove-home-'));
+  try {
+    const ownerRoot = join(dir, 'owner');
+    const sharedRepo = join(dir, 'shared-repo');
+    await mkdir(sharedRepo, { recursive: true });
+    const homeA = join(ownerRoot, 'agents', 'agent-a');
+    const homeB = join(ownerRoot, 'agents', 'agent-b');
+    await mkdir(homeA, { recursive: true });
+    await mkdir(homeB, { recursive: true });
+    await writeFile(join(homeA, 'ROLE.md'), 'Role A');
+    await writeFile(join(homeB, 'ROLE.md'), 'Role B');
+
+    const cfgPath = join(dir, 'node.json');
+    await writeFile(cfgPath, JSON.stringify({
+      node: { user_id: 'owner' },
+      gateway: { environment: { NANO_OWNER_CONFIG_ROOT: ownerRoot } },
+      agents: [
+        { agent_id: 'agent-a', workspace_root: sharedRepo },
+        { agent_id: 'agent-b', workspace_root: sharedRepo },
+      ],
+      llm: { default_model: 'test', providers: [{ name: 'test', models: [{ name: 'test' }] }] },
+    }));
+
+    const config = await NodeConfiguration.read(cfgPath);
+    await config.removeAgent('agent-a', 'op-1', undefined, () => []);
+    await expect(readFile(join(homeA, 'ROLE.md'), 'utf8')).rejects.toThrow();
+    expect(await readFile(join(homeB, 'ROLE.md'), 'utf8')).toBe('Role B');
+
+    // Simulate crash-retry where config.yaml already dropped agent-a but agentHome + stash survived
+    const crashStash = join(ownerRoot, 'agents', '.nano-delete-home-op-crash');
+    await mkdir(homeA, { recursive: true });
+    await writeFile(join(homeA, 'ROLE.md'), 'Orphan A');
+    await config.removeAgent('agent-a', 'op-crash', undefined, () => []);
+    await expect(readFile(join(homeA, 'ROLE.md'), 'utf8')).rejects.toThrow();
+    await expect(readFile(join(crashStash, 'ROLE.md'), 'utf8')).rejects.toThrow();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

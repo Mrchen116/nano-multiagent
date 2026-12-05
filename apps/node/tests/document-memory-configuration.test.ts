@@ -21,7 +21,8 @@ it.each(['explicit_allowlist', 'explicit_denylist'])('normalizes retired switche
     expect(current.skills_selection_mode).toBe(mode);
     const runtime = config.runtime(current);
     expect(runtime.knowledge).toMatchObject(knowledge);
-    expect(runtime.skillRoots).toContainEqual({path:builtinSkillsRoot,source:'builtin'});
+    expect(runtime.skillRoots).toContainEqual({path:join(config.builtinSkillsRoot(),'root'),source:'builtin',audience:'root_only'});
+    expect(runtime.skillRoots).toContainEqual({path:join(config.builtinSkillsRoot(),'shared'),source:'builtin',audience:'shared'});
     expect(projectCapabilities({tools:[],skills:[{name:'skill-creator',description:'fixed'}]},config.value,runtime).features.map(feature=>feature.key)).not.toContain('dreaming');
     expect(projectCapabilities({tools:[],skills:[{name:'skill-creator',description:'fixed'}]},config.value,runtime).skills).toEqual([]);
     await config.persist(canonicalAgentConfiguration({...current,display_name:'edited',knowledge:{memoryMode:'document',legacyMemory:{enabled:true}}}));

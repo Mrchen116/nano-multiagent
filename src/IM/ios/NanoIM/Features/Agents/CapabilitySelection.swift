@@ -24,12 +24,12 @@ struct CapabilityBlock: Codable, Equatable, Sendable {
             if let plugin, !plugin.isEmpty {
                 return L("此工具由插件「\(plugin)」提供，请在「插件」页关闭", "Provided by plugin “\(plugin)”. Turn it off in Plugins")
             }
-            return L("此工具由已启用的工作区插件提供，请在「插件」页关闭", "Provided by an enabled workspace plugin. Turn it off in Plugins")
+            return L("此工具由当前 Agent 已启用的插件提供，请在「插件」页关闭", "Provided by an enabled plugin for this Agent. Turn it off in Plugins")
         case "plugin_requires_manager":
             if let plugin, !plugin.isEmpty {
                 return L("此工具由插件「\(plugin)」提供，需先开启「插件开发与管理」或 plugin_manager", "Provided by plugin “\(plugin)”. Enable Plugin development & management or plugin_manager first")
             }
-            return L("此工作区插件工具需先开启「插件开发与管理」或 plugin_manager", "Enable Plugin development & management or plugin_manager to use this workspace plugin tool")
+            return L("此 Agent 插件工具需先开启「插件开发与管理」或 plugin_manager", "Enable Plugin development & management or plugin_manager to use this Agent plugin tool")
         case "fixed_capability": return L("这是当前模式的基础能力，不能关闭", "This capability is required by the current mode")
         case "active_tasks": return L("还有进行中或等待中的任务，请先暂停或结束这些任务，再关闭 Task", "Pause or finish active and waiting tasks before turning off Task")
         case "active_schedules": return L("还有生效中的定时任务，请先停用或删除这些安排，再关闭 Cron", "Disable or delete active schedules before turning off Cron")

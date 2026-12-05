@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,6 +27,8 @@ export interface CliWorkerOptions {
   instructions: string;
   mcp: WorkerMcpLaunch;
   computer?: WorkerMcpLaunch;
+  plugins?: { launch: WorkerMcpLaunch; tools: string[] };
+  addDirs?: string[];
   onPermission?: WorkerPermissionHandler;
   onModelsObserved?: (models: WorkerModelOption[], defaultModel: string | null) => void;
   onReport(id: string, message: string): Promise<void>;
@@ -396,7 +399,7 @@ async function codex(options: CliWorkerOptions, executable: string) {
       approvalPolicy: 'on-request',
       approvalsReviewer: 'auto_review',
       config: Object.fromEntries(
-        hostedWorkerMcp(options.mcp, options.computer).map(({ server, launch, tools }) => [
+        hostedWorkerMcp(options.mcp, options.computer, options.plugins).map(({ server, launch, tools }) => [
           `mcp_servers.${server}`,
           {
             ...launch,
@@ -473,12 +476,15 @@ async function codex(options: CliWorkerOptions, executable: string) {
 }
 
 async function claude(options: CliWorkerOptions, executable: string) {
-  const hosted = hostedWorkerMcp(options.mcp, options.computer);
+  const hosted = hostedWorkerMcp(options.mcp, options.computer, options.plugins);
   const payload = JSON.stringify({mcpServers: Object.fromEntries(hosted.map(({server, launch}) => [server, launch]))});
   const batch = isWindowsBatch(executable);
-  const directory = (options.computer || batch) && await mkdtemp(join(tmpdir(), 'nano-claude-mcp-'));
+  const longPrompt = Buffer.byteLength(options.instructions, 'utf8') > 4096;
+  const usePromptFile = batch || longPrompt;
+  const directory = (options.computer || options.plugins || usePromptFile) && await mkdtemp(join(tmpdir(), 'nano-claude-mcp-'));
   const config = directory ? join(directory, 'mcp.json') : payload;
-  const prompt = batch && directory ? join(directory, 'prompt.txt') : options.instructions;
+  const prompt = usePromptFile && directory ? join(directory, 'prompt.txt') : options.instructions;
+  const existingAddDirs = (options.addDirs ?? []).filter(dir => Boolean(dir) && existsSync(dir));
   const sessionId = options.sessionId ?? randomUUID();
   const args = [
     '--print',
@@ -492,12 +498,13 @@ async function claude(options: CliWorkerOptions, executable: string) {
     'auto',
     '--permission-prompt-tool',
     'stdio',
-    batch ? '--append-system-prompt-file' : '--append-system-prompt',
+    usePromptFile ? '--append-system-prompt-file' : '--append-system-prompt',
     prompt,
     '--allowedTools',
     ...hosted.flatMap(({ server, tools }) => tools.map((tool) => `mcp__${server}__${tool}`)),
     '--mcp-config',
     config,
+    ...existingAddDirs.flatMap(dir => ['--add-dir', dir]),
     ...(options.model ? ['--model', options.model] : []),
     ...(options.reasoningEffort ? ['--effort', options.reasoningEffort] : []),
     options.sessionId ? '--resume' : '--session-id',
@@ -506,9 +513,9 @@ async function claude(options: CliWorkerOptions, executable: string) {
   const cleanup = directory ? () => rm(directory, {recursive: true, force: true}) : undefined;
   let proc: CliProcess;
   try {
-    // Keep computer credentials out of argv and free-form text out of batch command lines.
+    // Keep MCP credentials out of argv and long/free-form text out of Windows batch command lines.
     if (directory) await writeFile(config, payload, {mode: 0o600});
-    if (batch) await writeFile(prompt, options.instructions, {mode: 0o600});
+    if (usePromptFile && directory) await writeFile(prompt, options.instructions, {mode: 0o600});
     proc = new CliProcess(executable, args, options.cwd, {onCleanup: cleanup});
   } catch (error) {
     await cleanup?.();
@@ -817,7 +824,7 @@ interface TrackedAcpTool {
 }
 
 async function antigravity(options: CliWorkerOptions, executable: string) {
-  const hosted = hostedWorkerMcp(options.mcp, options.computer);
+  const hosted = hostedWorkerMcp(options.mcp, options.computer, options.plugins);
   const runtimeTmp = await mkdtemp(join(tmpdir(), 'nano-agy-tmp-'));
   const proc = new CliProcess(executable, ['acp', '--process-per-session'], options.cwd, {
     env: {

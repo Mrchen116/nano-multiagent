@@ -112,21 +112,24 @@ export class MemoryDocuments {
   private watcher?: FSWatcher;
   private tail: Promise<unknown> = Promise.resolve();
   private sourcesPending = false;
-  private constructor(readonly workspace: string, readonly role: MemoryConsolidationRole, private readonly fs: FileSystem) {
-    this.root = join(workspace, '.nanoassistant/memory');
-    this.backupRoot = join(workspace, '.nanoassistant/memory-backups');
-    this.statePath = join(workspace, '.nanoassistant/maintenance/documents.json');
+  private constructor(readonly agentHome: string, readonly role: MemoryConsolidationRole, private readonly fs: FileSystem) {
+    this.root = join(agentHome, 'memory');
+    this.backupRoot = join(agentHome, 'memory-backups');
+    this.statePath = join(agentHome, 'maintenance/documents.json');
   }
-  /** Open the configured owner workspace, never the executing child's cwd.
+  /** Back-compat alias pointing to the Agent Home root that owns this memory library. */
+  get workspace(): string { return this.agentHome; }
+  /** Open the configured Agent Home, never the executing child's cwd or user code repository.
    *
    * Args:
-   *   workspace: Trusted business configuration root.
+   *   agentHome: Trusted Agent Home root (e.g. ~/.nanoassistant/agents/<agentId>).
    *   role: Trusted three-state consolidation role (legacy 'expert' maps to 'single_thread_expert').
    *   fs: Native filesystem provider used for atomic publication.
    */
-  static async open(workspace: string, role: MemoryConsolidationRole | 'expert', fs: FileSystem): Promise<MemoryDocuments> {
+  static async open(agentHome: string, role: MemoryConsolidationRole | 'expert', fs: FileSystem): Promise<MemoryDocuments> {
     const normalizedRole: MemoryConsolidationRole = role === 'expert' ? 'single_thread_expert' : role;
-    const owner = new MemoryDocuments(await realpath(workspace), normalizedRole, fs);
+    await mkdir(agentHome, { recursive: true });
+    const owner = new MemoryDocuments(await realpath(agentHome), normalizedRole, fs);
     await mkdir(owner.root, { recursive: true });
     if (await realpath(owner.root) !== owner.root) throw new Error('Memory root must not be a symbolic link.');
     try {
@@ -143,12 +146,6 @@ export class MemoryDocuments {
           : `# Expert memory\n\nDomain knowledge, environments, collaboration by audience, and verified work experience. No requester is implicitly the owner.\n\n## 当前项目焦点\n\n${memoryInitialSeedMarker}\n`;
       await fs.writeText(entry, seed, { kind: 'createIfAbsent' }, undefined, owner.writePolicy());
     }
-    // Exclude the entire private tree from an enclosing repository before initializing ours.
-    try {
-      const exclude = await command(owner.workspace, ['rev-parse', '--git-path', 'info/exclude']);
-      const path = resolve(owner.workspace, exclude); const text = await readFile(path, 'utf8').catch(() => '');
-      if (!text.split('\n').includes('.nanoassistant/')) await writeFile(path, `${text}\n.nanoassistant/\n`);
-    } catch { /* A workspace need not be a Git repository. */ }
     const git = join(owner.root, '.git');
     let gitReady = true;
     try { await readFile(join(git, 'HEAD')); }
@@ -195,9 +192,9 @@ export class MemoryDocuments {
   }
   private save() { return atomicWrite(this.statePath, JSON.stringify(this.state)); }
   private writePolicy() {
-    // Publication belongs to the configured owner, not the runtime process cwd.
+    // Publication belongs to the configured Agent Home, not the runtime process cwd or user workspace.
     // Preserve the backend mode, including read-only, when selecting that root.
-    return this.fs.sandboxMode ? { mode: this.fs.sandboxMode, workspaceRoot: this.workspace } : undefined;
+    return this.fs.sandboxMode ? { mode: this.fs.sandboxMode, workspaceRoot: this.agentHome } : undefined;
   }
   /** Resolve a document without allowing aliases to escape its owner library. */
   async path(path: string): Promise<string> {

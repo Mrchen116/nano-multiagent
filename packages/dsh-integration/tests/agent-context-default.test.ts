@@ -14,7 +14,7 @@ it('defaults new and existing Agents to context management and persists explicit
   try {
     for (const workspace of Object.values(workspaces)) await mkdir(workspace);
     for (const name of ['old', 'disabled']) {
-      const dir = join(workspaces[name]!, '.nanoassistant', 'dsh-plugins'); await mkdir(dir, {recursive:true});
+      const dir = join(workspaces[name]!, '.nanoassistant', 'plugins'); await mkdir(dir, {recursive:true});
       await writeFile(join(dir, 'package.json'), JSON.stringify({name:`profile-${name}`,private:true,
         dependencies:name === 'disabled' ? {'dsh-agent-context':'0.3.0'} : {},
         dsh:{profile:{bundles:[]}},custom:{keep:'EXISTING_USER_FIELD'}}));
@@ -50,7 +50,7 @@ it('defaults new and existing Agents to context management and persists explicit
     }
     expect(await tools('disabled')).toEqual([]);
     expect((await view('fresh')).entries.find(entry => entry.name === 'dsh-agent-context')).toMatchObject({enabled:true,removable:false,state:'enabled'});
-    expect(JSON.parse(await readFile(join(workspaces.old!,'.nanoassistant','dsh-plugins','package.json'),'utf8')).custom).toEqual({keep:'EXISTING_USER_FIELD'});
+    expect(JSON.parse(await readFile(join(workspaces.old!,'.nanoassistant','plugins','package.json'),'utf8')).custom).toEqual({keep:'EXISTING_USER_FIELD'});
     await client!.rpc.request('plugins.manage',{agentId:'fresh',action:'remove_bundle',target:'dsh-agent-context'});
     await expect.poll(async () => (await view('fresh')).pending).toBeUndefined();
     expect((await view('fresh')).error).toContain('cannot be removed');

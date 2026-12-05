@@ -1,6 +1,6 @@
 # IM - Agents and Nodes Specification
 
-> 对齐: bugfix-857
+> 对齐: feat-880
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -325,7 +325,7 @@ operation-id 广告都不是可认领证据；任意一次正常 profile 更新�
 - **THEN** 不创建 AgentProfile，页面在路径字段说明 Gateway 返回的稳定错误原因
 - **WHEN** P 是已有目录
 - **THEN** 第一次提交不创建并明确提醒；用户确认后才创建，且不覆盖已有文件
-- **AND** 同一 canonical root 在同一节点只可归属一个 Agent，不同节点不共享该唯一性
+- **AND** 同一节点的多个 Agent 可共享同一 canonical workspace 目录（各自状态隔离在独立 `~/.nanoassistant/agents/<agentId>/`），不再按 workspace 唯一性拦截创建
 
 #### Scenario: 重复 agent_id 与未知节点被拒
 - **WHEN** 前端以已存在的 `agent_id` 再次创建
@@ -348,9 +348,9 @@ operation-id 广告都不是可认领证据；任意一次正常 profile 更新�
 
 #### Scenario: 初始角色与创建结果一致
 - **WHEN** 用户通过客户端或PA提交带initial_role的创建请求
-- **THEN** 仅在目标workspace实际保存该角色后才确认创建成功；正文不得超过2,000 UTF-16单元。未填写时保留工作区现行约定；新空工作区保持角色未设置。
+- **THEN** 仅在目标 Agent 私有目录 `~/.nanoassistant/agents/<agentId>/ROLE.md` 实际保存该角色后才确认创建成功；正文不得超过2,000 UTF-16单元。未填写时保持角色未设置，不因共享已有工作区与其他 Agent 的 `ROLE.md` 冲突。
 - **AND** 初始角色仅在持久创建意图中保留，不成为长期配置副本。重复请求必须匹配同一初始角色，创建完成后的恢复不覆盖后续用户编辑。
-- **AND** 复用已有工作区时，不覆盖不同的非空ROLE，冲突有明确结果。普通配置更新不能提交initial_role。
+- **AND** 每个新 Agent 拥有独立的私有 `ROLE.md`，共享已有工作区不会触发与其他 Agent 的角色冲突。普通配置更新不能提交 initial_role。
 
 ### Requirement: 桌面 Agent 页面提供连续导航，并保护新建草稿
 
@@ -456,7 +456,7 @@ Gateway 和其全部 Agent 由同一个有效账号管理；绑定与整体换�
 
 ### Requirement: 节点 runtime 能力按需向在线网关解析,不入库快照
 
-工具候选合并 Gateway 的 PA 内置声明与对应上下文中已注册的工具：内置声明保持既有顺序及 default_on，其他注册工具去重追加、default_on=false；已有注册项携带真实描述，缺失 runtime 实例的内置声明仍保留。节点创建页使用共享目录，Agent 编辑页还包含其工作区工具并采用该工作区的同名覆盖。候选可见不代表已启用；选中状态和保存值仍由用户配置决定，不因新增候选而扩大已有白名单（含显式空集），global 固定基础工具规则不变。
+工具候选合并 Gateway 的 PA 内置声明与对应上下文中已注册的工具：内置声明保持既有顺序及 default_on，其他注册工具去重追加、default_on=false；已有注册项携带真实描述，缺失 runtime 实例的内置声明仍保留。节点创建页使用共享目录，Agent 编辑页还包含该 Agent 私有目录（`~/.nanoassistant/agents/<agentId>/plugins/`）的专属插件工具并采用该 Agent 的同名覆盖；内置 Skills 在配置页归属 `global` 分组以保持既有三组展示体验。候选可见不代表已启用；选中状态和保存值仍由用户配置决定，不因新增候选而扩大已有白名单（含显式空集），global 固定基础工具规则不变。
 
 新建/编辑 Agent 页需要的 runtime 候选项（skills / tools / models / features）由在线 Gateway 解析，IM 可在相同 owner、绑定、连接、Workspace 和配置版本下复用最长五分钟的内存候选缓存，IM 不在本地持久化该能力目录，也不据 IM 部署机文件系统推断。Agent 设置页可保留已成功取得的有限展示信息，供离线只读；这些信息带真实取得时间，不作为当前候选目录、保存校验或操作许可；缓存命中不伪造新的确认时间，保存仍由运行时按真实候选校验。节点级 `GET /im/v1/nodes/{id}/capabilities`（agent 尚不存在时用）与 agent 级 `GET /im/v1/agents/{id}/capabilities` 都把网关返回的 `features` 和每模型安全的 reasoning descriptor 透传给前端；节点级响应另透传可选的 `default_workspace_template`，供创建页展示该 Gateway 的默认路径，IM 不自行推导。Skill 候选的 `location` 和可选 `source_group` 亦由 Gateway 解析；IM 只透传，不直读 Gateway Workspace。
 
@@ -475,10 +475,10 @@ Gateway 和其全部 Agent 由同一个有效账号管理；绑定与整体换�
 - **THEN** T 仍是候选但不在保存的白名单，后续会话按既有执行层权限契约拒绝未授权调用
 
 #### Scenario: 工作区候选不跨 Agent 混入
-- **GIVEN** Agent A 与 B 使用不同工作区，各有各自的用户工具
+- **GIVEN** Agent A 与 B 即使使用同一工作区，各有各自的私有插件工具
 - **WHEN** 用户分别编辑 A 与 B，或打开其节点的新建页
-- **THEN** 各编辑页只包含共享目录及自身工作区工具；节点新建页不借用 A/B 的工作区目录
-- **AND** 同名工具只显示一次，其描述与该 Agent 的实际工作区覆盖一致
+- **THEN** 各编辑页只包含节点共享目录及自身私有插件工具，不跨 Agent 混入；节点新建页不借用 A/B 的私有插件目录
+- **AND** 同名工具只显示一次，其描述与该 Agent 的实际覆盖一致
 
 #### Scenario: agent 能力透传 features 五元字段
 - **WHEN** 前端 `GET /im/v1/agents/{id}/capabilities`
@@ -1018,7 +1018,7 @@ Agent profile 的公开配置与保存结果表达 Skill selection mode：explic
 
 ### Requirement: Agent 配置页展示 workspace 自动工具的实际可用状态
 
-Agent 设置通过独立“插件”页签管理当前 workspace 的已安装 DSH 插件包（含系统内置可选插件如 `dsh-agent-context` 与工作区自装插件），包括没有工具、已停用和加载失败的插件。显示可读名称、描述、版本及真实运行状态，并提供开关、详情和（对可移除包的）卸载确认。配置页展开全量工具列表时如实呈现当前已启用插件提供的工具及其有效状态；工作区插件工具与运行模式固定工具均不因编辑保存无关配置而写入静态 `tool_allowlist`（历史配置曾混入的固定或上下文工具名在插件关闭时不触发缺失目录报错，并在下次保存时清除）。插件页开关或卸载完成结算后实时刷新同一 Agent（及同工作区缓存）的能力与配置视图，无需手工刷新页面。插件页明确作用于共享 workspace，关闭为整体停用且保留安装包，卸载为独立操作；均不重建聊天。
+Agent 设置通过独立“插件”页签管理当前 workspace 的已安装 DSH 插件包（含系统内置可选插件如 `dsh-agent-context` 与工作区自装插件），包括没有工具、已停用和加载失败的插件。显示可读名称、描述、版本及真实运行状态，并提供开关、详情和（对可移除包的）卸载确认。配置页展开全量工具列表时如实呈现当前已启用插件提供的工具及其有效状态；工作区插件工具与运行模式固定工具均不因编辑保存无关配置而写入静态 `tool_allowlist`（历史配置曾混入的固定或上下文工具名在插件关闭时不触发缺失目录报错，并在下次保存时清除）。插件页开关或卸载完成结算后实时刷新当前 Agent 的能力与配置视图，无需手工刷新页面。插件页明确作用于当前 Agent 的私有插件目录（`~/.nanoassistant/agents/<agentId>/plugins/`），不再按 workspace 与其他 Agent 共享；关闭为整体停用且保留安装包，卸载为独立操作；均不重建聊天。
 
 #### Scenario: 安装后查看与保存配置
 - **GIVEN** Agent 已在 workspace 自助安装工具插件并启用生效
@@ -1042,7 +1042,7 @@ Agent 设置通过独立“插件”页签管理当前 workspace 的已安装 DS
 #### Scenario: 开关和卸载即时提交且反馈准确
 - **WHEN** 用户点击开关或确认卸载
 - **THEN** 无需另存 Agent 表单；忙碌时显示等待，终态按实际运行结果展示，操作失败保留诊断和重试入口
-- **AND** 同 workspace 的其他 Agent 共享这一选择，其他 workspace 不受影响；卸载保留源码和用户文件
+- **AND** 仅当前 Agent 生效，同 workspace 的其他 Agent 与其他 workspace 均不受影响；卸载保留源码和用户文件
 
 #### Scenario: 离线、空列表与中断可区分
 - **WHEN** 无插件、读取失败或待执行操作期间节点重启
@@ -1227,8 +1227,8 @@ Agent 设置通过独立“插件”页签管理当前 workspace 的已安装 DS
 
 #### Scenario: 管理者直接读写角色
 - **WHEN** PA 主人或独立 Agent 的管理者在 Web 或原生 iOS 打开使用文档记忆的 Agent 配置页
-- **THEN** 页面可读取工作区现行角色约定并提供编辑入口。本人主动保存就是对这份约定的确认。
-- **AND** 保存成功表示节点已保存 `.nanoassistant/ROLE.md`。清空后页面显示未设置，主 Agent 恢复主动对齐。Web 使用页面底部的 Save Agent 统一提交角色及普通配置修改，不提供独立角色保存按钮；仅修改角色时不重提普通配置，放弃修改同时清除两类草稿。原生 iOS 保留既有保存交互。
+- **THEN** 页面可读取该 Agent 私有目录中的现行角色约定并提供编辑入口（即使与其他 Agent 共享同一 workspace 仍正常可编辑）。本人主动保存就是对这份约定的确认。
+- **AND** 保存成功表示节点已保存 `~/.nanoassistant/agents/<agentId>/ROLE.md`。清空后页面显示未设置，主 Agent 恢复主动对齐。Web 使用页面底部的 Save Agent 统一提交角色及普通配置修改，不提供独立角色保存按钮；仅修改角色时不重提普通配置，放弃修改同时清除两类草稿。原生 iOS 保留既有保存交互。
 - **AND** Web 先保存已修改角色，再保存已修改配置；角色失败保留两类草稿，配置失败保留配置草稿并显示错误，不把整个页面报为保存成功。重试只提交仍未保存的修改。
 
 #### Scenario: 草稿超过角色约定长度上限
@@ -1245,6 +1245,11 @@ Agent 设置通过独立“插件”页签管理当前 workspace 的已安装 DS
 - **THEN** 不获得约定正文或编辑能力。节点当前无法读取时，页面不会将未取得的数据视为未设置。
 
 Global 创建后的管理者私聊首屏引导，见[首次建立合作约定](personal-agent.md#首次建立合作约定)。
+
+#### Scenario: 共用同一 Workspace 的两个 Agent 均可独立保存角色约定
+- **GIVEN** 同一节点上 Agent A 与 Agent B 的 `workspace_root` 相同
+- **WHEN** 管理员在 Web 或原生 iOS 分别编辑并保存 Agent A 与 Agent B 的角色约定
+- **THEN** 两者均保存成功并分别独立生效，不再返回共享工作区不可编辑状态
 
 ### Requirement: Agent 协作范围决定哪些聊天新消息可以送达
 

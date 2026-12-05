@@ -153,7 +153,11 @@ export class KnowledgeRuntime extends Service {
     return config?.mode === 'global' && isInternalExecution(agent) &&
       !isWorkflowScopedChild && !this.children.has(agent) && this.reviewStart.getStore()?.parentId !== agent.session.header.parentSession;
   }
-  files(agent: Agent) { const config = this.config(agent); return new KnowledgeFiles(config?.workspace ?? agent.session.header.cwd!, config?.knowledge?.globalSkillRoot, config?.knowledge?.memoryMode === 'legacy' ? 'memory-legacy' : 'memory'); }
+  files(agent: Agent) {
+    const config = this.config(agent);
+    const workspace = config?.workspace ?? agent.session.header.cwd!;
+    return new KnowledgeFiles(workspace, config?.knowledge?.globalSkillRoot, config?.knowledge?.memoryMode === 'legacy' ? 'memory-legacy' : 'memory', config?.agentHome);
+  }
   private root(agent: Agent) {
     let current = agent;
     while (!this.options.bindings.has(current.id) && current.session.header.parentSession) {
@@ -209,7 +213,7 @@ export class KnowledgeRuntime extends Service {
     const binding = [...this.options.bindings.values()].find(binding => binding.agentId === agentId);
     if (!config) throw new Error('Unknown Agent');
     const workspace = config.workspace ?? binding?.cwd; if (!workspace) throw new Error('Agent has no workspace');
-    return new KnowledgeFiles(workspace, config.knowledge?.globalSkillRoot).usage((config.skillRoots ?? []).map(root => root.path), agentId);
+    return new KnowledgeFiles(workspace, config.knowledge?.globalSkillRoot, config.knowledge?.memoryMode === 'legacy' ? 'memory-legacy' : 'memory', config.agentHome).usage((config.skillRoots ?? []).map(root => root.path), agentId);
   }
   async facts() { return [...(await this.state).table('facts').entries()].map(([, value]) => value).filter(value => !value.cancelledByDisable); }
   async acknowledge(id: string) { await (await this.state).table('facts').delete(storageKey(id)); this.undelivered.delete(id); }
@@ -265,14 +269,14 @@ export class KnowledgeRuntime extends Service {
     if (!skill?.path) return;
     const location = await realpath(skill.path);
     let root: string | undefined;
+    let isBuiltin = false;
     for (const candidate of config.skillRoots ?? []) {
-      if (candidate.source === 'builtin') continue;
       const path = relative(await realpath(candidate.path).catch(() => candidate.path), location);
-      if (path && !path.startsWith('..') && !path.startsWith('/')) { root = candidate.path; break; }
+      if (path && !path.startsWith('..') && !path.startsWith('/')) { root = candidate.path; isBuiltin = candidate.source === 'builtin'; break; }
     }
     if (!root) return;
     const result = await this.files(agent).use(root, name, config.agentId, agent.id, callId, skill.path);
-    if (result.batch && this.subscriptions.has(`${config.agentId}:skills`) && config.mode !== 'global' && this.options.bindings.has(agent.id)) {
+    if (!isBuiltin && result.batch && this.subscriptions.has(`${config.agentId}:skills`) && config.mode !== 'global' && this.options.bindings.has(agent.id)) {
       const batch = { root: await realpath(root), name };
       this.pendingBatches.set(`${config.agentId}:${batch.root}:${name}`, { agentId: config.agentId, batch });
       this.queueReview(agent, batch);

@@ -1,6 +1,6 @@
 ---
 name: nano-ongoing-work
-description: Carry accepted multi-turn commitments across turns using progressive task graphs, event-driven doing wakes, flexible waiting, and background workers until verified delivery. Use for Global Agents, Personal Assistants, and their internal workers; skip for single-turn Q&A.
+description: Carry accepted multi-turn commitments across turns using progressive task graphs, event-driven doing wakes, flexible waiting, and background workers until verified delivery. Use for Global Agents and Personal Assistants; skip for single-turn Q&A.
 ---
 
 # Follow Through on Ongoing Work
@@ -23,7 +23,7 @@ Confirm the intended outcome, active constraints, and already-completed evidence
 
 ## One Progressive Task System, Zero Duplicate Ledgers
 
-- Track durable commitments and multi-step goals in `task_graph`—never maintain a parallel Markdown task ledger such as `.nanoassistant/ongoing-work.md`. Use `notes` only for concise session-local operational context (such as active worker IDs or pending morning handoff references), durable `MEMORY.md` (maintained by Dreaming) for lasting preferences/boundaries, and Skills for reusable procedures.
+- Track durable commitments and multi-step goals in `task_graph`—never maintain a parallel Markdown task ledger in the workspace or Agent Home. Use `notes` only for concise session-local operational context (such as active worker IDs or pending morning handoff references), durable `MEMORY.md` (maintained by Dreaming) for lasting preferences/boundaries, and Skills for reusable procedures.
 - **Start small, expand in place**:
   - Create a standalone commitment or candidate idea as a single-card root (`mode: "none"`, the default of `task_graph(action="create")`). When the discussion lives in a thread, pass that thread target (`<chat_id>:<root_id>`) as `target` on `create` so notices and follow-ups softly associate with that thread while keeping conversation-level ownership and permissions.
   - When a single card grows into ordered milestones or parallel options, upgrade that node in place from `mode: "none"` to `mode: "dag"` or `"explore"` via `task_graph(action="apply")` (or pass initial `operations` directly on `create` when the structure is already clear). Sub-containers can nest progressively while every deep task keeps its root North Star goal in focus.
@@ -39,7 +39,7 @@ Confirm the intended outcome, active constraints, and already-completed evidence
 | --- | --- |
 | Background worker | Keep the worker ID; its completion/report automatically wakes the parent—never poll in a loop. |
 | Human reply or decision | Deliver clear findings/options first, then set `status="waiting"` with `wait: { reason, asked_user_id }` (putting the concrete question or decision needed directly in `reason`) and **no** `schedule_id`. Incoming messages wake you naturally—do not set nagging timers. |
-| External event with no fixed clock | Record `status="waiting"` with `wait: { reason }` (no `schedule_id`) or rely on an already-enabled `Heartbeat` check in `.nanoassistant/HEARTBEAT.md` when periodic scanning was authorized. |
+| External event with no fixed clock | Record `status="waiting"` with `wait: { reason }` (no `schedule_id`) or rely on an already-enabled `Heartbeat` check in this Agent's `HEARTBEAT.md` (under `~/.nanoassistant/agents/<agentId>/`) when periodic scanning was authorized. |
 | Specific future date/time or cross-day follow-up | Ensure the task is assigned to you (`assignee.type="agent"`), create a native `schedule` (`schedule_create`, up to 180 days out) for the actual milestone or follow-up time, then record `status="waiting"` with `wait: { reason, schedule_id }`. Never invent 1-hour busy-wait loops for multi-day deadlines. |
 
 - When a scheduled check or message wakes you, read the latest Inbox / conversation messages and task state first; if the item was already resolved or superseded, update or close the task quietly without sending redundant follow-ups.

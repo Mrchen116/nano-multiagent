@@ -39,6 +39,10 @@ export class CapabilityRequests {
     return this.run(context,reply,async (signal,deadlineAt)=>{
       const {config,agent,workspace} = this.target(input);
       const candidate = config.llm.default_model || agent ? this.options.configuration.runtime({...(agent ?? {work_mode:'global' as const}),agent_id:input.agent_id ?? 'preview',workspace_root:workspace}) : undefined;
+      if (candidate && !agent) {
+        delete candidate.agentHome;
+        if (candidate.extensions) delete candidate.extensions.agent;
+      }
       let catalog:Parameters<typeof projectCapabilities>[0] = {tools:[],skills:[]};
       if (candidate) {
         const allocated = await mkdir(workspace,{recursive:true});
@@ -64,6 +68,10 @@ export class CapabilityRequests {
       if (!config.llm.default_model && !agent) return {error_code:'model_not_configured',message:'Connect a model before creating your assistant'};
       const candidate = this.options.configuration.runtime({...agent,agent_id:input.agent_id ?? 'preview',workspace_root:workspace,
         features:input.features,tool_allowlist:input.tool_ids,skills:input.skill_ids,skills_selection_mode:input.skills_selection_mode,work_mode:input.work_mode});
+      if (!agent) {
+        delete candidate.agentHome;
+        if (candidate.extensions) delete candidate.extensions.agent;
+      }
       await mkdir(workspace,{recursive:true});
       signal.throwIfAborted();
       const preview = await this.options.inspector.inspect({method:'preview',config:candidate,cwd:workspace,providers:providerProfiles(config.llm).providers,

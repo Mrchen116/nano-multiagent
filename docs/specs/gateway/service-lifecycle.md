@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Service Lifecycle Specification
 
-> 对齐: bugfix-836
+> 对齐: feat-880
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -107,11 +107,17 @@
 
 ### Requirement: Gateway 的默认本机 home 与默认 Agent workspace 有唯一归属
 
-Gateway 的默认本机 config、持久状态和全局 extensions 归入 `~/.nanoassistant/`；未显式指定 workspace 的 Agent 创建在 `~/.nanoassistant/workspaces/<agent-id>/`。本地 config 中显式的 `agents[].workspace_root` 或 `node.workspace_base` 仍优先，外部代码仓不被移动。
+Gateway 的默认本机 config、持久状态与节点共享扩展（`~/.nanoassistant/plugins/plugins.json`）归入 `~/.nanoassistant/`；每个 Agent 的个体资产与运行维护态归入 `~/.nanoassistant/agents/<agent-id>/`（`ROLE.md`、`HEARTBEAT.md`、`memory/`、`memory-backups/`、`maintenance/`、`plugins/`、`workflows/`）；随包内置 Skill 统一独立托管于 `~/.nanoassistant/builtin-skills/`；未显式指定 workspace 的 Agent 创建纯产出默认工作台 `~/.nanoassistant/workspaces/<agent-id>/`。本地 config 中显式的 `agents[].workspace_root` 或 `node.workspace_base` 仍优先，外部代码仓不被移动，且不再向 `<workspace>` 写入 `.nanoassistant/` 或 `<workspace>/.nanoassistant/config.yaml`。
 
 #### Scenario: 未指定 workspace 的 Agent 落到默认产品 home
 - **WHEN** Gateway 创建一个未显式提供 workspace_root 的 Agent
 - **THEN** 回报并使用 `~/.nanoassistant/workspaces/<agent-id>/` 作为其本机 workspace
+
+#### Scenario: 存量节点升级自动幂等迁移旧目录布局
+- **GIVEN** 升级前节点的 Agent 在 `<workspace>/.nanoassistant/` 存有角色、记忆、巡检、插件或工作区 Skill，且 `~/.nanoassistant/skills/` 或 `~/.nanoassistant/plugins.json` 存有既有用户资产
+- **WHEN** 升级后启动节点（包括多 Agent 共用同一旧工作区或重复启动）
+- **THEN** 各 Agent 个体资产完整迁入各自 `~/.nanoassistant/agents/<agent-id>/`，旧工作区用户 Skill 迁入 `<workspace>/.agents/skills/`，旧全局非内置用户 Skill 迁入 `~/.agents/skills/`，旧全局 `plugins.json` 迁入 `~/.nanoassistant/plugins/plugins.json`
+- **AND** 仅当关联同一工作区的全部已配置 Agent 均已落盘迁移收据后，原 `<workspace>/.nanoassistant/` 才归档移出至仓外备份；重复启动或中断续跑不覆盖或丢失数据
 
 ### Requirement: 运维者用启停命令把 Gateway 当后台服务管理
 
@@ -230,11 +236,11 @@ Gateway 始终**主动**向 IM 服务发起 WebSocket 持久连接(因其在 NAT
 
 #### Scenario: IM 请求当前 Agent 配置时返回 live 快照
 - **WHEN** IM 服务请求某 Agent 的当前配置
-- **THEN** Gateway 返回该 Agent 的 live 配置快照(display_name / skills / tool_allowlist / collaboration_scope / default_model / workspace_root / features)，角色正文由工作区 ROLE 文件的独立接口读写，不属于 live 配置快照
+- **THEN** Gateway 返回该 Agent 的 live 配置快照(display_name / skills / tool_allowlist / collaboration_scope / default_model / workspace_root / features)，角色正文由 Agent 私有目录 `ROLE.md` 的独立接口读写，不属于 live 配置快照
 
 #### Scenario: IM 经 RPC 请求读取 HEARTBEAT.md 预览内容（feat-394-M13 决策 G）
 - **WHEN** IM 服务下发 `node.heartbeat.md.request`（含 agent_id / workspace_root）
-- **THEN** Gateway 读取 `<workspace_root>/.nanoassistant/HEARTBEAT.md`，回帧 `node.heartbeat.md`（含 content；文件不存在则 content 为空串）；IM 进程**绝不**直读 gateway 侧 workspace 文件（IM 与 gateway 可跨机）
+- **THEN** Gateway 按 `agent_id` 读取 `~/.nanoassistant/agents/<agent_id>/HEARTBEAT.md`，回帧 `node.heartbeat.md`（含 content；文件不存在则 content 为空串）；IM 进程**绝不**直读 gateway 侧文件（IM 与 gateway 可跨机），共享同一 workspace 的多个 Agent 各自读取自己的 `HEARTBEAT.md`
 
 #### Scenario: IM 经 RPC 请求列出 cron 任务（feat-394-M13 决策 G）
 - **WHEN** IM 服务下发 `node.cron.jobs.request`（含 agent_id / workspace_root）
@@ -420,7 +426,7 @@ Gateway 始终**主动**向 IM 服务发起 WebSocket 持久连接(因其在 NAT
 - **GIVEN** 产品确认目标普通或 Global Agent 已停止，所有者授权永久删除
 - **WHEN** 节点确认完成删除
 - **THEN** 该 Agent 的独占原生会话、子会话、轨迹、执行记录及自动触发已移除，旧会话无法继续或恢复
-- **AND** 按原确认结果删除或保留专用工作区，其他 Agent 及共享资源继续可用
+- **AND** 一并清理该 Agent 独占的 `~/.nanoassistant/agents/<agent_id>/` 私有目录，并按原确认结果删除或保留专用默认工作台；外部代码仓或与其他 Agent 共享的 workspace、其他 Agent 私有目录及共享资源完整保留
 
 #### Scenario: 中断后的重试
 - **WHEN** 已确认的清理因中断或失败重试
@@ -431,6 +437,11 @@ Gateway 始终**主动**向 IM 服务发起 WebSocket 持久连接(因其在 NAT
 - **GIVEN** 目标 Agent 已确认停止，同节点其他 Agent 正在执行
 - **WHEN** 节点清理目标 Agent 的数据
 - **THEN** 清理可与其他 Agent 的执行并行完成，共享运行时持续服务，其他 Agent 的在途执行、接收新工作及读取历史继续按原路径进行
+
+#### Scenario: 删除共用代码仓的一个 Agent 不影响另一 Agent 与仓库
+- **GIVEN** Agent A 与 Agent B 共享同一代码仓目录
+- **WHEN** 永久删除 Agent A
+- **THEN** 仅清理 `~/.nanoassistant/agents/<agentA>/` 与其独占会话记录，代码仓及 Agent B 的 `~/.nanoassistant/agents/<agentB>/` 与插件状态完好无损
 
 ### Requirement: 产品运行时 RPC 在业务操作与结果消费前校验数据
 

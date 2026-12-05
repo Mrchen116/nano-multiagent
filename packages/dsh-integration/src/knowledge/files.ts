@@ -1,13 +1,14 @@
 import { mkdir, readFile, writeFile, rename, rm, lstat, realpath } from 'node:fs/promises';
 import { dirname, join, resolve, relative, isAbsolute } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import lockfile from 'proper-lockfile';
 import { load } from 'js-yaml';
 import type { ReviewFiles } from './review-files.js';
 import { isSkillName } from '@deepseek-ai/dsh-skill';
+import { canonicalAgentPath } from '../agent-home.js';
 
 export interface MemoryChange { action: 'add' | 'replace' | 'remove'; target: 'memory' | 'user'; content?: string; old_text?: string }
-export interface SkillChange { action: 'create' | 'edit' | 'patch' | 'write_file' | 'remove_file'; name: string; scope?: 'agent' | 'global'; content?: string; old_string?: string; new_string?: string; file_path?: string; file_content?: string }
+export interface SkillChange { action: 'create' | 'edit' | 'patch' | 'write_file' | 'remove_file'; name: string; scope?: 'project' | 'agent' | 'global'; content?: string; old_string?: string; new_string?: string; file_path?: string; file_content?: string }
 interface UsageStatistics { since: string; use_count: number; last_used_at: string; days: Record<string, number> }
 export interface Usage { source: string; state: string; use_count: number; uses_since_last_B: number; created_at: string; last_used_at: string | null; archived_at: string | null; recent_call_keys: string[]; session_refs: { agent_id?: string; session_id: string; tool_call_id: string; timestamp: string; location: string }[]; archive_error?: string | null; statistics?: Record<string, UsageStatistics> }
 export interface SkillReviewGuard { reads: ReviewFiles; check(): void; target?: { root: string; name: string } }
@@ -35,24 +36,42 @@ async function safePath(root: string, path: string) {
   const rel = relative(resolve(root), resolve(path));
   if (rel.startsWith('..') || isAbsolute(rel)) throw new Error('Path leaves the controlled root');
   let current = resolve(root);
-  for (const part of ['', ...rel.split('/')]) {
+  for (const part of ['', ...rel.split(/[\\/]/)]) {
     current = join(current, part);
     try { if ((await lstat(current)).isSymbolicLink()) throw new Error('Knowledge writes cannot follow symlinks'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
 }
 
-/** Existing memory and Skill assets remain authoritative; no second content database. */
+/** Deterministic state key for one canonical Skill root directory. */
+export async function skillStateKey(root: string): Promise<string> {
+  const canonical = await canonicalAgentPath(root).catch(() => resolve(root));
+  return createHash('sha256').update(canonical).digest('hex').slice(0, 24);
+}
+
+/** Existing memory and Skill assets remain authoritative; runtime metadata stays outside Skill directories. */
 export class KnowledgeFiles {
+  readonly agentHome: string;
   readonly memoryRoot: string;
   readonly skillRoot: string;
-  constructor(readonly workspace: string, readonly globalSkillRoot?: string, memoryDirectory = 'memory') {
-    this.memoryRoot = join(workspace, '.nanoassistant', memoryDirectory); this.skillRoot = join(workspace, '.nanoassistant', 'skills');
+  readonly skillStateRoot: string;
+  constructor(readonly workspace: string, readonly globalSkillRoot?: string, memoryDirectory = 'memory', agentHome?: string) {
+    this.agentHome = agentHome ?? join(workspace, '.nanoassistant');
+    this.memoryRoot = join(this.agentHome, memoryDirectory);
+    this.skillRoot = join(workspace, '.agents', 'skills');
+    this.skillStateRoot = join(this.agentHome, 'maintenance', 'skill-state');
+  }
+  /** Return the externalized usage state file path for a Skill root under `maintenance/skill-state/`. */
+  async usagePath(root: string): Promise<string> {
+    return join(this.skillStateRoot, `${await skillStateKey(root)}.usage.json`);
+  }
+  private async curatorStatePath(root: string): Promise<string> {
+    return join(this.skillStateRoot, `${await skillStateKey(root)}.curator.json`);
   }
   memoryText(target: 'memory' | 'user') { return readText(join(this.memoryRoot, target === 'memory' ? 'MEMORY.md' : 'USER.md')); }
   async memory(change: MemoryChange, sessionId: string, signal?: AbortSignal) {
     if (!(change.target in memoryLimits)) throw new Error('Unknown memory target');
-    await safePath(this.workspace, this.memoryRoot);
+    await safePath(this.agentHome, this.memoryRoot);
     return locked(this.memoryRoot, async () => {
       const entries = (await this.memoryText(change.target)).split(delimiter).map(value => value.trim()).filter(Boolean);
       const content = change.content?.trim();
@@ -72,14 +91,16 @@ export class KnowledgeFiles {
   }
   async skill(change: SkillChange, source: string, signal?: AbortSignal, review?: SkillReviewGuard) {
     if (!isSkillName(change.name) || change.name.length > 64) throw new Error('Invalid native Skill name');
-    const root = change.scope === 'global' ? this.globalSkillRoot : this.skillRoot;
+    const normalizedScope: 'project' | 'global' = change.scope === 'global' ? 'global' : 'project';
+    const root = normalizedScope === 'global' ? this.globalSkillRoot : this.skillRoot;
     if (!root) throw new Error('Global Skill root is unavailable');
-    await safePath(change.scope === 'global' ? root : this.workspace, root);
-    return locked(root, async () => {
+    await safePath(normalizedScope === 'global' ? root : this.workspace, root);
+    return locked(this.skillStateRoot, async () => {
       review?.check();
+      const usageFile = await this.usagePath(root);
       if (review?.target) {
         if (change.action !== 'patch' || await realpath(root) !== await realpath(review.target.root) || change.name !== review.target.name) throw new Error('F4 may only patch its bound target.');
-        const usage = await readJson<Record<string, Usage>>(join(root, '.usage.json'), {});
+        const usage = await readJson<Record<string, Usage>>(usageFile, {});
         if (!auto.has(usage[change.name]?.source ?? '')) throw new Error('F4 cannot change manual or unknown-source Skills.');
       }
       const directory = join(root, change.name); const main = join(directory, 'SKILL.md'); await safePath(root, main);
@@ -113,31 +134,31 @@ export class KnowledgeFiles {
         review?.reads.committed(path, content);
       }
       if (change.action === 'create') {
-        const usage = await readJson<Record<string, Usage>>(join(root, '.usage.json'), {});
+        const usage = await readJson<Record<string, Usage>>(usageFile, {});
         usage[change.name] ??= emptyUsage(source, new Date().toISOString());
-        // The content commit already succeeded. Finish its source record even if cancellation races now.
-        await atomicWrite(join(root, '.usage.json'), JSON.stringify(usage, null, 2));
+        // Keep Skill directories 100% clean; persist runtime tracking inside agentHome/maintenance/skill-state.
+        await atomicWrite(usageFile, JSON.stringify(usage, null, 2));
       }
-      return { success: true, action: change.action, name: change.name, scope: change.scope ?? 'agent', skill_root: root, path, source };
+      return { success: true, action: change.action, name: change.name, scope: normalizedScope, skill_root: root, path, source };
     }, signal);
   }
   async use(root: string, name: string, agentId: string, sessionId: string, callId: string, location: string, now = new Date().toISOString()) {
-    return locked(root, async () => {
-      const usage = await readJson<Record<string, Usage>>(join(root, '.usage.json'), {}); const record = usage[name] ??= emptyUsage('F1', now);
+    return locked(this.skillStateRoot, async () => {
+      const usageFile = await this.usagePath(root);
+      const usage = await readJson<Record<string, Usage>>(usageFile, {}); const record = usage[name] ??= emptyUsage('F1', now);
       const key = `${sessionId}:${callId}`;
       if (record.recent_call_keys.includes(key)) return { counted: false, batch: false, record };
       record.use_count++; record.uses_since_last_B++; record.last_used_at = now;
       if (record.state === 'stale') record.state = 'active';
       record.recent_call_keys = [...record.recent_call_keys, key].slice(-200);
       record.session_refs = [...record.session_refs, { agent_id: agentId, session_id: sessionId, tool_call_id: callId, timestamp: now, location }].slice(-60);
-      // Legacy counts still drive maintenance. Only new calls establish the display statistics.
       const statistics = (record.statistics ??= {})[agentId] ??= { since: now, use_count: 0, last_used_at: now, days: {} };
       statistics.use_count++; statistics.last_used_at = now;
       const day = new Date(now).toISOString().slice(0, 10);
       statistics.days[day] = (statistics.days[day] ?? 0) + 1;
       const start = new Date(Date.parse(day) - 29 * 86400000).toISOString().slice(0, 10);
       for (const date of Object.keys(statistics.days)) if (date < start) delete statistics.days[date];
-      await atomicWrite(join(root, '.usage.json'), JSON.stringify(usage, null, 2));
+      await atomicWrite(usageFile, JSON.stringify(usage, null, 2));
       return { counted: true, batch: auto.has(record.source) && record.uses_since_last_B >= 20, record };
     });
   }
@@ -147,12 +168,14 @@ export class KnowledgeFiles {
     const today = Math.floor(Date.now() / 86400000);
     const period_start = new Date((today - 29) * 86400000).toISOString().slice(0, 10);
     const period_end = new Date(today * 86400000).toISOString().slice(0, 10);
+    const canonicalSkillRoot = await realpath(this.skillRoot).catch(() => resolve(this.skillRoot));
     for (const root of [...new Set(roots)]) {
-      const records = await readJson<Record<string, Usage>>(join(root, '.usage.json'), {});
+      const records = await readJson<Record<string, Usage>>(await this.usagePath(root), {});
+      const canonicalRoot = await realpath(root).catch(() => resolve(root));
       for (const [name, raw] of Object.entries(records)) {
         const { statistics, ...record } = raw;
         const own = statistics?.[agentId];
-        if (root !== this.skillRoot && !own) continue;
+        if (canonicalRoot !== canonicalSkillRoot && !own) continue;
         const refs = (raw.session_refs ?? []).filter(ref => ref.agent_id === agentId);
         record.use_count = own?.use_count ?? 0; record.last_used_at = own?.last_used_at ?? null;
         const trend_buckets = Array.from({ length: 30 }, () => 0);
@@ -171,7 +194,7 @@ export class KnowledgeFiles {
   async references(sessionId: string, roots: string[]) {
     const found = new Map<string, { name: string; location: string }>();
     for (const root of roots) {
-      const usage = await readJson<Record<string, Usage>>(join(root, '.usage.json'), {});
+      const usage = await readJson<Record<string, Usage>>(await this.usagePath(root), {});
       for (const [name, record] of Object.entries(usage)) {
         const ref = record.session_refs?.findLast(value => value.session_id === sessionId);
         if (ref && !found.has(name)) found.set(name, { name, location: ref.location });
@@ -179,68 +202,53 @@ export class KnowledgeFiles {
     }
     return [...found.values()];
   }
-  /** Consume only the use count frozen when this F4 run was accepted.
-   * Args:
-   *   root: Managed Skill root shared by the accepted target.
-   *   name: Exact target name.
-   *   count: Frozen count; newer uses remain available for the next batch.
-   */
+  /** Consume only the use count frozen when this F4 run was accepted. */
   async batchAccepted(root: string, name: string, count: number) {
-    await locked(root, async () => {
-      const usage = await readJson<Record<string, Usage>>(join(root, '.usage.json'), {});
+    await locked(this.skillStateRoot, async () => {
+      const usageFile = await this.usagePath(root);
+      const usage = await readJson<Record<string, Usage>>(usageFile, {});
       if (usage[name]) usage[name].uses_since_last_B = Math.max(0, usage[name].uses_since_last_B - count);
-      await atomicWrite(join(root, '.usage.json'), JSON.stringify(usage, null, 2));
+      await atomicWrite(usageFile, JSON.stringify(usage, null, 2));
     });
   }
-  /** Freeze an eligible target and its evidence references under the existing root lock.
-   * Args:
-   *   root: Agent or configured owner Skill root.
-   *   name: Exact automatic Skill name.
-   * Returns:
-   *   The current count, usage references and reviewed session IDs, or undefined
-   *   when the target is not writable, automatic, present or due.
-   */
+  /** Freeze an eligible target and its evidence references under the state lock. */
   async batchCandidate(root: string, name: string) {
     if (!isSkillName(name)) return;
     const allowed = await Promise.all([this.skillRoot, this.globalSkillRoot].filter(Boolean).map(path => realpath(path!).catch(() => resolve(path!))));
-    if (!allowed.includes(await realpath(root))) return;
-    return locked(root, async () => {
+    if (!allowed.includes(await realpath(root).catch(() => resolve(root)))) return;
+    return locked(this.skillStateRoot, async () => {
       await safePath(root, join(root, name, 'SKILL.md'));
-      const record = (await readJson<Record<string, Usage>>(join(root, '.usage.json'), {}))[name];
+      const record = (await readJson<Record<string, Usage>>(await this.usagePath(root), {}))[name];
       if (!record || !auto.has(record.source) || record.uses_since_last_B < 20 || !await readText(join(root, name, 'SKILL.md'))) return;
-      const state = await readJson<{ reviewed_session_ids?: string[] }>(join(root, '.curator_state.json'), {});
+      const state = await readJson<{ reviewed_session_ids?: string[] }>(await this.curatorStatePath(root), {});
       return { count: record.uses_since_last_B, refs: record.session_refs, reviewed: state.reviewed_session_ids ?? [] };
     });
   }
-  /** Mark completed evidence, preserving deterministic curator state.
-   * Args:
-   *   root: The accepted target's managed root.
-   *   ids: Supplied session IDs from a successfully completed review.
-   * Side Effects:
-   *   Retains at most 200 distinct reviewed IDs under the existing root lock.
-   */
+  /** Mark completed evidence, preserving deterministic curator state. */
   async batchReviewed(root: string, ids: string[]) {
-    await locked(root, async () => {
-      const path = join(root, '.curator_state.json');
+    await locked(this.skillStateRoot, async () => {
+      const path = await this.curatorStatePath(root);
       const state = await readJson<{ last_scan_at?: string; reviewed_session_ids?: string[] }>(path, {});
       await atomicWrite(path, JSON.stringify({ ...state, reviewed_session_ids: [...new Set([...(state.reviewed_session_ids ?? []), ...ids])].slice(-200) }, null, 2));
     });
   }
   async curate(root: string, now = new Date().toISOString()) {
-    return locked(root, async () => {
-      const statePath = join(root, '.curator_state.json');
+    return locked(this.skillStateRoot, async () => {
+      const statePath = await this.curatorStatePath(root);
       const state = await readJson<{ last_scan_at?: string; reviewed_session_ids?: string[] }>(statePath, {});
       if (state.last_scan_at && Date.parse(now) - Date.parse(state.last_scan_at) < 7 * 86400_000) return;
-      const usage = await readJson<Record<string, Usage>>(join(root, '.usage.json'), {});
+      const usageFile = await this.usagePath(root);
+      const usage = await readJson<Record<string, Usage>>(usageFile, {});
+      const archiveRoot = join(this.skillStateRoot, 'archive', await skillStateKey(root));
       for (const [name, record] of Object.entries(usage)) {
         if (!auto.has(record.source) || record.state === 'archived' || !isSkillName(name)) continue;
         const days = (Date.parse(now) - Date.parse(record.last_used_at ?? record.created_at)) / 86400_000;
         if (days >= 90) {
-          try { await mkdir(join(root, '.archive'), { recursive: true }); await rename(join(root, name), join(root, '.archive', name)); record.state = 'archived'; record.archived_at = now; record.archive_error = null; }
+          try { await mkdir(archiveRoot, { recursive: true }); await rename(join(root, name), join(archiveRoot, name)); record.state = 'archived'; record.archived_at = now; record.archive_error = null; }
           catch (error) { record.archive_error = String(error); }
         } else record.state = days >= 30 ? 'stale' : 'active';
       }
-      await atomicWrite(join(root, '.usage.json'), JSON.stringify(usage, null, 2));
+      await atomicWrite(usageFile, JSON.stringify(usage, null, 2));
       await atomicWrite(statePath, JSON.stringify({ ...state, last_scan_at: now }, null, 2));
     });
   }

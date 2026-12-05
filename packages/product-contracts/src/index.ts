@@ -5,6 +5,11 @@ export * from './collaboration.js';
 export * from './agent-deletion.js';
 import type { AgentWorkerPolicy, WorkerRuntime } from './worker-runtimes.js';
 export * from './worker-runtimes.js';
+export interface SkillRoot {
+  path: string;
+  source: 'project' | 'global' | 'compat' | 'builtin' | 'workspace';
+  audience?: 'root_only' | 'shared';
+}
 export interface AgentConfiguration {
   workerRuntime?: WorkerRuntime;
   workerRuntimes?: WorkerRuntime[];
@@ -16,6 +21,8 @@ export interface AgentConfiguration {
   personal?: PersonalAgentIdentity;
   revision: string;
   workspace: string;
+  /** Dedicated per-Agent home directory (e.g. ~/.nanoassistant/agents/<agentId>) decoupled from workspace. */
+  agentHome?: string;
   mode: 'single_thread' | 'global';
   collaborationScope?: import('./collaboration.js').CollaborationScope;
   provider: string;
@@ -28,8 +35,8 @@ export interface AgentConfiguration {
   features?: Record<string, boolean>;
   toolAllowlist?: string[];
   skillSelection?: { mode: 'default_discovery' | 'explicit_allowlist' | 'explicit_denylist'; names: string[] };
-  skillRoots?: { path: string; source: string }[];
-  extensions?: { global?: string; workspace?: string };
+  skillRoots?: SkillRoot[];
+  extensions?: { global?: string; agent?: string; workspace?: string };
   knowledge?: import('./knowledge.js').KnowledgeConfiguration;
   approval?: import('./approval.js').ApprovalConfiguration;
 }
