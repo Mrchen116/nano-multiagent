@@ -10,6 +10,7 @@ struct AgentsView: View {
     @State private var directory = ContactDirectoryPages()
     @State private var personal: NativePersonalAgentState?
     @State private var personalError: String?
+    @State private var personalRead = UUID()
     @State private var search = ""
     @State private var creating = false
     @State private var openingChatAgentID: String?
@@ -274,12 +275,14 @@ struct AgentsView: View {
         if !Task.isCancelled { await loadPersonal() }
     }
     private func loadPersonal() async {
+        let read = UUID()
+        personalRead = read
         do {
             let value: NativePersonalAgentState = try await client.get("/im/v1/personal-agent")
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, read == personalRead else { return }
             personal = value; personalError = nil
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, read == personalRead else { return }
             if assistantAccessLost(error) { personal = nil }
             personalError = L("个人助手暂时无法读取，其他助手仍可使用。", "Personal assistant unavailable. Other assistants are still available.")
         }
