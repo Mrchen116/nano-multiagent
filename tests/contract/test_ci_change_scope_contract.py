@@ -1,0 +1,378 @@
+"""Contracts for CI path-based scope filtering, cross-package dependencies, and ci.yml wiring."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+import pytest
+import yaml
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SCRIPT_PATH = REPO_ROOT / "scripts/ci_change_scope.py"
+ALL_TRUE = {
+    "repo_contracts": True,
+    "backend_tests": True,
+    "frontend": True,
+    "desktop": True,
+    "ios_test": True,
+    "ios_archive": True,
+}
+ALL_FALSE = {key: False for key in ALL_TRUE}
+
+RUNTIME_IMPORT_RE = re.compile(
+    r"""(?:import\s+(?!type\b)(?:[\s\S]*?\s+from\s+)?|export\s+(?!type\b)(?:\*|\{[^}]*\})\s+from\s+|import\s*\(\s*)['"](?P<spec>\.[^'"]+)['"]"""
+)
+
+
+def _run_scope(
+    changed_files: list[str] | None = None,
+    *,
+    event_name: str = "pull_request",
+    repo_root: Path | None = None,
+    base_ref: str = "",
+    github_output: Path | None = None,
+) -> dict[str, bool]:
+    cmd = [sys.executable, str(SCRIPT_PATH), "--event-name", event_name]
+    if repo_root is not None:
+        cmd.extend(["--repo-root", str(repo_root)])
+    if base_ref:
+        cmd.extend(["--base-ref", base_ref])
+    if github_output is not None:
+        cmd.extend(["--github-output", str(github_output)])
+    if changed_files is not None:
+        cmd.append("--changed-files")
+        cmd.extend(changed_files)
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    payload = json.loads(proc.stdout)
+    return {key: payload[key] for key in ALL_TRUE}
+
+
+def _resolve_relative_module(source_file: Path, spec: str) -> Path | None:
+    raw = (source_file.parent / spec).resolve()
+    candidates = [raw]
+    if raw.suffix in {".js", ".mjs"}:
+        candidates.extend(
+            [raw.with_suffix(".ts"), raw.with_suffix(".tsx"), raw.with_suffix(".mjs")]
+        )
+    else:
+        candidates.extend(
+            [
+                raw.with_suffix(".ts"),
+                raw.with_suffix(".tsx"),
+                raw.with_suffix(".js"),
+                raw.with_suffix(".mjs"),
+                raw.with_suffix(".json"),
+                raw / "index.ts",
+                raw / "index.tsx",
+                raw / "index.js",
+            ]
+        )
+    return next((cand for cand in candidates if cand.is_file()), None)
+
+
+def _collect_runtime_closure(entry: Path) -> set[Path]:
+    visited: set[Path] = set()
+    stack = [entry.resolve()]
+    while stack:
+        current = stack.pop()
+        if current in visited or not current.is_file():
+            continue
+        visited.add(current)
+        if current.suffix not in {".ts", ".tsx", ".js", ".mjs"}:
+            continue
+        text = current.read_text(encoding="utf-8", errors="ignore")
+        for match in RUNTIME_IMPORT_RE.finditer(text):
+            target = _resolve_relative_module(current, match.group("spec"))
+            if target is not None and target not in visited:
+                stack.append(target)
+    visited.discard(entry.resolve())
+    return visited
+
+
+@pytest.mark.parametrize("event_name", ["push", "merge_group"])
+def test_non_pr_events_always_run_full_ci(event_name: str) -> None:
+    assert _run_scope([], event_name=event_name) == ALL_TRUE
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "docs/development/change-workflow.md",
+        "AGENTS.md",
+        ".github/pull_request_template.md",
+        "pyproject.toml",
+        "tests/unit/test_sample.py",
+        "tests/integration/test_sample.py",
+        "tests/contract/test_change_skill_archive_contract.py",
+        "scripts/docs-check",
+        "scripts/e2e-up.sh",
+        "scripts/e2e_daily.py",
+        "scripts/fixtures/sample.py",
+        "scripts/fixtures/README.md",
+        "scripts/verify_pa_proactivity_24h.py",
+    ],
+)
+def test_docs_and_pure_python_paths_skip_heavy_jobs(path: str) -> None:
+    assert _run_scope([path]) == ALL_FALSE
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".github/workflows/ci.yml",
+        "scripts/ci_change_scope.py",
+        "package.json",
+        "pnpm-lock.yaml",
+        "packages/product-contracts/src/chat.ts",
+        "src/IM/shared/vectors.json",
+        "scripts/generate-client-contracts.ts",
+        "scripts/contract-inventory/index.ts",
+        "unknown-top-level/file.txt",
+    ],
+)
+def test_shared_infrastructure_and_unclassified_paths_trigger_full_ci(
+    path: str,
+) -> None:
+    assert _run_scope([path]) == ALL_TRUE
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_true"),
+    [
+        ("scripts/docs_check.py", {"repo_contracts"}),
+        ("scripts/check_platform_parity.py", {"repo_contracts"}),
+        ("tests/contract/test_runtime_dependency_contract.py", {"repo_contracts"}),
+        ("tests/contract/test_client_contract_parity.py", {"repo_contracts"}),
+        ("tests/unit/test_desktop_packaging.py", {"repo_contracts"}),
+        (
+            "scripts/migrate_model_delivery_receipts.py",
+            {"repo_contracts", "backend_tests"},
+        ),
+        ("config/e2e/gateway.yaml", {"backend_tests"}),
+        ("evals/memory/cli.ts", {"repo_contracts", "backend_tests"}),
+        ("apps/node/src/cli.ts", {"repo_contracts", "backend_tests", "desktop"}),
+        (
+            "apps/desktop/src/host_server.rs",
+            {"repo_contracts", "backend_tests", "desktop"},
+        ),
+        (
+            "apps/im-server/src/server.ts",
+            {"repo_contracts", "backend_tests", "frontend", "desktop", "ios_test"},
+        ),
+        (
+            "packages/personal-assistant/assets/skills/nano-interactive-ui/SKILL.md",
+            {"repo_contracts", "backend_tests", "desktop", "frontend"},
+        ),
+        (
+            "tests/integration/windows-worker-launch.test.mjs",
+            {"repo_contracts", "desktop"},
+        ),
+        (
+            "src/IM/frontend/src/features/chat/components/message-pane.tsx",
+            {"repo_contracts", "frontend"},
+        ),
+        (
+            "src/IM/frontend/src/features/auth/auth-store.ts",
+            {"repo_contracts", "backend_tests", "frontend", "desktop", "ios_test"},
+        ),
+        (
+            "src/IM/frontend/src/desktop/desktop-context.ts",
+            {"repo_contracts", "backend_tests", "frontend", "desktop", "ios_test"},
+        ),
+        (
+            "src/IM/frontend/src/features/chat/chat-local-db.ts",
+            {"repo_contracts", "backend_tests", "frontend", "desktop", "ios_test"},
+        ),
+        (
+            "src/IM/frontend/src/i18n/zh.json",
+            {"repo_contracts", "backend_tests", "frontend", "desktop", "ios_test"},
+        ),
+        (
+            "src/IM/frontend/src/features/chat/interactive/renderer-library.ts",
+            {"repo_contracts", "frontend", "ios_test"},
+        ),
+        (
+            "src/IM/ios/NanoIM/Features/Chat/ChatView.swift",
+            {"repo_contracts", "ios_test"},
+        ),
+        (
+            "src/IM/ios/Config/Release.plist",
+            {"repo_contracts", "ios_test", "ios_archive"},
+        ),
+        (
+            "src/IM/ios/Config/Debug.plist",
+            {"repo_contracts", "ios_test", "ios_archive"},
+        ),
+        (
+            "src/IM/ios/NanoIM.xcodeproj/project.pbxproj",
+            {"repo_contracts", "ios_test", "ios_archive"},
+        ),
+        (
+            "src/IM/ios/scripts/build.sh",
+            {"repo_contracts", "ios_test", "ios_archive"},
+        ),
+        (
+            "src/IM/ios/Runtime/interactive-runtime.ts",
+            {"repo_contracts", "backend_tests", "ios_test", "ios_archive"},
+        ),
+    ],
+)
+def test_per_surface_and_cross_package_triggers(
+    path: str, expected_true: set[str]
+) -> None:
+    expected = {key: key in expected_true for key in ALL_TRUE}
+    assert _run_scope([path]) == expected
+
+
+def test_real_cross_directory_runtime_imports_stay_covered_by_scope_script() -> None:
+    checks = [
+        (
+            [
+                "apps/im-server/tests/settings-http-contract.test.ts",
+                "apps/im-server/tests/identity-http-contract.test.ts",
+                "apps/im-server/tests/control-http-contract.test.ts",
+                "apps/im-server/tests/e2e/trajectory.test.ts",
+            ],
+            "backend_tests",
+            "src/IM/frontend/",
+        ),
+        (
+            ["apps/desktop/tests/local-wire-fixture.mjs"],
+            "desktop",
+            "src/IM/frontend/",
+        ),
+        (
+            ["src/IM/frontend/src/ios-interactive/main.tsx"],
+            "ios_test",
+            "src/IM/frontend/",
+        ),
+    ]
+    for entries, required_scope, target_prefix in checks:
+        for rel_entry in entries:
+            entry_path = REPO_ROOT / rel_entry
+            assert entry_path.is_file(), f"Missing entry {rel_entry}"
+            for dep in _collect_runtime_closure(entry_path):
+                rel_dep = dep.relative_to(REPO_ROOT).as_posix()
+                if not rel_dep.startswith(target_prefix):
+                    continue
+                result = _run_scope([rel_dep])
+                assert result[required_scope], (
+                    f"{rel_entry} runtime-imports {rel_dep}, but scope script did not enable {required_scope}"
+                )
+
+
+def test_git_z_diff_handles_chinese_docs_renames_and_github_output(
+    tmp_path: Path,
+) -> None:
+    def _git(*args: str) -> None:
+        subprocess.run(
+            ["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True
+        )
+
+    _git("init", "-b", "develop")
+    _git("config", "user.name", "Test")
+    _git("config", "user.email", "test@example.com")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/中文文档.md").write_text("base\n", encoding="utf-8")
+    (tmp_path / "packages/product-contracts/src").mkdir(parents=True)
+    (tmp_path / "packages/product-contracts/src/a.ts").write_text("export const a=1;\n")
+    _git("add", ".")
+    _git("commit", "-m", "base")
+    _git("checkout", "-b", "unit/feat-999")
+    (tmp_path / "docs/中文文档.md").write_text("updated\n", encoding="utf-8")
+    _git("add", ".")
+    _git("commit", "-m", "docs")
+
+    gh_out = tmp_path / "gh_output.txt"
+    docs_res = _run_scope(
+        None, repo_root=tmp_path, base_ref="develop", github_output=gh_out
+    )
+    assert docs_res == ALL_FALSE
+    assert "repo_contracts=false" in gh_out.read_text(encoding="utf-8")
+
+    _git("mv", "packages/product-contracts/src/a.ts", "docs/moved.md")
+    _git("commit", "-m", "rename contract out")
+    rename_res = _run_scope(None, repo_root=tmp_path, base_ref="develop")
+    assert rename_res == ALL_TRUE
+
+
+def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
+    workflow = yaml.load(
+        (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
+    )
+    assert workflow["concurrency"]["cancel-in-progress"] == (
+        "${{ github.event_name == 'pull_request' }}"
+    )
+    jobs = workflow["jobs"]
+    assert set(jobs["changes"]["outputs"]) == set(ALL_TRUE)
+
+    tooling = jobs["tooling"]
+    assert "needs" not in tooling
+    assert tooling["steps"][0]["with"]["fetch-depth"] == "0"
+    tooling_pytest = next(s for s in tooling["steps"] if "pytest" in s.get("run", ""))
+    assert "NANO_TEST_BASE_REF" in tooling_pytest["env"]
+    assert (
+        "--deselect=tests/contract/test_client_contract_parity.py::"
+        "test_generated_client_contracts_are_fresh_and_complete"
+    ) in tooling_pytest["run"]
+
+    assert jobs["backend-checks"]["if"] == (
+        "needs.changes.outputs.repo_contracts == 'true'"
+    )
+    assert jobs["backend-tests"]["if"] == (
+        "needs.changes.outputs.backend_tests == 'true'"
+    )
+    assert jobs["backend-tests"]["strategy"]["matrix"]["shard"] == [
+        "1",
+        "2",
+        "3",
+        "4",
+    ]
+    assert jobs["ios-test"]["if"] == "needs.changes.outputs.ios_test == 'true'"
+    assert jobs["ios-archive"]["if"] == "needs.changes.outputs.ios_archive == 'true'"
+    assert jobs["desktop-contracts"]["if"] == "needs.changes.outputs.desktop == 'true'"
+    assert jobs["frontend"]["if"] == "needs.changes.outputs.frontend == 'true'"
+
+    for job_name in (
+        "backend-checks",
+        "backend-tests",
+        "frontend",
+        "desktop-contracts",
+        "ios-test",
+        "ios-archive",
+    ):
+        steps = jobs[job_name]["steps"]
+        pnpm_idx = next(
+            i
+            for i, s in enumerate(steps)
+            if s.get("uses", "").startswith("pnpm/action-setup")
+        )
+        node_idx = next(
+            i
+            for i, s in enumerate(steps)
+            if s.get("uses", "").startswith("actions/setup-node")
+        )
+        assert pnpm_idx < node_idx, (
+            f"{job_name}: pnpm/action-setup must precede setup-node"
+        )
+        assert steps[node_idx]["with"]["cache"] == "pnpm"
+
+    for job_name in (
+        "backend-tests",
+        "frontend",
+        "desktop-contracts",
+        "ios-test",
+        "ios-archive",
+    ):
+        job = jobs[job_name]
+        assert job["env"]["npm_config_cache"] == "${{ runner.temp }}/npm-cache"
+        cache_step = next(
+            s for s in job["steps"] if s.get("uses", "").startswith("actions/cache")
+        )
+        assert cache_step["with"]["path"] == "${{ runner.temp }}/npm-cache"
