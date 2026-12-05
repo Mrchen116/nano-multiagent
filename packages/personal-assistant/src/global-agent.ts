@@ -649,7 +649,7 @@ export class GlobalAgent {
           if (!result.accepted || !result.durable) throw new Error('Legacy delivery notification has no durable admission ACK');
           break;
         }
-        if (prior.terminal?.kind !== 'interrupted' && !(recoverErrors && prior.terminal?.kind === 'error')) break;
+        if (prior.terminal?.kind !== 'interrupted' && !prior.hostInterrupted && !(recoverErrors && prior.terminal?.kind === 'error')) break;
         if (!Number.isSafeInteger(prior.acceptedSeq)) throw new Error('Interrupted legacy notice has no acceptance sequence');
         inputId = `${inputId}:recovery:${prior.acceptedSeq}`;
       }
@@ -664,7 +664,7 @@ export class GlobalAgent {
     for(;;) {
       const evidence=await this.options.runtime.request('session.lookup',{sessionId:binding.sessionId,inputId});
       if(!evidence.accepted) {if(inputId!==original)await this.submitWake(config,binding,inputId);return;}
-      if(evidence.terminal?.kind!=='interrupted')return;
+      if(evidence.terminal?.kind!=='interrupted' && !evidence.hostInterrupted)return;
       // A cold DSH resume closes the interrupted turn; retrying its accepted ID
       // cannot wake it. Give this recovery notice its own durable identity.
       if(!Number.isSafeInteger(evidence.acceptedSeq))throw new Error('Interrupted Inbox wake has no durable acceptance sequence');
