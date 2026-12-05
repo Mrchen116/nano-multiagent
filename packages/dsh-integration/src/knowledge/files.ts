@@ -61,7 +61,8 @@ export class KnowledgeFiles {
     this.skillRoot = join(workspace, '.agents', 'skills');
     this.skillStateRoot = join(this.agentHome, 'maintenance', 'skill-state');
   }
-  private async usagePath(root: string): Promise<string> {
+  /** Return the externalized usage state file path for a Skill root under `maintenance/skill-state/`. */
+  async usagePath(root: string): Promise<string> {
     return join(this.skillStateRoot, `${await skillStateKey(root)}.usage.json`);
   }
   private async curatorStatePath(root: string): Promise<string> {

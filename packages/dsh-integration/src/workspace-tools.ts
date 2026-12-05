@@ -1,6 +1,6 @@
 /** Workspace ownership around native DSH package installation and scoped plugin trees. */
 import { randomUUID } from 'node:crypto';
-import { access, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import ContextRolloverEngine from 'dsh-agent-context';
 import { agentContextBundle, contextTools, initializeContextProfile } from './agent-context.js';
@@ -19,7 +19,6 @@ import { canonicalAgentPath, resolveAgentHome } from './agent-home.js';
 
 const anchor = fileURLToPath(new URL('../package.json', import.meta.url));
 const inside = (root: string, path: string) => { const value = relative(root, path); return value !== '..' && !value.startsWith(`..${sep}`) && !isAbsolute(value); };
-const pathExists = (path: string) => access(path).then(() => true, () => false);
 export type PluginText = string | Record<string, string>;
 export interface WorkspaceToolMetadata { plugin_bundle: string; plugin_title: PluginText }
 interface Mount { ctx: Context; config: AgentConfiguration; tree: EntryTree; namespace: string; baseline: Set<string>; tools: string[]; toolMetadata: Map<string, WorkspaceToolMetadata> }
@@ -84,9 +83,7 @@ export class WorkspaceExtensions {
     }
     const workspace = await realpath(config.workspace);
     const agentHome = await canonicalAgentPath(resolveAgentHome(config, workspace)!);
-    const profileDir = join(agentHome, 'plugins');
-    const skipProfileInit = freshCatalog || (!!process.env.NANO_CONFIGURATION_INSPECTION_ID && !(await pathExists(profileDir)));
-    const owner = skipProfileInit ? undefined : await this.owner(agentHome, workspace);
+    const owner = freshCatalog ? undefined : await this.owner(agentHome, workspace);
     ctx.tools.register({ name: 'plugin_manager',
       description: 'Create, install and manage standard DSH plugins private to this Agent (stored in this Agent Home plugins profile). For plugin development/configuration/debugging, load nano-plugin-development with the skill tool when available; respect disabled Skills. describe_api(topic: tool, prompt, service, events, compaction) returns current public API documentation paths and Nano support boundaries; read the relevant declarations before coding. list_bundles returns installed state and profileDir. install_bundle(target: local bundle directory or package spec), set_bundle(target: bundle name, enabled), remove_bundle(target: bundle name) manage persistent Agent-private bundles. Changes are private to this Agent and do not affect other Agents sharing the same workspace; new independent tool names become available without editing static allowlists. Package replacement retains native restart-required semantics; toggling a bundle is not an online code-upgrade guarantee. Verify application and actual business behavior; failed or restart-required is not live success. Never edit installed package files, runtime.json or the host profile. Agent plugins are trusted local code, not an OS sandbox. approvedBuilds only after explicit user approval for pending build scripts.',
       parameters: { type: 'object', properties: { action: { enum: ['list_bundles', 'describe_api', 'install_bundle', 'set_bundle', 'remove_bundle'] }, topic: { enum: pluginApiTopics }, target: { type: 'string' }, enabled: { type: 'boolean' }, approvedBuilds: { type: 'array', items: { type: 'string' } }, registry: { type: 'string' } }, required: ['action'], additionalProperties: false },

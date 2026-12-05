@@ -176,7 +176,7 @@ it.each(['legacy','document'])('keeps F3 and F4 paused across usage thresholds, 
     await use('second',20);
     expect(await reviews()).toEqual([]);
     expect(await readFile(join(root,'verified-method/SKILL.md'),'utf8')).toBe(content);
-    expect(JSON.parse(await readFile(join(root,'.usage.json'),'utf8'))['verified-method'].use_count).toBeGreaterThanOrEqual(22);
+    expect(JSON.parse(await readFile(await files.usagePath(root),'utf8'))['verified-method'].use_count).toBeGreaterThanOrEqual(22);
     await client.shutdown();client=undefined;
     client=new RuntimeClient({home,cwd:home,env:{NANO_TEST_KEY:'fixture'},onLog:t=>{logs+=t;}});
     registerNoopTaskHosts(client);
