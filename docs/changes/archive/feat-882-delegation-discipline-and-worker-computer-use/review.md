@@ -37,6 +37,6 @@
 - **重要目标和关键设计覆盖**：`spec.md` 全部 4 项 Requirements 与 `design.md` M1 全部 `[reviewer]` / `[worker]` 退出标准均已落实并由独立审查者验证通过。
 - **开放问题 / pending / inconclusive**：无阻断项；真实生产 LLM 在复杂多步工作流 Skill 代码仓中的长期自律遵守效果显式记为受控装配单测之外的待真机观察项。
 - **最终 delta 校对**：3 份 `gateway` delta-spec 经独立审查者判定 `aligned`，已按原文归并至 `docs/specs/gateway/{agent-capabilities,global-agent,tool-approval}.md`（仅更新这 3 份文件的 `> 对齐: feat-882`）。
-- **版本变化后保留 / 补验的判断与依据**：`624cd4041 -> 8001784dd` 仅修改 `design.md` 五端矩阵行，已由独立审查者完成 `closure` 复验并保留代码/Context/delta-spec 结论；随后的 canonical spec 归并、写入 `review.md` 与 `git mv` 归档仅涉及文档收尾，本地重跑 `docs_check.py`、`check_platform_parity.py`、`check_change_unit_archived.py` 与契约测试全绿。
+- **版本变化后保留 / 补验的判断与依据**：`624cd4041 -> 8001784dd` 仅修改 `design.md` 五端矩阵行，已由独立审查者完成 `closure` 复验并保留代码/Context/delta-spec 结论；随后的 canonical spec 归并、写入 `review.md` 与 `git mv` 归档仅涉及文档收尾；CI 复核发现 `dreaming-runtime.test.ts` 匹配句首大写的 `'They do not inherit your conversations or memory'`，仅将 `global-mode.ts` 中 `, but they do not inherit` 拆句为 `. They do not inherit`（零语义变化），`dreaming-runtime.test.ts`（6/6）与 `delegation-context-discipline.test.ts`（2/2）全绿，其余 G1 结论维持 `retained`。
 - **测试资源回收结果**：本轮测试与独立审查使用的所有临时目录（`/tmp/nano-*`）均在 `finally` 中自动清理，未启动任何常驻隔离 E2E 进程；开发 worktree `.worktrees/feat-882-delegation-discipline-and-worker-computer-use` 按 PR 合入前保留规则保留供评审与后续修改。
 - **交付范围与剩余事项**：推送 `unit/feat-882-delegation-discipline-and-worker-computer-use` 并发起面向 `develop` 的 PR，等待远端 CI 全部通过后交棒人工审查与合并（不自动合并）。
