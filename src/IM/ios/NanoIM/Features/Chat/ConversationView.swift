@@ -40,7 +40,12 @@ struct ConversationView: View {
     @State private var dismissedCompletion = false
     @State private var copied = false
     @State private var threadRoot: ChatMessage?
+    @State private var showConversationTasks = false
     @State private var loadingHistory = false
+    private var supportsConversationTasks: Bool {
+        guard let conversation else { return false }
+        return conversation.is_observer != true && conversation.external_source == nil
+    }
     @State private var visibleRootIDs: Set<String> = []
     @State private var highlightedRootID: String?
     @State private var dismissedJump: (conversationID: String, count: Int)?
@@ -350,9 +355,24 @@ struct ConversationView: View {
         .chatContinuityTitle(conversation?.title ?? L("聊天", "Conversation"), store: store,
                              surface: .conversation(conversationID), titleAction: directContact.map { contact in { work.activity = contact } }, loadEarlier: loadEarlier)
         .toolbar(.hidden, for: .tabBar)
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { NavigationLink {
-            ChatInfoView(store: store, conversationID: conversationID, openChat: openChat, openInbox: openInbox)
-        } label: { Image(systemName: "ellipsis") }.tint(NanoTheme.ink).accessibilityLabel(L("聊天详情", "Conversation details")) } }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if supportsConversationTasks {
+                    Button { showConversationTasks = true } label: { Image(systemName: "checklist") }
+                        .tint(NanoTheme.ink)
+                        .accessibilityLabel(L("本会话任务", "Conversation tasks"))
+                }
+                NavigationLink {
+                    ChatInfoView(store: store, conversationID: conversationID, openChat: openChat, openInbox: openInbox)
+                } label: { Image(systemName: "ellipsis") }.tint(NanoTheme.ink).accessibilityLabel(L("聊天详情", "Conversation details"))
+            }
+        }
+        .modifier(ConversationTasksSheetModifier(
+            store: store,
+            conversationID: conversationID,
+            isPresented: $showConversationTasks,
+            openChat: openChat
+        ))
         .task(id: conversationID) {
             if location == nil { await store.openConversation(conversationID) }
             else { store.selectedID = conversationID }

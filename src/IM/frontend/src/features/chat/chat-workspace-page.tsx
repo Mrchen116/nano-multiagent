@@ -7,7 +7,12 @@ import { PersonalAgentDialog } from '../personal-agent/personal-agent-dialog';
 import { FirstUseWelcome } from '../onboarding/first-use-welcome';
 import { PersonalAgentCollaboration } from '../personal-agent/personal-agent-collaboration';
 import { getPersonalAgent, renamePersonalAgent } from '../personal-agent/personal-agent-api';
-import { GroupTaskPanel } from "../tasks/group-task-panel";
+import { ConversationTasksPanel } from "../tasks/conversation-tasks-panel";
+import {
+  readConversationTaskPrefs,
+  writeConversationTaskPrefs,
+  type ConversationTaskFilter,
+} from "../tasks/conversation-tasks-prefs";
 import { listNodes as fetchNodes, type NodeUpdateView } from '../settings/im-settings-api';
 import { nodeUpdateActive } from '../settings/nodes/node-update-panel';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -736,8 +741,48 @@ export function ChatWorkspacePage() {
   const conversationKind = activeConversation
     ? classifyConversationKind(activeConversation)
     : null;
-  const [showTasks, setShowTasks] = useState(false);
+  const [desktopTasksOpen, setDesktopTasksOpen] = useState(() => readConversationTaskPrefs(selfUserId).desktopOpen);
+  const [tasksFilter, setTasksFilter] = useState<ConversationTaskFilter>(() => readConversationTaskPrefs(selfUserId).filter);
+  const [mobileTasksOpen, setMobileTasksOpen] = useState(false);
   const isGroupKind = activeConversation?.type === "group";
+  const supportsConversationTasks = Boolean(
+    activeConversation && !activeConversation.is_observer && !activeConversation.external_source,
+  );
+  const isTasksRailVisible = supportsConversationTasks && (isMobile ? mobileTasksOpen : !threadLocator && desktopTasksOpen);
+
+  useEffect(() => {
+    const prefs = readConversationTaskPrefs(selfUserId);
+    setDesktopTasksOpen(prefs.desktopOpen);
+    setTasksFilter(prefs.filter);
+    setMobileTasksOpen(false);
+  }, [selfUserId]);
+
+  useEffect(() => {
+    setMobileTasksOpen(false);
+  }, [conversationId]);
+
+  function updateDesktopTasksOpen(next: boolean) {
+    setDesktopTasksOpen(next);
+    writeConversationTaskPrefs(selfUserId, { desktopOpen: next, filter: tasksFilter });
+  }
+
+  function updateTasksFilter(next: ConversationTaskFilter) {
+    setTasksFilter(next);
+    writeConversationTaskPrefs(selfUserId, { desktopOpen: desktopTasksOpen, filter: next });
+  }
+
+  function toggleConversationTasks() {
+    if (isMobile) {
+      setMobileTasksOpen(prev => !prev);
+      return;
+    }
+    if (threadLocator) {
+      closeThread();
+      updateDesktopTasksOpen(true);
+      return;
+    }
+    updateDesktopTasksOpen(!desktopTasksOpen);
+  }
 
   // Pre-resolve members + addable agents for GroupSettings so the component stays
   // presentational. Status comes from the nodes cache (same derivation the header
@@ -2079,7 +2124,8 @@ export function ChatWorkspacePage() {
               ? undefined
               : activeConversation.participants.filter(actor => actor.type === 'agent').map(actor => <AgentLifecycleChatNotice key={actor.id} agentId={actor.id} name={actor.display_name || actor.id} deleted={actor.is_deleted} />)}
             onJoin={async () => { await joinConversation(activeConversation.id); await queryClient.invalidateQueries({ queryKey: ["chat"] }); }}
-            onOpenTasks={isGroupKind ? () => setShowTasks(true) : undefined}
+            onOpenTasks={supportsConversationTasks ? toggleConversationTasks : undefined}
+            tasksOpen={isTasksRailVisible}
             conversation={activeConversation}
             historyProcess={selfUserId ? {
               accountId: selfUserId,
@@ -2207,7 +2253,22 @@ export function ChatWorkspacePage() {
         )
       )}
       {showPersonalAgentSetup && personalAgent.data && <PersonalAgentDialog state={personalAgent.data} nodes={nodesQuery.data??[]} onClose={()=>setShowPersonalAgentSetup(false)} onCreated={id=>{setShowPersonalAgentSetup(false);navigate(`/chat/${id}`);}}/>}
-      {showTasks && activeConversation && isGroupKind && <GroupTaskPanel key={`tasks:${activeConversation.id}`} conversationId={activeConversation.id} canCreate={activeConversation.can_write} onClose={() => setShowTasks(false)} />}
+      {isTasksRailVisible && activeConversation && (
+        <ConversationTasksPanel
+          key={`tasks:${selfUserId ?? ""}:${activeConversation.id}`}
+          conversationId={activeConversation.id}
+          canCreate={activeConversation.can_write}
+          mobile={isMobile}
+          filter={tasksFilter}
+          onFilterChange={updateTasksFilter}
+          onClose={() => (isMobile ? setMobileTasksOpen(false) : updateDesktopTasksOpen(false))}
+          onOpenThread={openThread}
+          onRevoked={() => {
+            if (isMobile) setMobileTasksOpen(false);
+            void queryClient.invalidateQueries({ queryKey: ["chat", "conversation-detail", activeConversation.id] });
+          }}
+        />
+      )}
       {showPublicGroups && <PublicGroupsModal groups={publicGroupsQuery.data} pending={publicGroupsQuery.isPending} error={publicGroupsQuery.isError} onRetry={() => void publicGroupsQuery.refetch()} onClose={closePublicGroups} onSelect={chat => { setShowPublicGroups(false); navigate(`/chat/${chat.id}`); }} />}
       {showNewChat && <NewChatModal onClose={() => setShowNewChat(false)} onSelect={openDirectChatWithContact} />}
       {showNewGroup && (

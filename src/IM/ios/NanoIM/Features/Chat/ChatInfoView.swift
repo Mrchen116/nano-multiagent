@@ -82,11 +82,11 @@ struct ChatInfoView: View {
                             CrewdenDestination(title: L("个人助手设置", "Personal assistant settings"), symbol: "slider.horizontal.3")
                         }
                     }
-                    if chat.type == "group" {
-                        NavigationLink { GroupTasksView(client: store.client, conversationID: conversationID) { id, text, threadRootID in
+                    if chat.type == "group" && chat.is_observer != true && chat.external_source == nil {
+                        NavigationLink { ConversationTasksView(client: store.client, conversationID: conversationID, onReference: { id, text, threadRootID in
                             store.prepareTaskReference(conversationID: id, text: text, threadRootID: threadRootID)
                             openChat(id)
-                        } } label: {
+                        }) } label: {
                             CrewdenDestination(title: L("群任务", "Group tasks"), symbol: "checklist")
                                 .padding(.horizontal, 16)
                                 .background(Color("GroupAvatar").opacity(0.68), in: RoundedRectangle(cornerRadius: 14))

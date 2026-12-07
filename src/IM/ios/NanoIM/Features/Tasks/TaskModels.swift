@@ -351,13 +351,43 @@ struct TaskGraphPage: Decodable, Sendable {
 struct TaskActivity: Decodable, Identifiable, Sendable {
     let graph_id: String
     let node_id: String
+    let root_node_id: String?
     let scope_id: String?
     let title: String
     let root_title: String
     let status: String
     let updated_at: String
+    let mode: String?
+    let description: String?
+    let result: String?
+    let proposed_for_user_id: String?
+    let wait: TaskWait?
+    let assignee: ActorRef?
+    let conversation_id: String?
+    let conversation: TaskConversation?
+    let thread_root_id: String?
+    let direct_counts: TaskCounts?
+    let can_edit: Bool?
+    let is_for_me: Bool?
+    let is_cross_chat: Bool?
+    let is_goal_graph: Bool?
+    let child_count: Int?
     var id: String { graph_id + ":" + node_id }
 }
+
+/// Action-priority status order for conversation-scoped task lists (active first, inactive/terminal folded).
+let conversationTaskStatusOrder: [String] = [
+    "proposed", "doing", "waiting", "in_review", "todo",
+    "paused", "backlog", "done", "closed"
+]
+
+let conversationTaskActiveStatuses: Set<String> = [
+    "proposed", "doing", "waiting", "in_review", "todo"
+]
+
+let conversationTaskInitialCollapsed: Set<String> = [
+    "paused", "backlog", "done", "closed"
+]
 
 let taskStatuses = TaskStatusContract.allCases.map(\.rawValue)
 
@@ -625,34 +655,40 @@ extension IMClient {
         return response.items
     }
 
-    func applyTask(_ graph: TaskGraph, operations: [JSONValue], note: String = "", key: String) async throws {
-        try await applyTaskOperations(graphID: graph.graph_id, revision: graph.revision, operations: operations, note: note, key: key)
+    func applyTask(_ graph: TaskGraph, operations: [JSONValue], note: String = "", conversationID: String? = nil, key: String) async throws {
+        try await applyTaskOperations(graphID: graph.graph_id, revision: graph.revision, operations: operations, note: note, conversationID: conversationID, key: key)
     }
 
-    func applyTaskOperations(graphID: String, revision: Int, operations: [JSONValue], note: String = "", key: String = UUID().uuidString) async throws {
-        let body: [String: JSONValue] = [
+    func applyTaskOperations(graphID: String, revision: Int, operations: [JSONValue], note: String = "", conversationID: String? = nil, key: String = UUID().uuidString) async throws {
+        var body: [String: JSONValue] = [
             "base_revision": .number(Double(revision)),
             "request_key": .string(key),
             "operations": .array(operations),
             "change_note": .string(note)
         ]
+        if let conversationID, !conversationID.isEmpty {
+            body["conversation_id"] = .string(conversationID)
+        }
         do {
             let _: JSONValue = try await send("/im/v1/task-graphs/\(graphID.pathComponent)/apply", body: body)
         } catch let apiError as APIError where apiError.status == 409 || apiError.code == "version_conflict" {
             let fresh = try await taskGraph(graphID)
-            let retryBody: [String: JSONValue] = [
+            var retryBody: [String: JSONValue] = [
                 "base_revision": .number(Double(fresh.revision)),
                 "request_key": .string(UUID().uuidString),
                 "operations": .array(operations),
                 "change_note": .string(note)
             ]
+            if let conversationID, !conversationID.isEmpty {
+                retryBody["conversation_id"] = .string(conversationID)
+            }
             let _: JSONValue = try await send("/im/v1/task-graphs/\(graphID.pathComponent)/apply", body: retryBody)
         }
         notifyTaskGraphChanged(graphID)
     }
 
-    func approveTask(graphID: String, revision: Int, nodeID: String, assignee: ActorRef? = nil, note: String = "", key: String = UUID().uuidString) async throws {
-        try await applyTaskOperations(graphID: graphID, revision: revision, operations: [TaskOperations.approve(nodeID: nodeID, assignee: assignee)], note: note, key: key)
+    func approveTask(graphID: String, revision: Int, nodeID: String, assignee: ActorRef? = nil, note: String = "", conversationID: String? = nil, key: String = UUID().uuidString) async throws {
+        try await applyTaskOperations(graphID: graphID, revision: revision, operations: [TaskOperations.approve(nodeID: nodeID, assignee: assignee)], note: note, conversationID: conversationID, key: key)
     }
 
     func createQuickTask(conversationID: String, title: String, key: String = UUID().uuidString) async throws {

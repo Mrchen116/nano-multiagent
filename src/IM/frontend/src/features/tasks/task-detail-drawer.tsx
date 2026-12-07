@@ -32,6 +32,10 @@ export interface TaskDetailDrawerProps {
   error: string;
   returnChatId?: string | null;
   returnMessageId?: string | null;
+  /** Writable conversation context forwarded on in-chat mutations to preserve `last_chat_id` & chat activity. */
+  actionConversationId?: string;
+  /** Allow `onDiscuss` to fall back to `graph.conversation.id` when historical `node.last_chat_id` is empty. */
+  allowFallbackDiscuss?: boolean;
   onClose(): void;
   onSelect(node: TaskNode): void;
   onEnter(node: TaskNode): void;
@@ -117,6 +121,8 @@ function TaskDetailDrawerContent({
   error,
   returnChatId,
   returnMessageId,
+  actionConversationId,
+  allowFallbackDiscuss = false,
   onClose,
   onSelect,
   onEnter,
@@ -200,7 +206,7 @@ function TaskDetailDrawerContent({
     : undefined;
 
   const applyOp = (operations: TaskGraphOperation[]) =>
-    onAct(() => applyTaskOperations(graph, operations));
+    onAct(() => applyTaskOperations(graph, operations, { conversationId: actionConversationId }));
 
   const conversation = graph.conversation;
   const assigneeDisplayName = actorName(node.assignee);
@@ -642,7 +648,7 @@ function TaskDetailDrawerContent({
           )}
         </div>
 
-        {node.last_chat_id ? (
+        {node.last_chat_id || (allowFallbackDiscuss && graph.conversation?.id) ? (
           <button
             type="button"
             className="tasks-pill-btn tasks-pill-btn--soft"

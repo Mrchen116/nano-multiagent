@@ -181,6 +181,7 @@ export interface MessagePaneProps {
   onOpenConfig?(): void;
   onJoin?: () => Promise<void>;
   onOpenTasks?(): void;
+  tasksOpen?: boolean;
   onRename?(title: string): Promise<unknown>;
   /** Send mutation error message, shown as an in-app toast. */
   sendError?: string | null;
@@ -303,6 +304,7 @@ export function MessagePane({
   onOpenConfig,
   onJoin,
   onOpenTasks,
+  tasksOpen,
   onRename,
   sendError,
   selfUserId = null,
@@ -1351,7 +1353,19 @@ export function MessagePane({
           </button>
         )}
         {headerActions}
-        {onOpenTasks && <button type="button" className="chat-pane-config chat-pane-config-icon" onClick={onOpenTasks} aria-label={t("shell.tabs.tasks")} title={t("shell.tabs.tasks")}><ListTodo size={20} strokeWidth={1.7} aria-hidden="true" /></button>}
+        {onOpenTasks && (
+          <button
+            type="button"
+            className="chat-pane-config chat-pane-config-icon chat-pane-tasks-toggle"
+            onClick={onOpenTasks}
+            aria-pressed={Boolean(tasksOpen)}
+            aria-label={t(tasksOpen ? "tasks.conversationPanel.closeAria" : "tasks.conversationPanel.openAria")}
+            title={t(tasksOpen ? "tasks.conversationPanel.closeAria" : "tasks.conversationPanel.openAria")}
+            data-testid="chat-header-tasks-toggle"
+          >
+            <ListTodo size={20} strokeWidth={1.7} aria-hidden="true" />
+          </button>
+        )}
       </header>
       {returnNavigation && <div className="pa-source-return">{returnNavigation}</div>}
 

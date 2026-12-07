@@ -242,11 +242,16 @@ export function useTaskActivity(conversationId: string) {
 }
 
 /** Submit immediate operations against the revision shown by a graph or its summary. */
-export function applyTaskOperations(graph: Pick<TaskGraph, "graph_id" | "revision">, operations: TaskGraphOperation[]) {
+export function applyTaskOperations(
+  graph: Pick<TaskGraph, "graph_id" | "revision">,
+  operations: TaskGraphOperation[],
+  options?: { conversationId?: string },
+) {
   return applyTaskGraph(graph.graph_id, {
     base_revision: graph.revision,
     request_key: randomUuid(),
     change_note: "",
+    ...(options?.conversationId ? { conversation_id: options.conversationId } : {}),
     operations,
   });
 }

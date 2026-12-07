@@ -33,7 +33,19 @@ const goal = card.extend({progress:z.object({done:integer,total:integer}).option
 const sections = z.enum(['needs_you','stashed','active','goals','completed']);
 const focus = z.object({needs_you:z.array(card),stashed:z.array(card),active:z.array(card),goals:z.array(goal),
   completed:z.array(card).optional(),completed_count:integer,counts:z.record(sections,integer),next_cursors:z.record(sections,nullableText)});
-const activity = z.object({graph_id:text,node_id:text,scope_id:nullableText,title:text,root_title:text,status,updated_at:text});
+const activity = card.partial().extend({
+  graph_id: text,
+  node_id: text,
+  scope_id: nullableText,
+  title: text,
+  root_title: text,
+  status,
+  updated_at: text,
+  is_for_me: flag.optional(),
+  is_cross_chat: flag.optional(),
+  is_goal_graph: flag.optional(),
+  child_count: integer.optional(),
+});
 const editable = z.object({ title:text.optional(), description:text.optional(), mode:mode.optional(), status:status.optional(),
   result:text.optional(), links:z.array(text).optional(), order:integer.optional(), wait:wait.nullish(), proposed_for_user_id:text.nullish() });
 const operation = z.discriminatedUnion('op', [

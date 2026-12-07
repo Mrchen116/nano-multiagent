@@ -1922,6 +1922,21 @@
     }
   },
   "tasks": {
+    "conversationPanel": {
+      "heading": "Conversation tasks",
+      "openAria": "Open conversation tasks",
+      "closeAria": "Close conversation tasks",
+      "filterAria": "Filter conversation tasks",
+      "filterAll": "All",
+      "filterMine": "For me",
+      "emptyAllTitle": "No tasks in this conversation",
+      "emptyAllBody": "Create a task here or ask an agent in chat to track work.",
+      "emptyMineTitle": "Nothing assigned to you here",
+      "emptyMineBody": "Switch to All to see other tasks moving in this conversation.",
+      "goalSubtask": "Goal · {{title}}",
+      "goalProgress": "Goal · {{progress}}",
+      "fromChat": "From {{title}}"
+    },
     "changeNote": "Latest change",
     "subtitle": "Goals, structure and results saved from your discussions",
     "targets": "Goals",

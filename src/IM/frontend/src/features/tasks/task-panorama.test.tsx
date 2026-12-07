@@ -248,13 +248,13 @@ describe("panorama, focus pagination, and chat return context", () => {
     expect(router.state.location.pathname).toBe("/chat/home");
   });
 
-  it("opens group activity in the same graph and returns without changing the chat draft", async () => {
+  it("opens conversation task in-place, enters panorama with return_chat, and returns without changing the chat draft", async () => {
     const { GroupTaskPanel } = await import("./group-task-panel");
     const originalFetch = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (url: string) =>
       url.includes("/task-activity")
         ? Response.json({
-            items: [{ graph_id: "tg-1", node_id: "C", scope_id: "root", title: "C Test", root_title: "Video product", status: "todo", updated_at: "2026-09-30T01:00:00Z" }],
+            items: [{ graph_id: "tg-1", node_id: "C", root_node_id: "root", scope_id: "root", title: "C Test", root_title: "Video product", status: "todo", updated_at: "2026-09-30T01:00:00Z", is_for_me: true }],
           })
         : originalFetch(url),
     );
@@ -268,7 +268,9 @@ describe("panorama, focus pagination, and chat return context", () => {
     );
     const client = createTestQueryClient({ queries: { gcTime: 0 } });
     render(withDataRouter(client, router));
-    await userEvent.click(await screen.findByRole("link", { name: /C Test/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /C Test/ }));
+    expect(router.state.location.pathname).toBe("/chat/home");
+    await userEvent.click(await screen.findByRole("button", { name: /Video product/ }));
     expect(router.state.location.pathname).toBe("/tasks/tg-1");
     expect(router.state.location.search).toContain("return_chat=home");
     await userEvent.click(await screen.findByRole("link", { name: "Discuss in chat" }));

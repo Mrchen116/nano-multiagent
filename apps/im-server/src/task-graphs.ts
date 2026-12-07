@@ -773,29 +773,7 @@ export class TaskGraphService {
     if (action === "list") return this.list(user, identity, args);
     if (action === "focus") return this.focus(user, identity, args);
     if (action === "nodes") return this.batchNodes(user, identity, args);
-    if (action === "activity") {
-      const chat = text(args.conversation_id, "conversation_id");
-      if (!this.chat(chat, user)) forbidden();
-      const items: Obj[] = [];
-      for (const row of this.rows(
-        "SELECT a.node_id,a.updated_at,g.document_json FROM task_node_chat_activity a JOIN task_graphs g ON g.graph_id=a.graph_id WHERE a.conversation_id=? ORDER BY a.updated_at DESC",
-        chat,
-      )) {
-        const d = JSON.parse(row.document_json),
-          n = graphNode(d, row.node_id);
-        if (n && this.chat(d.conversation_id, user))
-          items.push({
-            graph_id: d.graph_id,
-            node_id: n.id,
-            scope_id: n.container_id,
-            title: n.title,
-            root_title: graphNode(d, d.root_node_id)!.title,
-            status: n.status,
-            updated_at: row.updated_at,
-          });
-      }
-      return { items };
-    }
+    if (action === "activity") return this.activity(user, identity, args);
     let key = "",
       hash = "";
     const actorKey = `${actor.kind}:${actor.id}`;
@@ -1389,6 +1367,171 @@ export class TaskGraphService {
     if (all) return { items, total: items.length, next_cursor: null };
     const page = taskCardPage(items, limit, identity, after);
     return { items: page.items, total: items.length, next_cursor: page.next };
+  }
+  private isConversationNodeForMe(
+    d: Obj,
+    n: Obj,
+    root: Obj,
+    nodesById: Map<string, Obj>,
+    user: string,
+    userActor: Obj,
+    isOwnPrivateOrAgentDirect: boolean,
+  ): boolean {
+    if (isOwnPrivateOrAgentDirect) return true;
+    const isMe = (ref: Obj | null | undefined) => sameActor(ref ?? null, userActor);
+    const isGoalGraph = root.mode !== "none" || d.nodes.length > 1;
+    if (n.id === root.id && isGoalGraph) {
+      return (
+        isMe(root.created_by) ||
+        isMe(root.assignee) ||
+        d.nodes.some((c: Obj) => isMe(c.assignee)) ||
+        root.proposed_for_user_id === user ||
+        root.wait?.asked_user_id === user
+      );
+    }
+    const parent = n.container_id ? nodesById.get(n.container_id) : null;
+    const parentIsMine = isMe(parent?.assignee ?? null);
+    const createdByMe = isMe(n.created_by);
+    const assignedToMe = isMe(n.assignee);
+    const proposedToMe = n.proposed_for_user_id === user;
+    switch (n.status) {
+      case "proposed":
+        return (
+          proposedToMe ||
+          (!n.proposed_for_user_id &&
+            (assignedToMe || parentIsMine || isMe(root.created_by) || isMe(root.assignee)))
+        );
+      case "in_review":
+        return assignedToMe || createdByMe || parentIsMine || isMe(root.assignee);
+      case "waiting":
+        return assignedToMe || n.wait?.asked_user_id === user || (!n.assignee && createdByMe);
+      case "doing":
+      case "todo":
+        return assignedToMe || (!n.assignee && createdByMe);
+      case "paused":
+      case "backlog":
+        return assignedToMe || proposedToMe || (!n.assignee && createdByMe);
+      case "done":
+      case "closed":
+        return assignedToMe || proposedToMe || createdByMe;
+      default:
+        return assignedToMe || createdByMe;
+    }
+  }
+  private activity(user: string, actor: Obj, args: Obj): Obj {
+    const chat = text(args.conversation_id, "conversation_id");
+    if (!this.chat(chat, user)) forbidden();
+    const account = this.row("SELECT * FROM users WHERE id=?", user)!;
+    const personalSpace = `personal:${account.owner_id}`;
+    const userActor = { type: "user", id: user };
+    const ACTIVE_STATUSES = new Set(["proposed", "doing", "waiting", "in_review", "todo"]);
+    const MAX_ITEMS = 500;
+    const byKey = new Map<string, { item: Obj; isActive: boolean }>();
+    const graphMetaCache = new Map<
+      string,
+      {
+        conversation: Obj;
+        isOwnPrivateOrAgentDirect: boolean;
+        root: Obj;
+        nodesById: Map<string, Obj>;
+        isGoalGraph: boolean;
+      }
+    >();
+
+    const maxIso = (a?: string | null, b?: string | null) => {
+      if (!a) return b ?? "";
+      if (!b) return a;
+      return a >= b ? a : b;
+    };
+
+    const addNode = (d: Obj, spaceId: string, n: Obj, activityUpdatedAt?: string) => {
+      const key = `${d.graph_id}:${n.id}`;
+      const updatedAt = maxIso(n.updated_at ?? d.updated_at, activityUpdatedAt);
+      const existing = byKey.get(key);
+      if (existing) {
+        if (updatedAt > existing.item.updated_at) existing.item.updated_at = updatedAt;
+        return;
+      }
+      let meta = graphMetaCache.get(d.graph_id);
+      if (!meta) {
+        const conversation = this.projection(d, user);
+        const isPersonalChat = spaceId === personalSpace;
+        const isDirectAgentChatForUser =
+          !isPersonalChat && this.directHumanPeerWithAgent(d.conversation_id) === user;
+        const root = graphNode(d, d.root_node_id)!;
+        const nodesById = new Map<string, Obj>(d.nodes.map((x: Obj) => [x.id, x]));
+        meta = {
+          conversation,
+          isOwnPrivateOrAgentDirect: isPersonalChat || isDirectAgentChatForUser,
+          root,
+          nodesById,
+          isGoalGraph: root.mode !== "none" || d.nodes.length > 1,
+        };
+        graphMetaCache.set(d.graph_id, meta);
+      }
+      const projected = this.projectNodeCard(d, n, user, actor, meta.conversation);
+      const childCount = d.nodes.reduce(
+        (count: number, candidate: Obj) => count + Number(candidate.container_id === n.id),
+        0,
+      );
+      const item: Obj = {
+        ...projected,
+        graph_id: d.graph_id,
+        node_id: n.id,
+        scope_id: n.container_id ?? null,
+        title: n.title,
+        root_title: meta.root.title,
+        status: n.status,
+        updated_at: updatedAt,
+        proposed_for_user_id: n.proposed_for_user_id ?? null,
+        is_for_me: this.isConversationNodeForMe(
+          d,
+          n,
+          meta.root,
+          meta.nodesById,
+          user,
+          userActor,
+          meta.isOwnPrivateOrAgentDirect,
+        ),
+        is_cross_chat: d.conversation_id !== chat,
+        is_goal_graph: meta.isGoalGraph,
+        child_count: childCount,
+      };
+      // Prevent root-level wait/proposed_for_user_id spread from summary(d, n) leaking onto child nodes.
+      if (n.wait) item.wait = n.wait;
+      else delete item.wait;
+      byKey.set(key, { item, isActive: ACTIVE_STATUSES.has(n.status) });
+    };
+
+    for (const row of this.rows(
+      "SELECT g.document_json,c.space_id FROM task_graphs g JOIN conversations c ON c.id=g.conversation_id WHERE g.conversation_id=?",
+      chat,
+    )) {
+      const d = JSON.parse(row.document_json);
+      if (!this.chat(d.conversation_id, user)) continue;
+      for (const n of d.nodes as Obj[]) addNode(d, row.space_id, n);
+    }
+
+    for (const row of this.rows(
+      "SELECT a.node_id,a.updated_at,g.document_json,c.space_id FROM task_node_chat_activity a JOIN task_graphs g ON g.graph_id=a.graph_id JOIN conversations c ON c.id=g.conversation_id WHERE a.conversation_id=? ORDER BY a.updated_at DESC",
+      chat,
+    )) {
+      const d = JSON.parse(row.document_json);
+      if (!this.chat(d.conversation_id, user)) continue;
+      const n = graphNode(d, row.node_id);
+      if (n) addNode(d, row.space_id, n, row.updated_at);
+    }
+
+    const compareEntry = (a: { item: Obj }, b: { item: Obj }) =>
+      String(b.item.updated_at).localeCompare(String(a.item.updated_at)) ||
+      String(b.item.graph_id).localeCompare(String(a.item.graph_id)) ||
+      String(b.item.node_id).localeCompare(String(a.item.node_id));
+
+    const activeEntries = [...byKey.values()].filter((e) => e.isActive).sort(compareEntry);
+    const inactiveEntries = [...byKey.values()].filter((e) => !e.isActive).sort(compareEntry);
+    const keptActive = activeEntries.slice(0, MAX_ITEMS);
+    const keptInactive = inactiveEntries.slice(0, Math.max(0, MAX_ITEMS - keptActive.length));
+    return { items: [...keptActive, ...keptInactive].map((e) => e.item) };
   }
   private focus(user: string, actor: Obj, args: Obj): Obj {
     const account = this.row("SELECT * FROM users WHERE id=?", user)!;

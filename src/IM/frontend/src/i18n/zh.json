@@ -1901,6 +1901,21 @@
     }
   },
   "tasks": {
+    "conversationPanel": {
+      "heading": "本会话任务",
+      "openAria": "打开本会话任务",
+      "closeAria": "关闭本会话任务",
+      "filterAria": "筛选本会话任务范围",
+      "filterAll": "全部",
+      "filterMine": "与我有关",
+      "emptyAllTitle": "本会话暂无任务",
+      "emptyAllBody": "新建任务或在对话中请助手记录计划后，会集中显示在这里。",
+      "emptyMineTitle": "当前没有与你相关的任务",
+      "emptyMineBody": "切换到「全部」查看本会话的其他协作进展。",
+      "goalSubtask": "所属目标 · {{title}}",
+      "goalProgress": "目标 · {{progress}}",
+      "fromChat": "来自 {{title}}"
+    },
     "changeNote": "最近变更说明",
     "subtitle": "讨论后保存的目标、结构与结果",
     "targets": "目标",
