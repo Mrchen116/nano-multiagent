@@ -159,6 +159,7 @@ export function apply(ctx) {
     expect(rootOut.system).toContain('Never split the author and independent reviewer');
     expect(rootOut.system).toContain('never load execution or review workflow Skills in the main session');
     expect(rootOut.system).toContain('user and business level');
+    expect(rootOut.system).toContain('When a worker pauses for user clarification, a business decision, or a required user confirmation');
     expect(rootOut.system).toContain('gather those facts and usable materials in the main session first');
     expect(rootOut.system).toContain('public send_message');
     expect(rootOut.system).toContain('task_graph');
@@ -168,14 +169,17 @@ export function apply(ctx) {
     expect(rootOut.system).not.toContain('personal_sources');
     expect(rootOut.system).not.toContain('agent_creation');
 
-    // 2. DSH first-level worker: end-to-end ownership + internal helpers/independent review + worker request_ref hint
+    // 2. DSH first-level worker: end-to-end ownership + internal helpers/independent review + user checkpoint safeguard + worker request_ref hint
     expect(dshWorkerOut.system).toContain('You own the complete delegated matter end-to-end');
     expect(dshWorkerOut.system).toContain('independent reviews or parallel checks');
+    expect(dshWorkerOut.system).toContain('pause and ask your parent to confirm with the user rather than assuming or skipping ahead');
     expect(dshWorkerOut.computerRefDesc).toContain('or when running as a delegated worker');
 
-    // 3. External CLI worker: aligned end-to-end ownership & internal helpers/independent review, no specialized sandbox patch
+    // 3. External CLI worker: aligned end-to-end ownership & internal helpers/independent review + user checkpoint safeguard, no specialized sandbox patch
     expect(cliPrompt).toContain('own the complete assigned matter end-to-end');
     expect(cliPrompt).toContain('independent reviews or parallel checks');
+    expect(cliPrompt).toContain('to split across another worker');
+    expect(cliPrompt).toContain('pause and ask your parent to confirm with the user rather than assuming or skipping ahead');
     expect(cliPrompt).toContain('verification evidence, and any remaining gaps');
     expect(cliPrompt).not.toContain('docs_check');
 
