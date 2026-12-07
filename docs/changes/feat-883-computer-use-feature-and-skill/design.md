@@ -254,6 +254,10 @@ sequenceDiagram
 
 **验收前置**：无外部账号、生产节点或额外外部依赖；本机常规 Node/pnpm/Swift 工具链即可。
 
+## Changelog
+
+- **2026-12-07 (Rebase onto `origin/develop` `ac44fac3f` / `refactor-881-skill-denylist-only`)**：`origin/develop` 已将全仓 Skill 选择收口为单一 `explicit_denylist` 模型并移除 `explicit_allowlist`、`default_discovery` 与 `POST /im/v1/agents/:id/skills/migrate`。实施阶段据此移除 `effectiveSelectedSkills` 与 `migrateSkills` 历史白名单兼容分支，保留 `isImplicitLegacyComputerUse`（针对 `features.computer_use === undefined && tool_allowlist.includes('computer_use') && !skills.includes('nano-computer-use')` 的零迁移存量推导）与 `isComputerUseSkillActive`（Feature 强门控）；同时在 `packages/dsh-integration/src/local-workers/cli-skills.ts` 中对活跃核心 Skill（`nano-computer-use`）排在大量 `lark-*` 之前，避免 8 KiB 目录预算下被截断。
+
 ## Milestones
 
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |

@@ -10,7 +10,7 @@
 #### Scenario: 按需选择
 - **WHEN** 用户关闭「电脑操作」运行特性（`computer_use` Feature：普通 Global / SingleThread 助手默认关闭，新建个人助手 PA 在节点支持时默认开启）
 - **THEN** 对应工具（`computer_use`）与专属内置指导 Skill（`nano-computer-use`）自动联动关闭，普通会话与新委派均不获得该工具入口及专属 Skill；开启该特性时向主会话以及任意显式携带原话引用（`computer_request_ref`）绑定的允许 Worker（包括内置 DSH Worker 与外部 Codex / Claude / Antigravity CLI Worker）激活公开简短工具入口与专属指导 Skill，按需发现动作与输入（后续 `send` 续跑仅在重新传入原话引用时保留挂载，不传时立即回收席位并撤回工具），并在需要交互网页、复用日常登录态或操作原生窗口的任务中主动使用
-- **AND** 存量已通过工具白名单启用 `computer_use` 且未显式保存该特性开关的助手配置（含默认发现、黑名单、历史白名单及重连迁移后的配置），升级后自动兼容识别为「电脑操作」特性开启，无需手工重新配置；新建普通 Global / SingleThread 助手默认关闭该特性，新建个人助手（PA）在目标节点具备必需工具与专属 Skill 时默认开启（缺失时不阻断创建并保持关闭）
+- **AND** 存量已通过工具白名单启用 `computer_use` 且未显式保存该特性开关的助手配置（且未在 Skill 禁用名单中显式禁用 `nano-computer-use`），升级后自动兼容识别为「电脑操作」特性开启，无需手工重新配置；新建普通 Global / SingleThread 助手默认关闭该特性，新建个人助手（PA）在目标节点具备必需工具与专属 Skill 时默认开启（缺失时不阻断创建并保持关闭）
 - **AND** 关闭「电脑操作」特性后，高阶用户若在工具列表中单独重新勾选 `computer_use` 工具，不反向开启「电脑操作」特性，也不恢复 `nano-computer-use` 专属 Skill
 
 *(注：该 Requirement 下其余 Scenario——`两种浏览器身份`、`目标窗口失效与同名多窗口消歧`、`复制和粘贴`——保持不变。)*

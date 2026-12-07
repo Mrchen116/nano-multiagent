@@ -27,7 +27,7 @@
 - **THEN** 该 PA 默认开启「电脑操作」运行特性并联动启用 `computer_use` 工具与 `nano-computer-use` Skill（节点缺少必需工具或 Skill 时保持关闭不阻断创建），用户后续可在设置页随时关闭
 - **WHEN** 用户开启「电脑操作」运行特性并保存
 - **THEN** 自动联动启用 `computer_use` 工具与 `nano-computer-use` Skill，开启态下尝试在工具列表或 Skill 列表中单独关闭任一必需项时被阻断并明确提示依赖「电脑操作」特性；关闭特性后工具、Skill 与 Web/Desktop 就地配对引导卡同步撤回
-- **WHEN** 用户打开升级前已通过工具白名单启用 `computer_use` 的存量助手设置页（含历史白名单与节点重连迁移后的配置）
+- **WHEN** 用户打开升级前已通过工具白名单启用 `computer_use` 的存量助手设置页（且未在 Skill 禁用名单中显式禁用 `nano-computer-use`）
 - **THEN** 「电脑操作」特性自动呈现为开启状态、`nano-computer-use` 呈现为已选中，且提示词预览与其他无关配置项编辑保存均不受阻塞
 - **WHEN** 目标节点不具备电脑操作必需工具或专属 Skill
 - **THEN** Web、Desktop 与 iOS 界面均明确标示该特性当前不可用并禁止新开启（若历史配置已误开则仍允许关闭），阻止保存无效的开启配置
