@@ -1,31 +1,50 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import "../../../i18n";
 import { DirectConversationMenu } from "./direct-conversation-menu";
 import { NewConversationMenu } from "./new-conversation-menu";
 
 /**
- * Reproduce macOS WebKit (WKWebView / Safari) mouse clicks on `<button>` elements:
- * clicking a button does not move keyboard focus onto it; unless `mousedown` is
- * prevented, the previously focused menuitem blurs with `relatedTarget: null`
- * before `mouseup`/`click`, which unmounts the menu if `onBlur` closes eagerly.
+ * Reproduce desktop macOS WebKit (WKWebView / Safari) mouse clicks on `<button>`:
+ * clicking a button does not focus it; unless `mousedown` is prevented, the
+ * currently focused menuitem blurs (`document.activeElement` drops to `body`
+ * with `relatedTarget: null`) before `mouseup`/`click`.
  */
 function clickLikeMacWebKit(target: HTMLElement) {
   const prevActive = document.activeElement;
-  fireEvent.pointerDown(target);
-  const mouseDownAllowed = fireEvent.mouseDown(target);
+  fireEvent.pointerDown(target, { button: 0 });
+  const mouseDownAllowed = fireEvent.mouseDown(target, { button: 0 });
   if (mouseDownAllowed && prevActive instanceof HTMLElement && prevActive !== document.body) {
-    fireEvent.blur(prevActive, { relatedTarget: null });
+    act(() => { prevActive.blur(); });
   }
-  fireEvent.pointerUp(target);
-  fireEvent.mouseUp(target);
+  fireEvent.pointerUp(target, { button: 0 });
+  fireEvent.mouseUp(target, { button: 0 });
   if (target.isConnected) {
     fireEvent.click(target);
   }
 }
 
-describe("useConversationMenu WebKit click & focus dismissal", () => {
-  it("invokes NewConversationMenu items under macOS WebKit button-click blur", () => {
+/**
+ * Reproduce mobile/touch WebKit (iOS Safari) taps on `<button>`:
+ * `pointerup` fires before compatibility `mousedown`, so a pointer-down flag
+ * cleared on `pointerup` cannot guard against `mousedown`-triggered blur.
+ */
+function tapLikeTouchWebKit(target: HTMLElement) {
+  const prevActive = document.activeElement;
+  fireEvent.pointerDown(target, { button: 0, pointerType: "touch" });
+  fireEvent.pointerUp(target, { button: 0, pointerType: "touch" });
+  const mouseDownAllowed = fireEvent.mouseDown(target, { button: 0 });
+  if (mouseDownAllowed && prevActive instanceof HTMLElement && prevActive !== document.body) {
+    act(() => { prevActive.blur(); });
+  }
+  fireEvent.mouseUp(target, { button: 0 });
+  if (target.isConnected) {
+    fireEvent.click(target);
+  }
+}
+
+describe("useConversationMenu WebKit click, tap & focus dismissal", () => {
+  it("invokes NewConversationMenu items under desktop and touch WebKit", () => {
     const onNewChat = vi.fn();
     const onNewGroup = vi.fn();
     const onDiscover = vi.fn();
@@ -50,22 +69,56 @@ describe("useConversationMenu WebKit click & focus dismissal", () => {
     expect(onNewChat).toHaveBeenCalledOnce();
 
     fireEvent.click(trigger);
-    clickLikeMacWebKit(screen.getByRole("menuitem", { name: "Discover public groups" }));
+    tapLikeTouchWebKit(screen.getByRole("menuitem", { name: "Discover public groups" }));
     expect(onDiscover).toHaveBeenCalledOnce();
   });
 
-  it("closes cleanly when clicking the open menu trigger again under macOS WebKit", () => {
+  it("closes cleanly when clicking or tapping the open trigger again under WebKit", () => {
     render(<NewConversationMenu onNewChat={vi.fn()} onNewGroup={vi.fn()} />);
     const trigger = screen.getByRole("button", { name: "New conversation" });
 
+    // Desktop macOS WebKit mouse click on open trigger
     fireEvent.click(trigger);
     expect(screen.getByRole("menu")).toBeInTheDocument();
-
     clickLikeMacWebKit(trigger);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    // Mobile/touch WebKit tap on open trigger (pointerup before compatibility mousedown)
+    fireEvent.click(trigger);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    tapLikeTouchWebKit(trigger);
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
-  it("invokes DirectConversationMenu actions and preserves focus on checkbox toggle under macOS WebKit", () => {
+  it("keeps menu focus intact when dragging off the open trigger on WebKit", () => {
+    render(
+      <div>
+        <NewConversationMenu onNewChat={vi.fn()} onNewGroup={vi.fn()} />
+        <button type="button">Outside</button>
+      </div>
+    );
+    const trigger = screen.getByRole("button", { name: "New conversation" });
+    const outside = screen.getByRole("button", { name: "Outside" });
+
+    fireEvent.click(trigger);
+    const prevActive = document.activeElement as HTMLElement;
+    fireEvent.pointerDown(trigger, { button: 0 });
+    const mouseDownAllowed = fireEvent.mouseDown(trigger, { button: 0 });
+    expect(mouseDownAllowed).toBe(false);
+    if (mouseDownAllowed) {
+      act(() => { prevActive.blur(); });
+    }
+    fireEvent.pointerUp(outside, { button: 0 });
+    fireEvent.mouseUp(outside, { button: 0 });
+
+    const menu = screen.getByRole("menu");
+    expect(menu.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it("invokes DirectConversationMenu actions and keeps menu focus on checkbox toggle under WebKit", () => {
     const onRename = vi.fn().mockResolvedValue(undefined);
     const onOpenConfig = vi.fn();
     const onPreferenceChange = vi.fn().mockResolvedValue(undefined);
@@ -85,9 +138,10 @@ describe("useConversationMenu WebKit click & focus dismissal", () => {
 
     clickLikeMacWebKit(screen.getByRole("menuitemcheckbox", { name: /Pin chat/ }));
     expect(onPreferenceChange).toHaveBeenCalledWith({ is_pinned: true });
-    expect(screen.getByRole("menu")).toBeInTheDocument();
-    // Focus stays inside the menu so Escape still dismisses after checkbox toggle.
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    const menu = screen.getByRole("menu");
+    expect(menu.contains(document.activeElement)).toBe(true);
+    // Dispatch Escape on activeElement (not directly on menu) to prove focus stayed in menu.
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
 
@@ -97,7 +151,7 @@ describe("useConversationMenu WebKit click & focus dismissal", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
-  it("still dismisses on keyboard Tab outside, window blur without pointer press, and outside pointerdown", () => {
+  it("still dismisses on Tab outside, window blur, outside pointerdown, and after secondary-button press", () => {
     render(
       <div>
         <NewConversationMenu onNewChat={vi.fn()} onNewGroup={vi.fn()} />
@@ -112,9 +166,17 @@ describe("useConversationMenu WebKit click & focus dismissal", () => {
     fireEvent.blur(screen.getByRole("menuitem", { name: "New chat" }), { relatedTarget: outside });
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 
-    // Non-pointer blur with relatedTarget=null (e.g. window blur / Tab to browser chrome) still closes.
+    // Window blur / Tab to browser chrome (relatedTarget=null) still closes the menu.
     fireEvent.click(trigger);
-    fireEvent.blur(screen.getByRole("menuitem", { name: "New chat" }), { relatedTarget: null });
+    act(() => { (document.activeElement as HTMLElement).blur(); });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    // Right-click (button=2) inside root without pointerup never blocks subsequent Tab-out dismissal.
+    fireEvent.click(trigger);
+    const firstItem = screen.getByRole("menuitem", { name: "New chat" });
+    fireEvent.pointerDown(firstItem, { button: 2 });
+    expect(fireEvent.mouseDown(firstItem, { button: 2 })).toBe(true);
+    fireEvent.blur(firstItem, { relatedTarget: outside });
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 
     // Clicking outside root closes the menu.
