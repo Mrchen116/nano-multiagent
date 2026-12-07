@@ -33,7 +33,7 @@
 2. **乐观发送与失败重编整段复制粘贴**（`thread-column.tsx:435-489, 348-381` vs `message-pane.tsx:1461-1548`）：
    - 失败长按 450ms、右键菜单、`OptimisticStatusSlot`、`applyReedit`、`handleReedit`、`ReeditConflictDialog` 在两处几乎逐行拷贝（约 90–100 行重复状态机），后续改动极易单边漂移。
 3. **输入器 Composer 重复实现导致能力漂移**（`thread-column.tsx:522-553` vs `message-pane.tsx:1561-1645`）：
-   - 话题输入器缺少 `/` 斜杠命令与 Skill 选择器（`SlashPicker`）、缺少输入框 `@mention` / `/skill` 高亮镜像层（`chat-composer-highlight-mirror`）。
+   - 话题输入器缺少 `/` 斜杠命令与 Skill 选择器（`SlashPicker`）、缺少输入框 `@mention` 高亮镜像层（`chat-composer-highlight-mirror`）。
    - 话题输入器不渲染草稿恢复后的 `pending` 附件，附件上传失败时缺少「仅发送文字」降级按钮；`MentionPicker` 触发未按 `isGroup` 对齐；缺少移动端 `enterKeyHint` 与桌面端快捷键 `title` 提示。
 4. **iOS 端架构对比与小口子**：
    - 原生 iOS `ThreadView.swift` 已直接复用主会话的 `ChatMessageView` 与 `OptimisticBubbleView`，不存在 Web 的壳层分叉；但 `ChatListView.swift:26` 与 `ThreadView.swift:40` 的纯文本预览尚未像 Web `plainPreviewText` 一样解包任务 Markdown 链接与残缺 `<mention` 标签。
@@ -44,7 +44,7 @@
 
 1. **共享消息行与状态/操作体系**：主会话与话题栏复用统一的消息状态条（运行中秒表、耗时、失败态、排队与更新等待提示）、消息操作能力（复制整条、复制代码块、右键/长按菜单、工作轨迹跳转与回复）、系统消息渲染、跨天日期分隔与统一组装的 `MessageContents` 上下文（补齐 `availableMessageIds`、`replacedIds`、`onCopyCode`）。
 2. **共享乐观发送行与失败重编恢复**：抽离单一 `OptimisticMessageRow` + 重编冲突恢复逻辑供主会话与话题栏共用，消除两份重复实现。
-3. **共享输入器 `ChatComposer`**：抽离统一受控输入器，让主会话与话题栏共用草稿输入、高亮镜像层、`@mention`（按 `isGroup` 规则一致）、`/` `SlashPicker`、附件拖拽/粘贴/`pending` 展示/失败「仅发送文字」、引用回复条、IME 回车与快捷键提示。
+3. **共享输入器 `ChatComposer`**：抽离统一受控输入器，让主会话与话题栏共用草稿输入、`@mention` 高亮镜像层、`@mention`（按 `isGroup` 规则一致）、`/` `SlashPicker`、附件拖拽/粘贴/`pending` 展示/失败「仅发送文字」、引用回复条、IME 回车与快捷键提示。
 4. **多端预览文本一致**：同步补齐原生 iOS 会话列表与话题入口纯文本预览对任务 Markdown 链接与 `<mention>` 标签的解包，与 Web `plainPreviewText` 一致。
 
 ## 用户侧验收标准（不变性）
@@ -79,7 +79,7 @@
 
 #### Scenario: 话题输入框具备与主会话一致的高亮、斜杠命令、@规则与附件降级
 - **WHEN** 用户在主会话或话题输入框中输入 `@` 提及成员、输入 `/` 唤起命令或 Skill、粘贴/拖拽附件、在附件上传失败后选择「仅发送文字」、使用中文输入法选词回车或切换会话/话题
-- **THEN** 主会话与话题输入框均正确呈现 `@mention` / `/skill` 高亮镜像层、`SlashPicker`（按会话能力一致）、仅在群聊触发 `@mention` 选择器、已恢复 `pending` 附件与失败后「仅发送文字」降级
+- **THEN** 主会话与话题输入框均正确呈现 `@mention` 高亮镜像层、`SlashPicker`（按会话能力一致）、仅在群聊触发 `@mention` 选择器、已恢复 `pending` 附件与失败后「仅发送文字」降级
 - **AND** 主会话草稿与各话题草稿继续按各自 key 独立保存，互不覆盖；从任务面板或人名卡片追加引用/提及到目标草稿的行为与重构前一致
 
 ### Requirement: 原生 iOS 纯文本预览不泄漏原始任务链接与提及标签
@@ -97,7 +97,7 @@
   - 拟抽离的共享模块：`ChatComposer`、共享消息壳/状态/操作与 `OptimisticMessageRow`、共享 `MessageContents` 渲染装配（具体文件拆分与接口边界在 `design.md` 确定）
   - 相关 CSS 与既有单测/集成测试（`message-pane*.test.tsx`、`thread-column.test.tsx`、`chat-workspace.integration.test.tsx`）
 - **原生 iOS**（`src/IM/ios/NanoIM/Features/Chat/`）：
-  - `ChatListView.swift`、`ThreadView.swift` 及文本预览工具与对应单测（仅补齐纯文本预览解包，iOS 主/话题消息体已复用 `ChatMessageView` 无需大改）
+  - `ChatText.swift`、`ChatListView.swift`、`ThreadView.swift`、`ConversationView.swift` 及对应单测（仅补齐纯文本预览解包与参与者透传，iOS 主/话题消息体已复用 `ChatMessageView` 无需大改）
 - **非目标 / 不变更**：
   - 不变更任何后端 HTTP / WebSocket 协议、数据库 Schema 或 `packages/product-contracts/`。
   - 不改动主会话与话题的视觉风格、路由结构或单右栏互斥规则（已由 `feat-887` 确立）。
