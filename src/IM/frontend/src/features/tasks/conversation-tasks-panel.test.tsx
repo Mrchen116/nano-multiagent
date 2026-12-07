@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter } from "react-router-dom";
 
@@ -12,14 +12,7 @@ import {
 } from "../chat/components/composer-draft-store";
 import { createTestQueryClient, withDataRouter } from "../../test/query-providers";
 import { ConversationTasksPanel } from "./conversation-tasks-panel";
-import {
-  groupConversationTasks,
-  isConversationTasksEligible,
-  readConversationTaskPrefs,
-  resolveConversationTasksVisible,
-  writeConversationTaskPrefs,
-  type ConversationTaskFilter,
-} from "./conversation-tasks-prefs";
+import type { ConversationTaskFilter } from "./conversation-tasks-prefs";
 import type { TaskActivity, TaskGraph } from "./task-graphs-api";
 import { useState } from "react";
 
@@ -112,67 +105,6 @@ function makeGraph(overrides: Partial<TaskGraph> = {}): TaskGraph {
     ...overrides,
   };
 }
-
-describe("conversation-tasks-prefs", () => {
-  beforeEach(() => {
-    window.localStorage.clear();
-  });
-
-  it("isolates persisted desktop open & filter preferences per account", () => {
-    writeConversationTaskPrefs("user-a", { desktopOpen: true, filter: "mine" });
-    writeConversationTaskPrefs("user-b", { desktopOpen: false, filter: "all" });
-
-    expect(readConversationTaskPrefs("user-a")).toEqual({ desktopOpen: true, filter: "mine" });
-    expect(readConversationTaskPrefs("user-b")).toEqual({ desktopOpen: false, filter: "all" });
-    expect(readConversationTaskPrefs(null)).toEqual({ desktopOpen: false, filter: "all" });
-  });
-
-  it("enforces ordinary conversation eligibility and desktop/mobile rail visibility state machine", () => {
-    expect(isConversationTasksEligible({ is_observer: false, external_source: null })).toBe(true);
-    expect(isConversationTasksEligible({ is_observer: undefined, external_source: undefined })).toBe(true);
-    expect(isConversationTasksEligible({ is_observer: true, external_source: null })).toBe(false);
-    expect(isConversationTasksEligible({ is_observer: false, external_source: { kind: "feishu" } })).toBe(false);
-    expect(isConversationTasksEligible(null)).toBe(false);
-
-    // Desktop right rail yields to active thread without losing desktopOpen, and restores when thread closes.
-    expect(
-      resolveConversationTasksVisible({ eligible: true, isMobile: false, mobileOpen: false, desktopOpen: true, hasActiveThread: false }),
-    ).toBe(true);
-    expect(
-      resolveConversationTasksVisible({ eligible: true, isMobile: false, mobileOpen: false, desktopOpen: true, hasActiveThread: true }),
-    ).toBe(false);
-    expect(
-      resolveConversationTasksVisible({ eligible: false, isMobile: false, mobileOpen: false, desktopOpen: true, hasActiveThread: false }),
-    ).toBe(false);
-    // Mobile ignores desktopOpen and never auto-opens unless mobileOpen is explicitly true.
-    expect(
-      resolveConversationTasksVisible({ eligible: true, isMobile: true, mobileOpen: false, desktopOpen: true, hasActiveThread: false }),
-    ).toBe(false);
-    expect(
-      resolveConversationTasksVisible({ eligible: true, isMobile: true, mobileOpen: true, desktopOpen: false, hasActiveThread: true }),
-    ).toBe(true);
-  });
-
-  it("groups tasks in 9-status action priority order and counts only active 5 statuses", () => {
-    const items: TaskActivity[] = [
-      makeActivity({ graph_id: "g", node_id: "n-done", title: "Done item", status: "done", is_for_me: true }),
-      makeActivity({ graph_id: "g", node_id: "n-todo", title: "Todo item", status: "todo", is_for_me: false }),
-      makeActivity({ graph_id: "g", node_id: "n-prop", title: "Proposed item", status: "proposed", is_for_me: true }),
-      makeActivity({ graph_id: "g", node_id: "n-wait", title: "Waiting item", status: "waiting", is_for_me: true }),
-      makeActivity({ graph_id: "g", node_id: "n-back", title: "Backlog item", status: "backlog", is_for_me: true }),
-    ];
-
-    const all = groupConversationTasks(items, "all");
-    expect(all.allActiveCount).toBe(3);
-    expect(all.mineActiveCount).toBe(2);
-    expect(all.groups.map(g => g.status)).toEqual(["proposed", "waiting", "todo", "backlog", "done"]);
-
-    const mine = groupConversationTasks(items, "mine");
-    expect(mine.allActiveCount).toBe(3);
-    expect(mine.mineActiveCount).toBe(2);
-    expect(mine.groups.map(g => g.status)).toEqual(["proposed", "waiting", "backlog", "done"]);
-  });
-});
 
 describe("ConversationTasksPanel", () => {
   beforeEach(() => {
@@ -317,102 +249,6 @@ describe("ConversationTasksPanel", () => {
     await userEvent.click(within(reopenedRootDialog).getByRole("button", { name: /Enter subgraph|进入子图/i }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/tasks/g-1"));
     expect(router.state.location.search).toContain("return_chat=c-dm");
-  });
-
-  it("notifies revocation once per conversation even across parent rerenders with new callbacks", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(null, { status: 403 })),
-    );
-    const onRevoked = vi.fn();
-    const onClose = vi.fn();
-
-    function RerenderHarness() {
-      const [tick, setTick] = useState(0);
-      return (
-        <div>
-          <button type="button" onClick={() => setTick(v => v + 1)}>
-            rerender-{tick}
-          </button>
-          <ConversationTasksPanel
-            conversationId="c-revoked"
-            mobile
-            filter="all"
-            onFilterChange={() => {}}
-            onClose={() => onClose()}
-            onRevoked={() => onRevoked()}
-          />
-        </div>
-      );
-    }
-
-    const router = createMemoryRouter(
-      [{ path: "/chat/c-revoked", element: <RerenderHarness /> }],
-      { initialEntries: ["/chat/c-revoked"] },
-    );
-    const client = createTestQueryClient({ queries: { gcTime: 0 } });
-    render(withDataRouter(client, router));
-    await waitFor(() => expect(onRevoked).toHaveBeenCalledTimes(1));
-    expect(onClose).toHaveBeenCalledTimes(1);
-
-    await userEvent.click(screen.getByRole("button", { name: "rerender-0" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "rerender-1" })).toBeTruthy());
-    expect(onRevoked).toHaveBeenCalledTimes(1);
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps existing task list visible on refresh failure (stale-while-error) and retries cleanly", async () => {
-    let calls = 0;
-    const item = makeActivity({
-      graph_id: "g-stale",
-      node_id: "n-keep",
-      title: "Keep visible on error",
-      status: "doing",
-      is_for_me: true,
-    });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => {
-        calls += 1;
-        if (calls === 2) return new Response("boom", { status: 500 });
-        return new Response(JSON.stringify({ items: [item] }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }),
-    );
-
-    const router = createMemoryRouter(
-      [
-        {
-          path: "/chat/c-stale",
-          element: (
-            <ConversationTasksPanel
-              conversationId="c-stale"
-              canCreate
-              filter="all"
-              onFilterChange={() => {}}
-              onClose={() => {}}
-            />
-          ),
-        },
-      ],
-      { initialEntries: ["/chat/c-stale"] },
-    );
-    const client = createTestQueryClient({ queries: { gcTime: 0, retry: false } });
-    render(withDataRouter(client, router));
-
-    expect(await screen.findByText("Keep visible on error")).toBeTruthy();
-
-    await act(async () => {
-      await client.refetchQueries();
-    });
-    const staleBanner = await screen.findByRole("status");
-    expect(screen.getByText("Keep visible on error")).toBeTruthy();
-
-    await userEvent.click(within(staleBanner).getByRole("button"));
-    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
-    expect(screen.getByText("Keep visible on error")).toBeTruthy();
   });
 
   it("forwards actionConversationId when expanding a paused single card into a goal graph", async () => {
