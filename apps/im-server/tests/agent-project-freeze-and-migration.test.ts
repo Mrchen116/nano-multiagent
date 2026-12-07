@@ -180,7 +180,8 @@ it('atomically freezes and unfreezes lost external 1:1 DMs on group membership c
     profile_version: 1,
     display_name: '家庭健康助手',
     collaboration_scope: 'team',
-    skills: ['nano-ongoing-work'],
+    skills: [],
+    skills_selection_mode: 'explicit_denylist',
     tool_allowlist: taskTools,
     features: taskFeatures,
   })).statusCode).toBe(200);
@@ -223,7 +224,8 @@ it('atomically freezes and unfreezes lost external 1:1 DMs on group membership c
     profile_version: 2,
     display_name: '家庭健康助手',
     collaboration_scope: 'project',
-    skills: ['nano-ongoing-work'],
+    skills: [],
+    skills_selection_mode: 'explicit_denylist',
     tool_allowlist: taskTools,
     features: taskFeatures,
   })).statusCode).toBe(200);

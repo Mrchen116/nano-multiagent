@@ -52,7 +52,7 @@ beforeEach(() => {
   role = {content: "", version: null};
   config = {
     agent_id: "agent-core-1", owner_id: "owner-1", display_name: "Core Planner", description: "Milestone execution coordinator",
-    skills: ["tdd-execution-worker", "playwright"], skills_selection_mode: "explicit_allowlist", tool_allowlist: ["bash", "read_file"],
+    skills: ["plan"], skills_selection_mode: "explicit_denylist", tool_allowlist: ["bash", "read_file"],
     collaboration_scope: "team", default_model: null, model_fallbacks: [], reasoning_effort: null,
     workspace_root: "/Users/demo/nano-assistant/workspace/agent-core-1", workspace_is_default: true,
     profile_version: 12, node_id: "node-1", node_name: "MacBook", updated_at: "2026-03-13T10:00:00Z",
@@ -154,7 +154,7 @@ it("loads settings and saves edited profile, allowlists and the explicit model e
   await user.click(screen.getByRole("button", {name: /^bash$/i}));
   await user.click(screen.getByRole("button", {name: /^Save Agent$/}));
   await waitFor(() => expect(screen.getByLabelText("Profile Version")).toHaveValue("v13"));
-  expect(JSON.parse(patches()[0][1].body)).toMatchObject({profile_version: 12, display_name: "Core Planner X", approval_mode: "codex", skills: ["tdd-execution-worker", "plan"], skills_selection_mode: "explicit_allowlist", tool_allowlist: ["read_file"], default_model: null, reasoning_effort: "max"});
+  expect(JSON.parse(patches()[0][1].body)).toMatchObject({profile_version: 12, display_name: "Core Planner X", approval_mode: "codex", skills: ["playwright"], skills_selection_mode: "explicit_denylist", tool_allowlist: ["read_file"], default_model: null, reasoning_effort: "max"});
 });
 
 it("keeps saved settings readable and blocks editing when live capabilities are unavailable", async () => {
@@ -315,22 +315,20 @@ it("lets offline users expand saved fallback models without editing", async () =
 
 it("retains missing catalog selections and requires explicit correction before save", async () => {
   config.default_model = "retired:primary"; config.model_fallbacks = ["retired:fallback"];
-  config.tool_allowlist = ["retired-tool"]; config.skills = ["retired-skill"]; config.skills_selection_mode = "explicit_allowlist";
+  config.tool_allowlist = ["retired-tool"]; config.skills = ["retired-disabled-skill"]; config.skills_selection_mode = "explicit_denylist";
   const user = userEvent.setup(); open();
   fireEvent.change(await screen.findByLabelText("Display Name"), {target: {value: "Kept draft"}});
   await user.click(screen.getByTestId("pill-selector-tools-toggle"));
   expect(screen.getByRole("button", {name: "retired-tool"})).toHaveAttribute("aria-pressed", "true");
-  expect(screen.getByRole("button", {name: "retired-skill"})).toHaveAttribute("aria-pressed", "true");
-  expect(screen.getAllByText(/No longer available/i)).toHaveLength(3);
+  expect(screen.getAllByText(/No longer available/i)).toHaveLength(2);
   expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeDisabled();
   await user.selectOptions(screen.getByLabelText("Default Model"), "codex_oauth:gpt-5.5");
   await user.click(screen.getByRole("button", {name: /Fallbacks.*1/i}));
   await user.click(screen.getByRole("button", {name: /^Remove$/i}));
   await user.click(screen.getByRole("button", {name: "retired-tool"}));
-  await user.click(screen.getByRole("button", {name: "retired-skill"}));
   await user.click(screen.getByRole("button", {name: /^Save Agent$/}));
   await waitFor(() => expect(patches()).toHaveLength(1));
-  expect(JSON.parse(patches()[0][1].body)).toMatchObject({display_name: "Kept draft", skills: [], skills_selection_mode: "explicit_allowlist", tool_allowlist: [], model_fallbacks: []});
+  expect(JSON.parse(patches()[0][1].body)).toMatchObject({display_name: "Kept draft", skills: ["retired-disabled-skill"], skills_selection_mode: "explicit_denylist", tool_allowlist: [], model_fallbacks: []});
 });
 
 it("keeps independently captured heartbeat and prompt bodies after online read failures", async () => {

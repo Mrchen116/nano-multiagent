@@ -16,9 +16,9 @@ const fields = {
   model_fallbacks:'Ordered model names, excluding the primary model.',reasoning_effort:'A level declared by the chosen model, or null for its default.',
   approval_mode:'cc, codex, or null to follow the target computer.',
   worker_policy:'Optional worker runtime/model policy for global agents, or null to inherit the target computer enabled runtimes.',
-  skills:'Skill names from the target catalog.',skills_selection_mode:'explicit_allowlist, explicit_denylist, or default_discovery.',
+  skills:'Disabled skill names (denylist). Leave [] to enable all discovered skills; do NOT populate from capabilities.skills[].default_on—only list skills you want to disable.',skills_selection_mode:'Always "explicit_denylist".',
   tool_allowlist:'Tool names from the target catalog. Enabled Features require their declared dependencies.',
-  features:'Boolean settings by capabilities.features[].key. Include required Features, tools and Skills together.',
+  features:'Boolean settings by capabilities.features[].key. Include required Features and tools together, and do NOT put required Skills into configuration.skills (skills is a denylist).',
   collaboration_scope:"team (default: visible to team colleagues for direct and group collaboration), project (project-scoped: visible, direct-messageable, and Work-transparent only to team members currently sharing an active private group with this Agent), or owner_only (private: hidden from colleagues; communicates only with the owner and the owner's own Agents).",
   workspace_root:'null uses the target computer default; custom paths are validated by that computer.',
   confirm_existing_workspace:'true only after the owner explicitly confirms using the specified existing directory; never overwrite its contents.',
@@ -52,8 +52,8 @@ export class PersonalAgentCreation {
       const dependencies=roleFeatures.filter(feature=>features[feature.key]);
       const defaults={work_mode:'global',collaboration_scope:'team',default_model:null,
         model_fallbacks:[],reasoning_effort:null,approval_mode:null,worker_policy:null,workspace_root:null,features,
-        skills_selection_mode:'explicit_allowlist',
-        skills:[...new Set([...capabilities.skills.filter((s:Row)=>s.default_on).map((s:Row)=>s.name),...dependencies.flatMap(feature=>feature.requires.skills)])],
+        skills_selection_mode:'explicit_denylist' as const,
+        skills:[] as string[],
         tool_allowlist:sanitizeStaticToolAllowlist(
           [...capabilities.tools.filter((t:Row)=>t.default_on && t.source_group!=='workspace').map((t:Row)=>t.name),...dependencies.flatMap(feature=>feature.requires.tools)],
           'global',

@@ -87,7 +87,7 @@ describe('worker-runtimes contracts', () => {
       default_model: 'deepseek:deepseek-chat',
       tool_allowlist: ['bash'],
       skills: [],
-      skills_selection_mode: 'default_discovery',
+      skills_selection_mode: 'explicit_denylist',
       workspace_root: '/tmp/ws',
       work_mode: 'global',
       features: {

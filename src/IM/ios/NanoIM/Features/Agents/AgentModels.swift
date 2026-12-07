@@ -78,7 +78,7 @@ struct AgentConfig: Codable, Sendable, Equatable {
         var value = AgentDraft()
         value.agent_id = agent_id; value.display_name = display_name; value.description = description
         value.skills = skills ?? []
-        value.skills_selection_mode = skills_selection_mode ?? (value.skills.isEmpty ? "default_discovery" : "explicit_allowlist")
+        value.skills_selection_mode = "explicit_denylist"
         value.tool_allowlist = tool_allowlist; value.collaboration_scope = collaboration_scope
         value.default_model = default_model ?? ""; value.model_fallbacks = model_fallbacks
         value.reasoning_effort = reasoning_effort ?? ""; value.work_mode = work_mode
@@ -124,8 +124,7 @@ struct AgentDraft: Equatable, Sendable {
     var heartbeat = AgentHeartbeat()
 
     func enabledSkills(candidates: [String]) -> [String] {
-        if skills_selection_mode == "explicit_denylist" { return candidates.filter { !skills.contains($0) } }
-        return skills_selection_mode == "default_discovery" ? candidates : skills
+        candidates.filter { !skills.contains($0) }
     }
     func isFeatureEnabled(_ feature: AgentFeature) -> Bool {
         if let explicit = features[feature.key] { return explicit }
@@ -232,9 +231,8 @@ struct AgentDraft: Equatable, Sendable {
         return nil
     }
     func previewPayload(capabilities: AgentCapabilities?, creating: Bool, customWorkspace: Bool, personal: Bool = false) -> [String: JSONValue] {
-        let skillIDs = skills_selection_mode == "default_discovery" ? capabilities?.skills.map(\.name) ?? [] : skills
         let resolvedFeatures = effectiveFeatures(capabilities: capabilities, personal: personal)
-        var body: [String: JSONValue] = ["scenario": .string("direct"), "features": .object(resolvedFeatures.mapValues(JSONValue.bool)), "tool_ids": .array(effectiveTools(capabilities: capabilities, personal: personal).map(JSONValue.string)), "skill_ids": .array(skillIDs.map(JSONValue.string)), "skills_selection_mode": .string(skills_selection_mode), "work_mode": .string(work_mode)]
+        var body: [String: JSONValue] = ["scenario": .string("direct"), "features": .object(resolvedFeatures.mapValues(JSONValue.bool)), "tool_ids": .array(effectiveTools(capabilities: capabilities, personal: personal).map(JSONValue.string)), "skill_ids": .array(skills.map(JSONValue.string)), "skills_selection_mode": .string("explicit_denylist"), "work_mode": .string(work_mode)]
         body["heartbeat_enabled"] = .bool(resolvedFeatures["heartbeat"] ?? false)
         body["cron_enabled"] = .bool(resolvedFeatures["cron_scheduling"] ?? false)
         if creating {

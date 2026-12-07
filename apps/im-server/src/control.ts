@@ -31,8 +31,21 @@ const serializeCandidateJson = (v: unknown) =>
     /[\u007f-\uffff]/g,
     (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
-export const selection = (mode: string | null, skills: string[] | null) =>
-  mode ?? (skills?.length ? "explicit_allowlist" : "default_discovery");
+export function requireDenylistMode(mode: string | null | undefined, context: string): 'explicit_denylist' {
+  if (mode !== 'explicit_denylist') {
+    throw new Error(`Unmigrated skills_selection_mode (${String(mode)}) on ${context}; run refactor-881 one-time migration`);
+  }
+  return 'explicit_denylist';
+}
+export function selection(mode: string | null | undefined, skills: string[] | null): 'explicit_denylist' {
+  if (mode != null && mode !== 'explicit_denylist') {
+    throw new Error('Invalid skills_selection_mode');
+  }
+  if (mode == null && Array.isArray(skills) && skills.length > 0) {
+    throw new Error('Invalid skills_selection_mode');
+  }
+  return 'explicit_denylist';
+}
 function heartbeat(v: unknown): string | null {
   if (typeof v !== "string" || !v.trim()) return null;
   try {
@@ -87,7 +100,7 @@ export function gatewayCandidate(c: AgentConfigurationFields): AgentConfiguratio
   if ("skills" in c || "skills_selection_mode" in c)
     p.skills_selection_mode = Array.isArray(p.skills)
       ? selection(c.skills_selection_mode ?? null, p.skills)
-      : (c.skills_selection_mode ?? null);
+      : (c.skills_selection_mode == null ? null : selection(c.skills_selection_mode, null));
   if ("confirm_existing_workspace" in c)
     p.confirm_existing_workspace = c.confirm_existing_workspace === true;
   if (p.skills) p.skills = p.skills.filter(name => name !== 'skill-creator');
@@ -118,7 +131,7 @@ export interface AgentProfileView extends Omit<ConfigurationCandidate, 'initial_
   updated_at: string;
   heartbeat_json: string | null;
   skills: string[] | null;
-  skills_selection_mode: string | null;
+  skills_selection_mode: 'explicit_denylist';
   tool_allowlist: string[];
   model_fallbacks: string[];
   features: Record<string, boolean>;
@@ -133,10 +146,10 @@ function storedFeatures(json: string): Record<string, boolean> {
   return Object.fromEntries(Object.entries(fields.features!).filter(([key]) => !['memory_curation','skill_creation'].includes(key)));
 }
 /** Project public fields once; callers never expose the SQLite JSON columns. */
-export function profileResponse(p: AgentProfileRecord, mirror = false): AgentProfileView {
+export function profileResponse(p: AgentProfileRecord, _mirror = false): AgentProfileView {
   const rawSkills: unknown = JSON.parse(p.skills_json);
   const skills = rawSkills === null ? null : storedStrings(p.skills_json);
-  const skillMode = p.skills_selection_mode ?? (skills?.includes('skill-creator') ? selection(null, skills) : null);
+  const skillMode = requireDenylistMode(p.skills_selection_mode, `agent_profiles(${p.agent_id})`);
   return {
     agent_id:p.agent_id, owner_id:p.owner_id, space_id:p.space_id, node_id:p.node_id,
     ...(p.avatar_variant == null ? {} : {avatar_variant:p.avatar_variant}),
@@ -144,7 +157,7 @@ export function profileResponse(p: AgentProfileRecord, mirror = false): AgentPro
     default_model:p.default_model, reasoning_effort:p.reasoning_effort, approval_mode:p.approval_mode,
     work_mode:p.work_mode, worker_policy:p.worker_policy_json ? normalizeAgentWorkerPolicy(JSON.parse(p.worker_policy_json)) : null, workspace_root:p.workspace_root, profile_version:p.profile_version,
     updated_at:p.updated_at, heartbeat_json:p.heartbeat_json,
-    skills:skills?.filter(name => name !== 'skill-creator') ?? null, skills_selection_mode:mirror ? skillMode : selection(skillMode, skills),
+    skills:skills?.filter(name => name !== 'skill-creator') ?? null, skills_selection_mode:skillMode,
     tool_allowlist:storedStrings(p.tool_allowlist_json), model_fallbacks:storedStrings(p.model_fallbacks_json),
     features:storedFeatures(p.features_json),
     workspace_is_default:p.workspace_is_default == null ? null : !!p.workspace_is_default,
@@ -448,7 +461,7 @@ export class ConfigOperations {
         c.display_name || op.agent_id,
         c.description ?? "",
         JSON.stringify(c.skills ?? []),
-        c.skills_selection_mode ?? null,
+        c.skills_selection_mode ?? "explicit_denylist",
         JSON.stringify(c.tool_allowlist ?? []),
         c.collaboration_scope ?? "team",
         c.default_model ?? null,

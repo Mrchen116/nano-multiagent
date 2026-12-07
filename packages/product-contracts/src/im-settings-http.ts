@@ -36,7 +36,6 @@ export const settingsHttp = {
   timezone:imJsonOperation('/im/v1/me/timezone','PATCH',timezone,timezone),
   policies:imJsonOperation('/im/v1/policies','GET',policy), updatePolicies:imJsonOperation('/im/v1/policies','PATCH',policy,policy),
   nodeConfig:imJsonOperation('/im/v1/nodes/:node_id/config','PATCH',nodeInfo,patchNode),
-  migrateSkills:imJsonOperation(`${agent}/skills/migrate`,'POST',profile,z.object({profile_version:z.int()}).strict()),
   lifecycle:imJsonOperation(`${agent}/lifecycle`,'GET',lifecycle),
   changeLifecycle:imJsonOperation(`${agent}/lifecycle`,'PUT',lifecycle,requestId.extend({enabled:z.boolean(),expected_revision:z.int()})),
   retryLifecycle:imJsonOperation(`${agent}/lifecycle/retry`,'POST',lifecycle,requestId),

@@ -324,8 +324,8 @@ it('expands mode-aware defaults in createAgent and avoids proactive_planning dea
   });
   expect(createdSingle.work_mode).toBe('single_thread');
   expect(createdSingle.features).not.toHaveProperty('proactive_planning');
-  expect(createdSingle.skills).not.toContain('nano-proactive-care');
-  expect(createdSingle.skills).toContain('nano-memory');
+  expect(createdSingle.skills).toEqual([]);
+  expect(createdSingle.skills_selection_mode).toBe('explicit_denylist');
 
   const createdGlobal = await createAgent(ctx, 'o1', 'n', {
     agent_id: 'emp-global',
@@ -335,7 +335,8 @@ it('expands mode-aware defaults in createAgent and avoids proactive_planning dea
   });
   expect(createdGlobal.work_mode).toBe('global');
   expect(createdGlobal.features.proactive_planning).toBe(true);
-  expect(createdGlobal.skills).toContain('nano-proactive-care');
+  expect(createdGlobal.skills).toEqual([]);
+  expect(createdGlobal.skills_selection_mode).toBe('explicit_denylist');
 
   // Turning off task_graph on single_thread succeeds without required_by_feature deadlock from proactive_planning
   const singleRecord = readAgentProfile(db, 'helper-single', 'o1')!;

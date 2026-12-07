@@ -26,7 +26,7 @@ const original = (inputId: string): Original => ({ inputId, conversationId: 'wir
 // Controlled Anthropic SSE proves real native assembly/serialization and actual
 // tool consumption, not autonomous model behavior. Two cells are not a cross product.
 it.each([
-  { label: 'default document / empty allowlist / native window reset', legacy: false, windows: true, modelRequested: false },
+  { label: 'default document / denylist all optional / native window reset', legacy: false, windows: true, modelRequested: false },
   { label: 'default document / model-requested window reset', legacy: false, windows: true, modelRequested: true },
   { label: 'explicit legacy / creator denylist / native summarization', legacy: true, windows: false, modelRequested: false },
 ])('revalidates Memory, fixed P9/creator and Task scope on HTTP after $label', async ({ legacy, windows, modelRequested }) => {
@@ -194,7 +194,7 @@ it.each([
         features: { intelligent_ui: false, task_graph: true, dreaming: false, memory_curation: legacy, skill_creation: false, cron_scheduling: false, heartbeat: false },
         toolAllowlist: ['skill', 'read', 'task_graph', ...(!legacy ? ['memory_maintenance'] : [])],
         skillRoots: [{ path: skills, source: 'workspace' }, { path: builtin, source: 'builtin' }], skillSelection: legacy
-          ? { mode: 'explicit_denylist', names: ['skill-creator', 'optional'] } : { mode: 'explicit_allowlist', names: [] } };
+          ? { mode: 'explicit_denylist', names: ['skill-creator', 'optional'] } : { mode: 'explicit_denylist', names: ['optional'] } };
       await runtime.rpc.request('initialize', { protocol: 1, agents: [config], bindings: [binding] });
       await runtime.rpc.request('session.ensure', binding);
       return runtime;

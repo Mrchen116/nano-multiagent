@@ -109,7 +109,7 @@ const directResults={
   'task.execution.frozen_schedules':z.object({schedule_ids:strings}),
 };
 const creationOptions=z.object({node_id:id,recommended_node_id:id,nodes:z.array(z.object({node_id:id,node_name:text.nullable(),alias:text.nullable(),status:text})),
-  capabilities:controlHttp.nodeCatalog.response,configuration_fields:record,defaults:z.object({work_mode:text,collaboration_scope:text,skills_selection_mode:text,
+  capabilities:controlHttp.nodeCatalog.response,configuration_fields:record,defaults:z.object({work_mode:text,collaboration_scope:text,skills_selection_mode:z.literal('explicit_denylist'),
     features:z.record(text,flag),skills:strings,tool_allowlist:strings})});
 const singleContext=z.object({current:evidence,previous:z.array(evidence),reply_target:evidence.optional(),omissions:z.array(unavailable)});
 const batchContext=z.discriminatedUnion('source_allowed',[z.object({source_allowed:z.literal(false)}),

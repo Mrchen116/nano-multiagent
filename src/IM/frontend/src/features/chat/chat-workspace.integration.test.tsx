@@ -160,7 +160,7 @@ type UploadOutcome = { status: number; body?: string } | { error: Error } | null
 
 function mockFetch(opts: {
   distillerVisible?: boolean;
-  skillsSelectionMode?: "default_discovery" | "explicit_allowlist";
+  disabledSkills?: string[];
   toolAllowlist?: string[];
   dynamicAgentState?: () => {
     profileVersion: number;
@@ -173,7 +173,7 @@ function mockFetch(opts: {
   uploadOutcomes?: UploadOutcome[];
 } = {}) {
   const distillerVisible = opts.distillerVisible ?? true;
-  const skillsSelectionMode = opts.skillsSelectionMode;
+  const disabledSkills = opts.disabledSkills ?? [];
   const toolAllowlist = opts.toolAllowlist ?? ["skill"];
   const skillViewToolVisible = opts.skillViewToolVisible ?? true;
   const skillViewDefaultOn = opts.skillViewDefaultOn ?? true;
@@ -267,8 +267,8 @@ function mockFetch(opts: {
         owner_id: "u-self",
         display_name: agentId === "a-writer" ? "Writer" : "Planner",
         description: "",
-        skills: [],
-        ...(skillsSelectionMode ? { skills_selection_mode: skillsSelectionMode } : {}),
+        skills: disabledSkills,
+        skills_selection_mode: "explicit_denylist",
         tool_allowlist: dynamicAgentState?.toolAllowlist ?? toolAllowlist,
         collaboration_scope: "team",
         default_model: null, reasoning_effort: null,
@@ -1059,9 +1059,9 @@ describe("ChatWorkspacePage — integration", () => {
     expect(postedConversation).toBeUndefined();
   });
 
-  it("does not prefill distillation when the execution agent explicitly selects zero skills", async () => {
+  it("does not prefill distillation when the execution agent disables conversation-skill-distiller", async () => {
     const user = userEvent.setup();
-    fetchSpy = mockFetch({ skillsSelectionMode: "explicit_allowlist" });
+    fetchSpy = mockFetch({ disabledSkills: ["conversation-skill-distiller"] });
     vi.stubGlobal("fetch", fetchSpy);
 
     renderAtRoute("/chat");

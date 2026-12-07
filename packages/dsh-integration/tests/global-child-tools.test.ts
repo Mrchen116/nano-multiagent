@@ -180,7 +180,7 @@ it.each([false,true])('gives Global workers native work tools and native nested 
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
   const config={agentId:'worker-owner',displayName:'ROOT_IDENTITY_SENTINEL',revision:'1',mode:'global',workspace:home,
     provider:'fixture',model:'fixture',toolAllowlist:['subagent','send_message','read','write','skill',...(personal?['agent_creation']:[])],
-    skillRoots:[{path:join(home,'skills'),source:'workspace'}],skillSelection:{mode:'explicit_allowlist',names:['nano-interactive-ui','worker-old']},
+    skillRoots:[{path:join(home,'skills'),source:'workspace'}],skillSelection:{mode:'explicit_denylist',names:['worker-new']},
     features:{task_graph:false,intelligent_ui:true,memory_curation:false,skill_creation:false,heartbeat:true,cron_scheduling:false},
     approval:{dangerouslySkipPermissions:true},...(personal?{personal:{bindingId:'binding',ownerId:'owner',conversationId:'dm',epoch:1}}:{})};
   const withoutCache=(value:unknown)=>JSON.parse(JSON.stringify(value,(key,item)=>key==='cache_control'?undefined:item));
@@ -337,7 +337,7 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o,next){const age
     await replay('rename', () => apply('rename', {displayName:'ROOT_RENAMED_SENTINEL'}), [['system'],[]]);
     await replay('feature', () => apply('feature', {features:{...config.features,intelligent_ui:false}}), [['system'],[]]);
     await replay('skill', () => apply('skill', {
-      skillSelection:{mode:'explicit_allowlist',names:['worker-new']},
+      skillSelection:{mode:'explicit_denylist',names:['nano-interactive-ui','worker-old']},
     }), [[],[]], 'worker-new');
     await replay('workspace', () => writeFile(join(home,'AGENTS.md'),'UPDATED_WORKSPACE_SENTINEL'),
       [[],[]], 'UPDATED_WORKSPACE_SENTINEL');

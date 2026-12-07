@@ -49,6 +49,9 @@ export class NodeConfiguration {
     normalizeNodeWorkerRuntimes(value.gateway?.worker_runtimes, value.gateway?.worker_runtime);
     value.agents=value.agents.filter(agent=>deletions.get(agent.agent_id)!==true);
     for (const agent of value.agents) {
+      if (agent.skills_selection_mode !== 'explicit_denylist') {
+        throw new Error(`Unmigrated skills_selection_mode (${String(agent.skills_selection_mode)}) for agent ${agent.agent_id} in ${path}; run refactor-881 one-time migration`);
+      }
       agent.workspace_root=resolve(agent.workspace_root??config.defaultWorkspace(agent.agent_id));
       if (!deletions.has(agent.agent_id)) await mkdir(agent.workspace_root,{recursive:true});
       agent.knowledge=normalizeKnowledge(agent.knowledge, agent.features);
@@ -98,8 +101,12 @@ export class NodeConfiguration {
   }
   current(agentId: string): CanonicalAgentConfiguration | undefined {
     const agent = this.value.agents.find(agent => agent.agent_id === agentId);
-    return agent ? canonicalAgentConfiguration({ ...agent, display_name: agent.title ?? agent.display_name ?? agent.agent_id,
-      skills: agent.skills ?? [], heartbeat_json: agent.heartbeat ? JSON.stringify(agent.heartbeat) : null }) : undefined;
+    if (!agent) return undefined;
+    if (agent.skills_selection_mode !== 'explicit_denylist') {
+      throw new Error(`Unmigrated skills_selection_mode (${String(agent.skills_selection_mode)}) for agent ${agent.agent_id}; run refactor-881 one-time migration`);
+    }
+    return canonicalAgentConfiguration({ ...agent, display_name: agent.title ?? agent.display_name ?? agent.agent_id,
+      skills: agent.skills ?? [], skills_selection_mode: 'explicit_denylist', heartbeat_json: agent.heartbeat ? JSON.stringify(agent.heartbeat) : null });
   }
   /** Return the cached node-level approval policy inherited before Agent overrides.
    * Args:
@@ -160,7 +167,7 @@ export class NodeConfiguration {
       approval, knowledge: { ...normalizeKnowledge(this.value.agents.find(item => item.agent_id === agent.agent_id)?.knowledge, this.value.agents.find(item => item.agent_id === agent.agent_id)?.features ?? agent.features), globalSkillRoot: join(homedir(), '.agents', 'skills') },
       toolAllowlist: agent.tool_allowlist === undefined ? undefined : canonical.tool_allowlist,
       extensions: { global: join(this.ownerRoot, 'plugins', 'plugins.json'), agent: join(agentHome, 'plugins', 'plugins.json') },
-      skillSelection: { mode: canonical.skills_selection_mode === 'explicit_denylist' ? 'explicit_denylist' : canonical.skills_selection_mode === 'explicit_allowlist' ? 'explicit_allowlist' : 'default_discovery', names: canonical.skills ?? [] },
+      skillSelection: { mode: 'explicit_denylist', names: canonical.skills ?? [] },
       skillRoots: [
         { path: join(agent.workspace_root!, '.agents', 'skills'), source: 'project', audience: 'shared' },
         ...['.claude', '.codex'].map(dir => ({ path: join(agent.workspace_root!, dir, 'skills'), source: 'compat' as const, audience: 'shared' as const })),
@@ -533,6 +540,7 @@ export class NodeConfiguration {
   private async write(candidate: CanonicalAgentConfiguration, local: Record<string, unknown> = {}): Promise<void> {
     const previous = this.value.agents.find(agent => agent.agent_id === candidate.agent_id);
     const agent: LocalAgent = { ...previous, ...candidate, ...local, work_mode: candidate.work_mode as LocalAgent['work_mode'],
+      skills: candidate.skills ?? [], skills_selection_mode: 'explicit_denylist',
       workspace_root: candidate.workspace_root!, title: candidate.display_name, default_model: candidate.default_model ?? undefined,
       reasoning_effort: candidate.reasoning_effort ?? undefined,
       worker_policy: candidate.worker_policy ?? undefined,

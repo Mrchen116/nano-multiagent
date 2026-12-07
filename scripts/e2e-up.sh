@@ -277,6 +277,9 @@ else:
     env_cfg.pop("NANO_WECHAT_E2E_BASE_URL", None)
 for agent in cfg.get("agents", []):
     agent["workspace_root"] = os.path.join(wsd, agent["agent_id"])
+    if agent.get("skills_selection_mode") != "explicit_denylist":
+        agent["skills_selection_mode"] = "explicit_denylist"
+        agent["skills"] = []
 with open(path, "w") as f: yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
 PYCFG
 

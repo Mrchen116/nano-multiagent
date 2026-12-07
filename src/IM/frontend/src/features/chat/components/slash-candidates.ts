@@ -76,17 +76,13 @@ export interface AgentEnabledSkills {
   skills: (AgentAllowlistOption & { skill_key?: string })[];
 }
 
-/** Resolve the same effective Skill set as runtime discovery, including legacy migration inputs. */
+/** Resolve the same effective Skill set as runtime discovery under denylist semantics. */
 export function resolveEnabledSkills(
-  whitelist: string[],
+  disabledSkills: string[],
   capabilitySkills: AgentAllowlistOption[],
-  selectionMode?: "default_discovery" | "explicit_allowlist" | "explicit_denylist",
+  _selectionMode?: "explicit_denylist",
 ): AgentAllowlistOption[] {
-  const effectiveMode = selectionMode ?? (whitelist.length > 0 ? "explicit_allowlist" : "default_discovery");
-  if (effectiveMode === "default_discovery") return capabilitySkills;
-  if (effectiveMode === "explicit_denylist") return capabilitySkills.filter(skill => !whitelist.includes(skill.name));
-  const allow = new Set(whitelist);
-  return capabilitySkills.filter((s) => allow.has(s.name));
+  return capabilitySkills.filter(skill => !disabledSkills.includes(skill.name));
 }
 
 /**

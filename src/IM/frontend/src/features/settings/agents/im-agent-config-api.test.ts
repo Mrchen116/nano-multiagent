@@ -81,34 +81,18 @@ describe("normalizeAgentConfigResponse model fallbacks", () => {
   });
 });
 
-describe("normalizeAgentConfigResponse legacy skill selection", () => {
-  it("maps absent mode with empty skills to default discovery", () => {
+describe("normalizeAgentConfigResponse skill selection", () => {
+  it("normalizes skill selection mode to explicit_denylist", () => {
     expect(normalizeAgentConfigResponse(BASE_RAW).skills_selection_mode).toBe(
-      "default_discovery",
+      "explicit_denylist",
     );
-  });
-
-  it("maps absent mode with names to an explicit allowlist", () => {
-    expect(
-      normalizeAgentConfigResponse({ ...BASE_RAW, skills: ["plan"] })
-        .skills_selection_mode,
-    ).toBe("explicit_allowlist");
-  });
-
-  it("maps null mirror modes from the legacy skill list", () => {
-    expect(
-      normalizeAgentConfigResponse({
-        ...BASE_RAW,
-        skills_selection_mode: null,
-      }).skills_selection_mode,
-    ).toBe("default_discovery");
     expect(
       normalizeAgentConfigResponse({
         ...BASE_RAW,
         skills: ["plan"],
-        skills_selection_mode: null,
+        skills_selection_mode: "explicit_denylist",
       }).skills_selection_mode,
-    ).toBe("explicit_allowlist");
+    ).toBe("explicit_denylist");
   });
 });
 

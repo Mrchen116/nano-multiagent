@@ -11,10 +11,10 @@ import {activeTaskCount, registerTaskGraphRoutes} from './task-graphs.js';
 import {registerChannelRoutes} from './channels.js';
 import {configurationDisplay, readSettingsSnapshot, writeSettingsSnapshot, settingsConnection, settingsBindingCurrent, settingsReadCurrent,
   settingsSectionDisplay, requireSettingsNodeOnline, type SettingsSection, type SettingsRead} from './agent-settings.js';
-import {profileResponse, fromProfile, gatewayKeys, optionalText, stringList, selection, copyConfigurationField} from './control.js';
+import {profileResponse, fromProfile, gatewayKeys, optionalText, stringList, copyConfigurationField} from './control.js';
 import {configurationOperations} from './configuration-assembly.js';
 import {readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
-import {parseConfigurationInput, controlRouteId, configurationSource, parseSkillsMigration, type ConfigurationCandidate} from './configuration-input.js';
+import {parseConfigurationInput, controlRouteId, configurationSource, type ConfigurationCandidate} from './configuration-input.js';
 import {gatewayRequest} from './node-rpc-request.js';
 import type {NodeCommand, NodeInput, NodeCapabilities} from '@nano/product-contracts/node-rpc';
 import {inspectionTimeouts, normalizeNodeWorkerRuntimes, type WorkerRuntime} from '@nano/product-contracts';
@@ -57,12 +57,19 @@ function settingsError(code: string) {
   return {code,message:code === 'offline' ? 'The Agent computer is offline.' : code === 'timeout' ? 'The computer did not respond in time.' : 'Settings could not be confirmed. Refresh to try again.'};
 }
 function previewInput(b: Row): NodeInput<'node.prompt.preview.request'> {
+  const skillIds = Array.isArray(b.skill_ids) ? b.skill_ids : [];
+  if (b.skills_selection_mode != null && b.skills_selection_mode !== 'explicit_denylist') {
+    fail(422, 'invalid skills_selection_mode');
+  }
+  if (skillIds.length > 0 && b.skills_selection_mode !== 'explicit_denylist') {
+    fail(422, 'invalid skills_selection_mode');
+  }
   return {
     features: b.features ?? {},
     tool_ids: b.tool_ids ?? [],
     scenario: b.scenario ?? "direct",
-    skill_ids: b.skill_ids ?? [],
-    skills_selection_mode: b.skills_selection_mode ?? "explicit_allowlist",
+    skill_ids: skillIds,
+    skills_selection_mode: "explicit_denylist",
   };
 }
 function previewResponse(r: {prompt?: string; section_count?: number} = {}): Row {
@@ -445,7 +452,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         display_name: b.display_name,
         description: b.description ?? "",
         skills: b.skills ?? previous.skills,
-        skills_selection_mode: b.skills_selection_mode ?? p.skills_selection_mode,
+        skills_selection_mode: b.skills_selection_mode ?? previous.skills_selection_mode,
         tool_allowlist: b.tool_allowlist ?? previous.tool_allowlist,
         collaboration_scope: b.collaboration_scope ?? previous.collaboration_scope,
         default_model: b.default_model ?? null,
@@ -490,29 +497,6 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       }
       requireSettingsNodeOnline(ctx, p);
       return ops.update(p, candidateFor(p), u.owner_id);
-    });
-  }});
-  app.route({...jsonRouteOptions(settingsHttp.migrateSkills), handler: async (req) => {
-    const runtime = ctx.gateway.authenticate(bearer(req));
-    if (!runtime) fail(401, "gateway identity required");
-    const id = controlRouteId(req, 'agent_id'),
-      b = parseSkillsMigration(req.body);
-    return ops.serialized(id, async () => {
-      let p = requireProfile(ctx, id, runtime.owner_id);
-      if (p.node_id !== runtime.node_id) fail(404, "agent_id not found");
-      const recovered = await ops.recover(id, runtime.owner_id);
-      if (recovered) p = requireProfile(ctx, id, runtime.owner_id);
-      if (p.skills_selection_mode === "explicit_denylist") return profileResponse(p);
-      if (!recovered && p.profile_version !== b.profile_version) fail(409, "profile_version conflict");
-      const c = fromProfile(p);
-      const response = await ctx.gateway.request(runtime.node_id, "agent.capabilities.resolve", { agent_id: id, workspace_root: p.workspace_root });
-      const catalog = response.capabilities?.skills ?? response.skills;
-      if (!Array.isArray(catalog)) fail(503, "Skill catalog is unavailable");
-      c.skills = selection(c.skills_selection_mode, c.skills) === "explicit_allowlist"
-        ? catalog.filter(isRecord).map(skill => skill.name).filter((name): name is string => typeof name === 'string' && !(c.skills ?? []).includes(name))
-        : [];
-      c.skills_selection_mode = "explicit_denylist";
-      return ops.update(p, c, runtime.owner_id);
     });
   }});
   for (const operation of [controlHttp.plugins, controlHttp.managePlugins]) app.route({...jsonRouteOptions(operation), handler: async req => {

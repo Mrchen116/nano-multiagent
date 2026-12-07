@@ -37,7 +37,8 @@ export function setupProjectAgentNode(gateway: ScopeNodeGateway) {
     display_name: '家庭健康助手',
     work_mode: 'global',
     collaboration_scope: 'project',
-    skills: ['nano-ongoing-work'],
+    skills: [],
+    skills_selection_mode: 'explicit_denylist',
     tool_allowlist: taskTools,
     features: taskFeatures,
   };

@@ -51,7 +51,7 @@ it('orders native environment updates on Anthropic HTTP wire without rewriting r
     knowledge: { memoryMode: 'legacy' }, provider: 'wire', model: 'fixture',
     toolAllowlist: ['skill'],
     features: { intelligent_ui: false, task_graph: false, memory_curation: false, skill_creation: false, cron_scheduling: false, heartbeat: false },
-    skillRoots: [{ path: skills, source: 'workspace' }], skillSelection: { mode: 'explicit_allowlist', names: ['selected'] },
+    skillRoots: [{ path: skills, source: 'workspace' }], skillSelection: { mode: 'explicit_denylist', names: ['replacement'] },
     approval: { enabled: false },
   };
   // Retain the native header/preset identity when initializing with a new revision.
@@ -123,7 +123,7 @@ it('orders native environment updates on Anthropic HTTP wire without rewriting r
     expect(position(restored, text(runtime!))).toBeLessThan(position(restored, 'WIRE_RESTORED_HUMAN'));
 
     const updated = { ...config, displayName: 'Renamed product Agent', revision: '2',
-      skillSelection: { mode: 'explicit_allowlist', names: ['replacement'] }, approval: { ...config.approval, enabled: true } };
+      skillSelection: { mode: 'explicit_denylist', names: ['selected'] }, approval: { ...config.approval, enabled: true } };
     expect(await client!.rpc.request('configuration.apply', updated)).toMatchObject({ effective: true, revision: '2' });
     await client!.shutdown(); client = undefined;
     await start(updated);

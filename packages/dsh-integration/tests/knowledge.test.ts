@@ -202,7 +202,7 @@ export function apply(ctx) {
     await invoke('invoke-selected');
     const invoked = await client!.rpc.request('session.observe',{sessionId:'knowledge-b'}) as {events:{type:string;data:{source?:{kind?:string}}}[]};
     expect(invoked.events.filter(event=>event.type==='user/message' && event.data.source?.kind==='skill-invocation')).toHaveLength(1);
-    await client!.rpc.request('configuration.apply',{...agents[1],skillSelection:{mode:'explicit_allowlist',names:[]}});
+    await client!.rpc.request('configuration.apply',{...agents[1],skillSelection:{mode:'explicit_denylist',names:['reviewed-workflow']}});
     await invoke('invoke-excluded');
     const excluded = await client!.rpc.request('session.observe',{sessionId:'knowledge-b'}) as typeof invoked;
     expect(excluded.events.filter(event=>event.type==='user/message' && event.data.source?.kind==='skill-invocation')).toHaveLength(1);

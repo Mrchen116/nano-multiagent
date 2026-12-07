@@ -1,6 +1,7 @@
 /** Retain bounded settings display data without making snapshots writable authority. */
 import {effectiveCapabilityFeatures, effectiveSelectedTools, type FeatureDependency} from '@nano/product-contracts/capabilities';
 import {fail, one, type ImContext, type Row} from './context.js';
+import {requireDenylistMode} from './control.js';
 import type {Connection} from './gateway.js';
 
 export type SettingsSection = 'configuration' | 'plugins' | 'cron' | 'usage';
@@ -55,7 +56,7 @@ export function settingsReadCurrent(ctx: ImContext, before: Row, after: Row, con
 export function configurationDisplay(profile: Row, capabilities: Row, derivedCurrent = true): Row {
   const configuredSkills: string[] = (JSON.parse(profile.skills_json) ?? []).filter((name: string) => name !== 'skill-creator');
   const configuredTools: string[] = JSON.parse(profile.tool_allowlist_json) ?? [];
-  const mode = profile.skills_selection_mode ?? (configuredSkills.length ? 'explicit_allowlist' : 'default_discovery');
+  const mode = requireDenylistMode(profile.skills_selection_mode, `agent_profiles(${profile.agent_id})`);
   const skills: Row[] = capabilities.skills ?? [];
   const tools: Row[] = capabilities.tools ?? [];
   const models: Row[] = capabilities.models ?? [];
@@ -84,8 +85,7 @@ export function configurationDisplay(profile: Row, capabilities: Row, derivedCur
   const modelNames: string[] = [...new Set([profile.default_model ?? (derivedCurrent ? capabilities.platform_default_model : null), ...JSON.parse(profile.model_fallbacks_json)].filter(Boolean))] as string[];
   const mainModel = models.find(model => model.name === modelNames[0]);
   const level = profile.reasoning_effort ?? (derivedCurrent && mainModel?.reasoning?.kind === 'selectable' ? mainModel.reasoning.default : null);
-  const selectedSkills = mode === 'explicit_allowlist' ? configuredSkills
-    : [...new Set([...skills.filter(skill => mode === 'explicit_denylist' || skill.enabled !== false).map(skill => skill.name), ...configuredSkills])];
+  const selectedSkills = [...new Set([...skills.map(skill => skill.name), ...configuredSkills])];
   const rawWorkerPolicy = profile.worker_policy_json ? JSON.parse(profile.worker_policy_json) as { allowed_runtimes?: string[] } : null;
   const nodeWorkerRuntimes: Row[] = Array.isArray(capabilities.worker_runtimes) ? capabilities.worker_runtimes : [];
   const enabledNodeRuntimes = new Set(
@@ -106,7 +106,7 @@ export function configurationDisplay(profile: Row, capabilities: Row, derivedCur
     }),
     tools: resolvedTools.map(name => ({name,description:tools.find(tool => tool.name === name)?.description ?? ''})),
     skills: selectedSkills.filter(name => name !== 'skill-creator').map(name => ({name,...pick(skills.find(skill => skill.name === name) ?? {}, ['description','source_group']),
-      enabled:mode === 'explicit_allowlist' ? true : configuredSkills.includes(name) ? false : derivedCurrent ? true : null,
+      enabled:configuredSkills.includes(name) ? false : derivedCurrent ? true : null,
       source:configuredSkills.includes(name) ? 'explicit' : 'discovered'})),
     skills_selection_mode:mode,
     approval_mode:profile.approval_mode ?? null,
@@ -125,9 +125,14 @@ export function readSettingsSnapshot(ctx: ImContext, profile: Row, section: Sett
     return {source:'unavailable',captured_at:null,data:null,error:null};
   let data = JSON.parse(snapshot.data_json);
   if (section === 'usage' && !currentUsage(data)) return {source:'unavailable',captured_at:null,data:null,error:null};
-  if (section === 'configuration' && snapshot.profile_version !== profile.profile_version) {
-    // Names remain useful; defaults/discovery from a different saved version are not current facts.
-    data = configurationDisplay(profile, data, false);
+  if (section === 'configuration') {
+    if (snapshot.profile_version !== profile.profile_version) {
+      // Names remain useful; defaults/discovery from a different saved version are not current facts.
+      data = configurationDisplay(profile, data, false);
+    } else if (data?.skills_selection_mode !== 'explicit_denylist') {
+      // Degrade unmigrated cached configuration snapshots safely instead of failing response validation.
+      return {source:'unavailable',captured_at:null,data:null,error:null};
+    }
   }
   return {source:'last_known',captured_at:snapshot.captured_at,data,error:null};
 }

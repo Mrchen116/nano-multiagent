@@ -139,8 +139,7 @@ it.each(['current', 'legacy'])('only lets the original creation request claim it
     expect((await create({}, 'bob', 'u2')).statusCode).toBe(409);
     const retry = await create();
     expect(retry.statusCode,retry.body).toBe(201);
-    expect(retry.json()).toMatchObject({display_name:'Alpha',workspace_root:'/alpha',description:'original',node_id:'n'});
-    expect(retry.json().skills).toContain('original-default');
+    expect(retry.json()).toMatchObject({display_name:'Alpha',workspace_root:'/alpha',description:'original',node_id:'n',skills:[],skills_selection_mode:'explicit_denylist'});
     expect((await create()).statusCode).toBe(409);
     expect(operations.size).toBe(1);
   } finally { await app.close(); }

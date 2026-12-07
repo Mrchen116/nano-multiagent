@@ -34,7 +34,7 @@ export interface AgentConfiguration {
   systemPrompt?: string;
   features?: Record<string, boolean>;
   toolAllowlist?: string[];
-  skillSelection?: { mode: 'default_discovery' | 'explicit_allowlist' | 'explicit_denylist'; names: string[] };
+  skillSelection?: { mode: 'explicit_denylist'; names: string[] };
   skillRoots?: SkillRoot[];
   extensions?: { global?: string; agent?: string; workspace?: string };
   knowledge?: import('./knowledge.js').KnowledgeConfiguration;

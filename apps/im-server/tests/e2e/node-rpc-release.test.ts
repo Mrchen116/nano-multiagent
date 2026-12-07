@@ -71,7 +71,7 @@ it('exchanges the released RPC frames and submits a reconstructed historical Glo
     await writeFile(config,JSON.stringify({
       node:{node_id:nodeId,user_id:owner.user.id,workspace_base:join(home,'workspaces')},
       im_service:{url:base,token:runtimeToken},
-      agents:[{agent_id:'global',workspace_root:workspace,work_mode:'global',tool_allowlist:[],
+      agents:[{agent_id:'global',workspace_root:workspace,work_mode:'global',tool_allowlist:[],skills_selection_mode:'explicit_denylist',
         features:{task_graph:false,intelligent_ui:false,memory_curation:false,skill_creation:false,dreaming:false}}],
       llm:{default_model:'fixture',providers:[{name:'test',base_url:'http://127.0.0.1:9',api_key:'fixture',models:[{name:'fixture'}]}]},
     }));

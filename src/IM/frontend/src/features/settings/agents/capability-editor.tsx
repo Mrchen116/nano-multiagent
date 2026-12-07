@@ -92,9 +92,8 @@ export function restoreBlockedCapabilities<T extends CapabilityDraft>(
     if (kind === "feature") next.features = { ...next.features, [name]: true };
     if (kind === "tool") next.tool_allowlist = [...new Set([...(next.tool_allowlist ?? []), name])];
     if (kind === "skill") {
-      const mode = next.skills_selection_mode ?? (next.skills?.length ? "explicit_allowlist" : "default_discovery");
-      if (mode === "explicit_allowlist") next.skills = [...new Set([...(next.skills ?? []), name])];
-      if (mode === "explicit_denylist") next.skills = (next.skills ?? []).filter(item => item !== name);
+      next.skills_selection_mode = "explicit_denylist";
+      next.skills = (next.skills ?? []).filter(item => item !== name);
     }
   }
   const catalog = capabilityCatalog(caps, next.work_mode, effectivePersonal, next);

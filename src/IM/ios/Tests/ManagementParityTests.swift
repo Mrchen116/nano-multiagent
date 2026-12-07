@@ -17,9 +17,9 @@ struct ManagementParityTests {
         #expect(!update.canStart && !update.canCancel)
     }
 
-    @Test func editingOldAllowlistKeepsOtherGroupsAndEnablesNewSkills() {
+    @Test func editingDenylistKeepsOtherDisablesAndEnablesNewSkills() {
         var draft = AgentDraft()
-        draft.skills = ["keep"]; draft.skills_selection_mode = "explicit_allowlist"
+        draft.skills = ["other", "new"]; draft.skills_selection_mode = "explicit_denylist"
         let options = ["keep", "new", "other"].map { AgentOption(name: $0) }
         let caps = AgentCapabilities(node_id: "n", models: [], skills: options, tools: [], features: [])
         let blocks = draft.changeCapabilities([.init(kind: "skill", name: "new", enabled: true)], capabilities: caps)

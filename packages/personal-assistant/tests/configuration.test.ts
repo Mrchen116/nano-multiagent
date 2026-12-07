@@ -39,9 +39,9 @@ it('recovers a persisted configuration after runtime failure without losing the 
   } finally { await operations.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
-it('preserves explicit empty selections and heartbeat clearing while matching canonical fingerprints', () => {
-  const value = canonicalAgentConfiguration({ agent_id: 'a', display_name: '中文', skills: [], skills_selection_mode: 'explicit_allowlist', heartbeat_json: '{}' });
-  expect(value.skills).toEqual([]); expect(value.skills_selection_mode).toBe('explicit_allowlist');
+it('preserves explicit empty denylist selections and heartbeat clearing while matching canonical fingerprints', () => {
+  const value = canonicalAgentConfiguration({ agent_id: 'a', display_name: '中文', skills: [], skills_selection_mode: 'explicit_denylist', heartbeat_json: '{}' });
+  expect(value.skills).toEqual([]); expect(value.skills_selection_mode).toBe('explicit_denylist');
   expect(value.heartbeat_json).toBe('{}');
   expect(agentConfigurationFingerprint(value)).toBe(agentConfigurationFingerprint({ ...value, heartbeat_json: null }));
 });

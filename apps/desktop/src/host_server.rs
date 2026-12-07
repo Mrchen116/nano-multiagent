@@ -2306,9 +2306,6 @@ fn im_proxy_request(
         // A refreshed catalog shares the caller's original inspection deadline.
         // Creation may then apply, query its durable receipt, and replay once.
         ("POST", ["personal-agent"] | ["nodes", _, "agents"]) => 3,
-        // Migration can first recover an earlier edit (status + replay), then
-        // inspect skills and apply the new selection through the same receipt path.
-        ("POST", ["agents", _, "skills", "migrate"]) => 5,
         ("GET", ["agents", _, "settings"]) => {
             let Ok(query) = Query::<desktop_http::SettingsQuery>::try_from_uri(uri) else {
                 // Invalid queries are rejected by IM without an inspection RPC.
@@ -3148,11 +3145,6 @@ mod tests {
             (Method::GET, "/im/v1/agents/bot/capabilities", rpc),
             (Method::GET, "/im/v1/agents/bot/settings?view=live", rpc),
             (Method::GET, "/im/v1/agents/bot/settings", rpc),
-            (
-                Method::POST,
-                "/im/v1/agents/bot/skills/migrate",
-                rpc + 5 * ack,
-            ),
             (Method::POST, "/im/v1/agents/bot/prompt-preview", rpc),
             (Method::POST, "/im/v1/nodes/pc/prompt-preview", rpc),
             (Method::GET, "/im/v1/conversations/chat%20id/commands", rpc),

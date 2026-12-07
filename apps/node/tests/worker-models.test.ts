@@ -333,6 +333,7 @@ describe('zero-token worker model discovery, caching, and node configuration val
         work_mode: 'global',
         default_model: 'deepseek:deepseek-chat',
         workspace_root: join(dir, 'ws-1'),
+        skills_selection_mode: 'explicit_denylist',
         worker_policy: resolved.worker_policy,
       },
     ];

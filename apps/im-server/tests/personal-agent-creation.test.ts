@@ -43,7 +43,10 @@ it('queries real owner-scoped options and creates one durable independently usab
   expect(options).toMatchObject({node_id:'n',recommended_node_id:'n',capabilities:{platform_default_model:'model'}});
   expect(options.configuration_fields).toHaveProperty('initial_role');
   // The PA-facing recommendation must match the creation default users get.
-  expect(options.defaults).toMatchObject({work_mode:'global'});
+  expect(options.defaults).toMatchObject({work_mode:'global', skills_selection_mode:'explicit_denylist', skills:[]});
+  expect(options.configuration_fields.skills).toMatch(/denylist/i);
+  expect(options.configuration_fields.skills_selection_mode).toBe('Always "explicit_denylist".');
+  expect(options.configuration_fields.features).toMatch(/do NOT put required Skills into configuration\.skills/i);
   expect(options.nodes.map((node:any)=>node.node_id)).toEqual(['n']);
   const created=await f.call(f.create);
   expect(created).toMatchObject({status:'created',request_key:'english-request',agent:{agent_id:'english-coach',node_id:'n',workspace_root:'/agents/english-coach'}});

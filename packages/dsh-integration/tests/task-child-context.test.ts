@@ -65,7 +65,7 @@ it('retains inherited Task context and the parent system on fork wire and cold r
   });
   const config = { agentId: 'a', displayName: 'P · 产品与体验', revision: '1', mode: 'global', workspace: home, provider: 'wire', model: 'fixture',
     toolAllowlist: ['subagent_fork', 'visibility_continuable', 'visibility_resume', 'skill'], knowledge: { memoryMode: 'legacy' },
-    skillRoots: [{ path: join(home, 'skills'), source: 'workspace' }], skillSelection: { mode: 'explicit_allowlist', names: ['evidence'] },
+    skillRoots: [{ path: join(home, 'skills'), source: 'workspace' }], skillSelection: { mode: 'explicit_denylist', names: [] },
     features: { task_graph: false, intelligent_ui: false, memory_curation: false, skill_creation: false, cron_scheduling: false, heartbeat: false } };
   const binding = { sessionId: 'root', agentId: 'a', revision: '1', ownerId: 'owner', cwd: home };
   const start = async () => {

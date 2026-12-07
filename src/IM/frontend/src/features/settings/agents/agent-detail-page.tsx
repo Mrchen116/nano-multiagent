@@ -1190,9 +1190,8 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
     [draft, sanitizedAllowlist, catalog],
   );
   const missingSkills = absent(draft?.skills ?? [], capabilities?.skills ?? []);
-  const missingAllowedSkills = (draft?.skills_selection_mode ?? ((draft?.skills.length ?? 0) > 0 ? "explicit_allowlist" : "default_discovery")) === "explicit_allowlist" ? missingSkills : [];
   const catalogCurrent = detailQuery.data?.liveCapabilities === true && !readOnly;
-  const catalogInvalid = catalogCurrent && (missingModels.length > 0 || missingTools.length > 0 || missingAllowedSkills.length > 0);
+  const catalogInvalid = catalogCurrent && (missingModels.length > 0 || missingTools.length > 0);
   const configDirty = !!(draft && baseConfig.current && !sameEditableConfig(draft, baseConfig.current, capabilities, personal));
   const isDirty = configDirty || roleEditor.dirty;
   useDesktopUnsavedForm(isDirty);
@@ -1825,10 +1824,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
               readOnly={readOnly}
               label={t("agents.form.access.skills")}
               selected={draft.skills}
-              selectionMode={
-                draft.skills_selection_mode ??
-                (draft.skills.length > 0 ? "explicit_allowlist" : "default_discovery")
-              }
+              selectionMode="explicit_denylist"
               options={[...capabilities.skills, ...missingSkills.map(name => ({name, description: ""}))]}
               discoveryConfirmed={!!(detailQuery.data?.liveCapabilities || detailQuery.data?.display.data?.derived_current)}
               workspaceRoot={draft.workspace_root ?? ""}
@@ -1840,7 +1836,6 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
                 capabilityEditor.skills(skills);
               }}
             />
-            {catalogCurrent && missingAllowedSkills.length > 0 && <p className="im-agent-field-error">{t("agents.settings.catalogUnavailable", {names: missingAllowedSkills.join(", ")})}</p>}
             {!detailQuery.data?.liveCapabilities && (!detailQuery.data?.display.data || !detailQuery.data.display.data.derived_current) && <p className="im-agent-field-help">{t("agents.settings.skillsUnknown")}</p>}
             <div className="h-px bg-[var(--im-border)]" aria-hidden="true" />
             <PillSelector

@@ -270,7 +270,7 @@ it('loads creation guidance on demand while preserving the actual serialized too
   const config={agentId:'pa',revision:'1',workspace:home,mode:'global',provider:'fixture',model:'fixture',
    personal:{bindingId:'binding',ownerId:'owner',conversationId:'dm',epoch:1},toolAllowlist:['skill','agent_creation'],
    skillRoots:[{path:fileURLToPath(new URL('../../personal-assistant/assets/skills/',import.meta.url)),source:'builtin'}],
-   skillSelection:{mode:'explicit_allowlist',names:['nano-agent-creation']},
+   skillSelection:{mode:'explicit_denylist',names:[]},
    features:{intelligent_ui:false,task_graph:false,dreaming:false,cron_scheduling:false,heartbeat:false},approval:{dangerouslySkipPermissions:true}};
   await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[]});
   await client.rpc.request('session.ensure',{sessionId:'root',agentId:'pa',ownerId:'owner',revision:'1',cwd:home});

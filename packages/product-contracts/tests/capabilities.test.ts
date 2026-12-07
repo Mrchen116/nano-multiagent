@@ -11,10 +11,11 @@ import {
   sanitizeStaticToolAllowlist,
   validateCapabilities,
 } from '../src/capabilities.js';
-import { agentConfigurationFingerprint } from '../src/configuration.js';
+import { agentConfigurationFingerprint, canonicalAgentConfiguration } from '../src/configuration.js';
+import { parseAgentConfigurationFields } from '../src/configuration-rpc.js';
 
 const off = Object.fromEntries(['intelligent_ui', 'plugin_management', 'task_graph', 'dreaming', 'cron_scheduling', 'heartbeat'].map(key => [key, false]));
-const draft = () => ({features: {...off}, tool_allowlist: [] as string[], skills: [] as string[], skills_selection_mode: 'explicit_allowlist'});
+const draft = () => ({features: {...off}, tool_allowlist: [] as string[], skills: [] as string[], skills_selection_mode: 'explicit_denylist'});
 describe('capability selections', () => {
   it('expands Task into the full Cron capability and keeps Cron when Task closes', () => {
     const opened = changeCapability(draft(), {kind: 'feature', name: 'task_graph', enabled: true}, {});
@@ -57,8 +58,8 @@ describe('capability selections', () => {
     expect(opened.draft.tool_allowlist).toEqual([]);
     expect(validateCapabilities(opened.draft, {tools:[]})).toEqual([]);
   });
-  it('protects required Skills and converts discovery to a denylist only when withdrawing', () => {
-    const initial = {...draft(), skills_selection_mode: 'default_discovery'};
+  it('protects required Skills and records withdrawn Skills in the denylist', () => {
+    const initial = draft();
     const opened = changeCapability(initial, {kind: 'feature', name: 'intelligent_ui', enabled: true}, {}).draft;
     expect(changeCapability(opened, {kind: 'skill', name: 'nano-interactive-ui', enabled: false}, {}).blocks[0].code).toBe('required_by_feature');
     const closed = changeCapability(opened, {kind: 'feature', name: 'intelligent_ui', enabled: false}, {}).draft;
@@ -94,11 +95,12 @@ describe('capability selections', () => {
     expect(reopened.draft.tool_allowlist).toContain('agent_creation');
   });
   it('manages plugin_management dependencies and allows standalone inspect tools when closed', () => {
-    const opened = changeCapability(draft(), {kind: 'feature', name: 'plugin_management', enabled: true}, {});
+    const initial = {...draft(), skills: ['nano-plugin-development']};
+    const opened = changeCapability(initial, {kind: 'feature', name: 'plugin_management', enabled: true}, {});
     expect(opened.blocks).toEqual([]);
     expect(opened.draft.features.plugin_management).toBe(true);
     expect(opened.draft.tool_allowlist).toEqual(expect.arrayContaining(['plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query']));
-    expect(opened.draft.skills).toContain('nano-plugin-development');
+    expect(opened.draft.skills).not.toContain('nano-plugin-development');
     expect(changeCapability(opened.draft, {kind: 'tool', name: 'cordis_inspect_list', enabled: false}, {}).blocks[0]).toMatchObject({
       code: 'required_by_feature',
       required_by: ['plugin_management'],
@@ -110,7 +112,7 @@ describe('capability selections', () => {
     const closed = changeCapability(opened.draft, {kind: 'feature', name: 'plugin_management', enabled: false}, {}).draft;
     expect(closed.features.plugin_management).toBe(false);
     expect(closed.tool_allowlist).toEqual([]);
-    expect(closed.skills).not.toContain('nano-plugin-development');
+    expect(closed.skills).toContain('nano-plugin-development');
     const singleInspect = changeCapability(closed, {kind: 'tool', name: 'cordis_inspect_list', enabled: true}, {}).draft;
     expect(singleInspect.features.plugin_management).toBe(false);
     expect(singleInspect.tool_allowlist).toEqual(['cordis_inspect_list']);
@@ -118,7 +120,7 @@ describe('capability selections', () => {
   });
   it('preserves pre-feat-791 default and restricted configs without disk migration', () => {
     const pre791Off = {intelligent_ui: false, task_graph: false, dreaming: false, cron_scheduling: false, heartbeat: false};
-    const legacyAllowed = {features: {...pre791Off}, tool_allowlist: ['plugin_manager', 'read'], skills: [], skills_selection_mode: 'default_discovery'};
+    const legacyAllowed = {features: {...pre791Off}, tool_allowlist: ['plugin_manager', 'read'], skills: [], skills_selection_mode: 'explicit_denylist'};
     expect(effectiveCapabilityFeatures(legacyAllowed).plugin_management).toBe(true);
     expect(effectiveSelectedTools(legacyAllowed)).toEqual(['plugin_manager', 'read', 'cordis_inspect_list', 'cordis_inspect_query']);
     expect(validateCapabilities(legacyAllowed)).toEqual([]);
@@ -130,14 +132,14 @@ describe('capability selections', () => {
     expect(edited.draft.features.plugin_management).toBe(true);
     expect(edited.draft.tool_allowlist).toEqual(expect.arrayContaining(['cordis_inspect_list', 'cordis_inspect_query']));
 
-    const legacyRestricted = {features: {intelligent_ui: false, task_graph: false, dreaming: false}, tool_allowlist: ['read'], skills: [], skills_selection_mode: 'explicit_allowlist'};
+    const legacyRestricted = {features: {intelligent_ui: false, task_graph: false, dreaming: false}, tool_allowlist: ['read'], skills: [], skills_selection_mode: 'explicit_denylist'};
     expect(effectiveCapabilityFeatures(legacyRestricted).plugin_management).toBe(false);
     expect(effectiveSelectedTools(legacyRestricted)).toEqual(['read']);
     expect(validateCapabilities(legacyRestricted)).toEqual([]);
 
-    const legacyExplicitSkillsMissing = {features: {intelligent_ui: false, task_graph: false, dreaming: false}, tool_allowlist: ['plugin_manager'], skills: ['other-skill'], skills_selection_mode: 'explicit_allowlist'};
-    expect(effectiveCapabilityFeatures(legacyExplicitSkillsMissing).plugin_management).toBe(false);
-    expect(validateCapabilities(legacyExplicitSkillsMissing)).toEqual([]);
+    const legacyDeniedSkill = {features: {intelligent_ui: false, task_graph: false, dreaming: false}, tool_allowlist: ['plugin_manager'], skills: ['nano-plugin-development'], skills_selection_mode: 'explicit_denylist'};
+    expect(effectiveCapabilityFeatures(legacyDeniedSkill).plugin_management).toBe(false);
+    expect(validateCapabilities(legacyDeniedSkill)).toEqual([]);
 
     const workspacelessCatalog = {tools: ['read'], skills: []};
     expect(effectiveCapabilityFeatures(legacyAllowed, featureDependencies, workspacelessCatalog).plugin_management).toBe(false);
@@ -217,5 +219,18 @@ describe('capability selections', () => {
     // Stored fingerprint without proactive_planning key stays bit-identical.
     const basePayload = { agent_id: 'pa_1', work_mode: 'global', personal_agent: legacyTaskOff.personal_agent, features: { task_graph: true, cron_scheduling: true } };
     expect(agentConfigurationFingerprint(basePayload)).toBe('2e9a8fd6fc535195d0a1c038992840e8118b3d83d6a107c7c6647ae85bd817aa');
+  });
+
+  it('rejects legacy skill modes and non-empty skills without explicit_denylist mode', () => {
+    for (const legacyMode of ['explicit_allowlist', 'default_discovery', '', '   ']) {
+      expect(() => canonicalAgentConfiguration({ agent_id: 'a', skills: [], skills_selection_mode: legacyMode })).toThrow(/skills_selection_mode/);
+      expect(() => parseAgentConfigurationFields({ agent_id: 'a', skills: [], skills_selection_mode: legacyMode })).toThrow(/skills_selection_mode/);
+    }
+    expect(() => canonicalAgentConfiguration({ agent_id: 'a', skills: [], skills_selection_mode: 123 as unknown as string })).toThrow(/skills_selection_mode/);
+    expect(() => canonicalAgentConfiguration({ agent_id: 'a', skills: ['only-one'] })).toThrow(/skills_selection_mode/);
+    expect(() => canonicalAgentConfiguration({ agent_id: 'a', skills: ['only-one'], skills_selection_mode: null })).toThrow(/skills_selection_mode/);
+    expect(() => parseAgentConfigurationFields({ agent_id: 'a', skills: ['only-one'] })).toThrow(/skills_selection_mode/);
+    expect(canonicalAgentConfiguration({ agent_id: 'a', skills: [] })).toMatchObject({ skills: [], skills_selection_mode: 'explicit_denylist' });
+    expect(canonicalAgentConfiguration({ agent_id: 'a', skills: ['blocked'], skills_selection_mode: 'explicit_denylist' })).toMatchObject({ skills: ['blocked'], skills_selection_mode: 'explicit_denylist' });
   });
 });

@@ -184,7 +184,7 @@ it('creates one private PA through the existing configuration operation and reco
   expect(candidates[0].features.skill_creation).toBeUndefined();
   expect(candidates[0].features.dreaming).toBe(true);
   expect(candidates[0]).not.toHaveProperty('custom_prompt');
-  expect(candidates[0].skills_selection_mode).toBe("default_discovery");
+  expect(candidates[0].skills_selection_mode).toBe("explicit_denylist");
   expect(candidates[0].personal_agent.bindingId).toBe(state.binding.binding_id);
   expect(ctx.messaging.conversation(state.binding.conversation_id,'u1').space_id).toBe('personal:o1');
   expect(ctx.messaging.createConversation(ctx.identity.user('u1')!,{title:'Own PA',type:'direct',participants:[{type:'agent',id:state.binding.agent_id}]}).id).toBe(state.binding.conversation_id);
@@ -235,7 +235,7 @@ it('reuses warmed CatalogReads without a second cold resolve and maps pre-persis
 
    const agentRes = await app.inject({method: 'POST', url: '/im/v1/nodes/n/agents', payload: {agent_id: 'warm-helper', display_name: '助手'}});
    expect(agentRes.statusCode, agentRes.body).toBe(201);
-   expect(agentRes.json().skills).toContain('memo');
+   expect(agentRes.json()).toMatchObject({skills: [], skills_selection_mode: 'explicit_denylist'});
    expect(capResolveCalls).toBe(1);
 
    // Online node capability inspection failure (`catalog_failed` -> 503 on NodeRpc) must NOT be misreported as `node_offline`,
