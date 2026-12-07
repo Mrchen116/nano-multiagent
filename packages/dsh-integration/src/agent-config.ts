@@ -279,7 +279,9 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
   /** Withdraw choices now; additions and the rest of the configuration wait for idle. */
   async restrictSelection(next: AgentConfiguration): Promise<void> {
     if (!next.toolAllowlist?.includes('computer_use')) this.host.nanoComputer.revokeAgent(next.agentId);
+    const restrictedFeatures = Object.entries(next.features ?? {}).filter(([, enabled]) => enabled === false);
     for (const config of this.allConfigurations()) if (config.agentId === next.agentId) {
+      if (restrictedFeatures.length) config.features = { ...(config.features ?? {}), ...Object.fromEntries(restrictedFeatures) };
       if (next.toolAllowlist !== undefined) config.toolAllowlist = this.tools.selection(config, next.toolAllowlist);
       if (next.skillSelection) {
         config.skillSelection = { mode: 'explicit_denylist', names: [...new Set([...(config.skillSelection?.names ?? []), ...next.skillSelection.names])] };

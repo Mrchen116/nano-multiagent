@@ -56,6 +56,7 @@ export function apply(ctx) {
       { path: join(repo, '.agents', 'skills'), source: 'project' as const, audience: 'shared' as const },
       { path: join(builtinRoot, 'root'), source: 'builtin' as const, audience: 'root_only' as const },
       { path: join(builtinRoot, 'shared'), source: 'builtin' as const, audience: 'shared' as const },
+      { path: join(builtinRoot, 'computer'), source: 'builtin' as const, audience: 'computer_use' as const },
     ];
     const bindingA = { sessionId: 'session-alpha', agentId: 'alpha', ownerId: 'owner', cwd: repo, revision: '1' };
     const bindingB = { sessionId: 'session-beta', agentId: 'beta', ownerId: 'owner', cwd: repo, revision: '1' };
@@ -82,11 +83,13 @@ export function apply(ctx) {
     expect(await readFile(join(homeA, 'ROLE.md'), 'utf8')).toBe('Alpha owns frontend.');
     expect(await readFile(join(homeB, 'ROLE.md'), 'utf8')).toBe('Beta owns backend.');
 
-    // Root Agent sees both root_only (nano-memory) and shared (cua-driver) builtin skills
+    // Root Agent sees root_only (nano-memory) and shared (nano-interactive-ui), while computer_use-gated nano-computer-use stays hidden when Feature is off and legacy cua-driver is gone
     const capsA = await client.rpc.request('session.capabilities', { sessionId: 'session-alpha' }) as { skills: Array<{ name: string }> };
     const skillNamesA = capsA.skills.map(s => s.name);
     expect(skillNamesA).toContain('nano-memory');
-    expect(skillNamesA).toContain('cua-driver');
+    expect(skillNamesA).toContain('nano-interactive-ui');
+    expect(skillNamesA).not.toContain('nano-computer-use');
+    expect(skillNamesA).not.toContain('cua-driver');
 
     // Shared Git repo has ZERO .nanoassistant directory and untouched .git/info/exclude
     expect(await exists(join(repo, '.nanoassistant'))).toBe(false);

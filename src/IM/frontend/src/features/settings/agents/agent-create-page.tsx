@@ -864,6 +864,17 @@ export function AgentCreatePage() {
             }
             void capabilityEditor.apply([{ kind: "feature", name: key, enabled: value }]);
           }} />
+          {selectedNodeId &&
+            (features.some(f => f.key === "computer_use")
+              ? effectiveFeatures.computer_use === true
+              : effectiveTools.includes("computer_use")) && (
+              <BrowserPairingSection
+                variant="agent-callout"
+                nodeId={selectedNodeId}
+                computerName={nodeLabel || undefined}
+                online={isNodeOnline}
+              />
+            )}
           <CollaborationScopeField value={draft.collaboration_scope} onChange={collaboration_scope => editDraft({ collaboration_scope })} />
           <CreatePromptPreview
             draft={draft}
@@ -887,8 +898,9 @@ export function AgentCreatePage() {
               selectionMode={draft.skills_selection_mode ?? "explicit_denylist"}
               options={capabilities.skills.filter(
                 (skill) =>
-                  (skill.name !== "nano-proactive-care" && skill.name !== "nano-event-source-development") ||
-                  (draft.work_mode ?? "global") === "global"
+                  ((skill.name !== "nano-proactive-care" && skill.name !== "nano-event-source-development") ||
+                    (draft.work_mode ?? "global") === "global") &&
+                  (skill.name !== "nano-computer-use" || effectiveFeatures.computer_use === true)
               )}
               isLoading={createStateQuery.isLoading}
               errorMessage={null}
@@ -915,14 +927,6 @@ export function AgentCreatePage() {
                 capabilityEditor.toggleTool(option.name, nextEnabled);
               }}
             />
-            {effectiveTools.includes("computer_use") && selectedNodeId && (
-              <BrowserPairingSection
-                variant="agent-callout"
-                nodeId={selectedNodeId}
-                computerName={nodeLabel || undefined}
-                online={isNodeOnline}
-              />
-            )}
           </div>
 
         </section>

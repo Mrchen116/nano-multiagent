@@ -1,5 +1,5 @@
 import {globalWorkRole, isOrdinaryChild} from './child-role.js';
-import {definitionsForRole, effectiveFeatures, effectiveSelectedTools, fixedTools} from '@nano/product-contracts/capabilities';
+import {definitionsForRole, effectiveFeatures, effectiveSelectedTools, fixedTools, isComputerUseSkillActive} from '@nano/product-contracts/capabilities';
 import { freezeMessage, MessageId, type UserMessage } from '@deepseek-ai/dsh-llm';
 import { isUserInvocable, renderSkillContent } from '@deepseek-ai/dsh-skill';
 import type {} from '@deepseek-ai/dsh-tool-skill';
@@ -52,6 +52,22 @@ export function allowsProactiveCareSkill(config: AgentConfiguration, isInternalO
     return false;
   }
   return !config.skillSelection?.names.includes('nano-proactive-care');
+}
+
+/** Check whether the builtin nano-computer-use Skill is active under the computer_use Feature gate. */
+export function allowsComputerUseSkill(config: AgentConfiguration | undefined): boolean {
+  if (!config) return false;
+  return isComputerUseSkillActive(
+    {
+      features: config.features,
+      tool_allowlist: config.toolAllowlist,
+      skills: config.skillSelection?.names,
+      skills_selection_mode: config.skillSelection?.mode,
+      work_mode: config.mode,
+      personal_agent: config.personal,
+    },
+    definitionsForRole(Boolean(config.personal), undefined, config.mode === 'global' ? 'global' : 'single_thread'),
+  );
 }
 
 /** Filters the native callable view after preset contributions are assembled. */
@@ -161,6 +177,7 @@ export async function skillCatalog(config: AgentConfiguration, cwd: string) {
       if (skill.name === 'skill-creator') continue;
       if (skill.name === 'nano-proactive-care' && (provider.source !== 'builtin' || config.mode !== 'global')) continue;
       if (skill.name === 'nano-event-source-development' && (provider.source !== 'builtin' || config.mode !== 'global')) continue;
+      if (skill.name === 'nano-computer-use' && provider.source !== 'builtin') continue;
       if (!found.has(skill.name)) found.set(skill.name, { ...skill, rank: provider.index, source: provider.source });
     }
   }
@@ -220,6 +237,9 @@ export function apply(ctx: Context, {config, isWorkWorker, isInternalChild = fal
     }
     if (name === 'nano-event-source-development') {
       return source === 'builtin' && allowsEventSourceDevSkill(config, isWorkWorker || isInternalChild);
+    }
+    if (name === 'nano-computer-use') {
+      return source === 'builtin' && allowsComputerUseSkill(config);
     }
     return !config.skillSelection?.names.includes(name);
   };

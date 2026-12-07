@@ -154,4 +154,72 @@ struct CapabilitySelectionTests {
         #expect(legacyDraft.features["task_graph"] == true)
         #expect(legacyDraft.tool_allowlist.contains("task_graph"))
     }
+
+    @Test func computerUseFeatureLegacyCompatAndDependencyGuard() {
+        let computerUse = AgentFeature(
+            key: "computer_use",
+            label_i18n: "feature.computer_use.label",
+            help_i18n: "feature.computer_use.help",
+            default_on: false,
+            available: true,
+            requires: .init(features: [], tools: ["computer_use"], skills: ["nano-computer-use"])
+        )
+        let heartbeat = AgentFeature(
+            key: "heartbeat",
+            label_i18n: "feature.heartbeat.label",
+            help_i18n: "feature.heartbeat.help",
+            default_on: false,
+            available: true,
+            requires: .init(features: [], tools: ["read"], skills: [])
+        )
+        let caps = AgentCapabilities(
+            fixed_tools: [],
+            node_id: "node-1",
+            models: [],
+            skills: [AgentOption(name: "nano-computer-use"), AgentOption(name: "custom-skill")],
+            tools: [AgentOption(name: "read"), AgentOption(name: "computer_use")],
+            features: [computerUse, heartbeat]
+        )
+
+        // Default new ordinary agent starts with computer_use off and skill inactive.
+        var fresh = AgentDraft()
+        fresh.initializeCapabilities(caps)
+        #expect(fresh.effectiveFeatures(capabilities: caps)["computer_use"] == false)
+        #expect(!fresh.isComputerUseSkillActive(capabilities: caps))
+
+        // Legacy pre-feat-883 agent that previously selected computer_use tool infers feature on.
+        var legacy = AgentDraft()
+        legacy.features = ["heartbeat": false]
+        legacy.tool_allowlist = ["read", "computer_use"]
+        legacy.skills_selection_mode = "explicit_denylist"
+        legacy.skills = ["custom-skill"]
+        #expect(legacy.isImplicitLegacyComputerUse(capabilities: caps))
+        #expect(legacy.effectiveFeatures(capabilities: caps)["computer_use"] == true)
+        #expect(legacy.isComputerUseSkillActive(capabilities: caps))
+
+        // Unrelated capability edit preserves inferred computer_use without required_by_feature block.
+        var legacyAfterHeartbeat = legacy
+        let hbBlocks = legacyAfterHeartbeat.changeCapability(.init(kind: "feature", name: "heartbeat", enabled: true), capabilities: caps)
+        #expect(hbBlocks.isEmpty)
+        #expect(legacyAfterHeartbeat.features["computer_use"] == true)
+        #expect(!legacyAfterHeartbeat.skills.contains("nano-computer-use"))
+
+        // While computer_use is on, disabling nano-computer-use or computer_use tool is blocked.
+        let blockSkill = legacyAfterHeartbeat.changeCapability(.init(kind: "skill", name: "nano-computer-use", enabled: false), capabilities: caps)
+        #expect(blockSkill == [.init(code: "required_by_feature", target: .init(kind: "skill", name: "nano-computer-use"), required_by: ["computer_use"])])
+        let blockTool = legacyAfterHeartbeat.changeCapability(.init(kind: "tool", name: "computer_use", enabled: false), capabilities: caps)
+        #expect(blockTool == [.init(code: "required_by_feature", target: .init(kind: "tool", name: "computer_use"), required_by: ["computer_use"])])
+
+        // Turning computer_use feature off withdraws both tool and skill, and reports withdrawal in removingCapabilities.
+        var afterOff = legacyAfterHeartbeat
+        let offBlocks = afterOff.changeCapability(.init(kind: "feature", name: "computer_use", enabled: false), capabilities: caps)
+        #expect(offBlocks.isEmpty)
+        #expect(afterOff.features["computer_use"] == false)
+        #expect(!afterOff.tool_allowlist.contains("computer_use"))
+        #expect(!afterOff.isComputerUseSkillActive(capabilities: caps))
+        let removed = afterOff.removingCapabilities(from: legacyAfterHeartbeat, capabilities: caps)
+        #expect(removed.contains(.init(kind: "feature", name: "computer_use")))
+        #expect(removed.contains(.init(kind: "tool", name: "computer_use")))
+        #expect(removed.contains(.init(kind: "skill", name: "nano-computer-use")))
+    }
 }

@@ -28,6 +28,8 @@ export function AgentFeatureField({
             const { key } = feature;
             const id = `feature-${key}`;
             const unknown = unknownFeatures.includes(key);
+            const checked = enabled[key] ?? feature.default_on;
+            const unavailable = capabilitiesKnown && feature.available === false;
             const help = key === "proactive_planning" && !personal ? "feature.proactive_planning.globalHelp" : feature.help_i18n;
             return (
               <label key={key} className="im-settings-feature">
@@ -36,9 +38,9 @@ export function AgentFeatureField({
                   data-feature-key={key}
                   aria-labelledby={`${id}-label`}
                   aria-describedby={unknown ? `${id}-help ${id}-state` : `${id}-help`}
-                  disabled={readOnly}
+                  disabled={readOnly || (unavailable && !checked)}
                   ref={input => { if (input) input.indeterminate = unknown; }}
-                  checked={enabled[key] ?? feature.default_on}
+                  checked={checked}
                   className="im-feature-checkbox mt-[2px] shrink-0"
                   onChange={event => onToggle(key, event.target.checked)}
                 />
@@ -47,6 +49,8 @@ export function AgentFeatureField({
                   <p id={`${id}-help`} className="im-settings-feature-help">{t(help, "")}</p>
                   {key === "dreaming" && feature.missing_tools?.length ? (
                     <p className="im-settings-feature-help">{t("feature.dreaming.unavailable", {tools: feature.missing_tools.join(", ")})}</p>
+                  ) : unavailable ? (
+                    <p className="im-settings-feature-help" data-feature-unavailable={key}>{t("feature.unavailable")}</p>
                   ) : null}
                   {unknown && <p id={`${id}-state`} className="im-settings-feature-state">{t("agents.settings.featureUnknown")}</p>}
                 </div>

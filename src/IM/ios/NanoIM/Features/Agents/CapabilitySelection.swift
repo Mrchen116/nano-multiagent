@@ -57,6 +57,17 @@ extension AgentDraft {
         !skills.contains(name)
     }
 
+    func isImplicitLegacyComputerUse(capabilities: AgentCapabilities?, personal: Bool = false) -> Bool {
+        let definitions = capabilities?.featuresForMode(mode: work_mode, personal: personal) ?? []
+        guard let computerFeature = definitions.first(where: { $0.key == "computer_use" }),
+              features["computer_use"] == nil else { return false }
+        let hasTool = tool_allowlist.contains("computer_use")
+        let notExplicitlyDenied = skillSelected("nano-computer-use")
+        let toolsAvailable = capabilities.map { caps in computerFeature.requires.tools.allSatisfy { req in caps.tools.contains { $0.name == req } } } ?? true
+        let skillsAvailable = capabilities.map { caps in computerFeature.requires.skills.allSatisfy { req in caps.skills.contains { $0.name == req } } } ?? true
+        return hasTool && notExplicitlyDenied && toolsAvailable && skillsAvailable
+    }
+
     func effectiveFeatures(capabilities: AgentCapabilities?, personal: Bool = false) -> [String: Bool] {
         let definitions = capabilities?.featuresForMode(mode: work_mode, personal: personal) ?? []
         var result = Dictionary(uniqueKeysWithValues: definitions.map { ($0.key, features[$0.key] ?? $0.default_on) })
@@ -75,7 +86,16 @@ extension AgentDraft {
             let skillsAvailable = capabilities.map { caps in pluginFeature.requires.skills.allSatisfy { req in caps.skills.contains { $0.name == req } } } ?? true
             result["plugin_management"] = hasManager && hasSkills && toolsAvailable && skillsAvailable
         }
+        if definitions.contains(where: { $0.key == "computer_use" }), features["computer_use"] == nil {
+            result["computer_use"] = isImplicitLegacyComputerUse(capabilities: capabilities, personal: personal)
+        }
         return result
+    }
+
+    func isComputerUseSkillActive(capabilities: AgentCapabilities?, personal: Bool = false) -> Bool {
+        let effective = effectiveFeatures(capabilities: capabilities, personal: personal)
+        guard effective["computer_use"] == true else { return false }
+        return skillSelected("nano-computer-use")
     }
 
     func effectiveSelectedTools(capabilities: AgentCapabilities?) -> [String] {
@@ -121,7 +141,15 @@ extension AgentDraft {
         let definitions = capabilities.featuresForMode(mode: work_mode, personal: personal)
         return definitions.filter { prevFeatures[$0.key] == true && nextFeatures[$0.key] != true }.map { .init(kind: "feature", name: $0.key) }
         + prevTools.filter { !nextTools.contains($0) && !fixed.contains($0) }.map { .init(kind: "tool", name: $0) }
-        + previous.enabledSkills(candidates: capabilities.skills.map(\.name)).filter { !enabledSkills(candidates: [$0]).contains($0) }.map { .init(kind: "skill", name: $0) }
+        + capabilities.skills.map(\.name).filter { name in
+            let prevEnabled = name == "nano-computer-use"
+                ? previous.isComputerUseSkillActive(capabilities: capabilities, personal: personal)
+                : previous.skillSelected(name)
+            let nextEnabled = name == "nano-computer-use"
+                ? isComputerUseSkillActive(capabilities: capabilities, personal: personal)
+                : skillSelected(name)
+            return prevEnabled && !nextEnabled
+        }.map { .init(kind: "skill", name: $0) }
     }
     /// Applies the dependency data supplied by the owning node without inferring a feature from a tool.
     mutating func changeCapability(_ action: CapabilityAction, capabilities: AgentCapabilities, personal: Bool = false) -> [CapabilityBlock] {

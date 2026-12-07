@@ -118,6 +118,14 @@ function resolveEffectiveFeatures(
     ) {
       result.proactive_planning = false;
     }
+    if (
+      capabilityFeatures.some(feat => feat.key === "computer_use") &&
+      draft.features?.computer_use === undefined &&
+      draft.tool_allowlist?.includes("computer_use") &&
+      (draft.skills_selection_mode !== "explicit_denylist" || !draft.skills?.includes("nano-computer-use"))
+    ) {
+      result.computer_use = true;
+    }
     return result;
   }
   return effectiveCapabilityFeatures(draft, capabilityFeatures, catalog);
@@ -175,7 +183,7 @@ function AgentPromptPreview({ agentId, draft, catalog, effectiveFeatures, readOn
         tool_ids: effectiveSelectedTools(draft, catalog),
         ...(draft.work_mode === "global" ? { work_mode: "global" as const } : {}),
         skill_ids: draft.skills,
-        skills_selection_mode: draft.skills_selection_mode
+        skills_selection_mode: "explicit_denylist"
       }, controller.signal);
       if (!controller.signal.aborted) { setPreviewText(text); setPreviewCapturedAt(new Date().toISOString()); setPreviewStale(false); }
     } catch (err) {
@@ -1735,6 +1743,17 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
               void capabilityEditor.apply([{ kind: "feature", name: key, enabled: value }]);
             }}
           />
+          {displayedNodeId &&
+            (features.some(f => f.key === "computer_use")
+              ? effectiveFeatures.computer_use === true
+              : effectiveTools.includes("computer_use")) && (
+              <BrowserPairingSection
+                variant="agent-callout"
+                nodeId={displayedNodeId}
+                computerName={displayedNodeName || undefined}
+                online={displayedNodeStatus === "online"}
+              />
+            )}
           <CollaborationScopeField
             value={draft.collaboration_scope}
             savedScope={detailQuery.data?.config.collaboration_scope ?? "team"}
@@ -1825,7 +1844,9 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
               label={t("agents.form.access.skills")}
               selected={draft.skills}
               selectionMode="explicit_denylist"
-              options={[...capabilities.skills, ...missingSkills.map(name => ({name, description: ""}))]}
+              options={[...capabilities.skills, ...missingSkills.map(name => ({name, description: ""}))].filter(
+                skill => skill.name !== "nano-computer-use" || effectiveFeatures.computer_use === true,
+              )}
               discoveryConfirmed={!!(detailQuery.data?.liveCapabilities || detailQuery.data?.display.data?.derived_current)}
               workspaceRoot={draft.workspace_root ?? ""}
               isLoading={detailQuery.isLoading}
@@ -1864,14 +1885,6 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
                 capabilityEditor.toggleTool(option.name, nextEnabled);
               }}
             />
-            {effectiveTools.includes("computer_use") && displayedNodeId && (
-              <BrowserPairingSection
-                variant="agent-callout"
-                nodeId={displayedNodeId}
-                computerName={displayedNodeName || undefined}
-                online={displayedNodeStatus === "online"}
-              />
-            )}
           </div>
           {catalogCurrent && missingTools.length > 0 && <p className="im-agent-field-error">{t("agents.settings.catalogUnavailable", {names: missingTools.join(", ")})}</p>}
 

@@ -1,5 +1,5 @@
 /** Retain bounded settings display data without making snapshots writable authority. */
-import {effectiveCapabilityFeatures, effectiveSelectedTools, type FeatureDependency} from '@nano/product-contracts/capabilities';
+import {effectiveCapabilityFeatures, effectiveSelectedTools, isComputerUseSkillActive, type FeatureDependency} from '@nano/product-contracts/capabilities';
 import {fail, one, type ImContext, type Row} from './context.js';
 import {requireDenylistMode} from './control.js';
 import type {Connection} from './gateway.js';
@@ -85,6 +85,7 @@ export function configurationDisplay(profile: Row, capabilities: Row, derivedCur
   const modelNames: string[] = [...new Set([profile.default_model ?? (derivedCurrent ? capabilities.platform_default_model : null), ...JSON.parse(profile.model_fallbacks_json)].filter(Boolean))] as string[];
   const mainModel = models.find(model => model.name === modelNames[0]);
   const level = profile.reasoning_effort ?? (derivedCurrent && mainModel?.reasoning?.kind === 'selectable' ? mainModel.reasoning.default : null);
+  const computerSkillActive = derivedCurrent ? isComputerUseSkillActive(draft, definitions, catalog) : false;
   const selectedSkills = [...new Set([...skills.map(skill => skill.name), ...configuredSkills])];
   const rawWorkerPolicy = profile.worker_policy_json ? JSON.parse(profile.worker_policy_json) as { allowed_runtimes?: string[] } : null;
   const nodeWorkerRuntimes: Row[] = Array.isArray(capabilities.worker_runtimes) ? capabilities.worker_runtimes : [];
@@ -105,9 +106,13 @@ export function configurationDisplay(profile: Row, capabilities: Row, derivedCur
       return {key,...pick(feature,['label_i18n','help_i18n']),enabled: key in features ? features[key] : derivedCurrent ? (resolvedFeatures[String(key)] ?? !!feature.default_on) : null,source:key in features?'explicit':'default'};
     }),
     tools: resolvedTools.map(name => ({name,description:tools.find(tool => tool.name === name)?.description ?? ''})),
-    skills: selectedSkills.filter(name => name !== 'skill-creator').map(name => ({name,...pick(skills.find(skill => skill.name === name) ?? {}, ['description','source_group']),
-      enabled:configuredSkills.includes(name) ? false : derivedCurrent ? true : null,
-      source:configuredSkills.includes(name) ? 'explicit' : 'discovered'})),
+    skills: selectedSkills
+      .filter(name => name !== 'skill-creator' && (name !== 'nano-computer-use' || !derivedCurrent || computerSkillActive))
+      .map(name => ({name,...pick(skills.find(skill => skill.name === name) ?? {}, ['description','source_group']),
+        enabled: name === 'nano-computer-use'
+          ? (derivedCurrent ? computerSkillActive : null)
+          : configuredSkills.includes(name) ? false : derivedCurrent ? true : null,
+        source:configuredSkills.includes(name) ? 'explicit' : 'discovered'})),
     skills_selection_mode:mode,
     approval_mode:profile.approval_mode ?? null,
     inherited_approval_rules:derivedCurrent ? capabilities.inherited_approval_rules ?? null : null,

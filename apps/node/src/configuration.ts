@@ -126,6 +126,7 @@ export class NodeConfiguration {
       ...['.claude', '.codex'].map(dir => ({ path: join(homedir(), dir, 'skills'), source: 'compat' as const, audience: 'shared' as const })),
       { path: join(builtinRoot, 'root'), source: 'builtin', audience: 'root_only' },
       { path: join(builtinRoot, 'shared'), source: 'builtin', audience: 'shared' },
+      { path: join(builtinRoot, 'computer'), source: 'builtin', audience: 'computer_use' },
       ...(personal ? [{ path: join(builtinRoot, 'personal'), source: 'builtin' as const, audience: 'shared' as const }] : []),
     ];
   }

@@ -43,6 +43,7 @@ export function apply(ctx) {
       toolMessages,
       hasComputerRefParam: Boolean(delegateTool?.parameters?.properties?.computer_request_ref),
       hasNanoMemorySkill: textAll.includes('nano-memory'),
+      hasComputerUseSkill: textAll.includes('nano-computer-use'),
       hasCuaDriverSkill: textAll.includes('cua-driver'),
     }) + '\\n');
     if (o.sessionId !== 'root-a') delegatedWorkerId = o.sessionId;
@@ -120,6 +121,7 @@ export function apply(ctx) {
       { path: join(repo, '.agents', 'skills'), source: 'project' as const, audience: 'shared' as const },
       { path: join(builtinRoot, 'root'), source: 'builtin' as const, audience: 'root_only' as const },
       { path: join(builtinRoot, 'shared'), source: 'builtin' as const, audience: 'shared' as const },
+      { path: join(builtinRoot, 'computer'), source: 'builtin' as const, audience: 'computer_use' as const },
     ];
     const binding = { sessionId: 'root-a', agentId: 'alpha', ownerId: 'owner', cwd: repo, revision: '1' };
     await client.rpc.request('initialize', {
@@ -227,7 +229,8 @@ export function apply(ctx) {
       expect(workerTrace0.tools).not.toContain(forbidden);
     }
     expect(workerTrace0.hasNanoMemorySkill).toBe(false);
-    expect(workerTrace0.hasCuaDriverSkill).toBe(true);
+    expect(workerTrace0.hasComputerUseSkill).toBe(true);
+    expect(workerTrace0.hasCuaDriverSkill).toBe(false);
 
     // 4. Owner follow-up send without ref keeps computer_use available
     expect(workerTrace2.tools).toContain('computer_use');

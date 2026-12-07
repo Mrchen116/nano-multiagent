@@ -92,7 +92,7 @@ if(m.updater_protocol!==undefined) {
   if [ ! -e "$NANO_RELEASE" ]; then mv "$NANO_TEMP/package" "$NANO_RELEASE"; fi
 fi
 if [ "$(uname -s)" = Darwin ] &&
-   [ -f "$NANO_RELEASE/packages/personal-assistant/assets/skills/cua-driver/SKILL.md" ] &&
+   [ -f "$NANO_RELEASE/packages/personal-assistant/assets/skills/nano-computer-use/SKILL.md" ] &&
    [ ! -x /Applications/CuaDriver.app/Contents/MacOS/cua-driver ]; then
   echo 'Installing CuaDriver for computer use…'
   fetch_package 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/_install-rust.sh' "$NANO_TEMP/install-cua-driver.sh"

@@ -185,12 +185,12 @@ export function apply(ctx) {
 
     // 4. Bundled skills synchronized with zero computer_request_ref remnants
     const ongoingSkill = await readFile(join(builtinRoot, 'root', 'nano-ongoing-work', 'SKILL.md'), 'utf8');
-    const cuaNano = await readFile(join(builtinRoot, 'shared', 'cua-driver', 'NANO.md'), 'utf8');
+    const computerSkill = await readFile(join(builtinRoot, 'computer', 'nano-computer-use', 'SKILL.md'), 'utf8');
     const docsRef = await readFile(join(builtinRoot, 'root', 'nanoassistant-docs', 'references', 'skills-tools-memory.md'), 'utf8');
     expect(ongoingSkill).not.toContain('computer_request_ref');
     expect(ongoingSkill).toContain('never split the author and reviewer');
-    expect(cuaNano).not.toContain('bind the worker to the applicable original request');
-    expect(cuaNano).toContain('automatically grants owner-requested workers');
+    expect(computerSkill).not.toContain('computer_request_ref');
+    expect(computerSkill).not.toContain('bind the worker to the applicable original request');
     expect(docsRef).not.toContain('按单次委派授权的 `computer_use`');
     expect(docsRef).toContain('自动授权');
   } catch (error) {
