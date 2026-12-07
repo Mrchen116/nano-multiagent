@@ -670,10 +670,69 @@ final class ChatStateTests: XCTestCase {
         XCTAssertNotNil(store.errors["chat"])
     }
 
-    private func makeUploadStore(statuses: [Int], gated: Bool = false) async throws -> (ChatStore, UploadTransport) {
+    func testReeditAfterPhase2NonRetryableFailureDeduplicatesPhotosAndResetsExpiredResourceURLs() async throws {
+        // Case A: reply_target_not_found in Phase 2 keeps PDF in attachments and photo ONLY in draftPhotos (no duplicate on resend).
+        let (storeA, transportA) = try await makeUploadStore(
+            statuses: [200],
+            messageOutcomes: [(404, Data(#"{"detail":"reply target not found"}"#.utf8))]
+        )
+        defer { storeA.resetProjection() }
+        let pdf = ChatAttachment(url: "/im/v1/uploads/doc.pdf", content_type: "application/pdf", file_name: "doc.pdf")
+        storeA.attachments["chat"] = [pdf]
+        storeA.setReply("chat", ChatReply(
+            message_id: "gone-msg",
+            sender: ActorRef(type: "user", id: "user", display_name: "User"),
+            content: "old quote",
+            attachments: []
+        ))
+        _ = try XCTUnwrap(storeA.addDraftPhoto("chat", data: Data("photo-a".utf8), fileName: "a.jpg", contentType: "image/jpeg"))
+        for _ in 0..<60 where storeA.draftPhotos["chat"]?.first?.uploaded == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        storeA.drafts["chat"] = "with pdf and photo"
+        let keyA = try XCTUnwrap(storeA.enqueueSend("chat"))
+        for _ in 0..<80 where storeA.optimisticMessages.first(where: { $0.key == keyA })?.state != .failedNonRetryable {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        storeA.applyReeditToMainComposer(keyA)
+        XCTAssertEqual(storeA.attachments["chat"]?.map(\.url), ["/im/v1/uploads/doc.pdf"])
+        XCTAssertEqual(storeA.draftPhotos["chat"]?.count, 1)
+        XCTAssertEqual(storeA.draftPhotos["chat"]?.first?.uploaded?.url, "/im/v1/uploads/new")
+        XCTAssertNil(storeA.replies["chat"])
+        // Resend must send [pdf, photo] once (2 attachments, NOT 3).
+        await storeA.send("chat")
+        let sentA = await transportA.sentFiles
+        XCTAssertEqual(sentA.last, ["/im/v1/uploads/doc.pdf", "/im/v1/uploads/new"])
+
+        // Case B: resource_not_found in Phase 2 resets uploaded receipt to nil and re-uploads local photo bytes on resend.
+        let (storeB, transportB) = try await makeUploadStore(
+            statuses: [200, 200],
+            messageOutcomes: [(404, Data(#"{"detail":"resource not found"}"#.utf8))]
+        )
+        defer { storeB.resetProjection() }
+        _ = try XCTUnwrap(storeB.addDraftPhoto("chat", data: Data("photo-b".utf8), fileName: "b.jpg", contentType: "image/jpeg"))
+        for _ in 0..<60 where storeB.draftPhotos["chat"]?.first?.uploaded == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let keyB = try XCTUnwrap(storeB.enqueueSend("chat"))
+        for _ in 0..<80 where storeB.optimisticMessages.first(where: { $0.key == keyB })?.state != .failedNonRetryable {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        storeB.applyReeditToMainComposer(keyB)
+        XCTAssertTrue(storeB.attachments["chat"]?.isEmpty ?? true)
+        XCTAssertEqual(storeB.draftPhotos["chat"]?.count, 1)
+        // Fresh re-upload should run automatically or on resend, bringing total uploadBodies to 2.
+        await storeB.send("chat")
+        let uploadsB = await transportB.uploadBodies.count
+        XCTAssertEqual(uploadsB, 2)
+        let sentB = await transportB.sentFiles
+        XCTAssertEqual(sentB.last, ["/im/v1/uploads/new"])
+    }
+
+    private func makeUploadStore(statuses: [Int], gated: Bool = false, messageOutcomes: [(Int, Data)] = []) async throws -> (ChatStore, UploadTransport) {
         let pair = TokenPair(access_token: "test", refresh_token: "test", user: user)
         let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
-        let transport = UploadTransport(pair: try pair.responseFixture(), message: try wireFixture(message(1).message!), list: list, statuses: statuses, gated: gated)
+        let transport = UploadTransport(pair: try pair.responseFixture(), message: try wireFixture(message(1).message!), list: list, statuses: statuses, gated: gated, messageOutcomes: messageOutcomes)
         let store = try await authenticatedStore(transport)
         await store.loadConversations()
         return (store, transport)
@@ -689,14 +748,15 @@ final class ChatStateTests: XCTestCase {
 private actor UploadTransport: HTTPTransport {
     let pair: Data; let message: Data; let list: Data
     var statuses: [Int]
+    var messageOutcomes: [(Int, Data)]
     let gated: Bool
     var uploadBodies: [Data] = []
     var sentFiles: [[String]] = []
     private var started = false
     private var startWaiter: CheckedContinuation<Void, Never>?
     private var release: CheckedContinuation<Void, Never>?
-    init(pair: Data, message: Data, list: Data, statuses: [Int], gated: Bool) {
-        self.pair = pair; self.message = message; self.list = list; self.statuses = statuses; self.gated = gated
+    init(pair: Data, message: Data, list: Data, statuses: [Int], gated: Bool, messageOutcomes: [(Int, Data)] = []) {
+        self.pair = pair; self.message = message; self.list = list; self.statuses = statuses; self.gated = gated; self.messageOutcomes = messageOutcomes
     }
     func waitForUpload() async {
         if !started { await withCheckedContinuation { startWaiter = $0 } }
@@ -715,7 +775,13 @@ private actor UploadTransport: HTTPTransport {
         } else if request.httpMethod == "POST", url.path.hasSuffix("/messages") {
             let payload = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
             sentFiles.append((payload["attachments"] as! [[String: Any]]).map { $0["url"] as! String })
-            body = message
+            if !messageOutcomes.isEmpty {
+                let outcome = messageOutcomes.removeFirst()
+                status = outcome.0
+                body = outcome.1
+            } else {
+                body = message
+            }
         } else { body = list }
         return (body, HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: status == 429 ? ["Retry-After":"20"] : [:])!)
     }

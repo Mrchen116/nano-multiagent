@@ -175,6 +175,9 @@ struct AgentActivityView: View {
             isSummaryVisible = true
             syncSummaryDetent()
         }
+        .onDisappear {
+            isSummaryVisible = false
+        }
         .onChange(of: typeSize) { _, _ in syncSummaryDetent() }
         .workRefresh(client: client, agentID: agentID, every: 15) { await refresh() }
     }

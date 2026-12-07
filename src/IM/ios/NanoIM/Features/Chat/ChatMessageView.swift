@@ -5,7 +5,7 @@ struct OptimisticPhotoPresentation {
     let uploadingIDs: Set<UUID>
     let failedIDs: Set<UUID>
     let canCancel: Bool
-    let isFailed: Bool
+    let isNonRetryable: Bool
     let onCancel: () -> Void
     let onRetry: () -> Void
 }
@@ -894,6 +894,7 @@ private struct ChatConfirmedPhotoGrid: View {
 private struct ChatOptimisticPhotoGrid: View {
     let presentation: OptimisticPhotoPresentation
     let onPreview: (UIImage) -> Void
+    @Environment(\.localMediaImageStore) private var localMediaImageStore
 
     private let columns = [
         GridItem(.flexible(), spacing: 4),
@@ -936,7 +937,7 @@ private struct ChatOptimisticPhotoGrid: View {
 
     @ViewBuilder
     private func photoTile(_ photo: DraftPhoto, fillsCell: Bool) -> some View {
-        let uiImage = UIImage(data: photo.data)
+        let uiImage = localMediaImageStore?.image(for: "draft://\(photo.id.uuidString)") ?? UIImage(data: photo.data)
         let isUploading = presentation.uploadingIDs.contains(photo.id)
         let isPhotoFailed = presentation.failedIDs.contains(photo.id)
         ZStack {
@@ -983,24 +984,28 @@ private struct ChatOptimisticPhotoGrid: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 10))
             } else if isPhotoFailed {
+                let reedit = presentation.isNonRetryable
                 Button(action: presentation.onRetry) {
                     ZStack {
-                        Color.black.opacity(0.45)
+                        Color.black.opacity(0.42)
                         VStack(spacing: 4) {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 18, weight: .semibold))
-                            Text(L("点击重试", "Tap to retry"))
+                            Image(systemName: reedit ? "pencil" : "arrow.clockwise")
+                                .font(.system(size: 16, weight: .semibold))
+                            Text(reedit ? L("重新编辑", "Re-edit") : L("点击重试", "Tap to retry"))
                                 .font(.caption2.weight(.semibold))
                         }
                         .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.black.opacity(0.62), in: Capsule())
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
                 .buttonStyle(.plain)
                 .accessibilityElement(children: .ignore)
                 .accessibilityAddTraits(.isButton)
-                .accessibilityLabel(L("重试上传", "Retry upload"))
-                .accessibilityIdentifier("optimistic.photo.retry")
+                .accessibilityLabel(reedit ? L("重新编辑", "Re-edit") : L("重试上传", "Retry upload"))
+                .accessibilityIdentifier(reedit ? "optimistic.photo.reedit" : "optimistic.photo.retry")
             }
         }
     }

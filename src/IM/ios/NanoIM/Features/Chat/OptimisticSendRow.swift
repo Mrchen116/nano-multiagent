@@ -29,7 +29,7 @@ struct OptimisticStatusIndicator: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(L("重新编辑", "Re-edit"))
                 .accessibilityIdentifier("optimistic.reedit.\(item.key)")
-            } else if item.state.isInFlight && showSpinner {
+            } else if item.state.isInFlight && showSpinner && item.uploadingPhotoIDs.isEmpty {
                 ProgressView()
                     .controlSize(.small)
                     .accessibilityLabel(L("正在发送", "Sending"))
@@ -79,7 +79,7 @@ struct OptimisticBubbleView: View {
             uploadingIDs: item.uploadingPhotoIDs,
             failedIDs: item.failedPhotoIDs,
             canCancel: !item.hasPosted,
-            isFailed: item.state.isFailed,
+            isNonRetryable: item.state == .failedNonRetryable,
             onCancel: onDelete,
             onRetry: item.state == .failedNonRetryable ? onReedit : onRetry
         )

@@ -574,7 +574,7 @@ struct ConversationView: View {
 
     @ViewBuilder
     private func draftPhotoTile(_ item: DraftPhoto) -> some View {
-        if let uiImage = UIImage(data: item.data) {
+        if let uiImage = store.localMediaImages.image(for: "draft://\(item.id.uuidString)") ?? UIImage(data: item.data) {
             ZStack(alignment: .topTrailing) {
                 Button { previewDraftImage = uiImage } label: {
                     Image(uiImage: uiImage)

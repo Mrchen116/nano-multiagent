@@ -1766,6 +1766,7 @@ final class ChatStore {
         guard !checkingAccess.contains(id), !revokedChats.contains(id),
               conversations.contains(where: { $0.id == id }) else { return nil }
         let photo = DraftPhoto(data: data, fileName: fileName, contentType: contentType)
+        cacheLocalMedia(data: data, url: "draft://\(photo.id.uuidString)", conversationID: id)
         draftPhotos[id, default: []].append(photo)
         startQuietPreupload(photo, conversationID: id)
         return photo.id
@@ -2107,8 +2108,20 @@ final class ChatStore {
     /// Remove a non-retryable failed bubble and return composer-safe content for re-editing.
     func consumeOptimisticForReedit(_ key: String) -> (content: String, attachments: [ChatAttachment], photos: [DraftPhoto], reply: ChatReply?, errorCode: String?)? {
         guard let item = optimisticMessages.first(where: { $0.key == key }) else { return nil }
-        let keptAttachments = item.errorCode == "resource_not_found" ? [] : item.draft.attachments
-        let keptPhotos = item.pendingPhotos.filter { !item.failedPhotoIDs.contains($0.id) }
+        // Exclude already-uploaded photo URLs from file attachments so Phase 2 re-edits never duplicate photos.
+        let ownedPhotoURLs = Set(item.pendingPhotos.compactMap(\.uploaded?.url))
+        let keptAttachments = item.errorCode == "resource_not_found"
+            ? []
+            : item.draft.attachments.filter { !ownedPhotoURLs.contains($0.url) }
+        var keptPhotos = item.pendingPhotos.filter { !item.failedPhotoIDs.contains($0.id) }
+        if item.errorCode == "resource_not_found" {
+            // Reset expired server attachment receipts so local photo bytes upload fresh on resend.
+            keptPhotos = keptPhotos.map { photo in
+                var reset = photo
+                reset.uploaded = nil
+                return reset
+            }
+        }
         let keptReply = item.errorCode == "reply_target_not_found" ? nil : item.draft.reply
         let payload = (content: item.draft.content, attachments: keptAttachments, photos: keptPhotos, reply: keptReply, errorCode: item.errorCode)
         cancelOptimistic(key)
@@ -2126,6 +2139,11 @@ final class ChatStore {
         attachments[cid] = payload.attachments
         draftPhotos[cid] = payload.photos.isEmpty ? nil : payload.photos
         uploadDrafts[cid] = []
+        if payload.errorCode == "resource_not_found" {
+            for photo in payload.photos {
+                startQuietPreupload(photo, conversationID: cid)
+            }
+        }
     }
 
     /// Legacy async send entrypoint preserved for unit tests; delegates to the 0ms FIFO outbox and awaits its scope.
@@ -2923,6 +2941,11 @@ final class ChatStore {
 
     private func clearPending(_ id: String) {
         for item in optimisticMessages where item.conversationID == id {
+            for photo in item.pendingPhotos {
+                if let entry = photoUploadTasks.removeValue(forKey: photo.id) {
+                    entry.task.cancel()
+                }
+            }
             releaseDmBarrier(key: item.key, conversationID: id)
         }
         optimisticMessages.removeAll { $0.conversationID == id }
