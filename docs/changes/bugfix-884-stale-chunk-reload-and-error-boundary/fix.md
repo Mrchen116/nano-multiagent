@@ -57,8 +57,22 @@
 
 ## 修复
 
-<!-- 待 change-orchestrator-simple 实施完成后回填：改了什么 + commits。 -->
+- 提交：`d519f24d9`（`fix(frontend): auto-reload once on stale chunks and add localized route error boundary`）。
+- 新增 [lazy-chunk-recovery.ts](../../../src/IM/frontend/src/app/lazy-chunk-recovery.ts)：
+  - 提供跨浏览器陈旧 chunk / 预加载失败识别（`isStaleChunkError`），显式排除老旧浏览器 lookbehind `SyntaxError`（`isLegacyBrowserLookbehindError`）；
+  - 提供基于 `sessionStorage` + 30 秒时间窗的同 URL 单次自动重载护栏（`attemptStaleChunkReload` / `clearStaleChunkReloadMark`），storage 不可用时安全降级不循环；
+  - 提供 `installVitePreloadErrorRecovery`（在 `src/IM/frontend/src/main.tsx` 入口注册，捕获 `vite:preloadError` 并在触发自动重载时 `preventDefault()`）与 `lazyWithChunkRecovery`（包裹 `router.tsx` 的 4 个懒加载路由与 `message-pane.tsx` 的 `InteractiveCard`，保持原动态 `import()` 代码分割不变）。
+- 新增 [route-error-fallback.tsx](../../../src/IM/frontend/src/app/route-error-fallback.tsx) 并接入 [router.tsx](../../../src/IM/frontend/src/app/router.tsx)：
+  - 为根路由（`DesktopRouteAttentionLayout`）和 `<App />` 登录后子路由外层配置 `errorElement: <AppRouteError />`，并在 `ChatRouteError` 非 lookbehind 错误时渲染 `<AppRouteError />`（保留侧栏导航壳）；
+  - 在 `zh.json` / `en.json` 中补齐 `app.routeError.*` 中英文文案，区分资源更新失败与通用页面异常，提供「刷新页面」和「返回聊天」操作，彻底消除 React Router 默认的 `Hey developer 👋` 错误页。
 
 ## 验证
 
-<!-- 待 change-orchestrator-simple 实施完成后回填：修前复现 → 修后恢复与回归验证。 -->
+- **修前复现（红测）**：在 `src/IM/frontend/src/app/router.test.tsx` 新增模拟 `/chat` 抛出 `TypeError: Failed to fetch dynamically imported module: https://im.nanoim.win/assets/chat-workspace-page-C3E8Ube-.js` 的用例，修复前失败（未渲染 `role="alert"` 友好兜底页，冒泡至默认错误页）。
+- **修后单测与回归**：
+  - `npm --prefix src/IM/frontend test -- src/app/ src/i18n/`：6 个测试文件 **36/36** 全绿（含 `lazy-chunk-recovery.test.tsx` 6/6 与 `router.test.tsx` 12/12，覆盖首次 chunk 失败自动重载、30 秒窗内二次失败阻断循环并渲染兜底页、加载成功后清除标记、`vite:preloadError` 拦截与清理、storage 不可用安全降级、老旧浏览器 lookbehind 专属提示不变量、中英文兜底文案及未匹配路由根兜底）。
+- **构建拆包不变量验证**：
+  - `npm --prefix src/IM/frontend run build`（`tsc -b && vite build`）通过，实核 `dist/assets/` 仍独立产出 `chat-workspace-page-*.js`、`task-graphs-page-*.js`、`models-page-*.js`、`onboarding-page-*.js` 与 `interactive-card-*.js` 五组懒加载拆包。
+- **文档与平台一致性**：
+  - `python3 scripts/docs_check.py` 通过（246 maintained Markdown sources, 75 required routes）。
+  - Web 与 macOS/Windows Desktop 主窗口 WebView 共享 `src/IM/frontend`；iOS（原生 SwiftUI）与 Node CLI 无前端懒加载 chunk，PR 声明 `Platform-Parity-Exempt`。
