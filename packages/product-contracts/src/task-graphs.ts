@@ -49,6 +49,14 @@ export function isTaskStatus(value: unknown): value is TaskStatus {
   return typeof value === 'string' && (TASK_STATUSES as readonly string[]).includes(value);
 }
 
+export const TASK_WAIT_KINDS = ['scheduled', 'human_reply', 'event_cue', 'external_state'] as const;
+export type TaskWaitKind = (typeof TASK_WAIT_KINDS)[number];
+
+/** Check whether an untrusted value is a supported task waiting kind. */
+export function isTaskWaitKind(value: unknown): value is TaskWaitKind {
+  return typeof value === 'string' && (TASK_WAIT_KINDS as readonly string[]).includes(value);
+}
+
 /** Persisted Task waiting facts; Schedule is optional and remains timer authority when bound. */
 export interface TaskWait {
   reason: string;
@@ -57,6 +65,10 @@ export interface TaskWait {
   session_id?: string | null;
   next_check_at?: string | null;
   asked_user_id?: string | null;
+  kind?: TaskWaitKind | null;
+  condition?: string | null;
+  expires_at?: string | null;
+  source_message_ids?: string[] | null;
 }
 
 /** Monotonic edge-triggered wake stamp recorded when a node enters or re-enters doing. */

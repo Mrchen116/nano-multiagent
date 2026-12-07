@@ -379,7 +379,7 @@ export default class NanoRuntime {
     }, {prepend: true});
     ctx.on('tools/result', exec => { if (exec.agent) { this.capabilities.end(`${exec.agent.id}:${exec.callId}`); this.capabilities.end(`${exec.agent.id}:${exec.callId}:skill`); } });
     ctx.plugin(ProductBridge, { peer: this.peer, bindings: this.bindings });
-    this.tasks=new TaskExecutionDriver(ctx,{peer:this.peer,bindings:this.bindings,configuration:agent=>configurationService.forAgent(agent),lifecycleRevision:agentId=>lifecycle.current(agentId).revision,allowed:agentId=>!lifecycle.current(agentId).disabled,clockNow:this.clockNow});
+    this.tasks=new TaskExecutionDriver(ctx,{peer:this.peer,bindings:this.bindings,configuration:agent=>configurationService.forAgent(agent),lifecycleRevision:agentId=>lifecycle.current(agentId).revision,allowed:agentId=>!lifecycle.current(agentId).disabled,clockNow:this.clockNow,timeZone:()=>this.ownerTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone});
     ctx.on('agent/disposed', ({ agent }) => { this.syncedScheduleTurns.delete(agent.id); });
     ctx.on('agent/pre-step', async ({ agent, messages, turn }, next) => {
       const binding = this.bindings.get(agent.id);

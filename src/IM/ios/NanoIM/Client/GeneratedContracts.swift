@@ -62,6 +62,14 @@ enum TaskStatusContract: String, Codable, CaseIterable, Sendable, Hashable {
     case closed
 }
 
+/// Orthogonal task waiting categories.
+enum TaskWaitKindContract: String, Codable, CaseIterable, Sendable, Hashable {
+    case scheduled
+    case humanReply = "human_reply"
+    case eventCue = "event_cue"
+    case externalState = "external_state"
+}
+
 /// Persistent human lifecycle intent for an Agent.
 enum AgentLifecycleDesiredContract: String, Codable, CaseIterable, Sendable, Hashable {
     case enabled

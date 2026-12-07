@@ -1,5 +1,6 @@
 import { TASK_NOTICE_STATUS_LABELS, type TaskStatus } from '@nano/product-contracts';
 import type { Row } from './context.js';
+import { EXPIRED_EVENT_CUE_CHANGE_NOTE } from './task-graphs.js';
 const same = (a: Row | null, b: Row | null) => a?.type === b?.type && a?.id === b?.id;
 const escape = (value: string) => value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replace(/[\[\]()*_`]/g, '\\$&');
 
@@ -40,7 +41,17 @@ export function taskNotices(doc: Row, before: Row | null, actorName: string,
     };
     const add = (ref:Row | null | undefined) => { if(ref)attention.set(ref.type + ':' + ref.id,ref); };
     const note = (kind:string, text:string) => { kinds.push(kind);changes.push(text); };
+    const expiredEventCueAutoClose = Boolean(
+      old?.status === 'waiting' &&
+      old.wait?.kind === 'event_cue' &&
+      n?.status === 'closed' &&
+      actor?.kind === 'agent' &&
+      old.assignee?.type === 'agent' &&
+      actor.id === old.assignee.id &&
+      n.change_note === EXPIRED_EVENT_CUE_CHANGE_NOTE,
+    );
     add(n?.assignee);add(old?.assignee);
+    if (expiredEventCueAutoClose) attention.delete('agent:' + actor!.id);
     if (old?.status === 'proposed' && old.status !== n?.status) {
       if (creatorSelfAction) attention.delete('agent:' + actor!.id);
       else add(n?.created_by ?? old.created_by);
@@ -64,7 +75,9 @@ export function taskNotices(doc: Row, before: Row | null, actorName: string,
       if(old?.status !== n.status) {
         const label = TASK_NOTICE_STATUS_LABELS[n.status as TaskStatus];
         let statusText = label;
-        if (old?.status === 'proposed') {
+        if (expiredEventCueAutoClose) {
+          statusText = '等待窗口已过（已关闭）';
+        } else if (old?.status === 'proposed') {
           if (creatorSelfAction && n.status === 'closed') statusText = '过期提议已收起（已关闭）';
           else {
             const decision = (!actor?.kind || actor.kind === 'user') ? proposedDecision[n.status] : undefined;
@@ -75,7 +88,7 @@ export function taskNotices(doc: Row, before: Row | null, actorName: string,
         if(['done','in_review'].includes(n.status)){add(n.created_by);add(nodeById(doc, n.container_id)?.assignee);}
         if(['paused','closed'].includes(n.status))for(const child of doc.nodes.filter((p:Row) => p.container_id===n.id&&p.assignee?.type==='agent'))add(child.assignee);
       }
-      if(old && JSON.stringify(old.wait) !== JSON.stringify(n.wait))note('wait','等待条件或下次检查时间已更新');
+      if(old && n.status === 'waiting' && JSON.stringify(old.wait) !== JSON.stringify(n.wait))note('wait','等待条件或下次检查时间已更新');
       for(const field of ['container_id','derived_from_id','selected_candidate_id'])if(old && old[field]!==n[field]) {
         const labels:Record<string,string>={container_id:'所属父任务',derived_from_id:'派生来源',selected_candidate_id:'选定的替代任务'};
         note('relationship',labels[field]+'从 '+task(old[field])+' 变为 '+task(n[field]));

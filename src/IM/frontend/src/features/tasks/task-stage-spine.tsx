@@ -7,7 +7,7 @@ import { actorName } from "./task-progress";
 import { plainTaskSnippet } from "./task-progress";
 import { TaskProposalActions } from "./task-proposal-actions";
 import { TaskStatusBadge } from "./task-status-badge";
-import { TaskAssigneeInline } from "./task-wait";
+import { TaskAssigneeInline, TaskWaitSummaryMeta } from "./task-wait";
 
 export function TaskStageSpine({
   graph,
@@ -167,11 +167,11 @@ export function TaskStageSpine({
                 </div>
 
                 <h3 className="tasks-spine-title">{node.title}</h3>
-                {(node.wait?.reason || node.result || node.description) && (
+                {(node.wait?.condition || node.wait?.reason || node.result || node.description) && (
                   <p className="tasks-spine-desc">
                     {plainTaskSnippet(
                       node.status === "waiting"
-                        ? node.wait?.reason || node.description
+                        ? node.wait?.condition || node.wait?.reason || node.description
                         : (node.status === "in_review" || node.status === "done") && node.result?.trim()
                           ? node.result
                           : node.description || node.result,
@@ -180,6 +180,9 @@ export function TaskStageSpine({
                 )}
 
                 <div className="tasks-spine-meta">
+                  {node.status === "waiting" && (
+                    <TaskWaitSummaryMeta wait={node.wait} waitAskedUser={node.wait_asked_user} />
+                  )}
                   <TaskAssigneeInline assignee={node.assignee} />
                   {scope.selected_candidate_id === node.id && (
                     <span className="tasks-picked">{t("tasks.picked")}</span>

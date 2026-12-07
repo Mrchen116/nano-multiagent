@@ -28,7 +28,7 @@ export const taskGraphParameters: ToolDefinition['parameters'] = {
     },
     wait: {
       type: ['object', 'null'],
-      description: 'Required when status="waiting": {reason, schedule_id?, asked_user_id?}. State the concrete blocker or question awaiting reply in reason. Supply schedule_id when linking a native Schedule (up to 180 days out; requires an Agent assignee with assignee.type="agent"); omit schedule_id and set asked_user_id when waiting on a human member reply, or omit both when waiting on an unscheduled external event.',
+      description: 'Required when status="waiting": {reason, kind?, condition?, expires_at?, source_message_ids?, schedule_id?, asked_user_id?}. State the concrete blocker or question in reason. Optional kind classifies the wait: "scheduled" (timed follow-up), "human_reply" (awaiting a member reply; set asked_user_id), "event_cue" (waiting for a future message/event cue; set condition, optional ISO-8601 expires_at within 180 days, and optional prefix-less 8-char hex source_message_ids), or "external_state" (awaiting external status change such as approval/CI/PR). Fields combine orthogonally (e.g. event_cue or external_state plus schedule_id for a fallback/polling check). When this Agent owns monitoring or follow-up on a waiting node, assign it to this Agent (assignee={type:"agent",id:<self>}) so it stays in execution snapshots and compaction recovery. Supply schedule_id (up to 180 days out, requires Agent assignee) only when a timed recheck or fallback deadline is needed.',
     },
     status: {
       type: 'string',
@@ -124,7 +124,7 @@ export const taskGraphParameters: ToolDefinition['parameters'] = {
           },
           patch: {
             type: 'object',
-            description: 'Only title/description/mode/status/proposed_for_user_id/wait/result/links/order. Upgrade a leaf card to a goal container in place via mode="dag"|"explore". For status="waiting", pass wait={reason,schedule_id?,asked_user_id?}: include schedule_id when linking a native Schedule (up to 180 days out; requires an Agent assignee with assignee.type="agent"), or omit schedule_id and set asked_user_id when waiting on a human reply.',
+            description: 'Only title/description/mode/status/proposed_for_user_id/wait/result/links/order. Upgrade a leaf card to a goal container in place via mode="dag"|"explore". For status="waiting", pass wait={reason,kind?,condition?,expires_at?,source_message_ids?,schedule_id?,asked_user_id?}: use kind ("scheduled"|"human_reply"|"event_cue"|"external_state") with condition/expires_at/source_message_ids (prefix-less 8-char hex refs) as needed, include schedule_id (up to 180 days out; requires an Agent assignee) when linking a native Schedule or fallback deadline, or omit schedule_id and set asked_user_id when waiting on a human reply.',
           },
         },
         required: ['op'],

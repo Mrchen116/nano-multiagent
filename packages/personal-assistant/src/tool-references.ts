@@ -220,10 +220,16 @@ export class ToolReferences {
   private resolveTaskWaitInput(agent: string, wait: unknown): unknown {
     if (!wait || typeof wait !== 'object' || Array.isArray(wait)) return wait;
     const obj = wait as ObjectValue;
+    let next: ObjectValue | undefined;
     if (typeof obj.asked_user_id === 'string') {
-      return { ...obj, asked_user_id: this.resolveUserRefInput(agent, obj.asked_user_id) };
+      next = { ...obj, asked_user_id: this.resolveUserRefInput(agent, obj.asked_user_id) };
     }
-    return wait;
+    if (Array.isArray(obj.source_message_ids)) {
+      const resolved = obj.source_message_ids.map(item =>
+        typeof item === 'string' ? this.resolveMessageId(agent, item) : item);
+      next = { ...(next ?? obj), source_message_ids: resolved };
+    }
+    return next ?? wait;
   }
 
   /** Compact any `> 8`-char `<mention type="user" target_id="..."/>` or `<mention ...>...</mention>` IDs in incoming message text. */
@@ -393,12 +399,16 @@ export class ToolReferences {
       const rootRef = typeof out.thread_root_id === 'string' && out.thread_root_id ? out.thread_root_id : undefined;
       out.delivery_target = joinThreadTarget(convRef, rootRef);
     }
-    for (const actorField of ['created_by', 'updated_by_actor', 'assignee'] as const) {
+    for (const actorField of ['created_by', 'updated_by_actor', 'assignee', 'wait_asked_user'] as const) {
       if (out[actorField] !== undefined) out[actorField] = this.projectTaskActor(agent, out[actorField]);
     }
     if (out.wait && typeof out.wait === 'object' && !Array.isArray(out.wait)) {
       const w: ObjectValue = { ...(out.wait as ObjectValue) };
       if (typeof w.asked_user_id === 'string') w.asked_user_id = this.userRef(agent, w.asked_user_id);
+      if (Array.isArray(w.source_message_ids)) {
+        w.source_message_ids = w.source_message_ids.map(item =>
+          typeof item === 'string' ? this.messageRef(agent, item) : item);
+      }
       out.wait = w;
     }
     if (out.resume_request && typeof out.resume_request === 'object' && !Array.isArray(out.resume_request)) {
@@ -432,11 +442,16 @@ export class ToolReferences {
       }
       out.feedback = fb;
     }
-    if (Array.isArray(out.nodes)) {
-      out.nodes = out.nodes.map(n => (n && typeof n === 'object' && !Array.isArray(n) ? this.projectTaskGraphObject(agent, n as ObjectValue, cursor) : n));
+    for (const singleNode of ['root', 'scope'] as const) {
+      if (out[singleNode] && typeof out[singleNode] === 'object' && !Array.isArray(out[singleNode])) {
+        out[singleNode] = this.projectTaskGraphObject(agent, out[singleNode] as ObjectValue, cursor);
+      }
     }
-    if (Array.isArray(out.items)) {
-      out.items = out.items.map(n => (n && typeof n === 'object' && !Array.isArray(n) ? this.projectTaskGraphObject(agent, n as ObjectValue, cursor) : n));
+    for (const nodeList of ['nodes', 'items', 'breadcrumbs', 'children'] as const) {
+      if (Array.isArray(out[nodeList])) {
+        out[nodeList] = (out[nodeList] as unknown[]).map(n =>
+          (n && typeof n === 'object' && !Array.isArray(n) ? this.projectTaskGraphObject(agent, n as ObjectValue, cursor) : n));
+      }
     }
     for (const section of ['needs_you', 'stashed', 'active', 'goals', 'completed'] as const) {
       if (Array.isArray(out[section])) {

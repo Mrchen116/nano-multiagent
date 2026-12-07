@@ -6,6 +6,7 @@ import {
   MAX_TASK_WAIT_MS,
   isTaskMode,
   isTaskStatus,
+  isTaskWaitKind,
   type ChatMessage,
   type TaskExecutionChange,
   type TaskExecutionState,
@@ -25,6 +26,7 @@ import { taskNotices } from "./task-notifications.js";
 import { attachHumanAvatars } from "./human-avatar-projection.js";
 
 type Obj = Record<string, any>;
+export const EXPIRED_EVENT_CUE_CHANGE_NOTE = '等待窗口已过，自动收口';
 /** Count an Agent's durable responsibility across all conversations. */
 export function activeTaskCount(db: DatabaseSync, agentId: string): number {
   return Number(db.prepare("SELECT count(*) AS count FROM task_graphs g, json_each(g.document_json,'$.nodes') n WHERE json_extract(n.value,'$.assignee.type')='agent' AND json_extract(n.value,'$.assignee.id')=? AND json_extract(n.value,'$.status') IN ('doing','waiting')").get(agentId)!.count);
@@ -197,11 +199,67 @@ export function validateDocument(doc: Obj) {
     }
     if (n.status === 'waiting') {
       if (!n.wait || typeof n.wait !== 'object' || Array.isArray(n.wait)) invalid('Waiting requires a reason');
-      const waitKeys = ['reason', 'schedule_id', 'owner_agent_id', 'session_id', 'next_check_at', 'asked_user_id'];
+      const waitKeys = [
+        'reason',
+        'schedule_id',
+        'owner_agent_id',
+        'session_id',
+        'next_check_at',
+        'asked_user_id',
+        'kind',
+        'condition',
+        'expires_at',
+        'source_message_ids',
+      ];
       if (Object.keys(n.wait).some(k => !waitKeys.includes(k))) fail('invalid_arguments', 'Unknown fields in wait');
       text(n.wait.reason, 'wait.reason', 8000);
       if (n.wait.schedule_id != null) text(n.wait.schedule_id, 'wait.schedule_id', 256);
       if (n.wait.asked_user_id != null) text(n.wait.asked_user_id, 'wait.asked_user_id', 128);
+      if (n.wait.kind != null) {
+        if (!isTaskWaitKind(n.wait.kind)) fail('invalid_arguments', 'wait.kind must be scheduled, human_reply, event_cue, or external_state');
+      } else {
+        delete n.wait.kind;
+      }
+      if (n.wait.condition != null) {
+        const cond = typeof n.wait.condition === 'string' ? n.wait.condition.trim() : '';
+        if (!cond) {
+          delete n.wait.condition;
+        } else {
+          if (cond.length > 300) fail('invalid_arguments', 'wait.condition must be at most 300 characters');
+          n.wait.condition = cond;
+        }
+      } else {
+        delete n.wait.condition;
+      }
+      if (n.wait.expires_at != null) {
+        if (typeof n.wait.expires_at === 'string' && !n.wait.expires_at.trim()) {
+          delete n.wait.expires_at;
+        } else {
+          const rawExpiry = text(n.wait.expires_at, 'wait.expires_at', 128);
+          if (!Number.isFinite(Date.parse(rawExpiry))) fail('invalid_arguments', 'wait.expires_at must be a valid ISO 8601 timestamp');
+          n.wait.expires_at = rawExpiry;
+        }
+      } else {
+        delete n.wait.expires_at;
+      }
+      if (n.wait.source_message_ids != null) {
+        if (!Array.isArray(n.wait.source_message_ids) || n.wait.source_message_ids.length > 10) {
+          fail('invalid_arguments', 'wait.source_message_ids must be an array of at most 10 message IDs');
+        }
+        const deduped: string[] = [];
+        const seen = new Set<string>();
+        for (const item of n.wait.source_message_ids) {
+          const msgId = text(item, 'wait.source_message_ids[]', 128);
+          if (!seen.has(msgId)) {
+            seen.add(msgId);
+            deduped.push(msgId);
+          }
+        }
+        if (deduped.length) n.wait.source_message_ids = deduped;
+        else delete n.wait.source_message_ids;
+      } else {
+        delete n.wait.source_message_ids;
+      }
     }
     if (!Number.isInteger(n.order)) invalid("order must be an integer");
     if (!Array.isArray(n.links) || n.links.length > 20)
@@ -475,10 +533,13 @@ function taskCardPage(cards: Obj[], limit: number, identity: Obj, after?: Obj) {
 }
 
 /** Graph metadata with the root or the requested card as its subject. */
-function summary(d: Obj, card?: Obj, liveThreadRoot?: string | null): Obj {
+function summary(d: Obj, card?: Obj, liveThreadRoot?: string | null, resolveIdentity?: (ref: Obj | null) => Obj | null): Obj {
   const root = graphNode(d, d.root_node_id)!;
   const subject = card ?? root;
   const threadRootId = liveThreadRoot !== undefined ? liveThreadRoot : (d.thread_root_id ?? null);
+  const waitAskedUser = subject.wait?.asked_user_id && resolveIdentity
+    ? resolveIdentity({ type: 'user', id: subject.wait.asked_user_id })
+    : undefined;
   return {
     graph_id: d.graph_id,
     conversation_id: d.conversation_id,
@@ -495,6 +556,7 @@ function summary(d: Obj, card?: Obj, liveThreadRoot?: string | null): Obj {
     status: subject.status,
     ...(root.proposed_for_user_id ? {proposed_for_user_id: root.proposed_for_user_id} : {}),
     ...(root.wait ? {wait:root.wait} : {}),
+    ...(waitAskedUser ? {wait_asked_user: waitAskedUser} : {}),
     ...(root.doing_wake ? {doing_wake: root.doing_wake} : {}),
     created_by: root.created_by,
     assignee: root.assignee,
@@ -524,7 +586,7 @@ interface TaskExecutionHooks {
   inspect(input: {agent_id:string;conversation_id:string;graph_id:string;node_id:string;schedule_id:string}): Promise<TaskWaitInspection>;
   changed(change:TaskExecutionChange): void;
 }
-type CheckedWait = {node_id:string; wait:Obj};
+type CheckedWait = {node_id:string; wait:Obj; preserved?:boolean};
 
 /** Persist graph documents and replay receipts in the same synchronous transaction. */
 export class TaskGraphService {
@@ -688,7 +750,32 @@ export class TaskGraphService {
     for (const n of next.nodes) {
       const old=graphNode(before, n.id);
       if (n.status!=='waiting' || (old?.status==='waiting' && sortedJsonUtf8(old.wait)===sortedJsonUtf8(n.wait))) continue;
+      if (n.wait?.expires_at != null && n.wait.expires_at !== old?.wait?.expires_at) {
+        const expMs = Date.parse(n.wait.expires_at);
+        if (!(expMs > Date.now())) fail('task_wait_expiry_invalid', 'wait.expires_at must be in the future');
+        if (expMs > Date.now() + MAX_TASK_WAIT_MS) fail('task_wait_expiry_too_late', 'wait.expires_at must be within 180 days');
+      }
       if (n.wait?.schedule_id == null) continue;
+      if (
+        old?.status === 'waiting' &&
+        old.wait?.schedule_id &&
+        n.wait.schedule_id === old.wait.schedule_id &&
+        sameActor(old.assignee, n.assignee)
+      ) {
+        checked.push({
+          node_id: n.id,
+          wait: {
+            ...n.wait,
+            reason: n.wait.reason,
+            schedule_id: old.wait.schedule_id,
+            owner_agent_id: old.wait.owner_agent_id,
+            session_id: old.wait.session_id,
+            next_check_at: old.wait.next_check_at,
+          },
+          preserved: true,
+        });
+        continue;
+      }
       if (n.assignee?.type!=='agent')
         fail('task_wait_schedule_invalid','Scheduled waiting requires an Agent assignee');
       if (!this.execution) fail('task_wait_schedule_unavailable','Native schedule verification is unavailable');
@@ -1026,16 +1113,31 @@ export class TaskGraphService {
     for (const n of doc.nodes) if (n.status === 'waiting') {
       const old = graphNode(before, n.id);
       if (old?.status === 'waiting' && sortedJsonUtf8(old.wait) === sortedJsonUtf8(n.wait)) continue;
+      if (n.wait.expires_at != null && n.wait.expires_at !== old?.wait?.expires_at) {
+        const expMs = Date.parse(n.wait.expires_at);
+        if (!(expMs > Date.now())) fail('task_wait_expiry_invalid', 'wait.expires_at must be in the future');
+        if (expMs > Date.now() + MAX_TASK_WAIT_MS) fail('task_wait_expiry_too_late', 'wait.expires_at must be within 180 days');
+      }
       if (n.wait.asked_user_id != null) {
         this.requireHumanMember(doc.conversation_id, n.wait.asked_user_id, 'asked_user_id');
       }
       if (n.wait.schedule_id != null) {
         const checked = waits.find(item=>item.node_id===n.id);
-        if (!checked || checked.wait.schedule_id!==n.wait.schedule_id || checked.wait.owner_agent_id!==n.assignee?.id || !(Date.parse(checked.wait.next_check_at)>Date.now()))
-          fail('task_wait_schedule_invalid','Waiting requires a verified active schedule for the assignee');
-        if (Date.parse(checked.wait.next_check_at) > Date.now() + MAX_TASK_WAIT_MS)
-          fail('task_wait_schedule_too_late','Task waiting schedule must be within 180 days');
-        n.wait={...n.wait,...checked.wait};
+        const preservedUnchanged = Boolean(
+          checked?.preserved &&
+          old?.status === 'waiting' &&
+          old.wait?.schedule_id === n.wait.schedule_id &&
+          sameActor(old.assignee, n.assignee) &&
+          checked.wait.schedule_id === n.wait.schedule_id &&
+          checked.wait.owner_agent_id === n.assignee?.id,
+        );
+        if (!preservedUnchanged) {
+          if (!checked || checked.wait.schedule_id!==n.wait.schedule_id || checked.wait.owner_agent_id!==n.assignee?.id || !(Date.parse(checked.wait.next_check_at)>Date.now()))
+            fail('task_wait_schedule_invalid','Waiting requires a verified active schedule for the assignee');
+          if (Date.parse(checked.wait.next_check_at) > Date.now() + MAX_TASK_WAIT_MS)
+            fail('task_wait_schedule_too_late','Task waiting schedule must be within 180 days');
+        }
+        n.wait={...n.wait,...checked!.wait};
       } else {
         delete n.wait.schedule_id;
         delete n.wait.owner_agent_id;
@@ -1044,7 +1146,7 @@ export class TaskGraphService {
       }
     }
     const liveRoot = this.liveThreadRoot(doc);
-    result={...result,...summary(doc, undefined, liveRoot)};
+    result={...result,...summary(doc, undefined, liveRoot, ref => this.identity(ref))};
     if (action==='apply') {
       // Keep feedback tied to this committed revision, including on receipt replay.
       // A later read may fail or observe a different state or conversation access.
@@ -1216,6 +1318,112 @@ export class TaskGraphService {
     }catch(error){this.db.exec('ROLLBACK');throw error;}
     if(publish) {this.messaging.publishMessages(notices);this.execution?.changed({agent_ids:[agentId],conversation_ids:[]});}
   }
+  /** Deterministically close expired pure event_cue waiting nodes owned by an Agent without LLM wakeups.
+   *
+   * Args:
+   *   actor: Authenticated Agent identity requesting expiry sweep.
+   *   nowIso: Effective ISO timestamp (server clock in production; logical clock only in isolated E2E).
+   *   restrictedConversationId: When present (e.g. PA direct-write boundary), restrict mutations to this conversation.
+   * Returns:
+   *   Count and identifiers of expired waiting nodes closed in this pass.
+   */
+  expireDueEventCues(
+    actor: TaskGraphActor,
+    nowIso: string,
+    restrictedConversationId?: string,
+  ): { expired_count: number; expired_nodes: { graph_id: string; node_id: string }[]; next_expiry_at: string | null } {
+    if (actor.kind !== 'agent') forbidden();
+    const nowMs = Date.parse(nowIso);
+    if (!Number.isFinite(nowMs)) fail('invalid_arguments', 'now_iso must be a valid ISO timestamp');
+    const agentUserId = this.messaging.agentUser(actor.id).id;
+    if (lifecycle(this.db, actor.id).desired !== 'enabled') return { expired_count: 0, expired_nodes: [], next_expiry_at: null };
+    const notices: ChatMessage[] = [];
+    const expiredNodes: { graph_id: string; node_id: string }[] = [];
+    const touchedConversations = new Set<string>();
+    let nextExpiryMs: number | null = null;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const rows = this.rows(
+        "SELECT DISTINCT g.* FROM task_graphs g JOIN json_each(g.document_json,'$.nodes') n WHERE json_extract(n.value,'$.assignee.type')='agent' AND json_extract(n.value,'$.assignee.id')=? AND json_extract(n.value,'$.status')='waiting' AND json_extract(n.value,'$.wait.kind')='event_cue' AND json_extract(n.value,'$.wait.expires_at') IS NOT NULL",
+        actor.id,
+      );
+      for (const row of rows) {
+        const before = JSON.parse(row.document_json);
+        if (restrictedConversationId && before.conversation_id !== restrictedConversationId) continue;
+        const access = conversationAccess(this.db, before.conversation_id, agentUserId);
+        if (!access?.can_write || access.dissolved_at) continue;
+        const doc = structuredClone(before);
+        let changed = false;
+        for (const node of doc.nodes) {
+          if (node.status !== 'waiting') continue;
+          if (node.assignee?.type !== 'agent' || node.assignee.id !== actor.id) continue;
+          if (node.wait?.kind !== 'event_cue' || typeof node.wait.expires_at !== 'string') continue;
+          const expMs = Date.parse(node.wait.expires_at);
+          if (!Number.isFinite(expMs)) continue;
+          const nextCheckMs = typeof node.wait.next_check_at === 'string' ? Date.parse(node.wait.next_check_at) : NaN;
+          const effectiveAt = node.wait.schedule_id && Number.isFinite(nextCheckMs) ? Math.max(expMs, nextCheckMs) : expMs;
+          if (effectiveAt > nowMs) {
+            if (nextExpiryMs === null || effectiveAt < nextExpiryMs) nextExpiryMs = effectiveAt;
+            continue;
+          }
+          if (node.wait.schedule_id && !Number.isFinite(nextCheckMs)) continue;
+          node.status = 'closed';
+          delete node.wait;
+          delete node.resume_request;
+          delete node.doing_wake;
+          node.updated_at = nowIso;
+          node.updated_by = actor.id;
+          node.updated_by_actor = { type: 'agent', id: actor.id };
+          node.change_note = EXPIRED_EVENT_CUE_CHANGE_NOTE;
+          expiredNodes.push({ graph_id: doc.graph_id, node_id: node.id });
+          changed = true;
+        }
+        if (changed) {
+          const next = { ...doc, owner_id: row.owner_id, revision: doc.revision + 1, updated_at: nowIso, updated_by: actor.id };
+          this.save(next);
+          touchedConversations.add(doc.conversation_id);
+          const actorLabel = this.identity({ type: 'agent', id: actor.id })?.display_name ?? actor.id;
+          const liveRoot = this.liveThreadRoot(next) ?? undefined;
+          for (const notice of taskNotices(
+            next,
+            before,
+            actorLabel,
+            ref => this.identity(ref),
+            uid => !!this.row('SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', doc.conversation_id, uid),
+            { kind: 'agent', id: actor.id },
+          )) {
+            notices.push(
+              this.messaging.persistTaskNotice(
+                doc.conversation_id,
+                agentUserId,
+                notice.content,
+                { ...notice.metadata, actor: { type: 'agent', id: actor.id } },
+                actor.id,
+                liveRoot,
+              ),
+            );
+          }
+        }
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    if (notices.length) {
+      try { this.messaging.publishMessages(notices); } catch { /* Durable events and relay are replayed. */ }
+    }
+    if (expiredNodes.length) {
+      try {
+        this.execution?.changed({ agent_ids: [actor.id], conversation_ids: [...touchedConversations] });
+      } catch { /* Reconnect performs a fresh read. */ }
+    }
+    return {
+      expired_count: expiredNodes.length,
+      expired_nodes: expiredNodes,
+      next_expiry_at: nextExpiryMs === null ? null : new Date(nextExpiryMs).toISOString(),
+    };
+  }
   /** Capture former assignees so reassignment invalidates both execution owners. */
   changeHint(graphId?:string):TaskExecutionChange {
     const row=graphId?this.row('SELECT document_json FROM task_graphs WHERE graph_id=?',graphId):undefined;
@@ -1342,13 +1550,14 @@ export class TaskGraphService {
       d.dependencies.some((e: Obj) => e.to === n.id && graphNode(d, e.from)?.status !== "done");
     const liveRoot = this.liveThreadRoot(d);
     return {
-      ...summary(d, n, liveRoot),
+      ...summary(d, n, liveRoot, ref => this.identity(ref)),
       node_id: n.id,
       scope_id: n.container_id,
       description: n.description,
       result: n.result,
       ...(n.proposed_for_user_id ? { proposed_for_user_id: n.proposed_for_user_id } : {}),
       wait: n.wait,
+      ...(n.wait?.asked_user_id ? { wait_asked_user: this.identity({ type: 'user', id: n.wait.asked_user_id }) } : {}),
       doing_wake: n.doing_wake,
       resume_request: n.resume_request,
       blocked_by_dag: Boolean(blockedByDag),
@@ -1583,6 +1792,7 @@ export class TaskGraphService {
         provenance = n.provenance ?? {};
       const projectedNode = {
         ...n,
+        ...(n.wait?.asked_user_id ? { wait_asked_user: this.identity({ type: 'user', id: n.wait.asked_user_id }) } : {}),
         created_by:this.identity(n.created_by),assignee:this.identity(n.assignee),
         updated_by_actor:this.identity(n.updated_by_actor ?? n.created_by),
         direct_counts:emptyCounts(),
@@ -1631,7 +1841,7 @@ export class TaskGraphService {
     const breadcrumbs = [];
     for (let n: Obj | undefined = scope; n; n = nodes.get(n.container_id)) breadcrumbs.unshift(n);
     return {
-      ...summary(doc, undefined, liveRoot),
+      ...summary(doc, undefined, liveRoot, ref => this.identity(ref)),
       schema_version: 2,
       conversation: projected.conversation,
       root: nodes.get(doc.root_node_id),

@@ -31,7 +31,7 @@ export function TaskCounts({ counts }: { counts?: DirectCounts }) {
 
 type Card = Pick<
   TaskNode,
-  "id" | "title" | "status" | "mode" | "assignee" | "direct_counts" | "wait" | "wait_health"
+  "id" | "title" | "status" | "mode" | "assignee" | "direct_counts" | "wait" | "wait_asked_user" | "wait_health"
 > & { context?: string; selected?: boolean };
 
 type CardActions = { onSelect(node: Card): void; onEnter(node: Card): void };
@@ -81,7 +81,14 @@ function TaskColumn({
               <span>{actorName(node.assignee) || t("tasks.unassigned")}</span>
               {node.context && <small>{node.context}</small>}
               <TaskCounts counts={node.direct_counts} />
-              {node.status === "waiting" && <TaskWaitInfo wait={node.wait} health={node.wait_health} compact />}
+              {node.status === "waiting" && (
+                <TaskWaitInfo
+                  wait={node.wait}
+                  waitAskedUser={node.wait_asked_user}
+                  health={node.wait_health}
+                  compact
+                />
+              )}
             </button>
             <button
               className="tasks-child-entry"

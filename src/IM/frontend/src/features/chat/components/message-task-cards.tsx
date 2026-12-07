@@ -12,9 +12,10 @@ import {
   type TaskCardRef,
   type TaskGraphSummary,
 } from "../../tasks/task-graphs-api";
-import { plainTaskSnippet } from "../../tasks/task-progress";
+import { actorName, plainTaskSnippet } from "../../tasks/task-progress";
 import { TaskProposalActions } from "../../tasks/task-proposal-actions";
 import { TaskStatusBadge } from "../../tasks/task-status-badge";
+import { effectiveWaitKind, formatShortWaitTime } from "../../tasks/task-wait";
 import "../../tasks/task-graphs.css";
 
 /** Live-synced task cards embedded inside a chat message bubble via `message.task_cards`. */
@@ -29,7 +30,7 @@ export function MessageTaskCards({
   messageId?: string;
   canWrite: boolean;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const query = useTaskCardNodes(refs);
@@ -118,21 +119,42 @@ export function MessageTaskCards({
             );
         const snippet = plainTaskSnippet(
           card.status === "waiting"
-            ? card.wait?.reason || card.description
+            ? card.wait?.condition || card.wait?.reason || card.description
             : (card.status === "in_review" || card.status === "done") && card.result?.trim()
               ? card.result
               : card.description || card.result,
         );
+        const waitKind = card.status === "waiting" ? effectiveWaitKind(card.wait) : null;
+        const waitParts: string[] = [];
+        if (card.status === "waiting" && card.wait) {
+          if (waitKind === "human_reply") {
+            waitParts.push(
+              t("tasks.wait.waitingForUser", {
+                name: actorName(card.wait_asked_user) || t("tasks.wait.otherPerson"),
+              }),
+            );
+          } else if (waitKind === "event_cue") {
+            waitParts.push(t("tasks.wait.kindEventCue"));
+          } else if (waitKind === "external_state") {
+            waitParts.push(t("tasks.wait.kindExternalState"));
+          }
+          const nextCheck = formatShortWaitTime(card.wait.next_check_at, i18n.language);
+          if (nextCheck) waitParts.push(`${t("tasks.wait.nextCheck")} · ${nextCheck}`);
+          const expires = formatShortWaitTime(card.wait.expires_at, i18n.language);
+          if (expires) waitParts.push(t("tasks.wait.expiresShort", { time: expires }));
+        }
         const statusNote =
-          card.status === "doing"
-            ? t("tasks.cards.approvedDoing")
-            : card.status === "todo"
-              ? t("tasks.cards.approvedTodo")
-              : card.status === "backlog"
-                ? t("tasks.cards.stashedNote")
-                : card.assignee
-                  ? t("tasks.focus.assigneeLabel", { assignee: card.assignee.display_name || card.assignee.id })
-                  : "";
+          card.status === "waiting" && waitParts.length > 0
+            ? waitParts.join(" · ")
+            : card.status === "doing"
+              ? t("tasks.cards.approvedDoing")
+              : card.status === "todo"
+                ? t("tasks.cards.approvedTodo")
+                : card.status === "backlog"
+                  ? t("tasks.cards.stashedNote")
+                  : card.assignee
+                    ? t("tasks.focus.assigneeLabel", { assignee: card.assignee.display_name || card.assignee.id })
+                    : "";
 
         return (
           <div
