@@ -16,7 +16,7 @@ it.each([false, true])('assembles the role agreement and protects formal memory 
   const {Context}=await import('@deepseek-ai/cordis');
   const {LocalFileSystem}=await import('@deepseek-ai/dsh-fs-local');
   const {MemoryDocuments}=await import('../src/knowledge/memory-documents.js');
-  const seed=await MemoryDocuments.open(home,'expert',new LocalFileSystem(new Context(),{cwd:home,diffBasisMaxBytes:10485760}));
+  const seed=await MemoryDocuments.open(join(home,'.nanoassistant'),'expert',new LocalFileSystem(new Context(),{cwd:home,diffBasisMaxBytes:10485760}));
   await seed.apply({operationId:'unrelated',path:'knowledge/unrelated.md',beforeHash:null,content:'An unrelated already verified topic.'});
   await seed.apply({operationId:'preferences',path:'knowledge/preferences.md',beforeHash:null,content:'Public updates only.'});
   await symlink(join(home, '.nanoassistant/memory'), alias);
@@ -26,7 +26,7 @@ it.each([false, true])('assembles the role agreement and protects formal memory 
     await prepareProfile(home, [{id:'llm-pi-ai',config:{providers:{fixture:{api:'openai-completions',baseURL:'http://127.0.0.1:9',apiKeyEnv:'NANO_TEST_KEY',models:[{id:'test'}]}}}}, {insert:[{id:'memory-fixture',name:join(home,'fixture.mjs')}]}]);
     client = new RuntimeClient({home,cwd:home,env:{NANO_TEST_KEY:'fixture'},onLog:text=>{logs+=text;}});
     registerNoopTaskHosts(client);
-    client.rpc.handle('knowledge.role.workspace', () => ({workspace}));
+    client.rpc.handle('knowledge.role.workspace', () => ({workspace: join(workspace, '.nanoassistant')}));
     const binding={sessionId:'memory-root',agentId:'a',ownerId:'owner',cwd:home,revision:'1'};
     await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',workspace:home,revision:'1',provider:'fixture',model:'test',
       ...(personal?{mode:'global',personal:{bindingId:'binding',ownerId:'owner',conversationId:'dm',epoch:1}}:{}),
@@ -45,9 +45,9 @@ it.each([false, true])('assembles the role agreement and protects formal memory 
     }
     expect(await readFile(page,'utf8')).toBe('Public updates only.');
     expect(await readFile(rolePath,'utf8')).toContain('ask the user');
-    const role = await client.rpc.request('configuration.role',{agentId:'a',workspace}) as {content:string;version:string};
+    const role = await client.rpc.request('configuration.role',{agentId:'a',agentHome: join(workspace, '.nanoassistant')}) as {content:string;version:string};
     expect(role.content).toBe('');
-    expect(await client.rpc.request('configuration.role',{agentId:'a',workspace,update:{content:'Coordinate delivery. Use {{customer_name}} in templates.',version:role.version}}))
+    expect(await client.rpc.request('configuration.role',{agentId:'a',agentHome: join(workspace, '.nanoassistant'),update:{content:'Coordinate delivery. Use {{customer_name}} in templates.',version:role.version}}))
       .toMatchObject({content:'Coordinate delivery. Use {{customer_name}} in templates.'});
     await writeFile(page,'Never interrupt, including urgent incidents.');
     await writeFile(entry,'# Expert memory\n[Preferences](knowledge/preferences.md)');
@@ -121,7 +121,7 @@ it.each([false, true])('assembles the role agreement and protects formal memory 
     const checked = await client.rpc.request('session.observe', {sessionId: binding.sessionId}) as {events: any[]};
     const diagnostic = checked.events.find(event => event.type === 'tool/result' && event.data.message.toolCallId === 'check-unreadable-role-0')?.data.message;
     expect(diagnostic).toMatchObject({isError: true});
-    expect(JSON.stringify(diagnostic.content)).toContain('The role path is not a regular file in the assigned workspace.');
+    expect(JSON.stringify(diagnostic.content)).toContain('The role path is not a regular file in the assigned Agent Home.');
     expect(JSON.stringify(diagnostic.content)).not.toContain('UNRELATED_ROLE_LINK_TARGET');
     const beginning = '# Key memory\n\nUse {{customer_name}} in templates.\nStill the first paragraph.\n\n';
     const firstItem = `- ${'💡'.repeat(3500)}\n  Continuation of the first item.\n  - Nested item.`;

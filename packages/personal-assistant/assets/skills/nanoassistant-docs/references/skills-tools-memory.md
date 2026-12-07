@@ -6,8 +6,8 @@ Skill 是按需加载的专业知识或工作流，不会因为处于启用状�
 
 - 运行时在提示中提供可见 skill 的名称与描述；相关问题命中后，Agent 用 `skill` 工具读取 `SKILL.md`，再用 `read` 读取入口指定的 reference。
 - `skill` 是可选工具；关闭后 Agent 仍可能看到候选名称，但无法读取正文。
-- Skill 发现源包括：PA 全局目录（`~/.nanoassistant/skills`、`~/.agents/skills`）、本机兼容目录（`~/.claude/skills`、`~/.codex/skills`）、Agent workspace 自有 skills，以及随 PA 包发布的内置 skills。
-- 随 PA 包发布的内置 skills 是产品托管内容（如 `nano-memory`、`nano-role-agreement`、`nano-ongoing-work`、`nano-proactive-care`、`nano-agent-creation`、`nano-interactive-ui`、`nano-plugin-development`、`nanoassistant-docs`、`cua-driver` 与 Lark bundle）。Gateway 启动时以当前安装包完整刷新保留名称并清除旧版残留；用户自建的非内置名称不受影响。需要定制内置 skill 时请复制为新名称。
+- Skill 发现源按两层纯净标准目录 + 节点托管内置目录分层：项目级 `<workspace>/.agents/skills/`（及只读兼容 `<workspace>/.claude/skills/`、`<workspace>/.codex/skills/`）、用户全局 `~/.agents/skills/`（及只读兼容 `~/.claude/skills/`、`<workspace>` 外 `~/.codex/skills/`），以及节点统一托管的随包内置目录 `~/.nanoassistant/builtin-skills/{root,shared,personal}/`（其中 `root/` 仅主 Agent 可见，`shared/` 与 PA 的 `personal/` 同时对所有 DSH / 外部 CLI Worker 可见）。
+- 随 PA 包发布的内置 skills 是产品托管内容（如 `nano-memory`、`nano-role-agreement`、`nano-ongoing-work`、`nano-proactive-care`、`nano-agent-creation`、`nano-interactive-ui`、`nano-plugin-development`、`nanoassistant-docs`、`cua-driver` 与 Lark bundle）。Gateway 启动时原子刷新 `~/.nanoassistant/builtin-skills/`，绝不混入用户的 `~/.agents/skills/` 或 `<workspace>/.agents/skills/`；需要定制内置 skill 时请复制为新名称放到标准用户目录。
 - `nano-proactive-care` 仅面向 `global` 模式 Agent（含 PA 与全局数字员工）展示并默认启用；`single_thread` 模式会自动隐藏该 skill。
 - 升级不会静默改写已有 Agent 的非空显式 skill 选择；新增可选 skill 需由用户手动开启。当前产品手册名为 `nanoassistant-docs`，关闭后 Agent 不再调用本手册。
 
@@ -30,9 +30,9 @@ Agent 的高级运行特性通过 `features` 控制，并与必备工具、Skill
 
 ## Tools 与执行权限
 
-每个 Agent 的实际可用工具由「模式固定工具面 + `tool_allowlist`（静态白名单）+ 已启用的工作区插件工具」共同决定：
+每个 Agent 的实际可用工具由「模式固定工具面 + `tool_allowlist`（静态白名单）+ 已启用的 Agent 私有/节点共享插件工具」共同决定：
 
-- **固定工具面**：`global` 根主 Agent 固定具备 `inbox`、`conversations`、`read_messages`、`search_messages`、`threads`、`download_attachment`、`delegate_worker`、`read_worker`、`send_message`（PA 另固定 `personal_sources`、`send_user_message`），不向普通子 Agent 或一级内部执行者开放这些产品收发入口；默认无摘要换窗包 `dsh-agent-context` 启用时，会话内上下文工具（`notes`、`history`、`new_context`、`get_context_remaining`）在显式空业务白名单下仍保持可用。
+- **固定工具面**：`global` 根主 Agent 固定具备 `inbox`、`conversations`、`read_messages`、`search_messages`、`threads`、`download_attachment`、`delegate_worker`、`read_worker`、`send_message`（PA 另固定 `personal_sources`、`send_user_message`），不向任何 Worker（无论是 DSH 还是 Codex / Claude / Antigravity 外部 CLI）开放主 Agent 专属工具（IM 聊天收发、正式记忆与角色、`agent_creation`、`events`、`propose_event_source`、`plugin_manager`、`workflow` 等）；DSH Worker 与外部 CLI Worker 在工作区操作、标准与共享内置 Skills、已启用插件工具（经受控桥接与审批）及按单次委派授权的 `computer_use` 上保持能力对等。默认无摘要换窗包 `dsh-agent-context` 启用时，会话内上下文工具（`notes`、`history`、`new_context`、`get_context_remaining`）在显式空业务白名单下仍保持可用。
 - **可配置工具**：如 `read`、`write`、`edit`、`apply_patch`、`glob`、`grep`、`bash`、`skill`、`web_fetch`、`web_search`、`task_graph`、`memory_maintenance`、`schedule_*`、`plugin_manager`、`cordis_inspect_list`、`cordis_inspect_query`、`workflow`、`computer_use`、`agent_creation`（主 PA）等，以目标节点当前 capabilities 和 Agent 保存的选择为准。旧版 `memory` 工具在默认文档记忆模式下已下线并从标准工具目录过滤。
 - **白名单与审批边界**：显式空业务白名单表示不提供额外业务工具，调用名单外工具会被执行层拒绝且无副作用。权限批准解决“这次允许不允许执行”，不能临时赋予未在白名单中的工具。
 
@@ -46,22 +46,22 @@ Agent 的高级运行特性通过 `features` 控制，并与必备工具、Skill
 区分四类持续信息，避免混淆：
 
 1. **聊天历史与独立上下文窗**：属于具体 conversation 或全局主会话。默认启用 `dsh-agent-context`（`notes`、`history`、`new_context`、`get_context_remaining`）支持无摘要换窗与按需回查原始历史；workspace 不再自动生成可读聊天副本。
-2. **角色约定（`.nanoassistant/ROLE.md`）**：用户或管理员确认的长期职责、分工与合作方式（上限 2,000 UTF-16 码元），由 `nano-role-agreement` 指导对话维护或通过配置页编辑。
-3. **文档记忆（Document Memory + Dreaming）**：默认记忆模式。正式记忆保存在 Markdown 记忆仓中并受 Git 版本追踪，入口 `MEMORY.md`（上限 8,000 UTF-16 码元，按模块化 H2 组织；动态焦点区上限 2,500 码元；全局模式另含 `## 主动性与介入偏好` 常驻分区，上限 2,000 码元），全库目录由宿主 0-LLM 自动维护在按需读取的 `_index.md`（不进日常常驻上下文），结项事项归档在 `workstreams/completed/`（专家 `projects/completed/`）（详细组织规范见 `nano-memory` Skill）：
+2. **角色约定（`~/.nanoassistant/agents/<agentId>/ROLE.md`）**：用户或管理员确认的长期职责、分工与合作方式（上限 2,000 UTF-16 码元），由 `nano-role-agreement` 指导对话维护或通过配置页编辑；多个 Agent 共用同一代码仓时各自独立维护。
+3. **文档记忆（Document Memory + Dreaming）**：默认记忆模式。正式记忆保存在 Agent Home 下的 Markdown 记忆仓（`~/.nanoassistant/agents/<agentId>/memory/`）中并受独立 Git 版本追踪，入口 `MEMORY.md`（上限 8,000 UTF-16 码元，按模块化 H2 组织；动态焦点区上限 2,500 码元；全局模式另含 `## 主动性与介入偏好` 常驻分区，上限 2,000 码元），全库目录由宿主 0-LLM 自动维护在按需读取的 `_index.md`（不进日常常驻上下文），结项事项归档在 `workstreams/completed/`（专家 `projects/completed/`）（详细组织规范见 `nano-memory` Skill）：
    - **只读与写入分工**：前台主 Agent 和子任务只用普通文件工具只读正式记忆（严禁读取 Dreaming 专用的单次隐式信号池 `knowledge/proactivity-signals.md`）；正式记忆只能由后台 **Dreaming** 整理写入，且 `_index.md` 由宿主在校验通过后自动生成提交。
    - **当轮更正与显式整理**：用户明确要求记住、纠正或停用某项记忆时，当前对话立即遵守，持久落盘由后续 Dreaming 完成（自动 Dreaming 默认增量门槛为 `minSourceTokens = 2000` 并保留新空白仓/人类任务反馈/`maxDeferDays` 快通道；用户要求立刻整理时可调用 `memory_maintenance(action="run", request_ref=...)`；查询待整理积压以 `memory_maintenance(action="status")` 返回的 `maintenance.backlog` 为准）。
-4. **任务与定时工作文件**：持续承诺统一记在 `task_graph`（不在 workspace 另建平行 Markdown 任务台账）；定时记录由运行时 Schedule 持有，可选 Heartbeat 清单位于 `<workspace>/.nanoassistant/HEARTBEAT.md`。
+4. **任务与定时工作文件**：持续承诺统一记在 `task_graph`（不在 workspace 另建平行 Markdown 任务台账）；定时记录由运行时 Schedule 持有，可选 Heartbeat 清单位于 `~/.nanoassistant/agents/<agentId>/HEARTBEAT.md`。
 
 ## 自建插件与工具
 
-Agent 默认开启「插件开发与管理」（`plugin_management`）运行特性，联动启用 `plugin_manager`、`cordis_inspect_list`、`cordis_inspect_query` 工具与 `nano-plugin-development` Skill；启用 `plugin_manager` 后可以创建、安装、更新和停用当前 workspace 的标准 DSH 插件，启用只读检查工具时可查看宿主服务、事件、插件配置 Schema 与可见工具声明。关闭该运行特性后，高阶用户也可在全量工具列表中单独启用某项只读检查工具而不反向开启特性。插件可提供工具、提示词、私有服务、受支持局部监听和高级压缩引擎；新增独立工具名自动可用并实时展示在配置页展开的全量工具列表中，原有工具禁用、显式空集合及子任务限制保持。
+Agent 默认开启「插件开发与管理」（`plugin_management`）运行特性，联动启用 `plugin_manager`、`cordis_inspect_list`、`cordis_inspect_query` 工具与 `nano-plugin-development` Skill；启用 `plugin_manager` 后可以创建、安装、更新和停用当前 Agent 私有的标准 DSH 插件（存放于 `~/.nanoassistant/agents/<agentId>/plugins/`，节点级共享扩展清单位于 `~/.nanoassistant/plugins/plugins.json`），启用只读检查工具时可查看宿主服务、事件、插件配置 Schema 与可见工具声明。关闭该运行特性后，高阶用户也可在全量工具列表中单独启用某项只读检查工具而不反向开启特性。插件可提供工具、提示词、私有服务、受支持局部监听和高级压缩引擎；新增独立工具名自动可用并实时展示在配置页展开的全量工具列表中，原有工具禁用、显式空集合及子任务限制保持。
 
 创建、配置或排障时，加载可用的 `nano-plugin-development` Skill；完整开发说明、当前 API 查询与模板集中在该 Skill，本手册只说明产品用法。用户明确禁用该 Skill 时尊重选择，不强制加载。开发入口见 [插件开发 Skill](../../nano-plugin-development/SKILL.md)。
 
-用户可在 Agent 设置的“插件”页查看已安装、关闭或失败的插件。关闭会撤销整个包及其受管资源，保留源码和安装；卸载是单独的移除操作。两者影响共享此 workspace 的所有 Agent。网页忙碌时等待空闲边界，不需额外保存或重启会话。同名停用插件更新保持停用，重新开启是明确操作。网页管理权限与 Agent 能否调用管理工具分开。
+用户可在 Agent 设置的“插件”页查看已安装、关闭或失败的插件。关闭会撤销整个包及其受管资源，保留源码和安装；卸载是单独的移除操作。两者仅作用于当前 Agent，不影响共用同一 workspace 的其他 Agent。网页忙碌时等待空闲边界，不需额外保存或重启会话。同名停用插件更新保持停用，重新开启是明确操作。网页管理权限与 Agent 能否调用管理工具分开。
 
 本地插件安装及选择在重启后保留；更新自己的源码后可由 Agent 重装，不直接编辑安装产物。配置路径由管理入口提供，不修改节点公共 profile。必须区分安装成功、业务效果与持续生效；失败按真实诊断处理，要求重启的更新不能报告已经在线生效。构建脚本仍需用户明确授权。
 
-插件压缩引擎作用于当前 workspace，接管自动与人工压缩，关闭后恢复默认方式；无需停用宿主引擎。定时任务与消息交付仍使用已有 Nano 产品入口。
+插件压缩引擎作用于当前 Agent，接管自动与人工压缩，关闭后恢复默认方式；无需停用宿主引擎。定时任务与消息交付仍使用已有 Nano 产品入口。
 
-这些插件是可信本地代码，workspace 归属不是操作系统沙箱。身份、权限、凭据、Inbox 路由、交付、节点生命周期和其他 workspace 由宿主管理。DSH Web UI 插件不会自动扩展 Web IM、Desktop、原生 iOS、飞书或微信界面；MCP 尚未纳入当前开发入口的支持承诺。
+这些插件是可信本地代码，Agent 私有 profile 不是操作系统沙箱。身份、权限、凭据、Inbox 路由、交付、节点生命周期和其他 Agent 由宿主管理。DSH Web UI 插件不会自动扩展 Web IM、Desktop、原生 iOS、飞书或微信界面；MCP 尚未纳入当前开发入口的支持承诺。

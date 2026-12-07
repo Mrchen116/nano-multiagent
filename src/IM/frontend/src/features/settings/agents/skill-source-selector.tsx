@@ -15,7 +15,7 @@ function skillSourceKey(option: AgentAllowlistOption, workspaceRoot: string): So
   const location = normalizePath(option.location);
   const root = normalizePath(workspaceRoot);
   if (root && location.startsWith(`${root}/`)) return "workspace";
-  if (option.default_on === true || location.includes("/.nanoassistant/skills/")) return "global";
+  if (option.default_on === true || location.includes("/.agents/skills/") || location.includes("/.nanoassistant/builtin-skills/") || location.includes("/.nanoassistant/skills/")) return "global";
   return "compatibility";
 }
 

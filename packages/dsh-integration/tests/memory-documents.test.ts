@@ -38,7 +38,7 @@ describe('current document memory', () => {
     const {documents, workspace} = await library();
     const entry = (await documents.context()).entry;
     await documents.close();
-    const statePath = join(workspace, '.nanoassistant/maintenance/documents.json');
+    const statePath = join(workspace, 'maintenance/documents.json');
     await mkdir(dirname(statePath), {recursive:true});
     const state = {generation:0, receipts:{}, basis:{generation:0, versions:{}},
       exclusions:[{requestRef:'old-request',paths:['MEMORY.md'],sources:['old-chat']}]};
@@ -67,7 +67,7 @@ describe('current document memory', () => {
     });
     if (mode === 'read-only') {
       await expect(MemoryDocuments.open(workspace, 'expert', guarded)).rejects.toThrow('Read-only memory backend');
-      await expect(readFile(join(workspace, '.nanoassistant/memory/MEMORY.md'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(join(workspace, 'memory/MEMORY.md'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
       return;
     }
     const documents = await MemoryDocuments.open(workspace, 'expert', guarded);

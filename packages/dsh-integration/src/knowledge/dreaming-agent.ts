@@ -66,8 +66,19 @@ export async function runDreamingAgent(host: Context, options: Options): Promise
   const manifest=JSON.parse(await readFile(join(run.directory,'manifest.json'),'utf8')) as {versions:Record<string,string>;start?:DocumentBatchStart};
   const start=manifest.start;
   if(!extraction&&!start)throw new Error('Missing starting commit for Dreaming consolidation.');
-  const guideRoot=config.skillRoots?.find(root=>root.source==='builtin')?.path;
-  const guide=guideRoot ? join(guideRoot,'nano-memory/SKILL.md') : undefined;
+  const builtinRoots = (config.skillRoots ?? []).filter(root => root.source === 'builtin');
+  const guideRoot = builtinRoots.find(root => root.audience === 'root_only')?.path ?? builtinRoots[0]?.path;
+  let guide: string | undefined;
+  if (guideRoot) {
+    const candidate = join(guideRoot, 'nano-memory/SKILL.md');
+    if (await realpath(candidate).catch(() => undefined)) guide = candidate;
+  }
+  if (!guide) {
+    for (const root of builtinRoots) {
+      const candidate = join(root.path, 'nano-memory/SKILL.md');
+      if (await realpath(candidate).catch(() => undefined)) { guide = candidate; break; }
+    }
+  }
   const recovery=parent.ctx.tools.get('new_context',parent) && parent.ctx.tools.get('history',parent);
   const allowed=[...(extraction ? [] : ['read','write','edit','glob','grep','source_history','bash',...(parent.ctx.tools.get('conversations',parent) ? ['conversations'] : [])]),
     ...(recovery ? [...contextTools] : [])];

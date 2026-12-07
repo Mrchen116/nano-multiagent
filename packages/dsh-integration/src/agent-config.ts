@@ -3,11 +3,13 @@ import * as PersonalTools from './personal-security.js';
 import { assertPersonalConfiguration } from './personal-security.js';
 import { realpath } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { scopeOf } from '@deepseek-ai/dsh-scope';
 import type { ProfilePnpmInvocation } from '@deepseek-ai/dsh-app-boot';
 import { Context, Service } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import * as Skills from './capabilities.js';
-import { ToolSelection } from './capabilities.js';
+import { MAIN_AGENT_EXCLUSIVE_TOOLS, ToolSelection } from './capabilities.js';
+import { contextTools } from './agent-context.js';
 import { mountExtensions } from './extensions.js';
 import * as GlobalMode from './global-mode.js';
 import * as ContextOrder from './context-order.js';
@@ -36,6 +38,8 @@ export class ConfigurationScopes extends Service {
   private readonly agents = new Map<Agent, AgentScope>();
   private readonly tools: ToolSelection;
   private readonly sharedExtensions = new Map<string, Promise<void>>();
+  private readonly globalPluginTools = new Set<string>();
+  private readonly agentDeclarativeTools = new Map<string, Set<string>>();
   private readonly host: Context;
   private readonly extensions: WorkspaceExtensions;
   readonly configurations: Map<string, AgentConfiguration>;
@@ -78,24 +82,51 @@ export class ConfigurationScopes extends Service {
   independentTool(agent: Agent, name: string): boolean {
     const config = this.forAgent(agent); return !!config && this.tools.independentTool(agent, config, name);
   }
-  /** Apply owner plugin changes only while every Agent sharing the workspace is reserved idle. */
+  /** Apply owner plugin changes only while this Agent's sessions are reserved idle. */
   managePlugins(config: AgentConfiguration, command: PluginCommand) {
-    return this.extensions.manage(config, command, (workspace, job) => this.maintain(workspace, job));
+    return this.extensions.manage(config, command, (agentId, job) => this.maintain(agentId, job));
   }
-  private async maintain(workspace: string, job: () => Promise<void>): Promise<void> {
-    const agents = () => [...this.agents.values()].filter(scope => scope.workspace === workspace).map(scope => scope.agent);
+  /** Return active custom plugin tool names (Agent-private + Node-shared), excluding built-in contextTools. */
+  pluginToolsForAgent(agentId: string): ReadonlySet<string> {
+    return new Set([
+      ...this.extensions.pluginTools(agentId),
+      ...(this.agentDeclarativeTools.get(agentId) ?? []),
+      ...this.globalPluginTools,
+    ]);
+  }
+  /** Resolve the exact plugin tool names exportable to external CLI workers over nano-tools MCP. */
+  exportedPluginTools(agentId: string, config: AgentConfiguration, allToolNames: string[]): string[] {
+    const candidates = this.pluginToolsForAgent(agentId);
+    if (!candidates.size) return [];
+    const selected = new Set(this.tools.selection(config, allToolNames));
+    const defaults = this.tools.defaults();
+    return [...candidates]
+      .filter(name =>
+        selected.has(name)
+        && !contextTools.has(name)
+        && !defaults.has(name)
+        && !MAIN_AGENT_EXCLUSIVE_TOOLS.has(name),
+      )
+      .sort();
+  }
+  /** Refresh tool restrictions for all live scopes belonging to an Agent (e.g. after seat changes). */
+  refreshTools(agentId: string): void {
+    this.tools.update(agentId);
+  }
+  private async maintain(agentId: string, job: () => Promise<void>): Promise<void> {
+    const agents = () => [...this.agents.values()].filter(scope => scope.config.agentId === agentId).map(scope => scope.agent);
     for (;;) {
       await Promise.all(agents().map(agent => agent.whenIdle()));
       let release!: () => void;
       const released = new Promise<void>(resolve => {release = resolve;});
       const tasks: Promise<unknown>[] = [];
-      this.maintenance.set(workspace, released);
+      this.maintenance.set(agentId, released);
       let reserved = true;
       // No await between the fresh snapshot and all native idle reservations.
       try { for (const agent of agents()) tasks.push(agent.runMaintenance(() => released)); }
       catch { reserved = false; }
       try { if (reserved) {await job(); return;} }
-      finally { this.maintenance.delete(workspace); release(); await Promise.allSettled(tasks); }
+      finally { this.maintenance.delete(agentId); release(); await Promise.allSettled(tasks); }
     }
   }
   /** Project the callable selection, including authorized workspace installations. */
@@ -123,10 +154,37 @@ export class ConfigurationScopes extends Service {
     assertPersonalConfiguration(config);
     if (config.extensions?.global) {
       const path = config.extensions.global;
-      if (!this.sharedExtensions.has(path)) this.sharedExtensions.set(path, mountExtensions(this.host, path, this.beforeOwnerPlugin));
+      if (!this.sharedExtensions.has(path)) {
+        const before = new Set(this.host.tools.schemas().map(tool => tool.name));
+        const mounting = mountExtensions(this.host, path, this.beforeOwnerPlugin).then(() => {
+          for (const tool of this.host.tools.schemas()) {
+            if (!before.has(tool.name)) this.globalPluginTools.add(tool.name);
+          }
+        });
+        this.sharedExtensions.set(path, mounting);
+      }
       await this.sharedExtensions.get(path);
     }
-    await mountExtensions(ctx, config.extensions?.workspace, this.beforeOwnerPlugin);
+    const agentManifest = config.extensions?.agent ?? config.extensions?.workspace;
+    if (agentManifest) {
+      const before = new Set(ctx.tools.schemas(scopeOf(ctx)).map(tool => tool.name));
+      await mountExtensions(ctx, agentManifest, this.beforeOwnerPlugin);
+      const added = new Set<string>();
+      for (const tool of ctx.tools.schemas(scopeOf(ctx))) {
+        if (!before.has(tool.name)) added.add(tool.name);
+      }
+      if (added.size) {
+        const existing = this.agentDeclarativeTools.get(agentId) ?? new Set<string>();
+        for (const name of added) existing.add(name);
+        this.agentDeclarativeTools.set(agentId, existing);
+        ctx.effect(() => () => {
+          const current = this.agentDeclarativeTools.get(agentId);
+          if (!current) return;
+          for (const name of added) current.delete(name);
+          if (!current.size) this.agentDeclarativeTools.delete(agentId);
+        });
+      }
+    }
     const scope: PresetScope = { agentId, ctx, features: new Map() };
     this.presets.add(scope); ctx.effect(() => () => { this.presets.delete(scope); });
     // Product chat tools must not be inherited through the shared Global preset.
@@ -179,7 +237,7 @@ export class ConfigurationScopes extends Service {
     const role = globalWorkRole(agent, config);
     const internal = isOrdinaryChild(agent) || role === 'worker-fork';
     const workspace = config.workspace ? await realpath(config.workspace) : undefined;
-    while (workspace && this.maintenance.has(workspace)) await this.maintenance.get(workspace);
+    while (this.maintenance.has(config.agentId)) await this.maintenance.get(config.agentId);
     const scope: AgentScope = { agent, config, workspace, isWorkWorker }; this.agents.set(agent, scope);
     agent.ctx.effect(() => () => { this.agents.delete(agent); });
     if (role !== 'subagent') agent.ctx.systemPrompt.section({ name: 'nano-product-identity', order: 5, interpolate: false, text: () => {
@@ -206,9 +264,7 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
   }
   private async mountDelegation(scope: AgentScope) {
     const {config, agent} = scope;
-    const allowed = effectiveAllowedRuntimes(config, this.host.nanoWorkers?.getWorkerCatalog() ?? []);
-    const hasCliRuntime = allowed.some(rt => rt !== 'dsh');
-    const computerUse = config.toolAllowlist?.includes('computer_use') === true && hasCliRuntime;
+    const computerUse = config.toolAllowlist?.includes('computer_use') === true;
     const key = JSON.stringify([computerUse]);
     if (key === scope.delegationConfig) return;
     await scope.delegation?.dispose();

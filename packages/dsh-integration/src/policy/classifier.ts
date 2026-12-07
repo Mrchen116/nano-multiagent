@@ -3,6 +3,7 @@ import { BlockAssembler } from '@deepseek-ai/dsh-llm';
 import { estimateContent } from '@deepseek-ai/dsh-token-meter/estimate';
 import type { Context } from '@deepseek-ai/cordis';
 import { buildPolicy, parseCcDecision, parseDshDecision, policyAsset, type ReviewDecision } from './rules.js';
+import { resolveAgentHome } from '../agent-home.js';
 import { workerReviewInstructions, reviewInboxSourceInstructions, reviewSourceInstructions, messageReviewInstructions } from './sources.js';
 import type { ApprovalReviewRequest, ApprovalReviewResult } from './types.js';
 
@@ -11,7 +12,7 @@ export async function classify(ctx: Context, request: ApprovalReviewRequest): Pr
   const { exec, config, sources, inherited, messageContext, reviewer } = request;
   const agent = exec.agent!; const policy = config.approval!;
   let decision: ReviewDecision | undefined; let usage: unknown;
-  const prompt = await buildPolicy(policy, agent.session.header.cwd!);
+  const prompt = await buildPolicy(policy, agent.session.header.cwd!, resolveAgentHome(config, agent.session.header.cwd!));
   const transcript = await sources.transcript(agent, exec, inherited, messageContext, config.mode !== 'global');
   const model = await ctx.llm.resolveModelInfo(reviewer.provider, reviewer.model, exec.signal);
   const system = `${prompt}${request.worker ? `\n\n${workerReviewInstructions}` : ''}\n\n${reviewSourceInstructions}\n\n${reviewInboxSourceInstructions}${messageContext ? `\n\n${messageReviewInstructions}` : ''}`;

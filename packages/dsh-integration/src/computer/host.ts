@@ -121,12 +121,25 @@ export class ComputerHost {
     return !!this.bindings.get(root.id) && this.config(root)?.toolAllowlist?.includes('computer_use');
   }
 
+  /** Whether a first-level worker currently holds a live delegated computer seat. */
+  hasWorkerSeat(workerId: string): boolean {
+    return this.workers.has(workerId);
+  }
+
+  /** Return the live delegated seat metadata for a first-level worker, if bound. */
+  workerSeat(workerId: string): { root: Agent; request?: OwnerRequest } | undefined {
+    const seat = this.workers.get(workerId);
+    return seat ? { root: seat.root, request: seat.request } : undefined;
+  }
+
   /** Release computer authority immediately when the owner deselects the tool. */
   revokeAgent(agentId: string) {
     this.grantEpoch.set(agentId, (this.grantEpoch.get(agentId) ?? 0) + 1);
+    let releasedWorkerSeat = false;
     for (const [id, seat] of this.workers) {
       if (this.bindings.get(seat.root.id)?.agentId !== agentId) continue;
       this.workers.delete(id);
+      releasedWorkerSeat = true;
       void this.close(seat);
     }
     for (const [id, binding] of this.bindings)
@@ -135,6 +148,7 @@ export class ComputerHost {
         if (seq !== undefined) this.revokedAt.set(id, seq);
         this.endRoot(id);
       }
+    if (releasedWorkerSeat && typeof this.ctx.get === 'function') this.ctx.get('nanoConfiguration')?.refreshTools(agentId);
   }
 
   private endRoot(id: string) {
@@ -249,9 +263,11 @@ export class ComputerHost {
       throw new Error('This computer task is already assigned');
     const seat: Seat = { root, request, controller: new AbortController() };
     this.workers.set(id, seat);
+    if (typeof this.ctx.get === 'function') this.ctx.get('nanoConfiguration')?.refreshTools(agentId);
     return () => {
       if (this.workers.get(id) === seat) {
         this.workers.delete(id);
+        if (typeof this.ctx.get === 'function') this.ctx.get('nanoConfiguration')?.refreshTools(agentId);
         void this.close(seat);
       }
     };
@@ -290,23 +306,27 @@ export class ComputerHost {
 
   /** Bind the exact prepared operation to DSH's opaque execution identity until dispatch. */
   async prepare(exec: ToolExecution) {
-    const root = exec.agent;
-    if (!root || !this.enabled(root)) throw new Error('Computer use is disabled for this caller');
+    const caller = exec.agent;
+    if (!caller) throw new Error('Computer use is disabled for this caller');
     const args = exec.arguments as Call;
-    const worker = this.calls.get(exec.callId);
-    let seat = worker?.seat ?? this.roots.get(root.id);
+    const workerCall = this.calls.get(exec.callId);
+    const directWorkerSeat = !workerCall ? this.workers.get(caller.id) : undefined;
+    const boundWorkerSeat = workerCall?.seat ?? directWorkerSeat;
+    const ownerRoot = boundWorkerSeat?.root ?? caller;
+    if (!this.enabled(ownerRoot)) throw new Error('Computer use is disabled for this caller');
+    let seat = boundWorkerSeat ?? this.roots.get(ownerRoot.id);
     if (!seat) {
-      seat = { root, controller: new AbortController() };
-      this.roots.set(root.id, seat);
+      seat = { root: ownerRoot, controller: new AbortController() };
+      this.roots.set(ownerRoot.id, seat);
     }
     if (seat.busy) throw new Error('This computer task already has a pending operation');
     seat.busy = exec.callId;
     const signal = AbortSignal.any([exec.signal, seat.controller.signal]);
     try {
       const observation = ['status', 'describe'].includes(args.action);
-      let request = worker?.seat.request;
-      if (!observation && !request) request = await this.original(root, args.request_ref, signal);
-      if (!worker && request && seat.request && seat.request.id !== request.id)
+      let request = boundWorkerSeat?.request;
+      if (!observation && !request) request = await this.original(ownerRoot, args.request_ref, signal);
+      if (!boundWorkerSeat && request && seat.request && seat.request.id !== request.id)
         throw new Error('This seat belongs to another owner request in the current turn');
       if (request && !observation) {
         const scope = computerScope(request.text, requestsClipboard(request.text));
@@ -322,10 +342,10 @@ export class ComputerHost {
       }
       const backend =
         args.surface === 'browser'
-          ? (seat.browser ??= new BrowserBackend(root.session.header.cwd!))
-          : (seat.desktop ??= new DesktopBackend(root.session.header.cwd));
+          ? (seat.browser ??= new BrowserBackend(ownerRoot.session.header.cwd!))
+          : (seat.desktop ??= new DesktopBackend(ownerRoot.session.header.cwd));
       const action = await backend.prepare(args.action, args.input ?? {}, signal);
-      const ownerContext = request ? this.sessionOwnerContext(root, request) : '';
+      const ownerContext = request ? this.sessionOwnerContext(ownerRoot, request) : '';
       if (action.window && (!request || !permitsWindow(ownerContext, action.window)))
         throw new Error('Name the intended window title in the owner request.');
       if (action.access === 'system_clipboard' && (!request || !requestsClipboard(request.text)))
@@ -357,13 +377,14 @@ export class ComputerHost {
 
   private async execute(exec: ToolRunContext) {
     const op = this.prepared.get(exec.token);
-    if (!op || !exec.agent || !this.enabled(exec.agent)) throw new Error('No approved computer operation remains');
+    if (!op || !exec.agent || !this.enabled(op.seat.root)) throw new Error('No approved computer operation remains');
     const { action, request, signal, seat } = op;
+    const productExec = { ...exec, agent: seat.root };
     signal.throwIfAborted();
     if (request?.read) {
       const current = (await this.ctx
         .get('nanoProduct')!
-        .call('computer.request', { ref: request.ref, read: request.read }, exec)) as {
+        .call('computer.request', { ref: request.ref, read: request.read }, productExec)) as {
         id?: string;
         text?: string;
       } | null;
@@ -382,7 +403,7 @@ export class ComputerHost {
       throw new Error('Owner instruction withdrawn');
     if (
       action.access === 'system_clipboard' &&
-      !(await this.ctx.get('nanoProduct')!.call('computer.claim', { id: request!.id }, exec))
+      !(await this.ctx.get('nanoProduct')!.call('computer.claim', { id: request!.id }, productExec))
     )
       throw new Error('This instruction already consumed its clipboard read');
     signal.throwIfAborted();

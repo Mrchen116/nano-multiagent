@@ -90,8 +90,11 @@ export class Heartbeat {
       if (!withinActiveHours(now, settings)) continue;
       const pending = this.db.prepare('SELECT intent FROM pending WHERE agent=?').get(agent.agentId) as { intent: string } | undefined;
       if (pending) { await this.admit(JSON.parse(pending.intent) as Intent); continue; }
+      const heartbeatPath = agent.agentHome
+        ? join(agent.agentHome, 'HEARTBEAT.md')
+        : join(agent.workspace, '.nanoassistant', 'HEARTBEAT.md');
       let content: string;
-      try { content = await readFile(join(agent.workspace, '.nanoassistant', 'HEARTBEAT.md'), 'utf8'); }
+      try { content = await readFile(heartbeatPath, 'utf8'); }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
       if(!this.valid(agent.agentId,reset.generation,revision))continue;
       const tasks = heartbeatTasks(content, settings);
@@ -105,7 +108,7 @@ export class Heartbeat {
         const hash = createHash('sha256').update(task.name + '\0' + task.prompt).digest('hex').slice(0, 16);
         const inputId = `heartbeat:${agent.agentId}:${due}:${hash}`;
         const intent: Intent = { generation:reset.generation,lifecycle_revision:revision,agentId: agent.agentId, task: task.name, due, sessionId: binding.sessionId, inputId, mode: 'followup', onlyIfIdle: true,
-          content: [{ type: 'text', text: `Current time: ${formatLocalTime(now, timezone)}${timezone ? ` (${timezone})` : ' (user timezone unknown)'}.\nRead .nanoassistant/HEARTBEAT.md if it exists (workspace context). Follow it strictly. Do not infer or repeat old tasks from prior chats. If nothing needs attention, reply HEARTBEAT_OK.\n\n${task.prompt}` }],
+          content: [{ type: 'text', text: `Current time: ${formatLocalTime(now, timezone)}${timezone ? ` (${timezone})` : ' (user timezone unknown)'}.\nRead ${heartbeatPath} if it exists. Follow it strictly. Do not infer or repeat old tasks from prior chats. If nothing needs attention, reply HEARTBEAT_OK.\n\n${task.prompt}` }],
           source: { kind: 'system', actorId: agent.agentId, channel: 'heartbeat', messageId: inputId } };
         if (this.holds.has(agent.agentId)) break;
         this.db.prepare('INSERT INTO pending VALUES(?,?)').run(agent.agentId, JSON.stringify(intent));

@@ -295,11 +295,12 @@ import os, sys, yaml
 cfg_path, wsd = sys.argv[1], sys.argv[2]
 with open(cfg_path) as f: cfg = yaml.safe_load(f)
 os.makedirs(wsd, exist_ok=True)
+owner_root = cfg.get("gateway", {}).get("environment", {}).get("NANO_OWNER_CONFIG_ROOT") or os.path.join(os.path.dirname(wsd), ".gateway-owner")
 for agent in cfg.get("agents", []):
     os.makedirs(agent["workspace_root"], exist_ok=True)
     initial_role = agent.pop("initial_role", None)
     if initial_role is not None:
-        directory = os.path.join(agent["workspace_root"], ".nanoassistant")
+        directory = os.path.join(owner_root, "agents", agent["agent_id"])
         os.makedirs(directory, exist_ok=True)
         with open(os.path.join(directory, "ROLE.md"), "w", encoding="utf-8") as role:
             role.write(initial_role)

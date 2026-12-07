@@ -3,13 +3,13 @@ import { join } from 'node:path';
 import { load } from 'js-yaml';
 import { approvalDefaults, type ApprovalConfiguration } from '@nano/product-contracts/approval';
 
-/** Reads existing product configuration sections; workspace fields override owner fields. */
-export function readApproval(globalRoot: string, workspace: string): ApprovalConfiguration {
+/** Reads node-level product approval configuration; workspace-local config.yaml is not read. */
+export function readApproval(globalRoot: string, _workspace?: string): ApprovalConfiguration {
   const section = (root: string): Record<string, unknown> => {
     try { const file = load(readFileSync(join(root, 'config.yaml'), 'utf8')) as { auto_mode?: Record<string, unknown> } | null; return file?.auto_mode ?? {}; }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}; throw error; }
   };
-  const raw = { ...section(globalRoot), ...section(join(workspace, '.nanoassistant')) };
+  const raw = { ...section(globalRoot) };
   const result: ApprovalConfiguration = { ...approvalDefaults, globalRoot };
   const fields = { enabled: 'enabled', rules: 'rules', dangerously_skip_permissions: 'dangerouslySkipPermissions', always_allow_tools: 'alwaysAllowTools',
     deny_limit: 'denyLimit', total_deny_limit: 'totalDenyLimit', ask_timeout_sec: 'askTimeoutSec', unattended_fallback: 'unattendedFallback',

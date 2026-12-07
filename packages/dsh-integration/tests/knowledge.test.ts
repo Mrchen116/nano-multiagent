@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { KnowledgeFiles } from '../src/knowledge/files.js';
+import { KnowledgeFiles, skillStateKey } from '../src/knowledge/files.js';
 import { trackTestPhases } from './helpers/test-phases.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
@@ -33,26 +33,31 @@ it('controls Skill writes, keeps creation source stable, deduplicates use and ar
     await files.skill({ action: 'write_file', name: 'useful', file_path: 'references/example.md', file_content: 'observed' }, 'F1');
     await expect(files.skill({ action: 'write_file', name: 'useful', file_path: '../outside', file_content: 'bad' }, 'F1')).rejects.toThrow('support');
     await expect(files.skill({ action: 'create', name: 'useful', content }, 'F1')).rejects.toThrow('exists');
-    const root = join(home, '.nanoassistant/skills'); const location = join(root, 'useful/SKILL.md');
+    const root = files.skillRoot; const location = join(root, 'useful/SKILL.md');
+    const stateDir = join(files.agentHome, 'maintenance', 'skill-state');
+    const rootKey = await skillStateKey(root);
+    const usageFile = join(stateDir, `${rootKey}.usage.json`);
     for (let i = 0; i < 20; i++) {
       const result = await files.use(root, 'useful', 'a', 'session', `call-${i}`, location, '2026-01-01T00:00:00Z');
       expect(result.batch).toBe(i === 19);
     }
     expect((await files.use(root, 'useful', 'a', 'session', 'call-19', location)).counted).toBe(false);
-    const usage = JSON.parse(await readFile(join(root, '.usage.json'), 'utf8')).useful;
+    // Standard .agents/skills/ must stay clean: no .usage.json inside the skill root.
+    await expect(readFile(join(root, '.usage.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    const usage = JSON.parse(await readFile(usageFile, 'utf8')).useful;
     expect(usage).toMatchObject({ source: 'F3', use_count: 20 });
     const accepted = await files.batchCandidate(root, 'useful');
     expect(accepted?.count).toBe(20);
     await files.use(root, 'useful', 'a', 'later-session', 'later-use', location, '2026-01-01T00:00:00Z');
     await files.batchAccepted(root, 'useful', accepted!.count);
-    expect(JSON.parse(await readFile(join(root, '.usage.json'), 'utf8')).useful.uses_since_last_B).toBe(1);
+    expect(JSON.parse(await readFile(usageFile, 'utf8')).useful.uses_since_last_B).toBe(1);
     await files.skill({action:'create',name:'manual',content:content.replace('name: useful','name: manual')},'F1');
     expect(await files.batchCandidate(root, 'manual')).toBeUndefined();
     await files.curate(root, '2026-02-05T00:00:00Z');
-    expect(JSON.parse(await readFile(join(root, '.usage.json'), 'utf8')).useful.state).toBe('stale');
+    expect(JSON.parse(await readFile(usageFile, 'utf8')).useful.state).toBe('stale');
     await files.curate(root, '2026-05-05T00:00:00Z');
-    expect(await readFile(join(root, '.archive/useful/SKILL.md'), 'utf8')).toBe(content);
-    expect(JSON.parse(await readFile(join(root, '.usage.json'), 'utf8')).useful.state).toBe('archived');
+    expect(await readFile(join(stateDir, 'archive', rootKey, 'useful/SKILL.md'), 'utf8')).toBe(content);
+    expect(JSON.parse(await readFile(usageFile, 'utf8')).useful.state).toBe('archived');
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 
@@ -67,10 +72,11 @@ it('keeps fresh per-Agent totals and daily counts after evidence eviction and wi
     await files.skill({ action: 'create', name: 'useful', content }, 'F3');
     await files.skill({ action: 'create', scope: 'global', name: 'useful', content }, 'F1');
     // An existing legacy count and sample must remain available to maintenance, but never seed new statistics.
-    const legacy = JSON.parse(await readFile(join(root, '.usage.json'), 'utf8'));
+    const rootUsageFile = join(files.agentHome, 'maintenance', 'skill-state', `${await skillStateKey(root)}.usage.json`);
+    const legacy = JSON.parse(await readFile(rootUsageFile, 'utf8'));
     legacy.useful.use_count = 999;
     legacy.useful.session_refs = [{session_id:'legacy',tool_call_id:'old',timestamp:'2026-09-30T12:00:00Z',location:'old'}];
-    await writeFile(join(root, '.usage.json'), JSON.stringify(legacy));
+    await writeFile(rootUsageFile, JSON.stringify(legacy));
     expect((await files.usage([root], 'a')).skills[0]).toMatchObject({use_count:0,statistics_since:null,session_refs:[]});
     for (const target of [root, shared]) {
       for (let i = 0; i < 75; i++) await files.use(target, 'useful', 'a', 'session-a', `call-${i}`, 'location');
@@ -86,7 +92,7 @@ it('keeps fresh per-Agent totals and daily counts after evidence eviction and wi
     expect(a.skills[0]).not.toHaveProperty('statistics');
     expect((await restarted.usage([shared], 'b')).skills[0]).toMatchObject({use_count:65});
     expect((await restarted.usage([shared], 'unused')).skills).toEqual([]);
-    const saved = JSON.parse(await readFile(join(root, '.usage.json'), 'utf8')).useful;
+    const saved = JSON.parse(await readFile(rootUsageFile, 'utf8')).useful;
     expect(saved).toMatchObject({use_count:1074,uses_since_last_B:75});
     expect(saved.session_refs).toHaveLength(60);
     expect(await files.references('session-a', [root])).toEqual([{name:'useful',location:'location'}]);
@@ -96,7 +102,8 @@ it('keeps fresh per-Agent totals and daily counts after evidence eviction and wi
     expect(later.skills[0]!.use_count).toBe(76);
     expect(later.heatmap_data.reduce((sum, count) => sum + count, 0)).toBe(1);
     expect((await restarted.usage([shared], 'b')).skills[0]!.use_count).toBe(65);
-    expect(Object.keys(JSON.parse(await readFile(join(shared, '.usage.json'), 'utf8')).useful.statistics.a.days)).toEqual(['2026-11-01']);
+    const sharedUsageFile = join(files.agentHome, 'maintenance', 'skill-state', `${await skillStateKey(shared)}.usage.json`);
+    expect(Object.keys(JSON.parse(await readFile(sharedUsageFile, 'utf8')).useful.statistics.a.days)).toEqual(['2026-11-01']);
   } finally { vi.useRealTimers(); await rm(home, {recursive:true,force:true}); }
 });
 
@@ -132,7 +139,7 @@ export function apply(ctx) {
 }`);
   const agents = [
     { agentId: 'a', revision: '1', mode: 'global', provider: 'fixture', model: 'test', features: { intelligent_ui: false, task_graph: false, memory_curation: true, skill_creation: false }, knowledge: { memoryMode: 'legacy', legacyMemory: {enabled:true,interval:1} }, toolAllowlist: ['read', 'memory'] },
-    { agentId: 'b', revision: '1', mode: 'global', provider: 'fixture', model: 'test', features: { intelligent_ui: false, task_graph: false, memory_curation: false, skill_creation: true }, knowledge: { memoryMode: 'legacy', skillInterval: 1 }, toolAllowlist: ['fixture_observation', 'read', 'skill_manage', 'skill'], skillRoots: [{ path: join(workspaceB, '.nanoassistant/skills'), source: 'workspace' }] },
+    { agentId: 'b', revision: '1', mode: 'global', provider: 'fixture', model: 'test', features: { intelligent_ui: false, task_graph: false, memory_curation: false, skill_creation: true }, knowledge: { memoryMode: 'legacy', skillInterval: 1 }, toolAllowlist: ['fixture_observation', 'read', 'skill_manage', 'skill'], skillRoots: [{ path: join(workspaceB, '.agents/skills'), source: 'project' }] },
   ];
   const bindings = agents.map(config => ({ sessionId: `knowledge-${config.agentId}`, agentId: config.agentId, revision: '1', ownerId: 'owner', cwd: config.agentId === 'a' ? workspaceA : workspaceB }));
   try {
@@ -172,8 +179,10 @@ export function apply(ctx) {
     }
     expect((await facts()).facts.map(fact => [fact.agentId, fact.kind, !!fact.reviewId]).sort()).toEqual([['a','memory',true],['b','skills',false]]);
     expect(await readFile(join(workspaceA,'.nanoassistant/memory-legacy/USER.md'),'utf8')).toContain('evidence-backed');
-    expect(await readFile(join(workspaceB,'.nanoassistant/skills/reviewed-workflow/SKILL.md'),'utf8')).toBe(content);
-    expect(JSON.parse(await readFile(join(workspaceB,'.nanoassistant/skills/.usage.json'),'utf8'))['reviewed-workflow'].source).toBe('F1');
+    const skillRootB = join(workspaceB, '.agents/skills');
+    const usageFileB = join(workspaceB, '.nanoassistant/maintenance/skill-state', `${await skillStateKey(skillRootB)}.usage.json`);
+    expect(await readFile(join(skillRootB, 'reviewed-workflow/SKILL.md'),'utf8')).toBe(content);
+    expect(JSON.parse(await readFile(usageFileB,'utf8'))['reviewed-workflow'].source).toBe('F1');
     expect(await client!.rpc.request('knowledge.usage', { agentId: 'b' })).toMatchObject({ health: { created_auto_total: 0, active_auto_total: 0, used_auto_total: 0 } });
     agents[0]!.knowledge.legacyMemory!.enabled = false; agents[0]!.features.memory_curation = false; agents[1]!.features.skill_creation = false;
     phase('apply configuration and preview tools');
@@ -201,7 +210,7 @@ export function apply(ctx) {
     phase('repeat 19 Skill invocations');
     for(let i=0;i<19;i++) await invoke(`batch-use-${i}`);
     expect((await facts()).reviews.filter(review=>review.status==='completed')).toHaveLength(1);
-    expect(await readFile(join(workspaceB,'.nanoassistant/skills/reviewed-workflow/SKILL.md'),'utf8')).toBe(content);
+    expect(await readFile(join(workspaceB,'.agents/skills/reviewed-workflow/SKILL.md'),'utf8')).toBe(content);
     expect((await facts()).facts).not.toContainEqual(expect.objectContaining({source:'F4'}));
     phase('restore memory configuration');
     await client!.rpc.request('configuration.apply',{...agents[0],features:{intelligent_ui:false,task_graph:false,memory_curation:true,skill_creation:false}});

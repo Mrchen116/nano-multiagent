@@ -271,7 +271,7 @@ struct AgentOption: Codable, Identifiable, Sendable {
         let path = (location ?? "").replacingOccurrences(of: "\\", with: "/")
         let root = workspaceRoot.replacingOccurrences(of: "\\", with: "/")
         if !root.isEmpty, path.hasPrefix(root.hasSuffix("/") ? root : root + "/") { return "workspace" }
-        if default_on == true || path.contains("/.nanoassistant/skills/") { return "global" }
+        if default_on == true || path.contains("/.agents/skills/") || path.contains("/.nanoassistant/builtin-skills/") || path.contains("/.nanoassistant/skills/") { return "global" }
         return "compatibility"
     }
 }

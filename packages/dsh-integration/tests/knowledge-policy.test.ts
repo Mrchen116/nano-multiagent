@@ -147,7 +147,7 @@ it('requires complete current raw files, accumulates pages and advances only con
     await files.skill({action:'create',scope:'global',name:'verified',content:text},'F3');
     await expect(files.skill({...patch,scope:'global'},'F4',undefined,target)).rejects.toThrow('only patch');
     // Source can change after selection; the write boundary must recheck it.
-    const usagePath=join(files.skillRoot,'.usage.json');
+    const usagePath=await files.usagePath(files.skillRoot);
     const usage=JSON.parse(await readFile(usagePath,'utf8'));
     usage.verified.source='F1';await writeFile(usagePath,JSON.stringify(usage));
     await expect(files.skill({...patch,old_string:'Final method.'},'F4',undefined,target)).rejects.toThrow('manual or unknown-source');

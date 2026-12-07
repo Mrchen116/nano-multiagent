@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Global Agent Specification
 
-> 对齐: feat-860
+> 对齐: feat-880
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 
 ## Purpose
@@ -529,9 +529,9 @@ Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="st
 
 > 既有条款承接说明：本 Requirement 细化并承接 `docs/specs/gateway/global-agent.md` 中 `Scenario: 机器级派工与中断恢复` 的多引擎运行语义——执行引擎由“节点开放集合 × Agent 允许策略 × 本次派发选择”共同确定（未定制时默认沿用节点开放引擎，首选优先 DSH）。
 
-#### Scenario: 常规任务默认省略引擎、模型与推理强度，自动沿用默认首选与默认配置
-- **GIVEN** 某个 Global / PA 主 Agent 允许使用多个执行引擎并存在默认首选引擎
-- **WHEN** 用户交办常规任务且未要求特定引擎、模型或推理强度，主 Agent 调用 `delegate_worker(action="start", label, message)` 省略 `runtime`、`model` 与 `reasoning_effort`
+#### Scenario: 日常派工默认省略引擎、模型与推理强度并沿用 Agent 首选配置
+- **GIVEN** 某个 Global / PA 主 Agent 配置了默认首选 Worker 引擎与允许集合（如默认 `dsh`，另允许 `codex`、`claude` 或 `antigravity`），且节点已就绪
+- **WHEN** 主 Agent 调用 `delegate_worker(action="start", label, message)` 且省略 `runtime`、`model`、`reasoning_effort`
 - **THEN** 后台 Worker 自动运行在该 Agent 的默认首选引擎及其有效默认模型与推理强度上（若该引擎配置了收紧模型白名单，始终使用已校验属于白名单的默认模型并透传，绝不击穿白名单）
 - **AND** 工具返回、工作视图与 `read_worker` 摘要如实展示该 Worker 的 `runtime`、解析后的 `model`（可用时）以及显式指定/覆盖的 `reasoning_effort`
 
@@ -548,6 +548,6 @@ Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="st
 
 #### Scenario: 越权、节点关闭、超白名单、非法推理强度或本机不可用时返回结构化拒绝清单且不强杀既有 Worker
 - **GIVEN** 某个 Global / PA 主 Agent 仅被允许使用指定引擎子集、某引擎收紧了模型白名单，或某已勾选引擎随后被节点关闭/在本机卸载不可用
-- **WHEN** 主 Agent 尝试派发到未允许/已关闭/不可用的引擎（含默认首选已被节点关闭且省略 `runtime` 的情况）、超出模型白名单或不存在的模型、目标模型不支持的 `reasoning_effort`，或在默认首选为 DSH 时附带 `computer_request_ref` 且未指定外部 CLI 引擎
+- **WHEN** 主 Agent 尝试派发到未允许/已关闭/不可用的引擎（含默认首选已被节点关闭且省略 `runtime` 的情况）、超出模型白名单或不存在的模型、或目标模型不支持的 `reasoning_effort`（不再因默认首选为 DSH 而拒绝附带 `computer_request_ref`）
 - **THEN** 工具返回固定结构化拒绝 JSON（`{ ok: false, code, message, available_workers }`），不静默改用其他引擎、模型或推理强度执行
 - **AND** 若节点或 Agent 配置随后缩减并移除了某引擎，该 Agent 此前已启动并运行中的对应引擎 Worker 不被强行中止，`delegate_worker(send / stop)` 与 `read_worker` 继续正常工作

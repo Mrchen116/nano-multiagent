@@ -35,7 +35,7 @@ it.each(['settings','configuration.prepare'] as const)('reserves the full native
   const preload=`const lock=new Int32Array(new SharedArrayBuffer(4)); Atomics.wait(lock,0,0,1600);
     const fs=require('node:fs'),path=require('node:path'),read=fs.readFileSync;let delayed=false;
     fs.readFileSync=function(file,...args){
-      if(!delayed && String(file).endsWith(path.join('.nanoassistant','dsh-plugins','package.json'))){delayed=true;Atomics.wait(lock,0,0,1600)}
+      if(!delayed && String(file).endsWith(path.join('.nanoassistant','plugins','package.json'))){delayed=true;Atomics.wait(lock,0,0,1600)}
       return read.call(this,file,...args);
     }; require('node:module').syncBuiltinESMExports();`;
   const {home,root,inspector,input,elapsed,events}=await fixture({preload});
@@ -62,7 +62,7 @@ it.each(['workspace manifest','global manifest','Cordis profile'])('enforces the
   const plugin=join(home,'blocked.mjs');
   await writeFile(plugin,"export const name='blocked-workspace'; export function apply(){while(true){}}");
   if(source==='Cordis profile'){
-    const dir=join(home,'.nanoassistant','dsh-plugins');
+    const dir=join(home,'.nanoassistant','plugins');
     await mkdir(dir,{recursive:true}); await writeFile(join(dir,'cordis.patch.yml'),JSON.stringify([{insert:[{id:'blocked',name:plugin}]}]));
   }else await writeFile(manifest,JSON.stringify([{module:'./blocked.mjs'}]));
   const extensions=source==='workspace manifest'?{workspace:manifest}:source==='global manifest'?{global:manifest}:undefined;

@@ -135,7 +135,7 @@ it.each([
       turn: expect.any(Number), consumedSeq: expect.any(Number) })]));
   };
   try {
-    const documents = await MemoryDocuments.open(home, 'expert', new LocalFileSystem(new Context(), { cwd: home, diffBasisMaxBytes: 10485760 }));
+    const documents = await MemoryDocuments.open(join(home, '.nanoassistant'), 'expert', new LocalFileSystem(new Context(), { cwd: home, diffBasisMaxBytes: 10485760 }));
     try {
       await documents.apply({ operationId: 'preferences', path: 'knowledge/preferences.md', beforeHash: null, content: readMarker });
       await writeFile(entry, '# Expert memory\n\n' + documentMarker + '\n\n[Preferences](knowledge/preferences.md)\n');

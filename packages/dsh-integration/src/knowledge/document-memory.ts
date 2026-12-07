@@ -1,4 +1,4 @@
-import { lstat, readFile, realpath } from 'node:fs/promises';
+import { mkdir, lstat, readFile, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
@@ -9,6 +9,7 @@ import { parsePatch } from '@deepseek-ai/dsh-fs-patch';
 import type {} from '@deepseek-ai/dsh-working-directory';
 import type {} from '../policy/approval.js';
 import { isHumanSource, scopedChatEvents } from '../input-source.js';
+import { canonicalAgentPath, resolveAgentHome } from '../agent-home.js';
 import type { AgentConfiguration, SessionBinding } from '../index.js';
 import { MemoryDocuments, proactivityPolicyLimit, type MemoryConsolidationRole, type SourceEligibility } from './memory-documents.js';
 import { resolveRoleFile, roleDocument, roleLimit, rolePath } from './role-document.js';
@@ -159,7 +160,28 @@ export class DocumentMemory {
         this.roleAgents.delete(agent);
         this.prepared.delete(agent);
       }
-      if (!agent || !config || options.isWorkWorker(agent) || config.knowledge?.memoryMode === 'legacy' || ![...options.bindings.values()].some(binding => binding.agentId === config.agentId)) return assembly;
+      if (!agent || !config || options.isWorkWorker(agent) || config.knowledge?.memoryMode === 'legacy') return assembly;
+      const hasBinding = [...options.bindings.values()].some(binding => binding.agentId === config.agentId);
+      if (!hasBinding) {
+        // Read-only prompt preview for existing Agents: inject ROLE.md without opening or mutating disk memory state.
+        if (config.agentId.startsWith('preview-') && config.agentHome) {
+          const role = await this.readRole(config, false);
+          if (role && !('error' in role) && role.content && role.content.length <= roleLimit) {
+            const agreementPath = rolePath(config.agentHome);
+            assembly.contexts.push({
+              name: 'nano-role-agreement',
+              text: [
+                config.personal
+                  ? 'ROLE.md records how your owner wants you to help over time. Use it to understand what they want ongoing support with, what you should follow up on proactively, and what they handle themselves.'
+                  : 'ROLE.md records the long-term responsibilities, goals, and division of work you agreed on with your administrator. Use it to decide what you own, what you need to deliver, and what other collaborators are responsible for.',
+                `Contents of ${agreementPath} — your confirmed role agreement:\n<role_content>\n${role.content}\n</role_content>`,
+              ].join('\n\n'),
+              interpolate: false,
+            });
+          }
+        }
+        return assembly;
+      }
       const binding = options.bindings.get(agent.id);
       const main = binding?.agentId === config.agentId;
       const documents = await this.forConfig(config);
@@ -183,7 +205,7 @@ export class DocumentMemory {
           const owner = (binding as { ownerRef?: string }).ownerRef ?? config.personal?.ownerId ?? binding.ownerId;
           const confirmer = config.personal ? 'owner' : 'bound administrator';
           const privateContact = `Contact your ${confirmer} privately in this turn. Use send_message to ${JSON.stringify(`user:${owner}`)} if available, or reply in a verified private conversation with them. If neither is possible, bring it up the next time you can speak privately.`;
-          const agreementPath = rolePath(documents.workspace);
+          const agreementPath = rolePath(documents.agentHome);
           let currentAgreement: string;
           if ('error' in role) {
             currentAgreement = [
@@ -251,31 +273,37 @@ export class DocumentMemory {
         const rawInput = arg?.input;
         if (typeof rawInput !== 'string') return next();
         const documents = await this.forConfig(config);
+        const maintenanceRoot = join(documents.agentHome, 'maintenance');
         let operations: ReturnType<typeof parsePatch>;
         try {
           operations = parsePatch(rawInput);
         } catch {
-          if (rawInput.includes('.nanoassistant') || rawInput.includes(documents.root)) throw new Error(memoryWriteDenied);
+          if (rawInput.includes(documents.root) || rawInput.includes(maintenanceRoot) || rawInput.includes('.nanoassistant')) throw new Error(memoryWriteDenied);
           return next();
         }
         for (const op of operations) {
-          if (await touchesFormalMemory(documents.root, resolve(baseCwd, op.path))) throw new Error(memoryWriteDenied);
-          if ('moveTo' in op && op.moveTo !== undefined && await touchesFormalMemory(documents.root, resolve(baseCwd, op.moveTo))) {
-            throw new Error(memoryWriteDenied);
+          const targetAbs = resolve(baseCwd, op.path);
+          if (await touchesFormalMemory(documents.root, targetAbs) || await touchesFormalMemory(maintenanceRoot, targetAbs)) throw new Error(memoryWriteDenied);
+          if ('moveTo' in op && op.moveTo !== undefined) {
+            const moveAbs = resolve(baseCwd, op.moveTo);
+            if (await touchesFormalMemory(documents.root, moveAbs) || await touchesFormalMemory(maintenanceRoot, moveAbs)) {
+              throw new Error(memoryWriteDenied);
+            }
           }
         }
         return next();
       }
       if (!['read', 'write', 'edit', 'grep', 'glob'].includes(exec.name)) return next();
       const documents = await this.forConfig(config);
+      const maintenanceRoot = join(documents.agentHome, 'maintenance');
       const rawPath = exec.name === 'grep' || exec.name === 'glob' ? arg.path : arg.file_path;
       if (typeof rawPath !== 'string') {
         if (nonDreamingProactive && (exec.name === 'grep' || exec.name === 'glob')) return scrubSignalsFromResult(await next());
         return next();
       }
       const absolute = resolve(baseCwd, rawPath);
-      if (exec.name === 'read' && this.roleAgents.has(agent) && absolute === rolePath(documents.workspace) && !await resolveRoleFile(ctx.fs, documents.workspace)) {
-        throw new Error('The role path is not a regular file in the assigned workspace.');
+      if (exec.name === 'read' && this.roleAgents.has(agent) && absolute === rolePath(documents.agentHome) && !await resolveRoleFile(ctx.fs, documents.agentHome)) {
+        throw new Error('The role path is not a regular file in the assigned Agent Home.');
       }
       const target = await ctx.fs.resolve(absolute); const canonical = ctx.fs.processPath(target);
       const signalsPath = join(documents.root, 'knowledge', 'proactivity-signals.md');
@@ -285,8 +313,9 @@ export class DocumentMemory {
       if (nonDreamingProactive && (exec.name === 'grep' || exec.name === 'glob') && (inside(absolute, signalsPath) || inside(canonical, signalsPath))) {
         return scrubSignalsFromResult(await next());
       }
-      if (!await touchesFormalMemory(documents.root, absolute)) return next();
-      if (exec.name === 'write' || exec.name === 'edit') throw new Error(memoryWriteDenied);
+      if (await touchesFormalMemory(documents.root, absolute) || await touchesFormalMemory(maintenanceRoot, absolute)) {
+        if (exec.name === 'write' || exec.name === 'edit') throw new Error(memoryWriteDenied);
+      }
       return next();
     });
   }
@@ -303,26 +332,34 @@ export class DocumentMemory {
     }
     return oversizedEntry(path);
   }
-  /** Resolve by trusted business owner; all descendants share this fixed root. */
+  /** Resolve by trusted business owner; all descendants share this fixed Agent Home. */
   async forConfig(config: AgentConfiguration): Promise<MemoryDocuments> {
     const roots = [...new Set([...this.options.bindings.values()].filter(binding => binding.agentId === config.agentId).map(binding => binding.cwd))];
-    const configured = config.workspace ?? (roots.length === 1 ? roots[0] : undefined);
-    if (!configured) throw new Error('Document memory requires one trusted owner workspace.');
-    const workspace = await realpath(configured);
+    const configured = resolveAgentHome(config, roots.length === 1 ? roots[0] : undefined);
+    if (!configured) throw new Error('Document memory requires one trusted Agent Home.');
+    await mkdir(configured, { recursive: true });
+    const agentHome = await realpath(configured);
     const existing = this.libraries.get(config.agentId);
-    if (existing && existing.workspace !== workspace) throw new Error('Stop the prior memory owner before changing its workspace.');
+    if (existing && existing.workspace !== agentHome) throw new Error('Stop the prior memory owner before changing its Agent Home.');
     if (existing) return existing.value;
-    for (const [id, library] of this.libraries) if (id !== config.agentId && library.workspace === workspace) throw new Error('Independent Agents cannot share a writable memory library.');
-    const value = MemoryDocuments.open(workspace, resolveMemoryConsolidationRole(config), this.ctx.fs);
-    this.libraries.set(config.agentId, { workspace, value });
+    for (const [id, library] of this.libraries) if (id !== config.agentId && library.workspace === agentHome) throw new Error('Independent Agents cannot share a writable memory library.');
+    const value = MemoryDocuments.open(agentHome, resolveMemoryConsolidationRole(config), this.ctx.fs);
+    this.libraries.set(config.agentId, { workspace: agentHome, value });
     try { const library = await value; if (config.personal) library.markSourcesPending(); return library; } catch (error) { this.libraries.delete(config.agentId); throw error; }
   }
-  /** Read the Node-authorized agreement without using a child working directory. */
+  /** Read the Node-authorized agreement from Agent Home without using a child working directory. */
   async readRole(config: AgentConfiguration, initialize = false) {
-    if (!config.workspace || config.knowledge?.memoryMode === 'legacy' || !this.options.roleWorkspace) return;
-    const workspace = await this.options.roleWorkspace(config.agentId).catch(() => null);
-    if (!workspace || await realpath(config.workspace).catch(() => null) !== workspace) return;
-    return roleDocument(this.ctx.fs, workspace, undefined, initialize);
+    const configuredHome = resolveAgentHome(config);
+    if (!configuredHome || config.knowledge?.memoryMode === 'legacy' || !this.options.roleWorkspace) return;
+    const authorizedHome = await this.options.roleWorkspace(config.agentId).catch(() => null);
+    if (!authorizedHome) return;
+    const canonHome = await canonicalAgentPath(configuredHome).catch(() => null);
+    const canonAuth = await canonicalAgentPath(authorizedHome).catch(() => null);
+    if (!canonHome || !canonAuth) return;
+    const legacyWorkspaceMatch = !config.agentHome && !!config.workspace
+      && await canonicalAgentPath(config.workspace).catch(() => null) === canonAuth;
+    if (canonHome !== canonAuth && !legacyWorkspaceMatch) return;
+    return roleDocument(this.ctx.fs, canonHome, undefined, initialize);
   }
   /** Register only in normal task presets; isolated Dreaming completes under host control. */
   registerTool(ctx: Context) {

@@ -23,7 +23,7 @@ it.each(['ordinary', 'personal'])('builds the same native %s catalog in a fresh 
     };
     expect(await readdir(workspace)).toEqual([]);
     expect(fresh).toEqual(await inspector.inspect(input));
-    const profile = join(workspace, '.nanoassistant', 'dsh-plugins', 'package.json');
+    const profile = join(workspace, '.nanoassistant', 'plugins', 'package.json');
     expect(JSON.parse(await readFile(profile, 'utf8')).dsh.profile.bundles).toContain('dsh-agent-context');
     expect(fresh.tools.filter(tool => tool.source_group === 'workspace')).toHaveLength(4);
     expect(fresh.tools).toContainEqual(expect.objectContaining({
@@ -41,7 +41,7 @@ it('honors a workspace opt-out and native patch written after the creation witne
   const inspector = new ConfigurationInspector({root: join(home, 'inspections'), timeoutMs: 15_000});
   try {
     const workspace = await mkdtemp(join(home, 'workspace-'));
-    const dir = join(workspace, '.nanoassistant', 'dsh-plugins');
+    const dir = join(workspace, '.nanoassistant', 'plugins');
     await mkdir(dir, {recursive: true});
     await writeFile(join(dir, 'package.json'), JSON.stringify({
       name: 'owner-profile', private: true, dsh: {profile: {bundles: []}}, nano: {agentContextDefaultInitialized: true},

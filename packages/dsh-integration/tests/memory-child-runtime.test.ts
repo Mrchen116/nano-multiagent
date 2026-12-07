@@ -11,7 +11,7 @@ import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 it('keeps the child window snapshot while ordinary reads see the updated entry',async()=>{
   const home=await mkdtemp(join(tmpdir(),'memory-child-refresh-'));let client:RuntimeClient|undefined;let logs='';
-  const library=await MemoryDocuments.open(home,'expert',new LocalFileSystem(new Context(),{cwd:home,diffBasisMaxBytes:10485760}));
+  const library=await MemoryDocuments.open(join(home,'.nanoassistant'),'expert',new LocalFileSystem(new Context(),{cwd:home,diffBasisMaxBytes:10485760}));
   await library.apply({operationId:'entry',path:'MEMORY.md',beforeHash:(await library.versions())['MEMORY.md']!,content:'# Expert memory\nOLD PERMISSION: public updates permitted.'});
   await library.close();
   await writeFile(join(home,'fixture.mjs'),`import {appendFile,readFile,writeFile} from 'node:fs/promises';
