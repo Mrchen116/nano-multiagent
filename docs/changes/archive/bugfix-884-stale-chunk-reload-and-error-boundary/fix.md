@@ -59,12 +59,12 @@
 ## 修复
 
 - 初始实现提交 `d519f24d9`，复审修复提交见本分支最新提交（关闭独立审查全部 2 个 `BLOCKING` 与 3 个 `WARNING`）：
-- 新增 [lazy-chunk-recovery.ts](../../../src/IM/frontend/src/app/lazy-chunk-recovery.ts)：
+- 新增 [lazy-chunk-recovery.ts](../../../../src/IM/frontend/src/app/lazy-chunk-recovery.ts)：
   - 提供跨浏览器陈旧 chunk / 预加载失败识别（`isStaleChunkError`），显式排除老旧浏览器 lookbehind `SyntaxError`（`isLegacyBrowserLookbehindError`）；
   - 提供模块级当次文档 `reloadInFlight` 状态 + `sessionStorage` 30 秒时间窗同 URL 单次自动重载护栏（`attemptStaleChunkReload` / `recordStaleChunkReloadMark`）；外层懒加载模块成功时**绝不清除**整页护栏，防止嵌套懒加载（如 `ChatWorkspacePage` 成功 + `InteractiveCard` 持续失败）陷入无限重载死循环；`sessionStorage` 不可用时安全降级不循环；
   - `installVitePreloadErrorRecovery`（在 `src/IM/frontend/src/main.tsx` 入口注册）捕获 `vite:preloadError` 并触发单次重载，故意不调用 `event.preventDefault()`，避免 Vite 7 `__vitePreload` 将失败吞为 `undefined` 引发 `Cannot read properties of undefined` 或在 CSS 失败后继续请求 JS；`lazyWithChunkRecovery` 捕获异常时若 `isStaleChunkReloadInFlight()` 为真则保持 Suspense pending 等待重载完成，避免闪现错误页；
   - 包裹 `router.tsx` 的 4 个懒加载路由与 `message-pane.tsx` 的 `InteractiveCard`，保持原动态 `import()` 代码分割不变。
-- 新增 [route-error-fallback.tsx](../../../src/IM/frontend/src/app/route-error-fallback.tsx) 并接入 [router.tsx](../../../src/IM/frontend/src/app/router.tsx)：
+- 新增 [route-error-fallback.tsx](../../../../src/IM/frontend/src/app/route-error-fallback.tsx) 并接入 [router.tsx](../../../../src/IM/frontend/src/app/router.tsx)：
   - 为根路由（`DesktopRouteAttentionLayout`）和 `<App />` 登录后子路由外层配置 `errorElement: <AppRouteError />`，并在 `ChatRouteError` 非 lookbehind 错误时渲染 `<AppRouteError />`（保留侧栏导航壳）；
   - 按登录态与当前路径自适应次操作与文案（已登录非 `/chat` 提供「返回聊天」，未登录非 `/` 提供「返回首页」，当前已在目标页时文案仅提示刷新页面）；手动点击「刷新页面」改为调用 `recordStaleChunkReloadMark()` 刷新护栏时间戳而非清除，避免持续故障下双次重载；技术错误信息收进默认闭合的 `<details>`，彻底消除 React Router 默认 `Hey developer 👋` 错误页与中文界面裸露英文内部报错。
 
