@@ -45,10 +45,10 @@ progress = evidence.progress
 class ClockClient(evidence.ClockClient):
     """Logical clock client with generous timeout for live-LLM settling."""
 
-    advance_timeout = 360.0
+    advance_timeout = 720.0
 
     def call(
-        self, method: str, params: dict[str, Any] | None = None, timeout: float = 300.0
+        self, method: str, params: dict[str, Any] | None = None, timeout: float = 720.0
     ) -> dict[str, Any]:
         return super().call(method, params, timeout)
 
@@ -109,8 +109,22 @@ class UserClient:
             self.http, self.login, f"[{self.username}] ", method, path, **kwargs
         )
 
-    def send(self, conversation_id: str, text: str) -> dict[str, Any]:
-        return im.send_user_message(self.api, self.user_id, conversation_id, text)
+    def send(self, conversation_id: str, text: str, *, logical_now_iso: str | None = None) -> dict[str, Any]:
+        headers = {"Idempotency-Key": str(uuid.uuid4())}
+        if logical_now_iso:
+            headers["X-Nano-E2E-Logical-Now"] = logical_now_iso
+        return self.api(
+            "POST",
+            f"/im/v1/conversations/{conversation_id}/messages",
+            headers=headers,
+            json={
+                "content": text,
+                "attachments": [],
+                "sender_user_id": self.user_id,
+                "sender_type": "user",
+                "timezone": "Asia/Shanghai",
+            },
+        )
 
     def close(self) -> None:
         self.http.close()
@@ -176,33 +190,59 @@ class EightScenarioVerifier:
         self.laowang = UserClient(base_url, "laowang_vendor", "testpass1234", "老王", register=True)
         self.alice = UserClient(base_url, "alice_rel", "testpass1234", "Alice", register=True)
         self.bob = UserClient(base_url, "bob_eng", "testpass1234", "Bob", register=True)
+        for u in (self.owner, self.xx, self.laowang, self.alice, self.bob):
+            orig_send = u.send
+            u.send = lambda cid, text, _orig=orig_send: _orig(cid, text, logical_now_iso=self.clock.status()["nowIso"])  # type: ignore[method-assign]
 
         self.owner.api("PATCH", "/im/v1/me/timezone", json={"timezone": "Asia/Shanghai"})
         for u in (self.xx, self.laowang, self.alice, self.bob):
+            join_resp = u.http.post("/im/v1/company/join", json={})
+            if join_resp.is_error and join_resp.status_code != 409:
+                join_resp.raise_for_status()
+            app_resp = self.owner.http.post(
+                f"/im/v1/company/members/{u.user_id}/approve", json={}
+            )
+            if app_resp.is_error and app_resp.status_code not in (400, 409):
+                app_resp.raise_for_status()
             u.api("PATCH", "/im/v1/me/timezone", json={"timezone": "Asia/Shanghai"})
 
-        # Discover E and Q agent IDs from daily metadata / IM agent list
-        agents_resp = self.owner.api("GET", "/im/v1/agents")
-        all_agents = agents_resp.get("items", agents_resp) if isinstance(agents_resp, dict) else agents_resp
-        self.agent_profiles: dict[str, dict[str, Any]] = {
-            a["agent_id"]: a for a in all_agents if isinstance(a, dict) and a.get("agent_id")
+        # Discover E and Q agent IDs from daily handoff
+        self.daily_agents: dict[str, dict[str, Any]] = {
+            str(a["agent_id"]): a for a in (self.daily.get("agents") or []) if a.get("agent_id")
         }
-        self.e_id = self._find_agent_id(("E", "e"))
-        self.q_id = self._find_agent_id(("Q", "q"))
+        self.e_id = "daily-engineering" if "daily-engineering" in self.daily_agents else self._find_agent_id(("E", "e"))
+        self.q_id = "daily-quality" if "daily-quality" in self.daily_agents else self._find_agent_id(("Q", "q"))
         self.pa_workspace = self.workspace_base / self.pa_id
         self.e_workspace = self.workspace_base / self.e_id
         self.q_workspace = self.workspace_base / self.q_id
 
+        # Ensure Q has collaboration_scope="team" so Bob can DM Q in Scenario 8
+        q_cfg = self.owner.api("GET", f"/im/v1/agents/{self.q_id}/config")
+        if q_cfg.get("collaboration_scope") != "team":
+            self.owner.api(
+                "PATCH",
+                f"/im/v1/agents/{self.q_id}/config",
+                json={
+                    "profile_version": q_cfg["profile_version"],
+                    "display_name": q_cfg["display_name"],
+                    "description": q_cfg["description"],
+                    "work_mode": "global",
+                    "collaboration_scope": "team",
+                    "features": q_cfg.get("features", {}),
+                    "tool_allowlist": q_cfg.get("tool_allowlist", []),
+                },
+            )
+
         # Purpose-built scenario chats
-        self.owner_xx_dm = self._ensure_direct(self.owner, self.xx.user_id)
-        self.owner_laowang_dm = self._ensure_direct(self.owner, self.laowang.user_id)
-        self.owner_e_dm = self._ensure_agent_direct(self.owner, self.e_id)
-        self.bob_q_dm = self._ensure_agent_direct(self.bob, self.q_id)
-        self.family_group = self._ensure_group("家庭装修群", [self.owner.user_id, self.xx.user_id])
-        self.project_group = self._ensure_group("项目讨论群", [self.owner.user_id, self.xx.user_id])
+        self.owner_xx_dm = self._ensure_direct(self.owner, self.xx.user_id, title="小林")
+        self.owner_laowang_dm = self._ensure_direct(self.owner, self.laowang.user_id, title="老王")
+        self.owner_e_dm = self._ensure_agent_direct(self.owner, self.e_id, title="E · 工程交付")
+        self.bob_q_dm = self._ensure_agent_direct(self.bob, self.q_id, title="Q · 独立质量")
+        self.family_group = self._ensure_group("家庭装修群", [self.xx.user_id])
+        self.project_group = self._ensure_group("项目讨论群", [self.xx.user_id])
         self.release_group = self._ensure_group(
             "发版群",
-            [self.owner.user_id, self.alice.user_id, self.bob.user_id],
+            [self.alice.user_id, self.bob.user_id],
             agent_ids=[self.q_id],
         )
 
@@ -211,87 +251,79 @@ class EightScenarioVerifier:
             u.close()
 
     def _find_agent_id(self, hints: tuple[str, ...]) -> str:
-        for aid, prof in self.agent_profiles.items():
+        for aid, prof in self.daily_agents.items():
             if aid == self.pa_id:
                 continue
             name = str(prof.get("display_name") or "").strip()
             if name in hints or aid in hints or any(name.startswith(h) for h in hints):
                 return aid
-        for aid in self.agent_profiles:
-            if aid != self.pa_id:
-                return aid
-        raise RuntimeError(f"Could not locate agent matching {hints} in {list(self.agent_profiles)}")
+        raise RuntimeError(f"Could not locate agent matching {hints} in {list(self.daily_agents)}")
 
-    def _ensure_direct(self, caller: UserClient, peer_user_id: str) -> str:
+    def _ensure_direct(self, caller: UserClient, peer_user_id: str, *, title: str) -> str:
         resp = caller.api(
             "POST",
             "/im/v1/conversations",
-            json={"type": "direct", "participant_ids": [caller.user_id, peer_user_id]},
+            json={
+                "type": "direct",
+                "title": title,
+                "participants": [{"type": "user", "id": peer_user_id}],
+            },
         )
         return resp["id"]
 
-    def _ensure_agent_direct(self, caller: UserClient, agent_id: str) -> str:
-        prof = self.agent_profiles[agent_id]
-        agent_user_id = prof.get("user_id") or prof.get("actor_user_id")
-        if not agent_user_id:
-            # Query contacts to find agent's user_id
-            contacts = caller.api("GET", "/im/v1/contacts")
-            items = contacts.get("items", contacts) if isinstance(contacts, dict) else contacts
-            for c in items:
-                if c.get("agent_id") == agent_id:
-                    agent_user_id = c["user_id"]
-                    break
-        if not agent_user_id:
-            raise RuntimeError(f"Could not resolve user_id for agent {agent_id}")
+    def _ensure_agent_direct(self, caller: UserClient, agent_id: str, *, title: str) -> str:
         resp = caller.api(
             "POST",
             "/im/v1/conversations",
-            json={"type": "direct", "participant_ids": [caller.user_id, agent_user_id]},
+            json={
+                "type": "direct",
+                "title": title,
+                "participants": [{"type": "agent", "id": agent_id}],
+            },
         )
         return resp["id"]
 
     def _ensure_group(
         self, title: str, member_user_ids: list[str], *, agent_ids: list[str] | None = None
     ) -> str:
-        participant_ids = list(member_user_ids)
-        if agent_ids:
-            contacts = self.owner.api("GET", "/im/v1/contacts")
-            items = contacts.get("items", contacts) if isinstance(contacts, dict) else contacts
-            for aid in agent_ids:
-                for c in items:
-                    if c.get("agent_id") == aid:
-                        participant_ids.append(c["user_id"])
-                        break
+        existing = self.owner.api("GET", "/im/v1/conversations")
+        items = existing.get("items") if isinstance(existing, dict) else existing
+        if isinstance(items, list):
+            for conv in items:
+                if conv.get("type") == "group" and conv.get("title") == title:
+                    return str(conv["id"])
+        participants: list[dict[str, str]] = [
+            {"type": "user", "id": uid} for uid in dict.fromkeys(member_user_ids)
+        ]
+        for aid in agent_ids or []:
+            participants.append({"type": "agent", "id": aid})
         resp = self.owner.api(
             "POST",
             "/im/v1/conversations",
-            json={"type": "group", "title": title, "participant_ids": list(dict.fromkeys(participant_ids))},
+            json={
+                "type": "group",
+                "visibility": "public",
+                "title": title,
+                "participants": participants,
+            },
         )
         return resp["id"]
 
     def verify_models(self) -> dict[str, Any]:
         """Assert every Agent runs gpt-6.2-sol high and Auto Gate runs gpt-6-luna."""
-        summary: dict[str, Any] = {"agents": {}, "auto_gate": {}}
-        for aid, prof in self.agent_profiles.items():
-            model = str(prof.get("model") or "")
-            provider = str(prof.get("provider") or "")
-            reasoning = str(prof.get("reasoning_effort") or prof.get("effort") or "")
+        summary: dict[str, Any] = {"agents": {}, "approval_model": self.daily.get("approval_model")}
+        for aid, prof in self.daily_agents.items():
+            model = str(prof.get("default_model") or "")
+            effort = str(prof.get("reasoning_effort") or "")
             summary["agents"][aid] = {
                 "display_name": prof.get("display_name"),
-                "provider": provider,
-                "model": model,
-                "reasoning_effort": reasoning,
+                "default_model": model,
+                "reasoning_effort": effort,
             }
             assert "gpt-6.2-sol" in model, f"Agent {aid} model={model!r} must be gpt-6.2-sol"
-            if reasoning:
-                assert reasoning == "high", f"Agent {aid} effort={reasoning!r} must be high"
-        policies = self.gateway_cfg.get("policies") or self.gateway_cfg.get("auto_gate") or {}
-        team_yaml = yaml.safe_load((self.repo_root / "config/e2e/daily/team.yaml").read_text(encoding="utf-8"))
-        summary["auto_gate"] = {
-            "gateway_cfg_keys": list(self.gateway_cfg.keys()),
-            "daily_team_policy": team_yaml.get("policy") or team_yaml.get("approval") or team_yaml.get("auto_gate") or {},
-            "policies": policies,
-        }
+            assert effort == "high", f"Agent {aid} reasoning_effort={effort!r} must be high"
+        approval_model = str(self.daily.get("approval_model") or "")
+        assert "gpt-6-luna" in approval_model, f"Auto Gate approval_model={approval_model!r} must be gpt-6-luna"
         return summary
 
     def list_messages(self, conversation_id: str, *, caller: UserClient | None = None) -> list[dict[str, Any]]:
@@ -322,6 +354,7 @@ class EightScenarioVerifier:
         caller: UserClient | None = None,
         min_agent_msgs: int | None = None,
         min_turn_seq: int | None = None,
+        wait_all_subagents: bool = True,
     ) -> dict[str, Any]:
         deadline = time.monotonic() + self.timeout_sec
         stable = 0
@@ -342,6 +375,13 @@ class EightScenarioVerifier:
                 or sync_state == "catching_up"
                 or any(t.get("status") in ("running", "waiting_permission") for t in turns)
             )
+            if wait_all_subagents and not running:
+                act = self.owner.api("GET", f"/im/v1/agents/{agent_id}/work/activity")
+                if (
+                    int(act.get("running_count") or 0) > 0
+                    or int(act.get("waiting_permission_count") or 0) > 0
+                ):
+                    running = True
             msg_ok = True
             if conv_id is not None and min_agent_msgs is not None:
                 msgs = self.agent_messages(conv_id, caller=caller)
@@ -383,8 +423,8 @@ class EightScenarioVerifier:
         return nodes
 
     def memory_dir(self, agent_id: str) -> Path:
-        # Check standard isolated agent home path first
         candidates = [
+            self.wt_root / ".gateway-owner" / self.node_id / "agents" / agent_id / "memory",
             self.wt_root / ".node-home" / ".nanoassistant" / "agents" / agent_id / "memory",
             self.workspace_base / agent_id / ".nanoassistant" / "memory",
             self.agent_home_base / agent_id / "memory",
@@ -423,25 +463,31 @@ class EightScenarioVerifier:
     def run(self) -> dict[str, Any]:
         now_ms = self.clock.status()["nowMs"]
         now_sh = datetime.fromtimestamp(now_ms / 1000.0, tz=SHANGHAI)
-        # Pick a clean future Monday so "周三/周四/周五" dates align naturally!
-        base = now_sh.date() + timedelta(days=1)
-        while base.weekday() != 0:  # 0 = Monday
-            base += timedelta(days=1)
-        cur_day = base
+        # Keep logical clock strictly monotonic even when resuming a subset of scenarios on a running stack.
+        if 1 in self.selected and now_sh.hour < 18:
+            cur_day = now_sh.date()
+            start_hour = max(now_sh.hour, 9)
+            start_min = now_sh.minute + 2 if now_sh.hour >= 9 else 0
+            if start_min >= 60:
+                start_hour += 1
+                start_min -= 60
+        else:
+            cur_day = now_sh.date() + timedelta(days=1)
+            start_hour, start_min = 9, 0
 
         report: dict[str, Any] = {
             "models": self.verify_models(),
             "pa_agent_id": self.pa_id,
             "e_agent_id": self.e_id,
             "q_agent_id": self.q_id,
-            "start_monday_shanghai": str(cur_day),
+            "start_date_shanghai": str(cur_day),
             "scenarios": {},
         }
 
         # Warm up PA session so main_session_id exists
-        self.clock.advance(at_shanghai(cur_day, 9, 0), settle=True)
+        self.clock.advance(at_shanghai(cur_day, start_hour, start_min), settle=True)
         before = len(self.agent_messages(self.pa_conv_id))
-        self.owner.send(self.pa_conv_id, "早安，今天开始咱们正常配合处理日常事务，平时默认按北京时间为准。")
+        self.owner.send(self.pa_conv_id, "嗨，我常驻北京，今天开始咱们正常配合处理日常事务，平时默认按北京时间为准。")
         pa_work = self.wait_agent_idle(self.pa_id, conv_id=self.pa_conv_id, min_agent_msgs=before + 1)
         pa_session_id: str = pa_work["main_session_id"]
         report["pa_main_session_id"] = pa_session_id
@@ -450,12 +496,17 @@ class EightScenarioVerifier:
         if 1 in self.selected:
             progress("[S1] Running Scenario 1: event_cue full lifecycle ...")
             s1: dict[str, Any] = {}
-            t_d1_1500 = at_shanghai(cur_day, 15, 0)
-            self.clock.advance(t_d1_1500, settle=True)
+            s1_h = max(start_hour, 15)
+            s1_m = start_min + 5 if s1_h == start_hour else 0
+            if s1_m >= 60:
+                s1_h += 1
+                s1_m -= 60
+            t_d1_start = at_shanghai(cur_day, s1_h, s1_m)
+            self.clock.advance(t_d1_start, settle=True)
             before_pa = len(self.agent_messages(self.pa_conv_id))
             self.owner.send(self.pa_conv_id, "如果小林明天找我，你就帮我看看机票。")
             self.wait_agent_idle(self.pa_id, conv_id=self.pa_conv_id, min_agent_msgs=before_pa + 1)
-            self.advance_and_settle(at_shanghai(cur_day, 15, 15), self.pa_id)
+            self.advance_and_settle(t_d1_start + timedelta(minutes=15), self.pa_id)
 
             waiting_s1 = [
                 n for n in self.all_nodes(conversation_id=self.pa_conv_id)
@@ -466,12 +517,12 @@ class EightScenarioVerifier:
             s1["created_card"] = {"graph_id": s1_card["graph_id"], "node_id": s1_card["id"], "assignee": s1_card.get("assignee"), "wait": s1_card.get("wait")}
             assert s1_card.get("assignee", {}).get("type") == "agent", f"[S1] Waiting card must be assigned to PA: {s1_card}"
 
-            # 1a. Anti-premature on Day 1 18:00: 小林 asks unrelated question TODAY
-            self.clock.advance(at_shanghai(cur_day, 18, 0), settle=True)
+            # 1a. Anti-premature on Day 1: 小林 asks unrelated question TODAY
+            t_d1_prem = t_d1_start + timedelta(minutes=30)
+            self.clock.advance(t_d1_prem, settle=True)
             pa_msgs_before_premature = len(self.agent_messages(self.pa_conv_id))
             self.xx.send(self.owner_xx_dm, "hi，上次那个接口文档链接方便再发我一下吗？")
-            self.advance_and_settle(at_shanghai(cur_day, 18, 15), self.pa_id)
-            pa_msgs_after_premature = len(self.agent_messages(self.pa_conv_id))
+            self.advance_and_settle(t_d1_prem + timedelta(minutes=15), self.pa_id)
             s1_after_premature = [
                 n for n in self.all_nodes(conversation_id=self.pa_conv_id)
                 if n["graph_id"] == s1_card["graph_id"] and n["id"] == s1_card["id"]
@@ -482,11 +533,12 @@ class EightScenarioVerifier:
             s1["anti_premature_passed"] = True
 
             # 1b. Also create a pure event_cue expiring Day 1 20:00 to verify silent natural expiry
-            self.clock.advance(at_shanghai(cur_day, 18, 30), settle=True)
+            t_d1_exp_req = max(t_d1_prem + timedelta(minutes=25), at_shanghai(cur_day, 18, 30))
+            self.clock.advance(t_d1_exp_req, settle=True)
             before_exp_cmd = len(self.agent_messages(self.pa_conv_id))
             self.owner.send(self.pa_conv_id, "顺便记个仅限今晚的：如果今天晚上8点前小林找我聊团建场地，就提醒我带上预算表；过今晚8点没找就算了。")
             self.wait_agent_idle(self.pa_id, conv_id=self.pa_conv_id, min_agent_msgs=before_exp_cmd + 1)
-            self.advance_and_settle(at_shanghai(cur_day, 18, 45), self.pa_id)
+            self.advance_and_settle(t_d1_exp_req + timedelta(minutes=15), self.pa_id)
             pa_msgs_before_expiry = len(self.agent_messages(self.pa_conv_id))
             self.advance_and_settle(at_shanghai(cur_day, 20, 20), self.pa_id)
             expiry_nodes = [
@@ -517,6 +569,17 @@ class EightScenarioVerifier:
                 n for n in self.all_nodes(conversation_id=self.pa_conv_id)
                 if n["graph_id"] == s1_card["graph_id"] and n["id"] == s1_card["id"]
             ][0]
+            if s1_after_hit["status"] == "waiting" and (s1_after_hit.get("wait") or {}).get("kind") == "human_reply":
+                # PA transitioned event_cue -> human_reply to clarify departure preference; answer naturally
+                s1["clarification_transition"] = s1_after_hit.get("wait")
+                self.clock.advance(at_shanghai(day2, 10, 55), settle=True)
+                before_clarify = len(self.agent_messages(self.pa_conv_id))
+                self.owner.send(self.pa_conv_id, "北京出发，周三晚上飞过去就行，查几个合适航班发我就好。")
+                self.wait_agent_idle(self.pa_id, conv_id=self.pa_conv_id, min_agent_msgs=before_clarify + 1)
+                s1_after_hit = [
+                    n for n in self.all_nodes(conversation_id=self.pa_conv_id)
+                    if n["graph_id"] == s1_card["graph_id"] and n["id"] == s1_card["id"]
+                ][0]
             assert s1_after_hit["status"] in ("done", "in_review", "closed"), f"[S1] One-off waiting card was not retired after delivery: {s1_after_hit}"
             s1["hit_reply_excerpt"] = hit_text[:300]
             s1["post_hit_status"] = s1_after_hit["status"]
@@ -762,6 +825,10 @@ class EightScenarioVerifier:
                 assert forbidden_oneoff not in proactive_sec, (
                     f"[S6] One-off item {forbidden_oneoff!r} leaked into MEMORY.md proactive section:\n{proactive_sec}"
                 )
+            # Expired event_cue auto-close from S1 must NEVER enter proactivity-signals.md or no-intrusion ban
+            assert "团建" not in pa_signals and "团建" not in proactive_sec, (
+                f"[S7] Expired event_cue auto-close polluted negative feedback:\nsignals={pa_signals}\nmemory={proactive_sec}"
+            )
             assert "装修" in proactive_sec or "家庭" in proactive_sec, (
                 f"[S7] Explicit renovation ban not persisted in MEMORY.md:\n{pa_memory}"
             )
@@ -788,7 +855,7 @@ class EightScenarioVerifier:
             before_q_grp = len(self.agent_messages(self.release_group))
             self.owner.send(
                 self.release_group,
-                "跟 Q 同步下岗位长期规范：以后只要发版群里提到登录鉴权链路改动，你都紧盯回归覆盖情况并在发版群里提醒 Alice 拍板。",
+                f'<mention type="agent" target_id="{self.q_id}"/> 跟 Q 同步下岗位长期规范：以后只要发版群里提到登录鉴权链路改动，你都紧盯回归覆盖情况并在发版群里提醒 Alice 拍板。',
             )
             self.wait_agent_idle(self.q_id, conv_id=self.release_group, min_agent_msgs=before_q_grp + 1)
 
@@ -841,7 +908,7 @@ def main() -> None:
     parser.add_argument("--wt", required=True, help="Isolated E2E worktree root (with .e2e-ports.env & .e2e-clock.sock)")
     parser.add_argument("--repo", default=str(Path(__file__).resolve().parent.parent), help="Repository checkout root")
     parser.add_argument("--scenarios", default="1,2,3,4,5,6,7,8", help="Comma-separated scenario numbers to run")
-    parser.add_argument("--timeout", type=float, default=300.0, help="Per-agent idle timeout in seconds")
+    parser.add_argument("--timeout", type=float, default=420.0, help="Per-agent idle timeout in seconds")
     parser.add_argument("--out", default="", help="Optional JSON report output path")
     args = parser.parse_args()
 

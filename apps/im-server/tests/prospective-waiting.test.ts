@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { checkGatewayReply, checkNodeChatOperation, imToNodeFrame } from '@nano/product-contracts/im-chat-http';
 import { fixture } from './control-fixture.js';
 import { EXPIRED_EVENT_CUE_CHANGE_NOTE, TaskGraphService } from '../src/task-graphs.js';
 import { Messaging } from '../src/messaging.js';
@@ -337,5 +338,14 @@ describe('prospective waiting structured fields, edit preservation, and silent e
     // Idempotent second call at same timestamp
     const res2 = tasks.expireDueEventCues(agentActor, pastSoon);
     expect(res2.expired_count).toBe(0);
+
+    // Gateway relay wire frame contract accepts task.execution.expire_waiting request & reply
+    const reqPayload = { node_id: 'n', agent_id: 'a', now_iso: pastSoon, request_id: 'req-exp-1' };
+    expect(() => checkNodeChatOperation('task.execution.expire_waiting', reqPayload)).not.toThrow();
+    const reply = {
+      type: 'task.execution.expire_waiting.result',
+      payload: { request_id: 'req-exp-1', ok: true, result: res1 },
+    };
+    expect(() => checkGatewayReply('task.execution.expire_waiting', imToNodeFrame(reply), reqPayload)).not.toThrow();
   });
 });
