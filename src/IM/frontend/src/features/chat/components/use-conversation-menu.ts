@@ -13,8 +13,19 @@ export function useConversationMenu() {
     const dismiss = (event: PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
-    document.addEventListener("pointerdown", dismiss);
-    return () => document.removeEventListener("pointerdown", dismiss);
+    const preventFocusDrop = (event: MouseEvent) => {
+      // Prevent macOS/iOS WebKit from dropping menu focus (relatedTarget=null)
+      // on primary mousedown inside root (both menu items and open trigger).
+      if (event.button === 0 && root.current?.contains(event.target as Node)) {
+        event.preventDefault();
+      }
+    };
+    document.addEventListener("pointerdown", dismiss, true);
+    document.addEventListener("mousedown", preventFocusDrop, true);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss, true);
+      document.removeEventListener("mousedown", preventFocusDrop, true);
+    };
   }, [open]);
 
   function menuKeyDown(event: KeyboardEvent) {
