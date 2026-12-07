@@ -84,6 +84,8 @@ interface ThreadColumnProps {
   isMobile: boolean;
   readOnlyNotice?: ReactNode;
   threadInputRef?: RefObject<HTMLTextAreaElement | null>;
+  activeMenuMessageId?: string | null;
+  onDismissMenu?(): void;
   onRead?(id: string): void;
   onSent(message: Message): void;
   onClose(): void;
@@ -244,6 +246,8 @@ export function ThreadColumn({
   isMobile,
   readOnlyNotice,
   threadInputRef,
+  activeMenuMessageId,
+  onDismissMenu,
   onRead,
   onSent,
   onClose,
@@ -376,6 +380,16 @@ export function ThreadColumn({
   };
 
   const lastId = data?.items.at(-1)?.message.id;
+  useEffect(() => {
+    if (!activeMenuMessageId) return;
+    const present =
+      Boolean(data) &&
+      !denied &&
+      (data!.root.id === activeMenuMessageId ||
+        data!.items.some((item) => item.message.id === activeMenuMessageId));
+    if (!present) onDismissMenu?.();
+  }, [activeMenuMessageId, data, denied, onDismissMenu]);
+
   const canWrite = conversation.can_write !== false && !conversation.dissolved_at;
   const isGroup = conversation.type === "group";
 
@@ -759,7 +773,7 @@ export function ThreadColumn({
                 onMenuRequest({
                   ...payload,
                   message,
-                  onReply: canWrite ? replyToThreadMessage : undefined,
+                  onReply: canWrite && canReplyMessage(message) ? replyToThreadMessage : undefined,
                 })
             : undefined
         }

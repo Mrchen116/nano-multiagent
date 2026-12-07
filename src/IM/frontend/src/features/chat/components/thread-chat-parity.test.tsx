@@ -133,6 +133,24 @@ describe("Main chat and Thread UI parity", () => {
     expect(threadInput).toHaveValue("@Alice ");
     expect(mainInput).toHaveValue("");
 
+    // Outside click dismisses MentionPicker without deleting typed @text (both matching and non-matching emails).
+    fireEvent.change(mainInput, { target: { value: "Hey @Al" } });
+    expect(screen.getByText("Alice")).toBeInTheDocument();
+    fireEvent.mouseDown(threadInput);
+    expect(screen.queryByText("Alice")).not.toBeInTheDocument();
+    expect(mainInput).toHaveValue("Hey @Al");
+
+    vi.mocked(createMessage).mockResolvedValueOnce(
+      makeMessage("email-reply", { thread_root_message_id: "root-1", content: "contact foo@example.com" }),
+    );
+    fireEvent.change(threadInput, { target: { value: "contact foo@example.com" } });
+    const threadSendBtn = within(threadEl).getByRole("button", { name: "Send" });
+    fireEvent.mouseDown(threadSendBtn);
+    fireEvent.click(threadSendBtn);
+    await waitFor(() =>
+      expect(createMessage).toHaveBeenCalledWith(expect.objectContaining({ content: "contact foo@example.com" })),
+    );
+
     // Leave Main slash picker open (unfocused), focus Thread input, and verify Escape closes Thread cleanly.
     fireEvent.change(mainInput, { target: { value: "/" } });
     expect(screen.getAllByRole("listbox")).toHaveLength(1);
@@ -163,10 +181,20 @@ describe("Main chat and Thread UI parity", () => {
       content: "Here is code:\n```ts\nconst ok = 1;\n```",
       elapsed_ms: 12000,
     });
+    const runningReply = makeMessage("reply-running", {
+      sender: { type: "agent", id: "agent-1", display_name: "Coder" },
+      sender_type: "agent",
+      thread_root_message_id: "root-agent",
+      content: "Still running",
+      delivery_status: "running",
+    });
     vi.mocked(authFetchJson).mockResolvedValue({
       root,
       following: true,
-      items: [{ type: "message", message: agentReply }],
+      items: [
+        { type: "message", message: agentReply },
+        { type: "message", message: runningReply },
+      ],
     });
 
     const directConv = makeGroupConversation({
@@ -211,6 +239,15 @@ describe("Main chat and Thread UI parity", () => {
     const copyCodeBtn = replyRow.querySelector(".im-code-copy") as HTMLButtonElement;
     fireEvent.click(copyCodeBtn);
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("const ok = 1;"));
+
+    // Right-clicking a running Thread message must not expose Reply in ContextMenu.
+    const runningCard = document.getElementById("thread-message-reply-running")!.querySelector(".chat-bubble-card") as HTMLElement;
+    const runningRightClick = createEvent.contextMenu(runningCard, { button: 2, buttons: 2 });
+    Object.defineProperty(runningRightClick, "pointerType", { value: "mouse" });
+    fireEvent(runningCard, runningRightClick);
+    const runningMenu = await screen.findByRole("menu");
+    expect(within(runningMenu).getByTestId("thread-message-copy-reply-running")).toBeInTheDocument();
+    expect(within(runningMenu).queryByTestId("thread-message-reply-reply-running")).not.toBeInTheDocument();
   });
 
   it("renders Thread running/failed status, cross-day dividers, and read-only notice", async () => {
@@ -244,7 +281,7 @@ describe("Main chat and Thread UI parity", () => {
     });
 
     renderPane({
-      conversation: makeGroupConversation({ can_write: false, is_observer: true }),
+      conversation: makeGroupConversation({ can_write: false, dissolved_at: "2026-11-24T12:00:00Z", is_observer: false }),
       messages: [root],
       initialThreadId: "root-2",
     });

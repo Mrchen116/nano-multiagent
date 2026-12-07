@@ -1455,8 +1455,7 @@ body {
 }
 .chat-thread-follow[aria-pressed="true"] { color: var(--im-accent); }
 .chat-composer-attach:hover, .chat-thread-follow:hover { background: var(--im-surface-2); }
-.chat-composer-attach:focus-visible, .chat-thread-follow:focus-visible,
-.chat-thread-reply-action button:focus-visible { outline: 2px solid var(--im-accent); outline-offset: -2px; }
+.chat-composer-attach:focus-visible, .chat-thread-follow:focus-visible { outline: 2px solid var(--im-accent); outline-offset: -2px; }
 .chat-composer-attach { align-self: flex-end; }
 .chat-thread-source {
   display: block;
@@ -1690,11 +1689,6 @@ body {
   top: -26px;
   right: 0;
 }
-.chat-thread-message:hover .chat-message-toolbar,
-.chat-thread-message:focus-within .chat-message-toolbar {
-  opacity: 1;
-  pointer-events: auto;
-}
 .chat-thread-status {
   display: flex;
   align-items: center;
@@ -1705,35 +1699,6 @@ body {
 }
 .chat-thread-status:empty {
   display: none;
-}
-
-.chat-thread-reply-action {
-  position: absolute;
-  inset-inline-end: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  opacity: 0;
-  pointer-events: none;
-}
-.chat-thread-reply-action button {
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  min-height: 0;
-  padding: 0;
-  color: var(--im-text-muted);
-}
-.chat-thread-message:hover .chat-thread-reply-action,
-.chat-thread-message:focus-within .chat-thread-reply-action { opacity: 1; pointer-events: auto; }
-@media (pointer: fine) {
-  .chat-thread-reply-action { position: relative; top: auto; transform: none; height: 0; }
-  .chat-thread-reply-action button { position: absolute; top: 0; transform: translateY(-50%); }
-}
-@media (pointer: coarse) {
-  .chat-thread-byline { padding-right: 44px; }
-  .chat-thread-reply-action { opacity: 1; pointer-events: auto; top: 0; transform: none; z-index: 1; }
-  .chat-thread-reply-action button { width: 44px; height: 44px; }
-  .chat-thread-message-body:has(.chat-thread-reply-action) > .chat-bubble-card { padding-inline-end: 44px; }
 }
 
 .chat-thread-replies {

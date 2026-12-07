@@ -1,5 +1,5 @@
 import { ArrowUp } from "lucide-react";
-import React, { useEffect, useRef, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import React, { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 
 import { useTranslation } from "../../../i18n";
 import { AttachmentChip } from "../attachments/attachment-chip";
@@ -109,16 +109,24 @@ export function ChatComposer({
   const zh = i18n.language.startsWith("zh");
   const mirrorRef = useRef<HTMLDivElement | null>(null);
   const slashWrapRef = useRef<HTMLDivElement | null>(null);
+  const [dismissedMentionDraft, setDismissedMentionDraft] = useState<string | null>(null);
 
   const mentionMatch = isGroup ? MENTION_RE.exec(draft) : null;
   const mentionQuery = mentionMatch?.[1] ?? null;
+  const mentionDismissed = dismissedMentionDraft === draft;
+  const mentionVisible =
+    isGroup &&
+    mentionQuery !== null &&
+    !mentionDismissed &&
+    (mentionCandidates.length === 0 ||
+      mentionCandidates.some((c) => c.display_name.toLowerCase().startsWith(mentionQuery.toLowerCase())));
   const directControlCommand = /^\/(?:stop|new|compact)$/.test(draft.trim());
   const slashMatch =
-    mentionQuery === null && !slashDismissed && !directControlCommand
+    !mentionVisible && !slashDismissed && !directControlCommand
       ? matchSlashTrigger(draft)
       : null;
 
-  const pickerOpen = mentionQuery !== null || slashMatch !== null;
+  const pickerOpen = mentionVisible || slashMatch !== null;
   useEffect(() => {
     onPickerOpenChange?.(pickerOpen);
     return () => {
@@ -190,9 +198,9 @@ export function ChatComposer({
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (handleNativeComposerEnter(e, isMobile)) return;
-    if (mentionQuery !== null && e.key === "Escape") {
+    if (mentionVisible && e.key === "Escape") {
       e.preventDefault();
-      onDraftPatch({ draft: draft.replace(MENTION_RE, "") });
+      setDismissedMentionDraft(draft);
       return;
     }
     if (slashMatch !== null) {
@@ -202,7 +210,7 @@ export function ChatComposer({
       return;
     }
     if (e.key === "Enter" && !e.shiftKey) {
-      if (mentionQuery !== null) return;
+      if (mentionVisible) return;
       e.preventDefault();
       onSubmit(false);
     }
@@ -275,13 +283,13 @@ export function ChatComposer({
           )}
           <div className="chat-pane-composer-row">
             <ComposerAttachmentButton onAdd={onAddFiles} disabled={disabled} />
-            {isGroup && mentionQuery !== null && (
+            {mentionVisible && mentionQuery !== null && (
               <MentionPicker
                 candidates={mentionCandidates}
                 query={mentionQuery}
                 ownerInputRef={inputRef}
                 onSelect={handleMentionSelect}
-                onClose={() => onDraftPatch({ draft: draft.replace(MENTION_RE, "") })}
+                onClose={() => setDismissedMentionDraft(draft)}
               />
             )}
             {slashMatch !== null && (

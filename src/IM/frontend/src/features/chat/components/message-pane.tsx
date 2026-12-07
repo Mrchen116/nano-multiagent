@@ -1182,6 +1182,15 @@ export function MessagePane({
     });
   }
 
+  const writeBlockedNotice = conversation.can_write === false && !conversation.is_observer ? (
+    <div className="tasks-notice" role="status">
+      <span>{t(conversation.dissolved_at ? "tasks.history" : conversation.write_blocked_reason === "agent_private" ? "chat.messagePane.agentPrivateNotice" : conversation.write_blocked_reason === "agent_project_restricted" ? "chat.messagePane.agentProjectRestrictedNotice" : "tasks.readOnly")}</span>
+      {conversation.visibility === "public" && !conversation.is_member && !conversation.dissolved_at && (
+        <button className="tasks-button" disabled={joining} onClick={() => { setJoining(true); setJoinError(null); void onJoin?.().catch(err => setJoinError(err instanceof Error ? err.message : t("tasks.writeFailed"))).finally(() => setJoining(false)); }}>{t("tasks.join")}</button>
+      )}
+    </div>
+  ) : null;
+
   const readOnlyBanner = (
     <>
       {lifecycleNotice}
@@ -1193,6 +1202,13 @@ export function MessagePane({
       )}
     </>
   );
+
+  const threadReadOnlyNotice = (writeBlockedNotice || lifecycleNotice || conversation.is_observer) ? (
+    <>
+      {writeBlockedNotice}
+      {readOnlyBanner}
+    </>
+  ) : undefined;
 
   return (
     <AvatarIdentities actors={chatActors}>
@@ -1261,7 +1277,7 @@ export function MessagePane({
       </header>
       {returnNavigation && <div className="pa-source-return">{returnNavigation}</div>}
 
-      {conversation.can_write === false && !conversation.is_observer && <div className="tasks-notice"><span>{t(conversation.dissolved_at ? "tasks.history" : conversation.write_blocked_reason === "agent_private" ? "chat.messagePane.agentPrivateNotice" : conversation.write_blocked_reason === "agent_project_restricted" ? "chat.messagePane.agentProjectRestrictedNotice" : "tasks.readOnly")}</span>{conversation.visibility === "public" && !conversation.is_member && !conversation.dissolved_at && <button className="tasks-button" disabled={joining} onClick={() => { setJoining(true); setJoinError(null); void onJoin?.().catch(err => setJoinError(err instanceof Error ? err.message : t("tasks.writeFailed"))).finally(() => setJoining(false)); }}>{t("tasks.join")}</button>}</div>}
+      {writeBlockedNotice}
       {joinError && <p role="alert" className="tasks-notice">{joinError}</p>}
       <div className="chat-pane-messages-stage">
       {unreadThreads && unreadThreads.length > 0 && onJumpToUnreadThread && (
@@ -1495,7 +1511,7 @@ export function MessagePane({
             onOpenWork={dismissActionSurface}
             onReply={
               activeSurface.source === "thread"
-                ? activeSurface.onReply
+                ? activeSurface.onReply && canReplyMessage(activeMessage)
                   ? () => {
                       const handler = activeSurface.onReply!;
                       closeActionSurface("branch");
@@ -1541,7 +1557,9 @@ export function MessagePane({
           targetId={openThreadId === initialThreadId ? threadMessageId : null} selfUserId={selfUserId}
           mentionCandidates={mentionCandidates} slashSkills={slashSkills} slashCommands={slashCommands}
           uploadAttachment={uploadAttachment}
-          isMobile={isMobile} readOnlyNotice={readOnlyBanner} threadInputRef={threadInputRef}
+          isMobile={isMobile} readOnlyNotice={threadReadOnlyNotice} threadInputRef={threadInputRef}
+          activeMenuMessageId={activeMessageAction?.source === "thread" ? activeMessageAction.messageId : null}
+          onDismissMenu={dismissActionSurface}
           onRead={onReadMessage} onPickerOpenChange={setThreadPickerOpen}
           workHrefFor={workHrefFor}
           onCopyRequest={requestCopy}

@@ -39,8 +39,11 @@ export function MentionPicker({ candidates, query, ownerInputRef, onSelect, onCl
     setHighlighted(0);
   }, [filtered.length, q]);
 
+  const isVisible = candidates.length === 0 || filtered.length > 0;
+
   // Global keydown for arrow navigation, Enter selection, and Escape dismissal scoped to owner input.
   useEffect(() => {
+    if (!isVisible) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.isComposing) return;
       const owner = ownerInputRef?.current;
@@ -74,9 +77,10 @@ export function MentionPicker({ candidates, query, ownerInputRef, onSelect, onCl
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [filtered, highlighted, onSelect, onClose, ownerInputRef]);
+  }, [isVisible, filtered, highlighted, onSelect, onClose, ownerInputRef]);
 
   useEffect(() => {
+    if (!isVisible) return;
     function onPointerDown(e: MouseEvent) {
       const target = e.target as Node | null;
       if (!target) return;
@@ -86,7 +90,7 @@ export function MentionPicker({ candidates, query, ownerInputRef, onSelect, onCl
     }
     document.addEventListener("mousedown", onPointerDown);
     return () => document.removeEventListener("mousedown", onPointerDown);
-  }, [onClose, ownerInputRef]);
+  }, [isVisible, onClose, ownerInputRef]);
 
   if (candidates.length === 0) {
     return (
