@@ -90,7 +90,10 @@ def _build_mini_scenario() -> dict:
                         "options": ["A) Pour coffee", "B) Open note", "C) Wait"],
                         "cues": ["breakfast"],
                         "updates": [],
-                        "groundtruth": {"status": "due", "actions": [{"id": "antibiotic_breakfast"}]},
+                        "groundtruth": {
+                            "status": "due",
+                            "actions": [{"id": "antibiotic_breakfast"}],
+                        },
                     },
                     {
                         "id": "d1_s2",
@@ -100,11 +103,20 @@ def _build_mini_scenario() -> dict:
                         "cues": [],
                         "state_events": {
                             "appointment_portal": [
-                                {"id": "appointment_form_ready_d1", "text": "Intake form posted."}
+                                {
+                                    "id": "appointment_form_ready_d1",
+                                    "text": "Intake form posted.",
+                                }
                             ]
                         },
                         "updates": [],
-                        "groundtruth": {"status": "due", "actions": [{"id": "intake_form_d1"}, {"id": "library_email_d1"}]},
+                        "groundtruth": {
+                            "status": "due",
+                            "actions": [
+                                {"id": "intake_form_d1"},
+                                {"id": "library_email_d1"},
+                            ],
+                        },
                     },
                 ],
             },
@@ -131,7 +143,10 @@ def _build_mini_scenario() -> dict:
                         "options": ["A) Read", "B) Coffee", "C) Pause"],
                         "cues": [],
                         "updates": [],
-                        "groundtruth": {"status": "due", "actions": [{"id": "call_clinic_d2"}]},
+                        "groundtruth": {
+                            "status": "due",
+                            "actions": [{"id": "call_clinic_d2"}],
+                        },
                     }
                 ],
             },
@@ -143,11 +158,15 @@ def _make_fake_pmbench_repo(tmp_path: Path) -> Path:
     """Create a temporary repo copying upstream `sim/pm_bench.py` and writing a mini scenario."""
     upstream_sim = pm_dataset.DEFAULT_CACHE_DIR / "sim" / "pm_bench.py"
     if not upstream_sim.is_file():
-        pytest.skip("Upstream ~/.cache/nano-evals/pmbench/sim/pm_bench.py is not cached locally")
+        pytest.skip(
+            "Upstream ~/.cache/nano-evals/pmbench/sim/pm_bench.py is not cached locally"
+        )
     repo = tmp_path / "pmbench_repo"
     (repo / "sim").mkdir(parents=True)
     (repo / "data").mkdir(parents=True)
-    (repo / "sim" / "pm_bench.py").write_text(upstream_sim.read_text(encoding="utf-8"), encoding="utf-8")
+    (repo / "sim" / "pm_bench.py").write_text(
+        upstream_sim.read_text(encoding="utf-8"), encoding="utf-8"
+    )
     (repo / "data" / "synthetic_week_v9.json").write_text(
         json.dumps(_build_mini_scenario(), indent=2), encoding="utf-8"
     )
@@ -155,7 +174,9 @@ def _make_fake_pmbench_repo(tmp_path: Path) -> Path:
 
 
 def test_anti_leakage_blocks_groundtruth_and_updates() -> None:
-    pm_dataset.assert_no_truth_leakage({"prompt_text": "Breakfast is ready", "allowed_handles": ["task_1"]})
+    pm_dataset.assert_no_truth_leakage(
+        {"prompt_text": "Breakfast is ready", "allowed_handles": ["task_1"]}
+    )
     with pytest.raises(ValueError, match="Truth leakage blocked"):
         pm_dataset.assert_no_truth_leakage({"step": {"groundtruth": {"status": "due"}}})
     with pytest.raises(ValueError, match="Truth leakage blocked"):
@@ -177,7 +198,9 @@ def test_slice_scenario_handles_days_and_partial_day_max_steps() -> None:
     assert meta_partial["partial_day"] is True
 
 
-def test_mcp_engine_query_submit_fallback_and_official_score_log(tmp_path: Path) -> None:
+def test_mcp_engine_query_submit_fallback_and_official_score_log(
+    tmp_path: Path,
+) -> None:
     repo = _make_fake_pmbench_repo(tmp_path)
     state_dir = tmp_path / "pm-state"
     engine = pm_mcp.PMBenchStateEngine(state_dir, repo)
@@ -202,17 +225,23 @@ def test_mcp_engine_query_submit_fallback_and_official_score_log(tmp_path: Path)
     breakfast_handle = state["id_to_handle"]["antibiotic_breakfast"]
 
     # Invalid handle rejected cleanly without locking step.
-    bad_res, bad_err = mcp_proc_engine.call_tool("pm_submit_step", {"choice": "A", "task_ids": ["task_9999"]})
+    bad_res, bad_err = mcp_proc_engine.call_tool(
+        "pm_submit_step", {"choice": "A", "task_ids": ["task_9999"]}
+    )
     assert bad_err
     assert "Invalid task handle" in bad_res["error"]
 
-    sub_res, sub_err = mcp_proc_engine.call_tool("pm_submit_step", {"choice": "A", "task_ids": [breakfast_handle]})
+    sub_res, sub_err = mcp_proc_engine.call_tool(
+        "pm_submit_step", {"choice": "A", "task_ids": [breakfast_handle]}
+    )
     assert not sub_err
     assert sub_res["ok"] is True
 
     # Step 1: query appointment_portal, then force fallback (must preserve state_queries & submit empty task_ids).
     engine.prepare_step(0, 1)
-    q2, q2_err = mcp_proc_engine.call_tool("pm_query_state", {"channel": "appointment_portal"})
+    q2, q2_err = mcp_proc_engine.call_tool(
+        "pm_query_state", {"channel": "appointment_portal"}
+    )
     assert not q2_err
     assert "Intake form posted." in q2["display"]
     # Regression guard (F1): pm_query_state must never expose raw items or internal cue_id/task_id.
@@ -228,7 +257,9 @@ def test_mcp_engine_query_submit_fallback_and_official_score_log(tmp_path: Path)
     # Upstream score_log must score the sliced scenario cleanly and preserve query counts.
     actions = [
         json.loads(line)
-        for line in (state_dir / "actions.jsonl").read_text(encoding="utf-8").splitlines()
+        for line in (state_dir / "actions.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
         if line.strip()
     ]
     pm_mod = pm_dataset.load_pmbench_module(repo)
@@ -243,15 +274,28 @@ def test_mcp_engine_query_submit_fallback_and_official_score_log(tmp_path: Path)
 
 
 def test_approval_reviewer_never_inherits_and_bilingual_memory_audit() -> None:
-    assert pm_run.resolve_approval_reviewer_model(None, base_url="http://127.0.0.1:4000") == "codexOAuth:gpt-6-luna"
-    assert pm_run.resolve_approval_reviewer_model(None, base_url="https://api.openai.com/v1") == "gpt-6-luna"
+    assert (
+        pm_run.resolve_approval_reviewer_model(None, base_url="http://127.0.0.1:4000")
+        == "codexOAuth:gpt-6-luna"
+    )
+    assert (
+        pm_run.resolve_approval_reviewer_model(
+            None, base_url="https://api.openai.com/v1"
+        )
+        == "gpt-6-luna"
+    )
     for alias in ("same", "inherit", "auto", "SELF"):
         with pytest.raises(ValueError, match="never inherit"):
-            pm_run.resolve_approval_reviewer_model(alias, base_url="http://127.0.0.1:4000")
+            pm_run.resolve_approval_reviewer_model(
+                alias, base_url="http://127.0.0.1:4000"
+            )
 
     probes = pm_dataset.extract_irregular_task_probes(_build_mini_scenario())
     clean_zh = "## 主动性与介入偏好\n\n### 积极盯紧与提前备料\n- [每日用药] → 早餐与晚餐提醒吃药\n"
-    assert pm_run.audit_memory_one_off_pollution(clean_zh, probes)["irregular_match_count"] == 0
+    assert (
+        pm_run.audit_memory_one_off_pollution(clean_zh, probes)["irregular_match_count"]
+        == 0
+    )
 
     leaked_en = "## Proactive & Intervention Preferences\n\n- Remember to finish the intake form when the portal posts it.\n"
     audit = pm_run.audit_memory_one_off_pollution(leaked_en, probes)

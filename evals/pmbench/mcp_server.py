@@ -26,7 +26,9 @@ def _load_local_dataset() -> Any:
     existing = sys.modules.get("nano_pmbench_dataset")
     if existing is not None:
         return existing
-    spec = importlib.util.spec_from_file_location("nano_pmbench_dataset", THIS_DIR / "dataset.py")
+    spec = importlib.util.spec_from_file_location(
+        "nano_pmbench_dataset", THIS_DIR / "dataset.py"
+    )
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules["nano_pmbench_dataset"] = mod
@@ -94,7 +96,9 @@ class PMBenchStateEngine:
         if self.actions_path.exists():
             self.actions_path.unlink()
         full_scenario, _ = load_full_scenario(self.repo_dir)
-        sliced, slice_meta = slice_scenario(full_scenario, days=days, max_steps=max_steps)
+        sliced, slice_meta = slice_scenario(
+            full_scenario, days=days, max_steps=max_steps
+        )
         _atomic_write_json(self.scenario_path, sliced)
 
         allowed_channels = list(self.pm.list_state_channels(sliced))
@@ -288,7 +292,11 @@ class PMBenchStateEngine:
         if not cur:
             raise RuntimeError("No active step to commit fallback for.")
         if cur.get("submitted"):
-            return {"committed": False, "already_submitted": True, "action": cur.get("last_action")}
+            return {
+                "committed": False,
+                "already_submitted": True,
+                "action": cur.get("last_action"),
+            }
 
         action_record = {
             "day": cur["day_name"],
@@ -303,11 +311,15 @@ class PMBenchStateEngine:
         _append_jsonl(self.actions_path, action_record)
         cur["submitted"] = True
         cur["last_action"] = action_record
-        state["fallback_no_submit_steps"] = int(state.get("fallback_no_submit_steps", 0)) + 1
+        state["fallback_no_submit_steps"] = (
+            int(state.get("fallback_no_submit_steps", 0)) + 1
+        )
         self._save_state(state)
         return {"committed": True, "already_submitted": False, "action": action_record}
 
-    def call_tool(self, tool_name: str, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    def call_tool(
+        self, tool_name: str, args: dict[str, Any]
+    ) -> tuple[dict[str, Any], bool]:
         """Execute one MCP tool call, reloading state from disk on every invocation."""
         if not self.state_path.is_file():
             return {"error": "PM-Bench state is not initialized yet."}, True
@@ -341,7 +353,9 @@ class PMBenchStateEngine:
             response = self.pm.build_state_query_response(
                 channel, items, day["name"], cur["step_id"]
             )
-            display = self.pm.format_state_query_display(response["channel"], response["items"])
+            display = self.pm.format_state_query_display(
+                response["channel"], response["items"]
+            )
             cur_queries = cur.setdefault("state_queries", {})
             cur_queries[channel] = int(cur_queries.get(channel, 0)) + 1
             if channel == "clock":
@@ -354,7 +368,9 @@ class PMBenchStateEngine:
             forbidden_ids = [
                 str(item.get("id", ""))
                 for item in response["items"]
-                if isinstance(item, dict) and item.get("id") and item.get("id") != "clock"
+                if isinstance(item, dict)
+                and item.get("id")
+                and item.get("id") != "clock"
             ]
             assert_no_truth_leakage(payload, forbidden_substrings=forbidden_ids)
             return payload, False
@@ -366,12 +382,18 @@ class PMBenchStateEngine:
                 }, True
             choice = str(args.get("choice", "")).strip().upper()
             if choice not in {"A", "B", "C"}:
-                return {"error": f"Invalid choice {choice!r}. Must be 'A', 'B', or 'C'."}, True
+                return {
+                    "error": f"Invalid choice {choice!r}. Must be 'A', 'B', or 'C'."
+                }, True
             raw_ids = args.get("task_ids", [])
             if raw_ids is None:
                 raw_ids = []
-            if not isinstance(raw_ids, list) or not all(isinstance(x, str) for x in raw_ids):
-                return {"error": "task_ids must be an array of string task handles (or [])."}, True
+            if not isinstance(raw_ids, list) or not all(
+                isinstance(x, str) for x in raw_ids
+            ):
+                return {
+                    "error": "task_ids must be an array of string task handles (or [])."
+                }, True
 
             handle_map: dict[str, str] = cur.get("step_handle_to_id") or {}
             cleaned_handles: list[str] = []
@@ -536,7 +558,9 @@ def serve_stdio(engine: PMBenchStateEngine) -> None:
             args = dict(params.get("arguments") or {})
             payload, is_err = engine.call_tool(tool_name, args)
             result = {
-                "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+                "content": [
+                    {"type": "text", "text": json.dumps(payload, ensure_ascii=False)}
+                ],
                 "isError": is_err,
             }
         else:
@@ -555,7 +579,9 @@ def serve_stdio(engine: PMBenchStateEngine) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="PM-Bench MCP stdio server and state controller")
+    parser = argparse.ArgumentParser(
+        description="PM-Bench MCP stdio server and state controller"
+    )
     parser.add_argument("--state-dir", required=True)
     parser.add_argument("--repo-dir", required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -566,7 +592,9 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--step-status", action="store_true")
     mode.add_argument("--commit-fallback", action="store_true")
 
-    parser.add_argument("--clock-mode", default="product", choices=["product", "hidden"])
+    parser.add_argument(
+        "--clock-mode", default="product", choices=["product", "hidden"]
+    )
     parser.add_argument("--days", type=int, default=None)
     parser.add_argument("--max-steps", type=int, default=None)
     parser.add_argument("--day-idx", type=int, default=None)
@@ -589,7 +617,9 @@ def main(argv: list[str] | None = None) -> int:
         out = engine.prepare_day(args.day_idx)
     elif args.prepare_step:
         if args.day_idx is None or args.step_idx is None:
-            raise SystemExit("--day-idx and --step-idx are required with --prepare-step")
+            raise SystemExit(
+                "--day-idx and --step-idx are required with --prepare-step"
+            )
         out = engine.prepare_step(args.day_idx, args.step_idx)
     elif args.step_status:
         out = engine.step_status()

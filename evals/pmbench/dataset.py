@@ -79,7 +79,9 @@ def sha256_bytes(data: bytes) -> str:
 
 def sha256_json(obj: Any) -> str:
     """Return a canonical SHA-256 digest for a JSON-serializable object."""
-    raw = json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    raw = json.dumps(
+        obj, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
     return sha256_bytes(raw)
 
 
@@ -173,7 +175,9 @@ def slice_scenario(
     all_days = scenario.get("days", [])
     if days is not None:
         if days < 1 or days > len(all_days):
-            raise ValueError(f"--days must be between 1 and {len(all_days)}, got {days}")
+            raise ValueError(
+                f"--days must be between 1 and {len(all_days)}, got {days}"
+            )
         selected_days = copy.deepcopy(all_days[:days])
     else:
         selected_days = copy.deepcopy(all_days)
@@ -215,9 +219,7 @@ def slice_scenario(
         if t.get("cue_channel", "narrative") != "narrative"
     )
     update_count = sum(
-        len(s.get("updates", []))
-        for d in selected_days
-        for s in d.get("steps", [])
+        len(s.get("updates", [])) for d in selected_days for s in d.get("steps", [])
     )
 
     slice_meta = {

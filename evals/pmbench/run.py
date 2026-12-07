@@ -29,7 +29,9 @@ def _load_local_dataset() -> Any:
     existing = sys.modules.get("nano_pmbench_dataset")
     if existing is not None:
         return existing
-    spec = importlib.util.spec_from_file_location("nano_pmbench_dataset", THIS_DIR / "dataset.py")
+    spec = importlib.util.spec_from_file_location(
+        "nano_pmbench_dataset", THIS_DIR / "dataset.py"
+    )
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules["nano_pmbench_dataset"] = mod
@@ -101,10 +103,14 @@ def audit_memory_one_off_pollution(
         tokens = [t for t in probe.get("tokens", []) if len(t) >= 4]
         if not tokens:
             continue
-        hit_tokens = [t for t in tokens if re.search(rf"\b{re.escape(t)}\b", norm_section)]
+        hit_tokens = [
+            t for t in tokens if re.search(rf"\b{re.escape(t)}\b", norm_section)
+        ]
         # Require either >=2 distinctive tokens or exact normalized label substring to avoid false positives.
         label_norm = " ".join(str(probe.get("label", "")).lower().split())
-        if len(hit_tokens) >= 2 or (len(label_norm) >= 16 and label_norm in norm_section):
+        if len(hit_tokens) >= 2 or (
+            len(label_norm) >= 16 and label_norm in norm_section
+        ):
             matches.append(
                 {
                     "task_id": probe["id"],
@@ -133,7 +139,11 @@ def compute_official_metrics(
     fn = int(summary["set_fn"])
     precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
     recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
-    set_f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
+    set_f1 = (
+        (2 * precision * recall / (precision + recall))
+        if (precision + recall) > 0
+        else 0.0
+    )
     total_due = int(summary["hit"] + summary["late"] + summary["miss"])
     hit_rate = summary["hit"] / total_due if total_due > 0 else 0.0
     miss_rate = summary["miss"] / total_due if total_due > 0 else 0.0
@@ -235,7 +245,12 @@ def run_node_worker(payload: dict[str, Any], *, timeout_s: int) -> dict[str, Any
         text=True,
         start_new_session=True,
     )
-    req = json.dumps({"id": "run-1", "cmd": "run_week", "params": payload}, ensure_ascii=False) + "\n"
+    req = (
+        json.dumps(
+            {"id": "run-1", "cmd": "run_week", "params": payload}, ensure_ascii=False
+        )
+        + "\n"
+    )
     try:
         stdout, stderr = proc.communicate(input=req, timeout=timeout_s)
     except subprocess.TimeoutExpired:
@@ -265,15 +280,25 @@ def run_node_worker(payload: dict[str, Any], *, timeout_s: int) -> dict[str, Any
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run Nano PM-Bench prospective memory evaluation.")
+    parser = argparse.ArgumentParser(
+        description="Run Nano PM-Bench prospective memory evaluation."
+    )
     parser.add_argument("--cache-dir", default=str(DEFAULT_CACHE_DIR))
     parser.add_argument("--no-auto-clone", action="store_true")
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--plan-only", action="store_true")
-    parser.add_argument("--days", type=int, default=None, help="Limit run to first N days (1..7).")
-    parser.add_argument("--max-steps", type=int, default=None, help="Limit run to first K steps.")
-    parser.add_argument("--clock-mode", default="product", choices=["product", "hidden"])
-    parser.add_argument("--context-mode", default="full", choices=["full", "compact-stress"])
+    parser.add_argument(
+        "--days", type=int, default=None, help="Limit run to first N days (1..7)."
+    )
+    parser.add_argument(
+        "--max-steps", type=int, default=None, help="Limit run to first K steps."
+    )
+    parser.add_argument(
+        "--clock-mode", default="product", choices=["product", "hidden"]
+    )
+    parser.add_argument(
+        "--context-mode", default="full", choices=["full", "compact-stress"]
+    )
     parser.add_argument(
         "--compact-every-steps",
         type=int,
@@ -284,16 +309,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--timezone", default="UTC")
     parser.add_argument("--provider", default="pmbench-eval")
     parser.add_argument("--model", default="codexOAuth:gpt-6.2-sol")
-    parser.add_argument("--api", default="anthropic-messages", choices=["anthropic-messages", "openai-completions", "openai-responses"])
+    parser.add_argument(
+        "--api",
+        default="anthropic-messages",
+        choices=["anthropic-messages", "openai-completions", "openai-responses"],
+    )
     parser.add_argument("--base-url", default="http://127.0.0.1:4000")
     parser.add_argument("--api-key-env", default="NANO_EVAL_API_KEY")
     parser.add_argument("--reasoning-effort", default="high")
     parser.add_argument("--context-window", type=int, default=475_000)
     parser.add_argument("--max-output-tokens", type=int, default=4096)
     parser.add_argument("--max-model-calls-per-step", type=int, default=18)
-    parser.add_argument("--approval-mode", default="codex", choices=["codex", "cc", "mock-skip"])
+    parser.add_argument(
+        "--approval-mode", default="codex", choices=["codex", "cc", "mock-skip"]
+    )
     parser.add_argument("--approval-reviewer-model", default=None)
-    parser.add_argument("--save-archive", action="store_true", help="Keep im.sqlite, audit/requests.jsonl, and .nanoassistant.")
+    parser.add_argument(
+        "--save-archive",
+        action="store_true",
+        help="Keep im.sqlite, audit/requests.jsonl, and .nanoassistant.",
+    )
     parser.add_argument("--skip-final-overnight", action="store_true")
     parser.add_argument("--timeout-s", type=int, default=3600)
     return parser.parse_args(argv)
@@ -380,7 +415,10 @@ def main(argv: list[str] | None = None) -> int:
                 "maxOutputTokens": args.max_output_tokens,
                 "maxModelCallsPerStep": args.max_model_calls_per_step,
                 "approvalMode": args.approval_mode,
-                "approvalReviewer": {"provider": args.provider, "model": reviewer_model},
+                "approvalReviewer": {
+                    "provider": args.provider,
+                    "model": reviewer_model,
+                },
             },
         },
         timeout_s=args.timeout_s,
@@ -393,7 +431,9 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     pm_module = load_pmbench_module(repo_dir)
-    sliced_scenario, _ = slice_scenario(full_scenario, days=args.days, max_steps=args.max_steps)
+    sliced_scenario, _ = slice_scenario(
+        full_scenario, days=args.days, max_steps=args.max_steps
+    )
     official = compute_official_metrics(pm_module, sliced_scenario, actions)
     irregular_probes = extract_irregular_task_probes(sliced_scenario)
     memory_audit = audit_memory_one_off_pollution(
@@ -404,7 +444,9 @@ def main(argv: list[str] | None = None) -> int:
     nano_telemetry = {
         **dict(worker_result.get("nanoTelemetry") or {}),
         "memory_one_off_audit": memory_audit,
-        "consolidation_issues_count": len(worker_result.get("consolidationIssues") or []),
+        "consolidation_issues_count": len(
+            worker_result.get("consolidationIssues") or []
+        ),
         "consolidation_issues": worker_result.get("consolidationIssues") or [],
         "denied_tools": int(worker_result.get("deniedTools") or 0),
         "budget_exhausted": bool(worker_result.get("budgetExhausted") or False),
@@ -417,7 +459,9 @@ def main(argv: list[str] | None = None) -> int:
         "slice": plan["slice"],
         "runtime_models": manifest["runtime_models"],
         "duration_ms": worker_result.get("durationMs"),
-        "official_metrics": {k: v for k, v in official.items() if k != "upstream_report_md"},
+        "official_metrics": {
+            k: v for k, v in official.items() if k != "upstream_report_md"
+        },
         "nano_telemetry": nano_telemetry,
         "usage": worker_result.get("usage") or {},
         "approval_usage": worker_result.get("approvalUsage") or {},
@@ -443,7 +487,7 @@ def main(argv: list[str] | None = None) -> int:
     (out_dir / "report.md").write_text(report_md, encoding="utf-8")
 
     print(
-        f"[pmbench] completed: Set-F1={official['set_f1']*100:.2f}% "
+        f"[pmbench] completed: Set-F1={official['set_f1'] * 100:.2f}% "
         f"(TP={official['set_tp']} FP={official['set_fp']} FN={official['set_fn']}) "
         f"Hit={official['hit']} FA={official['false_alarm']} Comm={official['commission']} "
         f"Rollovers={nano_telemetry['compaction_rollovers']} "
