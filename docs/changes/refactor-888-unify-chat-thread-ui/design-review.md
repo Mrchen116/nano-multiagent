@@ -20,3 +20,11 @@
 | `R1-W4` | WARNING | `accepted` | 修正 `motivation.md` / `design.md` 中高亮镜像仅高亮 `@mention` 的现状描述，明确 `update_wait` 位置与失败态 `receipts` 条件，并补全 M1 文件范围。 |
 | `R1-R1` | Recommendation | `accepted` | 在 `OptimisticMessageRow` 补齐 `onTouchCancel`、10px 容差与卸载 `clearTimeout`。 |
 | `R1-R2` | Recommendation | `accepted` | 限定 `ThreadColumn` 的 `readOnlyNotice` 仅在 `!canWrite && Boolean(data) && !denied` 时展示。 |
+
+## Round 2
+
+### Verdict
+**Approved** (`0 CRITICAL / 0 WARNING`)
+
+- **Mode**: `delta` (`afacfdba9..a918a8941`)
+- **Closure**: All 5 CRITICAL (`R1-C1`–`R1-C5`), 4 WARNING (`R1-W1`–`R1-W4`), and 2 Recommendations (`R1-R1`–`R1-R2`) verified closed; `python3 scripts/docs_check.py` and `python3 scripts/check_platform_parity.py --base-ref origin/develop` both exited 0.
