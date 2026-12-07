@@ -152,8 +152,49 @@ describe("app routes", () => {
 
     renderRouter({ routes: appRoutes, initialEntries: ["/chat/conv-1"] });
 
-    expect(await screen.findByText("Unexpected chat failure", { exact: true })).toBeVisible();
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByRole("heading", { name: "Something went wrong" })).toBeVisible();
+    expect(within(alert).getByText("Unexpected chat failure", { exact: true })).toBeVisible();
+    expect(within(alert).getByRole("button", { name: "Reload page" })).toBeVisible();
+    expect(within(alert).getByRole("link", { name: "Back to chats" })).toBeVisible();
+    expect(screen.getByRole("navigation", { name: "primary" })).toBeVisible();
     expect(screen.queryByText("Update your browser to open chat")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Hey developer/i)).not.toBeInTheDocument();
+  });
+
+  it("renders a localized friendly fallback instead of React Router's developer error screen on chunk load failure", async () => {
+    chatRenderError = new TypeError(
+      "Failed to fetch dynamically imported module: https://im.nanoim.win/assets/chat-workspace-page-C3E8Ube-.js"
+    );
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const enView = renderRouter({ routes: appRoutes, initialEntries: ["/chat"] });
+    const enAlert = await screen.findByRole("alert");
+    expect(within(enAlert).getByRole("heading", { name: "Failed to load page update" })).toBeVisible();
+    expect(within(enAlert).getByRole("button", { name: "Reload page" })).toBeVisible();
+    expect(screen.getByRole("navigation", { name: "primary" })).toBeVisible();
+    expect(screen.queryByText(/Hey developer/i)).not.toBeInTheDocument();
+    enView.unmount();
+
+    setLanguage("zh");
+    renderRouter({ routes: appRoutes, initialEntries: ["/chat"] });
+    const zhAlert = await screen.findByRole("alert");
+    expect(within(zhAlert).getByRole("heading", { name: "页面资源加载失败" })).toBeVisible();
+    expect(within(zhAlert).getByRole("button", { name: "刷新页面" })).toBeVisible();
+    expect(screen.queryByText(/Hey developer/i)).not.toBeInTheDocument();
+  });
+
+  it("catches unmatched route errors at the root boundary without showing React Router's developer page", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    renderRouter({ routes: appRoutes, initialEntries: ["/unknown-route-404"] });
+
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByRole("heading", { name: "Something went wrong" })).toBeVisible();
+    expect(within(alert).getByRole("button", { name: "Reload page" })).toBeVisible();
+    expect(within(alert).getByRole("link", { name: "Back to chats" })).toBeVisible();
+    expect(screen.queryByText(/Hey developer/i)).not.toBeInTheDocument();
   });
 
   it("returns from the browser version hint on a mobile chat deep link", async () => {

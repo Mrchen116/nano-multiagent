@@ -1,4 +1,14 @@
 {
+  "app": {
+    "routeError": {
+      "title": "页面遇到了一些问题",
+      "description": "当前页面加载或渲染失败，请刷新页面或返回聊天重试。",
+      "chunkTitle": "页面资源加载失败",
+      "chunkDescription": "应用可能已更新或网络连接中断，请刷新页面重试。",
+      "reload": "刷新页面",
+      "backToChats": "返回聊天"
+    }
+  },
   "httpErrors": {
     "responseUnavailable": "暂时无法获取服务器响应（HTTP {{status}}），请稍后查看操作结果。"
   },

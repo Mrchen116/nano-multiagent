@@ -1,4 +1,14 @@
 {
+  "app": {
+    "routeError": {
+      "title": "Something went wrong",
+      "description": "This page could not be displayed. Reload the page or return to chats to try again.",
+      "chunkTitle": "Failed to load page update",
+      "chunkDescription": "The app may have been updated or your connection was interrupted. Reload the page to try again.",
+      "reload": "Reload page",
+      "backToChats": "Back to chats"
+    }
+  },
   "httpErrors": {
     "responseUnavailable": "Unable to get a server response (HTTP {{status}}). Check the operation result again shortly."
   },
