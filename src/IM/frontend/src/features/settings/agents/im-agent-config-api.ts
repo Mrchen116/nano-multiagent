@@ -59,7 +59,7 @@ export interface AgentConfig extends AgentRow {
   heartbeat?: HeartbeatConfig;
   // feat-394 M9-E: cron field removed — no per-agent cron config; enable in features["cron_scheduling"].
   skills: string[];
-  skills_selection_mode?: "default_discovery" | "explicit_allowlist" | "explicit_denylist";
+  skills_selection_mode?: "explicit_denylist";
   tool_allowlist: string[];
   collaboration_scope: "team" | "project" | "owner_only";
   model_fallbacks: string[];
@@ -178,7 +178,7 @@ export interface NodeAgentCreateRequest {
   // Per-agent feature flags for new agents
   features?: Record<string, boolean>;
   skills: string[];
-  skills_selection_mode?: "default_discovery" | "explicit_allowlist" | "explicit_denylist";
+  skills_selection_mode?: "explicit_denylist";
   tool_allowlist: string[];
   collaboration_scope: "team" | "project" | "owner_only";
   default_model: string | null;
@@ -205,7 +205,7 @@ export interface UpdateAgentConfigRequest {
   heartbeat?: HeartbeatConfig;
   // feat-394 M9-E: cron removed from update request; enable in features["cron_scheduling"].
   skills: string[];
-  skills_selection_mode?: "default_discovery" | "explicit_allowlist" | "explicit_denylist";
+  skills_selection_mode?: "explicit_denylist";
   tool_allowlist: string[];
   collaboration_scope: "team" | "project" | "owner_only";
   confirm_scope_widen?: boolean;
@@ -543,16 +543,7 @@ export function normalizeAgentConfigResponse(config: WireAgentConfig): AgentConf
     skills: config.skills?.filter(name => name !== 'skill-creator') ?? [],
     features: Object.fromEntries(Object.entries(config.features ?? {}).filter(([key]) => !['memory_curation', 'skill_creation'].includes(key))),
     work_mode: config.work_mode === "global" ? "global" : "single_thread",
-    skills_selection_mode:
-      config.skills_selection_mode === "explicit_denylist"
-        ? "explicit_denylist"
-        : config.skills_selection_mode === "explicit_allowlist"
-        ? "explicit_allowlist"
-        : config.skills_selection_mode === "default_discovery"
-          ? "default_discovery"
-          : (config.skills?.length ?? 0) > 0
-            ? "explicit_allowlist"
-            : "default_discovery",
+    skills_selection_mode: "explicit_denylist",
     heartbeat,
     approval_mode: config.approval_mode === "cc" || config.approval_mode === "codex" ? config.approval_mode : null,
     worker_policy: config.worker_policy ?? null,
@@ -680,9 +671,7 @@ export async function updateAgentConfig(agentId: string, next: UpdateAgentConfig
       ...(next.heartbeat !== undefined ? { heartbeat: next.heartbeat } : {}),
       // feat-394 M9-E: cron has no config object; enable is in features["cron_scheduling"].
       skills: next.skills,
-      skills_selection_mode:
-        next.skills_selection_mode ??
-        (next.skills.length > 0 ? "explicit_allowlist" : "default_discovery"),
+      skills_selection_mode: "explicit_denylist",
       tool_allowlist: next.tool_allowlist,
       collaboration_scope: next.collaboration_scope,
       ...(next.confirm_scope_widen ? { confirm_scope_widen: true } : {}),
@@ -735,7 +724,7 @@ function promptPreviewBody(options: PromptPreviewOptions) {
     scenario: "direct" as const,
     tool_ids: options.tool_ids ?? [],
     skill_ids: options.skill_ids ?? [],
-    skills_selection_mode: options.skills_selection_mode ?? "explicit_allowlist",
+    skills_selection_mode: options.skills_selection_mode ?? "explicit_denylist",
   };
 }
 

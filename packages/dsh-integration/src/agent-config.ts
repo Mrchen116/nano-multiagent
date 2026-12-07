@@ -281,10 +281,8 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
     if (!next.toolAllowlist?.includes('computer_use')) this.host.nanoComputer.revokeAgent(next.agentId);
     for (const config of this.allConfigurations()) if (config.agentId === next.agentId) {
       if (next.toolAllowlist !== undefined) config.toolAllowlist = this.tools.selection(config, next.toolAllowlist);
-      if (next.skillSelection?.mode === 'explicit_allowlist') config.skillSelection = { mode: 'explicit_allowlist', names: config.skillSelection?.mode === 'explicit_allowlist' ? config.skillSelection.names.filter(name => next.skillSelection!.names.includes(name)) : [...next.skillSelection.names] };
-      else if (next.skillSelection?.mode === 'explicit_denylist') {
-        if (config.skillSelection?.mode === 'explicit_allowlist') config.skillSelection.names = config.skillSelection.names.filter(name => !next.skillSelection!.names.includes(name));
-        else config.skillSelection = { mode: 'explicit_denylist', names: [...new Set([...(config.skillSelection?.mode === 'explicit_denylist' ? config.skillSelection.names : []), ...next.skillSelection.names])] };
+      if (next.skillSelection) {
+        config.skillSelection = { mode: 'explicit_denylist', names: [...new Set([...(config.skillSelection?.names ?? []), ...next.skillSelection.names])] };
       }
       if (next.workerRuntimes !== undefined) config.workerRuntimes = [...next.workerRuntimes];
       if (next.workerPolicy !== undefined) config.workerPolicy = next.workerPolicy;

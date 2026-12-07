@@ -43,11 +43,7 @@ function clipDescription(raw: string): string {
 
 function isSkillAllowed(config: AgentConfiguration | undefined, name: string): boolean {
   if (name === 'skill-creator') return false;
-  const selection = config?.skillSelection;
-  if (!selection) return true;
-  if (selection.mode === 'explicit_denylist') return !selection.names.includes(name);
-  if (selection.mode === 'explicit_allowlist') return selection.names.includes(name);
-  return true;
+  return !config?.skillSelection?.names.includes(name);
 }
 
 async function scanRoot(rootPath: string, source: string): Promise<CliSkillEntry[]> {

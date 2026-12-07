@@ -26,8 +26,10 @@ it('preserves default versus empty selections and ordered local/global Skill roo
     expect(config.runtime(agent).skillRoots).not.toContainEqual({path:join(builtinRoot,'personal'),source:'builtin',audience:'shared'});
     expect(personal.knowledge).toEqual(ordinary.knowledge);
     expect(personal.toolAllowlist).toEqual(ordinary.toolAllowlist);
-    expect(config.runtime({ ...agent, tool_allowlist: [], skills: [], skills_selection_mode: 'explicit_allowlist' })).toMatchObject({ toolAllowlist: [], skillSelection: { mode: 'explicit_allowlist', names: [] } });
-    expect(config.runtime({ ...agent, skills: ['one'] }).skillSelection).toEqual({ mode: 'explicit_allowlist', names: ['one'] });
+    expect(config.runtime({ ...agent, tool_allowlist: [], skills: [], skills_selection_mode: 'explicit_denylist' })).toMatchObject({ toolAllowlist: [], skillSelection: { mode: 'explicit_denylist', names: [] } });
+    expect(() => config.runtime({ ...agent, skills: ['one'] })).toThrow(/skills_selection_mode/);
+    expect(() => config.runtime({ ...agent, skills: [], skills_selection_mode: 'explicit_allowlist' })).toThrow(/skills_selection_mode/);
+    expect(config.runtime({ ...agent, skills: ['one'], skills_selection_mode: 'explicit_denylist' }).skillSelection).toEqual({ mode: 'explicit_denylist', names: ['one'] });
     expect(config.runtime(agent).skillRoots).toEqual([
       { path: join(home, '.agents', 'skills'), source: 'project', audience: 'shared' },
       ...['.claude', '.codex'].map(dir => ({ path: join(home, dir, 'skills'), source: 'compat', audience: 'shared' })),
@@ -43,7 +45,7 @@ it('persists the local Workflow guideline without losing other Agent fields', as
   const home = await mkdtemp(join(tmpdir(), 'nano-guideline-'));
   try {
     const path = join(home, 'node.json');
-    await writeFile(path, JSON.stringify({node: {}, agents: [{agent_id: 'a', workspace_root: home, custom_local: 'keep'}], llm: {default_model: 'test', providers: [{name: 'test', models: [{name: 'test'}]}]}}));
+    await writeFile(path, JSON.stringify({node: {}, agents: [{agent_id: 'a', workspace_root: home, skills: [], skills_selection_mode: 'explicit_denylist', custom_local: 'keep'}], llm: {default_model: 'test', providers: [{name: 'test', models: [{name: 'test'}]}]}}));
     const config = await NodeConfiguration.read(path);
     expect((await config.setWorkflowGuideline('a', 'large')).workflow?.sizeGuideline).toBe('large');
     const restored = await NodeConfiguration.read(path);
@@ -61,7 +63,7 @@ it.each([false, true])('uses the advertised workspace base for creation and conf
     await writeFile(path, JSON.stringify({
       node: customBase ? { workspace_base: base } : {},
       gateway: { environment: { NANO_OWNER_CONFIG_ROOT: ownerRoot } },
-      agents: [{ agent_id: 'existing' }],
+      agents: [{ agent_id: 'existing', skills: [], skills_selection_mode: 'explicit_denylist' }],
       llm: { default_model: 'test', providers: [{ name: 'test', models: [{ name: 'test' }] }] },
     }));
     const config = await NodeConfiguration.read(path);
@@ -147,7 +149,7 @@ it.each([undefined, 'cc', 'nano', 'dsh'] as const)('persists per-Agent approval 
     const path = join(home, 'node.json');
     await writeFile(join(home, 'config.yaml'), `auto_mode:\n  enabled: false\n${nodeRules ? `  rules: ${nodeRules}\n` : ''}`);
     const inheritedRules = nodeRules === 'nano' ? 'cc' : (nodeRules ?? 'codex');
-    await writeFile(path, JSON.stringify({node: {}, gateway: {environment: {NANO_OWNER_CONFIG_ROOT: home}}, agents: [{agent_id: 'a', workspace_root: home}], llm: {default_model: 'test', providers: [{name: 'test', models: [{name: 'test'}]}]}}));
+    await writeFile(path, JSON.stringify({node: {}, gateway: {environment: {NANO_OWNER_CONFIG_ROOT: home}}, agents: [{agent_id: 'a', workspace_root: home, skills: [], skills_selection_mode: 'explicit_denylist'}], llm: {default_model: 'test', providers: [{name: 'test', models: [{name: 'test'}]}]}}));
     const config = await NodeConfiguration.read(path);
     const original = config.current('a')!;
     expect(original.approval_mode).toBeNull();
@@ -244,11 +246,11 @@ it('allows independent ROLE homes for multiple Agents sharing the same workspace
       node: {user_id: 'owner'},
       gateway: {environment: {NANO_OWNER_CONFIG_ROOT: ownerRoot}},
       agents: [
-        {agent_id: 'ordinary', workspace_root: workspace},
-        {agent_id: 'pa', workspace_root: alias, work_mode: 'global', personal_agent: {
+        {agent_id: 'ordinary', workspace_root: workspace, skills: [], skills_selection_mode: 'explicit_denylist'},
+        {agent_id: 'pa', workspace_root: alias, work_mode: 'global', skills: [], skills_selection_mode: 'explicit_denylist', personal_agent: {
           bindingId: 'binding', ownerId: 'owner', conversationId: 'conversation', epoch: 1,
         }},
-        {agent_id: 'legacy', workspace_root: join(home, 'legacy'), knowledge: {memoryMode: 'legacy'}},
+        {agent_id: 'legacy', workspace_root: join(home, 'legacy'), skills: [], skills_selection_mode: 'explicit_denylist', knowledge: {memoryMode: 'legacy'}},
       ],
       llm: {default_model: 'test', providers: [{name: 'test', models: [{name: 'test'}]}]},
     }));
@@ -305,8 +307,8 @@ it('cleans up agentHome on removeAgent and recovers surviving agentHome/stash on
       node: { user_id: 'owner' },
       gateway: { environment: { NANO_OWNER_CONFIG_ROOT: ownerRoot } },
       agents: [
-        { agent_id: 'agent-a', workspace_root: sharedRepo },
-        { agent_id: 'agent-b', workspace_root: sharedRepo },
+        { agent_id: 'agent-a', workspace_root: sharedRepo, skills: [], skills_selection_mode: 'explicit_denylist' },
+        { agent_id: 'agent-b', workspace_root: sharedRepo, skills: [], skills_selection_mode: 'explicit_denylist' },
       ],
       llm: { default_model: 'test', providers: [{ name: 'test', models: [{ name: 'test' }] }] },
     }));

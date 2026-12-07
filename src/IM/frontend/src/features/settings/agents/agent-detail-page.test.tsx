@@ -854,7 +854,7 @@ describe("agent prompt preview", () => {
   }
 
   function makeStateWithSkillSelection(
-    mode: "default_discovery" | "explicit_allowlist" | "explicit_denylist",
+    mode: "explicit_denylist",
     skills: string[],
   ) {
     const state = makeStateWithMemoryInAllowlist();
@@ -931,9 +931,7 @@ describe("agent prompt preview", () => {
   });
 
   it.each([
-    ["default discovery", "default_discovery", []],
-    ["explicit names", "explicit_allowlist", ["shared-skill", "hidden-skill"]],
-    ["explicit empty", "explicit_allowlist", []],
+    ["all enabled (empty denylist)", "explicit_denylist", []],
     ["disabled names", "explicit_denylist", ["shared-skill", "hidden-disabled"]],
   ] as const)("projects %s into the preview skill ids", async (_case, mode, skills) => {
     const user = userEvent.setup();

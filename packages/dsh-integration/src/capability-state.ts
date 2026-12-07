@@ -66,7 +66,7 @@ export class CapabilityState {
       const beforeTools = new Set([...this.selection(previous, inspectableTools), ...fixed]);
       const afterTools = new Set([...this.selection(config, inspectableTools), ...fixed]);
       for (const name of beforeTools) if (!afterTools.has(name)) targets.push({kind: 'tool', name});
-      const skill = (value: AgentConfiguration, name: string) => value.skillSelection?.mode === 'explicit_allowlist' ? value.skillSelection.names.includes(name) : value.skillSelection?.mode !== 'explicit_denylist' || !value.skillSelection.names.includes(name);
+      const skill = (value: AgentConfiguration, name: string) => !value.skillSelection?.names.includes(name);
       for (const name of catalog.skills ?? []) if (skill(previous, name) && !skill(config, name)) targets.push({kind: 'skill', name});
     }
     this.reservations.set(config.agentId, {operationId, fingerprint, candidate: JSON.stringify(config), targets});

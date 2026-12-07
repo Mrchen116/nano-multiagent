@@ -447,6 +447,21 @@ export class Gateway {
           (existing && existing.work_mode !== p.agent_work_modes[agent]))
       )
         fail(400, "work_mode is immutable");
+      const reportedSkillMode = p.agent_skills_selection_modes?.[agent];
+      const reportedSkills = p.agent_skills?.[agent];
+      if (reportedSkillMode != null && reportedSkillMode !== "explicit_denylist")
+        fail(400, "invalid skills_selection_mode");
+      if (reportedSkillMode == null && Array.isArray(reportedSkills) && reportedSkills.length > 0)
+        fail(400, "invalid skills_selection_mode");
+      const seedConfig = p.agent_configurations?.[agent];
+      if (seedConfig) {
+        const seedMode = seedConfig.skills_selection_mode;
+        const seedSkills = seedConfig.skills;
+        if (seedMode != null && seedMode !== "explicit_denylist")
+          fail(400, "invalid skills_selection_mode");
+        if (seedMode == null && Array.isArray(seedSkills) && seedSkills.length > 0)
+          fail(400, "invalid skills_selection_mode");
+      }
     }
     if (p.credential_key_id || p.credential_public_key) {
       const enrolled = one(db, "SELECT * FROM node_credential_keys WHERE node_id=?", c.node_id);
@@ -489,7 +504,7 @@ export class Gateway {
         // single_thread, so do not record its Agents as global.
         p.agent_work_modes?.[id] ?? "single_thread",
         JSON.stringify(p.agent_skills?.[id] ?? []),
-        p.agent_skills_selection_modes?.[id] ?? null,
+        p.agent_skills_selection_modes?.[id] ?? "explicit_denylist",
         JSON.stringify(p.agent_tool_allowlist?.[id] ?? []),
         now(),
         now(),
@@ -499,7 +514,7 @@ export class Gateway {
       // replace an existing IM desired revision or a pending configuration operation.
       if (!existed && p.agent_configurations?.[id]) {
         const seed=canonicalAgentConfiguration({...p.agent_configurations[id],agent_id:id,workspace_root:p.agent_workspaces?.[id],work_mode:p.agent_work_modes?.[id]??'single_thread'});
-        db.prepare('UPDATE agent_profiles SET display_name=?,collaboration_scope=?,default_model=?,reasoning_effort=?,approval_mode=?,heartbeat_json=?,features_json=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,model_fallbacks_json=? WHERE agent_id=?').run(seed.display_name,seed.collaboration_scope,seed.default_model,seed.reasoning_effort,seed.approval_mode,seed.heartbeat_json,JSON.stringify(seed.features),JSON.stringify(seed.skills),seed.skills_selection_mode,JSON.stringify(seed.tool_allowlist),JSON.stringify(seed.model_fallbacks),id);
+        db.prepare('UPDATE agent_profiles SET display_name=?,collaboration_scope=?,default_model=?,reasoning_effort=?,approval_mode=?,heartbeat_json=?,features_json=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,model_fallbacks_json=? WHERE agent_id=?').run(seed.display_name,seed.collaboration_scope,seed.default_model,seed.reasoning_effort,seed.approval_mode,seed.heartbeat_json,JSON.stringify(seed.features),JSON.stringify(seed.skills ?? []),seed.skills_selection_mode ?? 'explicit_denylist',JSON.stringify(seed.tool_allowlist),JSON.stringify(seed.model_fallbacks),id);
       }
       const advertised = p.agent_create_operations?.[id];
       const operation = advertised

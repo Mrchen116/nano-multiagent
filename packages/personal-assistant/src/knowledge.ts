@@ -1,5 +1,3 @@
-import {controlHttp} from '@nano/product-contracts/im-control-http';
-import {settingsHttp} from '@nano/product-contracts/im-settings-http';
 import type { AgentConfiguration, RuntimePort } from '@nano/product-contracts';
 import type { ProtocolFrame } from '@nano/channels';
 import type { NodeStore } from './store.js';
@@ -102,21 +100,6 @@ export class KnowledgeUpdates {
         for (const fact of group) await runtime.request('knowledge.acknowledge', { id: fact.id });
         });
       } catch (error) { this.options.onError(error); }
-    }
-  }
-  /** Convert legacy choices once through the existing durable configuration operation. */
-  async migrateSkills() {
-    for (const agent of this.options.agents) {
-      if (agent.personal || agent.skillSelection?.mode === 'explicit_denylist') continue;
-      try {
-        const read = controlHttp.config.request(agent.agentId,'mirror');
-        const profile = read.decode(await this.options.im(read.path,read.init));
-        const migrate = settingsHttp.migrateSkills.request({params:{agent_id:agent.agentId},body:{profile_version:profile.profile_version}});
-        migrate.decode(await this.options.im(migrate.path,migrate.init));
-      } catch (error) {
-        // Keep the legacy selection for a later reconnect, without failing runtime recovery.
-        this.options.onError(error);
-      }
     }
   }
   async stop() { this.stopped = true; this.unsubscribe(); await this.running; }

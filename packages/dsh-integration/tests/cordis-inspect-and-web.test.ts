@@ -133,8 +133,8 @@ export function apply(ctx) {
     );
     expect(subagentSelection).not.toContain('cordis_inspect_list');
     const state = new CapabilityState((cfg, names) => selector.selection(cfg, names));
-    const before = { agentId: 'dev', revision: '1', workspace: workspaceDev, provider: 'p', model: 'm', features: {...offFeatures, plugin_management: true}, toolAllowlist: ['plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query', 'read'], skills: ['nano-plugin-development'], skillsSelectionMode: 'explicit_allowlist' as const };
-    const after = { ...before, revision: '2', features: offFeatures, toolAllowlist: ['read'], skills: [] };
+    const before = { agentId: 'dev', revision: '1', workspace: workspaceDev, provider: 'p', model: 'm', features: {...offFeatures, plugin_management: true}, toolAllowlist: ['plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query', 'read'], skills: [], skillsSelectionMode: 'explicit_denylist' as const };
+    const after = { ...before, revision: '2', features: offFeatures, toolAllowlist: ['read'], skills: ['nano-plugin-development'] };
     expect(state.begin('in-flight', 'dev', { kind: 'tool', name: 'cordis_inspect_query' })).toBe(true);
     expect(await state.prepare({ operationId: 'op1', fingerprint: '2', config: after }, before, { tools: ['plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query', 'read'], skills: ['nano-plugin-development'] }, async () => ({ active_schedules: 0, busy: state.busy('dev') })))
       .toMatchObject({ ready: false, blocks: [{ code: 'capability_busy', target: { kind: 'tool', name: 'cordis_inspect_query' } }] });

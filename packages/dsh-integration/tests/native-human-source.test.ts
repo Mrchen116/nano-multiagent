@@ -132,7 +132,7 @@ it('uses native direct Skill gestures and injects compatibility forms only once'
     // Standard /name is supplied by DSH rather than Nano's compatibility injector.
     expect((await read()).filter(e => e.type === 'user/message' && e.data.source.kind === 'skill-invocation')[0].data.id).not.toMatch(/^nano-skill:/);
     await submit('system', '/selected /skill:selected', 'system');
-    await client!.rpc.request('configuration.apply', { ...config, skillSelection: { mode: 'explicit_allowlist', names: [] } });
+    await client!.rpc.request('configuration.apply', { ...config, skillSelection: { mode: 'explicit_denylist', names: ['selected'] } });
     await submit('excluded', '/selected /skill:selected');
     expect((await read()).filter(e => e.type === 'user/message' && e.data.source.kind === 'skill-invocation')).toHaveLength(5);
     await client!.shutdown(); client = undefined; await start();

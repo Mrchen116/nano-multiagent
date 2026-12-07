@@ -113,7 +113,7 @@ it('exposes personal-space active colleague team Agents end-to-end while hiding 
   expect(bobChat).toMatchObject({ space_id: 'company:default', can_write: true });
 
   vi.spyOn(app.im.gateway, 'request').mockImplementation(async (_node, cmd, payload: any) => {
-    if (cmd === 'agent.config.get') return { agent: { skills: ['deploy'], skills_selection_mode: 'explicit_allowlist' } };
+    if (cmd === 'agent.config.get') return { agent: { skills: [], skills_selection_mode: 'explicit_denylist' } };
     if (cmd === 'agent.capabilities.resolve' || cmd === 'node.capabilities.resolve') {
       return {
         capabilities: {
@@ -209,7 +209,8 @@ it('aligns TaskGraphService cross-space team visibility, owner_only list/focus s
     display_name: 'Cross Space Planner',
     work_mode: 'global',
     collaboration_scope: 'team',
-    skills: ['nano-ongoing-work'],
+    skills: [],
+    skills_selection_mode: 'explicit_denylist',
     tool_allowlist: taskTools,
     features: taskFeatures,
   });
@@ -218,8 +219,8 @@ it('aligns TaskGraphService cross-space team visibility, owner_only list/focus s
 
   const now = new Date().toISOString();
   db.prepare(
-    `INSERT INTO agent_profiles(agent_id,owner_id,space_id,node_id,display_name,collaboration_scope,work_mode,skills_json,tool_allowlist_json,features_json,profile_version,is_stale,created_at,updated_at)
-     VALUES('alice-company-bot',?,'company:default','node-alice','Company Bot','team','global','["nano-ongoing-work"]',?,?,1,0,?,?)`,
+    `INSERT INTO agent_profiles(agent_id,owner_id,space_id,node_id,display_name,collaboration_scope,work_mode,skills_json,skills_selection_mode,tool_allowlist_json,features_json,profile_version,is_stale,created_at,updated_at)
+     VALUES('alice-company-bot',?,'company:default','node-alice','Company Bot','team','global','[]','explicit_denylist',?,?,1,0,?,?)`,
   ).run(alice.user.owner_id, JSON.stringify(taskTools), JSON.stringify(taskFeatures), now, now);
   db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at) VALUES('u-company-bot','agent:alice-company-bot','Company Bot',?,?)").run(alice.user.owner_id, now);
 
@@ -288,7 +289,8 @@ it('aligns TaskGraphService cross-space team visibility, owner_only list/focus s
     display_name: 'Company Bot',
     work_mode: 'global',
     collaboration_scope: 'owner_only',
-    skills: ['nano-ongoing-work'],
+    skills: [],
+    skills_selection_mode: 'explicit_denylist',
     tool_allowlist: taskTools,
     features: taskFeatures,
   });

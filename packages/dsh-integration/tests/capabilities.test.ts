@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
+import { denylistExceptBuiltinSkills } from '../src/evaluation/product-host.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 const contextTools = ['get_context_remaining', 'history', 'new_context', 'notes'];
@@ -16,12 +17,12 @@ it('keeps empty business tools and Skills empty while retaining context manageme
   const root = join(home, 'skills'); await mkdir(join(root, 'local-skill'), { recursive: true });
   await writeFile(join(root, 'local-skill', 'SKILL.md'), '---\nname: local-skill\ndescription: Selected test guidance\n---\nLOCAL_SKILL_BODY');
   const config = { agentId: 'a', knowledge: {memoryMode: 'legacy'}, revision: '1', provider: 'deepseek-official', model: 'deepseek-flash', toolAllowlist: [] as string[],
-    skillSelection: { mode: 'explicit_allowlist', names: [] as string[] }, skillRoots: [{ path: root, source: 'workspace' }], features: { intelligent_ui: false, task_graph: false, memory_curation: false, skill_creation: false, cron_scheduling: false, heartbeat: false } };
+    skillSelection: { mode: 'explicit_denylist', names: ['local-skill'] }, skillRoots: [{ path: root, source: 'workspace' }], features: { intelligent_ui: false, task_graph: false, memory_curation: false, skill_creation: false, cron_scheduling: false, heartbeat: false } };
   try {
     await installTestPlugin('hang', 'hang.mjs', `export const name = 'hang'; export const inject = ['llm']; export function apply(ctx) { ctx.on('llm/stream', async function* (options) { if (options.signal.aborted) return; await new Promise(resolve => options.signal.addEventListener('abort', resolve, { once: true })); }); }`);
     client = startClient({ onLog: text => { logs += text; } });
     registerNoopTaskHosts(client);
-    await client.rpc.request('initialize', { protocol: 1, agents: [config, { ...config, agentId: 'g', mode: 'global' }, { ...config, agentId: 'b', toolAllowlist: undefined, skillSelection: { mode: 'default_discovery', names: [] } }], bindings: [] });
+    await client.rpc.request('initialize', { protocol: 1, agents: [config, { ...config, agentId: 'g', mode: 'global' }, { ...config, agentId: 'b', toolAllowlist: undefined, skillSelection: { mode: 'explicit_denylist', names: [] } }], bindings: [] });
     for (const agentId of ['a', 'b', 'g']) await client.rpc.request('session.ensure', { sessionId: `session-${agentId}`, agentId, revision: '1', ownerId: 'owner', cwd: home });
     const read = (id: string) => client!.rpc.request('session.capabilities', { sessionId: `session-${id}` }) as Promise<{ tools: string[]; skills: { name: string }[]; prompt: unknown }>;
     expect((await read('a')).tools.sort()).toEqual(contextTools);
@@ -41,10 +42,10 @@ it('keeps empty business tools and Skills empty while retaining context manageme
     expect(JSON.stringify((await read('a')).prompt)).not.toContain('PREVIEW_ONLY_581');
     expect((await read('b')).tools).toContain('task_graph');
     expect((await read('b')).skills.map(skill => skill.name)).toContain('local-skill');
-    await client.rpc.request('configuration.apply', { ...config, revision: '2', toolAllowlist: ['read', 'skill'], skillSelection: { mode: 'explicit_allowlist', names: ['local-skill'] } });
+    await client.rpc.request('configuration.apply', { ...config, revision: '2', toolAllowlist: ['read', 'skill'], skillSelection: { mode: 'explicit_denylist', names: [] } });
     expect((await read('a')).tools.sort()).toEqual([...contextTools, 'read', 'skill'].sort());
     expect((await read('a')).skills.map(skill => skill.name)).toEqual(['local-skill']);
-    const selectedPreview = await client.rpc.request('configuration.preview', {config:{...config,revision:'2',toolAllowlist:['read','skill'],skillSelection:{mode:'explicit_allowlist',names:['local-skill']}},cwd:home}) as {tools:string[];skills:{name:string}[]};
+    const selectedPreview = await client.rpc.request('configuration.preview', {config:{...config,revision:'2',toolAllowlist:['read','skill'],skillSelection:{mode:'explicit_denylist',names:[]}},cwd:home}) as {tools:string[];skills:{name:string}[]};
     const selected = await read('a');
     expect(selectedPreview.tools.sort()).toEqual((selected.prompt as {tools:{name:string}[]}).tools.map(tool=>tool.name).sort());
     expect(selectedPreview.skills.map(skill=>skill.name)).toEqual(selected.skills.map(skill=>skill.name));
@@ -53,7 +54,7 @@ it('keeps empty business tools and Skills empty while retaining context manageme
     await submitOwnerText(client, 'session-a', 'busy', 'wait');
     await expect.poll(async () => (await client!.rpc.request('session.observe', { sessionId: 'session-a' }) as { status: string }).status).toBe('running');
     let renamed = false;
-    const rename = client.rpc.request('configuration.apply', { ...config, revision: '2-renamed', toolAllowlist: ['read', 'skill'], skillSelection: { mode: 'explicit_allowlist', names: ['local-skill'] } }).then(() => { renamed = true; });
+    const rename = client.rpc.request('configuration.apply', { ...config, revision: '2-renamed', toolAllowlist: ['read', 'skill'], skillSelection: { mode: 'explicit_denylist', names: [] } }).then(() => { renamed = true; });
     void rename.catch(() => {}); // The failure cleanup closes the runtime before a blocked apply can finish.
     await expect.poll(() => renamed, {timeout: 8000}).toBe(true);
     await rename;
@@ -239,10 +240,10 @@ export function apply(ctx) { const seen=new Set(); ctx.on('llm/stream', async fu
 }); }`);
     client = startClient({ onLog: text => { logs += text; } });
     registerNoopTaskHosts(client);
-    const agents = ['explicit_allowlist', 'explicit_denylist', 'default_discovery'].map((mode, i) => ({
+    const agents = [['skill-creator', 'optional'], []].map((names, i) => ({
       agentId: `fixed-${i}`, workspace: join(home, `owner-${i}`), revision: '1', provider: 'deepseek-official', model: 'deepseek-flash',
       toolAllowlist: ['skill'], features: {skill_creation: false},
-      skillSelection: {mode, names: mode === 'explicit_denylist' ? ['skill-creator', 'optional'] : []},
+      skillSelection: {mode: 'explicit_denylist' as const, names},
       skillRoots: [{path: root, source: 'workspace'}, {path: builtin, source: 'builtin'}],
     }));
     for (const config of agents) await mkdir(config.workspace, {recursive: true});
@@ -254,8 +255,8 @@ export function apply(ctx) { const seen=new Set(); ctx.on('llm/stream', async fu
       const capabilities = await client.rpc.request('session.capabilities', {sessionId}) as {skills: {name: string}[]; tools: string[]};
       const selected = capabilities.skills.map(skill => skill.name);
       expect(selected).toContain('skill-creator');
-      expect(selected.includes('optional')).toBe(config.skillSelection.mode === 'default_discovery');
-      if (config.skillSelection.mode === 'explicit_allowlist') expect(selected).toEqual(['skill-creator']);
+      expect(selected.includes('optional')).toBe(config.skillSelection.names.length === 0);
+      if (config.skillSelection.names.length > 0) expect(selected).toEqual(['skill-creator']);
       expect(capabilities.tools).not.toContain('skill_manage');
       const catalog = await client.rpc.request('configuration.catalog', {agentId: config.agentId, cwd: home}) as {skills: {name: string}[]};
       expect(catalog.skills.map(skill => skill.name)).toContain('optional');
@@ -290,3 +291,21 @@ it('reclaims temporary catalog Sessions without adding them to the execution hom
     await removeHome(client, 'SIGKILL');
   }
 }, 30_000);
+
+it('computes builtin skill denylist complements only from valid SKILL.md directories', async () => {
+  const { home, removeHome } = await nativeRuntimeHome('nano-eval-denylist-');
+  try {
+    const root = join(home, 'builtin');
+    for (const name of ['alpha', 'beta', 'gamma']) {
+      await mkdir(join(root, name), { recursive: true });
+      await writeFile(join(root, name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${name}\n---\n`);
+    }
+    await mkdir(join(root, 'not-a-skill'), { recursive: true });
+    await writeFile(join(root, 'README.md'), 'ignore file');
+    expect(denylistExceptBuiltinSkills(root, ['beta'])).toEqual(['alpha', 'gamma']);
+    expect(denylistExceptBuiltinSkills(root, [])).toEqual(['alpha', 'beta', 'gamma']);
+    expect(denylistExceptBuiltinSkills(join(home, 'missing'), ['beta'])).toEqual([]);
+  } finally {
+    await removeHome(undefined, 'SIGKILL');
+  }
+});

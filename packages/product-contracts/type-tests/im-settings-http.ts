@@ -10,5 +10,3 @@ nodeUpdateHttp.report.request({body:{node_id:'node',action:'request_install',req
 settingsHttp.changeLifecycle.request({params:{agent_id:'agent'},body:{enabled:false,request_id:'disable'}});
 // @ts-expect-error Agent deletion must also pin the profile revision.
 settingsHttp.deleteAgent.request({params:{agent_id:'agent'},body:{expected_revision:1,request_id:'delete'}});
-// @ts-expect-error Skill migration needs its previously read profile version.
-settingsHttp.migrateSkills.request({params:{agent_id:'agent'},body:{}});

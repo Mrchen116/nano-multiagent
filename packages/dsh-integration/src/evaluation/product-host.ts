@@ -1,7 +1,7 @@
 import { typedRuntimeRequest } from '@nano/product-contracts/runtime-rpc';
 import type { AgentConfiguration, RuntimePort } from '@nano/product-contracts';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { cp, lstat, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SessionBinding } from '../index.js';
@@ -100,4 +100,27 @@ export async function copyPreparedMemory(sourceWorkspace: string, targetWorkspac
   if (documents === 'required' || existsSync(metadata)) {
     await cp(metadata, join(targetWorkspace, '.nanoassistant/maintenance/documents.json'));
   }
+}
+
+/**
+ * Build a denylist containing every builtin Skill directory under `builtinSkillsRoot`
+ * except the explicitly allowed evaluation Skill names.
+ *
+ * Args:
+ *   builtinSkillsRoot: Directory containing builtin Skill folders with `SKILL.md`.
+ *   allowedNames: Skill names that should remain enabled for the evaluation run.
+ * Returns:
+ *   Sorted Skill names to exclude under `explicit_denylist`.
+ */
+export function denylistExceptBuiltinSkills(builtinSkillsRoot: string, allowedNames: readonly string[]): string[] {
+  if (!existsSync(builtinSkillsRoot)) return [];
+  const allowed = new Set(allowedNames);
+  const denied: string[] = [];
+  for (const entry of readdirSync(builtinSkillsRoot, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue;
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+    if (!existsSync(join(builtinSkillsRoot, entry.name, 'SKILL.md'))) continue;
+    if (!allowed.has(entry.name)) denied.push(entry.name);
+  }
+  return denied.sort();
 }

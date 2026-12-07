@@ -60,31 +60,6 @@ it('recovers committed changes without re-enabling disabled skills and retries u
   } finally { await updates.stop(); inbox.close(); store.close(); await rm(home, { recursive: true, force: true }); }
 });
 
-it('isolates a failed legacy migration and retries it without blocking other agents', async () => {
-  const agents: AgentConfiguration[] = ['a', 'b'].map(agentId => ({ agentId, workspace: '/tmp/review', revision: '1', mode: 'single_thread', provider: 'test', model: 'test', skillSelection: { mode: 'explicit_allowlist', names: [] } }));
-  let fail = true;
-  const errors: unknown[] = []; const migrated: string[] = [];
-  const updates = new KnowledgeUpdates({ agents, runtime: { onNotification: () => () => {} }, onError: error => errors.push(error),
-    im: async (path: string, init?: RequestInit) => {
-      if (path.includes('/a/') && fail) throw new Error('IM 503');
-      const agent = agents.find(agent => path.includes(`/${agent.agentId}/`))!;
-      const profile = {agent_id:agent.agentId,owner_id:'owner',display_name:'Agent',description:'',profile_version:1,
-        default_model:null,workspace_root:null,workspace_is_default:null,skills:[],tool_allowlist:[],collaboration_scope:'team',reasoning_effort:null};
-      if (init?.method === 'GET') return profile;
-      migrated.push(path); agent.skillSelection = {mode:'explicit_denylist',names:[]};
-      return {...profile,skills_selection_mode:'explicit_denylist'};
-    },
-  } as ConstructorParameters<typeof KnowledgeUpdates>[0]);
-  try {
-    await expect(updates.migrateSkills()).resolves.toBeUndefined();
-    expect(errors).toHaveLength(1); expect(migrated).toEqual(['/im/v1/agents/b/skills/migrate']);
-    expect(agents[0]!.skillSelection!.mode).toBe('explicit_allowlist');
-    fail = false; await updates.migrateSkills();
-    expect(migrated).toEqual(['/im/v1/agents/b/skills/migrate', '/im/v1/agents/a/skills/migrate']);
-    expect(agents[0]!.skillSelection!.mode).toBe('explicit_denylist');
-  } finally { await updates.stop(); }
-});
-
 it('updates Dreaming Work titles and metrics without duplicating its host receipt', async () => {
   const home=await mkdtemp(join(tmpdir(),'nano-dreaming-work-'));
   const store=new NodeStore(join(home,'node.db'),'owner'), inbox=new InboxStore(join(home,'inbox.db'));

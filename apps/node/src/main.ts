@@ -219,7 +219,6 @@ let managedEventSources: ManagedEventSources;
 const knowledgeByPartition = new Map<string, KnowledgeUpdates>();
 const knowledge = { get busy() { return [...knowledgeByPartition.values()].some(item => item.busy); },
   recover: () => settlePartitions([...knowledgeByPartition].filter(([key]) => runtime.partitions.get(key)?.runtime.available).map(([, item]) => item.recover())),
-  migrateSkills: () => settlePartitions([...knowledgeByPartition].filter(([key]) => runtime.partitions.get(key)?.runtime.available).map(([, item]) => item.migrateSkills())),
   stop: () => Promise.all([...knowledgeByPartition.values()].map(item => item.stop())) };
 let history: ConversationHistory;
 const workflowsByPartition = new Map<string, WorkflowResults>();
@@ -298,7 +297,6 @@ function schedulePartitionRecovery(partition:RuntimePartition,generation:string,
   }
   recoverAfterReady(key,generation,current,async()=>{
     const knowledge=knowledgeByPartition.get(partition.key);
-    if(relay.ready)await knowledge?.migrateSkills();
     if(current())await Promise.all([knowledge?.recover(),workflowsByPartition.get(partition.key)?.recover()]);
   });
 }
@@ -420,7 +418,7 @@ const relay = new WebRelayConnection({
     agent_workspaces: Object.fromEntries(agents.map(agent => [agent.agentId, agent.workspace])),
     agent_work_modes: Object.fromEntries(agents.map(agent => [agent.agentId, agent.mode])),
     agent_skills: Object.fromEntries(config.agents.map(agent => [agent.agent_id, agent.skills ?? []])),
-    agent_skills_selection_modes: Object.fromEntries(config.agents.map(agent => [agent.agent_id, configuration.current(agent.agent_id)?.skills_selection_mode])),
+    agent_skills_selection_modes: Object.fromEntries(config.agents.map(agent => [agent.agent_id, 'explicit_denylist'])),
     agent_tool_allowlist: Object.fromEntries(config.agents.map(agent => [agent.agent_id, agent.tool_allowlist ?? []])),
     ...channelKey.registration, capabilities: { channel_bootstrap: true, model_setup: true, agent_lifecycle_v1: true, agent_deletion_v1: true },
   } }),

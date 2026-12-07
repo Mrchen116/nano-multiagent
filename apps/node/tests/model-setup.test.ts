@@ -68,7 +68,7 @@ it('preserves existing routes on failed probes, cancellation, busy operations an
 it('blocks used model removal and rolls back live credentials if YAML publication fails', async () => fixture(async f => {
   await f.save(); await f.done();
   const provider = f.config.value.llm.providers[0]!;
-  f.config.value.agents.push({agent_id: 'agent', title: 'Helper', default_model: provider.models[0]!.name, workspace_root: f.home});
+  f.config.value.agents.push({agent_id: 'agent', title: 'Helper', default_model: provider.models[0]!.name, workspace_root: f.home, skills_selection_mode: 'explicit_denylist'});
   const removal = await f.setup.handle({action: 'remove', provider: provider.name, revision: f.config.modelRevision});
   expect(removal.error).toMatchObject({code: 'in_use', dependencies: [{agent_id: 'agent', display_name: 'Helper'}]});
   f.config.value.agents = [];

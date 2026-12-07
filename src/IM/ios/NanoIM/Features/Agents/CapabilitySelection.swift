@@ -54,9 +54,7 @@ struct CapabilityUsage: Decodable, Sendable {
 
 extension AgentDraft {
     func skillSelected(_ name: String) -> Bool {
-        let mode = skills_selection_mode
-        if mode == "default_discovery" { return true }
-        return mode == "explicit_denylist" ? !skills.contains(name) : skills.contains(name)
+        !skills.contains(name)
     }
 
     func effectiveFeatures(capabilities: AgentCapabilities?, personal: Bool = false) -> [String: Bool] {
@@ -106,11 +104,6 @@ extension AgentDraft {
 
     mutating func changeCapabilities(_ actions: [CapabilityAction], capabilities: AgentCapabilities, personal: Bool = false) -> [CapabilityBlock] {
         var candidate = self
-        if actions.contains(where: { $0.kind == "skill" }), skills_selection_mode == "explicit_allowlist" {
-            let enabled = Set(skills)
-            candidate.skills = capabilities.skills.map(\.name).filter { !enabled.contains($0) }
-            candidate.skills_selection_mode = "explicit_denylist"
-        }
         for action in actions {
             let blocks = candidate.changeCapability(action, capabilities: capabilities, personal: personal)
             if !blocks.isEmpty { return blocks }
@@ -153,13 +146,12 @@ extension AgentDraft {
             if action.kind == "tool" && fixed.contains(action.name) { return [.init(code: "fixed_capability", target: action.target)] }
         }
         func setSkill(_ name: String, _ enabled: Bool, _ draft: inout AgentDraft) {
-            if draft.skills_selection_mode == "default_discovery" {
-                if enabled { return }
-                draft.skills_selection_mode = "explicit_denylist"; draft.skills = []
+            draft.skills_selection_mode = "explicit_denylist"
+            if enabled {
+                draft.skills.removeAll { $0 == name }
+            } else if !draft.skills.contains(name) {
+                draft.skills.append(name)
             }
-            if enabled == (draft.skills_selection_mode == "explicit_allowlist") {
-                if !draft.skills.contains(name) { draft.skills.append(name) }
-            } else { draft.skills.removeAll { $0 == name } }
         }
         let preserveUnavailableDreaming = !(action.kind == "feature" && action.name == "dreaming") && definitions.contains { feature in
             feature.key == "dreaming" && next.features[feature.key] == true && feature.requires.tools.contains { name in !next.tool_allowlist.contains(name) || !capabilities.tools.contains { $0.name == name } }
@@ -219,8 +211,8 @@ extension AgentDraft {
             if block.target.kind == "feature" { features[name] = true }
             if block.target.kind == "tool" && !tool_allowlist.contains(name) { tool_allowlist.append(name) }
             if block.target.kind == "skill" {
-                if skills_selection_mode == "explicit_allowlist" && !skills.contains(name) { skills.append(name) }
-                if skills_selection_mode == "explicit_denylist" { skills.removeAll { $0 == name } }
+                skills_selection_mode = "explicit_denylist"
+                skills.removeAll { $0 == name }
             }
         }
         let definitions = capabilities.featuresForMode(mode: work_mode, personal: personal)

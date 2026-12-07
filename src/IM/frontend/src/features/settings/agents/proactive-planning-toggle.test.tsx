@@ -157,7 +157,7 @@ vi.mock("./im-agent-config-api", async importOriginal => {
         model_fallbacks: [],
         reasoning_effort: null,
         skills: [],
-        skills_selection_mode: "default_discovery",
+        skills_selection_mode: "explicit_denylist",
         tool_allowlist: ["task_graph", ...SCHEDULE_TOOLS, "memory"],
         features: { ...mockConfigFeatures },
         profile_version: 3,
