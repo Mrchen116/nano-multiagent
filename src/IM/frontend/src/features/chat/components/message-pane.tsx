@@ -115,7 +115,9 @@ import {
   optimisticItemToMessage,
 } from "./optimistic-send-bubble";
 
-const InteractiveCard = React.lazy(() => import("../interactive/interactive-card").then(module => ({default: module.InteractiveCard})));
+import { lazyWithChunkRecovery } from "../../../app/lazy-chunk-recovery";
+
+const InteractiveCard = lazyWithChunkRecovery(() => import("../interactive/interactive-card").then(module => ({default: module.InteractiveCard})));
 import type { InteractionReplyInput } from "../interactive/types";
 
 export type { ComposerSnapshot };

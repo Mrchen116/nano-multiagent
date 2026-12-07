@@ -60,6 +60,7 @@ describe("i18n", () => {
     expect(i18n.t("feature.proactive_planning.label")).toBe("Proactive planning");
     expect(i18n.t("feature.proactive_planning.help")).toContain("03:00");
 
+    expect(collectKeys(zh.app, "app")).toEqual(collectKeys(en.app, "app"));
     expect(collectKeys(zh.shell, "shell")).toEqual(collectKeys(en.shell, "shell"));
     expect(collectKeys(zh.me, "me")).toEqual(collectKeys(en.me, "me"));
     setLanguage("zh");
