@@ -9,7 +9,9 @@ import { PersonalAgentCollaboration } from '../personal-agent/personal-agent-col
 import { getPersonalAgent, renamePersonalAgent } from '../personal-agent/personal-agent-api';
 import { ConversationTasksPanel } from "../tasks/conversation-tasks-panel";
 import {
+  isConversationTasksEligible,
   readConversationTaskPrefs,
+  resolveConversationTasksVisible,
   writeConversationTaskPrefs,
   type ConversationTaskFilter,
 } from "../tasks/conversation-tasks-prefs";
@@ -745,10 +747,14 @@ export function ChatWorkspacePage() {
   const [tasksFilter, setTasksFilter] = useState<ConversationTaskFilter>(() => readConversationTaskPrefs(selfUserId).filter);
   const [mobileTasksOpen, setMobileTasksOpen] = useState(false);
   const isGroupKind = activeConversation?.type === "group";
-  const supportsConversationTasks = Boolean(
-    activeConversation && !activeConversation.is_observer && !activeConversation.external_source,
-  );
-  const isTasksRailVisible = supportsConversationTasks && (isMobile ? mobileTasksOpen : !threadLocator && desktopTasksOpen);
+  const supportsConversationTasks = isConversationTasksEligible(activeConversation);
+  const isTasksRailVisible = resolveConversationTasksVisible({
+    eligible: supportsConversationTasks,
+    isMobile,
+    mobileOpen: mobileTasksOpen,
+    desktopOpen: desktopTasksOpen,
+    hasActiveThread: Boolean(threadLocator),
+  });
 
   useEffect(() => {
     const prefs = readConversationTaskPrefs(selfUserId);
@@ -2257,7 +2263,7 @@ export function ChatWorkspacePage() {
         <ConversationTasksPanel
           key={`tasks:${selfUserId ?? ""}:${activeConversation.id}`}
           conversationId={activeConversation.id}
-          canCreate={activeConversation.can_write}
+          canCreate={Boolean(activeConversation.can_write && !activeConversation.dissolved_at)}
           mobile={isMobile}
           filter={tasksFilter}
           onFilterChange={updateTasksFilter}

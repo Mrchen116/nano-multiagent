@@ -1,11 +1,5 @@
 import SwiftUI
 
-private struct ConversationTaskGraphTarget: Hashable, Identifiable {
-    let graphID: String
-    let scopeID: String?
-    var id: String { graphID + ":" + (scopeID ?? "") }
-}
-
 private enum ConversationTaskScopeFilter: String, CaseIterable {
     case all
     case mine
@@ -20,6 +14,7 @@ struct ConversationTasksView: View {
     var onDismissSheet: (() -> Void)? = nil
     var onRevoked: (() -> Void)? = nil
 
+    @Environment(\.dismiss) private var dismiss
     @State private var items: [TaskActivity] = []
     @State private var loaded = false
     @State private var loading = false
@@ -28,7 +23,6 @@ struct ConversationTasksView: View {
     @State private var creating = false
     @State private var filter: ConversationTaskScopeFilter = .all
     @State private var collapsed: Set<String> = conversationTaskInitialCollapsed
-    @State private var panoramaTarget: ConversationTaskGraphTarget?
 
     private var allActiveCount: Int {
         items.filter { conversationTaskActiveStatuses.contains($0.status) }.count
@@ -125,9 +119,6 @@ struct ConversationTasksView: View {
                                         onReference: { chatID, text, threadRootID in
                                             onReference(chatID, text, threadRootID)
                                         },
-                                        onOpenGraph: { graphID, scopeID in
-                                            panoramaTarget = ConversationTaskGraphTarget(graphID: graphID, scopeID: scopeID)
-                                        },
                                         showsDismissButton: false,
                                         actionConversationID: canWrite ? conversationID : nil
                                     )
@@ -169,16 +160,6 @@ struct ConversationTasksView: View {
         .nanoList()
         .navigationTitle(L("本会话任务", "Conversation tasks"))
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(item: $panoramaTarget) { target in
-            TaskGraphView(
-                client: client,
-                graphID: target.graphID,
-                scopeID: target.scopeID,
-                onReference: { chatID, text, threadRootID in
-                    onReference(chatID, text, threadRootID)
-                }
-            )
-        }
         .toolbar {
             if canWrite {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -356,7 +337,7 @@ struct ConversationTasksView: View {
         defer { loading = false }
         do {
             let chat: Conversation = try await client.get("/im/v1/conversations/\(conversationID.pathComponent)")
-            canWrite = chat.can_write != false && chat.dissolved_at == nil
+            canWrite = chat.can_write == true && chat.dissolved_at == nil
             let page: ItemsPage<TaskActivity> = try await client.get("/im/v1/conversations/\(conversationID.pathComponent)/task-activity")
             items = page.items
             loaded = true
@@ -365,10 +346,15 @@ struct ConversationTasksView: View {
             let status = (error as? APIError)?.status ?? 0
             if status == 403 || status == 404 {
                 items = []
-                loaded = true
+                canWrite = false
+                loaded = false
                 self.error = nil
                 onRevoked?()
-                onDismissSheet?()
+                if let onDismissSheet {
+                    onDismissSheet()
+                } else {
+                    dismiss()
+                }
                 return
             }
             self.error = error.localizedDescription

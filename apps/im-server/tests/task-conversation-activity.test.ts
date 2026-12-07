@@ -27,6 +27,10 @@ function setup() {
     "INSERT INTO conversations(id,title,type,owner_id,creator_id,visibility,space_id,created_at) VALUES('agentDm','Agent DM','direct','o1','u1','private','company:default','2026-01-01T00:00:00Z')",
   ).run();
   db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('agentDm','u1'),('agentDm','a1')").run();
+  db.prepare(
+    "INSERT INTO conversations(id,title,type,owner_id,creator_id,visibility,space_id,created_at) VALUES('humanDm','Human DM','direct','o1','u1','private','company:default','2026-01-01T00:00:00Z')",
+  ).run();
+  db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('humanDm','u1'),('humanDm','u2')").run();
   return { db, ctx, service: new TaskGraphService(db, ctx.messaging) };
 }
 
@@ -158,6 +162,79 @@ describe('conversation task-activity aggregation', () => {
     const dmItems = service.execute(u1, 'activity', { conversation_id: 'agentDm' }).items;
     expect(dmItems).toHaveLength(1);
     expect(dmItems[0]).toMatchObject({ title: 'Agent DM Task', is_for_me: true, is_cross_chat: false });
+  });
+
+  it('prevents root.wait leakage onto children, keeps human DM scoped to real relevance, and covers proposed fallback plus paused/backlog/done/closed is_for_me', () => {
+    const { service } = setup();
+
+    // Waiting root with a non-waiting child -> child must NOT inherit root.wait.
+    const waitGoal = service.execute(u2, 'create', {
+      conversation_id: 'chat',
+      title: 'Waiting Root',
+      mode: 'dag',
+      status: 'waiting',
+      wait: { reason: 'Root waiting on vendor', asked_user_id: 'u1' },
+      request_key: 'wait-root',
+    });
+    service.execute(u2, 'apply', {
+      graph_id: waitGoal.graph_id,
+      base_revision: 1,
+      conversation_id: 'chat',
+      request_key: 'wait-child',
+      change_note: '',
+      operations: [
+        { op: 'add_task', client_ref: 'c1', container_id: 'n1', title: 'Regular child', status: 'todo', assignee: { type: 'user', id: 'u2' } },
+      ],
+    });
+    const waitItems = service.execute(u1, 'activity', { conversation_id: 'chat' }).items;
+    const waitChild = waitItems.find((i: any) => i.graph_id === waitGoal.graph_id && i.node_id === 'n2');
+    expect(waitChild.wait ?? null).toBeNull();
+    expect(waitChild.is_for_me).toBe(false);
+
+    // Human-to-human 1-on-1 DM is NOT treated as own private/agent direct: u2's task is is_for_me=false for u1.
+    service.execute(u2, 'create', {
+      conversation_id: 'humanDm',
+      title: 'Peer solo task',
+      status: 'doing',
+      assignee: { type: 'user', id: 'u2' },
+      request_key: 'human-dm-u2',
+    });
+    // Proposed without proposed_for_user_id falls back to assignee/creator/root-owner.
+    service.execute(u2, 'create', {
+      conversation_id: 'humanDm',
+      title: 'Peer proposed for u2',
+      description: 'Propose review by peer only',
+      status: 'proposed',
+      assignee: { type: 'user', id: 'u2' },
+      request_key: 'human-dm-proposed-u2',
+    });
+    service.execute(u2, 'create', {
+      conversation_id: 'humanDm',
+      title: 'Proposed assigned to u1',
+      description: 'Propose review by u1',
+      status: 'proposed',
+      assignee: { type: 'user', id: 'u1' },
+      request_key: 'human-dm-proposed-u1',
+    });
+    // Inactive / terminal statuses: paused/backlog/done/closed created or assigned to u1 vs u2.
+    service.execute(u1, 'create', { conversation_id: 'humanDm', title: 'My paused', status: 'paused', request_key: 'st-paused-u1' });
+    service.execute(u2, 'create', { conversation_id: 'humanDm', title: 'Peer paused', status: 'paused', assignee: { type: 'user', id: 'u2' }, request_key: 'st-paused-u2' });
+    service.execute(u1, 'create', { conversation_id: 'humanDm', title: 'My backlog', status: 'backlog', request_key: 'st-backlog-u1' });
+    service.execute(u2, 'create', { conversation_id: 'humanDm', title: 'Peer backlog', status: 'backlog', assignee: { type: 'user', id: 'u2' }, request_key: 'st-backlog-u2' });
+    service.execute(u1, 'create', { conversation_id: 'humanDm', title: 'My done', status: 'done', request_key: 'st-done-u1' });
+    service.execute(u2, 'create', { conversation_id: 'humanDm', title: 'Peer closed', status: 'closed', assignee: { type: 'user', id: 'u2' }, request_key: 'st-closed-u2' });
+
+    const humanDmItems = service.execute(u1, 'activity', { conversation_id: 'humanDm' }).items;
+    const byTitle = Object.fromEntries(humanDmItems.map((i: any) => [i.title, i]));
+    expect(byTitle['Peer solo task'].is_for_me).toBe(false);
+    expect(byTitle['Peer proposed for u2'].is_for_me).toBe(false);
+    expect(byTitle['Proposed assigned to u1'].is_for_me).toBe(true);
+    expect(byTitle['My paused'].is_for_me).toBe(true);
+    expect(byTitle['Peer paused'].is_for_me).toBe(false);
+    expect(byTitle['My backlog'].is_for_me).toBe(true);
+    expect(byTitle['Peer backlog'].is_for_me).toBe(false);
+    expect(byTitle['My done'].is_for_me).toBe(true);
+    expect(byTitle['Peer closed'].is_for_me).toBe(false);
   });
 
   it('retains active statuses ahead of inactive/terminal statuses when capping at 500 items', () => {

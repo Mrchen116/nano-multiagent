@@ -564,6 +564,12 @@ private func referenceText(_ node: TaskNode, graph: TaskGraph, base: URL) -> Str
     return "[\(node.title)](\(url.url!.absoluteString))"
 }
 
+private struct TaskNodeGraphTarget: Hashable, Identifiable {
+    let graphID: String
+    let scopeID: String?
+    var id: String { graphID + ":" + (scopeID ?? "") }
+}
+
 /// Stage-adaptive detail sheet for any task card or graph node.
 struct TaskNodeView: View {
     let client: IMClient
@@ -582,10 +588,20 @@ struct TaskNodeView: View {
     @State private var claiming = false
     @State private var busy = false
     @State private var error: String?
+    @State private var pushedGraph: TaskNodeGraphTarget?
 
     private var currentGraph: TaskGraph { updatedGraph ?? graph }
 
+    private func openGraph(graphID: String, scopeID: String?) {
+        if let onOpenGraph {
+            onOpenGraph(graphID, scopeID)
+        } else {
+            pushedGraph = TaskNodeGraphTarget(graphID: graphID, scopeID: scopeID)
+        }
+    }
+
     var body: some View {
+        Group {
         if let node = currentGraph.nodes.first(where: { $0.id == nodeID }) {
             let graph = currentGraph
             let root = graph.rootNode
@@ -600,9 +616,7 @@ struct TaskNodeView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         if let root, root.id != node.id {
                             TaskCrumbPill(text: L("所属目标：", "Goal: ") + root.title, highlight: true) {
-                                if let onOpenGraph {
-                                    onOpenGraph(graph.graph_id, node.container_id ?? root.id)
-                                }
+                                openGraph(graphID: graph.graph_id, scopeID: node.container_id ?? root.id)
                             }
                         } else {
                             Button { onReference(graph.conversation.id, "", graph.thread_root_id) } label: {
@@ -888,6 +902,15 @@ struct TaskNodeView: View {
                     }
                 }
         }
+        }
+        .navigationDestination(item: $pushedGraph) { target in
+            TaskGraphView(
+                client: client,
+                graphID: target.graphID,
+                scopeID: target.scopeID,
+                onReference: onReference
+            )
+        }
     }
 
     private func taskSectionLabel(_ title: String) -> some View {
@@ -939,7 +962,7 @@ struct TaskNodeView: View {
         do {
             try await client.applyTask(currentGraph, operations: [TaskOperations.setMode(nodeID: nodeID, mode: "dag")], conversationID: actionConversationID, key: UUID().uuidString)
             await refresh()
-            onOpenGraph?(currentGraph.graph_id, nodeID)
+            openGraph(graphID: currentGraph.graph_id, scopeID: nodeID)
         } catch { self.error = error.localizedDescription }
     }
 
@@ -976,7 +999,15 @@ struct TaskNodeView: View {
     private func related(_ nodes: [TaskNode], title: String) -> some View {
         ForEach(nodes) { node in
             NavigationLink {
-                TaskNodeView(client: client, graph: currentGraph, nodeID: node.id, onReference: onReference, onOpenGraph: onOpenGraph)
+                TaskNodeView(
+                    client: client,
+                    graph: currentGraph,
+                    nodeID: node.id,
+                    onReference: onReference,
+                    onOpenGraph: onOpenGraph,
+                    showsDismissButton: showsDismissButton,
+                    actionConversationID: actionConversationID
+                )
             } label: {
                 HStack {
                     TaskStatusBadge(status: node.status)

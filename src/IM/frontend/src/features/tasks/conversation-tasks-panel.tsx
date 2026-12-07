@@ -1,7 +1,7 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ChevronDown, ChevronRight, ListTodo, Plus, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { useTranslation } from "../../i18n";
@@ -91,7 +91,14 @@ export function ConversationTasksPanel({
   const [detailError, setDetailError] = useState("");
   const [copyStatus, setCopyStatus] = useState<"" | "copied" | "copyFailed">("");
 
+  const onCloseRef = useRef(onClose);
+  const onRevokedRef = useRef(onRevoked);
+  onCloseRef.current = onClose;
+  onRevokedRef.current = onRevoked;
+  const revokedNotifiedForRef = useRef<string | null>(null);
+
   useEffect(() => {
+    revokedNotifiedForRef.current = null;
     setSelectedRef(null);
     setEditorTarget(null);
     setDetailError("");
@@ -100,13 +107,18 @@ export function ConversationTasksPanel({
   }, [conversationId, userId]);
 
   useEffect(() => {
-    if (!query.isPending && query.data === null) {
+    if (query.data && revokedNotifiedForRef.current === conversationId) {
+      revokedNotifiedForRef.current = null;
+      return;
+    }
+    if (!query.isPending && query.data === null && revokedNotifiedForRef.current !== conversationId) {
+      revokedNotifiedForRef.current = conversationId;
       setSelectedRef(null);
       setEditorTarget(null);
-      onRevoked?.();
-      if (mobile) onClose();
+      onRevokedRef.current?.();
+      if (mobile) onCloseRef.current();
     }
-  }, [mobile, onClose, onRevoked, query.data, query.isPending]);
+  }, [conversationId, mobile, query.data, query.isPending]);
 
   useEffect(() => {
     if (!copyStatus) return;

@@ -7,6 +7,30 @@ export interface ConversationTaskPrefs {
   filter: ConversationTaskFilter;
 }
 
+export interface ConversationTasksEligibilitySubject {
+  is_observer?: boolean | null;
+  external_source?: unknown;
+}
+
+/** Return true for every ordinary conversation (group, PA direct, agent direct, human direct). */
+export function isConversationTasksEligible(
+  conversation: ConversationTasksEligibilitySubject | null | undefined,
+): boolean {
+  return Boolean(conversation && !conversation.is_observer && !conversation.external_source);
+}
+
+/** Derive whether the conversation tasks rail/overlay should currently render. */
+export function resolveConversationTasksVisible(params: {
+  eligible: boolean;
+  isMobile: boolean;
+  mobileOpen: boolean;
+  desktopOpen: boolean;
+  hasActiveThread: boolean;
+}): boolean {
+  if (!params.eligible) return false;
+  return params.isMobile ? params.mobileOpen : !params.hasActiveThread && params.desktopOpen;
+}
+
 /** Action-priority order for narrow conversation task panels (active first, inactive/terminal folded). */
 export const CONVERSATION_TASK_STATUS_ORDER: readonly TaskStatus[] = [
   "proposed",

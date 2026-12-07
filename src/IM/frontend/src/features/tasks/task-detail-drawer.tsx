@@ -564,7 +564,11 @@ function TaskDetailDrawerContent({
                   disabled={busy}
                   onClick={() =>
                     void onAct(async () => {
-                      await applyTaskOperations(graph, [{ op: "update_task", node_id: node.id, patch: { mode: "dag" } }]);
+                      await applyTaskOperations(
+                        graph,
+                        [{ op: "update_task", node_id: node.id, patch: { mode: "dag" } }],
+                        { conversationId: actionConversationId },
+                      );
                       onEnter(node);
                     })
                   }
