@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Agent Capabilities Specification
 
-> 对齐: feat-882
+> 对齐: feat-883
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -14,9 +14,11 @@
 ### Requirement: 可选的宿主浏览器与桌面控制
 
 #### Scenario: 按需选择
-- **WHEN** 用户关闭宿主操作工具（`computer_use`）
-- **THEN** 普通会话与全部新旧委派 Worker 立即不获得该入口；启用时向主会话以及全部由主人直接授权触发的允许 Worker（包括内置 DSH Worker 与外部 Codex / Claude / Antigravity CLI Worker）自动激活公开简短工具入口，无需主 Agent 在派工或续派时手工传递授权引用参数，后续多轮主人跟进与纯内部回报续派保持与当前 Agent 配置一致，按需发现动作与输入，并在需要交互网页、复用日常登录态或操作原生窗口的任务中主动使用。
-- **AND** 若派工或续派由外部事件、无人值守定时/心跳或非主人消息触发，即使 Agent 已开启 `computer_use`，宿主仍自动 fail-closed 拦截且不放行电脑操作（不影响普通非电脑操作 Worker 的正常派发）；同一主 Agent 或同一运行时宿主分区内多个已授权席位并发发起同一表面（浏览器或桌面）操作时，宿主按有序互斥保护避免无序抢占或状态错乱，释放后后续操作可正常继续。
+- **WHEN** 用户关闭「电脑操作」运行特性（`computer_use` Feature：普通 Global / SingleThread 助手默认关闭，新建个人助手 PA 在节点支持时默认开启）
+- **THEN** 对应工具（`computer_use`）与专属内置指导 Skill（`nano-computer-use`）自动联动关闭，普通会话与全部新旧委派 Worker 立即不获得该入口及专属 Skill；开启该特性时向主会话以及全部由主人直接授权触发的允许 Worker（包括内置 DSH Worker 与外部 Codex / Claude / Antigravity CLI Worker）自动激活公开简短工具入口与专属指导 Skill，无需主 Agent 在派工或续派时手工传递授权引用参数，后续多轮主人跟进与纯内部回报续派保持与当前 Agent 配置一致，按需发现动作与输入，并在需要交互网页、复用日常登录态或操作原生窗口的任务中主动使用
+- **AND** 若派工或续派由外部事件、无人值守定时/心跳或非主人消息触发，即使 Agent 已开启 `computer_use`，宿主仍自动 fail-closed 拦截且不放行电脑操作（不影响普通非电脑操作 Worker 的正常派发）；同一主 Agent 或同一运行时宿主分区内多个已授权席位并发发起同一表面（浏览器或桌面）操作时，宿主按有序互斥保护避免无序抢占或状态错乱，释放后后续操作可正常继续
+- **AND** 存量已通过工具白名单启用 `computer_use` 且未显式保存该特性开关的助手配置（且未在 Skill 禁用名单中显式禁用 `nano-computer-use`），升级后自动兼容识别为「电脑操作」特性开启，无需手工重新配置；新建普通 Global / SingleThread 助手默认关闭该特性，新建个人助手（PA）在目标节点具备必需工具与专属 Skill 时默认开启（缺失时不阻断创建并保持关闭）
+- **AND** 关闭「电脑操作」特性后，高阶用户若在工具列表中单独重新勾选 `computer_use` 工具，不反向开启「电脑操作」特性，也不恢复 `nano-computer-use` 专属 Skill
 
 #### Scenario: 两种浏览器身份
 - **WHEN** 任务在日常 Chrome 中浏览或明确选择隔离环境（`isolated`）
@@ -290,13 +292,16 @@ PA 随当前安装版本提供可选的产品说明书 skill，覆盖 Web IM、G
 
 ### Requirement: PA 内置 skill 启动自举
 
-Gateway 随包提供 PA 产品说明书与当前产品定义的完整 Lark skill bundle。启动时，Gateway 以当前安装包原子同步至独立托管目录 `~/.nanoassistant/builtin-skills/`，按消费角色分为 `root/`（7 个仅主 Agent 可见的管家/治理类：`nano-memory`、`nano-proactive-care`、`nano-role-agreement`、`nano-agent-creation`、`nano-event-source-development`、`nano-ongoing-work`、`nanoassistant-docs`）、`shared/`（其余领域/执行类，主 Agent 与所有 Worker 共享）与 `personal/`（PA 专属 `tripai-skill`）；不再将随包内置 Skills 复制写入 `~/.nanoassistant/skills/` 或 `~/.agents/skills/`。这些目录是产品托管资源，本地修改和旧版本额外文件不保留；用户自己的全局 Skill 位于 `~/.agents/skills/` 完全不受影响。新建与默认发现中，随包内置 Skills 继续按各自角色/模式保持默认启用（`default_on`）并在设置页归入全局分组。资源刷新与飞书渠道调和均不改变 Agent 已保存的 Skill 禁用名单。绑定 Feishu channel 的 Agent 按单一禁用名单语义发现未被禁用的 Lark bundle，并默认沿用 Gateway 所在机器已登录的 Lark 用户身份；只有各 skill 的既有规则明确要求时才使用其他身份。
+Gateway 随包提供 PA 产品说明书与当前产品定义的完整 Lark skill bundle。启动时，Gateway 以当前安装包原子同步至独立托管目录 `~/.nanoassistant/builtin-skills/`，按消费角色与门控边界分为 `root/`（7 个仅主 Agent 可见的管家/治理类：`nano-memory`、`nano-proactive-care`、`nano-role-agreement`、`nano-agent-creation`、`nano-event-source-development`、`nano-ongoing-work`、`nanoassistant-docs`）、`shared/`（其余领域/执行类，主 Agent 与所有 Worker 共享）、`personal/`（PA 专属 `tripai-skill`）与 `computer/`（`computer_use` Feature 门控的专属内置 Skill `nano-computer-use`）；不再将随包内置 Skills 复制写入 `~/.nanoassistant/skills/` 或 `~/.agents/skills/`。这些目录是产品托管资源，本地修改和旧版本额外文件不保留；用户自己的全局 Skill 位于 `~/.agents/skills/` 完全不受影响。新建与默认发现中，除随角色/模式及 Feature 门控声明为默认关闭的内置 Skill（如 `nano-computer-use`、非 PA 下的 `tripai-skill`）外，其余随包内置 Skills 继续保持默认启用（`default_on`）并在设置页归入全局分组。资源刷新与飞书渠道调和均不改变 Agent 已保存的 Skill 禁用名单。绑定 Feishu channel 的 Agent 按单一禁用名单语义发现未被禁用的 Lark bundle，并默认沿用 Gateway 所在机器已登录的 Lark 用户身份；只有各 skill 的既有规则明确要求时才使用其他身份。
 
 #### Scenario: 内置 Computer Use Skill
 
-- **WHEN** Agent 未将 `cua-driver` 列入禁用名单
-- **THEN** Agent 可发现并加载随包的官方 CuaDriver Skill 及其操作手册
-- **AND** 已启用宿主电脑操作的任务优先使用共享入口；独立 CLI 可用且 Agent 已启用 Bash 时，独立操作继续遵守原有 Shell 审核。
+- **WHEN** Gateway 完成内置 Skill 刷新，且某 Agent 的「电脑操作」运行特性处于关闭状态（含新建普通 Global / SingleThread 助手、未启用电脑操作的存量配置及手动关闭后的 PA）
+- **THEN** 随包托管目录不再包含旧的 `cua-driver` 文档包，取而代之的是位于独立托管分区 `computer/` 的精简专属内置 Skill `nano-computer-use`
+- **AND** 主 Agent、内置 DSH Worker 与全部外部 CLI Worker（含 Claude 目录挂载）均不会发现、挂载或加载 `nano-computer-use`（无额外禁用提示词噪音），且工作区或用户全局的同名目录不能遮蔽该内置 Skill
+- **AND** 节点启动不再主动向通用命令搜索路径注入本机桌面驱动应用内部目录，受控电脑操作工具仍可通过固定应用路径正常调用本机桌面驱动
+- **WHEN** 该 Agent 开启「电脑操作」运行特性（含新建 PA 默认开启态与存量兼容推导为开启的配置）
+- **THEN** 主 Agent 与全部运行时 Worker 均可发现并按需加载随包的 `nano-computer-use` Skill，获得覆盖日常/隔离浏览器、配对恢复引导、本机桌面窗口消歧、剪贴板边界及高频动作速查的统一指导
 
 #### Scenario: 新安装发现产品说明书与完整 Lark bundle
 
@@ -885,7 +890,7 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 
 #### Scenario: 开启 Feature 展开完整依赖
 - **WHEN** 用户开启 Feature 或创建采用默认 Feature 的 Agent
-- **THEN** 交互式回复需要 send_message、skill 和 nano-interactive-ui；插件开发与管理（`plugin_management`，默认开启）需要 `plugin_manager`、`cordis_inspect_list`、`cordis_inspect_query` 和 `nano-plugin-development`；Task 需要 task_graph 与 Cron Feature；skill-creator 是固定内置指导，不再属于可选 Feature 或 Skill 名单，其实际操作遵守工具权限；Cron 需要 schedule_create/list/update/delete/run/history；Heartbeat 需要 read。
+- **THEN** 交互式回复需要 `send_message`、`skill` 和 `nano-interactive-ui`；插件开发与管理（`plugin_management`，默认开启）需要 `plugin_manager`、`cordis_inspect_list`、`cordis_inspect_query` 和 `nano-plugin-development`；电脑操作（`computer_use`，普通助手默认关闭、新建个人助手 PA 在节点支持时默认开启）需要 `computer_use` 工具和 `nano-computer-use` Skill；Task 需要 `task_graph` 与 Cron Feature；`skill-creator` 是固定内置指导，不再属于可选 Feature 或 Skill 名单，其实际操作遵守工具权限；Cron 需要 `schedule_create/list/update/delete/run/history`；Heartbeat 需要 `read`。
 - **AND** 内置 document 消费不依赖旧 memory 条目工具；主 Agent/普通 child 对正式记忆只读，文件工具不能直接修改正式库。Dreaming 使用自己的受限维护工具集，不暗中开启父业务工具；缺少可运行所需资源须显示不可用，不能假报运行。
 - **AND** 默认开启 Task 的初始配置同时开启 Cron；依赖缺失时显式启用动作失败，已关闭 Skill 不冒充可加载。
 
@@ -896,8 +901,8 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 
 #### Scenario: 独立工具不恢复 Feature 行为
 - **GIVEN** Feature 关闭而工具仍被合法独立选中
-- **WHEN** Agent 调用 `plugin_manager`、`cordis_inspect_list`、`cordis_inspect_query`、task_graph、skill_manage、schedule 工具，或 legacy 模式下可用的 memory
-- **THEN** 操作按原授权与业务前置条件执行，不恢复 Feature 额外行为或已关闭的依赖 Skill；document 不提供旧 memory 条目工具，Skill 工具不恢复自动 fork。
+- **WHEN** Agent 调用 `plugin_manager`、`cordis_inspect_list`、`cordis_inspect_query`、`computer_use`、`task_graph`、`skill_manage`、`schedule_*` 工具，或 legacy 模式下可用的 memory
+- **THEN** 操作按原授权与业务前置条件执行，不恢复 Feature 额外行为或已关闭的依赖 Skill（如 `nano-computer-use`）；document 不提供旧 memory 条目工具，Skill 工具不恢复自动 fork。
 
 ### Requirement: 能力配置 SHALL 在保存边界保护真实需要者
 
