@@ -145,9 +145,10 @@ describe('prospective waiting structured fields, edit preservation, and silent e
     expect(cardResult.items[0].wait_asked_user).toMatchObject({ type: 'user', id: 'u1' });
   });
 
-  it('preserves schedule metadata when editing wait text/condition without changing schedule_id or assignee, even if node is offline', async () => {
+  it('refreshes next_check_at when online during unchanged schedule_id edits and preserves verified metadata when offline', async () => {
     const { tasks, inspect, graph } = setup();
     const initialNextCheck = new Date(Date.now() + 7200_000).toISOString();
+    const rescheduledNextCheck = new Date(Date.now() + 3600_000).toISOString();
     inspect.mockResolvedValueOnce({
       valid: true,
       owner_agent_id: 'a',
@@ -175,11 +176,41 @@ describe('prospective waiting structured fields, edit preservation, and silent e
       }],
     });
 
+    // Online in-place reschedule (schedule_update moved next_check_at earlier while keeping sched-1)
+    inspect.mockResolvedValueOnce({
+      valid: true,
+      owner_agent_id: 'a',
+      session_id: 'session-a',
+      next_check_at: rescheduledNextCheck,
+      checked_at: new Date().toISOString(),
+    });
+    await tasks.executeChecked(agentActor, 'apply', {
+      graph_id: graph.graph_id,
+      base_revision: 2,
+      request_key: 'reschedule-inplace-online',
+      change_note: 'Moved earlier',
+      operations: [{
+        op: 'update_task',
+        node_id: 'n1',
+        patch: {
+          status: 'waiting',
+          wait: {
+            reason: 'Wait for reply or nudge Tue 16:00',
+            kind: 'event_cue',
+            condition: 'Partner replies',
+            schedule_id: 'sched-1',
+          },
+        },
+      }],
+    });
+    const afterReschedule = tasks.execute(humanActor, 'get', { graph_id: graph.graph_id, view: 'all' });
+    expect(afterReschedule.nodes[0].wait.next_check_at).toBe(rescheduledNextCheck);
+
     // Simulate node offline (inspect rejects) AND client omits owner_agent_id/session_id/next_check_at
     inspect.mockRejectedValue(new Error('node_offline'));
     await tasks.executeChecked(humanActor, 'apply', {
       graph_id: graph.graph_id,
-      base_revision: 2,
+      base_revision: 3,
       request_key: 'edit-cond-offline',
       change_note: 'Refine condition',
       operations: [{
@@ -188,7 +219,7 @@ describe('prospective waiting structured fields, edit preservation, and silent e
         patch: {
           status: 'waiting',
           wait: {
-            reason: 'Wait for reply or nudge Wed 15:00',
+            reason: 'Wait for reply or nudge Tue 16:00',
             kind: 'event_cue',
             condition: 'Partner replies with signed quote',
             schedule_id: 'sched-1',
@@ -202,13 +233,29 @@ describe('prospective waiting structured fields, edit preservation, and silent e
       schedule_id: 'sched-1',
       owner_agent_id: 'a',
       session_id: 'session-a',
-      next_check_at: initialNextCheck,
+      next_check_at: rescheduledNextCheck,
     });
+
+    // Reject non-string wait.condition instead of silently dropping it
+    await expect(tasks.executeChecked(humanActor, 'apply', {
+      graph_id: graph.graph_id,
+      base_revision: 4,
+      request_key: 'bad-cond-type',
+      change_note: '',
+      operations: [{
+        op: 'update_task',
+        node_id: 'n1',
+        patch: {
+          status: 'waiting',
+          wait: { reason: 'Bad condition', kind: 'event_cue', condition: 123 as unknown as string },
+        },
+      }],
+    })).rejects.toThrow('wait.condition must be a string');
 
     // Changing schedule_id still strictly requires live inspect
     await expect(tasks.executeChecked(agentActor, 'apply', {
       graph_id: graph.graph_id,
-      base_revision: 3,
+      base_revision: 4,
       request_key: 'change-sched-offline',
       change_note: '',
       operations: [{

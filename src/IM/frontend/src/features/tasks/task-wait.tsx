@@ -136,7 +136,11 @@ export function TaskWaitInfo({
       {!compact && <strong>{headingLabel}</strong>}
       {conditionText && (
         <span className="tasks-wait-condition">
-          {compact ? `${t("tasks.wait.kindEventCue")}: ` : `${t("tasks.wait.conditionLabel")}: `}
+          {compact
+            ? `${kind === "external_state" ? t("tasks.wait.kindExternalState") : t("tasks.wait.kindEventCue")}: `
+            : kind === "event_cue"
+              ? ""
+              : `${t("tasks.wait.conditionLabel")}: `}
           {conditionText}
         </span>
       )}

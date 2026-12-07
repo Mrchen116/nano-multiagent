@@ -170,10 +170,12 @@ struct TaskEmbeddedCardsView: View {
         case "waiting":
             var parts: [String] = []
             if let next = summary.wait?.next_check_at, !next.isEmpty {
-                parts.append(L("下次检查 · ", "Next check · ") + next)
+                let formatted = nanoDate(next)?.formatted(.dateTime.month().day().hour().minute()) ?? next
+                parts.append(L("下次检查 · ", "Next check · ") + formatted)
             }
             if let exp = summary.wait?.expires_at, !exp.isEmpty {
-                parts.append(L("截至 ", "Until ") + exp)
+                let formatted = nanoDate(exp)?.formatted(.dateTime.month().day().hour().minute()) ?? exp
+                parts.append(L("截至 ", "Until ") + formatted)
             }
             if !parts.isEmpty { return parts.joined(separator: " · ") }
             return L("负责人：", "Assignee: ") + (summary.assignee?.taskName ?? L("未分配", "Unassigned"))

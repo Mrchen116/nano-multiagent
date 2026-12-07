@@ -221,7 +221,8 @@ export function validateDocument(doc: Obj) {
         delete n.wait.kind;
       }
       if (n.wait.condition != null) {
-        const cond = typeof n.wait.condition === 'string' ? n.wait.condition.trim() : '';
+        if (typeof n.wait.condition !== 'string') fail('invalid_arguments', 'wait.condition must be a string');
+        const cond = n.wait.condition.trim();
         if (!cond) {
           delete n.wait.condition;
         } else {
@@ -762,18 +763,57 @@ export class TaskGraphService {
         n.wait.schedule_id === old.wait.schedule_id &&
         sameActor(old.assignee, n.assignee)
       ) {
-        checked.push({
-          node_id: n.id,
-          wait: {
-            ...n.wait,
-            reason: n.wait.reason,
-            schedule_id: old.wait.schedule_id,
-            owner_agent_id: old.wait.owner_agent_id,
-            session_id: old.wait.session_id,
-            next_check_at: old.wait.next_check_at,
-          },
-          preserved: true,
-        });
+        let refreshed: TaskWaitInspection | null = null;
+        if (this.execution && n.assignee?.type === 'agent') {
+          try {
+            const probe = await this.execution.inspect({
+              agent_id: n.assignee.id,
+              conversation_id: next.conversation_id,
+              graph_id: before?.graph_id ?? next.graph_id,
+              node_id: n.id,
+              schedule_id: n.wait.schedule_id,
+            });
+            const nextMs = probe.next_check_at ? Date.parse(probe.next_check_at) : Number.NaN;
+            if (
+              probe.valid &&
+              probe.owner_agent_id === n.assignee.id &&
+              probe.session_id &&
+              probe.next_check_at &&
+              nextMs > Date.now() &&
+              nextMs <= Date.now() + MAX_TASK_WAIT_MS
+            ) {
+              refreshed = probe;
+            }
+          } catch {
+            // Node offline or transient inspection error: preserve previously verified metadata.
+          }
+        }
+        if (refreshed) {
+          checked.push({
+            node_id: n.id,
+            wait: {
+              ...n.wait,
+              reason: n.wait.reason,
+              schedule_id: n.wait.schedule_id,
+              owner_agent_id: refreshed.owner_agent_id,
+              session_id: refreshed.session_id,
+              next_check_at: refreshed.next_check_at,
+            },
+          });
+        } else {
+          checked.push({
+            node_id: n.id,
+            wait: {
+              ...n.wait,
+              reason: n.wait.reason,
+              schedule_id: old.wait.schedule_id,
+              owner_agent_id: old.wait.owner_agent_id,
+              session_id: old.wait.session_id,
+              next_check_at: old.wait.next_check_at,
+            },
+            preserved: true,
+          });
+        }
         continue;
       }
       if (n.assignee?.type!=='agent')
