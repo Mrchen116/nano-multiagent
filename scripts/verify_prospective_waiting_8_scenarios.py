@@ -15,7 +15,7 @@ Chinese dialogue (zero tool names or enum tokens).
 from __future__ import annotations
 
 import argparse
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
