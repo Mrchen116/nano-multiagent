@@ -935,7 +935,6 @@
         "skills": "Skills",
         "skillsGlobal": "Global",
         "skillsLocal": "Workspace",
-        "skillsDefaultDiscovery": "All discovered skills",
         "skillsNewDefault": "New skills are enabled by default. Unchecked skills stay disabled.",
         "skillsExplicitCount": "{{count}} selected",
         "skillsGroupSelect": "Select group",

@@ -6,7 +6,7 @@
 
 - **动态路径解析**（备份目录严禁落在 Git 代码仓内）：
   - **IM 数据库**：以目标生产环境 IM 服务的配置路径（`IM_DB_PATH` / 生产启动脚本指向的 SQLite 文件）为准；
-  - **节点配置与操作库**：各节点以 `OWNER_ROOT = $NANO_OWNER_CONFIG_ROOT`（未设置时默认为 `~/.nanoassistant`）下的 `OWNER_ROOT/config.yaml` 与 `OWNER_ROOT/operations.db`（或节点运行时目录下实际 `operations.db`）为准；
+  - **节点配置与操作库**：各节点以 `OWNER_ROOT = $NANO_OWNER_CONFIG_ROOT`（未设置时默认为 `~/.nanoassistant`）下的 `OWNER_ROOT/config.yaml`（或节点实际启动配置路径）与同目录下的 `.dsh-runtime/<node_id>/configuration.sqlite3`（即 `<dirname(config.yaml)>/.dsh-runtime/<node_id>/configuration.sqlite3`）为准；
   - **受保护仓外备份目录**：统一放在代码仓之外的宿主备份目录，例如 `BACKUP_DIR="$OWNER_ROOT/deploy-backups/refactor-881-<timestamp>"`（IM 独立宿主机则使用该宿主受保护部署备份目录，遵循 `prod-fleet-deploy` 备份轮转）。
 - **旧状态**：
   - IM 数据库 `agent_profiles` 表中可能存在 `skills_selection_mode` 为 `'explicit_allowlist'`、`'default_discovery'` 或 `NULL` 的存量记录（含普通 Agent、PA、已删墓碑行或 `is_stale = 1` 离线行）；
@@ -42,7 +42,7 @@
    - **跳过判据**：仅当上述 1、2、3 三项结果均为 `0` 时，跳过本迁移步骤并直接按常规部署发版。
    - **在途配置操作检查（必检，两侧均须为 0）**：
      - IM DB：`SELECT COUNT(*) FROM agent_config_operations WHERE status IN ('pending', 'gateway_applied', 'compensating');` 必须为 `0`；
-     - 每个节点本地 `operations.db`：`SELECT COUNT(*) FROM operations WHERE json_extract(receipt, '$.status') = 'pending';` 必须为 `0`（若文件不存在视作 `0`；非 `0` 时等待在途配置保存收口后再继续，避免升级后重放旧模式 receipt）。
+     - 每个节点本地配置操作库（`<dirname(config.yaml)>/.dsh-runtime/<node_id>/configuration.sqlite3`）：`SELECT COUNT(*) FROM operations WHERE json_extract(receipt, '$.status') = 'pending';` 必须为 `0`（若文件不存在视作 `0`；非 `0` 时等待在途配置保存收口后再继续，避免升级后重放旧模式 receipt）。
    - **分类计算目标禁用名单（趁旧版本仍在线完成采集）**：
      - **A. 已删墓碑行**（存在于 `agent_deletions` 且 `state = 'deleted'`，或 `skills_selection_mode IS NULL` 且 `skills_json IN ('[]', 'null')`）：直接映射为 `skills_selection_mode = 'explicit_denylist'`、`skills = []`（无需查节点能力）。
      - **B. `default_discovery`**（含 PA）：直接映射为 `skills_selection_mode = 'explicit_denylist'`、`skills = []`。
@@ -54,7 +54,7 @@
    - 先停止所有目标生产节点服务（等待 Node 与 DSH 子进程优雅退出），再停止 IM 服务。
    - 在代码仓外的 `$BACKUP_DIR` 完整备份：
      - IM SQLite 数据库一致性快照（优先 `sqlite3 "$IM_DB_PATH" ".backup '$BACKUP_DIR/im.sqlite3'"`，并保留原 `-wal`/`-shm` 若存在）；
-     - 每个节点的 `OWNER_ROOT/config.yaml`（及 `operations.db` 若存在）。
+     - 每个节点的 `OWNER_ROOT/config.yaml`（及 `<dirname(config.yaml)>/.dsh-runtime/<node_id>/configuration.sqlite3` 若存在）。
    - 保留渠道凭据、聊天记录、记忆仓库、`.dsh-runtime/` 及所有无关配置原样不动。
 3. **一次性数据转换（停服状态下执行）**：
    - **更新 IM SQLite 数据库**（单事务 `BEGIN IMMEDIATE ... COMMIT`）：

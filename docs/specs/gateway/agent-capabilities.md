@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Agent Capabilities Specification
 
-> 对齐: feat-880
+> 对齐: refactor-881
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -289,11 +289,11 @@ PA 随当前安装版本提供可选的产品说明书 skill，覆盖 Web IM、G
 
 ### Requirement: PA 内置 skill 启动自举
 
-Gateway 随包提供 PA 产品说明书与当前产品定义的完整 Lark skill bundle。启动时，Gateway 以当前安装包原子同步至独立托管目录 `~/.nanoassistant/builtin-skills/`，按消费角色分为 `root/`（7 个仅主 Agent 可见的管家/治理类：`nano-memory`、`nano-proactive-care`、`nano-role-agreement`、`nano-agent-creation`、`nano-event-source-development`、`nano-ongoing-work`、`nanoassistant-docs`）、`shared/`（其余领域/执行类，主 Agent 与所有 Worker 共享）与 `personal/`（PA 专属 `tripai-skill`）；不再将随包内置 Skills 复制写入 `~/.nanoassistant/skills/` 或 `~/.agents/skills/`。这些目录是产品托管资源，本地修改和旧版本额外文件不保留；用户自己的全局 Skill 位于 `~/.agents/skills/` 完全不受影响。新建与默认发现中，随包内置 Skills 继续按各自角色/模式保持默认启用（`default_on`）并在设置页归入全局分组。资源刷新不改变 Agent 的 skills 选择。绑定 Feishu channel 的 Agent 按其 selection mode 发现可用的 Lark bundle，并默认沿用 Gateway 所在机器已登录的 Lark 用户身份；只有各 skill 的既有规则明确要求时才使用其他身份。Agent 的 `skills_selection_mode` 是判断是否物化 allowlist 的权威；历史缺席 mode 时仅在读取时按“非空 names 为 explicit、空 names 为 default”兼容。
+Gateway 随包提供 PA 产品说明书与当前产品定义的完整 Lark skill bundle。启动时，Gateway 以当前安装包原子同步至独立托管目录 `~/.nanoassistant/builtin-skills/`，按消费角色分为 `root/`（7 个仅主 Agent 可见的管家/治理类：`nano-memory`、`nano-proactive-care`、`nano-role-agreement`、`nano-agent-creation`、`nano-event-source-development`、`nano-ongoing-work`、`nanoassistant-docs`）、`shared/`（其余领域/执行类，主 Agent 与所有 Worker 共享）与 `personal/`（PA 专属 `tripai-skill`）；不再将随包内置 Skills 复制写入 `~/.nanoassistant/skills/` 或 `~/.agents/skills/`。这些目录是产品托管资源，本地修改和旧版本额外文件不保留；用户自己的全局 Skill 位于 `~/.agents/skills/` 完全不受影响。新建与默认发现中，随包内置 Skills 继续按各自角色/模式保持默认启用（`default_on`）并在设置页归入全局分组。资源刷新与飞书渠道调和均不改变 Agent 已保存的 Skill 禁用名单。绑定 Feishu channel 的 Agent 按单一禁用名单语义发现未被禁用的 Lark bundle，并默认沿用 Gateway 所在机器已登录的 Lark 用户身份；只有各 skill 的既有规则明确要求时才使用其他身份。
 
 #### Scenario: 内置 Computer Use Skill
 
-- **WHEN** Agent 使用默认 Skill 发现配置，或其显式配置允许 `cua-driver`
+- **WHEN** Agent 未将 `cua-driver` 列入禁用名单
 - **THEN** Agent 可发现并加载随包的官方 CuaDriver Skill 及其操作手册
 - **AND** 已启用宿主电脑操作的任务优先使用共享入口；独立 CLI 可用且 Agent 已启用 Bash 时，独立操作继续遵守原有 Shell 审核。
 
@@ -334,40 +334,17 @@ Gateway 随包提供 PA 产品说明书与当前产品定义的完整 Lark skill
 - **THEN** 两次完整 bundle 刷新按顺序执行，不逐 skill 交错
 - **AND** 先成功的刷新不被另一失败刷新回滚，Agent 不会发现混合版本 bundle
 
-#### Scenario: 显式 skill allowlist 不因资源刷新改变
+#### Scenario: 禁用名单不因资源刷新或飞书渠道调和改变
 
-- **GIVEN** 某 Agent 已保存 `explicit_allowlist` 并关闭部分内置 skills
-- **WHEN** Gateway 刷新资源、连接或重连 IM
-- **THEN** 该 Agent 的启用和关闭选择保持不变
+- **GIVEN** 某普通 Agent 或绑定飞书渠道的 Agent 已保存禁用名单（关闭了部分或全部内置 / Lark skills）
+- **WHEN** Gateway 刷新内置资源、连接或重连 IM，或启动/调和静态与托管的飞书渠道
+- **THEN** 该 Agent 已保存的禁用名单保持不变，不会重置为空，也不会被物化为白名单
 
-#### Scenario: 显式非空 allowlist 的飞书 Agent 获得完整 bundle
+#### Scenario: 绑定飞书渠道的 Agent 默认发现完整 Lark bundle
 
-- **GIVEN** 飞书绑定 Agent 的 mode 为 `explicit_allowlist`，且本地 skills names 非空并缺少一个或多个 Lark skill
-- **WHEN** Gateway 启动静态 `config.channels` 中的该飞书 channel，或调和 IM 托管的该飞书 channel
-- **THEN** Gateway 保留已有条目与 `explicit_allowlist` mode，并将完整 Lark skill bundle 加入 allowlist
-- **AND** 重复调和不会重复写入或重复列出 bundle skill
-
-#### Scenario: 默认发现的飞书 Agent 不物化 bundle
-
-- **GIVEN** 飞书绑定 Agent 的有效 mode 为 `default_discovery`
+- **GIVEN** 绑定飞书渠道的 Agent 未禁用 Lark bundle 技能
 - **WHEN** Gateway 启动或调和该飞书 channel
-- **THEN** Gateway 不将完整 bundle 物化写入该 allowlist
-- **AND** 该 Agent 仍按默认全局 skill discovery 发现内置 skills
-
-#### Scenario: 显式空 allowlist 不因飞书 channel 调和扩宽
-
-- **GIVEN** 飞书绑定 Agent 的 mode 为 `explicit_allowlist`，且 skills names 为空
-- **WHEN** Gateway 启动或调和该飞书 channel
-- **THEN** Gateway 保留显式空选择，不自动加入 Lark bundle
-- **AND** 该 Agent 的下一轮不因 channel 调和重新获得 Skill
-
-#### Scenario: 静态 Feishu Agent 的 IM profile ingress 保留完整 bundle
-
-- **GIVEN** Gateway 的静态 `config.channels` 绑定了一个 `explicit_allowlist` names 非空的 Feishu Agent
-- **AND** IM 中该 Agent 已存在一个尚未包含完整 Lark skill bundle 的 mirror profile
-- **WHEN** Gateway 连接、重连 IM，或接收该 Agent 的 `config.sync` profile 更新
-- **THEN** Gateway 将完整 Lark skill bundle 补齐到该 Agent 的显式 profile 后再应用到本地运行态
-- **AND** 该 Agent 后续会话仍可发现完整 Lark skill bundle，mode 仍为 `explicit_allowlist`
+- **THEN** 该 Agent 按单一禁用名单语义直接发现完整 Lark skill bundle，无需物化额外启用名单
 
 #### Scenario: 用户明确请求独立 Lark 事件监听
 
@@ -561,7 +538,7 @@ PA 为某 Agent 解析可选 Skill、prompt preview、下一轮新回复和 `ski
 
 ### Requirement: Workspace 和全局 Skill 使用禁用名单
 
-Agent 使用 `skills_selection_mode=explicit_denylist`，`skills` 保存禁用名称。配置界面仍以勾选表示启用；保存的是取消项，暂时缺失的禁用名称保留。工具白名单不受影响。
+Agent 统一采用单一禁用名单（`skills_selection_mode=explicit_denylist`），`skills` 保存禁用名称，空列表即表示默认发现并启用全部可用 Skill。配置界面仍以勾选表示启用；保存的是取消项，暂时缺失的禁用名称保留。不再支持 `explicit_allowlist`、`default_discovery` 或运行时在线自动迁移；存量历史旧模式配置通过一次性部署迁移转换，持久化读取遇到缺失或非 `explicit_denylist` 模式以及输入携带非空 `skills` 但省略模式时，运行时均显式报错拒绝。工具白名单不受影响。
 
 #### Scenario: 新建或复制导入的技能默认可用
 - **WHEN** 在 Agent 可发现的 Workspace 或共享全局 roots 新增有效 Skill
@@ -573,25 +550,20 @@ Agent 使用 `skills_selection_mode=explicit_denylist`，`skills` 保存禁用�
 - **THEN** 后续回复的目录、按名加载、显式命令、preview、distillation readiness 和 SlashPicker 一致排除该名称
 - **AND** 重启、重新扫描或同名技能重新创建不会自动启用；旧回复沿配置安全边界收口
 
-#### Scenario: 旧配置升级保留已有选择
-- **WHEN** 节点连接 IM 后迁移旧 default-discovery 或 explicit-allowlist 配置
-- **THEN** default 转为空禁用名单；allowlist 以该 Agent 迁移时的完整候选集合减去旧已选名称形成禁用名单，包括旧显式空名单
-- **AND** 经已有版本化配置操作同时提交 Node YAML、runtime 与 IM profile；离线不猜候选，已经迁移的配置不重复转换
-- **AND** 迁移后新增名称默认可用；旧配置没有记录候选历史，迁移只保证迁移当时已有候选的选择状态
-
 #### Scenario: 创建事实不覆盖用户禁用
 - **WHEN** 前台或后台成功创建 Skill 并产生知识更新事实
 - **THEN** 继续记录真实来源与通知，但不追加任何 Agent 的启用配置；是否可用由发现及禁用名单共同决定
 
 #### Scenario: 禁用蒸馏技能时明确不可用
-- **GIVEN** Agent 禁用了会话蒸馏 Skill，或离线旧模式的显式 allowlist 不包含它
+- **GIVEN** Agent 在禁用名单中禁用了会话蒸馏 Skill
 - **WHEN** 用户请求生成或蒸馏 Skill
 - **THEN** 返回明确的 distiller unavailable 结果，不因文件存在而放行
 
-#### Scenario: 离线历史配置保持原模式
-- **GIVEN** 节点尚未完成认证迁移
-- **WHEN** 节点离线工作或旧模式会话继续执行
-- **THEN** 历史 default discovery 保持发现行为，显式 allowlist 包括空名单仍按原选择限制；不凭缺失候选推断禁用名单
+#### Scenario: 一次性部署迁移历史旧模式并拒绝运行时旧模式
+- **GIVEN** 存量环境中存在旧的 `explicit_allowlist`、`default_discovery` 或缺失 mode 的配置
+- **WHEN** 经升级配套的一次性部署迁移转换为 `explicit_denylist` 后启动新版本；或若跳过迁移直接向新版本传入/载入旧模式（含持久化缺失 mode 或非空 `skills` 省略 mode）
+- **THEN** 经迁移后的 Agent 保持原有启用与关闭选择，此后新增 Skill 默认可用，且不再触发运行时在线迁移请求
+- **AND** 未迁移的旧模式存储记录或非法输入被新版本明确拒绝报错，绝不静默按黑名单反转执行
 
 ### Requirement: Agent 可在 workspace 自助安装原生工具
 
@@ -1072,7 +1044,7 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 
 #### Scenario: 新建、已有和旧配置升级
 - **WHEN** 普通长期 Agent 开始任务、恢复或升级配置
-- **THEN** 固定获得 skill-creator 的发现入口与简短学习触发指导，按需加载全文；旧 skill_creation=false 或 allowlist/denylist 不关闭这一个产品资产，不使旧合法配置无法启动。
+- **THEN** 固定获得 skill-creator 的发现入口与简短学习触发指导，按需加载全文；旧 `skill_creation=false` 或 Skill 禁用名单不关闭这一个产品资产，不使合法配置无法启动。
 - **AND** 其他 Skill 选择和底层工具权限保留；禁用真实操作工具时如实说明限制，Dreaming 不获得创建能力。
 
 ### Requirement: Dreaming 按交流与任务经历组织记忆

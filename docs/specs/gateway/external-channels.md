@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - External Channels Specification
 
-> 对齐: feat-803
+> 对齐: refactor-881
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -462,9 +462,9 @@ Gateway 收到来自飞书的用户消息后，尽力在内部 IM 创建或查�
 - **AND** IM 返回 accepted、already applied 或 applied-head 等价终态后才清除该 token
 
 #### Scenario: managed 更新保持稳定 channel 身份与 Agent 能力
-- **GIVEN** `feishu:<agent_id>` 已产生会话，且 Agent 使用显式非空 skill allowlist
+- **GIVEN** `feishu:<agent_id>` 已产生会话，且 Agent 已保存 Skill 禁用名单
 - **WHEN** 用户经 IM 新建或更新该飞书 channel
-- **THEN** 控制面 UUID 不改变 runtime channel name 或会话连续性，并幂等启用完整 Lark skill bundle
+- **THEN** 控制面 UUID 不改变 runtime channel name 或会话连续性；Agent 按单一禁用名单语义发现未被禁用的完整 Lark skill bundle，且既有禁用名单不被改写
 - **AND** 停用/删除不自动移除用户已有 skill
 
 #### Scenario: 更换 App ID 或重新扫码更换微信绑定后不继承旧身份状态

@@ -1,6 +1,6 @@
 # IM - Agents and Nodes Specification
 
-> 对齐: feat-880
+> 对齐: refactor-881
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -193,7 +193,7 @@ IM 持久化 Agent 配置并用 `profile_version` 做乐观锁；保存成功表
 
 ### Requirement: PA 产品说明书 skill 可默认启用和关闭
 
-Gateway 当前版本提供产品说明书 skill 时，IM 把它作为普通全局 skill 呈现在 Agent 配置中。新建 Agent 采用 Gateway 声明的默认选择；已有 Agent 的显式 skills 列表保持权威，资源刷新不改写选择。
+Gateway 当前版本提供产品说明书 skill 时，IM 把它作为普通全局 skill 呈现在 Agent 配置中。新建 Agent 默认不禁用产品说明书；已有 Agent 的 Skill 禁用名单保持权威，资源刷新不改写选择。
 
 #### Scenario: 新建 Agent 默认选中产品说明书
 
@@ -202,9 +202,9 @@ Gateway 当前版本提供产品说明书 skill 时，IM 把它作为普通全�
 
 #### Scenario: 已有显式选择不因升级改变
 
-- **GIVEN** 某 Agent 已保存不含产品说明书的显式 skills 列表
+- **GIVEN** 某 Agent 已在禁用名单中关闭产品说明书
 - **WHEN** Gateway 升级、刷新内置资源并重新连接 IM
-- **THEN** 该 Agent 原有选择保持不变，产品说明书显示为未选中
+- **THEN** 该 Agent 原有禁用选择保持不变，产品说明书显示为未选中
 
 #### Scenario: 用户关闭或重新开启产品说明书
 
@@ -379,12 +379,12 @@ operation-id 广告都不是可认领证据；任意一次正常 profile 更新�
 
 ### Requirement: node.register 首见 agent 时以上报种子值落库，且不伪造创建恢复凭据（bugfix-404-M2 / bugfix-467）
 
-IM 处理 `node.register` 时,对帧中**首次出现**(无既有 profile)的 agent,以帧内种子值落库: `workspace_root` 与 `workspace_is_default` 分别只取 `agent_workspaces` 与 `agent_workspace_is_default` 的 Gateway 声明；旧帧缺失任一值时保存为未知(`null`)，绝不从 IM 的 home 或 Agent ID 推导路径。skills / tool_allowlist 取 `agent_skills` / `agent_tool_allowlist` 上报值(帧未携带或单 agent 值非法时按空落库,兼容旧帧; 单 agent 值内混入非法项时仅丢弃非法项)。已存在 profile 的用户配置保持不被注册改写；仅尚未知的 workspace root/provenance 可由后续 Gateway 声明补全。帧可选的 `agent_create_operations` 仅在该 agent 首见、值对应 IM 已保留的同一 node/agent 创建 operation 时写入待认领标记；它不改变普通注册的语义，也不凭自身创建或重开恢复资格。
+IM 处理 `node.register` 时,对帧中**首次出现**(无既有 profile)的 agent,以帧内种子值落库: `workspace_root` 与 `workspace_is_default` 分别只取 `agent_workspaces` 与 `agent_workspace_is_default` 的 Gateway 声明；旧帧缺失任一值时保存为未知(`null`)，绝不从 IM 的 home 或 Agent ID 推导路径。skills / tool_allowlist 取 `agent_skills` / `agent_tool_allowlist` 上报值，且 Skill 选择模式仅接受 `explicit_denylist`：若帧内携带 `explicit_allowlist` / `default_discovery`，或省略 `agent_skills_selection_modes` 却携带非空 `agent_skills`，IM 必须拒绝该注册（防止旧节点白名单被静默反转为禁用名单）；仅当帧未携带 `agent_skills` 或为空数组且省略 mode 时按 `explicit_denylist` + 空列表落库。已存在 profile 的用户配置保持不被注册改写；仅尚未知的 workspace root/provenance 可由后续 Gateway 声明补全。帧可选的 `agent_create_operations` 仅在该 agent 首见、值对应 IM 已保留的同一 node/agent 创建 operation 时写入待认领标记；它不改变普通注册的语义，也不凭自身创建或重开恢复资格。
 
 #### Scenario: 首见 agent 用上报值落库
 - **GIVEN** IM 中无 agent X 的 profile
-- **WHEN** 收到 `node.register`,`agent_workspaces["X"]` 为非默认绝对路径 P, `agent_skills["X"]` 为技能列表 S,`agent_tool_allowlist["X"]` 为工具列表 T
-- **THEN** agent X 的 profile 落库 workspace_root=P、skills=S、tool_allowlist=T, `GET /im/v1/agents` 广播 P 且 `workspace_is_default=false`
+- **WHEN** 收到 `node.register`,`agent_workspaces["X"]` 为非默认绝对路径 P, `agent_skills["X"]` 为禁用技能列表 S、`agent_skills_selection_modes["X"]` 为 `explicit_denylist`, `agent_tool_allowlist["X"]` 为工具列表 T
+- **THEN** agent X 的 profile 落库 workspace_root=P、skills=S、skills_selection_mode=`explicit_denylist`、tool_allowlist=T, `GET /im/v1/agents` 广播 P 且 `workspace_is_default=false`
 
 #### Scenario: 已确认的 profile 不被重注册改写
 - **GIVEN** agent X 的 profile 已存在、其 workspace root/provenance 已由 Gateway 确认(含用户特意清空的 skills / tool_allowlist)
@@ -400,7 +400,12 @@ IM 处理 `node.register` 时,对帧中**首次出现**(无既有 profile)的 ag
 #### Scenario: 旧帧未声明 workspace 时保持未知
 - **GIVEN** IM 中无 agent Y 的 profile
 - **WHEN** 收到不含 `agent_workspaces` / `agent_skills` / `agent_tool_allowlist` 字段的 `node.register`
-- **THEN** agent Y 的 `workspace_root` 与 `workspace_is_default` 均为 `null`,skills / tool_allowlist 落库为空
+- **THEN** agent Y 的 `workspace_root` 与 `workspace_is_default` 均为 `null`,skills / tool_allowlist 落库为空且 `skills_selection_mode` 为 `explicit_denylist`
+
+#### Scenario: 拒绝旧模式或省略模式却携带非空技能列表的注册种子
+- **GIVEN** 某节点在 `node.register` 帧中上报了 `explicit_allowlist` / `default_discovery`，或省略了 `agent_skills_selection_modes` 却携带非空 `agent_skills`
+- **WHEN** IM 校验该 `node.register` 帧
+- **THEN** IM 拒绝本次注册并返回明确校验错误，不将该非空技能列表静默按 `explicit_denylist` 落库
 
 ### Requirement: agent workspace_root 创建后不可经配置更新修改（bugfix-404-M2）
 
@@ -956,7 +961,7 @@ Agent 目录、详情与创建页导航中的条目沿用同一设备名称优�
 
 ### Requirement: 配置 API 表达 Skill 禁用名单与旧选择模式
 
-Agent profile 的公开配置与保存结果表达 Skill selection mode：explicit denylist 的 names 是禁用名称；勾选代表启用，首次单项或分组编辑保存取消项。尚未迁移的 default discovery / explicit allowlist 按既有语义读取；认证节点上线后以真实候选迁移。
+Agent profile 的公开配置、创建默认值与保存结果统一表达单一 Skill 禁用名单语义（`skills_selection_mode=explicit_denylist`）：`skills` 保存禁用名称，空列表表示默认启用全部已发现 Skill；勾选代表启用，单项或分组编辑保存取消项。Web、iOS、配置创建 API 与 PA 聊天创建（`agent_creation`）均默认初始化为空禁用名单。系统不再接受或兼容 `explicit_allowlist`、`default_discovery` 及在线 `skills/migrate` 迁移接口：HTTP 配置与预览入口收到旧模式或携带非空 `skills`/`skill_ids` 却省略模式时返回 `422` 校验错误；非 HTTP RPC 与持久化存储读取遇到未迁移的旧模式或缺失模式时返回明确校验错误，绝不静默反转。
 
 #### Scenario: 显式空选择在配置页和后续回复中一致
 - **GIVEN** 用户在 Agent 配置页显式取消所有 Skill 并保存成功
@@ -969,11 +974,10 @@ Agent profile 的公开配置与保存结果表达 Skill selection mode：explic
 - **WHEN** 用户在 Agent 配置页成功禁用部分或全部当前 Skill 后立即回到该聊天
 - **THEN** SlashPicker 重新解析候选，不在缓存有效期内继续显示已禁用 Skill
 
-#### Scenario: 只读 mirror 保留旧模式，认证迁移单独提交
-- **GIVEN** 某历史 Agent 的 Gateway YAML 与 IM mirror profile 未携带 selection mode
-- **WHEN** IM 只读 mirror profile
-- **THEN** 只读响应保留历史缺席状态，前端仍按有效语义呈现
-- **AND** 只读本身不写 YAML；认证节点重连后的独立迁移使用真实候选和版本化配置操作写入禁用名单
+#### Scenario: 全入口默认初始化为空禁用名单并拒绝历史旧模式
+- **WHEN** 用户通过 Web、iOS、配置创建 API 或 PA 聊天 `agent_creation` 创建独立 Agent（未显式禁用 Skill）；或外部调用方提交 `explicit_allowlist` / `default_discovery`，或在携带非空 `skills` / `skill_ids` 时省略 `skills_selection_mode`
+- **THEN** 新建 Agent 均以空禁用名单（`explicit_denylist` + `[]`）落库并应用到节点，此后新增 Skill 默认可用
+- **AND** HTTP 配置与预览入口拒绝上述非法模式请求并返回 `422`，非 HTTP RPC 与存储读取边界显式报错，已下线的在线 `skills/migrate` 接口不再暴露
 
 ### Requirement: 电脑端更新由 owner 主动发起并显示真实结果
 

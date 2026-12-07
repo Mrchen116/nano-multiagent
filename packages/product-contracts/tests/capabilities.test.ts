@@ -222,10 +222,11 @@ describe('capability selections', () => {
   });
 
   it('rejects legacy skill modes and non-empty skills without explicit_denylist mode', () => {
-    for (const legacyMode of ['explicit_allowlist', 'default_discovery']) {
+    for (const legacyMode of ['explicit_allowlist', 'default_discovery', '', '   ']) {
       expect(() => canonicalAgentConfiguration({ agent_id: 'a', skills: [], skills_selection_mode: legacyMode })).toThrow(/skills_selection_mode/);
       expect(() => parseAgentConfigurationFields({ agent_id: 'a', skills: [], skills_selection_mode: legacyMode })).toThrow(/skills_selection_mode/);
     }
+    expect(() => canonicalAgentConfiguration({ agent_id: 'a', skills: [], skills_selection_mode: 123 as unknown as string })).toThrow(/skills_selection_mode/);
     expect(() => canonicalAgentConfiguration({ agent_id: 'a', skills: ['only-one'] })).toThrow(/skills_selection_mode/);
     expect(() => canonicalAgentConfiguration({ agent_id: 'a', skills: ['only-one'], skills_selection_mode: null })).toThrow(/skills_selection_mode/);
     expect(() => parseAgentConfigurationFields({ agent_id: 'a', skills: ['only-one'] })).toThrow(/skills_selection_mode/);

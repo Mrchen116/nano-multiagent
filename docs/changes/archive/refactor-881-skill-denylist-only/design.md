@@ -131,7 +131,7 @@ flowchart LR
 - **决定**：**所有存量 IM 数据库（`agent_profiles` + `agent_settings_snapshots`）与节点 `config.yaml` 的旧模式转换，统一按 [deployment-prompt.md](deployment-prompt.md) 在停服升级窗口一次性执行，不在 Node 或 IM 进程启动路径新增一次性迁移代码。**
 - **关键口径**：
   - 覆盖普通 Agent、PA、已删墓碑行（`agent_deletions`）与 `is_stale=1` 离线行；
-  - 停服前同时核查 IM `agent_config_operations` 与各节点本地 `operations.db` 无 `pending` 在途配置操作；
+  - 停服前同时核查 IM `agent_config_operations` 与各节点本地 `.dsh-runtime/<node_id>/configuration.sqlite3` 无 `pending` 在途配置操作；
   - 对所有旧模式快照（含先前已在线迁完但仍滞留旧 `skills_selection_mode` 的 `agent_settings_snapshots` 行）全量清理；
   - 备份必须落在代码仓外的受保护部署备份目录；
   - 候选集离线扫描口径严格对齐已合入的 `feat-880` 三平面目录及角色/模式过滤规则。
@@ -221,9 +221,9 @@ sequenceDiagram
 
 ## 一次性部署迁移
 
-存在一次性生产历史数据迁移需求，完整操作步骤、SQL 盘点与跳过判据、节点 `operations.db` 检查、`feat-880` 候选目录口径、幂等与回滚闭环见 [deployment-prompt.md](deployment-prompt.md)。
+存在一次性生产历史数据迁移需求，完整操作步骤、SQL 盘点与跳过判据、节点 `configuration.sqlite3` 检查、`feat-880` 候选目录口径、幂等与回滚闭环见 [deployment-prompt.md](deployment-prompt.md)。
 - **旧状态 → 目标状态**：IM 数据库 `agent_profiles` 与各节点 `OWNER_ROOT/config.yaml` 中仍处于 `explicit_allowlist`、`default_discovery` 或 `skills_selection_mode IS NULL` 的历史记录（含普通 Agent、PA、墓碑行与 `is_stale=1` 离线行），一次性转换为 `skills_selection_mode = 'explicit_denylist'` + 对应禁用名单，并全量清理 `agent_settings_snapshots` 中残余旧模式 `configuration` 快照。
-- **执行时机与前提**：仅在包含 `refactor-881` 完整 M1 实现且隔离副本迁移/幂等/回滚验证通过的版本发布时，由获授权部署 Agent 在停服升级窗口内先盘点、确认无在途配置操作（含 IM 与节点 `operations.db`）、仓外备份后再执行迁移与切换。
+- **执行时机与前提**：仅在包含 `refactor-881` 完整 M1 实现且隔离副本迁移/幂等/回滚验证通过的版本发布时，由获授权部署 Agent 在停服升级窗口内先盘点、确认无在途配置操作（含 IM 与节点 `configuration.sqlite3`）、仓外备份后再执行迁移与切换。
 
 ## Runbook for Reviewer
 
