@@ -189,3 +189,130 @@ it("declutters TaskDetailDrawer with clickable Agent avatar popover and floating
     "/settings/agents/pa_demo?view=work",
   );
 });
+
+it("renders structured event_cue, external_state, and human_reply with wait_asked_user clearly and offers quick Close on waiting drawer", async () => {
+  setLanguage("zh");
+  const { rerender } = render(
+    <TaskWaitInfo
+      wait={{
+        reason: "明天 XX 找我时帮看机票",
+        kind: "event_cue",
+        condition: "2026-12-08 当天 XX 联系主人",
+        expires_at: "2026-12-08T23:59:59+08:00",
+        source_message_ids: ["01abc2ef"],
+      }}
+    />,
+  );
+  expect(screen.getByText("触发条件")).toBeVisible();
+  expect(screen.getByText(/2026-12-08 当天 XX 联系主人/)).toBeVisible();
+  expect(screen.getByText(/截至/)).toBeVisible();
+
+  rerender(
+    <TaskWaitInfo
+      wait={{
+        reason: "审批单尚未通过",
+        kind: "external_state",
+        condition: "预算审批状态变为 approved",
+      }}
+    />,
+  );
+  expect(screen.getByText("外部状态")).toBeVisible();
+  expect(screen.getByText(/预算审批状态变为 approved/)).toBeVisible();
+
+  rerender(
+    <TaskWaitInfo
+      wait={{
+        reason: "确认方案 A 还是 B？",
+        kind: "human_reply",
+        asked_user_id: "u-alice",
+      }}
+      waitAskedUser={{ type: "user", id: "u-alice", display_name: "Alice" }}
+    />,
+  );
+  expect(screen.getByText("等待 Alice 回复")).toBeVisible();
+
+  // Waiting drawer shows quick Close action alongside Resume/Pause/Stash
+  const onAct = vi.fn(async (fn: () => Promise<unknown>) => { await fn(); });
+  const writes: any[] = [];
+  useAuthStore.getState().setSession({ access_token: TEST_ACCESS_TOKEN, user: TEST_AUTH_USER });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        writes.push(JSON.parse(String(init.body)));
+        return Response.json({ graph_id: "tg_w", revision: 2 });
+      }
+      return Response.json({ state: "idle" });
+    }),
+  );
+  const waitingNode: TaskNode = {
+    id: "n1",
+    container_id: null,
+    title: "XX 明天找我时帮看机票",
+    description: "",
+    mode: "none",
+    status: "waiting",
+    assignee: { type: "agent", id: "pa_demo", display_name: "PA" },
+    created_by: { type: "user", id: "u1", display_name: "Owner" },
+    result: "",
+    derived_from_id: null,
+    selected_candidate_id: null,
+    selection_reason: "",
+    links: [],
+    order: 0,
+    created_at: "2026-12-07T00:00:00Z",
+    updated_at: "2026-12-07T00:00:00Z",
+    updated_by: "PA",
+    last_chat_id: null,
+    last_chat_title: null,
+    can_edit: true,
+    wait: {
+      reason: "若 XX 明天联系则帮查机票",
+      kind: "event_cue",
+      condition: "XX 联系主人",
+      expires_at: "2026-12-08T23:59:59+08:00",
+    },
+  };
+  const waitingGraph: TaskGraph = {
+    schema_version: 2,
+    graph_id: "tg_w",
+    root_node_id: "n1",
+    revision: 1,
+    created_at: "2026-12-07T00:00:00Z",
+    updated_at: "2026-12-07T00:00:00Z",
+    updated_by: "PA",
+    relative_url: "/tasks/tg_w",
+    conversation: { id: "c_pa", title: "PA", visibility: "private", dissolved_at: null, is_member: true, can_write: true },
+    nodes: [waitingNode],
+    dependencies: [],
+  };
+  const client = createTestQueryClient({ queries: { gcTime: 0 } });
+  render(
+    withMemoryRouter(
+      client,
+      <TaskDetailDrawer
+        graph={waitingGraph}
+        node={waitingNode}
+        busy={false}
+        error=""
+        onClose={() => {}}
+        onSelect={() => {}}
+        onEnter={() => {}}
+        onDiscuss={() => {}}
+        onCopy={() => {}}
+        onEdit={() => {}}
+        onAct={onAct}
+      />,
+    ),
+  );
+  const drawer = await screen.findByRole("dialog", { name: "节点详情" });
+  const closeButtons = within(drawer).getAllByRole("button", { name: "关闭" });
+  // Action row Close button (last one, distinct from top-right X icon)
+  await userEvent.click(closeButtons[closeButtons.length - 1]!);
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0].operations).toContainEqual({
+    op: "update_task",
+    node_id: "n1",
+    patch: { status: "closed" },
+  });
+});

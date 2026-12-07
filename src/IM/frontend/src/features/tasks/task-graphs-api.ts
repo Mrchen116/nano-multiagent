@@ -7,8 +7,8 @@ import { useAuthStore } from "../auth/auth-store";
 
 import { fullTaskGraph, taskHttp, type TaskGraphOperation, type TaskFocusSection, type TaskFocusResponse, type TaskGraph, type TaskGraphSummary } from '@nano/product-contracts/im-task-http';
 import type { TaskCardRef } from '@nano/product-contracts/task-graphs';
-export { TASK_MODES, TASK_STATUSES, isTaskStatus as isKnownTaskStatus } from '@nano/product-contracts/task-graphs';
-export type { TaskMode, TaskStatus, TaskWait, TaskCardRef } from '@nano/product-contracts/task-graphs';
+export { TASK_MODES, TASK_STATUSES, TASK_WAIT_KINDS, isTaskStatus as isKnownTaskStatus, isTaskWaitKind } from '@nano/product-contracts/task-graphs';
+export type { TaskMode, TaskStatus, TaskWait, TaskWaitKind, TaskCardRef } from '@nano/product-contracts/task-graphs';
 export type {
   DirectCounts, TaskActivity, TaskActor, TaskConversation, TaskDependency, TaskFocusGoalItem, TaskFocusResponse, TaskFocusSection,
   TaskGoalStageSummary, TaskGraph, TaskGraphList, TaskGraphOperation, TaskGraphSummary, TaskNode, TaskWaitHealth,

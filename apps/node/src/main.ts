@@ -1076,6 +1076,7 @@ logicalClock = LogicalClockController.fromEnvironment({
     );
   },
   tickNode: async nowMs => {
+    await tasks.expireDueEventCues(nowMs);
     await heartbeat.tick(undefined, false, nowMs);
     await proactiveCoordinator.tick(nowMs);
   },
@@ -1083,6 +1084,7 @@ logicalClock = LogicalClockController.fromEnvironment({
 });
 if (logicalClock) {
   const readLogicalNow = () => logicalClock!.now();
+  tasks.useClock(readLogicalNow);
   heartbeat.useClock(readLogicalNow);
   proactiveCoordinator.useClock(readLogicalNow);
 }
@@ -1245,6 +1247,7 @@ void workerModelCatalog.snapshot().then(items => {
   if (needsWarm && !stopping) return refreshWorkerCatalogAndBroadcast('if-changed', items);
 }).catch(reportError);
 void relay.start().catch(reportError);
+tasks.startExpiryWatcher(reportError);
 heartbeat.start();
 proactiveCoordinator.start();
 const taskWatch=setInterval(()=>{
@@ -1265,7 +1268,7 @@ async function stop() {
   for (const close of [
     ()=>logicalClock?.close(), ()=>capabilityRequests.cancelAll(), ()=>deletions.close(), ()=>inspector.close(),
     ()=>workSync.stop(), ()=>updater.close(), ()=>wechatLogin?.stop(), ()=>modelSetup.stop(), ()=>managed.stop(), ()=>managedEventSources.stop(),
-    ()=>proactiveCoordinator.stop(), ()=>heartbeat.stop(), ()=>knowledge.stop(), ()=>workflows.stop(),
+    ()=>tasks.stopExpiryWatcher(), ()=>proactiveCoordinator.stop(), ()=>heartbeat.stop(), ()=>knowledge.stop(), ()=>workflows.stop(),
     ()=>runtime.shutdown(), ()=>workerApprovals.stop(),
   ]) await finish(close);
   for (const agent of agents) {

@@ -415,7 +415,7 @@ struct TaskGraphView: View {
                             .font(.caption2).foregroundStyle(NanoTheme.muted)
                     }
                     if node.status == "waiting" {
-                        TaskWaitView(wait: node.wait, health: node.wait_health, compact: true)
+                        TaskWaitView(wait: node.wait, waitAskedUser: node.wait_asked_user, health: node.wait_health, compact: true)
                     }
                     TaskActorLabel(actor: node.assignee, size: 20, compact: true)
                 }
@@ -679,30 +679,39 @@ struct TaskNodeView: View {
                     }
 
                     if node.status == "waiting" {
-                        TaskWaitView(wait: node.wait, health: node.wait_health)
+                        TaskWaitView(wait: node.wait, waitAskedUser: node.wait_asked_user, health: node.wait_health)
                     }
 
                     if node.can_edit == true && ["waiting", "paused", "backlog", "in_review"].contains(node.status) {
-                        HStack(spacing: 8) {
-                            if node.status == "in_review" {
-                                Button(L("确认完成", "Confirm done")) { Task { await changeStatus("done") } }
-                                    .buttonStyle(.borderedProminent)
-                            }
-                            if node.status == "backlog" {
-                                Button(L("↑ 提上日程", "↑ Schedule")) { Task { await changeStatus("todo") } }
-                                    .buttonStyle(.borderedProminent)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                if node.status == "in_review" {
+                                    Button(L("确认完成", "Confirm done")) { Task { await changeStatus("done") } }
+                                        .buttonStyle(.borderedProminent)
+                                }
+                                if node.status == "backlog" {
+                                    Button(L("↑ 提上日程", "↑ Schedule")) { Task { await changeStatus("todo") } }
+                                        .buttonStyle(.borderedProminent)
+                                }
+                                if ["waiting", "paused"].contains(node.status) {
+                                    Button(L("恢复推进", "Resume")) { Task { await changeStatus("doing") } }
+                                        .buttonStyle(.bordered)
+                                }
+                                if node.status == "waiting" {
+                                    Button(L("暂缓", "Pause")) { Task { await changeStatus("paused") } }
+                                        .buttonStyle(.bordered)
+                                }
                             }
                             if ["waiting", "paused"].contains(node.status) {
-                                Button(L("恢复推进", "Resume")) { Task { await changeStatus("doing") } }
-                                    .buttonStyle(.bordered)
-                            }
-                            if node.status == "waiting" {
-                                Button(L("暂缓", "Pause")) { Task { await changeStatus("paused") } }
-                                    .buttonStyle(.bordered)
-                            }
-                            if ["waiting", "paused"].contains(node.status) {
-                                Button(L("先存着", "Stash")) { Task { await changeStatus("backlog") } }
-                                    .buttonStyle(.bordered)
+                                HStack(spacing: 8) {
+                                    Button(L("先存着", "Stash")) { Task { await changeStatus("backlog") } }
+                                        .buttonStyle(.bordered)
+                                    if node.status == "waiting" {
+                                        Button(L("关闭", "Close")) { Task { await changeStatus("closed") } }
+                                            .buttonStyle(.bordered)
+                                            .tint(NanoTheme.muted)
+                                    }
+                                }
                             }
                         }
                         .controlSize(.small)

@@ -19,30 +19,139 @@ import {
 } from "../chat/components/avatar";
 import {
   getTaskRuntime,
+  isTaskWaitKind,
   type TaskActor,
   type TaskWait,
   type TaskWaitHealth,
+  type TaskWaitKind,
 } from "./task-graphs-api";
 import { actorName } from "./task-progress";
 
+/** Resolve effective waiting category from explicit kind with legacy fallback inference. */
+export function effectiveWaitKind(wait?: TaskWait | null): TaskWaitKind | null {
+  if (!wait) return null;
+  if (wait.kind && isTaskWaitKind(wait.kind)) return wait.kind;
+  if (wait.asked_user_id) return "human_reply";
+  if (wait.schedule_id || wait.next_check_at) return "scheduled";
+  return null;
+}
+
+/** Format an ISO-8601 timestamp compactly as local month/day + hour:minute. */
+export function formatShortWaitTime(iso: string | null | undefined, lang: string): string {
+  if (!iso) return "";
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return "";
+  return parsed.toLocaleString(lang, {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/** Compact waiting chips shown alongside the unified Waiting status badge on cards. */
+export function TaskWaitSummaryMeta({
+  wait,
+  waitAskedUser,
+}: {
+  wait?: TaskWait | null;
+  waitAskedUser?: TaskActor | null;
+}) {
+  const { t, i18n } = useTranslation();
+  if (!wait) return null;
+  const kind = effectiveWaitKind(wait);
+  const askedDisplayName = actorName(waitAskedUser);
+  const expiresLabel = formatShortWaitTime(wait.expires_at, i18n.language);
+  const nextCheckLabel = wait.next_check_at
+    ? new Date(wait.next_check_at).toLocaleString(i18n.language)
+    : "";
+  const conditionText = wait.condition?.trim() || "";
+  const reasonText = wait.reason?.trim() || "";
+
+  let kindTag = "";
+  let primaryChip = reasonText;
+  if (kind === "human_reply") {
+    if (askedDisplayName) kindTag = t("tasks.wait.waitingForUser", { name: askedDisplayName });
+  } else if (kind === "event_cue") {
+    kindTag = t("tasks.wait.kindEventCue");
+    primaryChip = conditionText || reasonText;
+  } else if (kind === "external_state") {
+    kindTag = t("tasks.wait.kindExternalState");
+    primaryChip = conditionText || reasonText;
+  }
+
+  return (
+    <>
+      {kindTag && <span className="tasks-meta-tag">{kindTag}</span>}
+      {primaryChip && <span className="tasks-wait-chip">{primaryChip}</span>}
+      {nextCheckLabel && (
+        <span className="tasks-meta-tag">
+          {t("tasks.wait.nextCheck")} · {nextCheckLabel}
+        </span>
+      )}
+      {expiresLabel && (
+        <span className="tasks-meta-tag">
+          {t("tasks.wait.expiresShort", { time: expiresLabel })}
+        </span>
+      )}
+    </>
+  );
+}
+
 export function TaskWaitInfo({
   wait,
+  waitAskedUser,
   health,
   compact = false,
 }: {
   wait?: TaskWait;
+  waitAskedUser?: TaskActor | null;
   health?: TaskWaitHealth;
   compact?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const hasSchedule = Boolean(wait?.schedule_id || wait?.next_check_at || health);
   const state = health?.state ?? "unknown";
+  const kind = effectiveWaitKind(wait);
+  const askedDisplayName = actorName(waitAskedUser);
+  const conditionText = wait?.condition?.trim() || "";
+  const reasonText = wait?.reason?.trim() || "";
+  const expiresLabel = formatShortWaitTime(wait?.expires_at, i18n.language);
+
+  const headingLabel =
+    kind === "human_reply"
+      ? askedDisplayName
+        ? t("tasks.wait.waitingForUser", { name: askedDisplayName })
+        : t("tasks.wait.questionLabel")
+      : kind === "event_cue"
+        ? t("tasks.wait.kindEventCue")
+        : kind === "external_state"
+          ? t("tasks.wait.kindExternalState")
+          : kind === "scheduled"
+            ? t("tasks.wait.kindScheduled")
+            : t(wait?.asked_user_id ? "tasks.wait.questionLabel" : "tasks.wait.reason");
+
   return (
     <div className={`tasks-wait${compact ? " tasks-wait--compact" : ""}`}>
-      {!compact && (
-        <strong>{t(wait?.asked_user_id ? "tasks.wait.questionLabel" : "tasks.wait.reason")}</strong>
+      {!compact && <strong>{headingLabel}</strong>}
+      {conditionText && (
+        <span className="tasks-wait-condition">
+          {compact
+            ? `${kind === "external_state" ? t("tasks.wait.kindExternalState") : t("tasks.wait.kindEventCue")}: `
+            : kind === "event_cue"
+              ? ""
+              : `${t("tasks.wait.conditionLabel")}: `}
+          {conditionText}
+        </span>
       )}
-      <span className="tasks-wait-reason">{wait?.reason || t("tasks.wait.reasonUnavailable")}</span>
+      {(!conditionText || reasonText !== conditionText) && (
+        <span className="tasks-wait-reason">{reasonText || t("tasks.wait.reasonUnavailable")}</span>
+      )}
+      {expiresLabel && (
+        <span className="tasks-wait-expires">
+          {t("tasks.wait.expiresShort", { time: expiresLabel })}
+        </span>
+      )}
       {hasSchedule && state !== "valid" && (!compact || health) && (
         <span className="tasks-wait-diagnostic">{t(`tasks.wait.${state}`)}</span>
       )}

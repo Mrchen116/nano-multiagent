@@ -569,11 +569,8 @@ struct TasksView: View {
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(NanoTheme.ink)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if item.status == "waiting", let reason = item.wait?.reason, !reason.isEmpty {
-                        Text(reason)
-                            .font(.caption)
-                            .foregroundStyle(NanoTheme.muted)
-                            .lineLimit(3)
+                    if item.status == "waiting" {
+                        EmptyView()
                     } else if ["in_review", "done"].contains(item.status), let res = item.result, !res.isEmpty {
                         Text(res)
                             .font(.caption)
@@ -976,12 +973,25 @@ struct TasksView: View {
                 Spacer(minLength: 0)
             }
             if item.status == "waiting", let wait = item.wait {
-                HStack(spacing: 6) {
-                    Image(systemName: "clock").font(.caption2)
-                    Text(wait.reason).lineLimit(2)
-                    if let next = wait.next_check_at, !next.isEmpty {
-                        Text("·")
-                        NanoDateTime(value: next)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "clock").font(.caption2).padding(.top, 2)
+                        Text(taskWaitSummaryLine(wait: wait, askedUser: item.wait_asked_user))
+                            .lineLimit(2)
+                    }
+                    if (wait.next_check_at?.isEmpty == false) || (wait.expires_at?.isEmpty == false) {
+                        HStack(spacing: 6) {
+                            if let next = wait.next_check_at, !next.isEmpty {
+                                Text(L("下次检查 ·", "Next check ·"))
+                                NanoDateTime(value: next)
+                            }
+                            if let expires = wait.expires_at, !expires.isEmpty {
+                                Text(L("截至", "Until"))
+                                NanoDateTime(value: expires)
+                            }
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(NanoTheme.muted)
                     }
                 }
                 .font(.caption)

@@ -47,9 +47,36 @@ struct TaskEditorView: View {
 
     private var dirty: Bool { draft != initialDraft || conversationID != initialConversationID || parentMode != "dag" }
     private var reworking: Bool { baseline?.status == "done" && draft.status == "doing" }
+    private var showWaitingFields: Bool { node != nil && baseline?.status == "waiting" && draft.status == "waiting" }
     private var proposalIncomplete: Bool {
         guard draft.status == "proposed" else { return false }
         return draft.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private static func parseWaitDate(_ iso: String?) -> Date? {
+        guard let iso, !iso.isEmpty else { return nil }
+        let withFrac = ISO8601DateFormatter()
+        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let parsed = withFrac.date(from: iso) { return parsed }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: iso)
+    }
+
+    private static func formatWaitDate(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.string(from: date)
+    }
+
+    private var waitExpiresBinding: Binding<Date> {
+        Binding(
+            get: { Self.parseWaitDate(draft.waitExpiresAt) ?? Date().addingTimeInterval(24 * 3600) },
+            set: { nextDate in
+                draft.waitExpiresAt = Self.formatWaitDate(nextDate)
+                draft.waitExpiresDirty = true
+            }
+        )
     }
 
     var body: some View {
@@ -98,6 +125,44 @@ struct TaskEditorView: View {
                         .overlay(alignment: .top) { Divider() }
                         .overlay(alignment: .bottom) { Divider() }
 
+                    if showWaitingFields {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text(L("等待条件设置", "Waiting settings"))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(NanoTheme.ink)
+                            field(L("等待说明 · 必填", "Waiting reason · required"),
+                                  prompt: L("说明当前卡点、待回复问题或跟进背景", "Describe the blocker, question, or follow-up context"),
+                                  text: $draft.waitReason,
+                                  key: "waitReason")
+                            field(L("触发/解除条件", "Trigger / release condition"),
+                                  prompt: L("例如：明天对方发来消息或外部审批通过时", "e.g. When they reach out tomorrow or approval passes"),
+                                  text: $draft.waitCondition,
+                                  key: "waitCondition")
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(L("截止时间", "Expires at")).font(.subheadline).foregroundStyle(NanoTheme.muted)
+                                if let exp = draft.waitExpiresAt, !exp.isEmpty {
+                                    DatePicker(L("截止时间", "Expires at"), selection: waitExpiresBinding, displayedComponents: [.date, .hourAndMinute])
+                                        .labelsHidden()
+                                    Button(L("清除截止时间", "Clear deadline"), role: .destructive) {
+                                        draft.waitExpiresAt = nil
+                                        draft.waitExpiresDirty = true
+                                    }
+                                    .font(.caption)
+                                } else {
+                                    Button {
+                                        draft.waitExpiresAt = Self.formatWaitDate(Date().addingTimeInterval(24 * 3600))
+                                        draft.waitExpiresDirty = true
+                                    } label: {
+                                        Label(L("设置截止时间", "Set deadline"), systemImage: "calendar.badge.plus")
+                                            .font(.subheadline)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+                    }
+
                     field(draft.status == "proposed" ? L("任务说明 · 必填", "Task description · required") : L("任务说明", "Task description"),
                           prompt: draft.status == "proposed" ? L("说明提议原因与批准后具体执行的动作", "State why this matters and what runs once approved") : L("补充背景要求与具体做法", "Add context and instructions"),
                           text: $draft.description,
@@ -143,7 +208,7 @@ struct TaskEditorView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button { focusedField = nil; Task { await save() } } label: {
                         if busy { ProgressView() } else { Text(L("保存", "Save")).fontWeight(.semibold) }
-                    }.disabled(busy || needsRefresh || cannotSave || comparison != nil || proposalIncomplete || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || conversationID.isEmpty)
+                    }.disabled(busy || needsRefresh || cannotSave || comparison != nil || proposalIncomplete || draft.needsWaitReason(after: baseline) || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || conversationID.isEmpty)
                 }
                 ToolbarItemGroup(placement: .keyboard) { Spacer(); Button(L("收起键盘", "Hide keyboard")) { focusedField = nil } }
             }
@@ -237,6 +302,10 @@ struct TaskEditorView: View {
         if draft.needsReworkReason(after: baseline) {
             error = L("从完成恢复进行中，请填写返工原因。", "Provide a rework reason before reopening completed work.")
             showingNote = true; focusedField = "note"; return
+        }
+        if draft.needsWaitReason(after: baseline) {
+            error = L("等待中状态需要填写等待说明。", "Waiting status requires a waiting reason.")
+            focusedField = "waitReason"; return
         }
         busy = true; error = nil
         var body: [String: JSONValue]

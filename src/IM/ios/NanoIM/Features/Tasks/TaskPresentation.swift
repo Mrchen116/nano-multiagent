@@ -69,23 +69,59 @@ struct TaskProposalButtons: View {
 
 struct TaskWaitView: View {
     let wait: TaskWait?
+    var waitAskedUser: ActorRef? = nil
     let health: TaskWaitHealth?
     var compact = false
-    private var hasTimer: Bool { wait?.schedule_id != nil }
+    private var hasTimer: Bool {
+        wait?.schedule_id != nil || (wait?.next_check_at?.isEmpty == false) || health != nil
+    }
     private var state: String { health?.state ?? (hasTimer ? "unknown" : "none") }
+    private var headingText: String {
+        switch wait?.effectiveKind {
+        case .humanReply:
+            let name = waitAskedUser?.taskName ?? L("对方", "the other person")
+            return L("等待 \(name) 回复", "Waiting on \(name)")
+        case .eventCue:
+            return L("触发条件", "Trigger condition")
+        case .externalState:
+            return L("外部状态", "External state")
+        case .scheduled:
+            return L("定时跟进", "Scheduled check")
+        case nil:
+            return wait?.asked_user_id != nil
+                ? L("待回复问题", "Awaiting your reply")
+                : L("当前等待原因与复查安排", "Waiting reason and follow-up")
+        }
+    }
 
     var body: some View {
+        let condition = wait?.condition?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let reason = wait?.reason.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         VStack(alignment: .leading, spacing: compact ? 4 : 8) {
             if !compact {
-                Text(wait?.asked_user_id != nil
-                     ? L("待回复问题", "Awaiting your reply")
-                     : L("当前等待原因与复查安排", "Waiting reason and follow-up"))
+                Text(headingText)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.orange)
             }
-            Text(wait?.reason ?? L("等待原因暂不可用", "Waiting reason unavailable"))
-                .lineLimit(compact ? 2 : nil)
-                .fixedSize(horizontal: false, vertical: true)
+            if !condition.isEmpty {
+                Text((compact ? L("触发条件：", "Condition: ") : L("触发/解除条件：", "Condition: ")) + condition)
+                    .font((compact ? Font.caption : Font.subheadline).weight(.semibold))
+                    .foregroundStyle(Color(red: 0.60, green: 0.38, blue: 0.09))
+                    .lineLimit(compact ? 2 : nil)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if condition.isEmpty || reason != condition {
+                Text(reason.isEmpty ? L("等待原因暂不可用", "Waiting reason unavailable") : reason)
+                    .lineLimit(compact ? 2 : nil)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let expires = wait?.expires_at, !expires.isEmpty {
+                HStack(spacing: 4) {
+                    Text(L("截至：", "Until: "))
+                        .foregroundStyle(NanoTheme.muted)
+                    NanoDateTime(value: expires)
+                }
+            }
             if hasTimer {
                 if state == "invalid" {
                     Text(L("安排需要处理：负责人需重新核对并安排跟进。", "Schedule needs attention. The assignee must check and arrange follow-up."))
@@ -114,6 +150,26 @@ struct TaskWaitView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(compact ? 0 : 12)
         .background(compact ? Color.clear : Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+/// Concise waiting metadata line used in focus cards and embedded chat cards.
+func taskWaitSummaryLine(wait: TaskWait, askedUser: ActorRef?) -> String {
+    let condition = wait.condition?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let reason = wait.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+    switch wait.effectiveKind {
+    case .humanReply:
+        let name = askedUser?.taskName ?? L("对方", "the other person")
+        let prefix = L("等待 \(name) 回复", "Waiting on \(name)")
+        return reason.isEmpty ? prefix : "\(prefix) · \(reason)"
+    case .eventCue:
+        let body = condition.isEmpty ? reason : condition
+        return body.isEmpty ? L("触发条件", "Trigger condition") : L("触发条件 · ", "Trigger · ") + body
+    case .externalState:
+        let body = condition.isEmpty ? reason : condition
+        return body.isEmpty ? L("外部状态", "External state") : L("外部状态 · ", "External state · ") + body
+    case .scheduled, nil:
+        return reason.isEmpty ? L("等待中", "Waiting") : reason
     }
 }
 

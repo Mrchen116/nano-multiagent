@@ -105,6 +105,40 @@ impl TaskStatusContract {
     }
 }
 
+/// Orthogonal task waiting categories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TaskWaitKindContract {
+    #[serde(rename = "scheduled")]
+    Scheduled,
+    #[serde(rename = "human_reply")]
+    HumanReply,
+    #[serde(rename = "event_cue")]
+    EventCue,
+    #[serde(rename = "external_state")]
+    ExternalState,
+}
+
+impl TaskWaitKindContract {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Scheduled => "scheduled",
+            Self::HumanReply => "human_reply",
+            Self::EventCue => "event_cue",
+            Self::ExternalState => "external_state",
+        }
+    }
+
+    pub fn from_wire_str(raw: &str) -> Option<Self> {
+        match raw {
+            "scheduled" => Some(Self::Scheduled),
+            "human_reply" => Some(Self::HumanReply),
+            "event_cue" => Some(Self::EventCue),
+            "external_state" => Some(Self::ExternalState),
+            _ => None,
+        }
+    }
+}
+
 /// Persistent human lifecycle intent for an Agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AgentLifecycleDesiredContract {

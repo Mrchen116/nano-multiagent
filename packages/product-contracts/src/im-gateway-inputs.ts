@@ -75,6 +75,7 @@ export const gatewayInputs = {
   'task.execution.snapshot':agent.extend({conversation_id:id.nullish()}),
   'task.execution.scopes':agent,
   'task.execution.pause':agent.extend({...requestKey,control_message_id:id,conversation_id:id.nullish()}),
+  'task.execution.expire_waiting':agent.extend({now_iso:text.optional()}),
   'task.execution.frozen_schedules':agent,
   'task_graph.command':taskCommand,
   'conversation.query':z.discriminatedUnion('action',[

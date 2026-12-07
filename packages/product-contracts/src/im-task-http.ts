@@ -1,18 +1,19 @@
 import { z } from 'zod';
 import { imJsonOperation } from './im-json-operation.js';
-import { TASK_MODES, TASK_STATUSES } from './task-graphs.js';
+import { TASK_MODES, TASK_STATUSES, TASK_WAIT_KINDS } from './task-graphs.js';
 
 const text = z.string(), nullableText = text.nullable(), flag = z.boolean(), integer = z.number().int();
-const status = z.enum(TASK_STATUSES), mode = z.enum(TASK_MODES);
+const status = z.enum(TASK_STATUSES), mode = z.enum(TASK_MODES), waitKind = z.enum(TASK_WAIT_KINDS);
 const actorRef = z.object({type:z.enum(['user','agent']), id:text});
 const actor = actorRef.extend({display_name:text.nullish(), user_id:text.nullish(), avatar_version:text.nullish()});
 const wait = z.object({reason:text, schedule_id:text.nullish(), owner_agent_id:text.nullish(), session_id:text.nullish(),
-  next_check_at:text.nullish(), asked_user_id:text.nullish()});
+  next_check_at:text.nullish(), asked_user_id:text.nullish(), kind:waitKind.nullish(), condition:text.nullish(),
+  expires_at:text.nullish(), source_message_ids:z.array(text).nullish()});
 const counts = z.partialRecord(z.enum([...TASK_STATUSES, 'total']), integer);
 const health = z.object({state:z.enum(['valid','invalid','unknown']), checked_at:text, reason_code:text.optional()});
 const conversation = z.object({id:text, title:text, visibility:z.enum(['public','private']), dissolved_at:nullableText, is_member:flag, can_write:flag});
 const details = {
-  title:text, mode, status, proposed_for_user_id:text.nullish(), wait:wait.optional(), wait_health:health.optional(),
+  title:text, mode, status, proposed_for_user_id:text.nullish(), wait:wait.optional(), wait_asked_user:actor.nullish(), wait_health:health.optional(),
   prereq_blocked:flag.optional(), blocked_by_dag:flag.optional(), root_title:text.optional(), root_goal_summary:text.optional(),
   created_by:actor.nullish(), assignee:actor.nullish(), can_edit:flag.optional(), can_delete:flag.optional(),
   can_claim:flag.optional(), direct_counts:counts.optional(),

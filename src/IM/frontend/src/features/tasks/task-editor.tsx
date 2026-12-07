@@ -13,9 +13,18 @@ import {
   type TaskMode,
   type TaskNode,
   type TaskStatus,
+  type TaskWait,
 } from "./task-graphs-api";
 import { actorName, editableTaskStatuses } from "./task-progress";
 import { useTaskStatusLabel } from "./task-status-badge";
+
+function toDateTimeLocalValue(iso?: string | null): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
 
 export type TaskEditTarget = {
   graph?: TaskGraph;
@@ -46,6 +55,11 @@ export function TaskEditor({
   const [result, setResult] = useState(node?.result ?? "");
   const [addingResult, setAddingResult] = useState(() => Boolean(node?.result?.trim()));
   const [status, setStatus] = useState<TaskStatus>(target.claim ? "doing" : node?.status ?? "todo");
+  const [waitReason, setWaitReason] = useState(node?.wait?.reason ?? "");
+  const [waitCondition, setWaitCondition] = useState(node?.wait?.condition ?? "");
+  const [waitExpiresLocal, setWaitExpiresLocal] = useState(() => toDateTimeLocalValue(node?.wait?.expires_at));
+  const [expiresDirty, setExpiresDirty] = useState(false);
+  const [expiresCleared, setExpiresCleared] = useState(false);
   const [mode, setMode] = useState<TaskMode>(node?.mode ?? target.defaultMode ?? (parent ? "none" : "dag"));
   const [assignee, setAssignee] = useState(node?.assignee ? `${node.assignee.type}:${node.assignee.id}` : "");
   const [conversationId, setConversationId] = useState(graph?.conversation?.id ?? target.conversationId ?? "");
@@ -78,6 +92,7 @@ export function TaskEditor({
   const isGoalRoot = !parent && (node ? node.container_id === null && node.mode !== "none" : mode !== "none");
   const descriptionLabel = t(isGoalRoot ? "tasks.panorama.northStarLabel" : "tasks.description");
   const baselineStatus = (latest ?? node)?.status;
+  const showWaitingFields = Boolean(node && baselineStatus === "waiting" && status === "waiting");
   const needsReworkReason = Boolean(graph && baselineStatus === "done" && status === "doing");
   const showResultField =
     addingResult ||
@@ -118,6 +133,10 @@ export function TaskEditor({
       setError(t("tasks.reworkRequired"));
       return;
     }
+    if (showWaitingFields && !waitReason.trim()) {
+      setError(t("tasks.wait.reasonRequired"));
+      return;
+    }
     setBusy(true);
     setError("");
     const [type, id] = assignee.split(":");
@@ -138,12 +157,49 @@ export function TaskEditor({
       } else {
         const operations: TaskGraphOperation[] = [];
         if (node) {
+          const prior = latest ?? node;
+          let waitPatch: TaskWait | undefined;
+          const waitChanged =
+            showWaitingFields &&
+            (waitReason.trim() !== (prior.wait?.reason ?? "").trim() ||
+              waitCondition.trim() !== (prior.wait?.condition ?? "").trim() ||
+              expiresDirty);
+          if (waitChanged) {
+            const baseWait = prior.wait;
+            const nextWait: TaskWait = {
+              reason: waitReason.trim(),
+              ...(baseWait?.kind ? { kind: baseWait.kind } : {}),
+              ...(baseWait?.asked_user_id ? { asked_user_id: baseWait.asked_user_id } : {}),
+              ...(baseWait?.source_message_ids?.length
+                ? { source_message_ids: baseWait.source_message_ids }
+                : {}),
+              ...(baseWait?.schedule_id ? { schedule_id: baseWait.schedule_id } : {}),
+              ...(baseWait?.owner_agent_id ? { owner_agent_id: baseWait.owner_agent_id } : {}),
+              ...(baseWait?.session_id ? { session_id: baseWait.session_id } : {}),
+              ...(baseWait?.next_check_at ? { next_check_at: baseWait.next_check_at } : {}),
+              condition: waitCondition.trim() || null,
+            };
+            if (!expiresDirty) {
+              if (baseWait?.expires_at) nextWait.expires_at = baseWait.expires_at;
+            } else if (expiresCleared || !waitExpiresLocal.trim()) {
+              nextWait.expires_at = null;
+            } else {
+              const parsed = new Date(waitExpiresLocal);
+              nextWait.expires_at = Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+            }
+            waitPatch = nextWait;
+          }
           operations.push({
             op: "update_task",
             node_id: node.id,
-            patch: { title: title.trim(), description, result, status },
+            patch: {
+              title: title.trim(),
+              description,
+              result,
+              status,
+              ...(waitPatch ? { wait: waitPatch } : {}),
+            },
           });
-          const prior = latest ?? node;
           if (target.claim) operations.push({ op: "claim_task", node_id: node.id });
           else if (assignee !== (prior.assignee ? `${prior.assignee.type}:${prior.assignee.id}` : "")) {
             operations.push({ op: "set_assignee", node_id: node.id, assignee: owner });
@@ -312,6 +368,58 @@ export function TaskEditor({
                   ))}
                 </select>
               </label>
+            )}
+
+            {showWaitingFields && (
+              <fieldset className="tasks-edit-wait-box">
+                <legend>{t("tasks.wait.sectionTitle")}</legend>
+                <label>
+                  {t("tasks.wait.reasonLabel")}
+                  <input
+                    required
+                    value={waitReason}
+                    placeholder={t("tasks.wait.reasonPlaceholder")}
+                    onChange={e => setWaitReason(e.target.value)}
+                  />
+                </label>
+                <label>
+                  {t("tasks.wait.conditionLabel")}
+                  <input
+                    maxLength={300}
+                    value={waitCondition}
+                    placeholder={t("tasks.wait.conditionPlaceholder")}
+                    onChange={e => setWaitCondition(e.target.value)}
+                  />
+                </label>
+                <div className="tasks-edit-field">
+                  <label htmlFor="task-edit-wait-expires">{t("tasks.wait.expiresAtLabel")}</label>
+                  <div className="tasks-edit-expires-row">
+                    <input
+                      id="task-edit-wait-expires"
+                      type="datetime-local"
+                      value={waitExpiresLocal}
+                      onChange={e => {
+                        setWaitExpiresLocal(e.target.value);
+                        setExpiresDirty(true);
+                        setExpiresCleared(!e.target.value);
+                      }}
+                    />
+                    {(waitExpiresLocal || (!expiresDirty && Boolean((latest ?? node)?.wait?.expires_at))) && (
+                      <button
+                        type="button"
+                        className="tasks-pill-btn tasks-pill-btn--ghost"
+                        onClick={() => {
+                          setWaitExpiresLocal("");
+                          setExpiresDirty(true);
+                          setExpiresCleared(true);
+                        }}
+                      >
+                        {t("tasks.wait.clearExpires")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </fieldset>
             )}
 
             <label>

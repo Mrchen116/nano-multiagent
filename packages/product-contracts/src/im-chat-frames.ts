@@ -88,6 +88,7 @@ const correlations: Record<string, [string, string]> = {
   'task.execution.snapshot': ['task.execution.snapshot.result','request_id'],
   'task.execution.scopes': ['task.execution.scopes.result','request_id'],
   'task.execution.pause': ['task.execution.pause.result','request_id'],
+  'task.execution.expire_waiting': ['task.execution.expire_waiting.result','request_id'],
   'channel.status': ['channel.status.result', 'request_id'],
   'channel.runtime_metadata': ['channel.runtime_metadata.result', 'request_id'],
   'channel.reconcile.result': ['channels.reconcile.result.ack', 'request_id'],

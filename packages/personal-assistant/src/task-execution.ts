@@ -14,6 +14,10 @@ interface Options {
 /** Resolve product scope and edge-triggered doing watermarks without scheduling a polling loop. */
 export class TaskExecution {
   private readonly waitingAgents=new Set<string>();
+  private readonly nextEventCueExpiry=new Map<string, number | null>();
+  private expiryTimer?: ReturnType<typeof setInterval>;
+  private hostClock = false;
+  private now: () => number = () => Date.now();
   constructor(private readonly options:Options) {
     const runtime=options.runtime,relay=options.relay;
     this.options={...options,runtime:{onNotification:runtime.onNotification.bind(runtime),request:(method,params)=>runtime.request(method,options.store.executionPayload(params))},
@@ -61,6 +65,13 @@ export class TaskExecution {
           ? refs.messageRef(binding.agentId, item.thread_root_id)
           : null;
         const deliveryTarget = joinThreadTarget(conversationRef, threadRootRef ?? undefined);
+        const projectedWait = item.wait ? {
+          ...item.wait,
+          ...(typeof item.wait.asked_user_id === 'string' ? { asked_user_id: refs.userRef(binding.agentId, item.wait.asked_user_id) } : {}),
+          ...(Array.isArray(item.wait.source_message_ids) ? {
+            source_message_ids: item.wait.source_message_ids.map(msgId => typeof msgId === 'string' ? refs.messageRef(binding.agentId, msgId) : msgId),
+          } : {}),
+        } : undefined;
         return {
           graph_id:item.graph_id,node_id:item.node_id,title:item.title,status:item.status,
           revision:item.revision,updated_at:item.updated_at,conversation:{id:item.conversation.id},
@@ -74,11 +85,21 @@ export class TaskExecution {
           ...(item.parent_path?{parent_path:item.parent_path}:{}),
           ...(item.doing_wake!==undefined?{doing_wake:item.doing_wake}:{}),
           ...(unwoken_doing?{unwoken_doing:true}:{}),
-          ...(item.wait?{wait:item.wait}:{}),
+          ...(projectedWait?{wait:projectedWait}:{}),
           ...(item.resume_request?{resume_request:item.resume_request}:{}),
         };
       });
       if(tasks.some(t=>t.status==='waiting'&&t.wait?.schedule_id))this.waitingAgents.add(binding.agentId);else this.waitingAgents.delete(binding.agentId);
+      let earliestExpiry: number | null = null;
+      for (const t of tasks) {
+        if (t.status !== 'waiting' || t.wait?.kind !== 'event_cue' || typeof t.wait.expires_at !== 'string') continue;
+        const expMs = Date.parse(t.wait.expires_at);
+        if (!Number.isFinite(expMs)) continue;
+        const nextCheckMs = typeof t.wait.next_check_at === 'string' ? Date.parse(t.wait.next_check_at) : NaN;
+        const effectiveAt = t.wait.schedule_id && Number.isFinite(nextCheckMs) ? Math.max(expMs, nextCheckMs) : expMs;
+        if (earliestExpiry === null || effectiveAt < earliestExpiry) earliestExpiry = effectiveAt;
+      }
+      this.nextEventCueExpiry.set(binding.agentId, earliestExpiry);
       return {kind:tasks.some(t=>t.unwoken_doing)?'continue':'quiescent',tasks};
     } catch {return {kind:'unavailable',...empty,reason:'task_source_unavailable'};}
   }
@@ -160,6 +181,60 @@ export class TaskExecution {
       });
     }
   }
-  async changed(agentId:string,reset=true):Promise<void> {if(!this.options.store.lifecycle.allowed(agentId))return;await this.options.store.lifecycle.run(agentId,undefined,()=>this.options.runtime.request('task.execution.changed',{agentId,reset}));}
+  /** Switch expiry sweeps to an isolated logical clock; disables wall-clock polling. */
+  useClock(now: () => number): void {
+    this.now = now;
+    this.hostClock = true;
+    if (this.expiryTimer) {
+      clearInterval(this.expiryTimer);
+      this.expiryTimer = undefined;
+    }
+  }
+  /** Start periodic wall-clock expiry sweeps for due event_cue waiting nodes. */
+  startExpiryWatcher(onError?: (error: unknown) => void): void {
+    if (this.expiryTimer || this.hostClock) return;
+    this.expiryTimer = setInterval(() => {
+      void this.expireDueEventCues().catch(err => onError?.(err));
+    }, 60_000);
+    this.expiryTimer.unref();
+  }
+  /** Stop periodic expiry sweeps. */
+  stopExpiryWatcher(): void {
+    if (this.expiryTimer) {
+      clearInterval(this.expiryTimer);
+      this.expiryTimer = undefined;
+    }
+  }
+  /** Deterministically close expired event_cue waiting nodes across all enabled task_graph Agents. */
+  async expireDueEventCues(nowMs = this.now()): Promise<number> {
+    const nowIso = new Date(nowMs).toISOString();
+    let totalExpired = 0;
+    for (const config of this.options.agents) {
+      if (!this.options.store.lifecycle.allowed(config.agentId)) continue;
+      if (config.features?.task_graph === false || (config.toolAllowlist && !config.toolAllowlist.includes('task_graph'))) continue;
+      const nextExpiry = this.nextEventCueExpiry.get(config.agentId);
+      // When known to have no expiring event_cue (null) or expiry is still in the future, skip RPC.
+      if (nextExpiry === null || (typeof nextExpiry === 'number' && nowMs < nextExpiry)) continue;
+      try {
+        const frame = await this.options.relay.request('task.execution.expire_waiting', {
+          node_id: this.options.nodeId,
+          agent_id: config.agentId,
+          now_iso: nowIso,
+          request_id: randomUUID(),
+        });
+        if (!frame.payload.ok) continue;
+        const result = frame.payload.result as { expired_count?: number; next_expiry_at?: string | null } | undefined;
+        const count = Number(result?.expired_count ?? 0);
+        totalExpired += count;
+        const nextMs = typeof result?.next_expiry_at === 'string' ? Date.parse(result.next_expiry_at) : NaN;
+        if (count > 0) {
+          await this.changed(config.agentId, false);
+        }
+        this.nextEventCueExpiry.set(config.agentId, Number.isFinite(nextMs) ? nextMs : null);
+      } catch { /* Retry on next sweep or after task mutation. */ }
+    }
+    return totalExpired;
+  }
+  async changed(agentId:string,reset=true):Promise<void> {this.nextEventCueExpiry.delete(agentId);if(!this.options.store.lifecycle.allowed(agentId))return;await this.options.store.lifecycle.run(agentId,undefined,()=>this.options.runtime.request('task.execution.changed',{agentId,reset}));}
   async watch():Promise<void> {await Promise.allSettled([...this.waitingAgents].map(id=>this.changed(id,false)));}
 }

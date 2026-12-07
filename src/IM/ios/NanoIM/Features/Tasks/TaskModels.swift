@@ -12,7 +12,7 @@ struct TaskCardRef: Codable, Sendable, Hashable, Identifiable {
     var cardKey: String { "\(graph_id):\(node_id)" }
 }
 
-/// Persisted waiting facts; timer fields are optional to support silent waiting on human replies.
+/// Persisted waiting facts; timer and prospective cue fields combine orthogonally.
 struct TaskWait: Codable, Sendable, Hashable {
     var reason: String
     var schedule_id: String? = nil
@@ -20,6 +20,17 @@ struct TaskWait: Codable, Sendable, Hashable {
     var session_id: String? = nil
     var next_check_at: String? = nil
     var asked_user_id: String? = nil
+    var kind: String? = nil
+    var condition: String? = nil
+    var expires_at: String? = nil
+    var source_message_ids: [String]? = nil
+
+    var effectiveKind: TaskWaitKindContract? {
+        if let kind, let known = TaskWaitKindContract(rawValue: kind) { return known }
+        if let asked = asked_user_id, !asked.isEmpty { return .humanReply }
+        if schedule_id != nil || (next_check_at?.isEmpty == false) { return .scheduled }
+        return nil
+    }
 }
 
 struct TaskWaitHealth: Codable, Sendable, Hashable {
@@ -56,6 +67,7 @@ struct TaskNode: Codable, Identifiable, Sendable, Hashable {
     var direct_counts: TaskCounts?
     var proposed_for_user_id: String? = nil
     var wait: TaskWait? = nil
+    var wait_asked_user: ActorRef? = nil
     var wait_health: TaskWaitHealth? = nil
     var prereq_blocked: Bool? = nil
     var blocked_by_dag: Bool? = nil
@@ -177,6 +189,7 @@ struct TaskSummary: Codable, Identifiable, Sendable, Hashable {
     var direct_counts: TaskCounts? = nil
     var proposed_for_user_id: String? = nil
     var wait: TaskWait? = nil
+    var wait_asked_user: ActorRef? = nil
     var wait_health: TaskWaitHealth? = nil
     var prereq_blocked: Bool? = nil
     var can_edit: Bool? = nil
@@ -215,6 +228,7 @@ struct TaskSummary: Codable, Identifiable, Sendable, Hashable {
         direct_counts = try c.decodeIfPresent(TaskCounts.self, forKey: .direct_counts)
         proposed_for_user_id = try c.decodeIfPresent(String.self, forKey: .proposed_for_user_id)
         wait = try c.decodeIfPresent(TaskWait.self, forKey: .wait)
+        wait_asked_user = try c.decodeIfPresent(ActorRef.self, forKey: .wait_asked_user)
         wait_health = try c.decodeIfPresent(TaskWaitHealth.self, forKey: .wait_health)
         prereq_blocked = try c.decodeIfPresent(Bool.self, forKey: .prereq_blocked)
             ?? decoder.container(keyedBy: LegacyTaskKey.self).decodeIfPresent(Bool.self, forKey: .blocked_by_dag)
@@ -241,6 +255,7 @@ struct TaskCardNodeSummary: Codable, Identifiable, Sendable, Hashable {
     var status: String
     var proposed_for_user_id: String? = nil
     var wait: TaskWait? = nil
+    var wait_asked_user: ActorRef? = nil
     var wait_health: TaskWaitHealth? = nil
     var prereq_blocked: Bool? = nil
     var root_title: String? = nil
@@ -275,6 +290,7 @@ struct TaskCardNodeSummary: Codable, Identifiable, Sendable, Hashable {
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? "todo"
         proposed_for_user_id = try c.decodeIfPresent(String.self, forKey: .proposed_for_user_id)
         wait = try c.decodeIfPresent(TaskWait.self, forKey: .wait)
+        wait_asked_user = try c.decodeIfPresent(ActorRef.self, forKey: .wait_asked_user)
         wait_health = try c.decodeIfPresent(TaskWaitHealth.self, forKey: .wait_health)
         prereq_blocked = try c.decodeIfPresent(Bool.self, forKey: .prereq_blocked)
             ?? decoder.container(keyedBy: LegacyTaskKey.self).decodeIfPresent(Bool.self, forKey: .blocked_by_dag)
@@ -498,6 +514,10 @@ struct TaskDraft: Equatable {
     var status = "todo"
     var assignee: ActorRef?
     var proposed_for_user_id: String? = nil
+    var waitReason = ""
+    var waitCondition = ""
+    var waitExpiresAt: String? = nil
+    var waitExpiresDirty = false
     var changeNote = ""
 
     init(node: TaskNode? = nil, defaultMode: String = "none") {
@@ -510,6 +530,10 @@ struct TaskDraft: Equatable {
             status = node.status
             assignee = node.assignee
             proposed_for_user_id = node.proposed_for_user_id
+            waitReason = node.wait?.reason ?? ""
+            waitCondition = node.wait?.condition ?? ""
+            waitExpiresAt = node.wait?.expires_at
+            waitExpiresDirty = false
         }
     }
 
@@ -523,6 +547,38 @@ struct TaskDraft: Equatable {
             ]
             if proposed_for_user_id != node.proposed_for_user_id {
                 patch["proposed_for_user_id"] = proposed_for_user_id.map(JSONValue.string) ?? .null
+            }
+            if node.status == "waiting" && status == "waiting" {
+                let trimmedReason = waitReason.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedCondition = waitCondition.trimmingCharacters(in: .whitespacesAndNewlines)
+                let priorReason = (node.wait?.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let priorCondition = (node.wait?.condition ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let waitChanged = trimmedReason != priorReason || trimmedCondition != priorCondition || waitExpiresDirty
+                if waitChanged {
+                    var waitObj: [String: JSONValue] = [
+                        "reason": .string(trimmedReason)
+                    ]
+                    if let kind = node.wait?.kind, !kind.isEmpty { waitObj["kind"] = .string(kind) }
+                    if let asked = node.wait?.asked_user_id, !asked.isEmpty { waitObj["asked_user_id"] = .string(asked) }
+                    if let sources = node.wait?.source_message_ids, !sources.isEmpty {
+                        waitObj["source_message_ids"] = .array(sources.map(JSONValue.string))
+                    }
+                    if let sched = node.wait?.schedule_id, !sched.isEmpty { waitObj["schedule_id"] = .string(sched) }
+                    if let owner = node.wait?.owner_agent_id, !owner.isEmpty { waitObj["owner_agent_id"] = .string(owner) }
+                    if let sess = node.wait?.session_id, !sess.isEmpty { waitObj["session_id"] = .string(sess) }
+                    if let next = node.wait?.next_check_at, !next.isEmpty { waitObj["next_check_at"] = .string(next) }
+                    waitObj["condition"] = trimmedCondition.isEmpty ? .null : .string(trimmedCondition)
+                    if !waitExpiresDirty {
+                        if let preserved = node.wait?.expires_at, !preserved.isEmpty {
+                            waitObj["expires_at"] = .string(preserved)
+                        }
+                    } else if let edited = waitExpiresAt, !edited.isEmpty {
+                        waitObj["expires_at"] = .string(edited)
+                    } else {
+                        waitObj["expires_at"] = .null
+                    }
+                    patch["wait"] = .object(waitObj)
+                }
             }
             var ops: [JSONValue] = [.object(["op": .string("update_task"), "node_id": .string(node.id), "patch": .object(patch)])]
             if assignee?.taskKey != node.assignee?.taskKey {
@@ -549,7 +605,7 @@ struct TaskDraft: Equatable {
 }
 
 enum TaskEditField: String, CaseIterable, Identifiable {
-    case title, description, result, status, assignee
+    case title, description, result, status, assignee, waitReason, waitCondition, waitExpiresAt
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -558,6 +614,9 @@ enum TaskEditField: String, CaseIterable, Identifiable {
         case .result: return L("当前结果", "Result")
         case .status: return L("状态", "Status")
         case .assignee: return L("负责人", "Assignee")
+        case .waitReason: return L("等待说明", "Waiting reason")
+        case .waitCondition: return L("触发/解除条件", "Trigger / release condition")
+        case .waitExpiresAt: return L("截止时间", "Expires at")
         }
     }
     func value(in draft: TaskDraft) -> String {
@@ -567,6 +626,9 @@ enum TaskEditField: String, CaseIterable, Identifiable {
         case .result: return draft.result
         case .status: return draft.status
         case .assignee: return draft.assignee?.taskKey ?? ""
+        case .waitReason: return draft.waitReason
+        case .waitCondition: return draft.waitCondition
+        case .waitExpiresAt: return draft.waitExpiresAt ?? ""
         }
     }
     func display(in draft: TaskDraft) -> String {
@@ -581,6 +643,11 @@ enum TaskEditField: String, CaseIterable, Identifiable {
         case .result: target.result = source.result
         case .status: target.status = source.status
         case .assignee: target.assignee = source.assignee
+        case .waitReason: target.waitReason = source.waitReason
+        case .waitCondition: target.waitCondition = source.waitCondition
+        case .waitExpiresAt:
+            target.waitExpiresAt = source.waitExpiresAt
+            target.waitExpiresDirty = source.waitExpiresDirty
         }
     }
 }
@@ -624,6 +691,10 @@ struct TaskConflict {
 extension TaskDraft {
     func needsReworkReason(after node: TaskNode?) -> Bool {
         node?.status == "done" && status == "doing" && changeNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func needsWaitReason(after node: TaskNode?) -> Bool {
+        node?.status == "waiting" && status == "waiting" && waitReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
 

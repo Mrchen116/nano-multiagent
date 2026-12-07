@@ -332,7 +332,7 @@ python3 "$SCRIPT_DIR/e2e_ui.py"
 export IM_FRONTEND_DIST_DIR="$REPO_ROOT/src/IM/frontend/dist"
 export IM_TRAJECTORY_DIST_DIR="$REPO_ROOT/packages/dsh-trajectory-viewer/dist"
 cd "$WT_ROOT"
-IM_PUBLIC_URL="${PREVIEW_URL:-$IM_URL}" IM_JWT_SECRET="$JWT_SECRET" IM_DB_PATH="$WT_ROOT/data/im_service.sqlite3" IM_UPLOAD_DIR="$WT_ROOT/data/uploads" IM_PUBLIC_MODE="$PUBLIC_MODE" \
+IM_PUBLIC_URL="${PREVIEW_URL:-$IM_URL}" IM_JWT_SECRET="$JWT_SECRET" IM_DB_PATH="$WT_ROOT/data/im_service.sqlite3" IM_UPLOAD_DIR="$WT_ROOT/data/uploads" IM_PUBLIC_MODE="$PUBLIC_MODE" NANO_E2E_LOGICAL_CLOCK="${NANO_E2E_LOGICAL_CLOCK:-${NANO_E2E_LOGICAL_CLOCK_SOCKET:+1}}" \
   node --input-type=module - "$REPO_ROOT/apps/im-server/lib/main.js" "$IM_PORT" "$WT_ROOT" <<'JS'
 import {spawn,execFileSync} from 'node:child_process';
 import {openSync,closeSync,writeFileSync} from 'node:fs';

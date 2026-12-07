@@ -672,10 +672,19 @@ export class Gateway {
       const result=this.ctx.messaging.syncTaskContext(p.agent_id,p.after??0,p.through,p.limit,binding?id=>this.ctx.personal!.sourceAllowed(binding,id):undefined,p.pending??[]);
       return {type:'task.context.sync.result',payload:{request_id:p.request_id,ok:true,result}};
     }
-    if(['task.execution.snapshot','task.execution.pause','task.execution.scopes'].includes(type)) {
+    if(['task.execution.snapshot','task.execution.pause','task.execution.scopes','task.execution.expire_waiting'].includes(type)) {
       try {
         this.requireAgent(c,p.agent_id);
         const actor={kind:'agent' as const,id:p.agent_id,node_id:c.node_id};
+        if(type==='task.execution.expire_waiting') {
+          const allowLogicalClock = process.env.IM_PUBLIC_MODE !== '1' && process.env.NANO_E2E_LOGICAL_CLOCK === '1';
+          const effectiveNowIso = allowLogicalClock && typeof p.now_iso === 'string' && Number.isFinite(Date.parse(p.now_iso))
+            ? p.now_iso
+            : new Date().toISOString();
+          const personal = one(db, "SELECT conversation_id FROM personal_agent_bindings WHERE agent_id=?", p.agent_id);
+          const result = this.tasks.expireDueEventCues(actor, effectiveNowIso, personal ? String(personal.conversation_id) : undefined);
+          return {type:`${type}.result`,payload:{request_id:p.request_id,ok:true,result}};
+        }
         if(type==='task.execution.pause'&&typeof p.control_message_id!=='string')throw new TaskGraphError('invalid_human_control','Missing original stop input');
         const binding=one(db,'SELECT 1 FROM personal_agent_bindings WHERE agent_id=?',p.agent_id)?this.ctx.personal!.authority(c,{agent_id:p.agent_id}):undefined;
         const policy=binding?{ownerUserId:binding.owner_user_id,sourceAllowed:(id:string)=>this.ctx.personal!.sourceAllowed(binding,id)}:undefined;

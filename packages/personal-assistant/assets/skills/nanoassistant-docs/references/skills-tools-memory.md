@@ -51,7 +51,7 @@ Agent 的高级运行特性通过 `features` 控制，并与必备工具、Skill
 3. **文档记忆（Document Memory + Dreaming）**：默认记忆模式。正式记忆保存在 Agent Home 下的 Markdown 记忆仓（`~/.nanoassistant/agents/<agentId>/memory/`）中并受独立 Git 版本追踪，入口 `MEMORY.md`（上限 8,000 UTF-16 码元，按模块化 H2 组织；动态焦点区上限 2,500 码元；全局模式另含 `## 主动性与介入偏好` 常驻分区，上限 2,000 码元），全库目录由宿主 0-LLM 自动维护在按需读取的 `_index.md`（不进日常常驻上下文），结项事项归档在 `workstreams/completed/`（专家 `projects/completed/`）（详细组织规范见 `nano-memory` Skill）：
    - **只读与写入分工**：前台主 Agent 和子任务只用普通文件工具只读正式记忆（严禁读取 Dreaming 专用的单次隐式信号池 `knowledge/proactivity-signals.md`）；正式记忆只能由后台 **Dreaming** 整理写入，且 `_index.md` 由宿主在校验通过后自动生成提交。
    - **当轮更正与显式整理**：用户明确要求记住、纠正或停用某项记忆时，当前对话立即遵守，持久落盘由后续 Dreaming 完成（自动 Dreaming 默认增量门槛为 `minSourceTokens = 2000` 并保留新空白仓/人类任务反馈/`maxDeferDays` 快通道；用户要求立刻整理时可调用 `memory_maintenance(action="run", request_ref=...)`；查询待整理积压以 `memory_maintenance(action="status")` 返回的 `maintenance.backlog` 为准）。
-4. **任务与定时工作文件**：持续承诺统一记在 `task_graph`（不在 workspace 另建平行 Markdown 任务台账）；定时记录由运行时 Schedule 持有，可选 Heartbeat 清单位于 `~/.nanoassistant/agents/<agentId>/HEARTBEAT.md`。
+4. **任务与定时工作文件（热意图层）**：持续承诺与一次性条件等待（`scheduled` / `human_reply` / `event_cue` / `external_state`）统一记在 `task_graph`（不在 workspace 另建平行 Markdown 任务台账，也不把一次性条件等待混入 `MEMORY.md` 主动偏好区）；定时记录由运行时 Schedule 持有，可选 Heartbeat 清单位于 `~/.nanoassistant/agents/<agentId>/HEARTBEAT.md`。对话换窗后宿主会在新窗口首步单次恢复活跃的 `doing`/`waiting` 清单，兼顾不遗忘与 KV Cache 稳定。
 
 ## 自建插件与工具
 

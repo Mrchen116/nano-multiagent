@@ -385,7 +385,11 @@ function TaskDetailDrawerContent({
 
         {node.status === "waiting" && (
           <section className="tasks-drawer-section tasks-drawer-section--wait">
-            <TaskWaitInfo wait={node.wait} health={node.wait_health} />
+            <TaskWaitInfo
+              wait={node.wait}
+              waitAskedUser={node.wait_asked_user}
+              health={node.wait_health}
+            />
           </section>
         )}
 
@@ -617,6 +621,16 @@ function TaskDetailDrawerContent({
                   )}
                 </button>
               ))}
+              <button
+                type="button"
+                className="tasks-pill-btn tasks-pill-btn--ghost"
+                disabled={busy}
+                onClick={() =>
+                  void applyOp([{ op: "update_task", node_id: node.id, patch: { status: "closed" } }])
+                }
+              >
+                {t("tasks.focus.closeAction")}
+              </button>
             </>
           )}
 
