@@ -76,8 +76,20 @@
 
 ## 修复
 
-（待实施后回填）
+- Commit `73fd30cab`（`src/IM/frontend/src/features/chat/components/use-conversation-menu.ts`、`src/IM/frontend/src/features/chat/components/use-conversation-menu.test.tsx`）：
+  1. 在 `useConversationMenu` 中增加 `pointerInsideRoot` ref，并通过捕获阶段监听 `document` `pointerdown` 以及 `window` `pointerup` / `pointercancel` 跟踪当前指针是否按在菜单根容器 `root`（含触发按钮 `trigger` 与菜单浮层 `menu`）内部；指针落在 `root` 外部时仍立即关闭菜单；卸载/关闭时复位该标记。
+  2. 在 `menuProps` 中新增 `onMouseDown(event)` 调用 `event.preventDefault()`，阻止 macOS WebKit 在鼠标点击菜单项按钮时让当前聚焦项失焦（同时保住 `DirectConversationMenu` 中「置顶」「静音」checkbox 点击后的菜单内键盘焦点，使 `Escape` / 方向键继续生效）。
+  3. 在 `onBlur` 中若 `pointerInsideRoot.current` 为 `true` 则跳过关闭判断，避免 macOS WebKit 点击已打开的触发按钮（`+` / `...`）时先在 `mousedown` 被 `onBlur(relatedTarget: null)` 关闭、再被触发按钮 `onClick` 立刻重开；键盘 `Tab` 移出、`Escape`、窗口失焦（无 `root` 内指针按下）及外部点击关闭保持不变。
+  4. 新增 `src/IM/frontend/src/features/chat/components/use-conversation-menu.test.tsx`，覆盖 macOS WebKit 按钮点击触发 `blur(relatedTarget: null)` 序列下 `NewConversationMenu`、`DirectConversationMenu`、触发按钮再次点击收起以及所有关闭不变量。
 
 ## 验证
 
-（待实施后回填）
+1. **修前红测复现（未打补丁前，commit `4214f40a2`）**：
+   - 运行 `npx vitest run src/features/chat/components/use-conversation-menu.test.tsx`：4 项中 3 项 WebKit 回归用例失败（`NewConversationMenu` 点击 Create group 回调 0 次；点击已打开的触发按钮未能关闭菜单；`DirectConversationMenu` 点击 Pin chat 回调 0 次），1 项既有不变量通过。
+   - 真实 Playwright `webkit` 最小复现确认 `pointerdown` → `mousedown` → `focusout (relatedTarget=null)` 同步关闭菜单导致全程无 `click`。
+2. **修后单元测试与集成回归（commit `73fd30cab`）**：
+   - `npx vitest run src/features/chat/components/use-conversation-menu.test.tsx src/features/chat/components/direct-conversation-menu.test.tsx src/features/chat/components/conversation-sidebar.test.tsx src/features/chat/chat-workspace.integration.test.tsx`：**4 test files / 121 tests 全部通过**。
+3. **真实 Playwright WebKit 与 Chromium 组件级验证（commit `73fd30cab`）**：
+   - 将 worktree 内真实 `NewConversationMenu` 与 `DirectConversationMenu` 打包为隔离测试页，分别在 macOS 本机真实 Playwright `webkit` 与 `chromium` 运行 8 项端到端交互场景（点击 Create group / New chat / Discover、再次点击 `+` 触发器收起、点击外部收起、`Escape` 收起、`ArrowDown`+`Enter` 创建群聊、`DirectConversationMenu` 点击 Pin chat 后保持打开且 `Escape` 仍可用、点击 Agent configuration 与 Rename 打开重命名弹窗）：**WebKit 与 Chromium 全部 8/8 通过**。
+4. **前端类型检查与生产构建（commit `73fd30cab`）**：
+   - `npm --prefix src/IM/frontend run build`（`tsc -b && vite build`）通过，无报错。
