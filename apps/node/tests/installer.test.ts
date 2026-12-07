@@ -55,7 +55,7 @@ touch "${cuaExecutable}"
 chmod +x "${cuaExecutable}"
 `;
   if (withCuaDriver) {
-    const skill = join(payload, 'packages/personal-assistant/assets/skills/cua-driver');
+    const skill = join(payload, 'packages/personal-assistant/assets/skills/nano-computer-use');
     await mkdir(skill, { recursive: true });
     await writeFile(join(skill, 'SKILL.md'), 'fixture skill');
     await writeFile(join(bin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o700 });

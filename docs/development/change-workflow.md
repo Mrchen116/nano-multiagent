@@ -58,7 +58,7 @@ PR 触及共享契约（`packages/product-contracts`）、共享向量（`src/IM
 
 - **必须核对的触发条件**：变更新增、重命名、移除或改变了用户/Agent 可见的工具参数、Feature 依赖、配置项、工作模式、协作/权限边界、外部渠道或主动机制。
 - **核对范围**：
-  - 对应专项 Skill（如 `nano-agent-creation`、`nano-memory`、`nano-ongoing-work`、`nano-plugin-development`、`nano-proactive-care`、`nano-role-agreement`、`cua-driver` 等）是否与最新工具 schema、运行边界及提示分工一致；
+  - 对应专项 Skill（如 `nano-agent-creation`、`nano-memory`、`nano-ongoing-work`、`nano-plugin-development`、`nano-proactive-care`、`nano-role-agreement`、`nano-computer-use` 等）是否与最新工具 schema、运行边界及提示分工一致；
   - 跨功能产品手册 [`nanoassistant-docs`](../../packages/personal-assistant/assets/skills/nanoassistant-docs/SKILL.md) 及其受影响 `references/*.md` 是否需要同步，避免保留已下线概念或过时配置指引；
   - 由前端 OpenUI 目录生成的 `nano-interactive-ui` 须改源并重新生成（由前端 `pretest` 的 `check:interactive-assets` 自动防漂移，不手改生成产物）。
 - **审查归属**：涉及随包内置 Skill 内容修改时，按 [Nano Agent Context Engineering](agent-context-engineering.md) 在本次审查安排中纳入 `agent-context-review`（可与代码审查合并）。

@@ -547,12 +547,6 @@ export function applyGatewayEnvironment(config: NodeConfigurationFile, configPat
     });
   }
   if (configPath) process.env.NANO_BROWSER_PAIRING_FILE = browserPairingFile(configPath, config.node);
-  // The official bundle is also available to a launchd Gateway without shell dotfiles.
-  const cuaDriverBin = "/Applications/CuaDriver.app/Contents/MacOS";
-  if (process.platform === "darwin" && existsSync(join(cuaDriverBin, "cua-driver"))) {
-    const paths = (process.env.PATH ?? "").split(":").filter(Boolean);
-    process.env.PATH = [cuaDriverBin, ...paths.filter(path => path !== cuaDriverBin)].join(":");
-  }
   // launchd starts Node before this config is read; assigning the flag alone
   // leaves the existing HTTP/HTTPS agents and fetch dispatcher on their old route.
   if (process.env.NODE_USE_ENV_PROXY === "1") setGlobalProxyFromEnv();

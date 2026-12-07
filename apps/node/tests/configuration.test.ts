@@ -37,6 +37,7 @@ it('preserves default versus empty selections and ordered local/global Skill roo
       ...['.claude', '.codex'].map(dir => ({ path: join(homedir(), dir, 'skills'), source: 'compat', audience: 'shared' })),
       { path: join(builtinRoot, 'root'), source: 'builtin', audience: 'root_only' },
       { path: join(builtinRoot, 'shared'), source: 'builtin', audience: 'shared' },
+      { path: join(builtinRoot, 'computer'), source: 'builtin', audience: 'computer_use' },
     ]);
   } finally { await rm(home, { recursive: true, force: true }); }
 });

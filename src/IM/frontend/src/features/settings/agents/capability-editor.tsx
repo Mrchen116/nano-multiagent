@@ -7,6 +7,7 @@ import {
   effectiveCapabilityFeatures,
   effectiveSelectedTools,
   fixedTools,
+  isComputerUseSkillActive,
   sanitizeStaticToolAllowlist,
   skillSelected,
   type CapabilityAction,
@@ -227,8 +228,11 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
   function skills(disabled: string[]) {
     if (!latest.current) return;
     const current = latest.current;
-    const enabled = (name: string) => skillSelected(current, name);
-    const names = [...new Set([...(caps?.skills ?? []).map(x => x.name), ...(current.skills ?? []), ...disabled])];
+    const catalog = capabilityCatalog(caps, current.work_mode, personal, current);
+    const computerSkillActive = isComputerUseSkillActive(current, catalog.features, catalog);
+    const enabled = (name: string) => (name === "nano-computer-use" ? computerSkillActive : skillSelected(current, name));
+    const names = [...new Set([...(caps?.skills ?? []).map(x => x.name), ...(current.skills ?? []), ...disabled])]
+      .filter(name => name !== "nano-computer-use" || computerSkillActive);
     void apply(names.filter(n => enabled(n) === disabled.includes(n)).map(name => ({ kind: "skill", name, enabled: !disabled.includes(name) })));
   }
   function reject(error: unknown) {

@@ -29,13 +29,20 @@ export const ROOT_ONLY_BUILTIN_SKILLS: ReadonlySet<string> = new Set([
   "nanoassistant-docs",
 ]);
 
+/** Packaged computer_use Feature-gated skills isolated into their own managed partition. */
+export const COMPUTER_USE_BUILTIN_SKILLS: ReadonlySet<string> = new Set([
+  "nano-computer-use",
+]);
+
 export interface SyncedBuiltinSkills {
   rootDir: string;
   sharedDir: string;
   personalDir: string;
+  computerDir: string;
   root: string[];
   shared: string[];
   personal: string[];
+  computer: string[];
 }
 
 /** Enumerate packaged builtin skill directory names across main and personal bundles. */
@@ -130,6 +137,7 @@ export async function syncBuiltinSkills(
   const rootDir = join(destination, "root");
   const sharedDir = join(destination, "shared");
   const personalDir = join(destination, "personal");
+  const computerDir = join(destination, "computer");
 
   await mkdir(destination, { recursive: true });
   const release = await lockfile.lock(destination, {
@@ -140,11 +148,13 @@ export async function syncBuiltinSkills(
       mkdir(rootDir, { recursive: true }),
       mkdir(sharedDir, { recursive: true }),
       mkdir(personalDir, { recursive: true }),
+      mkdir(computerDir, { recursive: true }),
     ]);
 
     const root: string[] = [];
     const shared: string[] = [];
     const personal: string[] = [];
+    const computer: string[] = [];
 
     for (const entry of await readdir(source, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
@@ -153,6 +163,9 @@ export async function syncBuiltinSkills(
       if (ROOT_ONLY_BUILTIN_SKILLS.has(entry.name)) {
         await replaceSkillDirectory(rootDir, entry.name, origin);
         root.push(entry.name);
+      } else if (COMPUTER_USE_BUILTIN_SKILLS.has(entry.name)) {
+        await replaceSkillDirectory(computerDir, entry.name, origin);
+        computer.push(entry.name);
       } else {
         await replaceSkillDirectory(sharedDir, entry.name, origin);
         shared.push(entry.name);
@@ -177,9 +190,10 @@ export async function syncBuiltinSkills(
       pruneStaleManagedEntries(rootDir, new Set(root)),
       pruneStaleManagedEntries(sharedDir, new Set(shared)),
       pruneStaleManagedEntries(personalDir, new Set(personal)),
+      pruneStaleManagedEntries(computerDir, new Set(computer)),
     ]);
 
-    return { rootDir, sharedDir, personalDir, root, shared, personal };
+    return { rootDir, sharedDir, personalDir, computerDir, root, shared, personal, computer };
   } finally {
     await release();
   }

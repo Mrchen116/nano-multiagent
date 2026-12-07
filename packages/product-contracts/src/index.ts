@@ -8,7 +8,7 @@ export * from './worker-runtimes.js';
 export interface SkillRoot {
   path: string;
   source: 'project' | 'global' | 'compat' | 'builtin' | 'workspace';
-  audience?: 'root_only' | 'shared';
+  audience?: 'root_only' | 'shared' | 'computer_use';
 }
 export interface AgentConfiguration {
   workerRuntime?: WorkerRuntime;

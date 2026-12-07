@@ -130,3 +130,29 @@ it('exposes proactive_planning and default_on nano-proactive-care for node and g
   expect(singleThreadLevel.features.some(f => f.key === 'proactive_planning')).toBe(false);
   expect(singleThreadLevel.skills.some(s => s.name === 'nano-proactive-care')).toBe(false);
 });
+
+it('projects computer_use feature as default_on=false with default_on=false nano-computer-use skill', () => {
+  const node = { llm: { default_model: 'test', providers: [] } } as unknown as NodeConfigurationFile;
+  const full = projectCapabilities(
+    {
+      tools: [{ name: 'computer_use', description: 'Computer control' }],
+      skills: [{ name: 'nano-computer-use', description: 'Computer use guide', source: 'builtin' }],
+    },
+    node,
+  );
+  expect(full.features.find(f => f.key === 'computer_use')).toMatchObject({
+    default_on: false,
+    available: true,
+    requires: { features: [], tools: ['computer_use'], skills: ['nano-computer-use'] },
+  });
+  expect(full.skills.find(s => s.name === 'nano-computer-use')).toMatchObject({ default_on: false, source_group: 'global' });
+
+  const missingSkill = projectCapabilities(
+    {
+      tools: [{ name: 'computer_use', description: 'Computer control' }],
+      skills: [],
+    },
+    node,
+  );
+  expect(missingSkill.features.find(f => f.key === 'computer_use')).toMatchObject({ default_on: false, available: false });
+});

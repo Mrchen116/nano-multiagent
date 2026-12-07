@@ -22,7 +22,8 @@ export async function desktopStatus(signal: AbortSignal) {
   if (status.daemon_running === false || status.status === 'unknown') {
     return {
       available: false,
-      message: 'Open CuaDriver.app or run cua-driver permissions grant on the node, then retry.',
+      message:
+        'Open CuaDriver.app on the node (or run /Applications/CuaDriver.app/Contents/MacOS/cua-driver permissions grant), then retry.',
     };
   }
   return {

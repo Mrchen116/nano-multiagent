@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { load } from 'js-yaml';
 import type { WorkerRuntime } from '@nano/product-contracts';
 import type { AgentConfiguration } from '../index.js';
+import { allowsComputerUseSkill } from '../capabilities.js';
 
 const MAX_SKILL_CATALOG_BYTES = 8192;
 const MAX_DESCRIPTION_CHARS = 160;
@@ -41,8 +42,9 @@ function clipDescription(raw: string): string {
   return `${collapsed.slice(0, MAX_DESCRIPTION_CHARS - 1)}…`;
 }
 
-function isSkillAllowed(config: AgentConfiguration | undefined, name: string): boolean {
+function isSkillAllowed(config: AgentConfiguration | undefined, name: string, source: string): boolean {
   if (name === 'skill-creator') return false;
+  if (name === 'nano-computer-use') return source === 'builtin' && allowsComputerUseSkill(config);
   return !config?.skillSelection?.names.includes(name);
 }
 
@@ -104,7 +106,10 @@ export async function buildCliSkillContext(
   config: AgentConfiguration | undefined,
   runtime: Exclude<WorkerRuntime, 'dsh'>,
 ): Promise<CliSkillContext> {
-  const roots = (config?.skillRoots ?? []).filter(root => root.audience !== 'root_only');
+  const computerSkillAllowed = allowsComputerUseSkill(config);
+  const roots = (config?.skillRoots ?? []).filter(
+    root => root.audience !== 'root_only' && (root.audience !== 'computer_use' || computerSkillAllowed),
+  );
   const addDirs: string[] = [];
   if (runtime === 'claude') {
     const seenDirs = new Set<string>();
@@ -121,7 +126,7 @@ export async function buildCliSkillContext(
   for (const root of roots) {
     const entries = await scanRoot(root.path, root.source);
     for (const entry of entries) {
-      if (!isSkillAllowed(config, entry.name)) continue;
+      if (!isSkillAllowed(config, entry.name, entry.source)) continue;
       if (!resolved.has(entry.name)) resolved.set(entry.name, entry);
     }
   }
@@ -139,9 +144,11 @@ export async function buildCliSkillContext(
 
   // Codex and Antigravity natively discover project/global `.agents/skills/`; inject shared builtin skills.
   // Claude relies on `--add-dir` plus this index for both `.agents/skills/` and shared builtin skills.
+  // Prioritize active Feature-gated core skills (nano-computer-use) ahead of bulk lark-* bundles so they are never truncated.
+  const priority = (name: string) => (name === 'nano-computer-use' ? 0 : name.startsWith('lark-') ? 2 : 1);
   const catalogEntries = [...resolved.values()]
     .filter(entry => runtime === 'claude' || entry.source === 'builtin')
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort((a, b) => priority(a.name) - priority(b.name) || a.name.localeCompare(b.name));
 
   const disabledOverhead = disabledSection ? Buffer.byteLength(`\n\n${disabledSection}`, 'utf8') : 0;
   // Reserve exact byte budget for leading `\n\n`, disabledSection, and an overflow footer.

@@ -6,9 +6,9 @@ Skill 是按需加载的专业知识或工作流，不会因为处于启用状�
 
 - 运行时在提示中提供可见 skill 的名称与描述；相关问题命中后，Agent 用 `skill` 工具读取 `SKILL.md`，再用 `read` 读取入口指定的 reference。
 - `skill` 是可选工具；关闭后 Agent 仍可能看到候选名称，但无法读取正文。
-- Skill 发现源按两层纯净标准目录 + 节点托管内置目录分层：项目级 `<workspace>/.agents/skills/`（及只读兼容 `<workspace>/.claude/skills/`、`<workspace>/.codex/skills/`）、用户全局 `~/.agents/skills/`（及只读兼容 `~/.claude/skills/`、`<workspace>` 外 `~/.codex/skills/`），以及节点统一托管的随包内置目录 `~/.nanoassistant/builtin-skills/{root,shared,personal}/`（其中 `root/` 仅主 Agent 可见，`shared/` 与 PA 的 `personal/` 同时对所有 DSH / 外部 CLI Worker 可见）。
-- 随 PA 包发布的内置 skills 是产品托管内容（如 `nano-memory`、`nano-role-agreement`、`nano-ongoing-work`、`nano-proactive-care`、`nano-agent-creation`、`nano-interactive-ui`、`nano-plugin-development`、`nanoassistant-docs`、`cua-driver` 与 Lark bundle）。Gateway 启动时原子刷新 `~/.nanoassistant/builtin-skills/`，绝不混入用户的 `~/.agents/skills/` 或 `<workspace>/.agents/skills/`；需要定制内置 skill 时请复制为新名称放到标准用户目录。
-- `nano-proactive-care` 仅面向 `global` 模式 Agent（含 PA 与全局数字员工）展示并默认启用；`single_thread` 模式会自动隐藏该 skill。
+- Skill 发现源按两层纯净标准目录 + 节点托管内置目录分层：项目级 `<workspace>/.agents/skills/`（及只读兼容 `<workspace>/.claude/skills/`、`<workspace>/.codex/skills/`）、用户全局 `~/.agents/skills/`（及只读兼容 `~/.claude/skills/`、`<workspace>` 外 `~/.codex/skills/`），以及节点统一托管的随包内置目录 `~/.nanoassistant/builtin-skills/{root,shared,personal,computer}/`（其中 `root/` 仅主 Agent 可见，`shared/` 与 PA 的 `personal/` 同时对所有 DSH / 外部 CLI Worker 可见，`computer/` 存放受 `computer_use` Feature 门控的 `nano-computer-use`，仅在开启该 Feature 时对主 Agent 与所有 Worker 可见）。
+- 随 PA 包发布的内置 skills 是产品托管内容（如 `nano-memory`、`nano-role-agreement`、`nano-ongoing-work`、`nano-proactive-care`、`nano-agent-creation`、`nano-interactive-ui`、`nano-plugin-development`、`nano-computer-use`、`nanoassistant-docs` 与 Lark bundle）。Gateway 启动时原子刷新 `~/.nanoassistant/builtin-skills/`，绝不混入用户的 `~/.agents/skills/` 或 `<workspace>/.agents/skills/`；需要定制内置 skill 时请复制为新名称放到标准用户目录。
+- `nano-proactive-care` 仅面向 `global` 模式 Agent（含 PA 与全局数字员工）展示并默认启用；`single_thread` 模式会自动隐藏该 skill。`nano-computer-use` 与「电脑操作」（`computer_use`）Feature 强绑定：普通 Global / SingleThread 助手默认关闭该 Feature 并自动隐藏此 skill；新建个人助手（PA）在节点支持时默认开启该 Feature 并自动装配此 skill。
 - Agent 的 Skill 选择采用禁用名单（黑名单）模式：新发现或随版本新增的可选 Skill 默认启用，用户明确禁用的 Skill 在升级与重启后继续保持禁用。当前产品手册名为 `nanoassistant-docs`，关闭后 Agent 不再调用本手册。
 
 ## Features 与工具依赖
@@ -19,6 +19,7 @@ Agent 的高级运行特性通过 `features` 控制，并与必备工具、Skill
 |---|---|---|---|
 | `intelligent_ui` | 默认开启 | 全部 | 工具 `send_message`、`skill`；Skill `nano-interactive-ui` |
 | `plugin_management` | 默认开启 | 全部 | 工具 `plugin_manager`、`cordis_inspect_list`、`cordis_inspect_query`；Skill `nano-plugin-development` |
+| `computer_use` | 普通助手默认关闭；新建 PA 在节点支持时默认开启 | 全部 | 工具 `computer_use`；Skill `nano-computer-use` |
 | `task_graph` | 默认开启 | 全部 | Feature `cron_scheduling`；工具 `task_graph` |
 | `proactive_planning` | 默认开启 | 仅 `global`（含 PA） | Feature `task_graph`；工具 `task_graph` |
 | `dreaming` | 默认开启 | 文档记忆模式 | 无额外静态工具依赖 |

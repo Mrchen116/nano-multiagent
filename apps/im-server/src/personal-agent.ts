@@ -661,8 +661,14 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
         const tools=[...new Set([...catalog.tools!.filter(isRecord).filter(tool=>tool.source_group!=='workspace' && (tool.default_on||tool.name==='send_message')).map(tool=>tool.name).filter((name):name is string=>typeof name==='string'),'agent_creation'])];
         const bindingScope: 'team' | 'owner_only' = b.collaboration_scope === 'owner_only' ? 'owner_only' : 'team';
         const paFeatures=definitionsForRole(true);
+        const catalogToolNames = new Set(catalog.tools!.filter(isRecord).map(tool => tool.name).filter((name): name is string => typeof name === 'string'));
+        const catalogSkillNames = new Set((catalog.skills ?? []).filter(isRecord).map(skill => skill.name).filter((name): name is string => typeof name === 'string'));
+        const supportsComputerUse = catalogToolNames.has('computer_use') && catalogSkillNames.has('nano-computer-use');
         let candidate={agent_id:b.agent_id,...(avatar === undefined ? {} : {avatar_variant:avatar}),display_name:b.display_name,owner_id:u.owner_id,work_mode:'global',personal_agent:personal,features:Object.fromEntries(paFeatures.map(feature=>[feature.key,false])),skills:[] as string[],skills_selection_mode:'explicit_denylist' as const,tool_allowlist:tools,collaboration_scope:bindingScope,default_model:null,model_fallbacks:[],workspace_root:null};
-        for(const feature of paFeatures) candidate=changeCapability(candidate,{kind:'feature',name:feature.key,enabled:true},{}).draft;
+        for(const feature of paFeatures) {
+          if (feature.key === 'computer_use' && !supportsComputerUse) continue;
+          candidate=changeCapability(candidate,{kind:'feature',name:feature.key,enabled:true},{}).draft;
+        }
         candidate.tool_allowlist=sanitizeStaticToolAllowlist(candidate.tool_allowlist,'global','personal',workspaceTools);
         try {
           await ops.create(candidate,u.owner_id,b.node_id);

@@ -1,4 +1,5 @@
 import { chatHttp, chatRelayHttp } from '@nano/product-contracts/im-chat-http';
+import { isComputerUseSkillActive } from '@nano/product-contracts/capabilities';
 import { chatRoute } from './chat-http.js';
 import {isRecord} from './node-rpc-values.js';
 import { requireLifecycle } from './agent-lifecycle.js';
@@ -162,12 +163,27 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
             workspace_root: a.workspace_root,
           });
           const disabled = config.skills ?? JSON.parse(a.skills_json),
-            mode = config.skills_selection_mode ?? a.skills_selection_mode;
+            mode = config.skills_selection_mode ?? a.skills_selection_mode,
+            features = config.features ?? (a.features_json ? JSON.parse(a.features_json) : {}),
+            toolAllowlist = config.tool_allowlist ?? (a.tool_allowlist_json ? JSON.parse(a.tool_allowlist_json) : undefined),
+            workMode = config.work_mode ?? a.work_mode;
           if (mode !== "explicit_denylist") {
             throw new Error(`Unmigrated skills_selection_mode (${String(mode)}) on ${agentId}`);
           }
-          result.skills = (cap.capabilities?.skills ?? cap.skills ?? []).filter(isRecord)
-            .filter((x: Row) => !disabled.includes(x.name))
+          const capSkills = (cap.capabilities?.skills ?? cap.skills ?? []).filter(isRecord);
+          const capTools = (cap.capabilities?.tools ?? cap.tools ?? []).filter(isRecord);
+          const computerSkillActive = isComputerUseSkillActive(
+            { features, tool_allowlist: toolAllowlist, skills: disabled, skills_selection_mode: mode, work_mode: workMode },
+            undefined,
+            {
+              ...(capTools.length ? { tools: capTools.map((t: Row) => String(t.name)) } : {}),
+              ...(capSkills.length ? { skills: capSkills.map((s: Row) => String(s.name)) } : {}),
+            },
+          );
+          result.skills = capSkills
+            .filter((x: Row) =>
+              x.name === "nano-computer-use" ? computerSkillActive : !disabled.includes(x.name),
+            )
             .map((x: Row) => ({
               skill_key: createHmac("sha256", ctx.jwtSecret)
                 .update(

@@ -57,6 +57,7 @@ export const contextWindowTools = ['notes', 'history', 'new_context', 'get_conte
 export const featureDependencies: FeatureDependency[] = [
   {key: 'intelligent_ui', default_on: true, requires: {features: [], tools: ['send_message', 'skill'], skills: ['nano-interactive-ui']}},
   {key: 'plugin_management', default_on: true, requires: {features: [], tools: ['plugin_manager', ...pluginInspectTools], skills: ['nano-plugin-development']}},
+  {key: 'computer_use', default_on: false, requires: {features: [], tools: ['computer_use'], skills: ['nano-computer-use']}},
   {key: 'task_graph', default_on: true, requires: {features: ['cron_scheduling'], tools: ['task_graph'], skills: []}},
   {key: 'proactive_planning', modes: ['global'], default_on: true, requires: {features: ['task_graph'], tools: ['task_graph'], skills: []}},
   {key: 'dreaming', default_on: true, requires: {features: [], tools: [], skills: []}},
@@ -135,7 +136,22 @@ export function skillSelected(draft: CapabilityDraft, name: string): boolean {
   return !draft.skills?.includes(name);
 }
 
-/** Resolve effective Feature flags, preserving pre-feat-791 plugin_manager restrictions without disk migration. */
+/** Check whether a pre-feat-883 config implicitly enables computer_use via tool_allowlist. */
+export function isImplicitLegacyComputerUse(
+  draft: CapabilityDraft,
+  definitions = definitionsForRole(Boolean(draft.personal_agent), featureDependencies, draftWorkMode(draft)),
+  catalog: CapabilityCatalog = {},
+): boolean {
+  const computerFeature = definitions.find(feature => feature.key === 'computer_use');
+  if (!computerFeature || draft.features?.computer_use !== undefined) return false;
+  const hasTool = draft.tool_allowlist !== undefined && draft.tool_allowlist.includes('computer_use');
+  const notExplicitlyDenied = skillSelected(draft, 'nano-computer-use');
+  const toolsAvailable = computerFeature.requires.tools.every(name => catalog.tools?.includes(name) ?? true);
+  const skillsAvailable = computerFeature.requires.skills.every(name => catalog.skills?.includes(name) ?? true);
+  return hasTool && notExplicitlyDenied && toolsAvailable && skillsAvailable;
+}
+
+/** Resolve effective Feature flags, preserving pre-feat-791 plugin_manager and pre-feat-883 computer_use selections without disk migration. */
 export function effectiveCapabilityFeatures(
   draft: CapabilityDraft,
   definitions = definitionsForRole(Boolean(draft.personal_agent), featureDependencies, draftWorkMode(draft)),
@@ -150,7 +166,22 @@ export function effectiveCapabilityFeatures(
     const skillsAvailable = pluginFeature.requires.skills.every(name => catalog.skills?.includes(name) ?? true);
     result.plugin_management = hasManager && hasSkills && toolsAvailable && skillsAvailable;
   }
+  const computerFeature = definitions.find(feature => feature.key === 'computer_use');
+  if (computerFeature && draft.features?.computer_use === undefined) {
+    result.computer_use = isImplicitLegacyComputerUse(draft, definitions, catalog);
+  }
   return result;
+}
+
+/** Whether the Feature-gated builtin nano-computer-use Skill is active for this draft. */
+export function isComputerUseSkillActive(
+  draft: CapabilityDraft,
+  definitions = definitionsForRole(Boolean(draft.personal_agent), featureDependencies, draftWorkMode(draft)),
+  catalog: CapabilityCatalog = {},
+): boolean {
+  const effective = effectiveCapabilityFeatures(draft, definitions, catalog);
+  if (effective.computer_use !== true) return false;
+  return skillSelected(draft, 'nano-computer-use');
 }
 
 /** Expand implicit companion inspect tools only for pre-feat-791 configs that allowed plugin_manager. */

@@ -96,11 +96,13 @@ struct AgentConfigView: View {
 
     private var disabledSkillsCount: Int {
         guard let capabilities else { return 0 }
+        let computerEnabled = draft.effectiveFeatures(capabilities: capabilities, personal: personal)["computer_use"] == true
         let available = capabilities.skills.filter {
-            $0.name != "skill-creator" && ((($0.name != "nano-proactive-care" && $0.name != "nano-event-source-development") || personal || draft.work_mode == "global"))
+            $0.name != "skill-creator"
+                && ((($0.name != "nano-proactive-care" && $0.name != "nano-event-source-development") || personal || draft.work_mode == "global"))
+                && ($0.name != "nano-computer-use" || computerEnabled)
         }.map(\.name)
-        let enabled = Set(draft.enabledSkills(candidates: available))
-        return available.filter { !enabled.contains($0) }.count
+        return available.filter { !draft.skillSelected($0) }.count
     }
 
     private var proactiveSummary: String? {
@@ -1017,16 +1019,20 @@ struct AgentToolsAndFeaturesView: View {
                 CrewdenSection(L("功能特性", "Runtime features")) {
                     ForEach(Array(features.enumerated()), id: \.element.id) { index, feature in
                         if index > 0 { CrewdenDivider() }
+                        let isOn = resolvedFeatures[feature.key] ?? draft.isFeatureEnabled(feature)
+                        let baseSubtitle = agentFeatureSubtitle(feature.key, personal: personal, workMode: draft.work_mode)
+                        let unavailableText = feature.available ? nil : L("当前电脑暂不支持该特性（缺少必需工具或技能）。", "Currently unavailable on this computer (missing required tools or skills).")
+                        let subtitle = [baseSubtitle, unavailableText].compactMap { $0 }.joined(separator: "\n")
                         CrewdenToggleRow(
                             title: agentFeatureName(feature.key),
-                            subtitle: agentFeatureSubtitle(feature.key, personal: personal, workMode: draft.work_mode),
+                            subtitle: subtitle.isEmpty ? nil : subtitle,
                             isOn: Binding(
-                                get: { resolvedFeatures[feature.key] ?? draft.isFeatureEnabled(feature) },
+                                get: { isOn },
                                 set: { onCapabilityChange([.init(kind: "feature", name: feature.key, enabled: $0)]) }
                             )
                         )
                         .accessibilityIdentifier("agent-feature-" + feature.key)
-                        .disabled(disabled)
+                        .disabled(disabled || (!feature.available && !isOn))
                         .capabilityAnchor("feature:" + feature.key)
                     }
                 }
@@ -1151,10 +1157,14 @@ struct AgentSkillsPickerView: View {
 
     var body: some View {
         let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let computerEnabled = draft.effectiveFeatures(capabilities: capabilities, personal: personal)["computer_use"] == true
         let availableSkills = (capabilities?.skills ?? []).filter {
-            $0.name != "skill-creator" && ((($0.name != "nano-proactive-care" && $0.name != "nano-event-source-development") || personal || draft.work_mode == "global"))
+            $0.name != "skill-creator"
+                && ((($0.name != "nano-proactive-care" && $0.name != "nano-event-source-development") || personal || draft.work_mode == "global"))
+                && ($0.name != "nano-computer-use" || computerEnabled)
         }
         let candidateNames = availableSkills.map(\.name)
+        let enabledSkillSet = Set(candidateNames.filter { draft.skillSelected($0) })
         let filteredSkills = trimmed.isEmpty ? availableSkills : availableSkills.filter {
             $0.name.localizedCaseInsensitiveContains(trimmed)
                 || ($0.description?.localizedCaseInsensitiveContains(trimmed) ?? false)
@@ -1163,6 +1173,7 @@ struct AgentSkillsPickerView: View {
         let uncataloged = draft.skills.filter { skill in
             skill != "skill-creator"
                 && ((skill != "nano-proactive-care" && skill != "nano-event-source-development") || personal || draft.work_mode == "global")
+                && (skill != "nano-computer-use" || computerEnabled)
                 && !(capabilities?.skills.contains { $0.name == skill } ?? false)
         }
 
@@ -1185,7 +1196,7 @@ struct AgentSkillsPickerView: View {
                 ForEach(["workspace", "global", "compatibility"], id: \.self) { group in
                     let options = filteredSkills.filter { $0.skillGroup(workspaceRoot: draft.workspace_root) == group }
                     if !options.isEmpty {
-                        let enabled = Set(draft.enabledSkills(candidates: candidateNames))
+                        let enabled = enabledSkillSet
                         let enableAll = !options.allSatisfy { enabled.contains($0.name) }
 
                         CrewdenSection(agentSkillGroupName(group), trailing: "\(options.count)") {
@@ -1209,7 +1220,7 @@ struct AgentSkillsPickerView: View {
                                     title: option.name,
                                     subtitle: [option.description, option.location].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"),
                                     isOn: Binding(
-                                        get: { draft.enabledSkills(candidates: candidateNames).contains(option.name) },
+                                        get: { enabledSkillSet.contains(option.name) },
                                         set: { onCapabilityChange([.init(kind: "skill", name: option.name, enabled: $0)]) }
                                     )
                                 )
@@ -1426,6 +1437,7 @@ func agentFeatureName(_ key: String) -> String {
     switch key {
     case "intelligent_ui": return L("交互式回复", "Intelligent UI")
     case "plugin_management": return L("插件开发与管理", "Plugin development & management")
+    case "computer_use": return L("电脑操作", "Computer use")
     case "task_graph": return L("任务图", "Task graphs")
     case "proactive_planning": return L("主动筹划", "Proactive planning")
     case "dreaming": return L("自动整理记忆", "Auto memory")
@@ -1446,6 +1458,9 @@ func agentFeatureSubtitle(_ key: String, personal: Bool = false, workMode: Strin
     case "task_graph" where personal || workMode == "global":
         return L("管理任务清单与长线目标（开启主动筹划时需保持启用）。",
                  "Manage tasks and long-term goals (required while Proactive planning is on).")
+    case "computer_use":
+        return L("在后台标签页操作日常或隔离 Chrome 浏览器，以及控制本机桌面原生应用窗口。",
+                 "Browse webpages in daily or isolated Chrome background tabs and operate native desktop windows.")
     case "dreaming":
         return L("定期沉淀长期记忆，关闭后仍可手动整理。",
                  "Periodically updates long-term memory; manual updates remain available when off.")

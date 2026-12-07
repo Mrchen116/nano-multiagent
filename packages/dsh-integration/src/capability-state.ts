@@ -1,4 +1,4 @@
-import { definitionsForRole, effectiveCapabilityFeatures, fixedTools, validateCapabilities, type CapabilityBlock, type CapabilityCatalog, type CapabilityTarget } from '@nano/product-contracts/capabilities';
+import { definitionsForRole, effectiveCapabilityFeatures, fixedTools, isComputerUseSkillActive, validateCapabilities, type CapabilityBlock, type CapabilityCatalog, type CapabilityTarget } from '@nano/product-contracts/capabilities';
 import { cordisInspectTools } from './capabilities.js';
 import type { AgentConfiguration } from './index.js';
 
@@ -66,7 +66,10 @@ export class CapabilityState {
       const beforeTools = new Set([...this.selection(previous, inspectableTools), ...fixed]);
       const afterTools = new Set([...this.selection(config, inspectableTools), ...fixed]);
       for (const name of beforeTools) if (!afterTools.has(name)) targets.push({kind: 'tool', name});
-      const skill = (value: AgentConfiguration, name: string) => !value.skillSelection?.names.includes(name);
+      const skill = (value: AgentConfiguration, name: string) =>
+        name === 'nano-computer-use'
+          ? isComputerUseSkillActive(capabilityDraft(value), definitionsForRole(Boolean(value.personal), undefined, value.mode === 'global' ? 'global' : 'single_thread'), catalog)
+          : !value.skillSelection?.names.includes(name);
       for (const name of catalog.skills ?? []) if (skill(previous, name) && !skill(config, name)) targets.push({kind: 'skill', name});
     }
     this.reservations.set(config.agentId, {operationId, fingerprint, candidate: JSON.stringify(config), targets});
