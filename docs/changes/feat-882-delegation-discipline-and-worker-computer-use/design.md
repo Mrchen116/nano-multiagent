@@ -4,6 +4,8 @@
 
 ## Changelog
 
+- 2026-12-07 (M1): 将《五端对齐矩阵》中 `Node (macOS / Windows / Linux)` 的处置方式由 `native-sync` 修正为 `shared`（Node 通过共享内嵌包 `@nano/dsh-integration` 与 `@nano/personal-assistant` 继承全部运行时与内置 Skill 变更，不修改 `apps/node/` 外壳）— 详见 `review.md` `F-G1-01`。
+
 ## 现状分析
 
 ### 涉及范围
@@ -228,7 +230,7 @@ sequenceDiagram
 | `Desktop (macOS)` | `platform-exempt` | 桌面主窗口复用 Web 设置界面，Rust 宿主无 `computer_request_ref` 或派工参数逻辑 |
 | `Desktop (Windows)` | `platform-exempt` | 同 macOS，无 Windows 桌面原生端改动 |
 | `iOS` | `platform-exempt` | 原生 iOS 设置页仅读写既有 `computer_use` 工具选择，不感知 `delegate_worker` 参数或宿主电脑席位机制 |
-| `Node (macOS / Windows / Linux)` | `native-sync` | 全部变更落于 Node 运行时内嵌的 `packages/dsh-integration`（`ComputerHost`、`LocalWorkers`、`GlobalMode`、`AgentConfig`、`NanoApproval`）与随包内置 Skills（`packages/personal-assistant/assets/skills/`），投影至 M1 全部 `[worker]` 与 `[reviewer]` 退出标准 |
+| `Node (macOS / Windows / Linux)` | `shared` | Node 通过共享内嵌运行时包 `packages/dsh-integration`（`ComputerHost`、`LocalWorkers`、`GlobalMode`、`AgentConfig`、`NanoApproval`）与随包内置 Skills（`packages/personal-assistant/assets/skills/`）直接继承全部变更，不修改 `apps/node/` 外壳，投影至 M1 全部 `[worker]` 与 `[reviewer]` 退出标准 |
 
 ## 本次审查安排
 
